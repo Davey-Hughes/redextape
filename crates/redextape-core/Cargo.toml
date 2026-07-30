@@ -12,3 +12,4 @@ workspace = true
 
 [dev-dependencies]
 proptest = "1"
+redextape-test-support = { path = "../redextape-test-support" }
