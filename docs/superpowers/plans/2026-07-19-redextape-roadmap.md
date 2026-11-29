@@ -47353,3 +47353,137 @@ MemorySwapMax=0`, the `node` command under `MemoryMax=2G`. `check-all.sh` runs w
 | 331 files; 3,818 and 2; 98.2, 92.64, 98.79 and 99.46 | at `69b2ae6`: `test:coverage`; tests passed and expected to fail; statements, branches, functions and lines covered, in per cent | `(cd web && pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'` |
 | 73; 70, 2 and 1 | at `69b2ae6`: the three files in Firefox; passed, skipped and failed | `(cd web && REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=2 pnpm exec vitest run --project firefox --project firefox-capture tests/browser/view-keys.test.ts tests/browser/move-view.test.ts tests/browser/view-menu.test.ts) 2>&1 \| grep -E 'Tests  \|FAIL'` |
 | eight | at `69b2ae6`: the scans, each `--self-test` then the scan | `for s in text-bytes citations attributions doc-figures shared-docs colours grammar-wasm lua; do scripts/check-$s.sh --self-test; print "$s --self-test exit=$?"; scripts/check-$s.sh; print "$s exit=$?"; done` |
+
+#### EVERY PAGE CARRIES THE RED TAPE ICON, AS THE COMMITTED `favicon.svg` AND AS A `favicon.ico` OF 16, 32 AND 48 PX FRAMES AND A 180 PX `apple-touch-icon.png` THAT THE BUILD AND THE DEV SERVER DRAW FROM IT, SO NO BINARY IS COMMITTED, AND THE LOGO STANDS BEFORE THE WORDMARK WIDER THAN A PHONE (2026-11-28, branch `favicon` on `160c635`, `160c635..c7cf5cd`, 15 commits, this entry's four drafts `ec92338`, `b9a1118`, `62677ce` and `c7cf5cd` among them, plus four updates of this entry)
+
+The user drew the site's icon, the *Red tape* design: a λ made of a red ribbon whose ends are cut. They asked for the cut ends to show at every size, the 16 and 32 px icons included, where an earlier set drew a plain λ at small sizes. They also asked for a `favicon.ico` without committing a binary file. Of the two ways they offered, committing an SVG or keeping the ico out of the tree and loading it from disk, the ruling was the SVG, with the ico made at build time: a file that is not committed never reaches the image CI builds from the checkout. The committed SVG is the user's drawing with its C2PA `<metadata>` block and `xmlns:c2pa` attribute taken out, as the user's rule on attribution keeps such a manifest out of the tree.
+
+| Commit | What |
+|---|---|
+| `7d28434` | `web/public/favicon.svg`; `web/favicons.ts`, the Vite plugin that makes the other two icons from it, registered in `vite.config.ts`; the three icon links on all five pages; `@resvg/resvg-js` as a devDependency; `favicons.test.ts` |
+| `45b0816` | the logo before the wordmark on all five pages, hidden at the header's phone breakpoint; `wordmark-logo.test.ts` |
+| `ec92338` | this entry's first draft |
+| `d36c927` | `favicons.test.ts` sees the art in each icon; `favicons.ts` exports `APPLE_GROUND` for it |
+| `c3dd4c0` | `favicons.test.ts` runs the plugin `vite.config.ts` registers, its build hook and its dev middleware |
+| `c427678` | `favicons.test.ts` holds each page's wordmark to start with the logo |
+| `42376af` | `edge-spacing.test.ts` measures images, the logo among them |
+| `b9a1118` | this entry's second draft |
+| `9082b15` | `edge-spacing.test.ts`'s window-edge cases titled for images as well as text runs and controls |
+| `62677ce` | this entry's third draft |
+| `9fccc16` | `favicons.test.ts` runs the plugin's dev middleware from the config Vite resolves for the dev server |
+| `57f00a8` | `favicons.test.ts` holds each ICO entry's colour count and reserved byte to 0 |
+| `29ffd8f` | `favicons.test.ts` asks every page in `PAGES` for a wordmark |
+| `a0d4fd3` | `favicons.test.ts`'s comment on the colour shares keeps the why, the shares moved here; two comment lines in `edge-spacing.test.ts` wrapped to 120 columns |
+| `c7cf5cd` | this entry's fourth draft |
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+The app and the four pages beside it (about, help, licences and privacy) each link `favicon.svg`, `favicon.ico` and `apple-touch-icon.png`, so a tab, a bookmark and an iOS home-screen shortcut have the icon. Which of the first two a browser shows is its own choice; no browser tab or device was looked at.
+
+The same art stands before the word *redextape* at the top left of every page, in its own red in each style and theme. At a phone's width, 30rem and under, it is hidden. Above that, at some window widths the app's header is one row taller than before; *THE LOGO BEFORE THE WORDMARK* lists them.
+
+##### HOW THE ICONS ARE MADE
+
+`favicon.svg` sits in `web/public/`, which Vite copies to the site's root as it is. `web/favicons.ts` sits beside `vite.config.ts` and not under `web/src/`: it holds a colour literal, the Apple icon's ground, and `check-colours.sh` reads every tracked `.ts` under `web/src/`. It draws with `@resvg/resvg-js`:
+
+- `favicon.ico` has three frames, 16, 32 and 48 px. Each is drawn from the SVG at its own size rather than scaled from another, and stored as a PNG. The file is a 6-byte header, a 16-byte entry per frame, then the PNGs in entry order.
+- `apple-touch-icon.png` is 180 px square and opaque, since iOS fills a transparent pixel with black and rounds the corners itself. The art is 140 px wide, 0.78 of 180 rounded to whole pixels as the design's own export did, centred on `#FAFAFA` 20 px from each edge. It goes in as an `<image>` of the SVG, so resvg draws it from the vector at 140 px.
+
+In a build the plugin emits both with `emitFile` at the dist root, beside `favicon.svg`. `deploy/nginx.conf`'s `location /` serves a file at the root by `try_files $uri`, so nginx needed no change. In dev a middleware serves both, made from the SVG on disk at each request. The 16, 32 and 48 px frames and the Apple icon were looked at as images: the cut ends show in each.
+
+`favicons.test.ts` holds each ICO entry's colour count and reserved byte to 0, as a 32-bit frame's are, and each frame and the Apple icon to show the art: at least an eighth of its pixels within 8 per channel of the ribbon's red and a 128th within 8 of the shadow's, both colours read from the SVG, and the Apple icon red at its centre and `#FAFAFA` at its four corners. The art leaves 16.3% to 24.5% of each icon in the ribbon's red, the Apple icon the least, and 1.17% to 1.78% in the shadow's, the 16 px frame the least: 3 of its 256 pixels, where the bound asks for 2. The test also finds the plugin in the configs Vite resolves from `vite.config.ts`, and runs its build hook, from the config for a build, with a stub `emitFile`, and its dev middleware, from the config for the dev server, with a stub request and response, so a build or a dev server without the plugin fails it.
+
+##### THE DEPENDENCY
+
+`@resvg/resvg-js` 2.6.2, the registry's latest on 2026-11-28, MPL-2.0, pinned exactly as the other devDependencies are. It runs in Node only, at build time and in dev, and nothing of it reaches the browser. What the gates ask of a new dependency:
+
+- `check-licences.sh` asks that `web/node_modules` be installed from `web/pnpm-lock.yaml`, and that `third-party-licences.json` match a fresh generation. The generator walks the packages `src/` and the pages import; `favicons.ts` is outside `src/`, so the JSON is unchanged, as it should be for a build-time tool. No gate holds an npm package to a list of licences, so MPL-2.0 met no rule.
+- `check-licence-editions.sh` reads `LICENSE.md` and `COPYING` alone, and `check-attributions.sh` reads symbol citations; a dependency reaches neither.
+
+resvg-js loads a native binary through an optional dependency per platform. The image's web stage builds in `node:26-slim`, and the `docker` job never runs on a pull request, so the load was checked by hand there: `pnpm install --frozen-lockfile` from the branch's `package.json` and lockfile, then a `require` of `@resvg/resvg-js` that drew an 8 px SVG. It loaded and drew, on linux x64 under Node 26.13.1.
+
+##### THE LOGO BEFORE THE WORDMARK
+
+The user asked for the logo to the left of the wordmark, at the top left of each page, and for it not to make the header taller. It is an `<img>` of `/favicon.svg` inside `.wordmark`, the `<span>` on the app and the `<a>` home on the four pages, so the site has one art file. Its `width` and `height` of 22 give its box before the image loads, so the load moves nothing. Its `alt=""` leaves the wordmark's accessible name the word. `.wordmark` is an inline flex row, centring the logo on the word, a quarter rem between them. The size and the gap were picked by looking at screenshots of 20 px with half a rem and 22 px with a quarter rem; at 22 px the logo reads as part of the word. Screenshots of the app's and `about.html`'s headers in each of the three styles, light and dark, showed the logo in its own red in all twelve.
+
+The 22 px fits inside the wordmark's line, so the row is no taller. But the logo and its gap add 26 px to the header's first row, and wherever a row of controls already fills its width to within 26 px, one control wraps onto another row. On a phone that cost the views their height: with the logo shown at every width, `inspector-phone.test.ts`'s stage-strip layout at 320 × 400 px got a header 181 px tall where it pins 136, and the λ view 13.875 px tall where it pins 58.875. At 320 × 320 the page grew from 341 to 386 px. The user's ruling, 2026-11-28, was to hide the logo at `max-width: 30rem`, the header's existing phone breakpoint, so every phone width and those pins stay as on `main`.
+
+Above 30rem the cost stays, in two 26 px bands of window widths per style in the app's Explorer header, where the header is one row taller than on `main`. In Chromium: Paper 494-518 and 1034-1058 px, Terminal 526-550 and 1096-1120 px, Instrument 508-532 and 1080-1104 px. In Firefox, the user's browser, swept from 482 px on the app and `about.html` only: Paper 490-514 and 1034-1058 px, Terminal 522-546 and 1092-1116 px, Instrument 504-528 and 1072-1096 px. The four pages have none above 30rem in Chromium, and `about.html` none in Firefox. At 1280 px the header is as tall with the logo as without it, in every style, on the app and on the pages.
+
+The test file draws the logo from the SVG's text as a `data:` URL, because the tester's server answers `/favicon.svg` with Vitest's own icon. The built pages keep `src="/favicon.svg"`, which is the committed file at the site's root.
+
+##### HOW EACH TEST WAS SEEN TO FAIL
+
+Each break was a saved copy, the break, a run of the test file, and a restore from the copy checked with `cmp`. In `favicons.test.ts`:
+
+- `ICO_SIZES`' 48 made 64: only *is an icon file of three frames, 16, 32 and 48 px square, each 32-bit* fails.
+- Each frame drawn at twice the size its entry states: only *stores each frame as a PNG of the size its entry states…* fails.
+- The Apple icon's side made 192: *is 180 px square* fails, and so does *is opaque in every pixel…*, which counts 180 × 180 pixels.
+- The Apple icon's ground taken out: only *is opaque in every pixel…* fails.
+- The apple-touch-icon link taken out of `privacy.html`: only *privacy.html carries all three in its head* fails.
+- Each ICO frame drawn from an empty 32 px SVG: only the three *draws the art in its … px frame* cases fail.
+- The Apple icon's `<image>` taken out: only *draws the art, red at its centre, on the ground that fills its corners* fails.
+- `favicons()` taken out of `vite.config.ts`'s `plugins`: only the four cases under *the plugin vite.config.ts registers* fail.
+- `help.html`'s logo pointed at `/favicon.ico`, and in a second break moved after the word: each time only *help.html's wordmark has the logo as its first child* fails.
+- `apply: 'build'` on the plugin in `favicons.ts`: only the three dev cases under *the plugin vite.config.ts registers* fail, each finding no plugin of its name in the config resolved for the dev server. At `62677ce`, whose dev cases took the plugin from a build's config, every case passed.
+- 255 written to each ICO entry's reserved byte: only *is an icon file of three frames, 16, 32 and 48 px square, each 32-bit* fails. At `62677ce`, which read neither byte 2 nor byte 3 of an entry, every case passed.
+- `help.html`'s wordmark given the class `brand`: only *help.html's wordmark has the logo as its first child* fails, finding no wordmark. At `62677ce` the page dropped out of the cases and every case passed.
+
+In `wordmark-logo.test.ts`, which runs each case on `about.html`'s header and on the mounted app's:
+
+- The wordmark's row reversed: only the six *sits left of the word and centred on it* cases fail.
+- The logo aligned to the bottom of the line: the same six fail, and no other.
+- The logo made 34 px square by a style rule: only the six *header is as tall with the logo as without it* cases fail.
+- A `grayscale` filter on the logo in Terminal: only the two *its own colours in every style and theme* cases fail.
+- The logo given `alt="logo"` in `about.html`: only *leaves the link's accessible name the word alone* fails.
+- The logo's `width` and `height` taken out of `about.html`: *takes its place before the logo has loaded* fails, and so do `about.html`'s three header-height cases.
+- The 30rem rule taken out: only the two *hides … at the phone breakpoint* cases fail.
+
+In `edge-spacing.test.ts`, the logo given `margin-left: -14px` in `src/style.css` fails only *at 1600 × 1000*, naming the logo 2 px from the window's left; the logo hidden at every width fails the same case on its precondition.
+
+##### WHAT THIS DID NOT CLOSE
+
+- No browser tab, bookmark or iOS home screen was looked at, and nothing checks which icon a browser picks.
+- The branch review ran three gates at `ec92338` that this branch had not. The Firefox tier, `pnpm run test:firefox`, fails 52 tests in 18 files, and the same 52 by name on `a8033d9`, so the branch adds no Firefox failure. `check-slow.sh` is green. CI's `test:coverage` passed, with lines at 99.43%. The Firefox tier runs only locally: `.forgejo/workflows/ci.yml` has no Firefox job.
+- Not run: `cargo llvm-cov`, and a Docker image build; and after any of the four rebases, the Firefox tier, the whole Chromium tier, `test:coverage` and `check-slow.sh`. The `node:26-slim` check stands in for the image's web stage only as far as loading resvg.
+- The app's header is one row taller than on `main` in the two 26 px bands per style above. Only the Explorer layout was swept; another layout's controls would put its bands elsewhere.
+- The logo's colours are held by computed style, a filter, blend or opacity on it or an ancestor; nothing compares its drawn pixels.
+
+##### VERIFICATION
+
+The branch's first eight commits, to `b9a1118`, were made on `a8033d9` and rebased onto `9e7c493` (#214), all fifteen, to `c7cf5cd`, then onto `19d36d4` (#216), those fifteen with this entry's two updates after them onto `b72c2c8` (#217), and those fifteen with its three updates after them onto `160c635` (#222), each time with only this file in conflict. This entry names those commits, and the gates, breaks, sweeps and reviews run on them before a rebase, by the commits the last rebase made of them. The gates at `b9a1118`, at `9082b15` and at `a0d4fd3` ran after the first rebase, on `9e7c493`.
+
+**The gates at `45b0816`**, each exit 0: `scripts/check-all.sh`, "all configs green — base, LLVM and browser", with `TREE_SITTER` naming the pinned 0.25.10, since a worktree has no `.tools/` of its own; `check-licences.sh`, `--self-test` then the check, with `third-party-licences.json` unchanged; the node tier; the Chromium tier, `pnpm run test:browser`; and `pnpm run build:app`, after which `dist/` holds `favicon.ico`, `favicon.svg` (the same bytes as `public/favicon.svg`) and `apple-touch-icon.png`, and each of the five built pages holds the three links and the logo. The pre-commit hook passed on `7d28434` and on `45b0816`, each hook Passed or, with no files of its own, Skipped. `check-all.sh` also passed at `7d28434`. The wasm packages and bindings were built in the worktree from `a8033d9`'s crates before any of these ran.
+
+**The gates at `42376af`**, each exit 0: `scripts/check-all.sh`, "all configs green — base, LLVM and browser", with `TREE_SITTER` as above; and `edge-spacing.test.ts`, the one browser file these commits touch, in Chromium and in Firefox. The pre-commit hook passed on `d36c927`, `c3dd4c0`, `c427678` and `42376af`.
+
+**The gates at `b9a1118`**, after the first rebase, its `web/` the same as `42376af`'s, each exit 0: `scripts/check-all.sh`, "all configs green — base, LLVM and browser", with `TREE_SITTER` as above; `pre-commit run --from-ref origin/main --to-ref HEAD`, each hook Passed or Skipped; the node tier; `pnpm run build:app`, with `dist/` as at `45b0816`; and in Chromium `wordmark-logo.test.ts`, `edge-spacing.test.ts` and, since the branch changes the tests' `harness.ts`, the four browser files #214 changed: `clif-pane.test.ts`, `mc-panel-layout.test.ts`, `rxm-pane.test.ts` and `state-diagram.test.ts`.
+
+**The gates at `9082b15`**, each exit 0: `edge-spacing.test.ts` in Chromium, and the node tier, whose `browser-timeout-invariants.test.ts` reads the browser test files. The pre-commit hook passed on `9082b15`.
+
+**The whole-branch review at `62677ce`**, of the ten commits to it, run on `9e7c493` before the second rebase, found no defect in what ships, and seven findings. The pull request's draft named two commits by their SHAs from before the first rebase, and its *Not run* line was shorter than this entry's. The dev cases took the plugin from a build's config. Nothing read an ICO entry's colour count or reserved byte. A page without a wordmark dropped out of the logo cases. This entry's count table held a count no sentence used, and called the 136 px pin the header's top where it is the header's height. A comment in `favicons.test.ts` held measurements, and two comment lines in `edge-spacing.test.ts` ran past 120 columns. `9fccc16`, `57f00a8`, `29ffd8f` and `a0d4fd3` fix the tests and comments, `c7cf5cd` the entry, and the pull request's draft was corrected outside the branch.
+
+**The gates at `a0d4fd3`**, each exit 0: `scripts/check-all.sh`, "all configs green — base, LLVM and browser", with `TREE_SITTER` as above; the node tier; and `edge-spacing.test.ts` in Chromium. The pre-commit hook passed on `9fccc16`, `57f00a8`, `29ffd8f` and `a0d4fd3`.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, `web/` ones from `web/`.
+
+| Value | What | Produced by |
+|---|---|---|
+| 15 | the commits `160c635..c7cf5cd` | `git rev-list --count 160c635..c7cf5cd` |
+| 2.6.2; MPL-2.0 | `@resvg/resvg-js`'s latest release and its licence, 2026-11-28 | `pnpm view @resvg/resvg-js version license` |
+| 3 icons | `dist/favicon.ico` | `pnpm run build:app && file dist/favicon.ico` |
+| 180 x 180 | `dist/apple-touch-icon.png` | `file dist/apple-touch-icon.png`, after the build |
+| 140; 20 | the Apple art's width, and its inset from each edge | `node -e 'const a = Math.round(180 * 0.78); console.log(a, (180 - a) / 2)'` |
+| 16.3% to 24.5%; 1.17% to 1.78%; 3 of 256, against 2 | each icon's share of pixels in the ribbon's red, and in the shadow's, at `a0d4fd3`; the 16 px frame's shadow pixels, and the least its bound allows | `node ~/.local/state/agents/redextape/favicon/measure-shares.mjs web/favicons.ts web/public/favicon.svg`, which counts them as `favicons.test.ts` does |
+| linux x64, Node 26.13.1 | where resvg-js loaded and drew | in `node:26-slim` (`sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5`), with `web/package.json` and `web/pnpm-lock.yaml` copied in: `npm install -g pnpm@11.20.0 && pnpm install --frozen-lockfile && node -e '…'`, the script requiring `@resvg/resvg-js`, drawing an 8 px SVG and printing `process.platform`, `process.arch` and `process.versions.node` |
+| 9; 23; 22 | `favicons.test.ts`'s cases at `45b0816`, at `42376af` and at `a0d4fd3`, each passing | `pnpm exec vitest run --project node tests/node/favicons.test.ts` |
+| 18 | `wordmark-logo.test.ts`'s cases, each passing | `pnpm exec vitest run --project browser tests/browser/wordmark-logo.test.ts` |
+| 91 files, 1,681 tests; 1,696; 1,695 | the node tier at `45b0816`, its tests at `b9a1118` and at `9082b15`, and at `a0d4fd3`, passing | `pnpm run test:node` |
+| 54 | `edge-spacing.test.ts`'s cases at `42376af`, each passing in Chromium and in Firefox, and at `9082b15` and `a0d4fd3` in Chromium | `pnpm exec vitest run --project browser tests/browser/edge-spacing.test.ts`, then `REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox tests/browser/edge-spacing.test.ts` |
+| 52 in 18 files; 52 | the Firefox tier's failing tests at `ec92338`, and the same 18 files' failing tests on `a8033d9`, by the same names | `pnpm run test:firefox`, on the branch, and on `a8033d9` in a scratch worktree with the 18 files named |
+| 99.43 | `test:coverage`'s line coverage over all files at `ec92338`, in % | `pnpm run test:coverage`, under a 16 GB memory cap |
+| 240 files, 2,041 tests and 2 expected to fail | the Chromium tier, passing | `pnpm run test:browser` |
+| 181 and 136; 13.875 and 58.875; 386 and 341 | with the 30rem rule taken out, the header's height in the stage-strip layout at 320 × 400, which the test pins as `main`'s top, the λ view's height there, and the page's height at 320 × 320, each against its pin | `pnpm exec vitest run --project browser tests/browser/inspector-phone.test.ts`, the rule taken out of `src/style.css` and restored from a saved copy after |
+| 26 | the width the logo and its gap add | 22 px of logo and `--space-1`'s 0.25rem at 16 px |
+| the bands above | widths where the header is taller with the logo than without it | `~/.local/state/agents/redextape/favicon/sweep-header-bands.mjs`, a Playwright run against `pnpm exec vite --port 5199` that sets each style and measures `header.bar`'s height with the logo and with it taken out, at 300 to 1920 px in 2 px steps, on the app and the four pages |
+| the Firefox bands above | widths where the header is taller with the logo than without it, in Firefox | `~/.local/state/agents/redextape/favicon/sweep-firefox.mjs`, the same measure in Playwright's Firefox against `pnpm exec vite --port 5199`, at 482 to 1920 px in 2 px steps, on the app and `about.html` |
