@@ -47487,3 +47487,183 @@ The branch's first eight commits, to `b9a1118`, were made on `a8033d9` and rebas
 | 26 | the width the logo and its gap add | 22 px of logo and `--space-1`'s 0.25rem at 16 px |
 | the bands above | widths where the header is taller with the logo than without it | `~/.local/state/agents/redextape/favicon/sweep-header-bands.mjs`, a Playwright run against `pnpm exec vite --port 5199` that sets each style and measures `header.bar`'s height with the logo and with it taken out, at 300 to 1920 px in 2 px steps, on the app and the four pages |
 | the Firefox bands above | widths where the header is taller with the logo than without it, in Firefox | `~/.local/state/agents/redextape/favicon/sweep-firefox.mjs`, the same measure in Playwright's Firefox against `pnpm exec vite --port 5199`, at 482 to 1920 px in 2 px steps, on the app and `about.html` |
+
+#### EACH λ ROW TELLS A SCREEN READER ITS PLACE AMONG ITS SIBLINGS, share SAYS IN THE LIVE REGION THAT A LINK IS LONG, THE clif VIEW'S TWO RETRY BUTTONS ARE NAMED APART, AND THE HEADER'S AND EACH VIEW'S POPOVER BUTTONS ARE DISCLOSURES, NOT MENU BUTTONS (2026-11-27 to 29 UTC, branch `a11y-leftovers`, `bb21846..ba66e3a`, 17 commits by `git rev-list --count`, then this entry)
+
+Four accessibility items from one handoff, the λ rows' set counts and `settings`' `aria-haspopup="menu"` among them,
+which earlier entries left open. The first six commits were drafted in a cloud sandbox with no browser, on Node 22, and
+applied here; the four after them answer the two reviews that ran on this machine; `13a2ab8`, `ea8c6af`, `cf4a381` and
+`705d167` are earlier versions of this entry; `9cbcbe2` takes a sentence out of the spec, `ce4ddbc` adds the workspace
+menu's button and `examples` to its amendment, and `ba66e3a` records there Davey's ruling that `settings` is a
+disclosure. Davey ruled on 2026-11-28 on the two questions earlier versions left to him, `settings` and a broken λ
+head's level (*Decisions*).
+
+| Commit | What |
+|---|---|
+| `2adb9cc` | `lambda-layout.ts`'s `treePlaces`: each λ row's `aria-setsize` and `aria-posinset` among its siblings, which `LambdaBody` counts again whenever its lines change |
+| `50151b9` | share's line saying a link is long is said once in the live region, with `notices.announce`, as well as describing the link's field |
+| `bc08cda` | `CLIF_COPY.retryName` and `MC_COPY.retryName`, each Retry's `aria-label` and `title` |
+| `f937730` | `#workspace`, `#examples` and `#settings`, in `index.html` and the browser harness's `SHELL`, and a view's title and `⋯` lose `aria-haspopup` |
+| `1b6d519` | `wireMenu`'s doc names every header popover a disclosure; the clif case with both packages failed holds both Retries drawn |
+| `069a361` | the roadmap only: the sandbox's draft of this entry |
+| `205dd2e` | two `share-popover` browser cases hold the line to the open on show |
+| `5c04597` | a `view-title` case named for what it checks |
+| `9ec2d8f` | a `lambda-body` browser case holds a term drawn over another to being counted by its own rows |
+| `33b5391` | the part 6a spec's §6: a dated amendment, `settings` a disclosure |
+| `13a2ab8` | the roadmap only: an earlier version of this entry |
+| `9cbcbe2` | the amendment's last sentence, which said it closed the question the amendment above it left open, taken out |
+| `ea8c6af` | the roadmap only: a later version of this entry, measured on `9e18a1a` |
+| `cf4a381` | the roadmap only: a later version of this entry, measured on `860571d` |
+| `ce4ddbc` | the amendment names the workspace menu's button and `examples` too, §4.2's markup for `examples` included |
+| `705d167` | the roadmap only: a later version of this entry, counting the commits to `ce4ddbc` |
+| `ba66e3a` | the amendment records Davey's ruling that `settings` is a disclosure, which closes the question the amendment above it left open |
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+On screen, only the two Retry buttons: resting on one shows its name, `Retry loading clif` or `Retry loading machine
+code`. The rest is what the page tells a screen reader, read here from the DOM and from Chrome's accessibility tree.
+
+- **The λ rows' set counts.** Each row's `aria-setsize` and `aria-posinset` count it among its siblings, the rows at
+  its level under the same parent, the parent being the nearest shallower row above it. `treePlaces` keeps a stack of
+  the sets still open and counts the whole list in one pass, since the view draws a window of rows and a set runs on
+  past its edges. Before, every row's set was the whole list: in `g (a b c d) (e f g h)` each row was one of 3, where
+  `g` stands alone and its two arguments are a pair.
+- **share's long-link line.** The link's field takes the focus when the popover shows, before the link is made, and a
+  screen reader reads a field's description as the focus lands; the line saying the link is past 2,000 characters
+  comes with the link. It still describes the field, and is now said once in the live region too. It is said only
+  while that open's field is on show: a link that arrives after share was closed, or opened again, says nothing.
+- **The two Retries.** A clif view with both packages failed shows the listing's notice and the machine code panel's,
+  each with a button reading Retry. Each is now named for what it loads, as its `aria-label` and its `title`.
+- **The disclosures.** `#workspace`, `#examples` and `#settings`, and a view's title and `⋯`, lose
+  `aria-haspopup="menu"` and keep `aria-controls` and `aria-expanded`, as `share` and `about` already did. None of
+  their popovers holds a menu item, and none has arrow keys between its items but a radio group's own.
+
+##### DECISIONS
+
+1. **Each Retry's name starts with the word it shows**, so a spoken "click Retry" still finds it, and **its `title` is
+   its name**, so the name a reader hears is one a sighted user can find on the button. The controls gate holds a
+   control's name to its visible text or its `title`. Chrome makes the `title` each Retry's description too, equal
+   to its name.
+2. **The line is said with `notices.announce`, not `notify`**: a notice would draw again what the popover shows.
+3. **`settings` a disclosure with the other four, by Davey's ruling of 2026-11-28**: #121's fix task 4b kept its
+   `aria-haspopup="menu"` and recorded that as open, and its popover holds selects, a checkbox and a button, with no
+   menu item and no arrow keys between them. The part 6a spec's §6 amendment records the ruling, which closes that
+   question.
+4. **A broken λ head's level waits for Plan 7 part 7**, the accessibility pass, by Davey's ruling of 2026-11-28:
+   `aria-level` does not change here. In the code layout a broken head's body and its application's arguments are
+   siblings, as their `aria-level`s make them: in `(\x. x x x x) y` at width 8, the body's head `x` is 1 of 2 and `y` 2
+   of 2 (`lambda-layout.test.ts`'s broken-head case), and the counts follow the levels.
+
+##### HOW EACH WAS SEEN TO FAIL
+
+Each sabotage ran with `ba66e3a` checked out: the file copied, broken as the row says, the row's tests run, the file
+restored from the copy and `cmp` found equal. The node rows ran `lambda-layout`, `mc-view`, `app-header` and `harness`;
+the browser rows ran in Chromium.
+
+| Sabotage | Tests run | Failed |
+|---|---|---|
+| `treePlaces` giving every row the whole list, as `main` counted | the node files | 6 of 62: every `treePlaces` case but *has nothing to say of no rows* |
+| `treePlaces` finding a row's set by its level alone, closing none | the node files | 3 of 62: a new set under each parent, the nearest shallower parent, and the sweep |
+| the outline's arguments two levels down | the node files | 3 of 62: two `outlineLines` cases and the sweep, which holds no row more than one level past the row above |
+| the machine code Retry named `Retry` | the node files | 1 of 62: `mc-view`'s naming case |
+| the clif Retry named `Load clif again` | the node files | 1 of 62: the same case |
+| `aria-haspopup="menu"` back on `index.html`'s `#settings` | the node files | 2 of 62: `app-header`'s popover-button case and `harness`'s `SHELL` against `index.html` |
+| `aria-controls` off `index.html`'s `#examples` | the node files | 2 of 62: the same two |
+| `LambdaBody`'s rows given `main`'s counts | `lambda-body` | 4 of 43: the code, outline, 400-argument and drawn-over cases |
+| `LambdaBody` counting its first tree's rows only | `lambda-body` | 1 of 43: the drawn-over case |
+| share's `announce` call removed | `share-popover` | 2 of 15: the length-line case and the opened-again case |
+| share's guard removed | `share-popover` | 2 of 15: the opened-again case and the closed case |
+| the guard's `input.isConnected` dropped | `share-popover` | 1 of 15: the opened-again case |
+| the guard's `:popover-open` dropped | `share-popover` | 1 of 15: the closed case |
+| `main.ts` wiring `announce` to `notices.notify` | `share-popover` | 1 of 15: the length-line case, at "not drawn as a notice" |
+| the clif Retry's `aria-label` and `title` removed | `clif-pane` | 2 of 6: the load-failed case and the both-failed case |
+| the clif Retry's `title` alone removed | `clif-pane` | 2 of 6: the same two |
+| the machine code Retry's `aria-label` removed | `clif-pane`, `mc-pane` | 2 of 18: the both-failed case and `mc-pane`'s Retry case |
+| `aria-haspopup` back on a view's title | `view-header`, `view-title` | 2 of 13: one case in each |
+| `aria-haspopup` back on `⋯` | `view-menu` | 1 of 16: the `⋯` disclosure case |
+| `aria-haspopup="menu"` back on `SHELL`'s `#settings` | `about-menu`, `harness` | 2 of 23: `about-menu`'s every-popover-button case and `harness`'s `SHELL` case |
+
+##### THE REVIEWS
+
+Both reviews ran on `ecc014c`, before the branch moved onto `9e18a1a` (#210), then `860571d` (#209), then `bb21846`
+(#220). Each move left every commit's message and every code commit's changed lines as they were, and the lines each
+roadmap commit adds to this entry. The third met #220's favicon lines in `web/index.html` and the browser harness's
+`SHELL` at `f937730`, where the logo #220 puts in the wordmark sits on the line beside `#workspace`'s, and kept both.
+The sabotages above and *Verification* ran after the third.
+
+- **The first review** read the sandbox's six commits, `2adb9cc` to `069a361`, and ran them on this machine. It
+  found the code sound, with no Critical and no Important finding and three Minor: nothing held share's guard, as a
+  sabotage removing it left every `share-popover` case passing (answered by `205dd2e`); a `view-title` case was
+  still named "a menu" (`5c04597`); and the sandbox's draft entry said that no browser case had run or could be
+  sabotaged.
+- **The whole-branch review** read the commits to `5c04597` and found them ready after two Minors: nothing held a
+  body's counts to being made again when its lines change, as a sabotage keeping the first tree's counts left every
+  λ browser case passing (answered by `9ec2d8f`); and the part 6a spec's §6 still said `settings` keeps
+  `aria-haspopup="menu"`, while `wireMenu`'s doc cites §6 (answered by `33b5391`). It checked in the app, on
+  `fact(4)` in the code layout, that every drawn row's counts equal a count by hand from the rows' levels and that
+  Chrome's tree gives each row the DOM's level; that share in the app says the line once for each open and draws no
+  notice; that nothing in `web/src`, the CSS or a test selector reads `aria-haspopup`; and that `wireMenu`'s doc
+  holds for each of its 5 callers.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A broken λ head's level**, which waits for Plan 7 part 7 (decision 4).
+- **Not heard: a screen reader.** What one says for the λ rows, for share's line in the live region and as the field's
+  description, and for a Retry whose description repeats its name, was read from the DOM and Chrome's tree (which gives
+  the λ rows' level, not their set counts), not heard.
+- **The header's popovers are still called menus** in the app's words and class names (the workspace menu,
+  `.header-menu`): only the ARIA claim changed.
+- **The handoff's other leftovers stay open**: a λ mark said on its first row only, a count hidden when it has no
+  room, Chromium's empty width box, the term map's clickable `role="img"`, a clamp notice said three times, and
+  Plan 7 part 7.
+- **`069a361`'s, `13a2ab8`'s, `ea8c6af`'s, `cf4a381`'s and `705d167`'s bodies** describe earlier versions of this entry,
+  which no longer stand, and the last four name commits of this branch by hashes it no longer has. Commits are not
+  rewritten, so a squash message should not carry them.
+- **The sandbox's open questions.** The broken λ head is above. Its `share-link.test.ts` failures under Node 22 do not
+  reproduce here, where the node tier passes under Node 26.13.1. The Chromium browser tier, `test:coverage` and the lua
+  scan, which it could not run, ran here, and so did Firefox, which it asked for with Chromium, where two cases of
+  `main`'s fail (*Verification*).
+
+##### VERIFICATION
+
+On this machine: Node 26.13.1, pnpm 11.20.0, vitest 4.1.12, Google Chrome 158.0.8127.88, Firefox 157.0 (Playwright's
+build 1555), and rustc 1.100.0 for the bindings `pnpm run typecheck` builds. Every wasm package the web job builds,
+`pkg-llvm` among them, was built from this worktree, whose `crates/` are `bb21846`'s. Browser runs held the machine's
+browser lock, `test:coverage` and `typecheck` its heavy-build lock too, and every suite ran in a systemd scope with
+`MemoryMax=16G`.
+
+| Run, with `ba66e3a` checked out, from `web/` | Result |
+|---|---|
+| `pnpm run test:coverage`, CI's web gate: the node tier, the Chromium tier and the coverage floors | exit 0; 333 files; 3873 tests passed and 2 expected to fail; statements 98.2%, branches 92.64%, functions 98.8%, lines 99.46%, above CI's floors of 95, 89, 97 and 97 |
+| `pnpm exec vitest run --project node` | 92 files and 1791 tests passed |
+| `REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox` and the ten browser files this branch adds or changes, `pnpm test:firefox`'s project, which CI does not run | exit 1; 8 of the 10 files and 166 tests passed and 2 skipped; 2 tests failed, `app.test.ts`'s *a step that loops in its own state still releases a source-originated link's hold on the table* (465047.65625 where 465048.375 was expected) and `lambda-body.test.ts`'s *lets a scroll take control when a paint that resized nothing comes before its event* (a scroll of 200.35000610351562 where 200 was expected). Both are `main`'s: run again with `bb21846`'s `web/` swapped in, the two files failed the same two cases at the same values |
+| `pnpm run typecheck`; `pnpm run build:app` | exit 0 each |
+| `pnpm exec biome ci --error-on-warnings` | exit 0, 503 files |
+| the eight scans, text-bytes, citations, attributions, doc-figures, shared-docs, colours, grammar-wasm and lua, each `--self-test` then the scan; `check-comments.mjs --self-test`, then `--base bb21846`; `check-licences.sh` and `check-licence-editions.sh`, each `--self-test` then the check | exit 0 each, with `ba66e3a` checked out and again on the tree that holds this entry |
+
+**Not run:** the Rust jobs, `cargo llvm-cov` and `check-slow.sh`, as no file under `crates/` changes; a screen reader.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root, or from `web/` where
+they start with `pnpm`, with `ba66e3a` checked out. A long command's output went to a file, `$LOG`, which the row's
+filter read.
+
+| Value | What | Produced by |
+|---|---|---|
+| 17: `2adb9cc`, `50151b9`, `bc08cda`, `f937730`, `1b6d519`, `069a361`, `205dd2e`, `5c04597`, `9ec2d8f`, `33b5391`, `13a2ab8`, `9cbcbe2`, `ea8c6af`, `cf4a381`, `ce4ddbc`, `705d167`, `ba66e3a` | the commits on `bb21846` up to the last before this entry, oldest first | `git rev-list --count bb21846..ba66e3a; git log --reverse --format=%h bb21846..ba66e3a` |
+| 6; 2; 2; 7 | the sandbox's commits, `2adb9cc` to `069a361`; the first fix round's; the second's; the earlier versions of this entry and the three edits to the spec's amendment | `git rev-list --count bb21846..069a361; git rev-list --count 069a361..5c04597; git rev-list --count 5c04597..33b5391; git rev-list --count 33b5391..ba66e3a` |
+| 2026-11-27 to 29 | the commits' author dates, UTC | `TZ=UTC git log --format=%ad --date=format-local:%F bb21846..ba66e3a \| sort -u` |
+| 26.13.1; 11.20.0; 4.1.12; 158.0.8127.88; 1.100.0 | Node; pnpm; vitest; Chrome; rustc | `node --version; pnpm --version; pnpm exec vitest --version; google-chrome-stable --version; rustc --version` |
+| 157.0, 1555 | Firefox, and Playwright's build of it | the `firefox` entry of the `browsers.json` in `node_modules/.pnpm/playwright-core@1.64.1/node_modules/playwright-core/` |
+| 0 | lines of `git diff --stat` under `crates/` | `git diff --stat bb21846 ba66e3a -- crates \| wc -l` |
+| 3, 3, 3; 1, 2, 2 | `aria-setsize` of `g (a b c d) (e f g h)`'s three rows at width 12, with `main`'s counts and with the branch's | the sabotage table's `main`'s-counts row, `grep -m1 AssertionError $LOG` |
+| 2,000 | the length past which share says a link is long | `grep -n 'LONG_LINK =' web/src/share-popover.ts` |
+| 1 of 2; 2 of 2; width 8 | `(\x. x x x x) y`'s body head and `y`, and the width the case lays it out at | `grep -n "x x x x) y', 8" web/tests/node/lambda-layout.test.ts`, then `pnpm exec vitest run --project node tests/node/lambda-layout.test.ts -t 'broken head'`, passed |
+| each *Failed* count and its total | the sabotage table | each row's file copied and broken as the row says; `pnpm exec vitest run --project node tests/node/lambda-layout.test.ts tests/node/mc-view.test.ts tests/node/app-header.test.ts tests/node/harness.test.ts` for a node row, `--project browser` and the row's files for a browser row, and both projects for `SHELL`'s row; its `Tests` line and its `FAIL` lines; the file restored from the copy, `cmp` |
+| 62 | the node files' tests, all passed | the node row's command above with nothing broken, its `Tests` line |
+| 5 | `wireMenu`'s callers | `git grep -n 'wireMenu(' ba66e3a -- web/src/main.ts \| wc -l` |
+| exit 0; 333; 3873 and 2; 98.2, 92.64, 98.8, 99.46 | `test:coverage`: its exit; files; tests passed and expected to fail; statements, branches, functions and lines covered | `pnpm run test:coverage > $LOG 2>&1; echo $?`, then `grep -E 'Test Files\|Tests \|^(Statements\|Branches\|Functions\|Lines)' $LOG` |
+| 92, 1791 | the node tier: files and tests, all passed | `pnpm exec vitest run --project node`, its `Test Files` and `Tests` lines |
+| exit 1; 8 of 10; 166, 2 skipped, 2 failed | the Firefox run: its exit; files passed; tests | `REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox` and the ten files, its `Test Files`, `Tests` and `FAIL` lines |
+| 2 failed, 86 passed; 2 failed, 88 passed | `app.test.ts` and `lambda-body.test.ts` in Firefox with `bb21846`'s `web/`, then with the branch's | the branch's changed files under `web/` copied, each replaced by `git show bb21846:<file>`, `git diff --stat bb21846 -- web` empty; the two files run in Firefox, their `Tests` and `AssertionError` lines; each file restored from its copy, `cmp`; the two files run again on the branch |
+| 503 | the files `biome ci` checked | `pnpm exec biome ci --error-on-warnings`, its `Checked` line |
+| 95, 89, 97, 97 | CI's coverage floors for statements, branches, functions and lines | `grep -n 'thresholds' web/vite.config.ts` |
