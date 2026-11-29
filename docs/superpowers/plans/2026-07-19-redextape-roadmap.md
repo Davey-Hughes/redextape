@@ -47879,3 +47879,218 @@ MemoryMax=16G -p MemorySwapMax=0 --`.
 | exit 0; 35, 0 | `check-slow.sh`; its tests passed and failed | `cap scripts/check-slow.sh`, its exit and its last line, *slow tier green*; the `N passed; M failed` of each `test result` line it prints, summed |
 | 90% | CI's coverage floor | `rg -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
 | 22; 21 | `check-comments.mjs`'s areas, and the files it read as changed | `node scripts/check-comments.mjs --base e37dd99 \| tail -2` |
+
+#### THE RXM REGISTERS WIDEN TO THE ROOM THE RUN'S WIDEST VALUE HAS NEEDED, SO ONE IS CUT ONLY WHERE ITS PANEL IS NARROWER THAN ITS ROW, AND THE CLIF VALUES KEEP A 20-DIGIT WORD'S ROOM FROM THE RUN'S FIRST STEP; A CALL STACK OR HEAP LINE TOO LONG FOR ITS PANEL GOES ON BELOW, INDENTED; AND CLIF'S VALUES COLUMN IS AS WIDE AS ITS CALL STACK'S AND ITS HEAP'S (2026-11-27 to 29, branch `squeezed-values`, `a471bda..11f1293`, 20 commits, plus this entry)
+
+The user, on 2026-11-23, after trying #194's tooltips: "the tooltip is fine, but ideally we should avoid squeezing
+numbers when there's actually space". Their screenshot was an rxm registers panel about 350 px wide that cut `rr` to
+`4790016…` with room beside and below it, and their rule of 2026-11-17 held over every choice: "I don't want anything
+like this that shifts the page unexpectedly". The first seven commits were drafted in a cloud sandbox with Node 22 and
+no browser and applied unchanged on `main` `ecc014c` (#211): `92fafef` makes the change, the five after it amend it, and
+`ef817de` changes only the roadmap. The nine after them were made on this machine, where every browser case ran:
+`52138fb` to `3b96ae4` answer the first review, `f62cd4c` to `5d36233` the review of the whole branch, and `669afe9`
+wrote an earlier text of this entry. The branch was then rebased onto `main` `9e7c493` (#214), where the commits that
+changed `app-header.test.ts` conflicted, and each took main's help string with its own sentence after "rests on it.",
+re-wrapped under 120 columns, which left `c6e6cdd`'s re-wrap nothing to change in that file. After that rebase,
+`bce73b4` builds #214's machine code case of a run's end at 760 px, `1ccd00c` wrote an earlier text of this entry,
+`8cea668` re-wraps two comments of the browser tests, and `11f1293` wrote this entry's previous text. The branch was
+then rebased onto `main` `a471bda` (#219), where only the roadmap conflicted, rebuilt as main's file and this entry;
+outside the roadmap that rebase changed only what `main` changed since `9e7c493`. This entry names the commits made
+before that last rebase, and the reviews and sabotages run on them, by the commits it made of them.
+
+##### WHAT THE USER CHOSE
+
+On 2026-11-27 the user answered the sandbox's questions "1a 2a 3b 4a 5b 6a" and then "7a 8a", and on 2026-11-28
+confirmed those lettered answers as his: a room that only grows; forgotten at a new program, a recompile or a new clif
+listing, and kept across a rewind and a step back; the call stack and the heap as well as the values; the ellipsis and
+the tooltip kept where a panel is narrower than one value; clif's values column widened in this change; the downloads
+its counts needed; frames and heap lines that go on below, indented, a frame moving only at a call or a return and a
+heap line growing once per crossing; and clif's values column 14.75rem, as wide as its call stack's and its heap's, so a
+clif view beside the source in a 1280 px window is medium.
+
+The first review's drive found the clif room growing partway through every clif run, and the values grid dropping to one
+track at that step. On 2026-11-28 the user ruled that the clif values keep a 20-digit word's room from the run's first
+step, which ends in the same layout with no move during the run, and that the rxm registers keep the room that grows
+(`52138fb`). He accepted as it is that a step back after a jump to the end can move cells (*What this did not close*).
+The design, `docs/superpowers/specs/2026-11-27-squeezed-values-design.md`, lists the choices, the rulings, what was
+counted before choosing and its *As built*.
+
+##### WHAT THE BRANCH DOES
+
+- **The values' room** (`machine-panels.ts`'s `rowRoom` and `valuesRoom`): a row needs its name's column, at least 4ch,
+  the 1ch gap and its word, counted in ch from the text alone, so no step measures anything. The room is written as
+  `--values-room` on the panel's body, and each track of `.rxm-register-list` is
+  `min(100%, max(14ch, room + 0.5rem + 1px))`, the room with the row's padding and a pixel, so the grid has as many
+  tracks as fit the room, and a panel narrower than one row has one track as wide as itself, where the ellipsis and the
+  tooltip stay. The result's row, which spans every track and wraps, is left out.
+- **The rxm registers' room only grows.** The panel writes the most any row has needed, only when it grows, and forgets
+  it at `RxmPane.setProgram`, which a new program and a recompile reach; a rewind and a step back keep it.
+- **The clif values' room is fixed.** `ClifPane` makes its values panel with `WORD_ROOM`, `NAME_CH` + 1 + 20 = 25ch, the
+  row of a 20-digit word under a 4ch name, written once when the panel is made and changed by nothing after, so no value
+  moves the grid's tracks during a run or at a new listing.
+- **The call stack and the heap** break a line at a space where they can and anywhere in a word too long for a line,
+  every line after the first 2ch in, and nothing in them is cut, so `cut-text.ts` no longer watches them.
+- **A heap line keeps its longest text** (`lineRoom`), by its lead, laid out hidden in the same cell of a one-cell grid
+  as its own text, so a step that names its cell with fewer registers moves nothing under it. The kept text reaches
+  `--line-room` through `cssString`, which escapes a quote, a backslash and each control character, so it reads back as
+  itself. The heap forgets at `setProgram` in both views.
+- **A clif frame's pc is as wide as the listing's widest label** (`clif-view.ts`'s `widestPc`, written as `--ret-room`
+  at `setProgram`): the running frame's pc changes at each step, and a frame that wraps would otherwise move the stack's
+  lines between calls.
+- **clif's values column is 14.75rem**, as its call stack's and heap's are: the row is wide from 724 px and medium from
+  480 px, and wide from 905 px under a 20 px root.
+- **Help:** `web/help.html` says which view does which, in its paragraph on the tooltips of the TM, rxm and clif views.
+
+##### THE TESTS
+
+- **Node:** `machine-room.test.ts`, new, holds the room's arithmetic, the room that grows, the result's row left out,
+  the forgetting, the heap lines' room, and the stylesheet's name width, gap, padding, hidden copy and pc box against
+  what the code counts; `clif-view.test.ts` holds `widestPc`, `machine-row.test.ts` the clif thresholds and
+  `app-header.test.ts` the help's words.
+- **Browser:** `machine-room.test.ts`, new, 13 cases: each view's width swept, value 0 whole wherever the panel fits its
+  row and cut only where it does not; the rxm grid moving no cell at a step back, an empty frame or the longer value
+  again, leaving the result's row out and forgetting at a new program; the clif grid keeping its tracks from the first
+  step and at a new listing, and a 20-digit word and `rr` whole at the row's least wide width; frames and heap lines
+  going on below, indented, with nothing cut; a heap line as tall as its longest text until a new program; its kept text
+  reading back as itself; and a clif stack whose lines keep their places when the pc label changes width. The cases that
+  need a width where the room moves something find it with a view of their own at each width.
+  `machine-room-scrollbars.test.ts`, new, runs the sweep with classic scroll bars in the `browser-scrollbars` project.
+- **Browser cases changed:** `cut-text.test.ts` cuts its values at 170 px and no longer holds frames or heap lines;
+  `cut-text-app.test.ts`'s clif case draws the page 520 px wide, where the clif view cuts the listing's longest rows,
+  while its other cases keep 760 px, and reads only rows with text; `result-app.test.ts` holds rxm's `rr` whole at the
+  step before the end and clif's `rr` on its result's line; `machine-row.test.ts`, `machine-row-app.test.ts`,
+  `machine-panel-headers.test.ts` and `machine-views.ts` take the new clif column; and `mc-panel-layout.test.ts` builds
+  the machine code panel's place in a view wide enough for the clif row's wide arrangement, #214's case of a run's end
+  among them (`bce73b4`).
+
+##### THE SABOTAGES
+
+Each on a saved copy of the file it broke, restored from the copy and compared with `cmp`, its browser files run in
+Chromium; the whole-branch review's first at `3b96ae4`, the two marked at `f62cd4c`, and the last at `bce73b4`, and all
+thirteen again at `11f1293` on `main` `a471bda`, where each failed at the check the table names. A case stops at its
+first failed check, so the checks after it are not shown by that sabotage.
+
+| Sabotage | What failed |
+|---|---|
+| each track without `--values-room` | `result-app.test.ts`'s *the value at the step before*, and cases of `machine-room.test.ts` |
+| clif's values column back to 7.375rem | browser cases of the clif row's arrangement |
+| clif without `WORD_ROOM` | the clif room case, *at 220 px, the cells, nine digits* |
+| the room taken from each frame alone, not kept | *the tracks, a step back* |
+| the result's row counted | *the tracks, the result drawn* |
+| `RxmPane.setProgram` without the registers' `forget`, at `f62cd4c` | *the tracks, a new program drawn* |
+| `ClifPane.setProgram` without the heap's `forget`, at `f62cd4c` | *the line, a new program*, in the clif view |
+| frames and heap lines back to one line and an ellipsis | the line cases, at *over more than one line* |
+| no `--line-room` | *the line, fewer names*, and *the kept text* |
+| `--line-room` written with `JSON.stringify` | *the kept text* |
+| no `--ret-room` | the clif stack case, *at 60 px, each frame's top and height* |
+| `.clif-cell` not watched | `cut-text-app.test.ts`'s clif case, *the row*, its title empty |
+| the machine code panel following only the instruction about to run, as before #214, at `bce73b4` | `mc-panel-layout.test.ts`'s case of a run's end, at 760 px, *rows of the instruction the run ended at in the box* |
+
+The first review, at `ef817de`, ran three of the sandbox's node sabotages again, a row's name counted without its 4ch
+least width, `forget` keeping the room, and `widestPc` reading a row fewer and a column short, and each failed the node
+file; the one the sandbox found failing no node case, clif's values column back to 7.375rem, failed no node case there
+either.
+
+##### THE REVIEWS
+
+- **A first review**, at `ef817de`, found the change working in Chromium in the app but not ready, as cases of its own
+  failed: `cut-text-app.test.ts`'s clif case found no listing row cut at 760 px (I1), and `machine-room.test.ts`'s
+  heap-line case, in both views, asked whether the line's text span was whole, which the line's hanging indent draws 2ch
+  left of (I2). It found the clif values grid dropping to one track partway through every clif run it drove, which the
+  user had not been shown (I3). Its Minor findings: the roadmap's figures and its "NOT RUN" text (M1, M2), `--line-room`
+  written as a JSON string (M3), and a step back after a jump to the end moving cells (M4). `3b96ae4` answers I1,
+  `4e088db` I2, `52138fb` I3 as the user ruled, and `b9b584c` M3; M4 the user accepted.
+- **A review of the whole branch**, at `3b96ae4`, found it ready after minors, with no defect in the product code. It
+  drove the app on the branch and on `main`: the rxm and clif views of fact(12), fact, map-fold and countdown in 1000
+  and 1600 px windows, in Chromium and in Firefox, and of map-fold and countdown at 800 and 900 px in Chromium, every
+  step forward and two back. Nothing outside the panels moved that `main` does not move at the same step, no value,
+  frame or heap line was cut, and the one cell move `main` lacks is the designed step of the room that grows, in
+  fact(12)'s rxm view at 1600 px. Its Minor findings, fixed in `f62cd4c`, `22ebb91`, `b1c53ff` and `5d36233`: two
+  helpers of `machine-room.test.ts` reset the room with `forget`, so a pane that kept its room failed at their
+  precondition and never reached the checks written for it (F2); the design's "(the rulings below)" for rulings above
+  (F3); a line break left in `cut-text-app.test.ts`'s header (F4); and the stylesheet's heading on the tracks, which
+  named the rxm rule only (F5). Its one Important finding was for the rebase: on a tree merged with #214's branch,
+  `app-header.test.ts` needs both branches' help sentences (F1), which the rebase gives it.
+- **After the rebase onto `9e7c493`**, #214's changes to `clif-pane.ts` and `rxm-pane.ts` were read against the room
+  code: #214 changes what the listings and the machine code panel follow at a run's end, and draws the values, the call
+  stack and the heap as before, which are what this branch changes. Its new case of a run's end in
+  `mc-panel-layout.test.ts` was built 634 px wide, where this branch's clif row is medium and its heap has a region of
+  its own, a boundary the case does not list; `bce73b4` builds it at 760 px, where the row is one region.
+- **After the rebase onto `a471bda`**, what `main` changed since `9e7c493` in the files this branch changes or mounts
+  was read against the room code: #218's names for the two Retries in `clif-pane.ts` and `clif-view.ts` and its header
+  cases in `app-header.test.ts`, #220's logo in the header and `style.css`, #222's move items in `layout.ts` and
+  `pane-host.ts` and its move keys in the help, and #216's `llvm-view.ts`, which nothing in the app imports yet. None of
+  it draws the values, the call stack or the heap, and the clif row's thresholds, its arrangement beside the source in a
+  1280 px window and the help's words hold in the runs under *Verification*, so nothing in the branch's code, its tests
+  or the help changed.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The room counts the frames the view draws.** A value at a step that a jump to the end or a play faster than the
+  screen passed over widens the rxm tracks at the step back that first draws it, as it would have at the step where it
+  was done; a heap line likewise. Counting every recorded frame would have the panes read the recording. The user
+  accepted it as it is.
+- **A clif row wider than 25ch**, a 20-digit word with registers after it, can be cut where the grid has more than one
+  track. At the row's least wide width the 14.75rem column holds a 20-digit word and `rr` whole, which a browser case
+  holds, and the drive cut no value; no case holds a longer row.
+- **A heap line keeps its longest text by length**, not by the lines it takes. The line is as tall as the taller of its
+  own text and the kept one, so a later text with fewer characters that breaks into more lines grows the line at its
+  step and shrinks it at the step back.
+- **In 800 and 900 px windows** the page shifts where the step text gains a digit, on `main` as on the branch at the
+  same steps: map-fold's rxm view at step 10, its controls at 800 px and its listing and registers at 900 px, and the
+  clif listing and everything under it at step 100 at 800 px. These are the page-shift sweep's, not this change's.
+- **Not seen in the app:** a heap line that goes on below, as no example's heap line is cut on `main` at the drive's
+  widths; the browser cases hold it.
+- **`whole`**, in `machine-views.ts`, reads a box with no text as cut, as its Range has no box. `cut-text-app.test.ts`'s
+  clif case leaves empty cells out; the helper's other callers were not looked at for it.
+- **The sandbox's questions.** Its browser tier, and a look at fact(12) and at a clif view beside the source: run and
+  driven here (*The reviews*). The Stage's one clif view in a 1024 px window, which it expected wide:
+  `machine-row-app.test.ts` holds it wide, and passes in Chromium and in Firefox. A cut clif row in
+  `cut-text-app.test.ts` at 760 px: there was none, and the case draws its page 520 px wide. `test:coverage` on this
+  machine, under Node 26: *Verification*. Its question on branches in flight: #214, which is in the `main` this branch
+  is rebased on.
+- **Not run:** `check-slow.sh`, the Rust and LLVM tiers, as no crate changed, the whole Firefox tier, and CI.
+
+##### VERIFICATION
+
+**On the branch at `11f1293`, rebased on `main` `a471bda`**, with every wasm package the web job builds built from it,
+each test run under a 16G memory cap and the shared locks: `pnpm run test:coverage`, exit 0, 336 files, 3902 tests
+passed and 2 expected to fail, statements 98.2%, branches 92.65%, functions 98.8% and lines 99.46%; 9 of the browser
+test files the branch adds or changes, in Firefox, 177 tests passed; `machine-room.test.ts` in Chromium and in Firefox,
+13 of 13; `pnpm run test:node`, 93 files, 1807 tests passed; `pnpm run typecheck` and `pnpm run build:app`, exit 0;
+`biome ci --error-on-warnings`, 506 files; `check-comments.mjs`, its self-test's 224 cases, and `--base a471bda`, 22
+areas within budget and no history and no grown block in 23 changed files; and every hygiene scan and licence check
+`ci.yml` runs, each with its self-test, and `ci-docs-only.sh --self-test`, each exit 0. The pre-commit hook passed on
+each of the 9 commits made here before the first rebase, on the four made after it, and on this entry. A drive of the
+app on the branch and on `main` `a471bda` in a 1600 px window in Chromium, the rxm and clif views of fact(12) and
+countdown, every step forward and two back, found no value, frame or heap line cut on the branch and nothing outside the
+panels moving that `main` does not move at the same step; the one cell move `main` lacks is the designed step of the
+room that grows, in fact(12)'s rxm view. The same drive of map-fold and countdown in 800 and 900 px windows cut nothing
+on the branch, and moved nothing outside the panels that `main` does not move at the same step.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, `D` the
+design's path, the test runs under a 16G cap and the shared locks.
+
+| Value | What | Produced by |
+|---|---|---|
+| `ecc014c`, #211; `9e7c493`, #214; `a471bda`, #219; `8cea668`, 19; `11f1293`, 20 | `main` when the sandbox's commits were applied, and its PR; `main` the branch was first rebased on, and its PR; `main` it is rebased on now, and its PR; the last code commit, and the commits from that `main` to it; the last commit before this entry, and the commits from that `main` to it | `git rev-parse --short ecc014c; git log -1 --format=%s ecc014c \| grep -o '(#[0-9]*)$'; git rev-parse --short 9e7c493; git log -1 --format=%s 9e7c493 \| grep -o '(#[0-9]*)$'; git rev-parse --short a471bda; git log -1 --format=%s a471bda \| grep -o '(#[0-9]*)$'; git log -1 --format=%h a471bda..11f1293 -- web; git rev-list --count a471bda..8cea668; git rev-parse --short 11f1293; git rev-list --count a471bda..11f1293` |
+| 7; `92fafef`, `ef817de`; 9; `52138fb` to `3b96ae4`, `f62cd4c` to `5d36233`, `669afe9`; `bce73b4`, `1ccd00c`, `8cea668`, `11f1293` | the sandbox's commits; its first and its last; the commits made here before the first rebase; those that answer the first review, the whole-branch review, and an earlier text of the entry; those made after the first rebase, before this text | `git rev-list --count a471bda..ef817de; git log --reverse --format=%h a471bda..ef817de \| sed -n '1p;$p'; git rev-list --count ef817de..669afe9; git log --reverse --format=%h ef817de..11f1293 \| paste -sd' '` |
+| the roadmap only; 0 | `ef817de`'s files; the crate files the branch changes | `git show --stat --format= ef817de \| cat; git diff --name-only a471bda 11f1293 -- crates \| wc -l` |
+| `c6e6cdd` | the sandbox's commit that, rebased, leaves `app-header.test.ts` unchanged | `git log --reverse --format=%h a471bda..ef817de -- web/tests/node/app-header.test.ts \| paste -sd' '; git show --stat --format= c6e6cdd -- web/tests/node/app-header.test.ts \| wc -l` |
+| 634 px; 760 px | the width #214 built its case of a run's end at; the one `bce73b4` builds it at, `ROW_WIDE` | `git show 9e7c493 -- web/tests/browser/mc-panel-layout.test.ts \| grep -c '^+ *const { host, at } = mount(634'; grep -n '^const ROW_WIDE = ' web/tests/browser/mc-panel-layout.test.ts` |
+| 2026-11-23, #194, about 350 px, `4790016…`; 2026-11-17 | the user's request and their screenshot; their rule | `grep -o '^The user, 2026-11-23, after trying #194' $D; grep -o 'about 350 px wide reading .pc 20 \| rr 4790016…' $D; grep -o 'Their rule of 2026-11-17' $D` |
+| "1a 2a 3b 4a 5b 6a", "7a 8a", 2026-11-27; 2026-11-28 | the user's lettered answers and their day; the rulings' day | `grep -c '^The user chose on 2026-11-27, "1a 2a 3b 4a 5b 6a", then "7a 8a":' $D; grep -c '^The user, 2026-11-28:' $D` |
+| 4ch; 1ch; 14ch, 0.5rem and 1px; 2ch | a row's least name width; its gap; a track's least width, and the padding and pixel it adds to the room; the indent of a frame's or a heap line's lines after the first | `grep -n 'min-width: 4ch\\|max(14ch, calc\\|text-indent: -2ch' web/src/style.css; sed -n '/^\.rxm-register {/,/^}/p' web/src/style.css \| grep 'gap'` |
+| 25ch, 4 + 1 + 20; 14.75rem | `WORD_ROOM`; clif's three columns | `grep -n 'export const NAME_CH\\|export const WORD_ROOM' web/src/machine-panels.ts; grep -n 'columns: \[14.75, 14.75, 14.75\]' web/src/clif-pane.ts` |
+| 724; 480; 905, 20 px | the clif row's wide and medium thresholds; its wide one under a 20 px root | `grep -nE "CLIF, width: (724\|480)," web/tests/node/machine-row.test.ts; grep -n 'clif: 905' web/tests/browser/machine-row.test.ts` |
+| 1280 px, medium; 1024 px, wide | a clif view beside the source; the Stage's one clif view | `grep -n "beside: { 1280: 'medium', 1024: 'medium' }\\|stage: { 1280: 'wide', 1024: 'wide', 800: 'medium' }" web/tests/browser/machine-row-app.test.ts` |
+| 170 px; 760 px; 520 px | `cut-text.test.ts`'s values; `cut-text-app.test.ts`'s page; its clif case's | `grep -n 'const VALUE_CUT = ' web/tests/browser/cut-text.test.ts; grep -n '^const WIDTH = \\|const CLIF_WIDTH = ' web/tests/browser/cut-text-app.test.ts` |
+| 9 | the browser test files the branch adds or changes, all but `machine-room-scrollbars.test.ts`, as Firefox ran them | `git diff --name-only a471bda 11f1293 -- 'web/tests/browser/*.test.ts' \| grep -vc 'machine-room-scrollbars'` |
+| 13; 13 | `machine-room.test.ts`'s browser cases, in Chromium; in Firefox | `(cd web && pnpm exec vitest run --project browser tests/browser/machine-room.test.ts) 2>&1 \| grep 'Tests  '; (cd web && REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=2 pnpm exec vitest run --project firefox tests/browser/machine-room.test.ts) 2>&1 \| grep 'Tests  '` |
+| 336 files; 3902 and 2; 98.2%, 92.65%, 98.8%, 99.46% | the Chromium and node tiers; tests passed and expected to fail; statements, branches, functions and lines | `(cd web && pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'` |
+| 93 files; 1807 | the node tier; its tests passed | `(cd web && pnpm run test:node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 177 | the 9 files, in Firefox | `(cd web && REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=6 pnpm exec vitest run --project firefox --project firefox-capture tests/browser/{cut-text-app,cut-text,machine-panel-headers,machine-room,machine-row-app,machine-row,mc-panel-layout,result-app,result-values}.test.ts) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 506 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 224; 22; 23 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base a471bda 2>&1 \| tail -2` |
+| 26 | Node's major version here | `node --version` |
+| 1000, 1600, 800 and 900 px; step 100; two back; 1600 px; 800 and 900 px | the whole-branch review's app drive at `3b96ae4`, and the drives on `a471bda`, by a script kept outside the tree; what `web/src` and the help changed on the branch from the first to the last: a comment in `style.css` | `git diff --stat 3b96ae4 11f1293 -- web/src web/help.html \| cat` |

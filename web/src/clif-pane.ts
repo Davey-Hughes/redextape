@@ -11,6 +11,7 @@ import {
   clifStack,
   clifValues,
   pcColumn,
+  widestPc,
 } from './clif-view'
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
@@ -20,9 +21,11 @@ import {
   type HeapView,
   heapPanel,
   type MachinePanel,
+  type RoomPanel,
   type StackView,
   type ValuesView,
   valuesPanel,
+  WORD_ROOM,
 } from './machine-panels'
 import { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
@@ -109,7 +112,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
   #listing: ListingPanel
   #values: MachinePanel<ValuesView>
   #stack: MachinePanel<StackView>
-  #heap: MachinePanel<HeapView>
+  #heap: RoomPanel<HeapView>
   /**
    * What the listing says instead of the listing: on the page while `clifNotice` gives one, and a `status` region, so
    * a change of what it says is read out. **ONE ELEMENT, FILLED AGAIN ONLY WHEN THE WORDS CHANGE** (`#said`), since
@@ -244,12 +247,17 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     }
     watchIntent(machinePanel.toggle, () => on.machineCode?.intent(this.#target()))
 
-    this.#values = valuesPanel({
-      name: 'values',
-      label: 'values',
-      open: panels.values ?? true,
-      onToggle: (open) => on.panel?.('values', open),
-    })
+    // A 20-DIGIT WORD'S ROOM FROM THE FIRST STEP (the squeezed values design), not the room the run's widest value has
+    // needed: most clif runs reach one, and the grid would change its tracks at that step.
+    this.#values = valuesPanel(
+      {
+        name: 'values',
+        label: 'values',
+        open: panels.values ?? true,
+        onToggle: (open) => on.panel?.('values', open),
+      },
+      WORD_ROOM,
+    )
     this.#stack = callStackPanel({
       name: 'stack',
       label: 'call stack',
@@ -264,13 +272,14 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     })
 
     // THE VALUES, THE CALL STACK AND THE HEAP, laid out by the view's width as the rxm view's are (`machine-row.ts`).
-    // THE VALUES ONE PART, THE CALL STACK AND THE HEAP TWO EACH (the machine panels row design §5.1): a value is short
-    // and a header's count is not, so the two headers that carry a count have the room to hold it whole.
+    // THE THREE AS WIDE AS EACH OTHER (the squeezed values design): the call stack's and the heap's least width holds a
+    // header's count whole (the machine panels row design §5.1), and the values' holds the track they keep, a 20-digit
+    // word's, with a register after it.
     const row = new MachineRow({
       values: this.#values.panel,
       stack: this.#stack.panel,
       heap: this.#heap.panel,
-      columns: [7.375, 14.75, 14.75],
+      columns: [14.75, 14.75, 14.75],
     })
 
     const body = document.createElement('div')
@@ -314,7 +323,8 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
 
   /**
    * The program's CLIF: its listing, or why it has none; `null` while none has come, which the view says is loading.
-   * Its rows do not change as the run moves.
+   * Its rows do not change as the run moves. The heap forgets the room its lines needed, which was another listing's
+   * run; the values keep a 20-digit word's room whatever the listing.
    */
   setProgram(p: ClifCompiled | null): void {
     this.#program = p
@@ -328,6 +338,14 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
           }
         : null
     this.#listing.setSource(this.#shown?.rows.source ?? null)
+    // EVERY FRAME'S PC AS WIDE AS THE LISTING'S WIDEST LABEL: the running frame's names the instruction the run is at,
+    // which changes at each step, and a frame too long for its panel goes on below, so a label of another width would
+    // move the stack's lines at a step that neither calls nor returns.
+    this.#stack.panel.body.style.setProperty(
+      '--ret-room',
+      `${this.#shown === null ? 0 : widestPc(this.#shown.listing)}ch`,
+    )
+    this.#heap.forget()
     this.#frame = null
     this.#draw()
   }
