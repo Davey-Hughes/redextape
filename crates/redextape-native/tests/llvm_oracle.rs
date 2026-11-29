@@ -27,7 +27,9 @@
 use proptest::prelude::*;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
-use redextape_core::tm::{DEFAULT_CAPS, decode_rxm_reason};
+use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, decode_rxm_ty_opaque, lower_program, run_rxm};
+use redextape_core::ty::Ty;
+use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run};
 use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
@@ -42,36 +44,51 @@ const OPT_LEVELS: [OptLevel; 6] = [OptLevel::O0, OptLevel::O1, OptLevel::O2, Opt
 
 /// Decode a `NativeRun` that must have produced a value, panicking with `label` for context
 /// otherwise -- every call site here expects `Ran`, so a `Fault`/`HitCap`/`LowerError` is itself the
-/// bug the oracle exists to catch.
-fn ran(run: &NativeRun, expected: &Value, label: &str) -> Value {
+/// bug the oracle exists to catch. The outcome is read twice, by the witness decoder and by
+/// `decode_rxm_ty_opaque` at `ty`, and both must agree.
+fn ran(run: &NativeRun, expected: &Value, ty: &Ty, label: &str) -> Value {
     match run {
-        NativeRun::Ran(o) => decode_rxm_reason(o, expected).unwrap_or_else(|e| panic!("{label}: decode failed: {e:?}")),
+        NativeRun::Ran(o) => {
+            let value = decode_rxm_reason(o, expected).unwrap_or_else(|e| panic!("{label}: decode failed: {e:?}"));
+            assert_eq!(decode_rxm_ty_opaque(o, ty), Some(value.clone()), "{label}: type decode");
+            value
+        }
         other => panic!("{label}: expected Ran, got {other:?}"),
     }
 }
 
+/// `src`'s result type, which `decode_rxm_ty_opaque` reads a machine outcome by.
+fn result_ty(src: &str) -> Ty {
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
+    result_type(&prog.unwrap()).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"))
+}
+
 /// `reference == cranelift == llvm` for every `OptLevel`, with an explicit `cranelift == llvm`
-/// comparison at each level (not just each transitively agreeing with `reference`).
+/// comparison at each level (not just each transitively agreeing with `reference`). A function in the
+/// result is compared as the opaque `Value::Function`, the one thing every leg can report of it.
 ///
 /// BOTH backends are swept: Cranelift's `opt_level` collapses the six levels onto three
 /// (`none`/`speed`/`speed_and_size`), so sweeping it is partly redundant compile work — but it is
 /// what makes "every `(backend, OptLevel)` pair agrees" a checked claim rather than an inference from
 /// how the levels happen to map today.
 fn assert_cross_backend_agree(src: &str) {
-    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let witness = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let reference = witness.observable();
+    let ty = result_ty(src);
     let core = core_of(src);
 
     let mut cl_values = Vec::new();
     for opt in OPT_LEVELS {
         let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
-        let cl_value = ran(&cl, &reference, &format!("cranelift {opt:?} `{src}`"));
+        let cl_value = ran(&cl, &witness, &ty, &format!("cranelift {opt:?} `{src}`"));
         assert_eq!(cl_value, reference, "cranelift {opt:?} vs reference disagree for: {src}");
         cl_values.push(cl_value);
     }
 
     for (opt, cl_value) in OPT_LEVELS.into_iter().zip(&cl_values) {
         let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
-        let llvm_value = ran(&llvm, &reference, &format!("llvm {opt:?} `{src}`"));
+        let llvm_value = ran(&llvm, &witness, &ty, &format!("llvm {opt:?} `{src}`"));
         assert_eq!(llvm_value, reference, "llvm {opt:?} vs reference disagree for: {src}");
         assert_eq!(&llvm_value, cl_value, "llvm {opt:?} vs cranelift {opt:?} disagree for: {src}");
     }
@@ -101,6 +118,32 @@ const CASES: &[&str] = &[
 fn reference_cranelift_llvm_agree() {
     for src in CASES {
         assert_cross_backend_agree(src);
+    }
+}
+
+/// A function result as a bare closure, in a list, and holding a captured list in its environment:
+/// each function is a `cons(tag, env)` heap cell.
+const FUNCTION_RESULT_CASES: &[&str] = &["|x| x + 1", "[|x| x, |y| y + 1]", "let xs = [1, 2]; |y| head(xs) + y"];
+
+/// The decode reads any word that points at a heap cell as the same opaque `Value::Function`, so
+/// `assert_cross_backend_agree` cannot see a closure with a wrong tag or environment. Each backend's
+/// raw result word and heap must equal the rxm interpreter's on the same lowered `Program`, at every
+/// `OptLevel`, as `native_oracle.rs` checks for the default Cranelift build.
+#[test]
+fn reference_cranelift_llvm_agree_on_function_results() {
+    for src in FUNCTION_RESULT_CASES {
+        assert_cross_backend_agree(src);
+        let core = core_of(src);
+        let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        let RxmRun::Ran(rxm) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("rxm-interp did not run `{src}`") };
+        for opt in OPT_LEVELS {
+            for codegen in [Codegen::Cranelift { opt }, Codegen::Llvm { opt }] {
+                let NativeRun::Ran(outcome) = run_native_with(&core, DEFAULT_CAPS, codegen) else {
+                    panic!("{codegen:?} did not run `{src}`")
+                };
+                assert_eq!(outcome, rxm, "{codegen:?} vs rxm-interp result word or heap differ for: {src}");
+            }
+        }
     }
 }
 

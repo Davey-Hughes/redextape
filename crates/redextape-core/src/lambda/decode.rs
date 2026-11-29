@@ -5,12 +5,12 @@
 
 use crate::lambda::term::{LambdaTerm, Node};
 use crate::ty::Ty;
-use crate::value::Value;
+use crate::value::{Functions, Value};
 use std::rc::Rc;
 
-/// Decode a normal-form term to a `Value`, guided by the type/shape of `expected`. Returns the
-/// actual decoded value (equal to `expected` iff the lambda computed the right answer), or `None`
-/// if `nf` doesn't match the expected shape.
+/// Decode a normal-form term to a `Value`, guided by the type/shape of `expected`. Returns the decoded
+/// value (equal to `expected.observable()` iff the lambda computed the right answer, a function read as
+/// the opaque `Value::Function`), or `None` if `nf` doesn't match the expected shape.
 ///
 /// DEPTH. `decode_cons` destructures `nf` before it consults `expected`, and descends only where BOTH
 /// `nf` is cons-shaped and `expected` is `Value::Cons`. So the depth is
@@ -35,8 +35,10 @@ pub fn decode(nf: &LambdaTerm, expected: &Value) -> Option<Value> {
         Value::Bool(_) => decode_bool(nf).map(Value::Bool),
         Value::Nil => decode_nil(nf),
         Value::Cons(h, t) => decode_cons(nf, h, t),
+        // Any of the three says "a function here", and all three read the same opaque one.
+        Value::Closure { .. } | Value::Builtin(_) | Value::Function => decode_function(nf),
         // No first-class encoded value to compare against.
-        Value::Unit | Value::Closure { .. } | Value::Builtin(_) | Value::Box(_) => None,
+        Value::Unit | Value::Box(_) => None,
     }
 }
 
@@ -44,25 +46,50 @@ pub fn decode(nf: &LambdaTerm, expected: &Value) -> Option<Value> {
 /// only printed λ text has, since a bare normal form is ambiguous (`church(0)` and `false` are the
 /// same term) and there is no reference run to disambiguate it.
 ///
-/// A SIBLING of `decode`, not a replacement for it. They disagree on two cases on purpose: nil under a
-/// `Cons` witness, and `Unit`. `decode`'s strictness there is what makes the oracle catch a backend
-/// that returned a SHORTER list than the reference, so it cannot be expressed over this one — and the
-/// reverse needs a `Value -> Ty` function that is partial, since `Value::Nil` carries no recoverable
-/// element type. `tm::decode` and `rxm` keep their two decoders side by side for the same reason.
+/// A SIBLING of `decode`, not a replacement for it. They disagree on purpose on nil under a `Cons` witness, on
+/// `Unit`, and on a function, which `decode` reads and this one refuses (`decode_lambda_ty_opaque` reads one too).
+/// `decode`'s nil strictness is what makes the oracle catch a backend that returned a SHORTER list, so it cannot be
+/// expressed over this one — and the reverse needs a `Value -> Ty` function that is partial, since `Value::Nil`
+/// carries no element type. `tm::decode` and `rxm` keep their decoders side by side too.
 ///
 /// Unlike the TM pair there is nothing to share: both take the term directly, with no analogue of
 /// `read_result`'s tape read.
+#[must_use]
 pub fn decode_lambda_ty(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
+    decode_ty(nf, ty, Functions::Refuse)
+}
+
+/// `decode_lambda_ty`, reading a function, bare or inside a list, as the opaque `Value::Function`
+/// rather than refusing it — the form every backend reports a function in, so a λ result can be
+/// compared with the machine legs' and the reference's. A separate entry point rather than a change to
+/// `decode_lambda_ty`, because that one's `None` is what the browser app shows as undecodable.
+#[must_use]
+pub fn decode_lambda_ty_opaque(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
+    decode_ty(nf, ty, Functions::Opaque)
+}
+
+/// The type-directed decode both entry points share; `fns` says whether a `Ty::Fun` reads as
+/// `Value::Function` or refuses.
+fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
     match ty {
         Ty::Nat => decode_church(nf).map(Value::Nat),
         Ty::Bool => decode_bool(nf).map(Value::Bool),
         // No encoding to read: `Unit` types statements (`while`, assignment), and a program of that
         // type has no value. Declaring it is legitimate, so the normal form is ignored, not rejected.
         Ty::Unit => Some(Value::Unit),
-        Ty::List(elem) => decode_list_ty(nf, elem),
-        // Well-formed but not first-class values, exactly as `ty::parse_ty` refuses them.
+        Ty::List(elem) => decode_list_ty(nf, elem, fns),
+        Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
+        // Well-formed but not first-class values, exactly as `ty::parse_ty` refuses them. A bare type
+        // variable stays refused under `Opaque` too: it names no shape to check the term against.
         Ty::Fun(..) | Ty::Var(_) => None,
     }
+}
+
+/// A function as the opaque `Value::Function`. The type already says the term is one, so the one check
+/// left is that it is an abstraction, which every closed normal form is: a term that is not one did not
+/// come from reducing a closed program, and reading it as a function would hide that.
+fn decode_function(nf: &LambdaTerm) -> Option<Value> {
+    matches!(nf.node(), Node::Abs(..)).then_some(Value::Function)
 }
 
 /// Scott list under an element type: `nil = \n.\c. n`, `cons H T = \n.\c. c H T`.
@@ -71,7 +98,7 @@ pub fn decode_lambda_ty(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
 /// nesting instead of the list's length — the one axis here that grows with the data. No node budget is
 /// needed on top (`tm::decode_tape_ty` needs one because the TM heap is a GRAPH whose cells address each
 /// other; a λ normal form is a finite tree already in memory, so every walk terminates by construction).
-fn decode_list_ty(nf: &LambdaTerm, elem: &Ty) -> Option<Value> {
+fn decode_list_ty(nf: &LambdaTerm, elem: &Ty, fns: Functions) -> Option<Value> {
     let mut heads: Vec<Value> = Vec::new();
     let mut cur = nf;
     loop {
@@ -84,7 +111,7 @@ fn decode_list_ty(nf: &LambdaTerm, elem: &Ty) -> Option<Value> {
                 if !matches!(c.node(), Node::Var(0)) {
                     return None;
                 }
-                heads.push(decode_lambda_ty(h_term, elem)?);
+                heads.push(decode_ty(h_term, elem, fns)?);
                 cur = t_term;
             }
             _ => return None,
@@ -234,11 +261,11 @@ mod tests {
         assert_eq!(decode_lambda_ty(&nf, &ty), Some(Value::list_of_nats(&[1, 2])));
     }
 
-    /// …and DISAGREE on exactly two cases, on purpose (spec A1, mirroring `tm::decode`'s D6). Pinning the
+    /// …and DISAGREE on three cases, on purpose (spec A1, mirroring `tm::decode`'s D6). Pinning the
     /// disagreements is the point: without this test, re-expressing either decoder over the other later
     /// would pass every other test in the tree while quietly loosening the oracle's list-LENGTH check.
     #[test]
-    fn the_two_decoders_disagree_on_nil_and_unit_by_design() {
+    fn the_decoders_disagree_on_nil_unit_and_functions_by_design() {
         // A nil normal form under a one-element witness is a WRONG ANSWER the Value-directed decoder must
         // reject — that rejection is how the oracle catches a backend that returned a SHORTER list.
         assert_eq!(decode(&nil(), &Value::list_of_nats(&[1])), None);
@@ -251,6 +278,14 @@ mod tests {
         // …but a caller holding `typeck::result_type`'s answer may legitimately have `Ty::Unit` (a
         // `while`-tailed program), and the normal form is then simply ignored.
         assert_eq!(decode_lambda_ty(&church(0), &Ty::Unit), Some(Value::Unit));
+
+        // A function: the witness decoder reads it as the opaque function, the plain type decoder
+        // refuses it, and the `_opaque` one reads it as the witness decoder does.
+        let id = abs("x", var(0));
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        assert_eq!(decode(&id, &Value::Function), Some(Value::Function));
+        assert_eq!(decode_lambda_ty(&id, &fun), None);
+        assert_eq!(decode_lambda_ty_opaque(&id, &fun), Some(Value::Function));
     }
 
     /// Types that are well-formed but not first-class values decode to `None` — the same call that

@@ -154,13 +154,13 @@ tool could not answer.**
 | `TmRun::Overflow` after fitting | 1 |
 | `TmRun::TooLarge` — the lowering ceiling (§9) | 2 |
 | `LambdaRun::LowerError`, `TmRun::LowerError` | 2 |
-| decode refused — a function-typed result under `tm` (§6) | 2 |
+| decode refused under `tm` — the final tapes hold no value of the result type (§6) | 2 |
 | a λ normal form past `MAX_NORMAL_FORM_BYTES` (§6) | 2 |
 | unreadable input, unwritable `-o`, bad flag combination | 2 |
 
 **The last four rows are why the rule is worth stating.** In each, the program is fine and the tool
-cannot answer *that question about it* — a stateful closure has no λ lowering, a function-typed result
-has no tape encoding, a λ normal form can be too large to print, and none is a defect in the source.
+cannot answer *that question about it* — a stateful closure has no λ lowering, a builtin used as a value
+has no TM lowering, a λ normal form can be too large to print, and none is a defect in the source.
 Reporting those as 1 would tell a script the program failed when it did not.
 
 **A cap is the program's fault and a ceiling is the tool's.** `HitCap` means the program ran and did
@@ -220,18 +220,55 @@ $ redextape run returns_a_function.rxt --backend lambda
   with exit 2 rather than printing a cut term, because cut λ text can reparse as a different, shorter
   term. Six `Bool` arguments choosing among seven 2,500s reach it at 70,135 bytes.
 - **No normal form is a cap, exit 1.** Normal order reduces under binders, so a function whose body
-  recurses or loops, returned unapplied, unfolds without end and stops at a cap like any program.
+  recurses or loops, returned unapplied, can unfold without end and stop at a cap like any program.
   Each unfolding nests the term a level deeper, so the cap that fires is usually `MAX_TERM_DEPTH`
   (3,000 levels), not `MAX_REDUCTION_STEPS`: `fact` returned unapplied stops on depth after 11,980
   steps. A function with a normal form deeper than 3,000 levels, `|x| 2998`, stops on depth too.
+  A function that takes the head or tail of a list it is given can stop on steps: `head` and `tail`
+  hold a diverging term in their nil branch, which reduction under the binder reaches even behind
+  an `is_empty` test, so `head` alone and `|l| head(l)` have no normal form, while `cons` alone has.
+  A call or a take in a branch that reduces away does not stop: `|l| if true { 0 } else { head(l) }`
+  prints `λl. λf. λx. x`, and `fn f(n) { if true { 0 } else { f(n) } } f` prints `λn. λf. λx. x`.
   `LambdaRun::HitCap` folds both caps into one, so the CLI drives the reducer's cursor itself and
   names the cap that fired, for every program; before this it named the step cap whichever fired.
   For a result type that holds a function the message adds two lines: the first says a body that
-  recurses or loops never reaches a normal form, and a function that has one can still pass the
-  limit first; the second, that `--backend reference` will evaluate it.
-- **`--backend tm` and `--backend reference` are unchanged**: `tm` still refuses at exit 2 and
-  `reference` still prints `<non-value>`, so the three backends no longer agree on a function's
-  printed result, and the oracles still compare value-typed programs only. `emit` is unchanged too.
+  recurses or loops, or takes the head or tail of a list it is given, may have no normal form,
+  and a function that has one can still pass the limit first; the second, that `--backend reference`
+  will evaluate it.
+- **`--backend tm` and `--backend reference` are unchanged by this revision**: `tm` still refuses at
+  exit 2 and `reference` still prints `<non-value>`, so the three backends no longer agree on a
+  function's printed result, and the oracles still compare value-typed programs only. `emit` is
+  unchanged too. The revision below changes `tm`, `reference` and the oracles.
+
+**Revised 2026-11-27 for `--backend tm`, `--backend reference` and the oracles.** Every backend that
+can report a function now reports it the same way, as `<fn>`. `format_value` prints a closure or a
+builtin as `<fn>`; a box keeps `<non-value>`, though no program's result is one. `run --backend tm`
+reads a function in the result, bare or inside a list, as `<fn>` and exits 0:
+
+```
+$ redextape run returns_a_function.rxt
+<fn>
+
+$ redextape run returns_a_function.rxt --backend tm
+<fn>
+```
+
+- **`<fn>` is bare, with no location.** A λ normal form keeps no link back to the source lambda, and
+  the machine legs keep only a tag the compiler numbers on its own, so no backend but the reference
+  could say which function it returned. What `<fn>` shows is that a leg halted with a function where
+  the type says one is.
+- **The oracles compare function results on that basis.** `Value::Function` is the opaque function;
+  `Value::observable` turns the reference's closures and builtins into it, and the witness decoders
+  and the new `_opaque` type decoders answer it. The `_ty` decoders the browser app calls still refuse
+  a function, so the web is unchanged until its own change.
+- **`--backend lambda` keeps its normal form** from the revision above.
+- **A builtin named on its own, `head`, is the reference's alone.** It prints `<fn>` under
+  `reference`; `tm` has no lowering for a builtin used as a value and exits 2, and `lambda`'s encoding
+  of it never reaches a normal form under its binders, exit 1. That is the encoding of `head` and
+  `tail`, not a builtin's being a value: `cons` alone prints its normal form under `lambda`, and
+  `|l| head(l)`, which uses no builtin as a value, stops at the same cap.
+- **`emit` and the `.tm`/`.rxm` headers are unchanged.** `parse_ty` reads no function type, so a
+  function-typed program is still refused there.
 
 ## §7 What this does not close
 

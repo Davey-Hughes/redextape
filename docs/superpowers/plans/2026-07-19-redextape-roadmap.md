@@ -47667,3 +47667,215 @@ filter read.
 | 2 failed, 86 passed; 2 failed, 88 passed | `app.test.ts` and `lambda-body.test.ts` in Firefox with `bb21846`'s `web/`, then with the branch's | the branch's changed files under `web/` copied, each replaced by `git show bb21846:<file>`, `git diff --stat bb21846 -- web` empty; the two files run in Firefox, their `Tests` and `AssertionError` lines; each file restored from its copy, `cmp`; the two files run again on the branch |
 | 503 | the files `biome ci` checked | `pnpm exec biome ci --error-on-warnings`, its `Checked` line |
 | 95, 89, 97, 97 | CI's coverage floors for statements, branches, functions and lines | `grep -n 'thresholds' web/vite.config.ts` |
+
+#### THE ORACLES READ A FUNCTION RESULT AS ONE OPAQUE `<fn>` ON THE REFERENCE, λ, RXM, TM, NATIVE AND LLVM LEGS, `run` PRINTS ONE AS `<fn>` UNDER `reference` AND `tm`, AND `run` AND `emit` NAME WHAT A PROGRAM HAS NO LOWERING FOR (2026-11-27, branch `function-results-everywhere`, `e37dd99..2f13c2f`, 24 commits by `git rev-list --count`, plus this entry)
+
+The entry for `function-results` (#208) left *Idea 2, one opaque `<fn>` on every backend* open, so that the oracles
+could compare backends on a function result. This branch is its Rust half, on main at `e37dd99`. Its first seven commits
+were drafted in a cloud sandbox with no browser and no LLVM 23, from a handoff, and applied unchanged on top of #208;
+the commits after them answer the reviews below, which ran on this machine. Once #208 and #212 had merged, the branch
+was rebased onto main at `f37d749`, which changed no added or removed line of a code commit but one export line in
+`tm.rs`, which now keeps main's `result_heap_runs` too. It was rebased again onto `e37dd99`, whose commits since
+`f37d749` change none of the branch's files but this roadmap. The first three reviews ran before the first rebase and
+the final check after it; this entry names their commits by the SHAs rebased onto `e37dd99`, and every run in
+VERIFICATION and every sabotage ran again there. The clif leg, the web app's panes, `emit`, the `.tm` and `.rxm` headers
+and AOT still refuse a function.
+
+| Commit | What |
+|---|---|
+| `5e47b82` | `Value::Function` and `Value::observable`; a closure or builtin prints as `<fn>`; the witness decoders read a function; `decode_lambda_ty_opaque`, `decode_rxm_ty_opaque` and `decode_tape_ty_opaque`; `run --backend tm` prints `<fn>`; `tests/function_results.rs`, the CLI README and the CLI spec's §6 |
+| `c2b6f97` | the three-way and native oracles compare function results through `observable()` over `FUNCTION_RESULT_DEMOS`, and the LLVM oracle over its own `FUNCTION_RESULT_CASES` |
+| `8155c7a` | the three-way oracle reads each leg with its `_opaque` decoder too; native and the rxm interpreter are compared raw on the function results |
+| `e352501` | the decoders' docs and the two decoders-disagree tests name the function case; a test that a function word's range check runs before the budget is spent; the spec's §5 |
+| `752b46a` | two test names |
+| `3b8c089`, `8f80ed8` | the roadmap only: the sandbox's draft of this entry and its correction |
+| `e6f9486` | the LLVM oracle's function case compares each Cranelift and LLVM run, at each opt level, raw with the rxm interpreter's |
+| `3ae2b46` | the three-way oracle's doc names the decoder `run` prints from |
+| `191651a` | the native and LLVM oracles read each machine leg with `decode_rxm_ty_opaque` too |
+| `f075c06` | the λ cap's hint names taking the head or tail of a list; the CLI spec gives that cap as the encoding of `head` and `tail` |
+| `386e8ad` | `tm::LowerError` has a `Display`, which `run --backend tm` and `emit --lang tm` and `--lang rxm` print; two `emit` transcripts |
+| `4619bd5` | a 135-column doc line in `tm/rxm.rs` wrapped |
+| `829bc35` | the type decoders' docs say the witness decoder reads a function too |
+| `ab166d9` | the comment on `run`'s tm refusal arm names a decode past `MAX_DECODE_NODES` |
+| `3522d95` | `emit`'s refusal of a function-typed program gives the header's type reader as its reason |
+| `f5e6bc3` | `assert_native_matches_rxm` compares native's raw result word and heap with the interpreter's |
+| `b12a721` | a transcript of a program that nests past the lowering guard, for each of the three CLI sites that print `tm::LowerError`'s `Display` |
+| `9b5c8a8` | the λ cap's hint, the CLI README and the CLI spec say such a function may have no normal form |
+| `3a8e986`, `a4951f4`, `e94be17` | the roadmap only: this entry, before the final check |
+| `83c4f82` | `DecodeFailure::Mismatch`'s doc says a function is read under a function witness too; the head-taking cap test asserts the hint's *may have no normal form* |
+| `2f13c2f` | the roadmap only: this entry, after the final check |
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+On the command line:
+
+- `run --backend reference` and `--backend tm` print `<fn>` for a function result, exit 0: `|x| x + 1` prints `<fn>`,
+  and `[[|x| x], [], [|y| y + 1, |z| z]]` prints `[[<fn>], [], [<fn>, <fn>]]`. On main at `e37dd99`, as its tests, its
+  help text and its code give it (not run here), `reference` prints `<non-value>` and `tm` refuses, *cannot decode a
+  result of type*, exit 2. `--backend lambda` prints #208's normal form, `λx. λf. λx0. x f (f x0)` for `|x| x + 1`.
+- `head` alone prints `<fn>` under `reference`, exits 2 under `tm` with *this program has no TM lowering: builtin `head`
+  used as a value*, and exits 1 under `lambda` at `MAX_REDUCTION_STEPS`.
+- Where `run --backend tm`, `emit --lang tm` and `emit --lang rxm` printed the lowering error's Rust struct, they print
+  what has no lowering, as `--backend lambda` and `--lang lambda` have printed the λ lowering's reason since #212. A
+  program that nests past the lowering guard, such as a flat list literal of 600 elements, whose `cons` spine nests
+  deeper than `MAX_LOWER_DEPTH`, 580, gets *this program has no TM lowering: the program nests deeper than the lowering
+  guard allows* (*rxm* under `--lang rxm`), exit 2.
+- The hint the λ cap adds for a function-typed result names a body that takes the head or tail of a list it is given,
+  even behind an `is_empty` test, and says that such a body, like one that recurses or loops, may have no normal form:
+  `|l| if true { 0 } else { head(l) }` prints `λl. λf. λx. x`, exit 0.
+- `emit --lang tm` and `--lang rxm` still refuse a function-typed program, exit 2, and say why: *a TM file's `result`
+  line names the type `run` decodes the result by, and the header's type reader reads no function type*.
+
+In the web app nothing changes. No file under `web/` changes, the λ, rxm and TM panes call the `_ty` decoders, which
+still refuse a function, and no code under `web/src` calls `Session::evaluate` or `evaluateWithBudget`, whose reference
+answer now reads `<fn>` for a function.
+
+##### DECISIONS
+
+1. **One bare `<fn>`, with no location.** No leg but the reference keeps anything of a function that another leg could
+   also report: a λ normal form has no link back to its source lambda, and the machines' closure tags are the compiler's
+   own numbering. `Value::Function` equals only itself.
+2. **New `_opaque` decoders**, not a change to the `_ty` decoders, whose `None` is what the web app shows as
+   undecodable.
+3. **`run --backend lambda` keeps #208's normal form**; only the oracles read the λ leg as `<fn>`.
+4. **A closure and a builtin print `<fn>`; a box keeps `<non-value>`.**
+5. **Headers, `emit` and AOT are left as they were.**
+6. **Native lays out the heap as the rxm interpreter does.** `assert_native_matches_rxm` holds native's raw result word
+   and heap equal to the interpreter's on each suite it serves, the first-order programs, the function results and the
+   λ-limitation demos, and the LLVM function case holds both Cranelift and LLVM to it. A codegen change that keeps every
+   decoded value but moves a heap cell fails them.
+
+The sandbox's README records six answers, *1a 2a 3a 4a 5a 6a*, as the user's; nothing on this machine could confirm
+that. Decisions 1 to 5 are the first five; the sixth is the sandbox's own tool installs. Set against the handoff's
+recommendations: decisions 3 and 4 are its Q3 and Q4 as written; decision 5 is Q5's, with `emit` and AOT the sandbox's
+addition; decision 2 follows Q1's note that changing the decoders in place would mark a function in the web with no
+web commit; and decision 1 is Q2's fallback. Q2 recommended a located `<fn>` if every leg can name its function, else
+a bare one, and asked for a measurement first; the sandbox chose bare on its own statement that no leg but the
+reference keeps anything another could report. Decision 6 was none of the sandbox's answers: its `8155c7a` compared
+native with the rxm interpreter raw on the function results, and `e6f9486` and `f5e6bc3` carried that to LLVM and to
+every suite `assert_native_matches_rxm` serves.
+
+##### THE TESTS
+
+- **`crates/redextape-core/tests/function_results.rs`, new**: the reference, λ, rxm and both TM encodings on each
+  function program, by the witness, `_ty` and `_opaque` decoders; a function word that points at no heap cell, a λ term
+  that is not an abstraction, a bare type variable and a box witness, none of which decodes as a function; and `head`
+  alone, a function to the reference only.
+- **In `value.rs` and `tm/rxm.rs`**: `<fn>` beside `<non-value>`; `observable` at depth and on a long list on a small
+  stack; a function leaf spends one unit of the decode budget, after its range check. The decoders-disagree tests in the
+  two `decode.rs` pin the function case.
+- **The oracles**: `three_way_oracle_on_function_results`, `four_way_oracle_on_function_results` and
+  `native_matches_rxm_interp_on_function_results`, over core's and native's copies of `FUNCTION_RESULT_DEMOS`, nine
+  programs each, which a sync test holds equal; and `reference_cranelift_llvm_agree_on_function_results`, over the LLVM
+  oracle's own three, `FUNCTION_RESULT_CASES`.
+- **The CLI**: `reference_and_tm_print_every_function_result_alike`, the bare-builtin test, the head-taking cap test,
+  and the transcripts `run_tool_error`, `emit_no_rxm_lowering`, `emit_no_tm_lowering` and the `*_lowering_deep`
+  transcripts.
+
+##### THE SABOTAGES
+
+Each run on this machine, on the tree rebased onto `e37dd99`: a saved copy of the file, the edit, every test of the
+core, CLI and native packages with `--no-fail-fast`, of the whole workspace for `TooDeep`'s row, and of the LLVM oracle
+with `llvm` where the edit reaches the LLVM leg (alone for the first row, as `llvm.rs` builds only with `llvm`), then
+the copy restored and checked with `cmp`. The second column names every test that failed, but in the last row. The
+sandbox's README lists sabotages of its own; they were not re-run here.
+
+| Sabotage | What failed |
+|---|---|
+| LLVM's `constant` emits n + 1 for every nonzero n | `reference_cranelift_llvm_agree` and `cranelift_and_llvm_agree_on_random_first_order_programs`, on first-order programs, and the function case at the raw comparison `e6f9486` added |
+| `decode_rxm_ty_opaque` decodes in `Refuse` mode | `a_function_word_that_points_at_no_heap_cell_does_not_decode` and `rxm_decodes_a_function_as_the_opaque_function`, the four-way oracle at native's type read, `native_matches_rxm_interp_on_function_results` at the interpreter's, and the LLVM function case at its type read |
+| the λ cap's hint without the head-or-tail clause | the head-taking cap test, at its hint assertion |
+| the λ cap's hint says *never reaches a normal form* again | the head-taking cap test, at the assertion `83c4f82` added |
+| `tm::LowerError`'s `Display` prints `what`'s `Debug` | `cli_transcripts`, on `emit_no_rxm_lowering`, `emit_no_tm_lowering` and `run_tool_error` |
+| `observable` made recursive | `observable_of_a_long_list_does_not_overflow_a_small_stack`, by a stack overflow |
+| `TooDeep`'s sentence changed | `cli_transcripts`, on the three `*_lowering_deep` cases `b12a721` added |
+| `emit`'s refusal given its old words | both `emit` tests that pin the sentence |
+| Cranelift's `constant` emits n + 1 for every nonzero n | each caller of `assert_native_matches_rxm`, at the raw comparison `f5e6bc3` added; most other native tests fail too, as a wrong constant fails them |
+
+##### THE REVIEWS
+
+- **The first review, at `8f80ed8`** (the sandbox's seven commits): sound, no decoder bug. One Important finding, I1:
+  the LLVM function case passed with LLVM's codegen wrong. Its Minors: the λ cap on `head` put down to a builtin used as
+  a value, when `|l| head(l)`, which uses none, stops at the same cap, and #208's hint not naming the case; the
+  three-way oracle's doc; no oracle reading an rxm outcome with `decode_rxm_ty_opaque`; the sandbox's entry saying
+  *every backend* while the clif leg refuses a function; `format_value` named where `Session::evaluate` goes through
+  `format_value_capped`; and a transcript pinning a Rust `Debug` struct in a user's stderr. It also found the entry's
+  *`llvm_oracle.rs` not run* out of date: it ran here.
+- **The fix round**, `e6f9486` to `386e8ad`: I1 and the Minors in code and the spec, in its five commits; the entry's
+  Minors are answered by this entry. Its sabotages, in the table above, fired at the new assertions.
+- **The whole-branch review, at `386e8ad`**, of every commit to it: ready after Minors, no Critical or Important
+  finding. Its Minors: `emit`'s refusal gave a reason the branch had made false; `assert_native_matches_rxm`'s native
+  type read could not fail on its own; `TooDeep`'s sentence was reachable and unpinned; the λ hint said *never*; two
+  decoder docs said only the `_opaque` decoder reads a function; a 135-column line; and the tm refusal arm's comment
+  left out a decode past its budget. `4619bd5` to `9b5c8a8` answer them, one commit each. It ran `check-slow.sh` at
+  `386e8ad`, exit 0.
+- **The final check, at `e94be17`**, after the rebase onto `f37d749`, of every commit from there: no Critical or
+  Important finding. Its Minors: `DecodeFailure::Mismatch`'s doc said only an `_opaque` decode reads a function; no test
+  held the hint to *may have no normal form*, and with its old *never* back every CLI test passed; and this entry
+  counted three sites that word `TooDeep` as nesting, of four. `83c4f82` answers the first two, and this entry the
+  third.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The web half.** The λ, rxm and TM panes still read a function result as undecodable.
+- **The wasm session prints a TM lowering error's `Debug`.** Its two `TmDecline::Lower(format!("{e:?}"))` sites in
+  `crates/redextape-wasm/src/session.rs` build text the web shows, so they are left for the web PR, which can print the
+  new `Display`.
+- **The clif leg still refuses a function.** `crates/redextape-clif/src/leg.rs` decodes with `decode_rxm_ty`, and
+  `a_function_value_is_undecodable` pins it.
+- **`head` alone under `--backend lambda` exits 1**, where `reference` prints `<fn>` and `tm` exits 2. The sandbox asked
+  whether λ should refuse a builtin used as a value at lowering, exit 2 like `tm`. It is left, with the hint widened:
+  the encodings of `head` and `tail` hold a diverging term in their nil branch, which reduction under a binder reaches,
+  so `|l| head(l)`, which uses no builtin as a value, stops at the same cap, and refusing a builtin would not close the
+  case.
+- **`TooDeep`'s sentence speaks of nesting** for a flat list literal, which the user did not nest. The wasm session's
+  `rxm_decline_reason`, `redextape-native`'s `decline_reason` and the λ lowering's `Display`, from #212, word it the
+  same way, so the four are left to change together.
+- **Headers, `emit` and AOT.** A `.tm` or `.rxm` `result` line names no function type.
+- **The sandbox's other questions**, for Davey, both answered *no* by the first review: a codegen snapshot of the
+  function demos (closure construction is already in the snapshot corpus, and the raw compares see a wrong closure); and
+  comparing the per-backend oracles and property tests through `observable()` (it checked: `arb_expr_over` generates
+  only Nat arithmetic and `if`, and no per-backend corpus program returns a function).
+- **`386e8ad`'s message** quotes the old `Debug` line with two stray backslashes; a squash message should drop them.
+- **Not run on `83c4f82`:** the web job, the browser tier, Firefox and the Docker image.
+
+##### VERIFICATION
+
+On this machine: rustc and cargo 1.100.0, cargo-nextest 0.9.149, LLVM 23.1.5 and cargo-llvm-cov 0.9.1. Every cargo run
+and gate held the machine's heavy-build lock and ran in a systemd scope with `MemoryMax=16G`, with `CARGO_TARGET_DIR`
+naming the lane's own directory; each CLI run had `MemoryMax=2G`. `TREE_SITTER` named a tree-sitter CLI that
+`check-all.sh` accepts, as it refuses this machine's 0.28. The pre-commit hook, which runs the scans,
+`check-licences.sh`, `check-comments.mjs`, fmt and clippy, passed on each commit from `e6f9486` on when it was made,
+and on this entry's last commit.
+
+| Run, at `83c4f82`'s code | Result |
+|---|---|
+| `scripts/check-all.sh --no-browser` | exit 0; the workspace's nextest 2,122 passed and 35 skipped; the LLVM tier at `/usr`, 131 passed with `llvm`, `reference_cranelift_llvm_agree_on_function_results` among them, 52 with `llvm` and no default features, and 62 with `llvm,ll` and no default features |
+| `cargo llvm-cov clean --verbose`, then `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` | exit 0; 2,129 passed and 35 skipped; lines 95.60% of 35,804 |
+| `node scripts/check-comments.mjs --base e37dd99` | 22 areas within budget; no history and no grown block in 21 changed files |
+| `scripts/check-slow.sh` | exit 0, *slow tier green*; its `test result` lines 35 passed and 0 failed |
+| `redextape run` and `redextape emit`, built from `83c4f82`'s code, on each program *WHAT CHANGED* names | the output and exit code it quotes; main's are read from its tests, help text and code, not run |
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh on the tree
+that holds this entry, with `cap` standing for `flock` on the heavy-build lock and `systemd-run --user --scope -q -p
+MemoryMax=16G -p MemorySwapMax=0 --`.
+
+| Value | What | Produced by |
+|---|---|---|
+| `83c4f82`; 24; 7; 5; 12 | the last code commit; the commits in `e37dd99..2f13c2f`; the sandbox's, to `8f80ed8`; the fix round's, to `386e8ad`; those after it | `git log -1 --format=%h e37dd99..HEAD -- crates; git rev-list --count e37dd99..2f13c2f; git rev-list --count e37dd99..8f80ed8; git rev-list --count 8f80ed8..386e8ad; git rev-list --count 386e8ad..2f13c2f` |
+| 29, 10, 2, 2; 0 | the files changed under `crates/redextape-cli`, `crates/redextape-core`, `crates/redextape-native` and `docs/superpowers`, and none elsewhere; those under `web/` | `git diff --name-only e37dd99 83c4f82 \| cut -d/ -f1-2 \| sort \| uniq -c; git diff --name-only e37dd99 83c4f82 -- web \| wc -l` |
+| 22; 0; 5 | the `#[test]` lines the branch adds; those it removes; the transcripts it adds | `git diff e37dd99 83c4f82 \| grep -c '^+\s*#\[test\]'`, the same with `^-`; `git diff --name-only --diff-filter=A e37dd99 83c4f82 -- crates/redextape-cli/tests/cmd \| grep -c '\.toml$'` |
+| 9; 9 | the programs in core's and native's `FUNCTION_RESULT_DEMOS` | `sed -n '/^const FUNCTION_RESULT_DEMOS/,/^];/p' F \| grep -c '^    "'` for F `crates/redextape-core/tests/three_way_oracle.rs`, then `crates/redextape-native/tests/native_oracle.rs` |
+| 3 | the programs in the LLVM oracle's `FUNCTION_RESULT_CASES` | `grep '^const FUNCTION_RESULT_CASES' crates/redextape-native/tests/llvm_oracle.rs \| grep -o '"[^"]*"' \| wc -l` |
+| 600; 580 | the elements of the list literal the three `*_lowering_deep` transcripts share; `MAX_LOWER_DEPTH` | `grep -o '[0-9]' crates/redextape-cli/tests/cmd/run_no_tm_lowering_deep.in/p.rxt \| wc -l`, and `cmp` of that file with the two `emit_no_*_lowering_deep.in/p.rxt`; `rg -n 'const MAX_LOWER_DEPTH' crates/redextape-core/src/tm/lower_rxm.rs` |
+| 135; 0 | the widest line of `tm/rxm.rs` before `4619bd5`; its lines over 120 columns at `83c4f82` | `git show 4619bd5~1:crates/redextape-core/src/tm/rxm.rs \| awk 'length > 120 {print length}'; git show 83c4f82:crates/redextape-core/src/tm/rxm.rs \| awk 'length > 120' \| wc -l` |
+| 0 | the calls of `evaluate` or `evaluateWithBudget` under `web/src` | `rg -n '\.evaluate(WithBudget)?\(' web/src \| wc -l` |
+| 2 | the wasm session's `TmDecline::Lower(format!("{e:?}"))` sites | `rg -c 'TmDecline::Lower\(format!\("\{e:\?\}"\)\)' crates/redextape-wasm/src/session.rs` |
+| 4 | the sites outside tests that word `TooDeep` as nesting | `rg -n 'TooDeep \{ \.\. \} =>' crates --glob '!**/tests/**' \| wc -l` |
+| 2 | the stray backslashes in `386e8ad`'s message | `git log -1 --format=%B 386e8ad \| sed -n 4p \| grep -o '\\' \| wc -l` |
+| 1.100.0; 0.9.149; 23.1.5; 0.9.1; 0.25.10; 0.28.0 | rustc and cargo; cargo-nextest; LLVM; cargo-llvm-cov; the tree-sitter `TREE_SITTER` names; the machine's | `rustc --version; cargo --version; cargo nextest --version; llvm-config --version; cargo llvm-cov --version; $TREE_SITTER --version; tree-sitter --version` |
+| exit 0; 2,122, 35; 131; 52; 62 | `check-all.sh`; its workspace nextest, passed and skipped; its LLVM nextest with `llvm`; with `llvm` and no default features; with `llvm,ll` and no default features | `cap scripts/check-all.sh --no-browser`, with `TREE_SITTER` set, its exit and its `Summary` lines: the first, and the three after `using LLVM` |
+| exit 0; 2,129, 35; 95.60% of 35,804 | CI's coverage line: its tests passed and skipped, and its lines | `cap bash -c 'cargo llvm-cov clean --verbose && cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90'`, its exit, its `Summary` line and its `TOTAL` row |
+| exit 0; 35, 0 | `check-slow.sh`; its tests passed and failed | `cap scripts/check-slow.sh`, its exit and its last line, *slow tier green*; the `N passed; M failed` of each `test result` line it prints, summed |
+| 90% | CI's coverage floor | `rg -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
+| 22; 21 | `check-comments.mjs`'s areas, and the files it read as changed | `node scripts/check-comments.mjs --base e37dd99 \| tail -2` |

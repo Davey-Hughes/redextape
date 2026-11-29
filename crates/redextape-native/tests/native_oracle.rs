@@ -77,8 +77,10 @@ use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, run_lambda}
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm,
-    decode_tape, lower_program, run_rxm, run_tm, run_tm_fitted,
+    decode_rxm_ty_opaque, decode_tape, lower_program, run_rxm, run_tm, run_tm_fitted,
 };
+use redextape_core::ty::Ty;
+use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run};
 use redextape_native::{NativeRun, run_native};
@@ -89,6 +91,22 @@ use common::core_of;
 #[path = "common/corpus.rs"]
 mod corpus;
 use corpus::{BEYOND_FIELD_WIDTH_DEMOS, FAULT_DEMOS, FIRST_ORDER_DEMOS, LAMBDA_LIMITATION_DEMOS, SATURATION_DEMOS};
+
+/// Programs whose result is a function, bare or in a list, compared on every leg as the opaque
+/// `Value::Function`. A copy of `redextape-core`'s `three_way_oracle.rs` `FUNCTION_RESULT_DEMOS`, kept
+/// equal to it by that file's `function_result_demos_stay_synced_with_the_native_copy`. Here and not
+/// in `common/corpus.rs`, because the codegen snapshots take every list there and these have none.
+const FUNCTION_RESULT_DEMOS: &[&str] = &[
+    "|x| x + 1",
+    "fn f(x) { x + 1 } f",
+    "let g = |x| x; g",
+    "[|x| x]",
+    "let xs = [1, 2]; |y| head(xs) + y",
+    "[|x| x, |y| y + 1]",
+    "let add = |y| |z| y + z; add(4)",
+    "fn f(x) { x + 1 } fn g(x) { x * 2 } if true { g } else { f }",
+    "[[|x| x], [], [|y| y + 1, |z| z]]",
+];
 
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
@@ -143,31 +161,32 @@ fn tm_leg(core: &Core, kind: EncodingKind) -> (TmRun, Box<dyn Encoding>) {
 }
 
 /// reference == λ == TM(`kind`) == native, guided by the reference value's type. All four must run to
-/// a value that decodes equal.
+/// a value that decodes equal. A function in the result is compared as the opaque `Value::Function`,
+/// the one thing every leg can report of it (see `FUNCTION_RESULT_DEMOS`). The native leg is read twice, by
+/// the witness decoder and by `decode_rxm_ty_opaque`, and both must agree.
 ///
 /// Genuinely FOUR-way, and that is not an accident of naming: each emitted test runs ONE encoding, so
 /// its name states its real arity. It is the FILE that covers five legs, not any single test — see the
 /// module doc's "LEGS, not backends" note.
 fn assert_four_way(src: &str, kind: EncodingKind) {
     let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let ty = result_ty(src);
     let core = core_of(src);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     let (tm, tm_enc) = tm_leg(&core, kind);
     let native = run_native(&core, DEFAULT_CAPS);
     match (lambda, tm, native) {
         (LambdaRun::Reduced(nf), TmRun::Ran { tapes }, NativeRun::Ran(outcome)) => {
-            assert_eq!(decode(&nf, &reference), Some(reference.clone()), "reference vs λ disagree for: {src}");
+            let want = reference.observable();
+            assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
             assert_eq!(
                 decode_tape(&tapes, &reference, &*tm_enc),
-                Some(reference.clone()),
+                Some(want.clone()),
                 "reference vs {}-TM disagree for: {src}",
                 kind.name()
             );
-            assert_eq!(
-                decode_rxm(&outcome, &reference),
-                Some(reference.clone()),
-                "reference vs native disagree for: {src}"
-            );
+            assert_eq!(decode_rxm(&outcome, &reference), Some(want.clone()), "reference vs native disagree for: {src}");
+            assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "native's type decode for: {src}");
         }
         (l, t, n) => panic!(
             "four-way oracle mismatch for {src} ({}):\n  reference={reference:?}\n  lambda={l:?}\n  tm={t:?}\n  native={n:?}",
@@ -176,11 +195,20 @@ fn assert_four_way(src: &str, kind: EncodingKind) {
     }
 }
 
+/// `src`'s result type, which `decode_rxm_ty_opaque` reads a machine outcome by.
+fn result_ty(src: &str) -> Ty {
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
+    result_type(&prog.unwrap()).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"))
+}
+
 /// Native's primary new cross-check: `run_native` and `run_rxm` on the SAME lowered `Program` decode
 /// to the same `Value`. Since both share `lower_rxm`/`defunc`, this isolates codegen (compile) from
-/// interpretation.
+/// interpretation. The interpreter's outcome is read by the witness decoder and by `decode_rxm_ty_opaque`,
+/// and native's must equal it raw, result word and heap, so it reads the same by either.
 fn assert_native_matches_rxm(src: &str) {
     let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let ty = result_ty(src);
     let core = core_of(src);
     let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
     let rxm = run_rxm(&prog, DEFAULT_CAPS);
@@ -188,9 +216,14 @@ fn assert_native_matches_rxm(src: &str) {
     match (rxm, native) {
         (RxmRun::Ran(rxm_outcome), NativeRun::Ran(native_outcome)) => {
             let rxm_val = decode_rxm(&rxm_outcome, &reference);
-            assert_eq!(rxm_val, Some(reference.clone()), "rxm-interp vs reference disagree for: {src}");
-            let native_val = decode_rxm(&native_outcome, &reference);
-            assert_eq!(native_val, rxm_val, "native vs rxm-interp disagree for: {src}");
+            assert_eq!(rxm_val, Some(reference.observable()), "rxm-interp vs reference disagree for: {src}");
+            assert_eq!(decode_rxm_ty_opaque(&rxm_outcome, &ty), rxm_val, "rxm-interp's type decode for: {src}");
+            assert_eq!(
+                native_outcome,
+                rxm_outcome,
+                "native vs rxm-interp result word or heap differ for: {src}; native decodes to {:?}",
+                decode_rxm(&native_outcome, &reference)
+            );
         }
         (a, n) => panic!("native vs rxm-interp mismatch for {src}:\n  rxm={a:?}\n  native={n:?}"),
     }
@@ -272,9 +305,28 @@ fn every_encoding_has_a_four_way_test() {
     );
 }
 
+/// Both encodings in one test: the function results are few and small, so they add no long pole.
+#[test]
+fn four_way_oracle_on_function_results() {
+    for (_, kind) in encodings() {
+        for src in FUNCTION_RESULT_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
 #[test]
 fn native_matches_rxm_interp_on_the_first_order_suite() {
     for src in FIRST_ORDER_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Both decode a function to the same opaque `Value::Function`, so a codegen slip in a closure's tag or
+/// environment would pass a decoded comparison; `assert_native_matches_rxm` compares them raw.
+#[test]
+fn native_matches_rxm_interp_on_function_results() {
+    for src in FUNCTION_RESULT_DEMOS {
         assert_native_matches_rxm(src);
     }
 }
