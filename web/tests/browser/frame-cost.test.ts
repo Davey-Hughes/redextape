@@ -328,7 +328,7 @@ type ClifStepper = { step(): boolean; state(window: ClifWindow): ClifState; free
 
 /**
  * The CLIF leg's first fill of `CLIF_SRC` as built, each frame kept with `pick`: from step 0 until the frames' charges
- * reach `HISTORY_BYTES`, where `recordLeg` stops, or the run ends.
+ * reach `HISTORY_BYTES`, where a first fill stops (`streams.ts`), or the run ends.
  */
 function clifFirstFill<T>(src: string, pick: (st: ClifState) => T): { frames: T[]; charge: number } {
   const { session } = compile(src, 'binary') as { session: { clifInput(): unknown; free(): void } | null }

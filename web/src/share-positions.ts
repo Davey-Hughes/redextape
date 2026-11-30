@@ -1,18 +1,17 @@
-import { canRecordFurther } from './controls'
 import { n } from './format'
-import { LEG_NAME, LEGS, perLeg } from './legs'
+import { LEG_NAME, LEGS } from './legs'
 import type { Leg, RunReply } from './protocol'
 import type { LegState } from './sessions'
 import type { Positions } from './share-link'
 
 /**
- * A LINK'S POSITIONS, HELD UNTIL THE FRAMES REACH THEM — Plan 7 part 6a spec §5.4. A link names a step per program
- * leg; the opener's run records them, and each is applied as the frames that hold it arrive, or continued towards, or
- * clamped, as the run allows.
+ * A LINK'S POSITIONS, HELD UNTIL THE FRAMES REACH THEM — Plan 7 part 6a spec §5.4, hidden-recording spec §5.6. A link
+ * names a step per program leg; the opener's run records them, and each is applied as the frames that hold it arrive,
+ * run to, or clamped, as the run allows.
  *
  * **A POSITION IS PENDING ON ITS LEG, AS `LegState.pending`**, where the leg's step line reads it and a gesture on the
  * leg's step controls takes it away (`transport.ts`). This holds the rest: which compile the link's positions belong
- * to, those not yet given to a leg, and how many times each leg has been continued.
+ * to, those not yet given to a leg, and whether the run has come far enough to run a leg to one.
  *
  * **EVERY WAY A LINK'S POSITIONS END BUT A GESTURE IS A RECOMPILE, AND ONE REPLY ANSWERS THEM ALL.** A keystroke, an
  * encoding chosen, an example picked, another link and an open's undo each replace the program, so each supersedes the
@@ -21,18 +20,20 @@ import type { Positions } from './share-link'
  * **NO DOM, SO IT IS TESTED IN NODE**, against the replies a session worker sends.
  */
 
-/** How many times a position may continue its leg's recording, per leg and per open (spec row 16). */
-export const MAX_LINK_CONTINUES = 10
-
-/** Why a leg stopped short of its link's step: its run ended there, or `MAX_LINK_CONTINUES` did not reach it. */
-export type ShortOf = 'ended' | 'continues'
+/**
+ * Why a leg stopped short of its link's step: its run ended there, met its step cap, which a link's run never raises,
+ * so that the cap bounds what a hand-edited link can cost, or its term grew past the λ memory limit, which the notice
+ * names as the leg's step line does.
+ */
+export type ShortOf = 'ended' | 'capped' | 'memory-limit'
 
 /** A leg stopped short of its link's step: the step the link named, the step it shows instead, and why. */
 export type Short = { readonly leg: Leg; readonly wanted: number; readonly shown: number; readonly why: ShortOf }
 
 const WHY: Readonly<Record<ShortOf, string>> = {
   ended: 'past the end of this run',
-  continues: `further on than ${MAX_LINK_CONTINUES} continues went`,
+  capped: 'past the step cap',
+  'memory-limit': 'past the memory limit',
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -67,8 +68,8 @@ export function shortNotice(shorts: readonly Short[]): string {
 export type PositionsDeps = {
   /** The program session's leg. */
   readonly legOf: (leg: Leg) => LegState<unknown>
-  /** Post the leg's `extend` — what *continue* posts. */
-  readonly extend: (leg: Leg) => void
+  /** Run the leg to step `to` as ⏭'s press runs it to its end (`sessions.ts`'s `startRun`). */
+  readonly run: (leg: Leg, to: number) => void
   /** Whether the program session is awaiting a run: nothing can be recorded further while it is. */
   readonly awaitingRun: () => boolean
   /** Say every leg stopped short of its link's step so far in this open, in the order they stopped. */
@@ -83,13 +84,12 @@ export class LinkPositions {
   #gen: number | null = null
   /** The positions not yet given to a leg: all of them, until the link's compile says which legs exist. */
   #held: Positions = {}
-  #continues: Record<Leg, number> = perLeg(() => 0)
   /** The legs stopped short of their link's steps in this open, which its one notice names together. */
   #shorts: Short[] = []
-  /** The leg whose continue records, from its `extend` until its frames say how it stopped, else `null` (`#result`). */
-  #continuing: Leg | null = null
-  /** Whether a `result` came while `#continuing` was set, which its stopping frames then answer (`#result`). */
-  #resultHeld = false
+  /** Whether the link's compile has posted its first `result`, which ends the λ, rxm and TM legs' first fills. */
+  #resulted = false
+  /** The CLIF leg's epoch at a `result` that came since its stepper exists (`onReply`), `null` before one. */
+  #clifEpoch: number | null = null
 
   constructor(deps: PositionsDeps) {
     this.#deps = deps
@@ -122,10 +122,9 @@ export class LinkPositions {
   #drop(): void {
     this.#gen = null
     this.#held = {}
-    this.#continues = perLeg(() => 0)
     this.#shorts = []
-    this.#continuing = null
-    this.#resultHeld = false
+    this.#resulted = false
+    this.#clifEpoch = null
     for (const leg of LEGS) delete this.#deps.legOf(leg).pending
   }
 
@@ -146,7 +145,10 @@ export class LinkPositions {
   }
 
   /**
-   * Hear a reply of the program session, after the app has taken it in: the frames are in their rings by now.
+   * Hear a reply of the program session, after the app has taken it in: the frames are in their rings by now. **AFTER
+   * THE RUN'S FIRST `result`, EVERY REPLY OF THE LINK'S COMPILE ASKS FOR THE NEXT RUN** (`#runNext`): a run that
+   * reaches its step, one a gesture stops and one ↺ rewinds post no `result`, and the frames that follow are what say
+   * the leg runs no longer.
    *
    * **A REPLY OF ANOTHER GENERATION ENDS THE LINK'S POSITIONS**: the program session answers only its current
    * generation, so it is a recompile's, and a recompile drops them (spec §5.4). Until it answers, the step line says the
@@ -171,86 +173,79 @@ export class LinkPositions {
         }
         this.#held = {}
         return
-      case 'frames': {
-        const stopped = reply.leg === this.#continuing && reply.done !== null
-        if (stopped) this.#continuing = null
+      case 'frames':
         this.#frames(reply.leg)
-        // **A `result` HEARD WHILE ONE RECORDED IS ANSWERED HERE**: `↺` on the continued leg stops the continue, whose
-        // `result` then comes before the rewound fill's frames, and a rewind posts none of its own, so a `result`
-        // dropped would leave every later leg's position pending.
-        if (stopped && this.#resultHeld) {
-          this.#resultHeld = false
-          this.#result()
-        }
-        return
+        break
+      case 'result': {
+        this.#resulted = true
+        // **THE CLIF LEG RUNS FROM THE FIRST `result` ONCE ITS STEPPER EXISTS** (call 20), which a frame in its ring
+        // says: the CLIF pass builds the stepper after the run's first `result` and records from it, and before then a
+        // `run` has nothing to run. **FOR THE LEG'S EPOCH**: a hidden CLIF view's leg is emptied under a new epoch and
+        // its stepper dropped, and a view shown again records from a new stepper. **NOT WHILE HELD**: the ring keeps
+        // the frames of the recording the hold's request replaces, under the new epoch (`holdClifLeg`).
+        const clif = this.#deps.legOf('clif')
+        if (clif.hist.length > 0 && clif.clifHold === undefined) this.#clifEpoch = clif.epoch
+        break
       }
-      case 'result':
-        this.#result()
-        return
+      case 'clif-listing': {
+        // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER TO RUN TO ITS POSITION**, so the position goes with no
+        // notice, as a declined leg's does: the leg's view says why. Of the leg's epoch only, as `replies.ts` takes it.
+        const clif = this.#deps.legOf('clif')
+        if (reply.listing === null && reply.epoch === clif.epoch) delete clif.pending
+        break
+      }
       case 'no-session':
       case 'worker-error':
         this.#drop()
         return
       default:
-        return
+        break
     }
+    if (this.#resulted) this.#runNext()
   }
 
   /**
-   * A leg's frames arrived. **ONCE THE RING HOLDS A FRAME PAST THE POSITION, THE HEAD GOES THERE AND IT IS SPENT** —
-   * mid-recording too: a seek short of the newest frame stops following, so the rest of the recording does not move the
-   * view, and a frame the ring drops later moves the head with it. A position the ring has already dropped lands on the
-   * oldest kept step.
+   * A leg's frames arrived. **ONCE THE RING HOLDS THE POSITION, THE HEAD GOES THERE AND IT IS SPENT** — mid-recording
+   * too, onto the newest frame as well: a seek does not follow, so the rest of the recording does not move the view,
+   * and the ring never drops the frame under the head (`History`'s `#evict`). A position the ring has already dropped
+   * lands on the oldest kept step.
    *
-   * **PAST IT, NOT AT IT, WHILE THE RECORDING GOES ON.** `History.seek` onto the newest frame goes on following the
-   * frontier, so a position that is the last frame of a chunk would be carried off by the next one; it waits for that
-   * chunk instead, or for the recording to stop with it as its last frame, when nothing more arrives to move it.
+   * **A RUN TO IT ENDS THERE**: the worker's run stopped at `to`, so `running` goes as a `stop` would take it, and the
+   * seek stops the ring following (hidden-recording plan call P1).
    *
-   * **A RECORDING THAT ENDED SHORT OF IT, WITH NOTHING TO CONTINUE, CLAMPS IT**: the leg stays on its last step, and
-   * the open's notice says so.
+   * **A RECORDING THAT ENDED SHORT OF IT, OR MET ITS STEP CAP, CLAMPS IT**: the leg stays on its last step, and the
+   * open's notice says so. A link's run stops at the cap and never raises it.
    */
   #frames(leg: Leg): void {
     const state = this.#deps.legOf(leg)
     const wanted = state.pending
     if (wanted === undefined || state.hist.length === 0) return
     const newest = state.hist.newestStep
-    if (newest > wanted || (newest === wanted && state.done !== null)) {
+    if (newest >= wanted) {
       state.hist.seek(wanted - state.hist.oldestStep)
+      state.running = false
       delete state.pending
       this.#deps.draw()
       return
     }
-    if (state.done === null || canRecordFurther(state.done, false)) return
-    this.#stop(leg, wanted, 'ended')
+    if (state.done === 'capped' || state.done === 'memory-limit') this.#stop(leg, wanted, state.done)
+    else if (state.done !== null) this.#stop(leg, wanted, 'ended')
   }
 
   /**
-   * A run's, a continue's or the CLIF pass's `result`. **NOT BEFORE THE RUN'S**: a continue posted while the run still
-   * records a later leg would interleave the two recordings, and post its `result` before the run's (spec §5.4). The
-   * CLIF pass starts only at that `result`, so a continue it asks for records beside the CLIF pass.
-   *
-   * **AND ONE CONTINUE AT A TIME, λ THEN rxm THEN TM THEN CLIF: NONE WHILE ONE RECORDS**, from its `extend` until its
-   * frames say how it stopped. The CLIF pass posts a `result` of its own, which can come before that continue's frames
-   * or while it records; a second `extend` then would record beside the first, or be refused by the worker for a leg
-   * already recording and still count against `MAX_LINK_CONTINUES`. The first leg in order still short of its position
-   * continues, up to `MAX_LINK_CONTINUES` times; past that it stops at its furthest step, and the next leg is asked.
+   * Run the first leg in `LEGS`' order still short of its position, λ, rxm, TM, then CLIF once it can run (`onReply`).
+   * **NOT BEFORE THE RUN'S FIRST `result`**, which ends the other legs' first fills (`onReply`). **AND ONE AT A TIME:
+   * NONE WHILE ANY LEG OF THE SESSION RUNS**, by `LegState.running`, the page's own flag, so that two runs do not
+   * interleave, and a leg a gesture or ↺ took from its run, which posts no `done`, does not hold up the rest.
    */
-  #result(): void {
-    if (this.#continuing !== null) {
-      this.#resultHeld = true
-      return
-    }
+  #runNext(): void {
+    if (this.#deps.awaitingRun() || LEGS.some((leg) => this.#deps.legOf(leg).running)) return
     for (const leg of LEGS) {
       const state = this.#deps.legOf(leg)
-      const wanted = state.pending
-      if (wanted === undefined || !canRecordFurther(state.done, this.#deps.awaitingRun())) continue
-      if (this.#continues[leg] < MAX_LINK_CONTINUES) {
-        this.#continues[leg] += 1
-        this.#continuing = leg
-        this.#deps.extend(leg)
-        return
-      }
-      this.#stop(leg, wanted, 'continues')
+      if (state.pending === undefined || state.done !== null || (leg === 'clif' && state.epoch !== this.#clifEpoch))
+        continue
+      this.#deps.run(leg, state.pending)
+      return
     }
   }
 
@@ -260,8 +255,8 @@ export class LinkPositions {
    * and a later one would otherwise draw over the earlier unseen and unheard.
    *
    * **THE HEAD GOES TO THE LEG'S LAST STEP**, which is where the spec puts it: a run opens on step 0, and the head has
-   * stayed there or on the oldest step kept, since what else could move it — this position, reached, or a gesture on
-   * the leg's step controls — would have spent it or taken it away.
+   * stayed there, on the oldest step kept, or on the newest the link's run followed, since what else could move it —
+   * this position, reached, or a gesture on the leg's step controls — would have spent it or taken it away.
    */
   #stop(leg: Leg, wanted: number, why: ShortOf): void {
     const state = this.#deps.legOf(leg)

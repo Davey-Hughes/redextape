@@ -1162,9 +1162,9 @@ button.view-title[aria-expanded="true"] {
   overflow: hidden;
   white-space: pre;
 }
-/* THE STEP TEXT TAKES THE ROOM IT NEEDS AT THE RUN'S NEWEST STEP (the TM width design, decision 28), so the line's
-   rows are settled by the run's total and stay as they are while a playing run's count gains digits; a row gained
-   then would push the tapes and everything under them down mid-run. `TmPane` puts the readout at the newest step in
+/* THE STEP TEXT TAKES THE ROOM OF ITS LONGEST FORM (the TM width design, decision 28; hidden-recording spec §11 call
+   23), so the line's rows stay as they are as the head moves and a playing run's count gains digits; a row gained
+   then would push the tapes and everything under them down mid-run. `TmPane` puts that form in
    `data-reserve`, drawn here unseen in the same grid cell as the shown part, so the cell is as wide and as tall as the
    larger: where the part wraps, the unseen copy, whose every word is at least as long, wraps to at least as many
    rows. Generated content, so it is not in the line's text, and hidden, so it is not read out. */
@@ -1301,7 +1301,7 @@ button.view-title[aria-expanded="true"] {
   color: var(--fg);
 }
 /* A VIEW'S STRIP WRAPS INSIDE THE VIEW. A strip that never wrapped would keep one row however narrow its view was,
-   `keep recording` reached only by scrolling the view sideways and the step text a narrow column many lines tall.
+   `continue` reached only by scrolling the view sideways and the step text a narrow column many lines tall.
    Wrapping, the strip takes the view's width and the step text a row of its own. The rows are `var(--space-1)`
    apart, the step bar's own row gap (`.step-bar-inner`), where `.controls`' `gap` would set them `var(--space-2)`
    apart. On the title's row or under it, the strip loses `.controls`' own top margin, the header's gap being what

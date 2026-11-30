@@ -4,7 +4,7 @@ import { LambdaPane } from '../../src/lambda-pane'
 import { LambdaTrees } from '../../src/lambda-trees'
 import type { LambdaTreeWire } from '../../src/protocol'
 import { SessionClient } from '../../src/session-client'
-import { lambdaStepText, SHELL, stateIdle, until } from './harness'
+import { SHELL, stateIdle, until } from './harness'
 import { lambdaSettled } from './lambda-text'
 
 /**
@@ -56,13 +56,13 @@ describe('the cost of the λ tree', () => {
   it('times the round trip from a step to its drawn tree', async () => {
     for (const [name, src] of PROGRAMS) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: src } })
-      await until(stateIdle, `${name} to compile`)
-      await until(
-        () => /ended|history is full/.test(lambdaStepText()) || !lambdaStepText().endsWith('…'),
-        `${name} to record`,
-      )
-      // FROM THE FRONTIER, BY `⏭`: a run opens on step 0 (`History`), where `◀` has nowhere to go.
-      document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls button.to-newest')?.click()
+      await until(stateIdle, `${name} to compile and record its first fill`)
+      // FROM THE FRONTIER, BY `⏭`: a run opens on step 0 (`History`), where `◀` has nowhere to go. ON A RUN STILL
+      // GOING ITS SECOND PRESS, AT ONCE: there its first runs the recording on, which the trips below would be timed
+      // against.
+      const newest = document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls button.to-newest')
+      newest?.click()
+      if (newest?.getAttribute('aria-label') === 'stop here') newest.click()
       await lambdaSettled()
       const asked = new Map<number, number>()
       const trips: number[] = []

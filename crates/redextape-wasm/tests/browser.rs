@@ -406,9 +406,16 @@ fn a_lambda_limitation_program_reports_a_tm_only_session() {
     assert!(get(&lambda, "run").is_null(), "there is no λ run to have a status, got {:?}", get(&lambda, "run"));
 
     // Every λ method but `lambdaStatus`, asked above, throws rather than aborting the module.
-    for method in
-        ["stepLambda", "lambdaState", "lambdaTree", "raiseLambdaCap", "rewindLambda", "lambdaValue", "runLambda"]
-    {
+    for method in [
+        "stepLambda",
+        "lambdaState",
+        "lambdaTree",
+        "raiseLambdaCap",
+        "rewindLambda",
+        "forgetLambdaBefore",
+        "lambdaValue",
+        "runLambda",
+    ] {
         let f: Function = get(&session, method).unchecked_into();
         let args = Array::new();
         args.push(&JsValue::from_f64(1_000_000.0));
@@ -1464,6 +1471,7 @@ fn a_declined_rxm_leg_reports_why_and_its_methods_throw() {
         ("raiseRxmCap", Some(JsValue::from_f64(1.0))),
         ("rxmValue", None),
         ("rewindRxm", None),
+        ("rxmCompileCapped", None),
     ] {
         let f: Function = get(&session, method).unchecked_into();
         let args = Array::new();
@@ -1534,7 +1542,8 @@ fn declined_rxm_text_crosses_as_null_not_undefined() {
 /// The rewinds through the glue, on a session and on each copy: each leg steps once, rewinds, and reads `step` 0
 /// again. A rewind returns nothing on either, and on the session it throws only for an absent leg: a declined TM
 /// leg's here, and λ's and rxm's in the loops of `a_lambda_limitation_program_reports_a_tm_only_session` and
-/// `a_declined_rxm_leg_reports_why_and_its_methods_throw`.
+/// `a_declined_rxm_leg_reports_why_and_its_methods_throw`. The declined TM leg's `tmCompileCapped` throws too, as
+/// `rxmCompileCapped` does in the second of those loops.
 #[wasm_bindgen_test]
 fn the_rewind_bindings_cross_on_a_session_and_on_each_copy() {
     let (_, session) = compile("let x = 40; x + 2");
@@ -1559,6 +1568,39 @@ fn the_rewind_bindings_cross_on_a_session_and_on_each_copy() {
     }
     let (_, declined) = compile("let mut n = 1; while n > 0 { n = n + 1; } n");
     assert_eq!(get(&call(&declined, "tmStatus", &[]), "available"), JsValue::FALSE, "the TM leg must decline");
-    let f: Function = get(&declined, "rewindTm").unchecked_into();
-    assert!(Reflect::apply(&f, &declined, &Array::new()).is_err(), "rewindTm must throw for an absent leg");
+    for method in ["rewindTm", "tmCompileCapped"] {
+        let f: Function = get(&declined, method).unchecked_into();
+        assert!(Reflect::apply(&f, &declined, &Array::new()).is_err(), "{method} must throw for an absent leg");
+    }
+}
+
+/// Compile's capped runs through the glue: a small program halts on both legs, so each method answers a bare
+/// `false`. The lookup in `call` is what proves the two methods are in the glue; the throw loops above cannot
+/// tell a missing method from one that throws.
+#[wasm_bindgen_test]
+fn a_halting_program_crosses_neither_leg_as_capped() {
+    let (_, session) = compile("let x = 40; x + 2");
+    for method in ["tmCompileCapped", "rxmCompileCapped"] {
+        assert_eq!(call(&session, method, &[]), JsValue::FALSE, "{method}");
+    }
+}
+
+/// `forgetLambdaBefore` through the glue returns nothing on a session's λ leg. The lookup in `call` is what proves
+/// it is in the glue; the throw on a declined leg is in `a_lambda_limitation_program_reports_a_tm_only_session`'s loop.
+#[wasm_bindgen_test]
+fn forget_lambda_before_crosses_on_a_session() {
+    let (_, session) = compile("let x = 40; x + 2");
+    assert_eq!(call(&session, "stepLambda", &[]), JsValue::TRUE, "the λ leg takes a step");
+    assert!(call(&session, "forgetLambdaBefore", &[JsValue::from_f64(1.0)]).is_undefined());
+}
+
+/// `compileWithCaps` through the glue: `a_halting_program_crosses_neither_leg_as_capped`'s program, which halts on both
+/// legs under the default caps, stops at a step cap of three on each.
+#[wasm_bindgen_test]
+fn compile_with_caps_stops_both_legs_at_its_step_cap() {
+    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3).expect("compile must not throw");
+    let session = get(&out, "session");
+    for method in ["tmCompileCapped", "rxmCompileCapped"] {
+        assert_eq!(call(&session, method, &[]), JsValue::TRUE, "{method}");
+    }
 }

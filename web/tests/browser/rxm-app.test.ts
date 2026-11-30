@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { bindingKey } from '../../src/view-header'
 import { compile, paneByLeaf, pickPreset, SHELL, segments, stageTab, until, viewMenu } from './harness'
+import { pressToEnd } from './user-event-fixture'
 
 /**
  * The rxm leg through the whole app (Plan 7 part 5 spec §5–§6): a compile reaches the rxm view of a four-view page,
@@ -18,8 +19,8 @@ const HIGHER_ORDER = 'fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } 
 const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
 /**
  * `upto(600)`: 8,413 instructions, whose frames carry up to eight saved frames and sixteen cells, so recording them
- * passes `HISTORY_BYTES` at about step 7,400. The TM declines it (a value too wide for the encoding) and the λ leg
- * spends its own history first, so the rxm leg is the one this waits on.
+ * passes `HISTORY_BYTES` before the run's end. The TM declines it (a value too wide for the encoding) and the λ leg's
+ * first fill ends first, so the rxm leg is the one this waits on.
  */
 const UPTO = 'fn upto(n) { if n == 0 { nil } else { cons(n, upto(n - 1)) } } upto(600)'
 
@@ -174,27 +175,23 @@ describe('an rxm view made after the compile', () => {
   })
 })
 
-describe('an rxm run that fills its history', () => {
-  /**
-   * The newest step recorded, the count after "of": `7,400` in `step 7,400 of 7,400 — history is full (oldest kept:
-   * step 5)`, the line where this run's history fills. `NaN` for a line with no count.
-   */
-  const newest = (text: string): number => Number((text.match(/ of ([\d,]+)/)?.[1] ?? '').replaceAll(',', ''))
+describe('an rxm run past its first fill', () => {
+  /** The step the view stands on, the count after "step". */
+  const step = (text: string): number => Number((text.match(/^step ([\d,]+)/)?.[1] ?? '').replaceAll(',', ''))
 
   /**
-   * **THE RXM LEG'S `[continue]`.** A `budget` stop costs history, not the answer — `compile` already ran the program
-   * to its end — so the step line offers to keep recording, and the worker grants the leg another
-   * allowance from where it stopped (`session-worker.ts`'s `onExtend`).
+   * **THE RXM LEG'S `⏭` PAST ITS FIRST FILL.** A first fill short of the end costs history, not the answer — `compile`
+   * already ran the program to its end — so `⏭` runs the leg on to that end, the view following (`streams.ts`'s `run`).
    */
-  it('keeps recording when asked, and the count recorded grows past where it stopped', async () => {
+  it('records on to the end by ⏭, the view following past where the first fill stopped', async () => {
     await compile(view, UPTO)
-    await until(() => stepOf('rxm-0').includes('history is full'), 'the rxm history to fill')
-    const stopped = newest(stepOf('rxm-0'))
-    expect(stopped, 'the run stopped short of its 8,413 instructions').toBeLessThan(8_413)
-    const extend = paneByLeaf('rxm-0').querySelector<HTMLButtonElement>('.controls .extend')
-    expect(extend?.hidden).toBe(false)
-    expect(extend?.textContent).toBe('keep recording')
-    extend?.click()
-    await until(() => newest(stepOf('rxm-0')) > stopped, 'the rxm leg to record past where it stopped')
+    const stopped = await pressToEnd(paneByLeaf('rxm-0'))
+    expect(stopped, 'the first fill stopped short of its 8,413 instructions').toBeLessThan(8_413)
+    const toEnd = paneByLeaf('rxm-0').querySelector('.controls button.to-newest') as HTMLButtonElement
+    await until(() => step(stepOf('rxm-0')) > stopped, 'the view to follow the rxm run past where it stopped')
+    await until(
+      () => toEnd.getAttribute('aria-label') === 'to the end' && !stepOf('rxm-0').includes('…'),
+      'the rxm run to end',
+    )
   })
 })

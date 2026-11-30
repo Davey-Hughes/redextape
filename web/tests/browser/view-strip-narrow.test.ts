@@ -1,82 +1,47 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import {
-  buttonOf,
-  centreOf,
-  innerOf,
-  isShown,
-  leafEl,
-  linesOf,
-  menuOfId,
-  presetOf,
-  SHELL,
-  space,
-  stateIdle,
-  until,
-} from './harness'
+import { buttonOf, centreOf, isShown, leafEl, menuOfId, presetOf, SHELL, space, stateIdle, until } from './harness'
+import { boxNameOf, headerOf, stripControlsOf, stripDrawn, stripInsideView, stripOf } from './step-boxes'
 
 /**
  * **EXPLORER'S STEP STRIPS ON A PHONE'S SCREEN** — each view's own step controls (`view-header.ts`'s `.view-steps`, the
- * `steps` switch at `view`), in Explorer, at 320px and 390px, under a short step line and a long one. A strip that is
- * one row and never wraps would, at 390px, put `keep recording` in `fact(4)`'s λ strip past the view's right edge,
- * where only a sideways scroll of the view reaches it, and squeeze every strip's step text into a column a few
- * characters wide. What is held is that each strip lies inside its view at a phone's width, with its step text the
- * width of the view's header wherever it wraps and `keep recording` on one line at 390px and two at most at 320px; that
- * at a desktop's width a short line's strip is one row beside the title with the header's and `.controls`' gaps, while
- * a long line's strip is two rows, its step text and `keep recording` one line each; and that at every width each
- * control is drawn and no box in the header hides text. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * `steps` switch at `view`), in Explorer, at 320px and 390px. A strip that is one row and never wraps would squeeze
+ * every strip's step text into a column a few characters wide. What is held is that each strip lies inside its view at a
+ * phone's width, with its step text the width of the view's header wherever it wraps; that at a desktop's width a
+ * strip is one row beside the title with the header's and `.controls`' gaps; and that at every width each control is
+ * drawn and no box in the header hides text. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
 /** Explorer's three views that step, in the order the page draws them. The source view has no strip. */
 const STEPPED = ['lambda-0', 'rxm-0', 'tm-0'] as const
 type Leaf = (typeof STEPPED)[number]
 
-const headerOf = (leaf: Leaf) => leafEl(leaf).querySelector<HTMLElement>('.view-header') as HTMLElement
-const headingOf = (leaf: Leaf) => headerOf(leaf).querySelector<HTMLElement>('.view-title-heading') as HTMLElement
-const stripOf = (leaf: Leaf) => leafEl(leaf).querySelector<HTMLElement>('.view-steps') as HTMLElement
-const controlsOf = (leaf: Leaf) => stripOf(leaf).querySelector<HTMLElement>('.controls') as HTMLElement
+const headingOf = (leaf: Leaf) =>
+  headerOf(leafEl(leaf)).querySelector<HTMLElement>('.view-title-heading') as HTMLElement
 /**
  * A view's step text: in its strip, but the TM view's, which its status line holds (the TM width design,
  * decision 25).
  */
 const stepOf = (leaf: Leaf) =>
   leafEl(leaf).querySelector<HTMLElement>(leaf === 'tm-0' ? '.tm-status .step' : '.view-steps .step') as HTMLElement
-const extendOf = (leaf: Leaf) => controlsOf(leaf).querySelector<HTMLButtonElement>('.extend') as HTMLButtonElement
+const extendOf = (leaf: Leaf) =>
+  stripControlsOf(leafEl(leaf)).querySelector<HTMLButtonElement>('.extend') as HTMLButtonElement
 const stepText = (leaf: Leaf) => stepOf(leaf).textContent ?? ''
 const SHORT = /^step [\d,]+ of [\d,]+$/
 
-/** Every box a view's strip draws, in the order it draws them: each control, the step text, the continue button. */
-const drawn = (leaf: Leaf): HTMLElement[] =>
-  [...controlsOf(leaf).querySelectorAll<HTMLElement>('button, select, .step')].filter(isShown)
 const nameOf = (leaf: Leaf, el: HTMLElement): string =>
   `${leaf}’s ${el === stepOf(leaf) ? 'step text' : (el.getAttribute('aria-label') ?? el.textContent ?? '')}`
-/**
- * The width a view's header gives a row of its own: its content box. **MEASURED FROM THE HEADER, NOT FROM THE STRIP**:
- * a strip that gave up some of that row (a margin, a narrower box) would measure its own step text against its own
- * narrower width and pass.
- */
-const roomOf = (leaf: Leaf): number => {
-  const style = getComputedStyle(headerOf(leaf))
-  return headerOf(leaf).clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-}
-/** A box of a strip by what it reads as: its label, or `the step text`. */
-const boxNameOf = (leaf: Leaf, el: HTMLElement): string =>
-  el === stepOf(leaf) ? 'the step text' : (el.getAttribute('aria-label') ?? el.textContent ?? '')
 /** The boxes a strip draws, by name, in the order it draws them. */
-const namesOf = (leaf: Leaf): string[] => drawn(leaf).map((el) => boxNameOf(leaf, el))
-/**
- * What a strip draws: the transport, the speed and the step text, and `keep recording` under a long line. The TM view's
- * strip draws no step text.
- */
-const boxesFor = (line: Line, leaf: Leaf): string[] => [
+const namesOf = (leaf: Leaf): string[] => stripDrawn(leafEl(leaf)).map(boxNameOf)
+/** What a strip draws: the transport, the speed and the step text. The TM view's strip draws no step text. */
+const boxesFor = (leaf: Leaf): string[] => [
   'back to step 0',
   'one step back',
   'one step forward',
-  'to the newest recorded step',
+  'to the end',
   'play',
   'playback speed',
   ...(leaf === 'tm-0' ? [] : ['the step text']),
-  ...(leaf === line.long ? ['keep recording'] : []),
 ]
 /**
  * **NOTHING IN A VIEW'S HEADER HIDES TEXT: NO BOX OVERFLOWS, ACROSS OR DOWN** — the header, the strip, its controls,
@@ -84,15 +49,15 @@ const boxesFor = (line: Line, leaf: Leaf): string[] => [
  * `scrollWidth` or `scrollHeight` over its `clientWidth` or `clientHeight`; so a step text cut to one line with an
  * ellipsis fails here, as does a strip or its controls clipping a row, where every box's position can still pass.
  *
- * **THE SPEED SELECT IS LEFT OUT.** Chrome draws a select's chosen option itself, and its `scrollHeight` read 20
- * against a `clientHeight` of 18 in every case this file measures, where no other box here read over.
+ * **THE SPEED SELECT IS LEFT OUT.** Chrome draws a select's chosen option itself, and reads its `scrollHeight` past
+ * its `clientHeight` with nothing of it cut, so its overflow says nothing of what the user reads.
  */
 const hidesNothing = (leaf: Leaf): void => {
   const holders: [string, HTMLElement][] = [
-    [`${leaf}’s header`, headerOf(leaf)],
-    [`${leaf}’s strip`, stripOf(leaf)],
-    [`${leaf}’s controls box`, controlsOf(leaf)],
-    ...drawn(leaf)
+    [`${leaf}’s header`, headerOf(leafEl(leaf))],
+    [`${leaf}’s strip`, stripOf(leafEl(leaf))],
+    [`${leaf}’s controls box`, stripControlsOf(leafEl(leaf))],
+    ...stripDrawn(leafEl(leaf))
       .filter((el) => el.tagName !== 'SELECT')
       .map((el): [string, HTMLElement] => [nameOf(leaf, el), el]),
   ]
@@ -101,32 +66,6 @@ const hidesNothing = (leaf: Leaf): void => {
     expect.soft(el.scrollHeight, `${name}’s scroll height`).toBeLessThanOrEqual(el.clientHeight)
   }
 }
-type Row = { centre: number; top: number; bottom: number; readonly boxes: HTMLElement[] }
-/**
- * The rows a strip's boxes are set on, top to bottom, each from its first box's top to its last box's bottom, with
- * its boxes in the order it draws them. The strip centres every box on its row, so the boxes of one row share a
- * centre, and the row's tallest box spans it.
- */
-const rowsOf = (leaf: Leaf): Row[] => {
-  const rows: Row[] = []
-  for (const el of drawn(leaf)) {
-    const box = el.getBoundingClientRect()
-    const row = rows.find((r) => Math.abs(r.centre - centreOf(el)) < 1)
-    if (row === undefined) rows.push({ centre: centreOf(el), top: box.top, bottom: box.bottom, boxes: [el] })
-    else {
-      row.top = Math.min(row.top, box.top)
-      row.bottom = Math.max(row.bottom, box.bottom)
-      row.boxes.push(el)
-    }
-  }
-  return rows.sort((a, b) => a.top - b.top)
-}
-/** Each gap between one row of a strip and the next, in pixels. */
-const rowGapsOf = (leaf: Leaf): number[] =>
-  rowsOf(leaf).flatMap((row, i, rows) => (i === 0 ? [] : [row.top - (rows[i - 1] as Row).bottom]))
-/** What each row of a strip holds, by each box's name (`boxNameOf`). */
-const rowNamesOf = (leaf: Leaf): string[][] => rowsOf(leaf).map((row) => row.boxes.map((el) => boxNameOf(leaf, el)))
-
 beforeAll(async () => {
   await page.viewport(1280, 800)
   document.body.innerHTML = SHELL
@@ -134,42 +73,18 @@ beforeAll(async () => {
   await until(stateIdle, 'the first compile')
 })
 
-type Line = {
-  readonly example: string
-  readonly name: string
-  /** The view whose line is long, or `null` when every view's line is short. */
-  readonly long: Leaf | null
-  holds(): void
-}
+type Line = { readonly example: string; readonly name: string; holds(): void }
 
 /**
- * **THE TWO LINES.** `sum_to(5)` ends in every leg, so each view's line is the step count alone and no view has a
- * continue button. `fact(4)` fills the λ leg's history, and once `keep recording` has filled it again the ring has
- * dropped its oldest steps, so the λ view's line names both, and its strip carries `keep recording`; the rxm and TM
- * legs end, so their lines are short. **THE ONE `keep recording` IS WHAT MAKES THE LINE LONG**: a ring keeps the
- * whole of its first recording (`History`'s `#evict`), whose line names no oldest kept step.
+ * **THE LINES.** `sum_to(5)` ends in every leg, so each view's line is the step count alone and none has a continue
+ * button.
  */
 const LINES: readonly Line[] = [
   {
     example: 'sum-to',
     name: 'sum_to(5)’s short lines',
-    long: null,
     holds: () => {
       for (const leaf of STEPPED) {
-        expect(stepText(leaf), `precondition: ${leaf}’s short line`).toMatch(SHORT)
-        expect(isShown(extendOf(leaf)), `precondition: no continue button in ${leaf}`).toBe(false)
-      }
-    },
-  },
-  {
-    example: 'fact',
-    name: 'fact(4)’s long λ line',
-    long: 'lambda-0',
-    holds: () => {
-      expect(stepText('lambda-0'), 'precondition: the λ view’s long line').toMatch(/history is full \(oldest kept: /)
-      expect(extendOf('lambda-0').textContent, 'precondition: the λ view’s continue button').toBe('keep recording')
-      expect(isShown(extendOf('lambda-0')), 'precondition: the continue button is drawn').toBe(true)
-      for (const leaf of ['rxm-0', 'tm-0'] as const) {
         expect(stepText(leaf), `precondition: ${leaf}’s short line`).toMatch(SHORT)
         expect(isShown(extendOf(leaf)), `precondition: no continue button in ${leaf}`).toBe(false)
       }
@@ -194,7 +109,7 @@ async function at(line: Line, width: number, height: number): Promise<void> {
     'precondition: the views that draw a strip',
   ).toEqual([...STEPPED])
   for (const leaf of STEPPED) {
-    expect(isShown(controlsOf(leaf)), `precondition: ${leaf}’s strip is drawn`).toBe(true)
+    expect(isShown(stripControlsOf(leafEl(leaf))), `precondition: ${leaf}’s strip is drawn`).toBe(true)
     // A SIDEWAYS SCROLL WOULD BRING A CONTROL PAST THE VIEW'S EDGE BACK INTO VIEW, which is the defect this file holds.
     expect(leafEl(leaf).scrollLeft, `precondition: ${leaf} is not scrolled sideways`).toBe(0)
   }
@@ -211,10 +126,8 @@ describe.each(LINES)('Explorer’s step strips, under $name', (line) => {
    * Pick the line's example, and wait for its line in the λ view and then for the run's result, so nothing on the
    * page moves while it is measured.
    *
-   * **TWO WAITS, NOT ONE**, each with its own name and its own 10s, and the two together inside the hook's own 30s.
-   * `fact(4)`'s λ line is final well before the other legs' result arrives, and under a 25% CPU quota the two together
-   * took 70% of one wait's 10s; the split is `step-bar-narrow.test.ts`', whose `beforeAll` doc has the same pair in
-   * Debugger, where the result came past the 10s.
+   * **TWO WAITS, NOT ONE**, each within `until`'s own bound and the two together inside the hook's: the λ line is final
+   * well before the other legs' result arrives.
    */
   beforeAll(async () => {
     await page.viewport(1280, 800)
@@ -224,79 +137,34 @@ describe.each(LINES)('Explorer’s step strips, under $name', (line) => {
     await userEvent.click(menuOfId('examples').querySelector(`button[data-example="${line.example}"]`) as HTMLElement)
     // THE LINE BEFORE THE PICK IS EXCLUDED BY NAME: the program it replaced also ends, in a line the short one's
     // pattern matches.
-    await until(
-      () =>
-        stepText('lambda-0') !== before &&
-        (line.long === null ? SHORT.test(stepText('lambda-0')) : stepText('lambda-0').includes('history is full')),
-      `${line.name} in the λ view`,
-    )
+    await until(() => stepText('lambda-0') !== before && SHORT.test(stepText('lambda-0')), `${line.name} in the λ view`)
     await until(stateIdle, `${line.name}’s run to its result`)
-    if (line.long === null) return
-    extendOf(line.long).click()
-    await until(() => /history is full \(oldest kept: /.test(stepText('lambda-0')), `${line.name}, kept recording`)
   })
 
   /**
    * **NO STRIP RUNS PAST ITS VIEW, AND EVERY BOX IT DRAWS IS INSIDE THE VIEW.** The header first, since a header
    * wider than its view is what made the view scroll; then the strip, then each of its boxes, against the view's
-   * padding box (`left + clientWidth`), since a view scrolls rather than widening the page. `keep recording` is held
-   * to be CLICKABLE without a sideways scroll: `elementFromPoint` at its centre is the button, once the view and the
-   * page are scrolled VERTICALLY to it if it lies below either's fold.
+   * padding box (`left + clientWidth`), since a view scrolls rather than widening the page.
    *
-   * **A STEP TEXT SET ON MORE THAN ONE LINE IS AS WIDE AS ITS VIEW'S HEADER.** The step text may wrap, and `fact(4)`'s
-   * λ line must at these widths, so it is held to more than one line; but only on a row of its own, where it has the
-   * header's whole width (`roomOf`, which says why the strip's own width will not do). **`keep recording` IS ONE
-   * LINE AT 390PX, AND TWO AT MOST AT 320PX.** **THE ROWS OF A WRAPPED STRIP ARE `var(--space-1)` APART**, the step
-   * bar's own row gap (`.step-bar-inner`), where `.controls`' own `gap` would set them `var(--space-2)` apart. **EVERY
-   * CONTROL IS DRAWN AND NONE HIDES TEXT** (`boxesFor`, `hidesNothing`).
+   * **A STEP TEXT SET ON MORE THAN ONE LINE IS AS WIDE AS ITS VIEW'S HEADER.** The step text may wrap, but only on a row
+   * of its own, where it has the header's whole width (`roomOf`, which says why the strip's own width will not do).
+   * **THE ROWS OF A WRAPPED STRIP ARE `var(--space-1)` APART**, the step bar's own row gap (`.step-bar-inner`), where
+   * `.controls`' own `gap` would set them `var(--space-2)` apart. **EVERY CONTROL IS DRAWN AND NONE HIDES TEXT**
+   * (`boxesFor`, `hidesNothing`).
    *
    * **EVERY GEOMETRY ASSERTION IS SOFT, EVERY PRECONDITION HARD**, here and at 1280px: a red run names each property
-   * that fails rather than stopping at the first, so the header, each box and `keep recording` are each shown able to
-   * fail, while a case whose state is not the one it means to measure stops before it measures anything.
+   * that fails rather than stopping at the first, so the header and each box are each shown able to fail, while a case
+   * whose state is not the one it means to measure stops before it measures anything.
    */
   it.each(PHONES)('at %i px, every strip lies inside its view', async (width, height) => {
     try {
       await at(line, width, height)
       expect.soft(document.documentElement.scrollWidth, 'the page’s scroll width').toBeLessThanOrEqual(innerWidth)
       for (const leaf of STEPPED) {
-        expect.soft(namesOf(leaf), `${leaf}’s boxes`).toEqual(boxesFor(line, leaf))
+        expect.soft(namesOf(leaf), `${leaf}’s boxes`).toEqual(boxesFor(leaf))
         hidesNothing(leaf)
-        const inner = innerOf(leafEl(leaf))
-        const strip = stripOf(leaf).getBoundingClientRect()
-        expect.soft(strip.left, `${leaf}’s strip’s left`).toBeGreaterThanOrEqual(inner.left)
-        expect.soft(strip.right, `${leaf}’s strip’s right`).toBeLessThanOrEqual(inner.right)
-        for (const el of drawn(leaf)) {
-          const box = el.getBoundingClientRect()
-          expect.soft(box.left, `${nameOf(leaf, el)}’s left`).toBeGreaterThanOrEqual(inner.left)
-          expect.soft(box.right, `${nameOf(leaf, el)}’s right`).toBeLessThanOrEqual(inner.right)
-        }
         // THE TM VIEW'S STEP TEXT IS ON ITS STATUS LINE, NOT A ROW OF THE HEADER, so the header's width is not its own.
-        if (leaf !== 'tm-0' && linesOf(stepOf(leaf)) > 1) {
-          expect
-            .soft(stepOf(leaf).getBoundingClientRect().width, `${leaf}’s wrapped step text’s width`)
-            .toBeGreaterThanOrEqual(roomOf(leaf) - 0.5)
-        }
-        for (const gap of rowGapsOf(leaf)) {
-          expect
-            .soft(Math.abs(gap - space('--space-1')), `${leaf}: a gap between rows, ${gap}px`)
-            .toBeLessThanOrEqual(0.5)
-        }
-      }
-      if (line.long !== null) {
-        const pane = leafEl(line.long)
-        const extend = extendOf(line.long)
-        expect.soft(linesOf(stepOf(line.long)), `${line.long}’s long step text’s lines`).toBeGreaterThan(1)
-        expect.soft(linesOf(extend), 'keep recording’s lines').toBeOneOf(width === 320 ? [1, 2] : [1])
-        // VERTICALLY ONLY, the view and then the page: `elementFromPoint` sees only what is in the viewport.
-        const below = extend.getBoundingClientRect().bottom - (pane.getBoundingClientRect().top + pane.clientTop)
-        if (below > pane.clientHeight) pane.scrollTop += below - pane.clientHeight
-        if (extend.getBoundingClientRect().bottom > innerHeight)
-          scrollTo(0, scrollY + extend.getBoundingClientRect().bottom - innerHeight)
-        expect(pane.scrollLeft, 'precondition: the view is not scrolled sideways').toBe(0)
-        expect(scrollX, 'precondition: the page is not scrolled sideways').toBe(0)
-        const box = extend.getBoundingClientRect()
-        const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)
-        expect.soft(hit, 'what lies at keep recording’s centre').toBe(extend)
+        stripInsideView(leafEl(leaf), leaf, (el) => nameOf(leaf, el), leaf === 'tm-0' ? null : stepOf(leaf))
       }
     } finally {
       for (const leaf of STEPPED) leafEl(leaf).scrollTop = 0
@@ -305,57 +173,28 @@ describe.each(LINES)('Explorer’s step strips, under $name', (line) => {
   })
 
   /**
-   * **AT A DESKTOP'S WIDTH A SHORT LINE'S STRIP IS ONE ROW BESIDE THE TITLE**: every box of the header (the title, each
-   * control, the step text, the view's actions) on the title's vertical centre, `↺` `var(--space-2)` after the heading
-   * (the header's own gap), and each box of the strip after it `var(--space-2)` after the one before (`.controls`'
-   * gap). **A LONG LINE'S STRIP IS TWO ROWS, THE TRANSPORT AND THE SPEED, THEN THE STEP TEXT AND `keep recording`, EACH
-   * OF THESE ON ONE LINE.** The rows are `var(--space-1)` apart, as at a phone's width. Held by what each row holds,
-   * since a strip of three rows (`keep recording` on one of its own) keeps every line to one and every box inside the
-   * view. Every control is drawn and none hides text, as at a phone's width.
+   * **AT A DESKTOP'S WIDTH A STRIP IS ONE ROW BESIDE THE TITLE**: every box of the header (the title, each control, the
+   * step text, the view's actions) on the title's vertical centre, `↺` `var(--space-2)` after the heading (the
+   * header's own gap), and each box of the strip after it `var(--space-2)` after the one before (`.controls`' gap).
+   * Every control is drawn and none hides text, as at a phone's width.
    *
    * **THAT IS ALL IT HOLDS, NOT WHERE EACH BOX IS.** A box that grows inside its row's room moves every box after it
    * and keeps every gap, so it leaves every case here passing. Grown past that room, the view's actions take a second
-   * row, which this case catches. The roadmap entry "EXPLORER'S STEP STRIP WRAPS INSIDE ITS VIEW" gives the x ranges
-   * of some boxes at 1280 px: four in `fact(4)`'s rxm view, and the λ view's `keep recording`.
+   * row, which this case catches.
    */
-  it('at 1280 px, a short line is one row beside the title and a long line is two rows of one line', async () => {
+  it('at 1280 px, a strip is one row beside the title', async () => {
     await at(line, 1280, 800)
     for (const leaf of STEPPED) {
-      expect.soft(namesOf(leaf), `${leaf}’s boxes`).toEqual(boxesFor(line, leaf))
+      expect.soft(namesOf(leaf), `${leaf}’s boxes`).toEqual(boxesFor(leaf))
       hidesNothing(leaf)
-      if (leaf === line.long) {
-        expect.soft(rowNamesOf(leaf), `${leaf}’s rows`).toEqual([
-          [
-            'back to step 0',
-            'one step back',
-            'one step forward',
-            'to the newest recorded step',
-            'play',
-            'playback speed',
-          ],
-          ['the step text', 'keep recording'],
-        ])
-        expect.soft(linesOf(stepOf(leaf)), `${leaf}’s long step text’s lines`).toBe(1)
-        expect.soft(linesOf(extendOf(leaf)), 'keep recording’s lines').toBe(1)
-        for (const gap of rowGapsOf(leaf)) {
-          expect
-            .soft(Math.abs(gap - space('--space-1')), `${leaf}: a gap between rows, ${gap}px`)
-            .toBeLessThanOrEqual(0.5)
-        }
-        const inner = innerOf(leafEl(leaf))
-        expect
-          .soft(stripOf(leaf).getBoundingClientRect().right, `${leaf}’s strip’s right`)
-          .toBeLessThanOrEqual(inner.right)
-        continue
-      }
       const title = headingOf(leaf)
-      const header = [...headerOf(leaf).querySelectorAll<HTMLElement>('.view-title, button, select, .step')].filter(
-        isShown,
-      )
+      const header = [
+        ...headerOf(leafEl(leaf)).querySelectorAll<HTMLElement>('.view-title, button, select, .step'),
+      ].filter(isShown)
       for (const el of header) {
         expect.soft(Math.abs(centreOf(el) - centreOf(title)), `${nameOf(leaf, el)} on the title’s row`).toBeLessThan(1)
       }
-      const [first, ...rest] = drawn(leaf)
+      const [first, ...rest] = stripDrawn(leafEl(leaf))
       expect(first?.getAttribute('aria-label'), `precondition: ${leaf}’s strip starts at ↺`).toBe('back to step 0')
       const lead = (first as HTMLElement).getBoundingClientRect().left - title.getBoundingClientRect().right
       expect.soft(Math.abs(lead - space('--space-2')), `${leaf}: the gap before ↺, ${lead}px`).toBeLessThanOrEqual(0.5)

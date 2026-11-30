@@ -42,7 +42,7 @@ type Entry = {
  *
  * **NOTHING IS ASKED WHILE THE CLIENT AWAITS A RUN.** `SessionClient.supersede` moves the generation
  * forward the moment a keystroke schedules a compile, and the worker learns it only when the debounced
- * `run` arrives. A tree asked for in between names a generation the worker has not reached, so the worker
+ * `compile` arrives. A tree asked for in between names a generation the worker has not reached, so the worker
  * drops it — and an entry waiting on an answer that will never come would never ask again. Until the new
  * build answers, the frames on screen are still the old build's, so the old build's tree is still theirs.
  */

@@ -5,6 +5,10 @@ import { icon } from './icons'
 import type { PaneEvents } from './pane-chrome'
 import { isSpeed, SPEEDS } from './workspace'
 
+/** `⏭`'s name and tooltip, and its name while its run goes on (hidden-recording spec Q-b). */
+const TO_END = 'to the end'
+const STOP_HERE = 'stop here'
+
 /**
  * THE STEP CONTROLS — Plan 7 part 2 spec §8: `↺ ◀ ▶ ⏭ ⏵ 8/s ▾ step 212 of 1,319 [continue]`. One component;
  * `controls.ts` decides what is live, and this draws it from that state and the focus alone.
@@ -14,8 +18,8 @@ import { isSpeed, SPEEDS } from './workspace'
  * names; a glyph left as its own name is read out by a screen reader as "black right-pointing triangle".
  * `⏭` is an icon, as `⏵` is: Hack lacks both (`icons.ts`).
  *
- * **`⏭` IS `↺`'S OTHER END.** A run opens on step 0 (`History`), so the newest recorded step is a click away
- * rather than a play through every step between.
+ * **`⏭` RUNS THE LEG TO ITS END OR STEP CAP** (hidden-recording spec §4.1), the view following; named `stop here`
+ * while it runs, it waits greyed with its presses still taken, and its next one stops the run where it got to (Q5).
  *
  * **PLAY SHOWS ITS STATE (rule 3).** While a leg plays, the button is `⏸` and named *pause*; a second click
  * pauses. A button that never changed would make playback look like nothing had happened.
@@ -42,7 +46,9 @@ export function stepControls(
   const el = document.createElement('div')
   el.className = 'controls'
 
-  const named = (text: string, name: string, run: () => void): HTMLButtonElement => {
+  /** Whether `⏭`'s run goes on, as the last `update` said (`ControlState.running`). */
+  let running = false
+  const named = (text: string, name: string, run: () => void, takesWhileRunning = false): HTMLButtonElement => {
     const b = document.createElement('button')
     b.type = 'button'
     b.textContent = text
@@ -50,8 +56,9 @@ export function stepControls(
     b.setAttribute('aria-label', name)
     // A BUTTON WAITING ON A RECORDING (`update`) IS OFF AND STILL TAKES A PRESS, which must do nothing, as on a
     // disabled one: `transport.ts` answers a press that moves nothing by still taking the leg from a link's position.
+    // **BUT `⏭`'S WHILE IT RUNS**, which is the stop.
     b.addEventListener('click', () => {
-      if (b.ariaDisabled !== 'true') run()
+      if (b.ariaDisabled !== 'true' || (takesWhileRunning && running)) run()
     })
     return b
   }
@@ -61,9 +68,19 @@ export function stepControls(
   const restart = named('↺', 'back to step 0', on.restart)
   const back = named('◀', 'one step back', on.back)
   const forward = named('▶', 'one step forward', on.forward)
-  const toNewest = named('', 'to the newest recorded step', on.toNewest)
+  const toNewest = named('', TO_END, on.toNewest, true)
   toNewest.className = 'to-newest'
   toNewest.append(icon('to-newest'))
+  let shownRunning = false
+  /** `⏭`'s name and tooltip, together (Q-b), and its wait while it runs, focused or not. */
+  const paintToNewest = (runs: boolean): void => {
+    toNewest.ariaDisabled = runs ? 'true' : null
+    if (runs === shownRunning) return
+    shownRunning = runs
+    const name = runs ? STOP_HERE : TO_END
+    toNewest.title = name
+    toNewest.setAttribute('aria-label', name)
+  }
 
   const play = document.createElement('button')
   play.type = 'button'
@@ -93,8 +110,8 @@ export function stepControls(
 
   const step = document.createElement('span')
   step.className = 'step'
-  // THE CONTINUE BUTTON'S LABEL IS ITS OWN TEXT, WHICH `controls.ts` CHOOSES PER STOP REASON — `continue
-  // — raise the step cap` or `keep recording`. It carries no `aria-label` so the two cannot disagree, and
+  // THE CONTINUE BUTTON'S LABEL IS ITS OWN TEXT, `continue`, WHICH `controls.ts` GIVES AT A STOP IT CAN TAKE
+  // FURTHER. It carries no `aria-label` so the two cannot disagree, and
   // no `title` either: a tooltip reading `record further` beside a label reading something else is two
   // names for one control, which a screen reader announces one after the other.
   const extend = named('', '', on.extend)
@@ -108,7 +125,7 @@ export function stepControls(
   // focus to `<body>` (`extend-focus-probe.test.ts`). `◀`, `▶` and `⏭` go off under their own press at the end they
   // move towards, and all five under a state change: playback reaching the end, a recording moving the head, a new run,
   // an unavailable leg. `◀` and `▶` hand to the button that steps the other way, then on along the strip that way, then
-  // the rest; `⏭` to `▶`, live where the run can record further, so that the next Enter does, and else as `▶`'s does;
+  // the rest; `⏭`, at the end of its run, to `▶`, live where the run can record further, and else as `▶`'s does;
   // `⏵` to the strip leftwards, nearest first; every list ends on the speed select, which is never disabled. `↺` waits
   // while its rewind brings the leg's first frames, else goes off only with the history empty or the leg unavailable,
   // the other four off with it, so it reaches the speed select; its list runs from `▶` as `◀`'s should it go off alone.
@@ -117,18 +134,19 @@ export function stepControls(
     readonly can: Extract<keyof ControlState, `can${string}`>
     readonly handTo: readonly HTMLElement[]
     /**
-     * Whether a recording carrying the head, or for `↺` the rewind its press starts, can turn it off under the focus,
-     * so that it waits for the recording (`update`).
+     * The state it waits on, off under the focus, rather than handing the focus on (`update`): `waiting`, a next step
+     * still to come, for `▶`; `rewinding`, the first frames of the rewind its press starts, for `↺`. `⏭` waits on
+     * its run instead, focused or not (`paintToNewest`), and is live while it does.
      */
-    readonly waits: boolean
+    readonly waits: 'waiting' | 'rewinding' | null
   }[] = [
-    { button: restart, can: 'canRestart', handTo: [forward, toNewest, play, back, speed], waits: true },
-    { button: back, can: 'canBack', handTo: [forward, toNewest, play, restart, speed], waits: false },
-    { button: forward, can: 'canForward', handTo: [back, restart, toNewest, play, speed], waits: true },
-    { button: toNewest, can: 'canToNewest', handTo: [forward, back, restart, play, speed], waits: true },
-    { button: play, can: 'canPlay', handTo: [toNewest, forward, back, restart, speed], waits: false },
+    { button: restart, can: 'canRestart', handTo: [forward, toNewest, play, back, speed], waits: 'rewinding' },
+    { button: back, can: 'canBack', handTo: [forward, toNewest, play, restart, speed], waits: null },
+    { button: forward, can: 'canForward', handTo: [back, restart, toNewest, play, speed], waits: 'waiting' },
+    { button: toNewest, can: 'canToNewest', handTo: [forward, back, restart, play, speed], waits: null },
+    { button: play, can: 'canPlay', handTo: [toNewest, forward, back, restart, speed], waits: null },
   ]
-  const waitable = buttons.filter((x) => x.waits).map((x) => x.button)
+  const waitable = buttons.filter((x) => x.waits !== null).map((x) => x.button)
   const stop = (b: HTMLButtonElement): void => {
     if (b.ariaDisabled !== 'true' || focusHolder() === b) return
     b.ariaDisabled = null
@@ -159,11 +177,6 @@ export function stepControls(
     el,
     step,
     update(c: ControlState): void {
-      // **`[continue]` GOING AWAY UNDER THE FOCUS AS ITS RECORDING STARTS HANDS IT TO `▶` FIRST**, live as `[continue]`
-      // was, the two being one operation (`controls.ts`'s `canRecordFurther`): `▶` then takes its state as the button
-      // holding the focus, and waits, so that the Enter after the next stop records further rather than playing on `⏵`.
-      // The holder is read after this hand-off, so a button the focus did not reach never waits.
-      if (c.continueLabel === null && c.recording) handOff(extend, [forward])
       // **THE BUTTON HOLDING THE FOCUS TAKES ITS STATE LAST**, so its hand-off reads the strip as this update leaves it
       // (`◀` at a two-step run's step 1 turns `▶` on), and **ITS HAND-OFF COMES BEFORE ITS DISABLE**, so the focus is
       // never left on a disabled control for the browser to blur, whenever it does. Read by `focusHolder`, so that a
@@ -173,24 +186,25 @@ export function stepControls(
       for (const b of buttons) {
         if (b.button === focused) held = b
         else {
-          if (b.waits) b.button.ariaDisabled = null
+          if (b.waits !== null) b.button.ariaDisabled = null
           b.button.disabled = !c[b.can]
         }
       }
       if (held !== undefined) {
         const live = c[held.can]
-        // **A `▶` OR `⏭` A RECORDING CARRYING THE HEAD TURNS OFF UNDER THE FOCUS WAITS FOR IT, FOCUSED, AS `↺` DOES
-        // UNDER THE REWIND ITS PRESS STARTS**, off by `aria-disabled`, while it records: a hand-off then would pass
-        // `▶`, off while it records, and leave the Enter after a `capped` or `budget` stop on `◀`, stepping back. At
-        // such a stop `▶` is live again and `⏭` hands to it, as at a run already stopped there, so that Enter records
-        // further; `↺` is live again at the rewind's first frames. Only the focused button waits: elsewhere it is a
-        // dead Tab stop.
-        const waits = !live && held.waits && c.recording
+        // **A `▶` OFF UNDER THE FOCUS WHILE A NEXT STEP IS STILL TO COME WAITS FOR IT, FOCUSED, AS `↺` DOES UNDER THE
+        // REWIND ITS PRESS STARTS**, off by `aria-disabled`: a hand-off then would leave the Enter after a `capped`
+        // stop on `◀`, stepping back. `▶` is live again when its owed step comes, or at such a stop, so that
+        // Enter records further; `↺` is live again at the rewind's first frames. Only the focused button waits:
+        // elsewhere it is a dead Tab stop.
+        const waits = !live && held.waits !== null && c[held.waits]
         held.button.ariaDisabled = waits ? 'true' : null
         if (!live && !waits) handOff(held.button, held.handTo)
         held.button.disabled = !live && !waits
       }
       watch(held?.button.ariaDisabled === 'true')
+      running = c.running
+      paintToNewest(running)
       paintPlay(c.playing)
       const want = String(on.speed())
       if (speed.value !== want) speed.value = want

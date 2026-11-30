@@ -2,7 +2,18 @@ import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { RECORD_CHUNK } from '../../src/protocol'
-import { clickWorkspaceItem, linkAt, paneByLeaf, SHELL, sourceLinked, stageTab, stateIdle, until } from './harness'
+import {
+  atNewestKept,
+  clickWorkspaceItem,
+  linkAt,
+  paneByLeaf,
+  SHELL,
+  sourceLinked,
+  stageTab,
+  stateIdle,
+  until,
+} from './harness'
+import { pressStop } from './user-event-fixture'
 
 /**
  * A link's scroll hold through the whole app (Plan 7 part 5 spec, amendment 21), where `virtual-grid.test.ts` holds it
@@ -77,6 +88,19 @@ const stepOf = (leaf: string) => paneByLeaf(leaf)?.querySelector('.step')?.textC
  */
 let compiles = 0
 let tmReplies = 0
+/** The step of the newest TM frame since the last `compiled`, -1 before any: the TM view's line does not say it. */
+let tmNewest = -1
+/**
+ * The TM `frames` replies kept from the app while this is a list, in the order they came, or `null` while they reach
+ * it as they come. `park` keeps them, so that no frame lands between a step it reads and the gesture it makes there.
+ */
+let tmHeld: (() => void)[] | null = null
+/** Hand the app the TM replies kept so far, and let the ones after them through. */
+const releaseTm = (): void => {
+  const held = tmHeld ?? []
+  tmHeld = null
+  for (const hand of held) hand()
+}
 const listen = Worker.prototype.addEventListener
 Worker.prototype.addEventListener = function (
   this: Worker,
@@ -84,19 +108,26 @@ Worker.prototype.addEventListener = function (
   listener: EventListenerOrEventListenerObject,
   options?: boolean | AddEventListenerOptions,
 ): void {
-  const counted =
-    type === 'message' && typeof listener === 'function'
-      ? (e: Event) => {
-          listener.call(this, e)
-          const data = (e as MessageEvent).data as { kind?: unknown; leg?: unknown } | undefined
-          if (data?.kind === 'compiled') {
-            compiles += 1
-            tmReplies = 0
-          } else if (data?.kind === 'frames' && data.leg === 'tm') {
-            tmReplies += 1
-          }
-        }
-      : listener
+  if (type !== 'message' || typeof listener !== 'function') {
+    listen.call(this, type, listener, options)
+    return
+  }
+  const counted = (e: Event): void => {
+    const data = (e as MessageEvent).data as { kind?: unknown; leg?: unknown } | undefined
+    if (tmHeld !== null && data?.kind === 'frames' && data.leg === 'tm') {
+      tmHeld.push(() => counted(e))
+      return
+    }
+    listener.call(this, e)
+    if (data?.kind === 'compiled') {
+      compiles += 1
+      tmReplies = 0
+      tmNewest = -1
+    } else if (data?.kind === 'frames' && data.leg === 'tm') {
+      tmReplies += 1
+      tmNewest = (data as { frames: { step: number }[] }).frames.at(-1)?.step ?? tmNewest
+    }
+  }
   listen.call(this, type, counted, options)
 }
 afterAll(() => {
@@ -104,18 +135,17 @@ afterAll(() => {
 })
 
 /**
- * How many TM `frames` replies the worker posts for `BIG`: its TM leg records 78,459 frames before its history fills at
- * step 78,458, `RECORD_CHUNK` to a reply. 307.
+ * How many TM `frames` replies the worker posts for `BIG`'s first fill: the frames its TM leg records to its window,
+ * `RECORD_CHUNK` to a reply.
  */
 const BIG_TM_REPLIES = Math.ceil(78_459 / RECORD_CHUNK)
 
 /**
  * **A RECOMPILE OF `BIG` WITH ITS TM VIEW OFF THE PAGE, IN THREE WAITS COUNTED ON THE WORKER'S REPLIES**: the TM leg
- * starting to record, its recording half way, then the run's end, as the mount's three on the TM step line. As one
- * wait this took up to 10,009 ms at `CPUQuota=15%`, against `until`'s 10 s. `edit` is the dispatch. The compile
- * is claimed at the dispatch and answers after a debounce, which the first two assertions hold, and each count is
- * taken only once this compile's own `compiled` has been heard, which the third holds, so no wait can pass on the
- * run before.
+ * starting to record, its recording half way, then the run's end, as the mount's three on the TM step line. As one wait
+ * it can outlast `until`'s bound on a slow runner. `edit` is the dispatch. The compile is claimed at the dispatch and
+ * answers after a debounce, which the first two assertions hold, and each count is taken only once this compile's own
+ * `compiled` has been heard, which the third holds, so no wait can pass on the run before.
  */
 async function recompilesOffPage(edit: () => void): Promise<void> {
   const before = compiles
@@ -127,7 +157,7 @@ async function recompilesOffPage(edit: () => void): Promise<void> {
   expect(compiles > before || stateIdle(), 'precondition: the replies counted are this compile’s').toBe(true)
   await until(
     () => recording(BIG_TM_REPLIES / 2),
-    'the TM leg to be half way to a full history, by its worker’s replies',
+    'the TM leg to be half way through its first fill, by its worker’s replies',
   )
   await until(stateIdle, 'the compile to finish')
 }
@@ -167,16 +197,27 @@ const stateBox = (leaf: string) => paneByLeaf(leaf)?.querySelector<HTMLElement>(
 
 /**
  * Put both runs where one step moves the row each grid follows well away from the pin: the TM head one step back from
- * where recording left it, so `▶` walks the history rather than asking for more, and the rxm run at its start. **THE
- * TM HEAD GETS THERE BY `⏭` THEN `◀`**: a run opens on step 0 (`History`).
+ * the newest step it kept at the first `⏭`, so `▶` walks the history rather than asking for more, and the rxm run at
+ * its start. **THE TM HEAD GETS THERE BY `⏭` AND ITS SECOND PRESS, THEN `◀`, THE TM REPLIES KEPT FROM THE APP**: a run
+ * opens on step 0 (`History`), `⏭` puts the head on the newest kept step and runs the recording on, and the second
+ * press stops the run. The frames the run records between the two presses, and those the worker records after the
+ * stop, would carry the head on or take its line off the newest step, so they wait until `◀` has moved it.
  */
 async function park(): Promise<void> {
-  paneByLeaf('tm-0')?.querySelector<HTMLButtonElement>('.controls button.to-newest')?.click()
-  await until(() => /^step ([\d,]+) of \1 /.test(stepOf('tm-0')), 'the TM view on its newest step')
-  const tmStep = stepOf('tm-0')
-  control('tm-0', '◀')?.click()
-  await until(() => stepOf('tm-0') !== tmStep, 'the TM view to step back')
-  control('rxm-0', '↺')?.click()
+  const newest = paneByLeaf('tm-0')?.querySelector<HTMLButtonElement>('.controls button.to-newest') as HTMLButtonElement
+  tmHeld = []
+  try {
+    await userEvent.click(newest)
+    await pressStop(newest)
+    expect(newest.getAttribute('aria-label'), 'precondition: the second press stopped the run').toBe('to the end')
+    const tmStep = stepOf('tm-0')
+    expect(atNewestKept(tmStep), `precondition: the TM view on the newest step it kept, ${tmStep}`).toBe(true)
+    await userEvent.click(control('tm-0', '◀') as HTMLButtonElement)
+    await until(() => stepOf('tm-0') !== tmStep, 'the TM view to step back')
+  } finally {
+    releaseTm()
+  }
+  await userEvent.click(control('rxm-0', '↺') as HTMLButtonElement)
   await until(() => stepOf('rxm-0').startsWith('step 0 of'), 'the rxm view to restart')
 }
 
@@ -184,19 +225,16 @@ beforeAll(async () => {
   await page.viewport(1280, 1600)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
+  const before = compiles
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: BIG } })
   await until(() => !stateIdle(), 'the compile to start')
   // THREE WAITS FOR ONE RUN: THE TM LEG STARTING TO RECORD, ITS RECORDING HALF WAY, THEN THE RUN'S END. `BIG`'s TM leg
-  // records last and fills its history at step 78,458, and as one wait this took 9,506 ms at `CPUQuota=25%`, against
-  // `until`'s 10 s, and as two the second took up to 6,590 ms. Its step line reads `…` from its first frames until it
-  // stops, and counts them; a line waiting on a compile drops the `…` (`controls.ts`).
-  expect(stepOf('tm-0'), 'precondition: no TM recording under way before the compile').not.toContain('…')
-  await until(() => stepOf('tm-0').includes('…') || stateIdle(), 'the TM leg to start recording')
-  expect(stepOf('tm-0'), 'precondition: the TM line counts this compile’s run').not.toContain('— recompiling')
-  await until(
-    () => Number(/of ([\d,]+)/.exec(stepOf('tm-0'))?.[1]?.replaceAll(',', '') ?? 0) >= 39_000 || stateIdle(),
-    'the TM leg to be half way to a full history',
-  )
+  // records last, and its first fill is too long a wait for one `until` on a slow runner. **COUNTED OFF THE TM
+  // `frames` REPLIES THIS COMPILE'S `compiled` STARTS**: the TM view stands on step 0, whose line does not say how far
+  // its leg has recorded.
+  const ours = () => compiles > before
+  await until(() => (ours() && tmNewest >= 0) || stateIdle(), 'the TM leg to start recording')
+  await until(() => (ours() && tmNewest >= 39_000) || stateIdle(), 'the TM leg to be half way through its first fill')
   await until(stateIdle, 'the compile to finish')
   await until(() => box('rxm-0')?.getAttribute('aria-rowcount') === '123', 'the rxm listing')
   await until(() => box('tm-0')?.getAttribute('aria-rowcount') === '25852', 'the rule table')

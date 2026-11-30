@@ -5,9 +5,11 @@ import { STORAGE_KEY } from '../../src/appearance'
 import fact from '../../src/examples/fact.rxt?raw'
 import { columnsAt, LANES, LINE_HEIGHT } from '../../src/lambda-body'
 import { OVERSCAN, ROW_HEIGHT } from '../../src/tm-pane'
+import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   frames,
   idle,
+  LONG_SRC,
   lambdaMark,
   lambdaTerm,
   linkAt,
@@ -21,9 +23,11 @@ import {
   scrollHeldAt,
   stateIdle,
   tick,
+  tmHeard,
   until,
 } from './harness'
 import { lambdaSettled } from './lambda-text'
+import { pressStop, runPast } from './user-event-fixture'
 
 const LAMBDA_DECLINES = 'let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)'
 
@@ -88,7 +92,7 @@ const markedNodes = (mark: 'contractum' | 'linked'): HTMLElement[][] => {
   return out
 }
 
-/** About half of `BIG`'s TM recording, which stops with its history full at step 78,458. */
+/** About half the steps of `BIG`'s TM first fill. */
 const TM_HALF = 39_000
 
 /**
@@ -100,42 +104,55 @@ const TM_HALF = 39_000
  * program is already filtered by the time this starts polling.
  *
  * **THREE WAITS: THE TM LEG STARTING TO RECORD, ITS RECORDING HALF WAY, THEN THE RUN'S END.** `BIG`'s run ends only
- * once its TM leg has recorded a full history, to step 78,458, which as one wait ran close to `until`'s 10 s at
- * `CPUQuota=25%`. The TM leg records last, after λ and rxm, and its step line reads `…` from its first frames until
- * it stops and counts them, so the first wait ends where its recording begins and the second at `TM_HALF` steps; for
- * a run with fewer TM frames, each ends at the result. The compile is claimed synchronously at the dispatch
- * (`compile.ts`'s `schedule`), and a step line waiting on a compile drops its `…` (`controls.ts`): the first two
- * assertions hold both, so no wait can pass on the previous program, and the third holds that the line the second
- * wait counts is this run's.
+ * once its TM leg has recorded its first fill, which as one wait can outlast `until`'s bound on a slow runner. The TM
+ * leg records last, after λ and rxm, so the first wait ends where its recording begins and the second at `TM_HALF`
+ * steps; for a run with fewer TM frames, each ends at the result. **COUNTED OFF THE WORKER'S TM `frames` REPLIES** of
+ * the compile this dispatch claims (`framesOfCompile`), since the TM view stands on step 0, whose line does not say how
+ * far its leg has recorded. The compile is claimed synchronously at the dispatch (`compile.ts`'s `schedule`), which the
+ * first assertion holds, so the result waited on is this run's.
  */
 async function settled(v: EditorView, src: string): Promise<void> {
-  const tmStep = () => document.querySelector('[data-leaf="tm-0"] .step')?.textContent ?? ''
-  const tmRecorded = () => Number(/of ([\d,]+)/.exec(tmStep())?.[1]?.replaceAll(',', '') ?? 0)
+  // WHAT AN EARLIER RUN HEARD IS NEVER READ AGAIN: the run before has its result, so none of its replies is to come.
+  hearing.heard.length = 0
   v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: src } })
   expect(document.querySelector<HTMLElement>('#results')?.dataset.state, 'precondition: the compile is claimed').toBe(
     'running',
   )
-  expect(tmStep(), 'precondition: no TM recording under way before the compile').not.toContain('…')
-  await until(() => tmStep().includes('…') || idle(), 'the TM leg to start recording, or the run to end')
-  expect(tmStep(), 'precondition: the TM leg is past the recompile').not.toContain('— recompiling')
-  await until(() => tmRecorded() >= TM_HALF || idle(), 'the TM leg to be half way to a full history, or the run to end')
+  await until(() => tmHeard(hearing.heard) >= 0 || idle(), 'the TM leg to start recording, or the run to end')
+  await until(
+    () => tmHeard(hearing.heard) >= TM_HALF || idle(),
+    'the TM leg to be half way through its first fill, or the run to end',
+  )
   await until(idle, 'the run to end')
 }
 
+/** The program worker's requests and replies, heard from before the mount, which `settled` counts the TM leg by. */
+let hearing: ReturnType<typeof hearSessionWorkers>
+
 /**
- * `⏭` on a view's strip: its leg to the newest recorded step, once it is live. **A RUN OPENS ON STEP 0** (`History`),
- * and the cases that call this are written against the newest step.
+ * `⏭` on a view's strip, once it is live, and pressed again where it started a run, which stops it: the head on the
+ * newest step it kept at the first press (hidden-recording spec §4.1). **A RUN OPENS ON STEP 0** (`History`), and the
+ * cases that call this are written against the newest step. **THE WORKER'S REPLIES ARE KEPT FROM THE PAGE ACROSS THE
+ * TWO PRESSES**: a frame of the run landing between them would carry the head on to a step no case is written for.
  */
 async function toNewest(leg: 'lambda' | 'rxm' | 'tm'): Promise<void> {
   const button = () => document.querySelector<HTMLButtonElement>(`[data-leaf="${leg}-0"] .controls button.to-newest`)
   await until(() => pressable(button()), `${leg}'s ⏭ to be live`)
-  button()?.click()
+  const b = button() as HTMLButtonElement
+  hearing.hold()
+  try {
+    await userEvent.click(b)
+    if (b.getAttribute('aria-label') === 'stop here') await pressStop(b)
+  } finally {
+    await hearing.release()
+  }
 }
 
 describe('the app, end to end', () => {
   // ONE MOUNT FOR THE FILE. ES module imports are cached, so `main()` runs once per page and Vitest
   // gives each test FILE its own page — mounting per test would silently reuse the first app.
   beforeAll(async () => {
+    hearing = hearSessionWorkers()
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
   })
@@ -479,10 +496,10 @@ describe('the app, end to end', () => {
     const stepText = (id: string) => document.querySelector(`[data-leaf="${id}-0"] .step`)?.textContent ?? ''
     /**
      * Pulls the current-step figure out of a `stepText` reading, e.g. `75,025` from `'step 75,025
-     * of 129,300 — history is full'`. `NaN` if the text does not contain a step reading at all.
+     * of 129,300'` or `'step 75,025'`. `NaN` if the text does not contain a step reading at all.
      */
     const stepNumber = (text: string): number => {
-      const m = text.match(/step ([\d,]+) of/)
+      const m = text.match(/^step ([\d,]+)/)
       return Number((m?.[1] ?? '').replaceAll(',', ''))
     }
     const click = (id: string, label: string) => {
@@ -690,36 +707,27 @@ describe('the app, end to end', () => {
       expect(before).toContain('step 7')
       const extend = document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls .extend')
       expect(extend?.hidden).toBe(true)
-      click('lambda', '▶')
-      // `client.extend` would post to the worker and come back asynchronously; give a stray call a
-      // window to land before asserting nothing happened.
-      await new Promise((r) => setTimeout(r, 200))
+      const forward = [...document.querySelectorAll<HTMLButtonElement>('[data-leaf="lambda-0"] .controls button')].find(
+        (x) => x.textContent === '▶',
+      ) as HTMLButtonElement
+      const heard = hearing.heard.length
+      // FORCED: ▶ is off here, which the pointer's wait for an enabled target never sees end.
+      await userEvent.click(forward, { force: true })
+      // `client.extend` and `client.run` post in the press's own handler, so the requests heard once the press resolves
+      // are all it asked, where a wait for a reply's effect could end before the reply came.
+      const asked = hearing.heard.slice(heard)
+      expect([...requestsOf(asked, 'extend'), ...requestsOf(asked, 'run')], 'what ▶ asked the worker for').toEqual([])
       expect(stepText('lambda')).toBe(before)
       expect(extend?.hidden).toBe(true)
     })
 
-    // THE OTHER HALF. `capped` needs the cursor's own cap (5,000,000 steps — `redextape-core/src/tm/sim.rs`'s
-    // `DEFAULT_CAPS`) exhausted first, which is unaffordable in a test. `budget` only needs `HISTORY_BYTES`
-    // (32 MiB) spent.
-    it('records further once the TM leg spends its history budget, and the step count advances', async () => {
-      const src =
-        'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2, 4].map(add1)'
-      await settled(view, src)
-      await until(() => stepText('tm').includes('history is full'), 'the TM history to fill')
-      await toNewest('tm')
-
-      const stoppedStep = stepNumber(stepText('tm'))
+    // THE OTHER HALF: on a recording not ended, `⏭` runs it on past its first fill, the view following, and its second
+    // press stops the run. **`LONG_SRC`, SO THAT THE RUN GOES ON LONG PAST THAT PRESS**: a shorter list's can end
+    // first, leaving nothing to stop.
+    it('records further past the TM leg’s first fill, and the step count advances', async () => {
+      await settled(view, LONG_SRC)
+      const stoppedStep = await runPast(document.querySelector('[data-leaf="tm-0"]') as HTMLElement)
       expect(stoppedStep).toBeGreaterThan(0)
-      const extend = document.querySelector<HTMLButtonElement>('[data-leaf="tm-0"] .controls .extend')
-      expect(extend?.hidden).toBe(false)
-      expect(extend?.textContent).toBe('keep recording')
-
-      // ▶ AND [continue] ARE THE SAME `extend` REQUEST WITH DIFFERENT LABELS (`controls.ts`'s
-      // `canForward`, `transport.ts`'s `forward`) — reaching `'budget'` a second time just to click the
-      // other button would double an already-slow test for no more coverage, so this exercises ▶ here
-      // instead of `[continue]`: it must be live, not disabled, at exactly this frontier.
-      expect(pressable(click('tm', '▶'))).toBe(true)
-      await until(() => stepNumber(stepText('tm')) > stoppedStep, 'the frontier to advance past the stop')
       expect(stepNumber(stepText('tm'))).toBeGreaterThan(stoppedStep)
     }, 60_000)
 
@@ -1131,10 +1139,13 @@ describe('the app, end to end', () => {
     it('highlights the current state and outlines the rule about to fire', async () => {
       await settled(view, 'let x = 40; x + 2')
       await toNewest('tm')
-      // By the time `settled` resolves the TM leg is fully recorded, and `⏭` puts its head at the
-      // frontier, which is `halt` — `frame.rule` is `null` there, so `is-next` would be empty at this
-      // exact frame. `◀` once steps back to the frame whose rule fires INTO halt, which is where a rule is
-      // actually about to fire.
+      // `settled` waits for the run's result, after the TM leg's first fill, inside which this program's TM run ends:
+      // `toNewest`'s `⏭` goes to its last step, `halt`, and starts no run to stop. `frame.rule` is `null` there, so
+      // `is-next` would be empty at this exact frame. `◀` once steps back to the frame whose rule fires INTO halt,
+      // which is where a rule is actually about to fire.
+      expect(stepText('tm'), 'precondition: the TM view on its run’s last step').toMatch(
+        /^step ([\d,]+) of \1(?![\d,])/,
+      )
       click('tm', '◀')
       expect(document.querySelectorAll('[data-leaf="tm-0"] .state-row.is-current').length).toBe(1)
       expect(document.querySelectorAll('[data-leaf="tm-0"] .state-row.is-next').length).toBe(1)

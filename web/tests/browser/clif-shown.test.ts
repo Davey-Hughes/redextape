@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { bindingKey } from '../../src/view-header'
-import { clifSteps, clifStopped, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
+import { clifFilled, clifSteps, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
 import { focusProgram, host, mountAt, PREFIX, resultsText, stateIdle, toggle, until } from './harness'
 import { userSplit } from './user-event-fixture'
 
@@ -80,7 +80,7 @@ describe('a CLIF view shown and hidden', () => {
     const shown = await nextClif(mark, 'the clif request 5 posts')
     expect(shown.listing).toBe('as-built')
     expect(shown.epoch, "its epoch, above the one the program's compile left").toBeGreaterThan(0)
-    await until(() => clifStopped(ear.heard.slice(mark), shown.epoch), "the CLIF leg's recording under its epoch")
+    await until(() => clifFilled(ear.heard.slice(mark), shown.epoch), "the CLIF leg's recording under its epoch")
     fromStepZero(shown.epoch, mark)
     controlsLive()
     await until(() => resultsText().includes('clif'), "the CLIF pass's result in the readout")
@@ -98,7 +98,7 @@ describe('a CLIF view shown and hidden', () => {
     const again = await nextClif(mark, 'the clif request 5 posts again')
     expect(again.listing).toBe('as-built')
     expect(again.epoch, 'its epoch, above the hidden one').toBeGreaterThan(hidden.epoch)
-    await until(() => clifStopped(ear.heard.slice(mark), again.epoch), "the CLIF leg's recording under the third epoch")
+    await until(() => clifFilled(ear.heard.slice(mark), again.epoch), "the CLIF leg's recording under the third epoch")
     fromStepZero(again.epoch, mark)
     controlsLive()
   })
@@ -129,13 +129,16 @@ describe('a CLIF view shown and hidden', () => {
     const typed = ear.heard.length
     await userEvent.keyboard(' ')
     await until(() => repliesOf(ear.heard.slice(typed), 'compiled').length > 0 && stateIdle(), "the keystroke's run")
-    expect(requestsOf(ear.heard.slice(typed), 'run')[0]?.clif, 'precondition: the run carried no listing').toBeNull()
+    expect(
+      requestsOf(ear.heard.slice(typed), 'compile')[0]?.clif,
+      'precondition: the run carried no listing',
+    ).toBeNull()
     const mark = ear.heard.length
     await userSplit('lambda-0', bindingKey('clif', 'source'))
     expect(clifShown(), 'precondition: the item showed a CLIF view').toBe(true)
     const shown = await nextClif(mark, 'the clif request the item posts')
     expect(shown.listing).toBe('as-built')
-    await until(() => clifStopped(ear.heard.slice(mark), shown.epoch), "the CLIF leg's recording under its epoch")
+    await until(() => clifFilled(ear.heard.slice(mark), shown.epoch), "the CLIF leg's recording under its epoch")
     fromStepZero(shown.epoch, mark)
     controlsLive()
   })

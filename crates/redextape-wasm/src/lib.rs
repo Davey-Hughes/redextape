@@ -52,6 +52,28 @@ pub struct Session(session::Session);
 /// principle but not expected for the types this crate marshals; either way it crosses as a thrown JS exception.
 #[wasm_bindgen]
 pub fn compile(src: &str, encoding: &str, width: Option<u32>) -> Result<JsValue, JsValue> {
+    compiled(encoding, width, |kind, width| session::Session::compile_at(src, kind, width))
+}
+
+/// `compileWithCaps(src, encoding, width, steps)`: `compile` with the TM run's and the rxm run's step caps at `steps`,
+/// and so the clif stepper's, which takes the rxm caps. No product module calls it: tests do, to reach a cap stop in a
+/// few thousand steps.
+///
+/// # Errors
+///
+/// As `compile`'s.
+#[wasm_bindgen(js_name = compileWithCaps)]
+pub fn compile_with_caps(src: &str, encoding: &str, width: Option<u32>, steps: u32) -> Result<JsValue, JsValue> {
+    let (caps, rxm_caps) = session::Session::step_caps(u64::from(steps));
+    compiled(encoding, width, |kind, width| session::Session::compile_with_caps(src, kind, width, caps, rxm_caps))
+}
+
+/// `compile`'s checks of `encoding` and `width`, then what `build` compiles as the object `compile` returns.
+fn compiled(
+    encoding: &str,
+    width: Option<u32>,
+    build: impl FnOnce(EncodingKind, Option<usize>) -> session::Compiled,
+) -> Result<JsValue, JsValue> {
     let kind =
         EncodingKind::parse(encoding).ok_or_else(|| JsValue::from_str(&format!("unknown encoding {encoding:?}")))?;
     let width = match width {
@@ -63,7 +85,7 @@ pub fn compile(src: &str, encoding: &str, width: Option<u32>) -> Result<JsValue,
                 .ok_or_else(|| JsValue::from_str(&format!("width {w} is not one of fieldWidths()")))?,
         ),
     };
-    let compiled = session::Session::compile_at(src, kind, width);
+    let compiled = build(kind, width);
 
     let out = js_sys::Object::new();
     let diagnostics = to_value(&compiled.diagnostics)?;
@@ -350,7 +372,7 @@ pub fn capture_classes() -> Result<JsValue, JsValue> {
     to_value(&tables)
 }
 
-/// The lowering's tape names, in tape order. The ELEVENTH export.
+/// The lowering's tape names, in tape order. The TWELFTH export.
 ///
 /// EXPORTED RATHER THAN HARDCODED, for the reason `encodings()` gives: a TypeScript array of names is
 /// a second authoritative registry that not even the compiler is watching. Five unlabeled tape rows
@@ -457,8 +479,9 @@ impl Session {
         to_value(&st)
     }
 
-    /// `lambdaTree(step, nodeBudget)` -> the term at `step` (clamped to the run) as typed arrays; see
-    /// `tree_to_js` for the shape. `u32` and widened, for `raiseLambdaCap`'s reason.
+    /// `lambdaTree(step, nodeBudget)` -> the term at `step` (clamped to the run, and up to what
+    /// `forgetLambdaBefore` kept) as typed arrays; see `tree_to_js` for the shape. `u32` and widened, for
+    /// `raiseLambdaCap`'s reason.
     ///
     /// # Errors
     ///
@@ -491,6 +514,17 @@ impl Session {
     #[wasm_bindgen(js_name = rewindLambda)]
     pub fn rewind_lambda(&mut self) -> Result<(), JsValue> {
         self.0.rewind_lambda().map_err(err)
+    }
+
+    /// Drop the λ checkpoints no tree from `step` on needs, keeping step 0's for `rewindLambda`. `u32` and
+    /// widened, for `raiseLambdaCap`'s reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when this session's λ leg is absent.
+    #[wasm_bindgen(js_name = forgetLambdaBefore)]
+    pub fn forget_lambda_before(&mut self, step: u32) -> Result<(), JsValue> {
+        self.0.forget_lambda_before(u64::from(step)).map_err(err)
     }
 
     /// # Errors
@@ -526,6 +560,17 @@ impl Session {
     #[wasm_bindgen(js_name = tmStatus)]
     pub fn tm_status(&self) -> Result<JsValue, JsValue> {
         to_value(&self.0.tm_status())
+    }
+
+    /// `tmCompileCapped()` -> `boolean`. Whether compile's TM run stopped at a step or cells cap, so that the step
+    /// line writes `tmStatus().total_steps`, where it stopped and not the run's length, as `of T+`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when this session's TM leg is absent — check `tmStatus().available` first.
+    #[wasm_bindgen(js_name = tmCompileCapped)]
+    pub fn tm_compile_capped(&self) -> Result<bool, JsValue> {
+        self.0.tm_compile_capped().map_err(err)
     }
 
     /// # Errors
@@ -636,6 +681,17 @@ impl Session {
     #[wasm_bindgen(js_name = rxmStatus)]
     pub fn rxm_status(&self) -> Result<JsValue, JsValue> {
         to_value(&self.0.rxm_status())
+    }
+
+    /// `rxmCompileCapped()` -> `boolean`. Whether compile's rxm run stopped at its step cap, so that the step line
+    /// writes `rxmStatus().total_steps` as `of T+`; a stack, heap or memory cap is an end, and answers `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when this session's rxm leg is absent — check `rxmStatus().available` first.
+    #[wasm_bindgen(js_name = rxmCompileCapped)]
+    pub fn rxm_compile_capped(&self) -> Result<bool, JsValue> {
+        self.0.rxm_compile_capped().map_err(err)
     }
 
     /// # Errors

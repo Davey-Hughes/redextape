@@ -16,23 +16,22 @@ import type { Leg } from './protocol'
  * rather than the menu. Each is written as `redextape fmt` leaves it.
  *
  * **THE OUTCOMES ARE THE DEFAULT ENCODING'S, `binary`, AND A PICK SETS IT** (spec §4.5, row 12). A description says
- * where a leg stops early, because that is what the user sees on picking it — and under `unary` two of them would say
- * something else: `fact(12)`'s TM leg is declined under `unary`, which cannot fit its value, and the closure's TM leg
- * fills its history there before it halts. `examples.test.ts` in the browser tier runs each example through the real
- * session worker and holds every outcome and value declared here.
+ * how the legs end, because that is what the user sees on running them — and under `unary` one would say something
+ * else: `fact(12)`'s TM leg is declined there, which cannot fit its value. `examples.test.ts` in the browser tier runs
+ * each example through the real session worker and holds every outcome and value declared here.
  */
 
 /**
- * How a leg's first recording stops under `EXAMPLE_ENCODING`: at the end of the run, with its history full
- * (`budget`, which the readout calls *history full*), or before it starts, because the leg declined the program.
+ * How a leg's run, taken on by `⏭`, comes out under `EXAMPLE_ENCODING`: at its end; still going, for a λ run that has
+ * not reached its normal form by `examples.test.ts`'s step; or not at all, because the leg declined the program.
  */
-export type Outcome = 'ended' | 'history-full' | 'declined'
+export type Outcome = 'ended' | 'unfinished' | 'declined'
 
 export type Example = {
   /** The file's name without `.rxt`, and the menu item's `data-example`. */
   readonly id: string
   readonly title: string
-  /** One line, under the title: what the example shows, and where a leg stops early. */
+  /** One line, under the title: what the example shows, and how its legs end, or which of them runs on. */
   readonly description: string
   readonly text: string
   /** The value every leg that ends agrees on, as the readout prints it. */
@@ -84,18 +83,18 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: 'fact',
     title: 'fact(4)',
-    description: 'recursion, where λ fills its history before its value',
+    description: 'recursion; every leg ends at 24',
     text: fact,
     value: '24',
-    outcomes: { lambda: 'history-full', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
   },
   {
     id: 'map-fold',
     title: 'map and fold',
-    description: 'functions passed as values over a list; the TM’s history fills before it halts',
+    description: 'functions passed as values over a list; every leg ends at 9',
     text: mapFold,
     value: '9',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'history-full', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
   },
   {
     id: 'countdown',
@@ -109,10 +108,10 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: 'fact-12',
     title: 'fact(12)',
-    description: 'a value too wide for unary: λ and the TM fill their histories, rxm ends',
+    description: 'a value too wide for unary: rxm and the TM end, λ keeps reducing',
     text: fact12,
     value: '479001600',
-    outcomes: { lambda: 'history-full', rxm: 'ended', tm: 'history-full', clif: 'ended' },
+    outcomes: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended' },
   },
 ]
 

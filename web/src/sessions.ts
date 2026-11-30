@@ -8,6 +8,7 @@ import { LEGS } from './legs'
 // output — this module does not supply all of it, and a count of what it does would go stale on sight.
 import type { SplitChoices } from './pane-chrome'
 import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd, RxmLeg } from './protocol'
+import { LOOKAHEAD_HIGH } from './protocol'
 import type { SessionClient, SessionId } from './session-client'
 
 /**
@@ -28,6 +29,12 @@ export type LegState<T> = {
    * `resetLegs` clears.
    */
   playing: boolean
+  /**
+   * Whether a view on the page binds this leg: `draw()` writes it for every leg of the live session before it reports
+   * the heads (`head-report.ts`). A view off the page, such as one on a Stage tab not selected, does not count, though
+   * it keeps its leg alive.
+   */
+  shown: boolean
   /**
    * How many times the leg has been rewound since its build, which set it to 0 (`resetLegs`), and the CLIF leg asked
    * for a listing: frames carrying another epoch are from a recording one of those replaced, and the requests for the
@@ -52,6 +59,28 @@ export type LegState<T> = {
    * other leg, and on the CLIF leg at every other time.
    */
   clifHold?: ClifHold
+  /**
+   * Whether `⏭`'s run goes on, the ring following its newest frame: set by `startRun` as it posts the `run`, and
+   * cleared as `transport.ts` posts the `stop`, at a rewind, a reset or a hold, when a frames reply ends the leg
+   * (`replies.ts`'s `pushFrames`) or a `clif-listing` says it has no listing, and when a link's run reaches its step
+   * (`share-positions.ts`). **THE PAGE'S OWN FLAG, NOT READ OFF THE REPLIES**: a reply posted before the worker
+   * took a `run` or a `stop` says what was true then (hidden-recording plan call P1).
+   */
+  running: boolean
+  /**
+   * `⏭` pressed on a held CLIF ring, which is posted nothing (`clifHold`): its `run` is posted when the hold's first
+   * frames come (`replies.ts`'s `takeHeld`). A second press, a step gesture, a reset or a rewind drops it, and so does a
+   * `clif-listing` with no listing, which ends the hold with no frames to come.
+   */
+  runAfterHold?: true
+  /**
+   * The run's length as compile found it, for the step line (`LegView.total`), or for a run compile's cap stopped, the
+   * step it stopped at: set by the `compiled` arm (`replies.ts`) and cleared by `resetLegs` alone, since a rewind
+   * records the same run again.
+   */
+  total: number | null
+  /** Whether compile's run stopped at a cap at `total`, which a raised cap carries past (`compiled.capped`). */
+  totalCapped: boolean
 }
 
 /**
@@ -64,7 +93,7 @@ export type ClifHold = {
   /**
    * The step a link's position was taking the leg to when a listing chosen dropped the position: **THE STEP LINE AND
    * THE READOUT GO ON SAYING IT** until the new frames replace the line it was in, so neither moves before the view
-   * does. `LinkPositions` holds it no longer, so nothing seeks or continues the leg towards it.
+   * does. `LinkPositions` holds it no longer, so nothing seeks or runs the leg towards it.
    */
   linkStep?: number
   /**
@@ -216,7 +245,11 @@ export function resetLegs(
     leg.done = null
     delete leg.clifHold
     leg.playing = false
+    leg.running = false
+    delete leg.runAfterHold
     leg.epoch = 0
+    leg.total = null
+    leg.totalCapped = false
     const status = statuses[l]
     leg.status = { available: status?.available ?? false, reason: status?.reason ?? reason }
   }
@@ -232,6 +265,33 @@ export function rewindLeg(leg: LegState<unknown>): void {
   leg.hist.clear()
   leg.done = null
   delete leg.clifHold
+  leg.running = false
+  delete leg.runAfterHold
+}
+
+/**
+ * Start `leg`'s run to its end, or to `to`: the ring following, `running` set, the `run` posted, and the heads
+ * reported through `report` at once, not at the draw's frame, since the worker paces a run to the head the page last
+ * reported (spec §5.1) and a tab in the background, where a link opens, paints no frame. `⏭`'s press, a `⏭` that
+ * waited on a hold, and a link's position each start one here. Says whether it did. **ONLY WHILE THE WORKER HOLDS THE
+ * LEG'S RECORDING**: not while a compile is awaited, nor for frames of generation `gen` once the client has moved past
+ * it, where the worker would drop the `run` and leave the leg `running` with nothing recording it. **AND NEVER ON A
+ * HELD CLIF RING**, which is posted no `run` (hidden-recording spec §6, call 21).
+ */
+export function startRun(
+  leg: LegState<unknown>,
+  l: Leg,
+  client: SessionClient,
+  to: number | null,
+  report: () => void,
+  gen = leg.gen,
+): boolean {
+  if (leg.clifHold !== undefined || client.awaitingRun || gen !== client.gen) return false
+  leg.running = true
+  leg.hist.follow(true)
+  client.run(l, leg.epoch, to)
+  report()
+  return true
 }
 
 /**
@@ -239,10 +299,14 @@ export function rewindLeg(leg: LegState<unknown>): void {
  * keep the ring and its end (`ClifHold`): **A VIEW OF THE LEG GOES STRAIGHT FROM THE RECORDING REPLACED TO THE NEW
  * ONE'S FIRST FRAMES**, with no draw of an empty ring between them. Frames of the recording replaced are still dropped
  * by their epoch (`replies.ts`'s `pushFrames`). **A HOLD BEGUN DURING A HOLD KEEPS ITS LINK STEP AND ITS REWINDING**,
- * which the line it is in still says, and lets go of the listing that came for the epoch it replaces.
+ * which the line it is in still says, and lets go of the listing that came for the epoch it replaces. **IT ENDS
+ * `⏭`'S RUN**, as the `clif` request does in the worker, **AND KEEPS A `⏭` WAITING ON THE HOLD IT REPLACES**
+ * (`LegState.runAfterHold`), which runs on the new recording.
  */
 export function holdClifLeg(leg: LegState<LegFrame['clif']>, part: ClifHold['part']): void {
   const rewinding = legRewinding(leg)
+  if (leg.running) leg.hist.follow(false)
+  leg.running = false
   leg.epoch += 1
   const linkStep = leg.clifHold?.linkStep
   leg.clifHold = { ...(linkStep === undefined ? {} : { linkStep }), ...(part === undefined ? {} : { part }), rewinding }
@@ -257,18 +321,22 @@ function legRewinding(leg: LegState<unknown>): boolean {
 }
 
 /**
- * A leg nothing has recorded yet: an empty ring of `bytes`, no end, not playing, epoch and generation 0, with
- * `status`. **`_leg` IS READ BY `tsc` ALONE**: it picks `K`, so that the ring holds that leg's own frames
- * (`SessionLegs`' doc). The status is copied, so legs built from one status share no object.
+ * A leg nothing has recorded yet: an empty ring of `bytes`, no end nor run length, not playing, shown nor running,
+ * epoch and generation 0, with `status`. **`_leg` IS READ BY `tsc` ALONE**: it picks `K`, so that the ring holds that
+ * leg's own frames (`SessionLegs`' doc). The status is copied, so legs built from one status share no object.
  */
 export function freshLeg<K extends Leg>(_leg: K, bytes: number, status: LegAvailability): LegState<LegFrame[K]> {
   return {
-    hist: new History<LegFrame[K]>(bytes),
+    hist: new History<LegFrame[K]>(bytes, LOOKAHEAD_HIGH),
     status: { available: status.available, reason: status.reason },
     done: null,
     playing: false,
+    shown: false,
     epoch: 0,
     gen: 0,
+    running: false,
+    total: null,
+    totalCapped: false,
   }
 }
 
@@ -517,6 +585,10 @@ export function legControlState<K extends Leg>(
     playing: leg.playing,
     pending: leg.pending ?? leg.clifHold?.linkStep ?? null,
     rewinding: legRewinding(leg),
+    stepOwed: leg.hist.stepOwed,
+    running: leg.running || leg.runAfterHold === true,
+    total: leg.total,
+    totalCapped: leg.totalCapped,
   })
 }
 
@@ -574,9 +646,9 @@ export class PaneSlot<K extends Leg> {
    * decided — it is decided by `play` setting its flag on the `LegState` rather than on the slot. The
    * reason to keep it there: a play head is a property of a HISTORY, and a pane looking away is not the
    * user un-pressing play. Two slots may be bound to one leg, so the alternative — stopping playback on
-   * rebind — would let one pane's selector silently stop the other pane's playback. The player clears
-   * the leg's flag when it reaches the frontier (`player.ts`'s `createPlayer`), so an unwatched run is
-   * bounded rather than forever.
+   * rebind — would let one pane's selector silently stop the other pane's playback. The player stops a
+   * leg no view shows at its step cap (`player.ts`'s `createPlayer`), so an unwatched run is bounded
+   * rather than forever.
    */
   rebind(session: SessionId): void {
     this.#binding = { session, leg: this.#binding.leg }

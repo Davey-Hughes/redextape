@@ -107,22 +107,108 @@ describe('History', () => {
     expect(h.currentStep).toBe(0)
   })
 
-  it('follows the frontier once stepped to it', () => {
+  it('does not follow from a step onto the newest frame', () => {
     h.push('a', 10)
     h.push('b', 10)
     expect(h.forward()).toBe(true)
     h.push('c', 10)
-    expect(h.current).toBe('c')
-    expect(h.head).toBe(h.length - 1) // at the frontier — the newest frame is the current one
-    expect(h.currentStep).toBe(2) // firstStep 0, head 2 — no eviction yet
+    expect(h.current).toBe('b')
+    expect(h.currentStep).toBe(1)
   })
 
-  it('follows the frontier once sought to it', () => {
+  it('a seek onto the newest frame does not follow', () => {
     h.push('a', 10)
     h.push('b', 10)
     h.seek(1)
     h.push('c', 10)
-    expect(h.current).toBe('c')
+    expect(h.current).toBe('b')
+  })
+
+  it('follow(true) carries the head with every push, follow(false) leaves it where it is', () => {
+    h.push('a', 10)
+    h.push('b', 10)
+    h.follow(true)
+    expect(h.current, 'the head goes to the newest frame at once').toBe('b')
+    h.push('c', 10)
+    h.push('d', 10)
+    expect(h.current).toBe('d')
+    h.follow(false)
+    h.push('e', 10)
+    expect(h.current).toBe('d')
+  })
+
+  /** A ring with room for every frame a case pushes, so that no eviction moves the head. */
+  const roomy = (frames: number): History<number> => {
+    const ring = new History<number>(1_000_000)
+    for (let step = 0; step < frames; step++) ring.push(step, 1)
+    return ring
+  }
+
+  /** One chunk of the worker's recording, `RECORD_CHUNK` frames. */
+  const chunk = (ring: History<number>): void => {
+    const from = ring.newestStep + 1
+    for (let step = from; step < from + 256; step++) ring.push(step, 1)
+  }
+
+  it('▶ at the frontier owes one step: a chunk of 256 frames moves the head one frame', () => {
+    const ring = roomy(3)
+    ring.seek(2)
+    expect(ring.forward(), 'precondition: the head is at the frontier').toBe(false)
+    ring.awaitStep()
+    expect(ring.stepOwed).toBe(true)
+    chunk(ring)
+    expect({ step: ring.currentStep, owed: ring.stepOwed }).toEqual({ step: 3, owed: false })
+    chunk(ring)
+    expect(ring.currentStep, 'the next chunk leaves the head').toBe(3)
+  })
+
+  it('forward at the frontier does not follow', () => {
+    h.push('a', 10)
+    expect(h.forward()).toBe(false)
+    h.push('b', 10)
+    h.push('c', 10)
+    expect(h.current).toBe('a')
+    expect(h.stepOwed).toBe(false)
+  })
+
+  it('a head moved back after ▶ is not moved by the chunk, though stepped onto the newest frame again', () => {
+    const ring = roomy(3)
+    ring.seek(2)
+    ring.awaitStep()
+    expect(ring.back()).toBe(true)
+    expect(ring.forward(), 'precondition: ▶ steps back onto the newest frame').toBe(true)
+    chunk(ring)
+    expect(ring.currentStep).toBe(2)
+  })
+
+  it('awaitStep with the head behind the newest frame: the push leaves the head where it is, and spends the step', () => {
+    const ring = roomy(3)
+    ring.seek(1)
+    ring.awaitStep()
+    chunk(ring)
+    expect({ step: ring.currentStep, owed: ring.stepOwed }).toEqual({ step: 1, owed: false })
+  })
+
+  it('a step owed while following is carried with the rest: following wins', () => {
+    const ring = roomy(3)
+    ring.follow(true)
+    ring.awaitStep()
+    chunk(ring)
+    expect(ring.currentStep).toBe(ring.newestStep)
+  })
+
+  it.each([
+    ['◀', (ring: History<number>) => ring.back()],
+    ['a seek', (ring: History<number>) => ring.seek(2)],
+    ['↺', (ring: History<number>) => ring.toStart()],
+    ['follow(false)', (ring: History<number>) => ring.follow(false)],
+    ['follow(true)', (ring: History<number>) => ring.follow(true)],
+  ])('%s drops an owed step', (_, op) => {
+    const ring = roomy(3)
+    ring.seek(2)
+    ring.awaitStep()
+    op(ring)
+    expect(ring.stepOwed).toBe(false)
   })
 
   it('stays on step 0 after toStart, even on a ring of one frame, as frames arrive', () => {
@@ -156,27 +242,11 @@ describe('History', () => {
     expect(h.forward()).toBe(false)
   })
 
-  /**
-   * **`▶` AT THE FRONTIER ASKS FOR MORE, AND WHAT ARRIVES CARRIES THE HEAD** (`transport.ts`'s `forward`). A run that
-   * opened on its only frame has a head at the frontier that never stepped there.
-   */
-  it('carries the head into the frames a forward at the frontier asked for', () => {
-    h.push('a', 10)
-    expect(h.forward()).toBe(false)
-    h.push('b', 10)
-    expect(h.current).toBe('b')
-  })
-
-  it('does not follow from a forward with no frames to stand on', () => {
-    expect(h.forward()).toBe(false)
-    h.push('a', 10)
-    h.push('b', 10)
-    expect(h.current).toBe('a')
-  })
-
   // The ring caps BYTES, not frames. A λ frame's size depends on the program (`frame_cost_probe`
   // measures it), so a frame count would be a memory policy spanning three orders of magnitude.
   it('evicts oldest-first when the frames before the newest pass the byte budget', () => {
+    // FOLLOWING, as a run's ring is: a head left on step 0 keeps the frame under it.
+    h.follow(true)
     for (let i = 0; i < 5; i++) h.push(`f${i}`, 300)
     // Budget is 1,000; each frame costs 300, so the frames before the newest fit three to a ring (900 bytes), and a
     // 5th push puts four (1,200) before it — evict down to where they fit, oldest-first.
@@ -184,12 +254,12 @@ describe('History', () => {
     expect(h.evicted).toBe(true)
     expect(h.oldestStep).toBe(1)
     expect(h.newestStep).toBe(4)
-    expect(h.current).toBe('f1')
+    expect(h.current).toBe('f4')
   })
 
   /**
-   * **A RECORDING THAT SPENDS ITS ALLOWANCE PASSES IT BY UP TO ONE FRAME** (`record-loop.ts` checks before each step),
-   * and the allowance is the ring's budget, so the ring keeps that whole recording and the run still opens on step 0.
+   * **A FIRST FILL PASSES ITS WINDOW BY UP TO ONE FRAME** (`streams.ts` checks its charge before each step), and the
+   * window is the ring's budget, so the ring keeps that whole recording and the run still opens on step 0.
    */
   it('keeps a recording that passes its budget by its newest frame whole', () => {
     for (let i = 0; i < 4; i++) h.push(`f${i}`, 300)
@@ -199,6 +269,7 @@ describe('History', () => {
   })
 
   it('keeps at least one frame however large it is', () => {
+    h.follow(true)
     h.push('huge', 10_000)
     expect(h.length).toBe(1)
     expect(h.current).toBe('huge')
@@ -207,15 +278,85 @@ describe('History', () => {
     expect(h.current).toBe('next')
   })
 
-  it('clamps the head to the new oldest when the frame it was on is evicted', () => {
+  /**
+   * **THE FRAME UNDER THE HEAD IS NEVER EVICTED** (hidden-recording spec §6), so frames recorded before the worker
+   * learned of a head moved back leave that head where it was put, past the budget: ↺'s seek to the oldest frame of a
+   * ring a first fill left full.
+   */
+  it('keeps the frame under the head past the budget', () => {
+    h.follow(true)
     for (let i = 0; i < 4; i++) h.push(`f${i}`, 300)
-    h.seek(0)
-    const oldest = h.current
+    h.toStart()
     h.push('f4', 300)
-    // f0 is gone; the head cannot still point at it, so it clamps to the new oldest and SAYS so.
-    expect(h.current).not.toBe(oldest)
-    expect(h.head).toBe(0)
-    expect(h.oldestStep).toBeGreaterThan(0)
+    h.push('f5', 300)
+    expect({ step: h.currentStep, current: h.current, oldest: h.oldestStep, length: h.length }).toEqual({
+      step: 0,
+      current: 'f0',
+      oldest: 0,
+      length: 6,
+    })
+  })
+
+  /**
+   * **ONE RACE OF A HEAD SOUGHT BACK, UNDER ONE SLACK, IS NOT WALKED** (spec §5.3): the slack is the high mark the ring
+   * is told, 250 here, and the largest frame. A ring full at 1,000 takes a race of three frames of 100 behind a head
+   * on step 0, and ▶ off it drops nothing: ◀ can go back, and no earlier step is dropped.
+   */
+  it('after one race, ▶ off a parked step 0 keeps step 0 and ◀ can return to it', () => {
+    const ring = new History<string>(1_000, 250)
+    ring.follow(true)
+    for (let i = 0; i < 11; i++) ring.push(`f${i}`, 100)
+    ring.toStart()
+    for (let i = 11; i < 14; i++) ring.push(`f${i}`, 100)
+    expect(ring.forward()).toBe(true)
+    expect({ step: ring.currentStep, oldest: ring.oldestStep, length: ring.length }).toEqual({
+      step: 1,
+      oldest: 0,
+      length: 14,
+    })
+    expect(ring.back(), '◀ back to step 0').toBe(true)
+  })
+
+  /**
+   * **A SECOND RACE IN A ROW IS WALKED BACK TO ONE SLACK PAST THE BUDGET**: 1,700 bytes after two races of three
+   * frames, so a forward move evicts the frames behind the head while those before the newest pass 1,350, the budget
+   * and a slack of 250 and a frame of 100, never the frame under the head. By ▶, a seek or following alike.
+   */
+  it('after two races in a row, a forward move evicts back to the budget and one slack, keeping the head’s frame', () => {
+    const raced = () => {
+      const ring = new History<string>(1_000, 250)
+      ring.follow(true)
+      for (let i = 0; i < 11; i++) ring.push(`f${i}`, 100)
+      ring.toStart()
+      for (let i = 11; i < 14; i++) ring.push(`f${i}`, 100)
+      ring.seek(ring.length - 1)
+      ring.toStart()
+      for (let i = 14; i < 17; i++) ring.push(`f${i}`, 100)
+      expect(ring.oldestStep, 'precondition: two races kept step 0').toBe(0)
+      return ring
+    }
+    const stepped = raced()
+    stepped.forward()
+    expect({ step: stepped.currentStep, oldest: stepped.oldestStep }, 'one ▶').toEqual({ step: 1, oldest: 1 })
+    expect(stepped.back(), '◀ at the oldest frame kept').toBe(false)
+    for (let i = 0; i < 3; i++) stepped.forward()
+    expect({ step: stepped.currentStep, oldest: stepped.oldestStep, length: stepped.length }, 'four ▶').toEqual({
+      step: 4,
+      oldest: 3,
+      length: 14,
+    })
+    for (const [how, move, step] of [
+      ['a seek', (r: History<string>) => r.seek(5), 5],
+      ['following', (r: History<string>) => r.follow(true), 16],
+    ] as const) {
+      const ring = raced()
+      move(ring)
+      expect({ step: ring.currentStep, current: ring.current, oldest: ring.oldestStep }, how).toEqual({
+        step,
+        current: `f${step}`,
+        oldest: 3,
+      })
+    }
   })
 
   it('keeps the head on the same frame when an older one is evicted', () => {
@@ -268,9 +409,10 @@ describe('History', () => {
   it('keeps exactly the newest frames that fit, each at its own step, push after push', () => {
     // SIZES THAT EVICT NO FRAME, ONE OR MANY IN A PUSH, AND ONE FRAME OVER THE WHOLE BUDGET, after a run of small frames
     // that fills the ring with hundreds: the ring cuts its evicted places off at many different lengths. Each frame is
-    // its own step number, so every frame kept says where it is. THE HEAD IS LEFT WHERE IT OPENED, so it is always on
-    // the oldest frame kept.
+    // its own step number, so every frame kept says where it is. THE HEAD FOLLOWS, as a run's does, and each push reads
+    // the oldest frame kept by a seek there.
     const ring = new History<number>(1_000)
+    ring.follow(true)
     const sizes = [...Array.from({ length: 600 }, () => 1), 7, 300, 2, 50, 999, 3, 1_200, 40, 5]
     const size = (step: number) => sizes[step % sizes.length] ?? 0
     for (let step = 0; step < 5_000; step++) {
@@ -285,7 +427,9 @@ describe('History', () => {
       }
       expect(ring.oldestStep).toBe(oldest)
       expect(ring.newestStep).toBe(step)
+      ring.seek(0)
       expect(ring.current).toBe(oldest)
+      ring.follow(true)
     }
     for (let i = 0; i < ring.length; i++) {
       ring.seek(i)
@@ -296,8 +440,8 @@ describe('History', () => {
   /**
    * **NO EVICTION MOVES OR COPIES THE FRAMES THE RING KEEPS THROUGH AN `Array` METHOD, HOWEVER MANY IT KEEPS**, but the
    * one cut that follows each run of as many evictions as frames kept. A `shift` of both arrays at every eviction
-   * would, on a ring as large as a full TM history, move every frame kept (`History`'s doc). TWO RINGS: 1,000 frames,
-   * and 69,008, about that TM ring (`map and fold`'s TM history fills at step 69,008). What `arrayWork` charges is
+   * would, on a ring as large as a TM leg's first fill, move every frame kept (`History`'s doc). TWO RINGS: 1,000 frames,
+   * and 69,008, about that TM ring (`map and fold`'s TM first fill ends at step 69,008). What `arrayWork` charges is
    * what goes through its methods, and only that (its doc).
    *
    * **FOUR ELEMENTS PER EVICTION, AND THE BOUND HAS NO SLACK**: each cut slices the frames and their sizes out of arrays
@@ -308,6 +452,7 @@ describe('History', () => {
     for (const kept of [1_000, 69_008]) {
       // ONE BYTE A FRAME, AND THE FRAMES BEFORE THE NEWEST FIT THE BUDGET, so a budget of `kept - 1` keeps `kept`.
       const ring = new History<number>(kept - 1)
+      ring.follow(true)
       for (let step = 0; step < kept; step++) ring.push(step, 1)
       const evicting = 2 * kept
       const { moved, longest } = arrayWork(() => {
@@ -334,6 +479,7 @@ describe('History', () => {
     const gc = collector()
     // A HUNDRED BYTES A FRAME, AND THE NINE BEFORE THE NEWEST FIT THE 900, so the ring keeps ten.
     const ring = new History<object>(900)
+    ring.follow(true)
     const refs: WeakRef<object>[] = []
     for (let step = 0; step < 10; step++) {
       const frame = { step }
@@ -352,6 +498,7 @@ describe('History', () => {
     ).toEqual([false, false, true, true, true, true, true, true, true, true])
     // THE RING IS READ AFTER THE COLLECTION, so it is alive through it by this case's own code and not by whatever the
     // engine happens to keep of a local nothing reads again.
+    ring.seek(0)
     expect(ring.current).toEqual({ step: 2 })
     expect(ring.length).toBe(10)
   })
@@ -386,6 +533,7 @@ describe('History', () => {
   it('clear forgets an eviction the ring has not yet cut off', () => {
     // FOUR FRAMES OF 400 IN 1,000 EVICT THE FIRST, and one evicted place against three kept is no cut, so the evicted
     // place is still in the arrays when `clear` runs.
+    h.follow(true)
     h.push('a', 400)
     h.push('b', 400)
     h.push('c', 400)
@@ -408,7 +556,7 @@ describe('History', () => {
   it('clear forgets that the head was following', () => {
     h.push('a', 10)
     h.push('b', 10)
-    h.seek(1)
+    h.follow(true)
     h.clear()
     h.push('x', 10)
     h.push('y', 10)

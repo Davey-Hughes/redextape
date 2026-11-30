@@ -1,22 +1,29 @@
 import { describe, expect, it } from 'vitest'
 import { advance, createPlayer, MAX_FRAME_MS, type Playable } from '../../src/player'
+import type { RecordEnd } from '../../src/protocol'
 import { SPEEDS } from '../../src/workspace'
 
 /**
- * A leg whose history holds `length` frames, with `frames` steps left to take. An empty one takes none, as a
- * `History` with no frames does not.
+ * A leg whose history holds `length` frames, with `frames` steps left to take, whose recording stopped `done`, shown by
+ * a view unless `shown` says not. An empty one takes none, as a `History` with no frames does not. **SHOWN BY DEFAULT**,
+ * so that every stop below is a shown leg's, which only a `capped` frontier holds.
  */
 const leg = (
   frames: number,
   length = frames + 1,
-): Playable & { taken: number; hist: { length: number; forward(): boolean } } => {
+  done: RecordEnd | null = 'ended',
+  shown = true,
+): Playable & { taken: number; frames: number; hist: { length: number; forward(): boolean } } => {
   const l = {
     playing: false,
+    done,
+    shown,
     taken: 0,
+    frames,
     hist: {
       length,
       forward: (): boolean => {
-        if (l.hist.length === 0 || l.taken >= frames) return false
+        if (l.hist.length === 0 || l.taken >= l.frames) return false
         l.taken += 1
         return true
       },
@@ -114,7 +121,7 @@ describe('createPlayer', () => {
    * exact count, because `toBeGreaterThanOrEqual(1)` is satisfied by a draw per STEP (500 repaints in one
    * frame at 5,000/s) and by a draw on a frame where nothing happened.
    */
-  it('stops a leg at its recorded frontier, drawing once for the frame and not again', () => {
+  it('stops at the frontier of an ended leg, drawing once for the frame and not again', () => {
     const c = clock()
     let draws = 0
     const p = createPlayer({ speed: () => 5000, draw: () => draws++, frame: c.frame })
@@ -187,6 +194,89 @@ describe('createPlayer', () => {
     c.run(250)
     expect({ taken: l.taken, playing: l.playing, draws }).toEqual({ taken: 3, playing: true, draws: 1 })
   })
+
+  /**
+   * **A LEG STILL RECORDING HOLDS AT ITS FRONTIER, PLAYING**, and steps on at its own speed when a frame comes, its
+   * carry dropped there: at 15/s a 100 ms frame is worth 1.5 steps, so the half step kept through one held frame would
+   * make the next frame's two.
+   */
+  it('holds at a frontier whose `done` is null, still playing, and steps on when a frame comes', () => {
+    const c = clock()
+    let draws = 0
+    const p = createPlayer({ speed: () => 15, draw: () => draws++, frame: c.frame })
+    const l = leg(0, 1, null)
+    p.toggle(l)
+    c.run(0)
+    c.run(100)
+    expect({ taken: l.taken, playing: l.playing, draws, pending: c.pending }).toEqual({
+      taken: 0,
+      playing: true,
+      draws: 0,
+      pending: 1,
+    })
+
+    l.frames = 5
+    c.run(200)
+    expect({ taken: l.taken, playing: l.playing, draws }).toEqual({ taken: 1, playing: true, draws: 1 })
+  })
+
+  /**
+   * **⏵ PLAYS ON PAST THE STEP CAP WHILE A VIEW SHOWS THE LEG** (hidden-recording spec §5.7, Q-a): it holds at a `capped`
+   * frontier as at one still recording, its carry dropped, since its `head` makes the worker raise the cap.
+   */
+  it('holds at a `capped` frontier on a shown leg, and steps on when a frame comes', () => {
+    const c = clock()
+    let draws = 0
+    const p = createPlayer({ speed: () => 15, draw: () => draws++, frame: c.frame })
+    const l = leg(0, 1, 'capped')
+    p.toggle(l)
+    c.run(0)
+    c.run(100)
+    expect({ taken: l.taken, playing: l.playing, draws, pending: c.pending }).toEqual({
+      taken: 0,
+      playing: true,
+      draws: 0,
+      pending: 1,
+    })
+
+    l.frames = 5
+    c.run(200)
+    expect({ taken: l.taken, playing: l.playing, draws }).toEqual({ taken: 1, playing: true, draws: 1 })
+  })
+
+  /**
+   * **A LEG NO VIEW SHOWS STOPS AT ITS CAP**, so that its view, shown again, has the stop and `continue` to offer; a
+   * frontier still recording holds it, seen or not.
+   */
+  it('stops at a `capped` frontier no view shows, where one still recording holds', () => {
+    const c = clock()
+    let draws = 0
+    const p = createPlayer({ speed: () => 60, draw: () => draws++, frame: c.frame })
+    const capped = leg(0, 1, 'capped', false)
+    const recording = leg(0, 1, null, false)
+    p.toggle(capped)
+    p.toggle(recording)
+    c.run(0)
+    c.run(100)
+    expect({ capped: capped.playing, recording: recording.playing, draws }).toEqual({
+      capped: false,
+      recording: true,
+      draws: 1,
+    })
+  })
+
+  it.each(['ended', 'depth-refused', 'stack-full', 'heap-full', 'memory-full', 'memory-limit'] as const)(
+    'stops at a frontier whose `done` is %s, on a shown leg',
+    (done) => {
+      const c = clock()
+      const p = createPlayer({ speed: () => 60, draw: () => undefined, frame: c.frame })
+      const l = leg(0, 1, done)
+      p.toggle(l)
+      c.run(0)
+      c.run(100)
+      expect({ playing: l.playing, pending: c.pending }).toEqual({ playing: false, pending: 0 })
+    },
+  )
 
   it('lets go of a leg whose flag something else cleared', () => {
     const c = clock()

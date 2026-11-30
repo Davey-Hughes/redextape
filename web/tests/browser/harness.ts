@@ -1,14 +1,26 @@
 import type { EditorView } from '@codemirror/view'
-import { afterEach, expect, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, vi } from 'vitest'
 import html from '../../index.html?raw'
 import type { ControlState, LegView } from '../../src/controls'
 import type { LambdaBody } from '../../src/lambda-body'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves } from '../../src/layout'
+import { COPY_LEGS } from '../../src/legs'
 import type { PaneEvents } from '../../src/pane-chrome'
 import type { PaneKind } from '../../src/panes'
 import { PREPAINT } from '../../src/prepaint'
+import {
+  type FramesReply,
+  HISTORY_BYTES,
+  LEG_FRAME_BYTES,
+  type Leg,
+  type LegFrame,
+  type RecordEnd,
+  type RunReply,
+  type RunRequest,
+} from '../../src/protocol'
 import { viewToggleButtons } from '../../src/view-toggle-markup'
 import { defaultWorkspace, parseWorkspace, serializeWorkspace, type Workspace } from '../../src/workspace'
+import type { Heard } from './clif-fixture'
 import { until } from './until'
 
 /**
@@ -564,18 +576,6 @@ export const statusOf = (id: string) => paneOrThrow(id, 'no pane at').querySelec
 /** The text of `id`'s step line, or `''` where it shows none. */
 export const stepLineOf = (id: string) => paneOrThrow(id, 'no pane at').querySelector('.step')?.textContent ?? ''
 
-/** The newest step a step line counts, 0 while it counts none: 72,000 from `step 72,000 of 72,000…`. */
-export const recorded = (line: string) => Number(/of ([\d,]+)/.exec(line)?.[1]?.replaceAll(',', '') ?? 0)
-
-/** Whether a step line says its recording has stopped: a count, and no `…` after it. */
-export const recordingOver = (line: string) => line.startsWith('step ') && !line.includes('…')
-
-/** The newest step a step line names — its `of N` — as the line prints it: `69,008` from `step 69,008 of 69,008 — …`. */
-export const newest = (line: string) => /of ([\d,]+)/.exec(line)?.[1] ?? ''
-
-/** The number `printed` writes, without its thousands separators. */
-export const countOf = (printed: string) => Number(printed.replaceAll(',', ''))
-
 /** The rxm view `rxm-0`'s pane. */
 export const rxmPane = () => paneByLeaf('rxm-0')
 
@@ -617,42 +617,192 @@ export const control = (label: string) => controlIn(tmPane(), label)
 /** The text of the TM view `tm-0`'s step readout, or `''` where it shows none. */
 export const tmStepText = () => document.querySelector('[data-leaf="tm-0"] .step')?.textContent ?? ''
 
-/** The TM view `tm-0`'s `.extend` control, or `null` where it has none. */
-export const extendButton = () => document.querySelector<HTMLButtonElement>('[data-leaf="tm-0"] .controls .extend')
-
-/** The `▶` specifically. The strip's first button is `↺`, so a positional lookup would name the wrong one. */
-export const forwardButton = () =>
-  [...document.querySelectorAll<HTMLButtonElement>('[data-leaf="tm-0"] .controls button')].find(
-    (b) => b.textContent === '▶',
-  )
-
-/** About half of the callers' `BUDGET_SRC`'s TM recording, which stops with its history full at step 75,024. */
-const BUDGET_HALF = 37_000
+/**
+ * A map over sixteen numbers, whose λ and TM legs record on past their first fill, the λ leg to its normal form and the
+ * TM leg, under `unary`, to the step cap, and whose rxm leg ends inside its first fill.
+ */
+export const LONG_SRC =
+  'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2, 4, 3, 1, 2, 4, 3, 1, 2, 4, 3, 1, 2, 4].map(add1)'
 
 /**
- * **THE CALLERS' `BUDGET_SRC`'S TM HISTORY FILLING, IN THREE WAITS: THE TM LEG STARTING TO RECORD, ITS HISTORY HALF FULL, THEN THE
- * FILL.** As one wait it took up to 8,590 ms at `CPUQuota=25%`, against `until`'s 10 s, and as two the second took up
- * to 6,900 ms. The TM leg records last, after λ and rxm, and its step line reads `…` from its first frames until it
- * stops, and counts them. Called right after a dispatch, which withdraws the stop before and drops the line's `…`
- * (`compile.ts`'s `schedule`, `controls.ts`): the first two assertions hold both, so no wait can pass on the run
- * before, and the third holds that the line the second wait counts is this run's.
+ * The `frames` replies `heard` holds for `leg` in the newest `compile` request's generation, in order: the program
+ * just dispatched, without a reply of the run before it that came in after the request.
  */
-export async function historyFills(): Promise<void> {
-  expect(tmStepText(), 'precondition: the stop before is withdrawn').not.toContain('history is full')
-  expect(tmStepText(), 'precondition: no TM recording under way').not.toContain('…')
-  await until(
-    () => tmStepText().includes('…') || tmStepText().includes('history is full'),
-    'the TM leg to start recording',
+export const framesOfCompile = <L extends Leg>(heard: readonly Heard[], leg: L): FramesReply<L>[] => {
+  const gen = compileGen(heard)
+  return heard.flatMap((h) =>
+    'reply' in h && h.reply.kind === 'frames' && h.reply.leg === leg && h.reply.gen === gen
+      ? [h.reply as FramesReply<L>]
+      : [],
   )
-  expect(tmStepText(), 'precondition: the TM leg is past the recompile').not.toContain('— recompiling')
-  await until(
-    () =>
-      Number(/of ([\d,]+)/.exec(tmStepText())?.[1]?.replaceAll(',', '') ?? 0) >= BUDGET_HALF ||
-      tmStepText().includes('history is full'),
-    'the TM history to be half full',
-  )
-  await until(() => tmStepText().includes('history is full'), 'the TM history to fill')
 }
+
+/** The generation of the newest `compile` request `heard` holds, `undefined` before one. */
+export const compileGen = (heard: readonly Heard[]): number | undefined => {
+  for (let i = heard.length - 1; i >= 0; i--) {
+    const h = heard[i]
+    if (h !== undefined && 'request' in h && h.request.kind === 'compile') return h.request.gen
+  }
+  return undefined
+}
+
+/** The step of the newest frame `replies` carry, -1 where they carry none. */
+export const newestIn = (replies: readonly FramesReply[]): number =>
+  replies.findLast((r) => r.frames.length > 0)?.frames.at(-1)?.step ?? -1
+
+/**
+ * The step of the newest TM frame `heard` holds of the program just dispatched, -1 before any: how far its TM leg has
+ * recorded, which its view's line does not say.
+ */
+export const tmHeard = (heard: readonly Heard[]): number => newestIn(framesOfCompile(heard, 'tm'))
+
+/** The charge of `reply`'s frames, each by its leg's `LEG_FRAME_BYTES`, kept per reply: every poll reads it again. */
+const charged = new WeakMap<object, number>()
+const chargeOf = <L extends Leg>(reply: FramesReply<L>): number => {
+  let charge = charged.get(reply)
+  if (charge === undefined) {
+    const bytes = LEG_FRAME_BYTES[reply.leg]
+    charge = reply.frames.reduce((sum, f) => sum + bytes(f), 0)
+    charged.set(reply, charge)
+  }
+  return charge
+}
+
+/** A chunk of a leg's recording as `fillEndIn` reads it: its frames' charge, and how it stopped the leg. */
+export type Charged = { readonly bytes: number; readonly done: RecordEnd | null }
+
+/** `reply` as `fillEndIn` reads it. */
+export const chargedOf = <L extends Leg>(reply: FramesReply<L>): Charged => ({
+  bytes: chargeOf(reply),
+  done: reply.done,
+})
+
+/**
+ * Where among `chunks`, one fill's in order, that fill ended, -1 before it: the first chunk that stops the leg's
+ * recording, or at which the charge so far, counted from `before`, reaches `HISTORY_BYTES`. **THE CHARGE AS WELL AS THE
+ * `done`**: a fill that reaches its window need not say how it stopped, and the window is measured in charge.
+ */
+export const fillEndIn = (chunks: readonly Charged[], before = 0): number => {
+  let charge = before
+  return chunks.findIndex((c) => {
+    charge += c.bytes
+    return c.done !== null || charge >= HISTORY_BYTES
+  })
+}
+
+/** Whether `replies`, one fill's in order, hold its end (`fillEndIn`), with `before` charged ahead of them. */
+export const filled = <L extends Leg>(replies: readonly FramesReply<L>[], before = 0): boolean =>
+  fillEndIn(replies.map(chargedOf), before) >= 0
+
+/**
+ * A session worker a test made, answered as the page answers a run (hidden-recording spec §5.7): a `head` on the
+ * newest step heard as each `run` is posted and after each of its `frames` replies, until its end, its `to`, its
+ * `stop`, a rewind or a new compile. **WITHOUT IT A RUN STOPS AT THE HIGH MARK** past the last head the worker heard
+ * (spec §5.1), and a test that posts its own `run` would wait on frames that never come.
+ */
+export function paceRuns(worker: Worker): void {
+  const post = worker.postMessage.bind(worker)
+  const key = (gen: number, leg: Leg, epoch: number): string => `${gen} ${leg} ${epoch}`
+  const newest = new Map<string, number>()
+  const runs = new Map<Leg, Extract<RunRequest, { kind: 'run' }>>()
+  const head = (gen: number, leg: Leg, epoch: number): void => {
+    const step = newest.get(key(gen, leg, epoch))
+    if (step !== undefined) post({ kind: 'head', gen, leg, epoch, step, playing: false, shown: true, oldest: 0 })
+  }
+  worker.postMessage = (request: RunRequest) => {
+    post(request)
+    if (request.kind === 'compile') runs.clear()
+    else if (request.kind === 'run') {
+      runs.set(request.leg, request)
+      head(request.gen, request.leg, request.epoch)
+    } else if (request.kind === 'stop') {
+      if (runs.get(request.leg)?.epoch === request.epoch) runs.delete(request.leg)
+    } else if (request.kind === 'rewind') runs.delete(request.leg)
+    else if (request.kind === 'clif') runs.delete('clif')
+  }
+  worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
+    const r = e.data
+    if (r.kind === 'compiled')
+      for (const leg of COPY_LEGS) {
+        const first = r.first[leg]
+        if (first !== null) newest.set(key(r.gen, leg, 0), first.step)
+      }
+    if (r.kind !== 'frames') return
+    const last = r.frames.at(-1)?.step
+    if (last !== undefined) newest.set(key(r.gen, r.leg, r.epoch), last)
+    const run = runs.get(r.leg)
+    if (run === undefined || run.gen !== r.gen || run.epoch !== r.epoch) return
+    if (r.done !== null || (run.to !== null && last !== undefined && last >= run.to)) runs.delete(r.leg)
+    else head(r.gen, r.leg, r.epoch)
+  })
+}
+
+/**
+ * Whether `heard` holds the end of `leg`'s first fill, of the program just dispatched (`filled`), charged from its
+ * step-0 frame, which the build's `compiled` reply carries.
+ */
+export const filledHeard = <L extends Leg>(heard: readonly Heard[], leg: L): boolean => {
+  const gen = compileGen(heard)
+  let first: LegFrame[L] | null = null
+  for (const h of heard)
+    if ('reply' in h && h.reply.kind === 'compiled' && h.reply.gen === gen) first = h.reply.first[leg]
+  return filled(framesOfCompile(heard, leg), first === null ? 0 : LEG_FRAME_BYTES[leg](first))
+}
+
+/**
+ * Whether `leg`'s ring on the page has dropped step 0, in the program just dispatched: the oldest step it keeps, as the
+ * page's newest `head` request for the leg names it, past 0. **THE PAGE'S OWN RING, NOT A MODEL OF ITS RULE**, so a
+ * ring that came to keep more leaves this false. The page reports a head that moves, so a view following a run says
+ * so at the frame after the drop.
+ */
+export const startDropped = <L extends Leg>(heard: readonly Heard[], leg: L): boolean => {
+  const gen = compileGen(heard)
+  for (let i = heard.length - 1; i >= 0; i--) {
+    const h = heard[i]
+    if (
+      h !== undefined &&
+      'request' in h &&
+      h.request.kind === 'head' &&
+      h.request.gen === gen &&
+      h.request.leg === leg
+    )
+      return h.request.oldest > 0
+  }
+  return false
+}
+
+/**
+ * The first fills of the program just dispatched, over, read from `heard` (`hearSessionWorkers`, installed before the
+ * app mounts): `leaf`'s line on a step and rid of ` — recompiling`, which the build's `compiled` reply does, then each
+ * leg's first fill over (`filledHeard`) in the order the worker fills the legs, then the `result` it posts after the
+ * fills, which sets `#results` idle. **THE REPLIES, NOT THE LINE**: a view opens on step 0, whose line does
+ * not say how far its leg has recorded. **A WAIT PER STAGE, EACH WITHIN `until`'S BOUND**: the build alone can take
+ * much of one. `leaf`'s leg must record. Called right after a dispatch, which marks `#results` running at once
+ * (`compile.ts`'s `schedule`), so the `result` waited on is this program's.
+ */
+export async function firstFills(heard: readonly Heard[], leaf = 'tm-0'): Promise<void> {
+  expect(stateIdle(), 'precondition: a compile under way').toBe(false)
+  await until(
+    () => stepTextOf(leaf).startsWith('step ') && !stepTextOf(leaf).includes('— recompiling'),
+    `${leaf}'s build`,
+  )
+  for (const leg of COPY_LEGS) {
+    await until(() => filledHeard(heard, leg) || !stepTextOf(`${leg}-0`).startsWith('step '), `${leg}-0's first fill`)
+  }
+  await until(stateIdle, 'the first fills’ result')
+  expect(filledHeard(heard, leaf.replace(/-\d+$/, '') as Leg), `${leaf}'s first fill over`).toBe(true)
+}
+
+/**
+ * Whether `line`, a step line, is read at its leg's newest kept step: it ends in ` …` or a stop reason, the tails only
+ * that step takes, or reads `step N of N`, a run that ended there (`controls.ts`'s `controlState`).
+ */
+export const atNewestKept = (line: string): boolean =>
+  /^step ([\d,]+) of \1$/.test(line) ||
+  /^step [\d,]+(?: of [\d,]+\+?)? (?:…|— (?!earlier steps dropped$|going to step |recompiling$).+)$/.test(line)
+
+/** The step a step line reads, `NaN` where it reads none. */
+export const stepOfLine = (line: string): number => Number(/^step ([\d,]+)/.exec(line)?.[1]?.replaceAll(',', ''))
 
 /** The alpha of a computed colour, written `rgba(r, g, b, a)` or with `/ a)` at its end. */
 export const alphaOf = (colour: string): number => {
@@ -952,6 +1102,21 @@ export const frames = (): Promise<void> =>
 
 /** One animation frame: the one the page draws next. */
 export const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()))
+
+/**
+ * Each new value `read` gives, read now and then every frame by `everyFrame`, whose timing sees a state the page drew
+ * for one frame alone, until the returned function is called, which answers them. **STOPPED WHEN THE CASE ENDS**, so
+ * a case that fails before it calls the function leaves no reads going into the cases after it.
+ */
+export const watch = (read: () => string): (() => string[]) => {
+  const first = read()
+  const each = everyFrame(read)
+  onTestFinished(() => each.stop())
+  return () => {
+    each.stop()
+    return [first, ...each.seen].filter((v, i, all) => i === 0 || v !== all[i - 1])
+  }
+}
 
 /**
  * Fail each case of the calling file during which the page reports an error: a `ResizeObserver loop`, which the
@@ -1508,7 +1673,7 @@ export async function drag(host: HTMLElement, handle: HTMLElement, dy: number): 
 /**
  * A transport strip's state for a pane rendered by hand: restart enabled, back, forward, to-newest and play as
  * `canBack`, `canForward`, `canToNewest` and `canPlay` (the last three enabled unless passed `false`), nothing
- * playing, no continue button, and `stepText` on the step line, which it also reads at the newest step.
+ * playing, no continue button, and `stepText` on the step line, which is also its widest form.
  */
 export const controlState = (
   canBack: boolean,
@@ -1522,10 +1687,12 @@ export const controlState = (
   canForward,
   canToNewest,
   canPlay,
-  recording: false,
+  waiting: false,
+  running: false,
+  rewinding: false,
   playing: false,
   stepText,
-  stepTextAtNewest: stepText,
+  stepTextWidest: stepText,
   continueLabel: null,
 })
 
@@ -1544,6 +1711,10 @@ export const legView = (over: Partial<LegView> = {}): LegView => ({
   playing: false,
   pending: null,
   rewinding: false,
+  stepOwed: false,
+  running: false,
+  total: null,
+  totalCapped: false,
   ...over,
 })
 

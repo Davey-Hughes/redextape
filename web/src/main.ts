@@ -57,6 +57,7 @@ import { KEYMAP_LABEL, KEYMAP_MODES, parseKeymapMode, readFormatOnBlur, writeFor
 import { editorTab } from './editor-tab'
 import { EXAMPLE_ENCODING, EXAMPLES, type Example, FIRST_LOAD } from './examples'
 import { focusHolder, handOff } from './focus-handoff'
+import { createHeadReporter, headsOf } from './head-report'
 import { declineMark, focusMark, linkMark } from './highlight'
 import { icon } from './icons'
 import { LambdaTrees } from './lambda-trees'
@@ -95,7 +96,15 @@ import { CLIF_ABSENT, HISTORY_BYTES } from './protocol'
 import { createReadout, type ProgramResult } from './readout'
 import { createReplies, type UnseenViews } from './replies'
 import { type SessionId, SessionPool } from './session-client'
-import { freshLeg, holdClifLeg, legControlState, rewindLeg, type SessionLegs, SessionRegistry } from './sessions'
+import {
+  freshLeg,
+  holdClifLeg,
+  legControlState,
+  rewindLeg,
+  type SessionLegs,
+  SessionRegistry,
+  startRun,
+} from './sessions'
 import { decodeLink, isLink, type OpenedLink, type SharePayload } from './share-link'
 import { createShare } from './share-popover'
 import { LinkPositions, shortNotice } from './share-positions'
@@ -857,6 +866,10 @@ async function main(): Promise<EditorView> {
     // when.
     programs: { rxm: null, tm: null, clif: null },
   })
+  /** Where the program's play heads are, which `draw()` reports and its worker hears through its client. */
+  const heads = createHeadReporter({ post: (head) => sessions.entryOf(SOURCE_SESSION).client.head(head) })
+  /** The program's heads posted at once, not at the draw's frame: what a run's start reports (`startRun`). */
+  const headsNow = (): void => heads.now(() => headsOf(sessions.entryOf(SOURCE_SESSION).legs))
   /** The λ trees the views draw (spec §4) — one cache, asked through each session's own client. */
   const trees = new LambdaTrees((id) => sessions.entryOf(id).client)
   /** `replies.ts`'s `UnseenViews`: views it adds, and `draw()` seeds from their session and removes. */
@@ -873,12 +886,15 @@ async function main(): Promise<EditorView> {
    * the one a rewind raises, so rewinds and requests count in one sequence, as the worker counts them, and frames of
    * the recording a request replaces are dropped by their epoch. **A POST THAT DROPS THE LISTING EMPTIES THE LEG**, its
    * listing and the stored result's CLIF part, as the worker's own `posted` does: a hidden CLIF view keeps no history.
+   * **AND IT STOPS PLAY**, which a rewind leaves on, so that the view comes back paused at step 0 (hidden-recording spec
+   * §11, call 18).
    */
   const clifSync = new ClifSync((listing) => {
     const entry = sessions.entryOf(SOURCE_SESSION)
     const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'clif' })
     if (listing === null) {
       rewindLeg(leg)
+      leg.playing = false
       entry.programs.clif = null
       forgetClifPart()
     } else {
@@ -900,6 +916,7 @@ async function main(): Promise<EditorView> {
   const transport = createTransport({
     sessions,
     draw: () => draw(),
+    heads: headsNow,
     // A THUNK OVER `ws`, WHICH `main()` DECLARES FURTHER DOWN, and safe because the player reads it only during
     // playback, long after `main()` has run.
     speed: () => ws.speed,
@@ -1747,9 +1764,8 @@ async function main(): Promise<EditorView> {
 
   /**
    * A LINK'S POSITIONS — `share-positions.ts`'s `LinkPositions`, held from a whole open until the frames reach them
-   * (spec §5.4). **A LEG THAT STOPS SHORT IS SAID ABOUT THE OPEN**, carrying its `undo`: the run ended before the step,
-   * or `MAX_LINK_CONTINUES` continues did not reach it, and the step shown is the leg's last. Each one redraws the one
-   * notice, naming every leg stopped short so far (spec §5.4's note of 2026-10-01).
+   * (spec §5.4). **A LEG THAT STOPS SHORT IS SAID ABOUT THE OPEN**, with its `undo`: its run ended before the step or
+   * met its step cap. Each redraws the one notice, naming every leg stopped short so far (§5.4's note of 2026-10-01).
    *
    * **ONLY OF A LEG THE TREE HAS A VIEW OF.** A link carries a step for every leg with frames, whichever views its page
    * showed, and the notice ends *showing step …*. The leg still goes to its last step, and its view shows that step if
@@ -1758,8 +1774,15 @@ async function main(): Promise<EditorView> {
    */
   const positions = new LinkPositions({
     legOf: (leg) => sessions.legOf({ session: SOURCE_SESSION, leg }),
-    extend: (leg) =>
-      sessions.entryOf(SOURCE_SESSION).client.extend(leg, sessions.legOf({ session: SOURCE_SESSION, leg }).epoch),
+    run: (leg, to) => {
+      startRun(
+        sessions.legOf({ session: SOURCE_SESSION, leg }),
+        leg,
+        sessions.entryOf(SOURCE_SESSION).client,
+        to,
+        headsNow,
+      )
+    },
     awaitingRun: () => sessions.entryOf(SOURCE_SESSION).client.awaitingRun,
     short: (shorts) => {
       const viewed = shorts.filter((short) => combinationOf(tree).includes(short.leg))
@@ -2120,6 +2143,7 @@ async function main(): Promise<EditorView> {
     stepsInView: () => ws.switches.steps === 'view',
     stage: () => ws.switches.views === 'stage',
     stepBar,
+    heads,
   })
 
   /**
@@ -2178,6 +2202,7 @@ async function main(): Promise<EditorView> {
       absent: forgetClifPart,
     },
     mc: machineCode,
+    heads: { session: SOURCE_SESSION, now: heads.now },
   })
 
   view = new EditorView({

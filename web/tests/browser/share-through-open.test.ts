@@ -26,7 +26,7 @@ import {
  * page, a `hashchange`. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **A CASE HOLDS BACK THE REQUESTS IT NEEDS UNANSWERED**, by wrapping `Worker`'s own `postMessage` before the app mounts:
- * a `run`, so a compile has not answered when the link is shared, or an `extend`, so a leg stays short of its link's
+ * a `compile`, so it has not answered when the link is shared, or an `extend`, so a leg stays short of its link's
  * step, on a runner of any speed.
  */
 
@@ -127,9 +127,9 @@ describe("share's popover through an open", () => {
 
 describe("a link shared while its link's positions are being reached", () => {
   it("carries the link's positions while its compile is held, though no leg has its frames", async () => {
-    holding = new Set(['run'])
+    holding = new Set(['compile'])
     location.hash = await link('let y = 10; y + 5', { lambda: 5, rxm: 3, tm: 100 })
-    await until(() => noticeText() === 'opened a shared link' && heldOf('run') === 1, 'the open, its compile held')
+    await until(() => noticeText() === 'opened a shared link' && heldOf('compile') === 1, 'the open, its compile held')
     // `toEqual` ON THE POSITIONS THEMSELVES: `toMatchObject` would take `{}` as a subset every positions object has.
     expect(await sharedPositions()).toEqual({ lambda: 5, rxm: 3, tm: 100 })
     letGo()
@@ -144,13 +144,13 @@ describe("a link shared while its link's positions are being reached", () => {
     holding = new Set(['extend'])
     location.hash = await link(FACT, { lambda: 3000 }, 'binary')
     await until(() => stepTextOf('lambda-0').includes(' — going to step 3,000 from the link'), 'the pending position')
-    const head = Number(/^step ([\d,]+) of/.exec(stepTextOf('lambda-0'))?.[1]?.replaceAll(',', ''))
+    const head = Number(/^step ([\d,]+)/.exec(stepTextOf('lambda-0'))?.[1]?.replaceAll(',', ''))
     expect(head).toBeLessThan(3000)
     expect((await sharedPositions())?.lambda).toBe(3000)
   })
 
   it('carries no step pending for the program an edit replaced, before its compile answers', async () => {
-    holding = new Set(['extend', 'run'])
+    holding = new Set(['extend', 'compile'])
     expect(stepTextOf('lambda-0')).toContain(' — going to step 3,000 from the link')
     view.dispatch({ changes: { from: view.state.doc.length, insert: '\n' } })
     expect(await sharedPositions()).toEqual({})

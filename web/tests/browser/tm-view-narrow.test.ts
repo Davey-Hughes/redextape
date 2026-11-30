@@ -2,6 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
+import { hearSessionWorkers } from './clif-fixture'
 import {
   buttonOf,
   centreOf,
@@ -18,6 +19,7 @@ import {
   scrollHeldAt,
   stateIdle,
   steady,
+  tmHeard,
   until,
 } from './harness'
 
@@ -243,15 +245,13 @@ async function splitTm(): Promise<void> {
   await userEvent.click(menu.querySelector('button[data-same]') as HTMLElement)
   await until(() => tmViews().length === 2, 'two TM views')
 }
+/** The program worker's requests and replies, heard from before the mount, which `pick` counts the TM leg by. */
+let hearing: ReturnType<typeof hearSessionWorkers>
 /**
- * The TM leg's step, read off its view's line once it is recording the program on the page: `-1` while the line still
- * says `recompiling` over the last program's count, or `not run`.
+ * The newest step the TM leg has recorded of the program just dispatched, -1 before its first frames: **THE WORKER'S
+ * `frames` REPLIES**, since the TM view stands on step 0, whose line does not say how far its leg has recorded.
  */
-const recorded = (): number => {
-  const line = stepOf('tm-0')
-  if (!line.startsWith('step ') || line.includes('recompiling')) return -1
-  return Number((/[\d,]+/.exec(line)?.[0] ?? '').replaceAll(',', ''))
-}
+const recorded = (): number => tmHeard(hearing.heard)
 /**
  * Pick `id` from `examples ▾` at 1280px in Explorer and wait for its run's result, so nothing on the page moves while
  * it is measured: its text in the editor, the λ and TM lines leaving the last program's, then the TM leg recording,
@@ -264,6 +264,8 @@ const recorded = (): number => {
 async function pick(id: string, marks: readonly number[]): Promise<void> {
   await page.viewport(1280, 800)
   explorer()
+  // WHAT AN EARLIER PICK HEARD IS NEVER READ AGAIN: its run has its result, so none of its replies is to come.
+  hearing.heard.length = 0
   const text = EXAMPLES.find((e) => e.id === id)?.text ?? ''
   const before = { lambda: stepOf('lambda-0'), tm: stepOf('tm-0') }
   await userEvent.click(buttonOf('examples'))
@@ -311,6 +313,7 @@ const stepOf = (leaf: string) => leafEl(leaf).querySelector('.view-steps .step, 
  */
 beforeAll(async () => {
   await page.viewport(1280, 800)
+  hearing = hearSessionWorkers()
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')

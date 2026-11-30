@@ -188,8 +188,9 @@ impl Iterator for LambdaCursor {
     }
 }
 
-/// Enough of a λ run's past to rebuild the cursor at any step it has reached, by replaying at most
-/// `every - 1` steps from the nearest saved one.
+/// Enough of a λ run's past to rebuild the cursor at any step it has reached. Step 0, and a step from `floor()` on,
+/// replays at most `every - 1` steps from the nearest checkpoint; a step after 0 and before the floor replays from
+/// step 0's.
 ///
 /// **A CLONE PER INTERVAL, NOT A TERM PER STEP.** Recording every step's term is what the frame ring
 /// cannot afford; a cursor clone shares its term with every other, so memory grows with steps ÷
@@ -201,13 +202,14 @@ pub struct LambdaCheckpoints {
     every: u64,
     /// Ascending by `steps_taken()`, starting with the cursor `new` was handed.
     saved: Vec<LambdaCursor>,
+    floor: u64,
 }
 
 impl LambdaCheckpoints {
     /// Start from `start`, which is saved as the first checkpoint. An `every` of 0 is taken as 1.
     #[must_use]
     pub fn new(start: &LambdaCursor, every: u64) -> Self {
-        LambdaCheckpoints { every: every.max(1), saved: vec![start.clone()] }
+        LambdaCheckpoints { every: every.max(1), saved: vec![start.clone()], floor: 0 }
     }
 
     /// Save `c` if it sits on an interval boundary past the last checkpoint. Call it after each step;
@@ -227,8 +229,29 @@ impl LambdaCheckpoints {
         self.saved.iter().map(LambdaCursor::steps_taken).collect()
     }
 
+    /// The step of the oldest checkpoint after the first, once a `forget_before` step has reached it, even by a
+    /// call that drops nothing (`forget_before(300)` on checkpoints at 0, 256 and 512 makes it 256); 0 before
+    /// that, and again after `rewind`.
+    #[must_use]
+    pub fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// Drop the checkpoints no step from `step` on needs: keep the first, which `rewind` reads, and every
+    /// one from the last at or before `step`, and raise `floor()` to that one's step. A lower `step` later
+    /// drops nothing and lowers nothing.
+    pub fn forget_before(&mut self, step: u64) {
+        let last = self.saved.partition_point(|c| c.steps_taken() <= step).saturating_sub(1);
+        self.floor = self.floor.max(self.saved.get(last).map_or(0, LambdaCursor::steps_taken));
+        if last > 1 {
+            self.saved.drain(1..last);
+        }
+    }
+
     /// A cursor at exactly `step`, or `None` when the run ends before it. The caller clamps `step` to
-    /// its live cursor's position first; a step no run has reached is not a step to rebuild.
+    /// its live cursor's position first; a step no run has reached is not a step to rebuild. A step after 0
+    /// and before `floor()` replays from the first checkpoint, so a caller that must answer quickly clamps it
+    /// up to the floor too.
     #[must_use]
     pub fn at(&self, step: u64) -> Option<LambdaCursor> {
         let i = self.saved.partition_point(|c| c.steps_taken() <= step).checked_sub(1)?;
@@ -250,6 +273,7 @@ impl LambdaCheckpoints {
     #[must_use]
     pub fn rewind(&mut self) -> Option<LambdaCursor> {
         self.saved.truncate(1);
+        self.floor = 0;
         self.saved.first().cloned()
     }
 }
@@ -553,10 +577,9 @@ mod tests {
         assert_eq!(tr.normal_form, *c.term());
     }
 
-    /// A rewind answers the first checkpoint under the cap it was saved with, not `at`'s lifted one, and drops
-    /// every later checkpoint, so the run recorded again takes its own.
-    #[test]
-    fn a_rewind_keeps_the_first_checkpoint_at_its_own_cap() {
+    /// A run checkpointed every 2 steps, stepped to its cap of 5 and 4 steps past it once raised, handed to
+    /// `between`, then rewound and run again: the rewound cursor starts at step 0 and stops at that first cap.
+    fn rewound_and_run_again(between: impl FnOnce(&mut LambdaCheckpoints)) -> LambdaCheckpoints {
         let t = term_of("let x = 1; let y = x + x; y * 3");
         assert!(
             reduce_trace(&t, MAX_REDUCTION_STEPS).steps.len() >= 9,
@@ -573,18 +596,54 @@ mod tests {
             assert!(c.next().is_some());
             marks.observe(&c);
         }
-        assert_eq!(marks.saved_steps(), vec![0, 2, 4, 6, 8]);
+        between(&mut marks);
         let mut rewound = marks.rewind().expect("`new` saves a first checkpoint");
-        assert_eq!(marks.saved_steps(), vec![0]);
+        assert_eq!((marks.saved_steps(), marks.floor()), (vec![0], 0));
         assert_eq!(rewound.steps_taken(), 0);
         let mut steps = 0;
         while rewound.next().is_some() {
             marks.observe(&rewound);
             steps += 1;
         }
-        assert_eq!(steps, 5);
-        assert_eq!(rewound.status(), Some(Status::HitCap));
+        assert_eq!((steps, rewound.status()), (5, Some(Status::HitCap)), "under the cap it was saved with");
+        marks
+    }
+
+    /// A rewind answers the first checkpoint under the cap it was saved with, not `at`'s lifted one, and drops
+    /// every later checkpoint, so the run recorded again takes its own.
+    #[test]
+    fn a_rewind_keeps_the_first_checkpoint_at_its_own_cap() {
+        let marks = rewound_and_run_again(|m| assert_eq!(m.saved_steps(), vec![0, 2, 4, 6, 8]));
         assert_eq!(marks.saved_steps(), vec![0, 2, 4], "the run recorded again takes its checkpoints again");
+    }
+
+    /// Forgetting keeps the first checkpoint, which `rewind` reads, and every one from the last at or before the
+    /// step, and raises the floor to that one; a lower step later drops nothing and lowers nothing.
+    #[test]
+    fn forget_before_keeps_step_zero_and_from_the_last_at_or_before() {
+        let t = term_of("fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)");
+        let mut c = LambdaCursor::new(&t, MAX_REDUCTION_STEPS);
+        let mut marks = LambdaCheckpoints::new(&c, 2);
+        for _ in 0..21 {
+            assert!(c.next().is_some(), "the run must outlast step 20");
+            marks.observe(&c);
+        }
+        assert_eq!(marks.floor(), 0, "nothing forgotten yet");
+        marks.forget_before(7);
+        let kept = vec![0, 6, 8, 10, 12, 14, 16, 18, 20];
+        assert_eq!(marks.saved_steps(), kept);
+        assert_eq!(marks.floor(), 6);
+        marks.forget_before(3);
+        assert_eq!((marks.saved_steps(), marks.floor()), (kept, 6), "a lower step changes neither");
+    }
+
+    /// A rewind after forgetting answers the first checkpoint under its own cap and puts the floor back to 0.
+    #[test]
+    fn a_rewind_after_forgetting_starts_at_step_zero_under_its_cap() {
+        rewound_and_run_again(|m| {
+            m.forget_before(7);
+            assert_eq!((m.saved_steps(), m.floor()), (vec![0, 6, 8], 6));
+        });
     }
 
     /// ADDING A `StepEvent` VARIANT MUST FAIL TO COMPILE HERE, and that is this test's whole purpose —

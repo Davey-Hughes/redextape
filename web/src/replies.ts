@@ -1,5 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import type { ClifPane } from './clif-pane'
+import { type HeadOf, headsOf } from './head-report'
 import { setDecline, setLink } from './highlight'
 import type { LambdaTrees } from './lambda-trees'
 import { LEGS, unhandled } from './legs'
@@ -20,7 +21,7 @@ import type { ProgramResult } from './readout'
 import type { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
 import type { SessionId } from './session-client'
-import { type PaneView, resetLegs, type SessionRegistry } from './sessions'
+import { type PaneView, resetLegs, type SessionRegistry, startRun } from './sessions'
 import type { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
 
@@ -96,6 +97,13 @@ export function createReplies(deps: {
     loaded(target: McTarget, state: 'loading' | 'ready' | 'failed'): void
     answered(reply: Extract<RunReply, { kind: 'mc' }>): void
   }
+  /**
+   * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
+   * oldest step a leg of that session keeps or belongs to a run, and a `⏭` that waited on a hold as it starts: the
+   * worker forgets the λ checkpoints below that step and paces a run to the head, and a background tab paints no frame
+   * for the draw's report. Optional, for `clif`'s reason.
+   */
+  heads?: { readonly session: SessionId; now(read: () => readonly HeadOf[]): void }
 }): {
   onReply(session: SessionId, reply: RunReply): void
 } {
@@ -112,6 +120,7 @@ export function createReplies(deps: {
     setProgram,
     clif,
     mc,
+    heads,
   } = deps
 
   /**
@@ -179,7 +188,7 @@ export function createReplies(deps: {
 
   /**
    * Coalesce a redraw to at most one per animation frame, for the reply that arrives in a stream: every `frames` chunk,
-   * whichever leg it carries, that does not end its recording, which `record-loop.ts`'s `recordLeg` posts
+   * whichever leg it carries, that does not end its recording, which the worker's stream engine (`streams.ts`) posts
    * once per `RECORD_CHUNK` while any leg records. It comes far more often than a display paints, and a `draw()`
    * per reply is a full, synchronous redraw the browser cannot skip, even behind a hidden tab.
    *
@@ -195,7 +204,7 @@ export function createReplies(deps: {
    *
    * `flushDraw` is what the reply that ends a recording calls: it clears the flag and draws right away, without waiting
    * on whatever frame is already scheduled — a hidden tab may never paint one, and a rewound leg's recording is
-   * followed by no `result` reply that would paint its last frame and its `ended` or `budget` instead. Clearing the
+   * followed by no `result` reply that would paint its last frame and its end instead. Clearing the
    * flag first, rather than leaving it set, is what stops that earlier frame from drawing a second time once it fires —
    * a browser's own `requestAnimationFrame` cannot be uncalled, so the guard is the flag, not the callback.
    *
@@ -219,12 +228,20 @@ export function createReplies(deps: {
     drawPending = false
     draw()
   }
+  /** `session`'s heads posted at once, when it is the program's (`heads`). */
+  const reportHeads = (session: SessionId): void => {
+    if (session === heads?.session) heads.now(() => headsOf(sessions.entryOf(session).legs))
+  }
 
   /**
    * One `frames` chunk applied to its session's leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`,
    * its end and generation set, and a draw asked for as `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE
    * LEG'S IS DROPPED WHOLE**: it is from a recording a rewind replaced, posted before the worker took the rewind, and
    * the page emptied the ring for the rewound recording at the press.
+   *
+   * **AN END OF THE LEG ENDS `⏭`'S RUN AND ITS FOLLOWING** (`LegState.running`). A chunk of a run, its last
+   * included, and a chunk that moves the ring's oldest step report the program's heads at once (`heads`): the worker
+   * paces a run to the head the page last reported (spec §5.1).
    */
   const pushFrames = <K extends Leg>(session: SessionId, reply: FramesReply<K>): void => {
     const leg = sessions.legOf({ session, leg: reply.leg })
@@ -232,8 +249,15 @@ export function createReplies(deps: {
     if (leg.clifHold !== undefined && !takeHeld(session, reply.gen, reply.epoch)) return
     leg.gen = reply.gen
     const bytes = LEG_FRAME_BYTES[reply.leg]
+    const oldest = leg.hist.oldestStep
+    const ran = leg.running
     for (const f of reply.frames) leg.hist.push(f, bytes(f))
     leg.done = reply.done
+    if (leg.running && reply.done !== null) {
+      leg.running = false
+      leg.hist.follow(false)
+    }
+    if (ran || leg.hist.oldestStep !== oldest) reportHeads(session)
     if (reply.done === null) scheduleDraw()
     else flushDraw()
   }
@@ -261,6 +285,8 @@ export function createReplies(deps: {
    * listing before it records, so this is a page out of step with it; pushed, the frames would be drawn under the rows
    * of the listing the hold keeps, which they were not recorded against. Held, the view shows that listing as it was,
    * frames and all, until a reset, a hide or another request ends the hold.
+   *
+   * **A `⏭` PRESSED DURING THE HOLD RUNS HERE** (`runAfterHold`), while the worker holds the recording these start.
    */
   const takeHeld = (session: SessionId, gen: number, epoch: number): boolean => {
     const leg = sessions.legOf({ session, leg: 'clif' })
@@ -270,6 +296,8 @@ export function createReplies(deps: {
     leg.done = null
     delete leg.clifHold
     showClif(session, landing.compiled)
+    if (leg.runAfterHold) startRun(leg, 'clif', sessions.entryOf(session).client, null, () => reportHeads(session), gen)
+    delete leg.runAfterHold
     return true
   }
 
@@ -321,6 +349,13 @@ export function createReplies(deps: {
       case 'compiled':
         mc?.compiled(reply.gen)
         resetLegs(legs, reply.statuses)
+        // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
+        for (const leg of ['tm', 'rxm'] as const) {
+          const l = legs[leg]
+          if (l === undefined) continue
+          l.total = reply.statuses[leg].total_steps
+          l.totalCapped = reply.capped[leg]
+        }
         // THE NEW PROGRAM'S STEP 0 GOES IN WITH THE RESET, before the one `draw()` below, so every view goes from the
         // old program's picture to the new one's in one frame: drawn from the emptied rings, it would be blank first.
         for (const leg of LEGS) seedFirst(session, leg, reply.first[leg], reply.gen)
@@ -356,7 +391,8 @@ export function createReplies(deps: {
         // the CLIF view changed.
         const part = sessions.legOf({ session, leg: 'clif' }).clifHold?.part
         const kept = part !== undefined && part.gen === reply.gen ? { ...reply.legs, clif: part.clif } : reply.legs
-        setProgram({ kind: 'result', gen: reply.gen, legs: kept, pinned: reply.pinned })
+        const rxmCompiled = sessions.legOf({ session, leg: 'rxm' }).total
+        setProgram({ kind: 'result', gen: reply.gen, legs: kept, pinned: reply.pinned, rxmCompiled })
         draw()
         return
       }
@@ -372,7 +408,7 @@ export function createReplies(deps: {
         results.dataset.state = 'idle'
         // STALE FRAMES MUST NOT SURVIVE A BROKEN PROGRAM, same as `no-session` above. `compile()`
         // throws by design for an unknown encoding (`redextape-wasm`'s `compile` doc) from inside
-        // `onRun`, before any session exists — so a `worker-error` from a fresh `client.request()` is
+        // `onCompile`, before any session exists — so a `worker-error` from a fresh `client.request()` is
         // not only a call that threw mid-record on top of a live session; it can also mean there was
         // never a new session at all, and the panes are still showing the PREVIOUS program's frames
         // under a message saying the app broke. Either way there is no session, which is what "not
@@ -417,12 +453,18 @@ export function createReplies(deps: {
           leg.hist.clear()
           leg.done = null
           delete leg.clifHold
+          delete leg.runAfterHold
         }
         showClif(session, compiled)
         // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a
         // `[continue]` or a rewind began is followed by no `result` to say so: the readout would keep its rows beside
-        // the view's reason.
-        if (reply.listing === null) clif?.absent()
+        // the view's reason. **IT ENDS `⏭`'S RUN AND ITS FOLLOWING**, as an end does in `pushFrames`: no `done` comes
+        // for a run whose stepper threw, and a leg left running would hold up a link's next position.
+        if (reply.listing === null) {
+          leg.running = false
+          leg.hist.follow(false)
+          clif?.absent()
+        }
         draw()
         return
       }

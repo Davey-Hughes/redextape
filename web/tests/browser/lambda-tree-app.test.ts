@@ -32,7 +32,7 @@ let view: EditorView
 
 const rows = () => [...document.querySelectorAll<HTMLElement>('[data-leaf="lambda-0"] .term-line')]
 const stepNumber = () => Number((lambdaStepText().match(/step ([\d,]+)/)?.[1] ?? '').replaceAll(',', ''))
-/** `⏭`: the λ view to its newest recorded step. A run opens on step 0 (`History`). */
+/** `⏭`: the λ view to the end of its run, which every program here reaches. A run opens on step 0 (`History`). */
 const toNewest = () =>
   document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .controls button.to-newest')?.click()
 

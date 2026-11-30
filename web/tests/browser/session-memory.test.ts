@@ -53,12 +53,11 @@ const SETTLE_PASSES = 8
 const SETTLED_BYTES = 256 * 1024
 
 /**
- * THE ONE PROGRAM EVERY SESSION IN THIS FILE RUNS, and it is `app.test.ts`'s history-budget fixture
- * rather than a new one.
+ * THE ONE PROGRAM EVERY SESSION IN THIS FILE RUNS.
  *
- * IT IS THE FIXTURE BECAUSE ITS TM LEG ACTUALLY FILLS THE RING. The measurement is about what
- * `HISTORY_BYTES` costs when it is spent, and almost no program spends it. This one reaches the
- * `budget` stop on its TM leg, while its λ leg ends naturally, well under the budget, and that
+ * IT IS THIS ONE BECAUSE ITS TM LEG ACTUALLY FILLS THE RING. The measurement is about what
+ * `HISTORY_BYTES` costs when it is spent, and almost no program spends it. This one fills the
+ * ring on its TM leg's first fill, while its λ leg ends naturally, well under the budget, and that
  * asymmetry is itself reported by the second test.
  */
 const MAP =

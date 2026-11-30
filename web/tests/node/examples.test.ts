@@ -38,7 +38,7 @@ describe('the examples manifest', () => {
   it('declares how every leg of every example stops', () => {
     for (const e of EXAMPLES) {
       expect(Object.keys(e.outcomes).sort(), e.id).toEqual([...LEGS].sort())
-      for (const leg of LEGS) expect(['ended', 'history-full', 'declined'], `${e.id} ${leg}`).toContain(e.outcomes[leg])
+      for (const leg of LEGS) expect(['ended', 'unfinished', 'declined'], `${e.id} ${leg}`).toContain(e.outcomes[leg])
     }
   })
 

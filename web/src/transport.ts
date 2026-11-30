@@ -5,7 +5,8 @@ import { isLinkedLeg, LINKED } from './linked-legs'
 import type { PaneEvents } from './pane-chrome'
 import { createPlayer } from './player'
 import type { Leg, LegFrame } from './protocol'
-import { type Binding, type LegState, type PaneSlot, rewindLeg, type SessionRegistry } from './sessions'
+import type { SessionClient } from './session-client'
+import { type Binding, type LegState, type PaneSlot, rewindLeg, type SessionRegistry, startRun } from './sessions'
 import type { Speed } from './workspace'
 
 /**
@@ -40,6 +41,8 @@ export function createTransport(deps: {
   /** The page's machine code, handed to every view as `clifLoad` is, for a CLIF view's machine code panel. */
   machineCode?: NonNullable<PaneEvents['machineCode']>
   linkWiring: () => LinkWiring
+  /** Post the program's heads at once (`head-report.ts`'s `now`), which a run's start does (`startRun`). */
+  heads: () => void
 }): {
   play<T>(leg: LegState<T>): void
   events<K extends Leg>(slot: PaneSlot<K>): PaneEvents
@@ -49,7 +52,8 @@ export function createTransport(deps: {
 
   /**
    * Start or stop `leg` playing — playback is `player.ts`'s one animation-frame loop, which walks
-   * recorded frames and stops at the frontier, never asking the worker for more.
+   * recorded frames and holds or stops at the frontier, never asking the worker for more. **A START STOPS FOLLOWING**,
+   * so that the frames arriving do not carry the head past the speed it plays at.
    *
    * `<T>(leg: LegState<T>)`, because this function toggles a leg and never looks at a frame: `T` is
    * unused in the body, which is that claim written in the type.
@@ -59,14 +63,32 @@ export function createTransport(deps: {
    * step at all, so without this the button would go on saying `pause` after the click that paused it.
    */
   const play = <T>(leg: LegState<T>) => {
+    if (!leg.playing) leg.hist.follow(false)
     player.toggle(leg)
     draw()
   }
 
   /**
+   * End `⏭`'s run on `leg`, or its wait on a held ring, before a step gesture moves the head (hidden-recording spec §6):
+   * the ring stops following, and a `stop` goes to the worker while it holds the leg's recording, as `restart` says
+   * when; after a recompile the new generation's build ended the run.
+   */
+  const endRun = (leg: LegState<unknown>, l: Leg, client: SessionClient): void => {
+    if (leg.running && leg.gen === client.gen) client.stop(l, leg.epoch)
+    if (leg.running || leg.runAfterHold) leg.hist.follow(false)
+    leg.running = false
+    delete leg.runAfterHold
+  }
+
+  /** `◀`, `▶` and `⏭` stop `⏵` on the leg they move (spec §6); `↺` leaves it playing on from step 0. */
+  const pause = (leg: LegState<unknown>): void => {
+    if (leg.playing) player.toggle(leg)
+  }
+
+  /**
    * The leg a step-control gesture acts on, taken from any shared link's position it was pending towards — Plan 7 part
    * 6a spec §5.4: a user stepping, playing, restarting or continuing a leg has taken it from the link, and the link
-   * neither moves it nor continues it again.
+   * neither moves it nor runs it towards that step.
    */
   const taken = <K extends Leg>(slot: PaneSlot<K>): LegState<LegFrame[K]> => {
     const leg = slot.resolve(sessions)
@@ -122,24 +144,45 @@ export function createTransport(deps: {
     ...(deps.machineCode !== undefined ? { machineCode: deps.machineCode } : {}),
     legReason: () => slot.resolve(sessions).status.reason,
     back: () => {
-      taken(slot).hist.back()
+      const leg = taken(slot)
+      endRun(leg, slot.binding.leg, sessions.entryOf(slot.binding.session).client)
+      pause(leg)
+      leg.hist.back()
       draw()
     },
     forward: () => {
-      // At the frontier `▶` means "record one more", which is the same operation as `[continue]`.
-      // `canRecordFurther` is `controls.ts`'s call, not re-derived here — see its doc comment.
+      // **AT THE FRONTIER `▶` OWES THE LEG ONE STEP**, which the next frame pays (`History.awaitStep`), where a next
+      // step is to come: on a run still recording, or past a stop it can record further from, which `▶` asks the
+      // worker for as `[continue]` does. `canRecordFurther` is `controls.ts`'s call, not re-derived here — see its doc
+      // comment. Following stops first, so that the frames after that step leave the head on it.
       const leg = taken(slot)
-      const entry = sessions.entryOf(slot.binding.session)
-      // NOT ON A HELD RING, as `restart` says.
-      if (!leg.hist.forward() && leg.clifHold === undefined && canRecordFurther(leg.done, entry.client.awaitingRun)) {
-        entry.client.extend(slot.binding.leg, leg.epoch)
+      const { client } = sessions.entryOf(slot.binding.session)
+      endRun(leg, slot.binding.leg, client)
+      pause(leg)
+      // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
+      // `▶` waits through the hold as `⏭` does; the hold's first frames empty the ring and drop it.
+      if (!leg.hist.forward()) {
+        const asks = leg.clifHold === undefined && canRecordFurther(leg.done, client.awaitingRun)
+        if (asks) client.extend(slot.binding.leg, leg.epoch)
+        if (leg.done === null || asks) {
+          leg.hist.follow(false)
+          leg.hist.awaitStep()
+        }
       }
       draw()
     },
-    // ONTO THE NEWEST FRAME, WHICH IS ALSO WHAT FOLLOWING IS: frames still arriving carry the head on (`History.seek`).
+    // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it stops its run where it got to, or drops its
+    // wait on a held ring; on a held ring, which is posted nothing, it waits to run when the hold ends (`runAfterHold`);
+    // on a recording not ended, which the worker still holds, it runs it to its end or its step cap, the ring
+    // following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
     toNewest: () => {
-      const { hist } = taken(slot)
-      hist.seek(hist.length - 1)
+      const leg = taken(slot)
+      const { client } = sessions.entryOf(slot.binding.session)
+      pause(leg)
+      if (leg.running || leg.runAfterHold) endRun(leg, slot.binding.leg, client)
+      else if (leg.clifHold !== undefined) leg.runAfterHold = true
+      else if (!(leg.done === null && startRun(leg, slot.binding.leg, client, null, deps.heads)))
+        leg.hist.seek(leg.hist.length - 1)
       draw()
     },
     // RESOLVED AT THE CLICK LIKE EVERY OTHER HANDLER HERE, AND THE PLAYER THEN HOLDS THE LEG IT
@@ -149,9 +192,13 @@ export function createTransport(deps: {
     // PLAYBACK STAYS WITH THE LEG, NOT THE PANE. A play head is a property of a history, and a pane
     // looking away is not the user un-pressing play; more concretely, two slots may be bound to the same
     // leg, so stopping playback on rebind would let one pane's selector silently stop the other pane's
-    // playback. The player stops at the frontier, so an unwatched run is bounded rather than forever. See
-    // `PaneSlot.rebind` for the same decision stated where the rebind happens.
-    play: () => play(taken(slot)),
+    // playback. An unwatched leg plays on only as far as its worker records under its cap, at which the player stops
+    // it. See `PaneSlot.rebind` for the same decision stated where the rebind happens.
+    play: () => {
+      const leg = taken(slot)
+      endRun(leg, slot.binding.leg, sessions.entryOf(slot.binding.session).client)
+      play(leg)
+    },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The
     // ring keeps step 0 exactly while nothing was evicted, and the worker holds the leg's recording only while its
     // frames are the client's generation: during a recompile the new generation's `compiled` reply would reset the
@@ -164,10 +211,14 @@ export function createTransport(deps: {
       // **NOT ON A HELD RING** (`ClifHold`), nor `extend` or a frontier `▶` there: its frames are of a recording a CLIF
       // request replaced, and its end is that recording's. A rewind's epoch would drop the listing the request is
       // answered with, and a request under the new epoch would act on the listing chosen for a gesture on the other.
+      // A `⏭` RUN ENDS EITHER WAY (spec §6): a rewind ends it in the worker, and a seek posts a `stop` first.
       if (leg.hist.evicted && leg.gen === client.gen && leg.clifHold === undefined) {
         rewindLeg(leg)
         client.rewind(slot.binding.leg, leg.epoch)
-      } else leg.hist.toStart()
+      } else {
+        endRun(leg, slot.binding.leg, client)
+        leg.hist.toStart()
+      }
       draw()
     },
     extend: () => {

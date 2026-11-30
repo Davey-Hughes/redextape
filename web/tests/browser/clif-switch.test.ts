@@ -4,7 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { EXAMPLES } from '../../src/examples'
 import type { Listing } from '../../src/protocol'
-import { clifChunks, clifStopped, hearSessionWorkers, requestsOf, sleep } from './clif-fixture'
+import { clifChunks, clifFilled, hearSessionWorkers, LOOP, requestsOf, sleep } from './clif-fixture'
 import { examplesButton, frames, host, noticeText, PREFIX, SHELL, stateIdle, undoButton, until } from './harness'
 
 /**
@@ -15,8 +15,6 @@ import { examplesButton, frames, host, noticeText, PREFIX, SHELL, stateIdle, und
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** `measure::CORPUS`'s `loop1000000`, which the CLIF leg records chunk after chunk for seconds. */
-const LOOP = 'let mut i = 0; let mut acc = 0; while i < 1000000 { acc = acc + i; i = i + 1; } acc'
 
 /** Each choice's title, which says what the listing is. */
 const HINTS: { readonly [L in Listing]: string } = {
@@ -101,11 +99,11 @@ describe('the listing switch', () => {
     )
     // PAST THE DEBOUNCE A RECOMPILE WOULD POST ITS RUN AFTER.
     await sleep(DEBOUNCE_MS * 2)
-    expect(requestsOf(ear.heard.slice(mark), 'run'), 'the runs posted since the press').toEqual([])
+    expect(requestsOf(ear.heard.slice(mark), 'compile'), 'the runs posted since the press').toEqual([])
     const asked = clifAsked(mark)
     expect(asked.map((r) => r.listing)).toEqual(['optimised'])
     expect(asked[0]?.epoch, 'its epoch, above the one the view was showing').toBeGreaterThan(before)
-    await until(() => clifStopped(ear.heard.slice(mark), asked[0]?.epoch ?? -1), "the CLIF leg's new recording")
+    await until(() => clifFilled(ear.heard.slice(mark), asked[0]?.epoch ?? -1), "the CLIF leg's new recording")
     expect(stepOf(clif())).toMatch(/^step 0 of \d/)
     expect(textOf(rowAt(clif(), 29)).endsWith('jump block1')).toBe(true)
     expect(checked(clif(), 'optimised')).toBe('true')
@@ -127,7 +125,7 @@ describe('the listing switch', () => {
     view = await mount()
     await until(() => host('clif-0') !== null, 'the CLIF view the workspace kept')
     expect(checked(clif(), 'optimised')).toBe('true')
-    expect(requestsOf(ear.heard.slice(mark), 'run')[0]?.clif).toBe('optimised')
+    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif).toBe('optimised')
   })
 
   it('a switch while recording keeps nothing of the old listing', async () => {
@@ -135,8 +133,8 @@ describe('the listing switch', () => {
     await until(() => checked(clif(), 'as-built') === 'true', 'the view to show as built')
     const typed = ear.heard.length
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: LOOP } })
-    await until(() => requestsOf(ear.heard.slice(typed), 'run').length > 0, "the loop's run")
-    expect(requestsOf(ear.heard.slice(typed), 'run')[0]?.clif, 'precondition: the run records as built').toBe(
+    await until(() => requestsOf(ear.heard.slice(typed), 'compile').length > 0, "the loop's run")
+    expect(requestsOf(ear.heard.slice(typed), 'compile')[0]?.clif, 'precondition: the run records as built').toBe(
       'as-built',
     )
     await until(() => clifChunks(ear.heard.slice(typed), 0).length > 0, "the first CLIF chunk of the loop's run")
@@ -157,7 +155,7 @@ describe('the listing switch', () => {
     const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
     expect(next?.getAttribute('aria-rowindex'), 'the row about to run').toBe('28')
     expect(textOf(next).endsWith('jump block1')).toBe(true)
-    expect(stepOf(clif())).toMatch(/^step 0 of \d/)
+    expect(stepOf(clif())).toMatch(/^step 0\b/)
   }, 60_000)
 
   /**

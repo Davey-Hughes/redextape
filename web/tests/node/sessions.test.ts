@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ControlState } from '../../src/controls'
 import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
-import type { Leg } from '../../src/protocol'
+import type { Leg, RecordEnd } from '../../src/protocol'
 import { SessionClient, type SessionId } from '../../src/session-client'
 import type { Binding, LegState, PaneOption, PaneView, SessionEntry } from '../../src/sessions'
 import {
@@ -13,9 +13,11 @@ import {
   resetLegs,
   rewindLeg,
   SessionRegistry,
+  startRun,
 } from '../../src/sessions'
 import { createTransport } from '../../src/transport'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
+import { FACT_95 } from './clif-frames'
 import { legState } from './leg-fixture'
 import { frameOf } from './rxm-fixtures'
 import { fakeClient, fakePort, lambdaFrame, noSessionReply, paint } from './session-fixtures'
@@ -234,6 +236,7 @@ describe('PaneSlot', () => {
       speed: () => 8,
       setSpeed: () => undefined,
       linkWiring: () => ({}) as LinkWiring,
+      heads: () => undefined,
     })
     let draws = 0
 
@@ -312,8 +315,8 @@ describe('PaneSlot', () => {
     paint(reg, a, paneA.view)
     paint(reg, b, paneB.view)
 
-    expect(paneA.controls.at(-1)?.stepText).toBe('step 1 of 2…')
-    expect(paneB.controls.at(-1)?.stepText).toBe('step 0 of 0…')
+    expect(paneA.controls.at(-1)?.stepText).toBe('step 1')
+    expect(paneB.controls.at(-1)?.stepText).toBe('step 0')
   })
 })
 
@@ -420,12 +423,13 @@ const stepTransport = (reg: SessionRegistry) =>
     speed: () => 8,
     setSpeed: () => undefined,
     linkWiring: () => ({}) as LinkWiring,
+    heads: () => undefined,
   })
 
 /**
  * **A STEP GESTURE TAKES THE LEG FROM ITS LINK** — Plan 7 part 6a spec §5.4 names five: stepping back, stepping
  * forward, play, restart and continue. Each resolves its leg through `transport.ts`'s `taken`, which deletes
- * `LegState.pending`, so the link neither moves the leg nor continues it again. One case for each, through the
+ * `LegState.pending`, so the link no longer takes the leg to its step. One case for each, through the
  * production handlers, since a handler that resolved its leg some other way would leave the link's step in force.
  * `tests/browser/share-positions.test.ts` holds the gesture a user makes; this holds that each of the five does it.
  */
@@ -456,24 +460,300 @@ describe('a step gesture on a leg with a position pending', () => {
   })
 })
 
+/**
+ * **▶, ⏭, ⏵, ◀ AND ↺ THROUGH THE PRODUCTION HANDLERS** (hidden-recording spec §4.1, §5.7, §6), over a client whose
+ * posts are kept: `▶` at the newest step owes the leg one step, and asks the worker for more only past a stop it can
+ * record further from; `⏭` runs a recording not ended, following it, and pressed again stops it; `◀`, `▶`, `⏵` and
+ * `↺` stop the run first. A chunk of 256 frames then shows how far each moved the head, and whether it still follows.
+ */
+describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const setup = (done: RecordEnd | null) => {
+    // THE PLAYER SCHEDULES ITS LOOP ON ANIMATION FRAMES, which node has none of, and nothing here runs one.
+    vi.stubGlobal('requestAnimationFrame', () => 0)
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    const tm = legState<TmState>(true, 1_000_000)
+    for (let i = 0; i < 6; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
+    tm.done = done
+    const gen = client.supersede()
+    port.deliver({ kind: 'frames', leg: 'tm', gen, epoch: 0, frames: [], done: null })
+    tm.gen = gen
+    const reg = new SessionRegistry()
+    reg.add({ ...entry('source'), client, legs: { tm } })
+    const on = stepTransport(reg).events(new PaneSlot('tm', 'source'))
+    const chunk = (): void => {
+      for (let i = 0; i < 256; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
+    }
+    const state = () => legControlState(reg, { session: 'source', leg: 'tm' }, tm)
+    return { port, client, tm, on, chunk, state }
+  }
+  const RUN = { kind: 'run', gen: 1, leg: 'tm', epoch: 0, to: null }
+  const STOP = { kind: 'stop', gen: 1, leg: 'tm', epoch: 0 }
+
+  it('▶ at the newest step of a run still recording owes one step and asks for nothing: a chunk moves the head one', () => {
+    const { port, tm, on, chunk } = setup(null)
+    tm.hist.seek(5)
+    on.forward()
+    expect({ sent: port.sent, owed: tm.hist.stepOwed }).toEqual({ sent: [], owed: true })
+    chunk()
+    expect(tm.hist.currentStep).toBe(6)
+  })
+
+  it('▶ at the newest step of a `capped` stop posts an extend and owes one step: a chunk moves the head one', () => {
+    const { port, tm, on, chunk } = setup('capped')
+    tm.hist.seek(5)
+    on.forward()
+    expect(port.sent).toEqual([{ kind: 'extend', gen: 1, leg: 'tm', epoch: 0 }])
+    chunk()
+    expect(tm.hist.currentStep).toBe(6)
+  })
+
+  it('⏭ posts a run and follows, on a recording not ended', () => {
+    const { port, tm, on, chunk, state } = setup(null)
+    on.toNewest()
+    expect({ sent: port.sent, running: tm.running, step: tm.hist.currentStep }).toEqual({
+      sent: [RUN],
+      running: true,
+      step: 5,
+    })
+    expect(state().running, 'its control state').toBe(true)
+    chunk()
+    expect(tm.hist.currentStep, 'the newest step after the chunk').toBe(261)
+  })
+
+  it('⏭ again posts a stop and stops following: a chunk leaves the head where the stop found it', () => {
+    const { port, tm, on, chunk, state } = setup(null)
+    on.toNewest()
+    on.toNewest()
+    expect({ sent: port.sent, running: tm.running, control: state().running }).toEqual({
+      sent: [RUN, STOP],
+      running: false,
+      control: false,
+    })
+    chunk()
+    expect(tm.hist.currentStep).toBe(5)
+  })
+
+  it.each(['ended', 'capped'] as const)(
+    '⏭ at a leg whose end is %s seeks to its newest step and posts nothing',
+    (done) => {
+      const { port, tm, on } = setup(done)
+      on.toNewest()
+      expect({ sent: port.sent, running: tm.running, step: tm.hist.currentStep }).toEqual({
+        sent: [],
+        running: false,
+        step: 5,
+      })
+    },
+  )
+
+  it.each([
+    ['◀', 'back', 4, 4],
+    ['▶', 'forward', 5, 6],
+    ['⏵', 'play', 5, 5],
+  ] as const)(
+    '%s during a run posts a stop first, and a chunk leaves the head where it put it',
+    (_, gesture, at, after) => {
+      const { port, tm, on, chunk } = setup(null)
+      on.toNewest()
+      on[gesture]()
+      expect({ sent: port.sent, running: tm.running, step: tm.hist.currentStep }).toEqual({
+        sent: [RUN, STOP],
+        running: false,
+        step: at,
+      })
+      chunk()
+      expect(tm.hist.currentStep).toBe(after)
+    },
+  )
+
+  /** **↺ ENDS A RUN ON ITS SEEK TOO** (spec §6), where step 0 is still kept and no rewind would end it in the worker. */
+  it('↺ during a run with step 0 kept posts a stop, ends the run and seeks to step 0', () => {
+    const { port, tm, on, chunk, state } = setup(null)
+    on.toNewest()
+    on.restart()
+    expect({ sent: port.sent, running: tm.running, control: state().running, step: tm.hist.currentStep }).toEqual({
+      sent: [RUN, STOP],
+      running: false,
+      control: false,
+      step: 0,
+    })
+    chunk()
+    expect(tm.hist.currentStep).toBe(0)
+  })
+
+  it.each([
+    ['◀', 'back', false],
+    ['▶', 'forward', false],
+    ['⏭', 'toNewest', false],
+    ['↺', 'restart', true],
+  ] as const)('%s (%s) on a playing leg leaves it playing: %s', (_, gesture, playing) => {
+    const { tm, on } = setup('ended')
+    tm.hist.seek(2)
+    on.play()
+    expect(tm.playing, 'precondition: ⏵ plays').toBe(true)
+    on[gesture]()
+    expect(tm.playing).toBe(playing)
+  })
+
+  /**
+   * **A RECOMPILE'S BUILD ENDS THE RUN IN THE WORKER**, and a `stop` would go out under the new generation, where it
+   * would end the new program's run.
+   */
+  it('◀ after a recompile is claimed ends the run and posts no stop', () => {
+    const { port, client, tm, on } = setup(null)
+    on.toNewest()
+    expect(port.sent, 'precondition: ⏭ runs').toEqual([RUN])
+    client.supersede()
+    on.back()
+    expect({ sent: port.sent, running: tm.running }).toEqual({ sent: [RUN], running: false })
+  })
+
+  /** Review Focus 1: a recompile while `⏭` runs opens the new program on step 0, not running and not following. */
+  it('a reset ends a run', () => {
+    const { tm, on, chunk, state } = setup(null)
+    on.toNewest()
+    resetLegs({ tm }, { tm: { available: true, reason: '' } })
+    expect({ running: tm.running, control: state().running }).toEqual({ running: false, control: false })
+    chunk()
+    expect(tm.hist.currentStep).toBe(0)
+  })
+})
+
+/**
+ * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it waits, reading as running, to run
+ * when the hold ends (`replies.test.ts` has that end), and a second press drops the wait; `▶` at its newest step,
+ * where `done` is `null`, owes the step and waits as `⏭` does.
+ */
+describe('⏭ and ▶ on a held CLIF leg', () => {
+  const setup = () => {
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    const clif = legState<ClifState>(true, 1_000_000)
+    const gen = client.supersede()
+    port.deliver({ kind: 'frames', leg: 'clif', gen, epoch: 0, frames: [], done: null })
+    clif.gen = gen
+    for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
+    const reg = new SessionRegistry()
+    reg.add({ ...entry('source'), client, legs: { clif } })
+    holdClifLeg(clif, undefined)
+    const on = stepTransport(reg).events(new PaneSlot('clif', 'source'))
+    const state = () => legControlState(reg, { session: 'source', leg: 'clif' }, clif)
+    return { port, clif, on, state }
+  }
+
+  it('⏭ posts nothing and waits, and a second press drops the wait', () => {
+    const { port, clif, on, state } = setup()
+    on.toNewest()
+    expect({ sent: port.sent, after: clif.runAfterHold, running: state().running }).toEqual({
+      sent: [],
+      after: true,
+      running: true,
+    })
+    on.toNewest()
+    expect({ sent: port.sent, after: clif.runAfterHold, running: state().running }).toEqual({
+      sent: [],
+      after: undefined,
+      running: false,
+    })
+  })
+
+  it('▶ at the newest step of a recording not ended owes the step and posts nothing', () => {
+    const { port, clif, on, state } = setup()
+    clif.hist.seek(2)
+    expect(state().canForward, 'precondition: ▶ is live').toBe(true)
+    on.forward()
+    expect({ sent: port.sent, owed: clif.hist.stepOwed, canForward: state().canForward }).toEqual({
+      sent: [],
+      owed: true,
+      canForward: false,
+    })
+  })
+})
+
+/**
+ * **ONE START FOR EVERY RUN** (`startRun`): `⏭`'s, one that waited on a hold, and a link's, each posted only while the
+ * worker holds the leg's recording, and never on a held CLIF ring.
+ */
+describe('startRun', () => {
+  const setup = () => {
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    const clif = legState<ClifState>(true, 1_000_000)
+    const gen = client.supersede()
+    port.deliver({ kind: 'frames', leg: 'clif', gen, epoch: 0, frames: [], done: null })
+    clif.gen = gen
+    for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
+    const runs = () => port.sent.filter((m) => m.kind === 'run')
+    /** Each report of the heads, as the number of runs posted before it and where the leg's head stood. */
+    const reports: { runs: number; head: number }[] = []
+    const report = () => reports.push({ runs: runs().length, head: clif.hist.head })
+    return { client, clif, gen, runs, reports, report }
+  }
+
+  /** **THE HEADS ARE REPORTED WITH THE RUN** (spec §5.7): the worker paces the run to the head now on the newest frame. */
+  it('runs the leg to `to`: `running` set, the ring following, the `run` posted, and the heads reported', () => {
+    const { client, clif, gen, runs, reports, report } = setup()
+    expect(startRun(clif, 'clif', client, 7, report)).toBe(true)
+    expect({ runs: runs(), running: clif.running, head: clif.hist.head, reports }).toEqual({
+      runs: [{ kind: 'run', gen, leg: 'clif', epoch: 0, to: 7 }],
+      running: true,
+      head: 2,
+      reports: [{ runs: 1, head: 2 }],
+    })
+  })
+
+  it('posts nothing on a held CLIF ring', () => {
+    const { client, clif, runs, reports, report } = setup()
+    holdClifLeg(clif, undefined)
+    expect(startRun(clif, 'clif', client, 7, report)).toBe(false)
+    expect({ runs: runs(), running: clif.running, reports }).toEqual({ runs: [], running: false, reports: [] })
+  })
+
+  it('posts nothing while a compile is awaited', () => {
+    const { client, clif, runs, reports, report } = setup()
+    clif.gen = client.supersede()
+    expect(client.awaitingRun, 'precondition: a compile awaited').toBe(true)
+    expect(startRun(clif, 'clif', client, 7, report)).toBe(false)
+    expect({ runs: runs(), running: clif.running, reports }).toEqual({ runs: [], running: false, reports: [] })
+  })
+
+  it('posts nothing for frames of a generation the client has moved past', () => {
+    const { client, clif, runs, reports, report } = setup()
+    clif.gen -= 1
+    expect(client.awaitingRun, 'precondition: no compile awaited').toBe(false)
+    expect(startRun(clif, 'clif', client, 7, report)).toBe(false)
+    expect({ runs: runs(), running: clif.running, reports }).toEqual({ runs: [], running: false, reports: [] })
+  })
+})
+
 describe('freshLeg', () => {
   /** The ring's budget is `bytes`: three 6-byte frames under 10 keep the newest two, which a larger budget would not. */
-  it('builds each leg empty, unplayed, at epoch and generation 0, with a copy of the status given', () => {
+  it('builds each leg empty, unplayed, unshown, at epoch and generation 0, with a copy of the status given', () => {
     const status = { available: false, reason: 'building…' }
     for (const leg of LEGS) {
       const fresh = freshLeg(leg, 10, status)
-      const { done, playing, epoch, gen } = fresh
-      expect({ length: fresh.hist.length, done, playing, epoch, gen, status: fresh.status }, leg).toEqual({
+      const { done, playing, shown, epoch, gen, total, totalCapped } = fresh
+      expect(
+        { length: fresh.hist.length, done, playing, shown, epoch, gen, total, totalCapped, status: fresh.status },
+        leg,
+      ).toEqual({
         length: 0,
         done: null,
         playing: false,
+        shown: false,
         epoch: 0,
         gen: 0,
+        total: null,
+        totalCapped: false,
         status,
       })
       expect(fresh.status, leg).not.toBe(status)
     }
     const rxm = freshLeg('rxm', 10, status).hist
+    rxm.follow(true)
     for (const step of [0, 1, 2]) rxm.push(frameOf({ step }), 6)
     expect({ length: rxm.length, evicted: rxm.evicted }).toEqual({ length: 2, evicted: true })
   })
@@ -483,12 +763,30 @@ describe('rewindLeg', () => {
   it('raises the epoch by one and empties the ring and its end', () => {
     const tm = entry('source', { tm: [0, 1, 2] }).legs.tm
     if (tm === undefined) throw new Error('the fixture built the TM leg')
-    tm.done = 'budget'
+    tm.done = 'capped'
     tm.epoch = 2
 
     rewindLeg(tm)
 
     expect({ epoch: tm.epoch, length: tm.hist.length, done: tm.done }).toEqual({ epoch: 3, length: 0, done: null })
+  })
+
+  /**
+   * **A REWIND ENDS `⏭`'S RUN, AND ON A HELD CLIF LEG THE HOLD AND A `⏭` WAITING ON IT**: the worker records the leg
+   * from step 0 under the new epoch, and the recording the hold was replacing is gone with the old one.
+   */
+  it('ends a run, a hold and a ⏭ waiting on the hold', () => {
+    const tm = legState<TmState>(true, 1_000_000)
+    tm.running = true
+    rewindLeg(tm)
+    expect(tm.running, 'a run').toBe(false)
+
+    const clif = legState<ClifState>(true, 1_000_000)
+    clif.hist.push(FACT_95, 1)
+    holdClifLeg(clif, undefined)
+    clif.runAfterHold = true
+    rewindLeg(clif)
+    expect({ hold: clif.clifHold, after: clif.runAfterHold }).toEqual({ hold: undefined, after: undefined })
   })
 
   /**
@@ -503,12 +801,53 @@ describe('rewindLeg', () => {
     const unrun = { session: 'unrun', leg: 'tm' } as const
     const tm = reg.legOf(source)
     tm.done = 'ended'
+    tm.total = 5_000_000
+    tm.totalCapped = true
 
     rewindLeg(tm)
 
     const c = legControlState(reg, source, tm)
-    expect({ recording: c.recording, stepText: c.stepText }).toEqual({ recording: true, stepText: 'step 0 of 0…' })
+    expect({ rewinding: c.rewinding, waiting: c.waiting, stepText: c.stepText }).toEqual({
+      rewinding: true,
+      waiting: false,
+      stepText: 'step 0 of 5,000,000+ …',
+    })
     expect(legControlState(reg, unrun, reg.legOf(unrun)).stepText).toBe('not run')
+  })
+})
+
+/**
+ * **A LEG'S RUN LENGTH IS ITS COMPILE'S**: a rewind, which records the same run again, and a clif hold keep it, and only
+ * a compile's reset clears it, before the `compiled` arm sets the new one.
+ */
+describe("a leg's `total` and `totalCapped`", () => {
+  const known = <T>(): LegState<T> => {
+    const leg = legState<T>(true, 1_000_000)
+    leg.total = 5_000_000
+    leg.totalCapped = true
+    return leg
+  }
+  const of = (leg: LegState<unknown>) => ({ total: leg.total, totalCapped: leg.totalCapped })
+
+  it('`rewindLeg` and `holdClifLeg` keep `total` and `totalCapped`', () => {
+    const tm = known<TmState>()
+    const clif = known<ClifState>()
+
+    rewindLeg(tm)
+    holdClifLeg(clif, undefined)
+
+    expect({ tm: of(tm), clif: of(clif) }).toEqual({
+      tm: { total: 5_000_000, totalCapped: true },
+      clif: { total: 5_000_000, totalCapped: true },
+    })
+  })
+
+  it('`resetLegs` clears them', () => {
+    const tm = known<TmState>()
+
+    resetLegs({ tm }, { tm: { available: true, reason: '' } })
+
+    expect(of(tm)).toEqual({ total: null, totalCapped: false })
   })
 })
 
@@ -535,18 +874,36 @@ describe('holdClifLeg', () => {
     return { client, clif, line, answered }
   }
 
+  /** As the `clif` request does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it. */
+  it('ends a run and its following, and keeps a ⏭ waiting on the hold it replaces', () => {
+    const { client, clif, answered } = setup()
+    clif.gen = answered()
+    for (let i = 0; i < 3; i += 1) clif.hist.push(FACT_95, 1)
+    expect(
+      startRun(clif, 'clif', client, null, () => undefined),
+      'precondition: ⏭ runs',
+    ).toBe(true)
+
+    holdClifLeg(clif, undefined)
+    clif.hist.push(FACT_95, 1)
+    expect({ running: clif.running, head: clif.hist.head }).toEqual({ running: false, head: 2 })
+    clif.runAfterHold = true
+    holdClifLeg(clif, undefined)
+    expect(clif.runAfterHold, 'held again').toBe(true)
+  })
+
   it('keeps a ring a rewind emptied recording from step 0', () => {
     const { client, clif, line, answered } = setup()
     clif.gen = answered()
     rewindLeg(clif)
-    expect(line(), 'precondition: the rewound ring reads as recording from step 0').toBe('step 0 of 0…')
+    expect(line(), 'precondition: the rewound ring reads as recording from step 0').toBe('step 0 …')
 
     holdClifLeg(clif, undefined)
-    expect(line(), 'held').toBe('step 0 of 0…')
+    expect(line(), 'held').toBe('step 0 …')
     holdClifLeg(clif, undefined)
-    expect(line(), 'held again').toBe('step 0 of 0…')
+    expect(line(), 'held again').toBe('step 0 …')
     client.supersede()
-    expect(line(), 'a recompile claimed during the hold').toBe('step 0 of 0 — recompiling')
+    expect(line(), 'a recompile claimed during the hold').toBe('step 0 — recompiling')
   })
 
   it('keeps a ring a compile emptied not run', () => {
@@ -577,11 +934,12 @@ describe('↺ on a leg', () => {
     const port = fakePort()
     const client = new SessionClient(port, () => undefined)
     const tm = legState<TmState>(true, branch === 'kept' ? 1_000_000 : 2)
+    tm.hist.follow(true)
     for (let i = 0; i < 6; i += 1) tm.hist.push(tmFrame(0, i, '_'), 1)
     tm.hist.seek(tm.hist.length - 1)
-    tm.done = 'budget'
+    tm.done = 'ended'
     const gen = client.supersede()
-    port.deliver({ kind: 'frames', leg: 'tm', gen, epoch: 0, frames: [], done: 'budget' })
+    port.deliver({ kind: 'frames', leg: 'tm', gen, epoch: 0, frames: [], done: 'ended' })
     tm.gen = gen
     if (branch === 'awaiting') client.supersede()
     if (branch === 'unparsed') port.deliver(noSessionReply(client.supersede()))
@@ -612,7 +970,7 @@ describe('↺ on a leg', () => {
       step: 0,
       length: 6,
     })
-    expect({ sent: port.sent, epoch: tm.epoch, done: tm.done }).toEqual({ sent: [], epoch: 0, done: 'budget' })
+    expect({ sent: port.sent, epoch: tm.epoch, done: tm.done }).toEqual({ sent: [], epoch: 0, done: 'ended' })
   })
 
   it.each([
@@ -632,6 +990,6 @@ describe('↺ on a leg', () => {
       step: 3,
       length: 3,
     })
-    expect({ sent: port.sent, epoch: tm.epoch, done: tm.done }).toEqual({ sent: [], epoch: 0, done: 'budget' })
+    expect({ sent: port.sent, epoch: tm.epoch, done: tm.done }).toEqual({ sent: [], epoch: 0, done: 'ended' })
   })
 })

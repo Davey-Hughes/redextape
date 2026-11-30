@@ -1,71 +1,94 @@
 import { describe, expect, it } from 'vitest'
 import { type Claim, claimLive, liveHandle, type Occupant } from '../../src/claim'
-import { LEGS, perLeg } from '../../src/legs'
-import { HISTORY_BYTES, type Leg, type RunReply } from '../../src/protocol'
-import type { RecordWorker } from '../../src/record-loop'
+import { COPY_LEGS, LEGS, perLeg } from '../../src/legs'
+import type { Leg, LegFrame } from '../../src/protocol'
+import { type RecordLeg, Streams } from '../../src/streams'
 
 /**
  * `claimLive`'s and `liveHandle`'s contracts, against fakes that note every call in one log, in the order made. The
- * worker's books start set, so a claim that skipped the reset would leave them set.
+ * books are a stream engine's over a fake host, set by a build still filling and every leg's epoch raised, so a claim
+ * that skipped the reset would leave them set, and the build's wait unsettled.
  */
 
-/** Every leg's four books, as `set` leaves them. */
-const SET = { recorded: 5, allowance: 7, recording: true, epoch: 2 }
-
-/** Every leg's four books, as a reset leaves them. */
-const RESET = { recorded: 0, allowance: HISTORY_BYTES, recording: false, epoch: 0 }
-
-/** A worker whose books are `SET` for every leg, posting into `log` and `posts`. */
-function setWorker(log: string[], posts: RunReply[], owns: (gen: number) => boolean): RecordWorker {
-  return {
-    recorded: perLeg(() => SET.recorded),
-    allowance: perLeg(() => SET.allowance),
-    recording: perLeg(() => SET.recording),
-    epoch: perLeg(() => SET.epoch),
-    owns,
-    post: (reply) => {
-      posts.push(reply)
-      log.push(reply.kind === 'frames' ? `frames ${reply.frames.map((f) => f.step)} ${reply.done}` : reply.kind)
-    },
-    yieldToEventLoop: () => Promise.resolve(),
-  }
-}
-
-/** One leg's books, read back in `SET`'s shape. */
-const booksOf = (worker: RecordWorker, leg: Leg) => ({
-  recorded: worker.recorded[leg],
-  allowance: worker.allowance[leg],
-  recording: worker.recording[leg],
-  epoch: worker.epoch[leg],
+/** A leg that never ends, one byte a frame: a build of it is still in its first fill. */
+const endless = <K extends Leg>(leg: K): RecordLeg<K, object> => ({
+  leg,
+  handle: () => ({}),
+  available: () => true,
+  frame: () => ({ step: 0 }) as unknown as LegFrame[K],
+  bytes: () => 1,
+  step: () => true,
+  end: () => 'ended',
+  raise: () => {},
+  rewind: () => {},
 })
 
-/** Which of `SET` and `RESET` every leg's books are, or `mixed`. */
-function booksState(worker: RecordWorker): string {
-  const all = (books: typeof SET) => LEGS.every((leg) => JSON.stringify(booksOf(worker, leg)) === JSON.stringify(books))
-  return all(SET) ? 'set' : all(RESET) ? 'reset' : 'mixed'
+/**
+ * An engine whose copy legs are in a first fill that waits on a yield never let go, and every leg's epoch is 2; its
+ * `results` and whether its build's wait has settled.
+ */
+function setStreams() {
+  const epoch = perLeg(() => 0)
+  const results: number[] = []
+  const streams = new Streams({
+    epoch,
+    owns: () => true,
+    post: () => {},
+    yieldToEventLoop: () => new Promise<void>(() => {}),
+    memory: () => 0,
+    result: (gen) => results.push(gen),
+    failed: () => {},
+  })
+  const build = { settled: false }
+  void streams
+    .build(1, { lambda: endless('lambda'), rxm: endless('rxm'), tm: endless('tm') }, () => {})
+    .then(() => {
+      build.settled = true
+    })
+  for (const leg of LEGS) epoch[leg] = 2
+  /** One leg's books: its epoch, mode and whether it is in a first fill. */
+  const booksOf = (leg: Leg) => ({ epoch: epoch[leg], mode: streams.mode(leg), filling: streams.filling()[leg] })
+  return { streams, booksOf, results, build }
+}
+
+/** Which of set and reset every leg's books are, or `mixed`. */
+function booksState(booksOf: (leg: Leg) => unknown): string {
+  const set = (leg: Leg) => ({
+    epoch: 2,
+    mode: leg === 'clif' ? 'ended' : 'follow',
+    filling: (COPY_LEGS as readonly Leg[]).includes(leg),
+  })
+  const reset = { epoch: 0, mode: 'ended', filling: false }
+  const all = (books: (leg: Leg) => unknown) =>
+    LEGS.every((leg) => JSON.stringify(booksOf(leg)) === JSON.stringify(books(leg)))
+  return all(set) ? 'set' : all(() => reset) ? 'reset' : 'mixed'
 }
 
 describe('claimLive', () => {
   it("waits for the module, then drops the occupant, resets every leg's books and forgets the result", async () => {
     const log: string[] = []
-    const worker = setWorker(log, [], () => true)
+    const { streams, booksOf, results, build } = setStreams()
     let open = (): void => {}
     const claim: Claim = {
       ready: new Promise<void>((resolve) => {
         open = resolve
       }),
-      dropLive: () => log.push(`drop, books ${booksState(worker)}`),
-      forgetResult: () => log.push(`forget, books ${booksState(worker)}`),
+      dropLive: () => log.push(`drop, books ${booksState(booksOf)}`),
+      resetBooks: () => streams.reset(),
+      forgetResult: () => log.push(`forget, books ${booksState(booksOf)}`),
     }
 
-    const claimed = claimLive(claim, worker)
+    const claimed = claimLive(claim)
     await Promise.resolve()
     expect(log).toEqual([])
+    expect(build.settled, 'precondition: the build waits on its fills').toBe(false)
     open()
     await claimed
+    await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(log).toEqual(['drop, books set', 'forget, books reset'])
-    for (const leg of LEGS) expect(booksOf(worker, leg)).toEqual(RESET)
+    expect(build.settled, "the build's wait, let go by the reset").toBe(true)
+    expect(results, 'a reset posts no result').toEqual([])
   })
 })
 

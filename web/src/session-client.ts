@@ -1,3 +1,4 @@
+import type { HeadOf } from './head-report'
 import type { Leg, Listing, McTarget, RunReply, RunRequest } from './protocol'
 
 /**
@@ -102,7 +103,9 @@ export class SessionClient {
     this.#encodings.set(gen, encoding)
     // A `null` WIDTH IS AUTO, POSTED AS NO `width` KEY, NOT `width: undefined`: an auto request carries none.
     this.#port.postMessage(
-      width === null ? { kind: 'run', gen, src, encoding, clif } : { kind: 'run', gen, src, encoding, width, clif },
+      width === null
+        ? { kind: 'compile', gen, src, encoding, clif }
+        : { kind: 'compile', gen, src, encoding, width, clif },
     )
   }
 
@@ -136,6 +139,21 @@ export class SessionClient {
   }
 
   /**
+   * Ask the worker to record one leg on under `epoch`, the leg's, to its end or its cap, or with `to` to that step:
+   * ⏭'s run, or a link's. Not a supersede, for `extend`'s reason, and never before the first build.
+   */
+  run(leg: Leg, epoch: number, to: number | null): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({ kind: 'run', gen: this.#gen, leg, epoch, to })
+  }
+
+  /** Ask the worker to end one leg's `run` where it got to, under `epoch`, the leg's. As `run`, never before a build. */
+  stop(leg: Leg, epoch: number): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({ kind: 'stop', gen: this.#gen, leg, epoch })
+  }
+
+  /**
    * Ask the worker to load `pkg-clif` and record nothing: the page's intent to show a CLIF view. Not a supersede, for
    * `extend`'s reason, and answered by a `clif-load` whatever generation is live.
    */
@@ -152,6 +170,18 @@ export class SessionClient {
     if (this.#gen === 0) return
     this.#port.postMessage({ kind: 'clif', gen: this.#gen, epoch, listing })
   }
+
+  /**
+   * Tell the worker where one leg's play head is, under the live generation (`head-report.ts` says when). Not a
+   * supersede, for `extend`'s reason, and never before the first build. **NOTHING WHILE IT AWAITS A RUN**: until the
+   * new generation answers, the legs hold the frames of the one before, so their heads name steps of another recording.
+   */
+  head(h: Omit<HeadOf, 'held'>): void {
+    if (this.#gen === 0 || this.#awaitingRun) return
+    const { leg, epoch, step, playing, shown, oldest } = h
+    this.#port.postMessage({ kind: 'head', gen: this.#gen, leg, epoch, step, playing, shown, oldest })
+  }
+
   /** Ask the worker to load `target`'s machine code package and build nothing: `clifLoad`'s twin. */
   mcLoad(target: McTarget): void {
     this.#port.postMessage({ kind: 'mc-load', gen: this.#gen, target })
@@ -220,7 +250,7 @@ export type SessionId = string
  * down by one's deep print stays down for every session on that thread. Separate workers keep each local.
  *
  * `session-worker.ts`'S ONE-LIVE-SESSION INVARIANT IS WHAT MAKES THIS SAFE (5d-i design §4.2). It frees
- * the live handle at the top of every `run` (`dropLive`, called before `compile`), so two sessions
+ * the live handle at the top of every `compile` request (`dropLive`, called before wasm's `compile`), so two sessions
  * sharing one worker would not merely share damage — they could not coexist at all: the second compile
  * would free the first session's handle out from under a record loop still posting frames for it. That
  * invariant is the reason the pool goes here and not in the worker.

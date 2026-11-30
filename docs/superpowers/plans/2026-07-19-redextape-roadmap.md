@@ -48094,3 +48094,1365 @@ design's path, the test runs under a 16G cap and the shared locks.
 | 224; 22; 23 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base a471bda 2>&1 \| tail -2` |
 | 26 | Node's major version here | `node --version` |
 | 1000, 1600, 800 and 900 px; step 100; two back; 1600 px; 800 and 900 px | the whole-branch review's app drive at `3b96ae4`, and the drives on `a471bda`, by a script kept outside the tree; what `web/src` and the help changed on the branch from the first to the last: a comment in `style.css` | `git diff --stat 3b96ae4 11f1293 -- web/src web/help.html \| cat` |
+
+#### HIDDEN RECORDING PR B: THE WORKER RECORDS EACH LEG AHEAD OF ITS PLAY HEAD ON ITS OWN, SO `keep recording` AND `history is full` ARE GONE; ⏭ RUNS TO THE END AND A SECOND PRESS STOPS IT; ⏵ PLAYS PAST THE STEP CAP WHILE A VIEW SHOWS THE LEG; THE STEP LINE GIVES THE RUN'S REAL LENGTH; THE STEP HISTORY KEEPS A MOVING WINDOW THAT NEVER DROPS THE STEP UNDER THE PLAY HEAD; AND THE λ WORKER FORGETS THE CHECKPOINTS THE PAGE NO LONGER KEEPS (2026-11-24 to 27, branch `hidden-recording-b`, built on `adb5d5e`, rebased from `f59ef8e`; `adb5d5e..de10995`, 93 commits, this entry's first part `a054b43` among them; then this entry brought up to them in `b31c9b8`, and the closing review's fixes in the commit after; on 2026-11-29 rebased onto `9cc82a5` as `ff9d896`, then three test fixes, and THE FINAL REBASE in `b2ad424` and the docs commits after it)
+
+**PR B of the hidden-recording design.** PR A (#165) took ↺ back to step 0 of its own view on the recording controls of
+the time. PR B, this branch, is spec §9's PR B list: the recording becomes an implementation detail, so the step bar
+steps, plays and runs while the worker records ahead of the play head by itself. The user reopened it on 2026-11-24: "I
+don't like having to press 'keep recording' when the history is full... it's ok if we overwrite history... wouldn't it
+be better to have a moving window?" The spec is `docs/superpowers/specs/2026-11-03-hidden-recording-design.md`: its §11
+holds the controller's calls this entry names, and its §13 entry of 2026-11-27 brings it into line with what was built.
+The plan is `docs/superpowers/plans/2026-11-25-hidden-recording-pr-b.md`: its plan calls are P1 to P12, and an *As
+built* note under each task names that task's dispatches, the corrections and rulings that changed its steps, and its
+commits.
+The lane record is `~/temp/redextape-history-restart-record/` (`$R` below), as for PR A. `$R/sdd-pr-b/` holds the lane's
+ledger, `progress.md`, with every dispatch, review and ruling, and beside it the pre-flights, briefs, reports and review
+diffs; it is a copy of the worktree's git-ignored `.superpowers/sdd/2026-11-25-hidden-recording-pr-b/`, made whole
+before this entry was written. `$R/progress.md` holds the user's answers and approvals, `$R/logs/pr-b/` (`$L`) each log
+named below without a directory, `$R/scripts/` the dispatch texts and `$R/scripts/pr-b/` the scripts that ran, `$R/sab/`
+the copy each sabotage saved before it changed a file, and `$R/pr-b-entry/` (`$E`) the script that produces this entry's
+counts. The sabotages ran in a scratch worktree, `~/temp/redextape-hidden-recording-b-sab` (`$S`), with its own target
+dir and its `web/node_modules`, `pkg`, `pkg-clif`, `pkg-lsp` and `web/bindings` copied from the worktree, never linked.
+This entry names a ledger line by its tag, "Ruling (T7 U2)", or by what it records, since the ledger's line numbers move
+as it grows.
+
+##### THE REBASE
+
+The branch was built on `f59ef8e` (#201). Its first spec commit, written on `2a96b84` as `b92ea24`, was rebased onto
+`f59ef8e` as `f2e6b93` on 2026-11-25, ahead of the measurements commit, `0f77cd2`, and the plan, `0d341f5`; these SHAs,
+and the merges' below, are from before the rebase this section describes. While it was built, main was merged into it
+twice by the controller's ruling "main drift": `962d87f` merged main's `100f119` (#197, #198, #200, #202, #203) before
+Task 8a2, since #200 conflicted in the worker files Tasks 8a2 to 13 change, and `36ec468` merged `eaef129` (#206, #205)
+before Task 11; each merge's resolution had a review of its own, and both were approved. Those merges went against the
+user's ruling of 2026-11-25, "REBASE onto main, never merge main into a PR branch" (#205). So on 2026-11-27, after the
+docs task, the branch was rebased onto `adb5d5e` (#207) with both merges dropped (ruling T14 U1): `b2db188` became
+`3d4b9a8`, linear, each of its 75 commits keeping its author, date and message, the messages compared raw before and
+after (75 = 75, byte for byte). The head before the rebase is kept as the branch `hidden-recording-b-pre-rebase`, and
+`$R/rebase-map-pr-b.txt` pairs each of the 75 commits with the one that replaces it and names the two merges it dropped.
+
+The conflicts, from `$R/sdd-pr-b/rebase-report.md` and by their SHAs on `adb5d5e`: `6e8592d` in `session-client.ts` and
+`session-worker.ts`, kept both sides, and it takes `mc-worker.test.ts`'s request to `kind: 'compile'`, a change that had
+lived in `962d87f` alone; `c3cfaea` and `c97c3c0` in `clif-app.test.ts`'s harness import, the branch's names beside
+#205's `scrollHeldAt`; `0d80dee`, replayed by hand, in `tm-pane.ts`, the branch's `#stepWidest` with main's doc, and
+`tm-status-line.test.ts`'s `TmState` literal gains #207's required `result: null`; `962f152` in `clif-loader.ts` and
+`session-worker.ts`, as `962d87f` had resolved them; `4cf69ea` in `web/help.html`, the branch's step-controls sentences
+followed by #207's list-result sentences; and `docs/development.md`'s test count at `1b7ce04`, `feadc4e` and `11d501f`,
+set to the tree each lands on (38, 39, 40). The rebased tree, `52d1cfd`, is the tree of a merge of `b2db188`, the head
+before the rebase, with `adb5d5e` built apart, resolved the same way. The rebase's review approved it with no issues:
+the range-diff's pairs were 62 equal and 13 changed, each changed one named in the report or differing in context alone.
+Fix (d) was then built on `3d4b9a8`.
+
+This entry names a commit of the branch by its SHA on `adb5d5e`, before the final rebase onto `9cc82a5`, unless it marks
+the SHA as from before the rebase onto `adb5d5e`, and it names `ff9d896` and the commits after it as they are.
+`$R/rebase-map-pr-b-final.txt` maps the SHAs on `adb5d5e` to the merged commits, and `$R/rebase-map-pr-b.txt` pairs the
+commits before that rebase with the ones on `adb5d5e`; a run, a sabotage or a review this entry places at a commit
+before `3d4b9a8` ran at the commit that map pairs with it.
+
+##### THE FINAL REBASE AND THE GATE AT ITS HEAD
+
+On 2026-11-29 the branch was rebased from `63a2fa6`, on `adb5d5e`, onto `origin/main` at `9cc82a5` (#221), 15 commits
+further on: `63a2fa6` became `ff9d896`, 95 commits for 95, each message the same byte for byte
+(`$R/sdd-pr-b/final-rebase-report.md`). Three files conflicted. The roadmap, at `a054b43`, `b31c9b8` and `63a2fa6`, was
+rebuilt each time as main's file followed by the entry, never block by block, and `cmp` held main's file as its prefix.
+`web/tests/browser/worker.test.ts` takes the branch's rename of the helper `run` to `compile` on #212's program, and the
+branch's TM-part case where #212 had changed the λ case it replaces, keeping #212's doc of `EXAMPLE`.
+`readout-history-held.test.ts`, which #212 edited and the branch deletes, stays deleted. The rebase's review approved
+it, 0 Critical (ledger, "Final rebase review"). The head before the rebase is kept as the branch
+`hidden-recording-b-pre-final-rebase`, and `$R/rebase-map-pr-b-final.txt` pairs each of its 95 commits with the commit
+that replaced it. This entry names `ff9d896` and the commits after it as they are; THE REBASE says how it names the
+rest.
+
+**The gate at `ff9d896`** (`$R/sdd-pr-b/final-gate-report.md`) ran Task 14's Steps 0 to 5 again, with `origin/main` at
+`9cc82a5` from start to end. `scripts/check-all.sh`: "all configs green — base, LLVM and browser", the workspace's
+nextest run 2130 passed and 35 skipped. `cargo llvm-cov nextest` as CI now runs it, with main's `--features
+redextape-mc/arm64`: lines 95.54% against 90. `scripts/check-slow.sh`: "slow tier green". The scans and the comment
+guard, CI's web job and `build:app` exited 0, and the image ran healthy with `to the end` in `/help.html`. `pnpm run
+test:coverage` on every file but the three heavy ones, which passed alone under the 3G scope in each browser: 336 of 337
+files passed, and 3981 tests, with 1 failed; the `All files` row of a rerun that reports on failure, 98.14 / 92.71 /
+98.69 / 99.46, is above every floor. Firefox's whole tier, recorded and not asserted: 18 of 241 files and 52 tests
+failed. 16 of those files, and their tests by name, are the ones Task 14a found failing alone at `adb5d5e`
+(VERIFICATION). The other two were the branch's:
+
+- **`clif-worker.test.ts`, "stops the recording in flight for a request with no listing",** failed in both browsers,
+  alone too, and passed at `63a2fa6`: a semantic conflict with #212 that the text-clean merge could not show
+  (`$R/sdd-pr-b/fix-rebase-report.md`). Since #212 the λ lowering declines a literal above 2,998 at compile, so the
+  case's `loop(1_000_000)` had no λ leg, and the worker asks a declined λ leg nothing: the case's flush waited 45 s for
+  a `lambda-tree` reply that was never posted. `a6fea51` compiles the file's `LOOP_SHORT`, 600 iterations, whose λ leg
+  answers, and `76809d1` asserts that the λ leg is there before the first flush, so a program the lowering declines
+  fails at once with the decline's reason (`fix-tests-report.md`). The fix's sweep of the branch's tests found no other
+  that waits on λ or asserts about it with a literal above 2,998.
+- **`step-cap.test.ts`, "▶ and continue at the clif cap stop ask for nothing while a listing chosen is held",** failed
+  in Firefox under load and passed alone: a race in the test since `38e2a64` added it
+  (`$R/sdd-pr-b/diag-step-cap-firefox.md`). The clif leg's first fill ends at its window at step 29,439, 574 steps short
+  of the cap stop at 30,013, so ⏭ starts a run, and the case read the step line as the click returned. In a group of 9
+  files in two Firefox tabs it failed 2 of 10 runs at `a6fea51` and 0 of 10 at `63a2fa6`; a 500 ms delay before the
+  leg's first chunk after its fill failed it at both. `41fc606` waits for ⏭ to end the run before the read: with the
+  delay the case passed 3 of 3, and the group without it 10 of 10.
+
+The three fixes change two files in `web/tests` and nothing else, so the gate's Rust tiers, builds and image stand.
+After them each of the two files passed alone three times in each browser, and the node tier, 1,910 tests, typecheck,
+Biome and the hook passed (`fix-tests-report.md`). `pnpm run test:coverage` with its floors and the whole Firefox tier
+were not run again after the fixes: CI's `test:coverage`, every file in one run, will be the first full Chromium tier at
+the PR's head, and Firefox is in no CI job. CI takes stable Rust 1.100.1, where the gate ran 1.100.0; clippy and fmt on
+1.100.1 were not run.
+
+##### WHAT CHANGED
+
+Over `adb5d5e..de10995`, 116 files change, with 11,903 lines added and 4,493 removed: the spec's two commits and the
+plan's, then 90, this entry's first part among them. One row per commit, grouped by the task that made it, as the
+ledger's completion lines give them through the rebase map, and the dispatches after the gate by their ledger lines
+(`ranges` in `$E/figures.zsh`). A commit's message is not rewritten after it is made, so where the ledger records a
+message as wrong or as claiming more than its change does, its row says so.
+
+- **The spec and the plan.**
+  - `552d8ac` (`f2e6b93` before the rebase, `b92ea24` before the one onto `f59ef8e`) reads the spec against main at
+    `2a96b84`: copies are gone from it, the clif leg is in every rule PR B changes, the λ memory limit is checked in the
+    worker against the leg's mark, and the controller's calls 15 to 25 settle what the clif leg and the merged code left
+    open.
+  - `c08e7ef` (`0f77cd2` before the rebase) writes PR B's measurements at `2a96b84` in as §8.2, with the controller's
+    calls 26 to 28 and call 16's outcome on them.
+  - `08112f9` (`0d341f5` before the rebase) is the plan: fifteen tasks, the plan calls P1 to P12, and the user-facing
+    strings in one place.
+- **Task 1, compile's capped runs.** `1b7ce04`: a wasm `Session` says whether compile's TM run and rxm run stopped at a
+  cap, which the step line's `of T+` needs (P7). Its message says "stopped at a cap"; the rxm half answers for its step
+  cap alone (ledger, Task 1's completion line).
+- **Task 2, the compile request and the head reports.** `6e8592d`: the compile request is named `compile` (call 1), and
+  `head-report.ts` reports each leg's play head to the worker once a frame when it moves, plays, or is shown or hidden
+  (call 11, P10).
+- **Task 3, ▶'s owed step and `History`'s following.**
+  - `87cd04c`: ▶ at the newest recorded step takes exactly one step when it comes (ruling T3 M1, `stepOwed`), play holds
+    there while the run goes on, and a view follows the newest step only when told (P9, call 22).
+  - `88536f5`, its review's fixes: the player's hold case pins the carry it drops, and ▶, ⏭ and ⏵ are tested through the
+    transport's own handlers.
+- **Task 4a, `run` and `stop` in the worker.**
+  - `8757ef5`: the session worker takes a `run` request, which records a leg on to its end, and a `stop` request, on the
+    record loop of the time (P8); nothing on the page sends them yet.
+  - `261a720`, its review's fix: a run that lands while a rewind records the leg's first fill carries that fill on to
+    the end, and the worker posts a `result` there.
+- **Task 4b, ⏭ on the page.**
+  - `b9ce48e`: ⏭ runs to the end, dropping old steps with the view following, and a second press stops it where it got
+    to; it reads `stop here` while it runs (Q5, Q-b).
+  - `dfb1932`, fix round 1: a ⏭ pressed during a clif hold runs at the hold's end only while the worker still holds that
+    recording, and the λ tree probe stops the run its ⏭ starts. Its message says it changed the [keep recording] case;
+    the change went to the ▶ case (ledger, Task 4b fix round 2).
+  - `a6fba72`, fix round 2: the change goes to the [keep recording] by Enter case and the ▶ case reverts; its message
+    says it corrects `dfb1932`'s.
+- **Task 5, the tests that pressed `keep recording` press ⏭.**
+  - `c3cfaea`: the tests that recorded further or dropped step 0 with `keep recording` do it with ⏭, and those that
+    waited for `history is full` wait for the first fills' `result`.
+  - `c97c3c0`, fix round 1: one helper beside `runAndStop` runs a leg past its first fill, and `firstFills` waits for
+    the build, each view's first fill and the `result` in turn.
+  - `513202e`, fix round 2: that helper reads a step line with or without its newest step and says when a run ended
+    before its second press.
+- **Task 6a, the run's length.** `f875b76`: the compile reply says whether the TM and rxm runs stopped at a cap, and
+  each leg keeps its run's length and that flag (P7).
+- **Task 6b, the step line.**
+  - `0d80dee`: the step line reads `step C of TOTAL`, and `step C` on λ and clif until their end (Q7, call 17), adds ` —
+    earlier steps dropped` at the oldest kept step (Q4, call 23), and shows a stop only where the head meets it (call
+    12); the TM status line reserves the widest form, so its rows keep still (P11).
+  - `2a03f19`, its review's fixes: the ↺ case that keeps no frame of the run it replaced reads past the TM view's
+    reserve, and ↺ by Enter waits for its own epoch's frames.
+- **Task 7, the stream engine.**
+  - `edab006`: `web/src/streams.ts`, node-tested and not yet used: legs follow the play head between two marks, run to
+    an end on request, play past the cap while shown, and take turns so that a slow λ leg does not starve the others
+    (§5.1, §5.3, P2 as ruling T7 U2 has it, P4).
+  - `3d0985c`, its review's fixes: a run stops at the cap even under a playing, shown head (the review's Minor 1), and
+    the stop case shows a run was recording when it stopped (ruling C2).
+- **Task 8.0, signals both workers give.**
+  - `21a91b4`: browser tests wait for a fill's end by its frames' charge or its `done`, for the build's and the CLIF
+    pass's `result`, and take `fact-12`'s λ past its first fill by ⏭ and stop it by ⏭ again, which the record loop and
+    the engine both give (ruling T8 U1).
+  - `ce8c9e2`, its review's fixes: the TM's first chunk is read by its fill's charge, and the ↺ refill wait says why it
+    needs no barrier.
+- **Task 8a1, the worker on the engine.** `962f152`: the session worker records every leg through the engine; each first
+  fill is one window (call 3), a head at a leg's frontier brings frames to its high mark, `run`, `stop`, `continue` and
+  `rewind` are the engine's, its results come from the engine, and `record-loop.ts` is gone.
+- **Task 8a2, throws and the clif request.**
+  - `b2f5554`: a fill whose stepper throws posts no `result` (ruling T8a1, clif throw), the tests read a fill's end by
+    its charge where a fill that reaches its window says no end, and a `result` posted while a λ rewind records keeps
+    the λ part last posted.
+  - `63e8761`, fix round 1: a `clif` request with no listing is shown to stop the recording in flight and, on a leg that
+    ended, to drop the stepper.
+  - `d689c56`, fix round 2: that stop is shown by a second round trip, posted once the first's reply is in, which brings
+    no chunk of the old epoch.
+- **Task 8b, links.**
+  - `9976bc4`: a link's position is reached by a `run` to it, posted one leg at a time (call 20, ruling C4); a gesture
+    or ↺ on the running leg hands the link on, and a position past the step cap stops at the cap and says so. Its
+    message says the CLIF leg's run is posted "once its first fill is over"; the fix round replaced that gate (ledger,
+    Task 8b fix round 1).
+  - `2ddd43f`, the fix round: every run starts in `startRun` (P1 as built), which keeps ⏭'s guards and posts nothing on
+    a held CLIF ring (call 21), and a link's CLIF position runs only from a `result` heard since the stepper of the
+    leg's current epoch exists.
+- **Task 8c, the switch.**
+  - `33879ff`: the session worker records every leg ahead of its play head on its own, ⏭ and links run to an end or a
+    step, `continue` raises a cap (call 5), and no recording stops on a full history.
+  - `8f7c337`, its review's fixes: a CLIF reason ends the leg's ⏭ run so that a link's next position runs, and the Task
+    8c tests prove their claims.
+- **Task 9, the page's half.** `4cf69ea`: play goes on past the step cap while a view shows the run (Q6, Q-a), a clif
+  view hidden while playing comes back paused at step 0 (call 18), the readout and the help page no longer speak of
+  recording (G2), `budget` goes, and the three examples ▾ descriptions that spoke of history get provisional words
+  (ruling T9 U1).
+- **Task 10, call 26 in Rust.**
+  - `feadc4e`: a λ leg can forget its checkpoints before a step, keeping step 0's (`forget_before`), and a tree asked
+    for before what it forgot is answered at the oldest step it kept after step 0 (P5).
+  - `141c32b`: `LambdaCheckpoints`' doc bounds the replay at step 0 and from the floor on.
+- **Task 11, call 26 in the worker.** `8b9e0db`: the λ worker forgets the checkpoints for steps before the oldest one
+  the page keeps, which `head` carries (P6), and a frames reply that moves that step reports the heads at once, so a run
+  in a hidden tab forgets too (ruling T11 U1).
+- **Task 12, the app's browser tests, `hidden-recording.test.ts`.**
+  - 12a, `dd749b7`: ↺ after dropped steps, ⏭ and its stop, ▶ at the frontier, and ↺ during a ⏭ run on both sides.
+  - `98bb07e`, 12a's first fix round: the ▶-at-the-frontier case hands the page only the replies held at its press, so a
+    ring that followed the head fails its one-step assertion.
+  - `8dcdb1f`, its second: each case ends with a new program before it hands on the replies it held, so a failing case
+    reports its assertion rather than releasing a recording that never ends.
+  - 12b, `1b83da7`: the file's remaining cases, play at the frontier and ↺'s wait among them, in Chromium and Firefox.
+  - `3d9961b`, 12b's fix round: ↺'s wait cases hand on only the replies held through each rewind's first frames.
+- **Task 13, the capped worker's browser tests.**
+  - 13a, `11d501f`: a capped session worker for the browser tier, `capped-session-worker.ts`, over a wasm
+    `compileWithCaps` that lowers the TM and rxm step caps (P12), and `step-cap.test.ts` on it: ⏵ playing past the TM
+    cap, ▶ and ⏭ stopping at it with `continue` recording on to the next, and a TM leg played unseen stopping at its
+    next cap.
+  - 13b, `38e2a64`: a clif view hidden while playing comes back at step 0 paused, a held clif leg is posted nothing
+    while ⏭ waits out the hold, ▶ and `continue` at the clif cap ask for nothing during a hold, a link's step past the
+    cap stops there, and an `extend`'s `result` comes only at the leg's next end (W2, ruling T8 L4).
+  - 13c, `c8f5dca`: the rest of the claims Task 8 moved to the capped worker (`$L/t8-to-t13.log`).
+  - `2dd6696`, 13c's fix round: the narrow-width step bar and strip checks live in one shared module that the two narrow
+    files and the new `step-cap-narrow.test.ts` call.
+- **Fix batch (a), Rust and its docs.** The fix task ran in five batches over every deferred and parked line the ledger
+  held after Task 13 (`$R/sdd-pr-b/fix-task-triage.md`).
+  - `ef42394`: the rxm hard-cap tests read their cases from one list, the absent-leg test's name covers its
+    compile-capped asserts, and two error docs lose a sentence.
+  - `8f9597d`: a λ leg forgets through its own method, `LambdaLeg::forget_before`, and the rewind-after-forget tests in
+    both crates share one setup.
+  - `85fa780`: the docs of `compileWithCaps` and `useCompile` say that no product module calls them, and
+    `docs/architecture.md` names their callers.
+- **Fix batch (b), `web/src` and its node tests.**
+  - `936dd12`: a link's CLIF position goes, with no notice, when a reply says the CLIF leg has no listing, so after the
+    stepper throws the replies that follow no longer run the leg again; a change of behaviour. Its message's "leave it
+    reading as running" overstates what the user saw, since the view shows the reason, not a running leg (ledger, fix
+    (c2b)'s note for the PR body).
+  - `1ebdbde`: a `result` that comes while a CLIF listing choice holds the leg no longer marks its new epoch as one a
+    stepper records; a change of behaviour. Its message's "so a link's CLIF position waits for a result after the new
+    frames" names no product path, since the app's listing switch forgets the leg's link position (ledger, "Ruling (fix
+    b minors)").
+  - `c0d4e7c`: node cases that a rewind ends a run, a hold and a waiting ⏭, and that a hold ends a run but keeps a
+    waiting ⏭.
+  - `f1ab4a7`: a streams case that a head given while ⏭ runs moves the λ floor, and the heads-reply case pins the oldest
+    step it expects.
+  - `5b2a5e9`: the help page's test moves above the next test's doc, two docs say less, and a history test calls a TM
+    leg's first fill by that name.
+- **Fix batch (c1), the worker-level browser files and the shared fixtures.**
+  - `d00cc64`: the link-position cases share one helper for the CLIF run to the link's step.
+  - `0dd0691`: the rewind-then-run case holds that the `result` after the run's end carries the TM leg's value. Its
+    message claims more than the change does, since that check could not fail (ledger, the fix (c1) review's Minor 4);
+    `1b40e8c` corrects it.
+  - `1b40e8c`: the case reads the run's end off the TM part's run status, so a `result` that kept the TM part from
+    before the run fails it.
+  - `ec5629a`: the rule for where a fill ends lives once, as the harness's `fillEndIn`, and `clifFilled` waits for a
+    `result` after the CLIF fill's end.
+  - `0ddc1d3`: `LONG_SRC` is written once, in the harness.
+  - `3c77f30`: two files call a first fill by that name.
+  - `aec3f5d`: the fill-end helper reads as one line.
+- **Fix batch (c2a), the app-level browser files.**
+  - `25e918a`: the step strip hands the focus from a `continue` that goes away to ▶ through its fallback list alone, and
+    [continue]'s early hand-off is deleted (ruling, fix row 62).
+  - `0c49e59`: the every-frame watch lives once, in the harness, and the ⏭ stop cases read that the head stays where the
+    stop left it.
+  - `20dfa3d`: the app test's ⏭ helper and link-hold's park press by the pointer, and a case reads the requests its
+    press posted rather than waiting 200 ms.
+  - `9dd37cc`, its review's fix: the park and the ⏭ helper keep the worker's replies from the page across their presses.
+    Its message says "TM replies", where `app.test.ts`'s `toNewest` holds every reply (ledger, fix (c2a)'s note for the
+    PR body).
+- **Fix batch (c2b), the clif browser files and the rest.**
+  - `e65f486`: the watch stops when its case ends, the narrow strip checks share one `stripInsideView`, the cap test's
+    `continue` case is titled for what it reads, and its rewind case holds that a ↺ seek came first.
+  - `bab9d78`: in four files, a node case names the CLIF epoch check it pins, the examples test keeps CLIF chunks only
+    until it posts the run, restart-rewind says why step 0 is gone, and the app test presses an off ▶ by the pointer.
+  - `6c9157e`: `startDropped` reads whether the ring dropped step 0 from the page's newest head report, where it
+    modelled `History`'s eviction (ledger, Task 8c's parked line).
+  - `9678450`: the CLIF files take `loop1000000`, its short form, the notice sentence and ⏭ from `clif-fixture.ts`.
+  - `aaf3db9`: the hidden-recording ↺ case holds the TM view's ↺ live at the rewinds' first frames, and a CLIF view's ↺
+    on a ring that dropped step 0 waits through its rewind's first frames reading `step 0 …` (ruling T12 minor 2).
+  - `20138d3`: those reads say whether a press reaches the button.
+  - `3f29e98`, its review's fix: the stepper-throw app test's stub throws past the first fill, and a link whose CLIF
+    position lies past that step posts no run once the throw's reply comes, which undoing `936dd12` fails.
+- **The docs task** (`$R/sdd-pr-b/docs-task-triage.md`).
+  - `7803c13`: the spec says what PR B built, in its §13 entry of 2026-11-27 and *As built* notes: the clif leg on a
+    Stage tab not selected, the tails before a leg has started, the cap raised outside a run, the page's `running`, and
+    the head reported from a frames reply.
+  - `8b99464`: the plan says how it was built: an *As built* note under each task, P1 to P3, P12 and the strings as
+    shipped, and Tasks 14 and 15 rebasing rather than merging.
+  - `ca14bfa`: a Rust doc, `docs/architecture.md`'s wrap and three test comments.
+  - `7b0b977`, its review's fixes in the spec: a link handed on in the same reply, a throw's missing `result`, the
+    rewinding line, and a head sought far back.
+  - `7493628`, the same in the plan: removing call 26 now means reverting built work, and P2's order.
+  - `3d4b9a8`, the same in `docs/architecture.md`: the step history and ⏭.
+- **Fix (d), the frame under the play head** (`$R/sdd-pr-b/fix-d-report.md`).
+  - `614bb3c`: the step history never evicts the frame under the play head, so ↺ with step 0 kept lands on step 0 and
+    stays there while frames recorded before the worker heard of the seek arrive.
+  - `f4ba772`: the spec and the plan say so (§5.3, §6's bound, §13, call 25's *As built* note).
+  - `e186d41`, fix round 1: a forward move of the head evicts behind it too, so races in a row do not stack up (ruling,
+    option (a)).
+  - `e1d093f`: the spec and the plan say so, and the plan's order names fix (d).
+  - `d329071`, fix round 2: a forward move evicts only past the window and one race's slack, the worker's high mark and
+    the largest frame (the rulings on round 2).
+  - `240c0e8`: the spec says so.
+- **This entry** (`$R/sdd-pr-b/task-15b-report.md`, `closing-report.md`).
+  - `a054b43`: the entry, written at `240c0e8`, with THE WHOLE-BRANCH REVIEW left to `b31c9b8`.
+  - `b31c9b8`: the entry brought to `de10995`, with THE WHOLE-BRANCH REVIEW written and VERIFICATION's tables and counts
+    run again.
+  - The commit after it: the closing review's four minors: this header's count, the cited report, which check found item
+    13(b), and two short lines of the spec.
+- **The whole-branch review's fix wave, part 1** (`$R/sdd-pr-b/fix-wave-1-report.md`).
+  - `c04a447`: a ⏭ run, and a link's, pauses once it has recorded the high mark past the head the page last reported and
+    resumes under the low mark, as `follow` does, and the page reports its head as a run starts and after each frames
+    reply of the run (ruling, lens A I1).
+  - `70bb3c9`: the rxm steps row of a program whose compile stopped the rxm run at its step cap reads
+    `stopped after N instructions at a cap`, where it read `N instructions so far` (lens A M1).
+  - `c6cbba7`: a link's notice for a λ run the memory limit stopped short of the link's step says the step is past the
+    memory limit (lens A M2).
+  - `dbf8c11`: a node case that a result reply carries the rxm leg's compile cap into the program's result; `0853233`
+    replaced it.
+- **The fix wave, part 2** (`$R/sdd-pr-b/fix-wave-2-report.md`).
+  - `0853233`: the rxm steps row says `so far` only for a count past the total compile's own run stopped at, so a run
+    compile stopped at a stack, heap or frames cap reads `stopped after N instructions at a cap`, and a count a raised
+    step cap carried past compile's reads `so far`, which `70bb3c9`'s rule had read as stopped at a cap (item 13(a)).
+  - `397f886`: the docs of `History`'s eviction and of `protocol.ts`'s retention say what the code keeps (fix (d)'s
+    deferred minor).
+  - `cef6d72`: the test docs say what holds since the run's pause and fix (d); step-cap's row 6 gains the bound that the
+    charge past the stop, less its largest reply, stays under the high mark, its ⏭ waiting during a clif hold is read as
+    drawn grey, and the streams case reads `History`'s own ring (lens B's minors).
+  - `ab8d99f`: the plan points at the record's copy of the ledger (lens C M8).
+  - `361e704`: the spec: ↺'s seek during a run posts a stop, [continue]'s hand-off goes through the strip's fallback
+    list, what the ring drops for a push, a forward move and a move back, the two-race walk on TM as the measured 22,778
+    to 22,824 steps, §8.3 with Task 14b's probes, and the code at `0853233` (lens C M1 to M6).
+  - `b16d8aa`: two one-line docs for `0853233`'s parameter.
+- **The scoped re-review's doc minors** (`$R/sdd-pr-b/closing-report.md`).
+  - `de10995`: the spec and the plan give the fix wave's two strings, the head reports at a run's start and after each
+    of its replies, and §7's run-pause tests, and keep to 120 columns.
+- **After the final rebase** (THE FINAL REBASE; `$R/sdd-pr-b/fix-rebase-report.md`, `fix-tests-report.md`).
+  - `a6fea51`: clif-worker's stop-in-flight case compiles `LOOP_SHORT`, whose λ leg answers its flush, since #212's
+    lowering declines `LOOP`'s literal. Its message's "600-step form" is 600 iterations of the loop (ledger, "Fix after
+    rebase review").
+  - `41fc606`: step-cap's ▶ and continue case at the clif cap stop waits for ⏭'s run to end before it reads the step
+    line.
+  - `76809d1`: clif-worker's case asserts that the λ leg is there before its first flush, and the flush's doc names the
+    bound as `MAX_LAMBDA_LITERAL`.
+  - `b2ad424` and the docs commits after it: THE FINAL REBASE, the spec and the plan on the example's λ leg, declined at
+    compile since #212, the two nits the closing re-review parked, and its reviews' fixes: which SHAs this entry names
+    as they are, and counts that name these commits by range.
+
+##### THE USER'S DECISIONS
+
+As `$R/progress.md`, spec §2 and §12 and the ledger record them:
+
+1. 2026-11-03, the design's eight questions (spec §2): Q1, "↺ goes to step 0"; Q2, "Only that view"; Q3, recording is an
+   implementation detail, documented and not surfaced; Q4, "Quiet hint", ◀ greyed at the oldest kept step and the line's
+   "earlier steps dropped"; Q5, ⏭ "To the end", a second press stopping it; Q6, "⏵ passes it, ⏭ stops", ▶ and ⏭ stopping
+   at the step cap with `continue`; Q7, "Real length", `step C of TOTAL`; Q8, "Worker streams ahead". The same day he
+   approved the design in four sections, which are spec §4 to §7 and §9.
+2. 2026-11-04, the spec's four open questions (spec §2, §12): Q-a, "Only while shown", ⏵ passing the cap only while a
+   view shows the leg; Q-b, "stop here", ⏭'s name while it runs; Q-c, "`step C`", which #196 left with no TM copy to
+   govern; Q-d, "Per tab, shared", one λ memory budget for the tab.
+3. 2026-11-04, the spec's approval, "Approved, plan PR A", at `5af1333` as rebased onto `ec4f11a`, `c3b300a`, which is
+   `d64353a` on main since #165: a plan for PR A first and PR B's after it. Calls 1 to 14 of §11 were in that spec; call
+   14 is moot since #196.
+4. 2026-11-24, he reopened PR B, in the words quoted above.
+5. 2026-11-24, "approved": the amended spec at `b92ea24`, which is `552d8ac` on `adb5d5e` (`f2e6b93` before the rebase
+   onto it), with the controller's calls 15 to 25 in it. Call 24 is among them: while a rewind's first frames are on
+   their way the line reads `step 0 of TOTAL …` on TM and rxm and `step 0 …` on λ and clif, which replaces PR A's P4
+   line for PR B. His approval came before `c08e7ef` (`0f77cd2` before that rebase) and does not cover it.
+6. 2026-11-25, his answers on the plan: "1 one pr", all fifteen tasks in one pull request rather than the plan's cut
+   after Task 6, and "2 yes", P12's test-only wasm export `compileWithCaps`. He raised nothing against calls 24 and 26
+   to 28, P1 or the strings.
+7. Calls 26 to 28 and call 16's outcome, `c08e7ef`'s, were told to him on 2026-11-25 and have not been read back by him.
+   Tasks 10 and 11 and the λ memory limit's wiring were built on his "1 one pr" (ruling T10 U1), so a "no" means
+   reverting those commits.
+8. 2026-11-25, "REBASE onto main, never merge main into a PR branch" (#205), and his ruling on SHAs: a roadmap entry
+   names the branch's SHAs as they are when it is written, and the PR body's top note maps a later rebase.
+9. 2026-11-27, the merge order, confirmed through the coordinating session: #211, #210, #209, #208, #212, #213, then
+   listing-follows-end and move-a-view, whichever is ready first, and this PR last, rebased once after all of them.
+
+**Open:** the three examples ▾ descriptions that spoke of history (`fact`, `map-fold`, `fact-12`), asked on 2026-11-25
+and not answered. Task 9 wrote provisional words, measured at its commit, with no recording or history in them (ruling
+T9 U1): "recursion; every leg ends at 24", "functions passed as values over a list; every leg ends at 9", and "a value
+too wide for unary: rxm and the TM end, λ keeps reducing". The old words are beside them in
+`$R/sdd-pr-b/task-9-report.md`.
+
+**The controller's calls,** not asked. Spec §11 names them the controller's and not the user's rulings; calls 15 to 25
+are dated 2026-11-24 and were in the spec he approved that day, and calls 26 to 28 are dated 2026-11-25 and were told to
+him, unread.
+
+- **15.** The λ memory limit is one limit, checked in the worker against the leg's mark, since a tab holds one worker
+  with a λ leg; Q-d stands as he gave it.
+- **16.** The clif stepper's memory is measured and limited if it grows without bound. *Outcome, 2026-11-25:* it stayed
+  flat, so PR B adds no clif limit; a deeply recursive clif program was not measured.
+- **17.** The clif leg's step line reads as λ's, `step C` until its end is known.
+- **18.** Hiding the last clif view stops its leg, which comes back paused at step 0. Ruling U1 changed its wording
+  (below).
+- **19.** The clif leg streams in the same modes and marks as the others.
+- **20.** A link's clif position gets its `run` once the stepper exists. *As built:* at the first `result` that finds a
+  frame of the leg's current epoch in its ring, and "none running" reads every leg's `running`.
+- **21.** A held clif leg posts no `head`, `run` or `stop`, and ⏭ pressed during a hold waits it out.
+- **22.** `History` follows the newest frame only while the leg is in `run`.
+- **23.** The tail is ` — earlier steps dropped` everywhere, and the TM status line reserves the longest form.
+- **24.** A rewind's line and ↺'s wait, as in his approval of 2026-11-24 (item 5).
+- **25.** A `result` is posted after the first fills and whenever a leg's recording reaches its end, and `continue`
+  posts none by itself. *As built:* none after a first fill whose stepper throws (ruling T8a1, clif throw).
+- **26.** The worker forgets the λ checkpoints the page can no longer use, keeping step 0's, from the page's own report
+  of its oldest kept step.
+- **27.** `LAMBDA_MEMORY_LIMIT` is 512 MiB, a backstop once call 26 forgets.
+- **28.** The low mark's smallest figure is clif's, about 1,490 steps, and where it falls short ⏵ holds.
+
+**The plan's calls,** P1 to P12, each the plan's own and not asked, apart from P12, which his "2 yes" accepted: **P1**
+frames carry no `running`, the page holds it, and one `startRun` starts every run; **P2** turns in three groups, as
+ruling T7 U2 reordered them; **P3** a leg reaches its end at a frames reply whose `done` is not `null`, and the cap
+raised outside a run posts none; **P4** the first fill is a fourth state of `follow`; **P5** a tree before the forgotten
+floor is clamped up to it; **P6** `head` carries `oldest`; **P7** compile's capped runs reach the page as
+`compiled.capped`; **P8** ⏭ came before the stream engine, on the worker of the time; **P9** `History` follows only when
+told, and ▶ at the frontier owes one step; **P10** `LegState.shown` is written by `draw()`; **P11** the TM status line
+reserves `stepTextWidest`; **P12** the lowered cap for the browser tier is a test worker over a wasm `compileWithCaps`.
+
+##### THE CONTROLLER'S RULINGS DURING THE BUILD
+
+Taken without asking the user, for him to overturn; each changed what shipped or what a test can catch. By the ledger's
+tags, in `$R/sdd-pr-b/progress.md`:
+
+- **U1, "shown".** A view of the leg on the page is what shows it. A clif view on a Stage tab not selected keeps its leg
+  alive but does not show it, so a clif leg playing there stops at the cap as any unseen leg does. That follows Q-a, his
+  answer, against call 18's first wording, which said this could not happen to clif; the docs task reworded the spec.
+- **T3 M1, ▶'s owed step.** ▶ can be pressed at the newest step while a next step is still to come, then waits greyed
+  with its focus kept and takes the step when it comes (`stepOwed`), as §4.1's ▶ row says.
+- **C1 to C9, the conflict scan's** (`$R/sdd-pr-b/preflight-scan.md`). C1, the removed words live in one test helper,
+  `web/tests/removed-wording.ts`, which every absence count leaves out. C2, a stop is proved on the recording side, by
+  the newest recorded step ceasing to rise, not by the head standing still, which is true with no stop at all; T7 U1
+  amends it for the engine. C3 and C9, `memory-limit` joins `RecordEnd`, with its string, in Task 7, and Task 8 emits
+  it. C4, a link's next leg starts when the previous leg's frames reach its step as well as on a `result` (§5.6). C5, ↺
+  during a ⏭ run with step 0 kept posts `stop` before it seeks. C6, the capped worker's smoke check uses a program the
+  lowered cap caps and the default does not. C7, a cap hit inside a first fill ends it with `done: 'capped'` and the
+  build's `result`, unless the head plays and is shown (T9 L7). C8, the files that pressed ⏭ to reach the newest
+  recorded step were reread case by case, not renamed.
+- **T6 U1, the ` …` tail** shows only once the leg has started, so the step line never shortens when the first chunk
+  lands (the rule that nothing shifts the page by itself); the docs task reworded §4.2.
+- **T7 U1, a stopped leg goes to `follow`** and records on to its high mark under the engine, so Task 8's stop case
+  asserts that the newest step settles within the high mark of the head and far short of the cap, where Task 4's case on
+  the old worker kept C2 as written.
+- **T7 U2, the spec over P2.** A leg refilling from under its low mark is served before a later first fill, a `clif`
+  request's or a rewind's (§5.3); the build's first fills keep their order only because no leg refills then. The cost is
+  a slower clif first fill beside a playing TM.
+- **T9 L7, as the Task 7 review's Minor 1 amended it.** A cap hit outside a run, a first fill included, raises the cap
+  while the leg's latest head plays and is shown, so ⏵ never holds with nothing to free it; a run never raises the cap
+  (§5.1, Q6).
+- **T8.0 Minor 7.** `result-stopped.test.ts` runs in the browser tier outside the 3G scope, since ⏭ again bounds its
+  `fact-12` λ run.
+- **T8 L4 and L9.** "An `extend` on a capped leg records on" and sabotage W2 moved to Task 13's capped worker, since on
+  the real worker the case runs TM to 5,000,000 steps; with them went the browser half of L2 and the other claims
+  `$L/t8-to-t13.log` lists. L9 re-aimed two sabotages written for code the engine removed: L1 at "`#result` calls `run`
+  without `to`, or not at all", W2 at "`onExtend` posts a `result` after `continue`". Until Task 13, `continue`'s wiring
+  was pinned by node cases alone.
+- **T8a1, a clif throw.** A fill whose stepper throws posts no `result`, the build's included: a `result` promises a
+  finished part, the leg that threw has none, and after a clif fill it would hand a link on to a stepper that threw.
+  Call 25 and P3 carry it as built.
+- **8b, a link waits while any leg runs.** §5.6's "with none running", read as written: a link runs one leg at a time
+  and waits while any leg's `running` is set, so the user's own ⏭ run on another leg holds the link's next leg until it
+  ends.
+- **T9 U1, the examples descriptions,** provisional (THE USER'S DECISIONS, Open).
+- **T10 U1, calls 26 to 28** built on "1 one pr" without a separate read (THE USER'S DECISIONS, item 7).
+- **T11 U1, a frames reply reports the heads.** The page posts a leg's head report when a frames reply moves its ring's
+  oldest step, not only from the draw, so a run in a hidden tab forgets checkpoints as a visible one does, and a long λ
+  ⏭ run there does not stop at the memory limit with a message that blames the term. A visible tab may now post more
+  than one head report a frame, one per evicting chunk during a λ ⏭ run; Task 11 found no change of behaviour from it.
+  Since the fix wave the page also reports as a run starts and after each frames reply of a run (THE WHOLE-BRANCH
+  REVIEW), so a visible tab can post one per frames reply during any ⏭ run.
+- **T12 U1, call 24 pinned.** The user approved the spec with call 24 in it, so `hidden-recording.test.ts`'s ↺ wait case
+  pins call 24's line, not PR A's `step 0 of 0…`.
+- **"main drift", then T14 U1, the rebase.** The lane merged main twice (THE REBASE); T14 U1 rebased the branch with
+  both merges dropped, by the user's ruling, before the gate, so that the gate, this entry and the whole-branch review
+  describe the rebased tree. If he wanted the merges kept, the branch `hidden-recording-b-pre-rebase` restores them.
+- **The record-cost probe in Firefox and the λ-tree-cost probe** (rulings "record-cost in Firefox" and Task 4b fix round
+  1's). Both are OOM-killed under the lane's 3G cap, in Firefox for the first, Chromium peaking at 2.6G and passing, and
+  on the list programs for the second, at every commit tested, the commit before Task 4b among them. The cap was not
+  raised inside the lane; a run under a higher one is the user's call.
+- **T14 M1, M4 and M5, the gate's reach.** The whole browser tiers run every file but the two `fact-12` files, which ran
+  alone under the 3G scope in both browsers (M4); `fact-12`'s time to settle was measured under `CPUQuota=50%` with
+  leave to change `RUN_MS`, which it did not need (M1); and each Firefox file that failed alone ran again at main in
+  `$S`, with main's packages built there (M5).
+- **Fix row 62.** [continue]'s early hand-off of the focus to ▶ is deleted (`25e918a`), since the step strip's fallback
+  list, which names ▶ first, does the same; the proof was the step-controls and step-focus-recording files green in both
+  browsers without it, and a sabotage on the fallback list.
+- **Fix batch (b)'s two changes of behaviour.** A link's CLIF position is dropped with no notice when the CLIF stepper
+  throws (`936dd12`), as a declined leg's is; its review judged the silence right, since an "ended" notice would name a
+  step the view does not show. A `result` during a CLIF hold no longer marks the stepper ready (`1ebdbde`).
+- **Fix (d), the frame under the play head** ("Ruling (↺ evict suspicion)", "Ruling (fix (d))"). The docs task found,
+  and a read-only diagnosis confirmed by reading the code, that ↺ pressed during recording with step 0 still kept could
+  land past step 0, the lane's founding complaint still reachable; `hidden-recording.test.ts`'s check had been blind to
+  it. Spec §6's approved bullet "follow never drops the head's step" already demanded the fix, so it went into this PR
+  without a question, and its three rulings set the cost; a fourth, on the whole-branch review, replaced the third:
+  - *Option (a)* ("Ruling (fix (d) I1)"): `History` evicts after every forward move of the head too, never the head's
+    frame, so races in a row do not stack up; the cost, after one race, was that ▶ off a parked step 0 past the window
+    dropped it and ◀ could not return.
+  - *The slack* ("Ruling (fix (d) round 2"): a forward move evicts only while the ring is past its window plus one
+    race's slack, the worker's high mark and the largest frame pushed since the ring was last emptied, and a push evicts
+    to the window. One race then costs no walk with ◀ off; a walk, "earlier steps dropped" with ◀ off, needs two races
+    in a row and is at most one step more than the high mark holds: 22,778 to 22,824 TM steps, 14,148 to 14,151 rxm,
+    2,976 to 2,987 clif or about 356 `fact-12` λ steps (spec §5.3); each view keeps up to one more slack of memory.
+  - *Option 1* ("Ruling (fix (d) round 2 question)"), since replaced: the slack stays derived from the code rather than
+    half the window or all of it, which would have raised every ring's ceiling to serve only a page that lags, and a ⏭
+    backlog the page had not taken in, its own message-queue lag, could pass it, so ↺ during such a ⏭ run was followed
+    by a walk with ◀ off, and the ring's ceiling had that backlog undelivered at the stop on top. Its premise was that a
+    responsive page meets every race within the slack.
+  - *Backpressure* ("Ruling (lens A I1"), replacing option 1 once lens A measured its premise failing (THE WHOLE-BRANCH
+    REVIEW): a ⏭ run, a link's too, pauses once it has recorded the high mark past the head the page last reported and
+    resumes under the low mark, and the page reports its head as a run starts and after each frames reply of the run, so
+    a tab in the background keeps pace rather than stalling. A stop or a seek back during a run now lands within one
+    race's slack, and the frames before the newest stay within 50,331,648 bytes and twice the largest frame (spec §5.3,
+    §13). By the user's ruling that recording is an implementation detail, a ⏭ paced to the page shows only as memory
+    held; the cost is a ⏭ run that goes no faster than the page handles its replies, and spec §5.1's "run: without
+    pausing" rewritten.
+- **14a Step 0.** Main moving past `adb5d5e` during the gate is recorded, not a stop, since one rebase follows the PRs
+  ahead.
+- **6b's note.** `view-strip-narrow.test.ts`'s 1280 px rows were recorded again in Task 6b, with [keep recording] alone
+  on row 2, and Task 9 removed [keep recording].
+
+##### THE WHOLE-BRANCH REVIEW
+
+It ran as three lenses over the branch, each on the most capable model and told to read by commit (ledger, "Ruling
+(whole-branch review shape)"): the product code (lens A) and the tests (lens B) at `240c0e8`, and the docs (lens C) at
+`a054b43`, after this entry's first part. One fix wave in two parts took their findings, and one scoped re-review read
+the wave. The reports are `$R/sdd-pr-b/wbr-code-report.md`, `wbr-tests-report.md`, `wbr-docs-report.md`,
+`fix-wave-1-report.md`, `fix-wave-2-report.md` and `wbr-fixwave-rereview.md`.
+
+- **Lens A, the code: with fixes, 0 Critical, 1 Important, 2 Minor.** Its I1: a ⏭ run never paused and never heard the
+  page, so a page whose main thread fell behind the worker took the run's frames late, and a stop left that backlog in
+  the ring past the head the stop parked. It measured that in `$S` by real gestures, ⏭ on the TM view of the spec's
+  example to the 5,000,000 cap, with the page's main thread slowed by CDP throttling, which does not reach the worker:
+  at 1x the largest backlog was 8,192 frames, at 2x 32,256, and at 4x 871,443, the page's lag rising to 3,164 ms; there
+  the stop press left the 615,443 frames past the head in the ring, about 275 MB of charge by its reckoning, with ◀ off
+  and the line ending ` — earlier steps dropped` (`$L/wbr-code-backlog-probe.log`, `wbr-code-backlog-probe-3.log`). So
+  option 1's premise held at 1x and failed from 2x. Its M1, the rxm steps row of a run compile capped reading
+  `5,000,000 instructions so far`, and its M2, a link's notice calling a step the memory limit stopped short of "past
+  the end of this run", went to the fix wave, with fix (d)'s deferred minor on the retention docs.
+- **Lens B, the tests: ready to merge, 0 Critical, 0 Important, 7 Minor.** It found a test that fails without each
+  behaviour spec §7 names. Its run of the no-pause sabotage on step-cap's row 6 (SC1′, `$L/wbr-tests-sc1-nopause.log`)
+  failed the case by assertion in 3,272 ms, the ring passing its window, not by the case's timeout: the case's doc named
+  the wrong mechanism, and the case pinned the window rather than the high mark. Its other minors: a timing in a doc
+  that nothing asserts, a node case reading a copy of the old ring rule, three stale docs, "greyed" read off the
+  attribute alone, and `result-stopped.test.ts` running `fact-12`'s λ outside the 3G scope.
+- **Lens C, the docs: with fixes, 0 Critical, 0 Important, 9 Minor.** The spec contradicted the code on ↺'s `stop`
+  during a run and on [continue]'s hand-off, and kept fix (d)'s two deferred minors, which its node probe of `History`
+  showed false; §8.2 still listed Task 14b's probes as unmeasured; "22,801" was the rounded 22,800 plus one, where the
+  measured walk is 22,778 to 22,824 TM steps; the spec named a pre-rebase SHA; this entry's note on row 6 was false by
+  lens B's run; the plan pointed at the git-ignored ledger; and this part sat after VERIFICATION. It also listed the
+  passages the backpressure would make false.
+
+**The fix wave** (ledger, "Ruling (fix wave shape)"). Part 1, `c04a447` to `dbf8c11`, built the backpressure ruling,
+which replaced option 1 (THE CONTROLLER'S RULINGS, fix (d)), and lens A's M1 and M2. Lens A's probe, run again at 4x in
+`$S` at `c6cbba7`, read a largest backlog of 22,556 frames and a lag of at most 123 ms, and after the stop press 22,287
+frames past the head, with no walk (`$L/fix-wave-1-backlog-probe.log`). Part 2, `0853233` to `b16d8aa`, took the lenses'
+other minors and fix (d)'s deferred ones, wrote Task 14b's probes into the spec as §8.3, and, from a search over every
+cap a compile's run can stop at, changed part 1's rxm rule (item 13(a)). The runs and sabotages of both parts are in
+VERIFICATION.
+
+**The scoped re-review** read `a054b43..b16d8aa`: all findings addressed, and no new Critical or Important breakage. Its
+new minors that were doc-only went into `de10995` (ledger, "Ruling (fix wave residual minors)"); three comment lines
+over 120 columns and a dead test input were left (WHAT THIS DID NOT CLOSE).
+
+**Left out of scope, item 13(b).** The other half of item 13, a check of every reason a link's run stops
+(`share-positions.ts`'s `WHY` against `controls.ts`'s `doneText`), found that a link's notice for a λ run stopped by
+depth, or for an rxm or clif run stopped at a full stack, heap or frames cap, says "past the end of this run", where the
+view's step line names the reason. The ruling ("Ruling (fix wave 13(b)") leaves those notices as they are: the wording
+and its mapping are on main (`share-positions.ts` at `adb5d5e`), so the mismatch predates this PR, and new wording for
+it is the user's to choose. The ruling offers it to him as a follow-up.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Firefox fails 50 tests in 16 files at the gate's commit, `240c0e8`, and each fails the same at main, `adb5d5e`**
+  (VERIFICATION): main's own failures, recorded and not fixed here. The gate at `ff9d896` found the same 16 files
+  failing the same tests (THE FINAL REBASE). The lane's list of known Firefox failures is out of date: 11 of the 16
+  files are not on it, and of the cases it named, `app.test.ts`'s "reattaches through its own control" and
+  extend-focus-probe's case 1 did not fail this time. Firefox is in no CI job.
+- **A case of main's in `mc-panel-layout.test.ts`,** "takes a second line for the re-attach only where it does not fit
+  beside the rest, and leaves the first as it was", failed once in Firefox in the step-cap diagnosis's 36 runs of its
+  group of 9 files, and was not chased (`$R/sdd-pr-b/diag-step-cap-firefox.md`).
+- **The whole tiers ran last at `ff9d896`, before the three test fixes** (THE FINAL REBASE). `pnpm run test:coverage`
+  with its floors and the whole Firefox tier were not run again after them, so CI's `test:coverage` at the PR's head
+  will be the first full run of the Chromium tier there. The gate ran Rust 1.100.0, where CI takes 1.100.1, and clippy
+  and fmt on 1.100.1 were not run.
+- **What Task 14a recorded** (`$R/sdd-pr-b/task-14a-report.md`). `scripts/check-all.sh`'s first attempt failed before
+  any leg, since the worktree had no pinned tree-sitter in `.tools/`; a git-ignored copy went into it, and `$S` has
+  none. Vitest 4.1.12's `--exclude` does not reach the browser projects, so the first coverage run held both `fact-12`
+  files beside five other tabs and passed, and the counted runs named their files instead; the gate after the final
+  rebase named them the same way. The counted coverage run spent most of its time waiting on the heavy and browser
+  locks, which other lanes share. At main, `app.test.ts` first failed in Firefox as a whole suite, after the
+  dependencies were optimised again in `$S`, and was run again alone.
+- **The forget probe's ring is a model** (spec §8.3): its model of `History` during a run, not a page, and the worker,
+  which reads the page's last head, forgets at least a chunk later than the model.
+- **A clif program with deep recursion** (§5.5, call 16): its memory is unmeasured, and PR B gives the clif leg no
+  memory limit.
+- **Where `fact-12`'s λ leg stops.** Its example's "λ keeps reducing" rests on a probe of 493k steps in 75 s; where ⏭
+  finally stops it, at the step cap or the memory limit, was not measured.
+- **The record-cost probe in Firefox and the λ-tree-cost probe,** each OOM-killed under the 3G cap (THE CONTROLLER'S
+  RULINGS); a run under a higher cap is the user's call.
+- **The examples descriptions** and **calls 26 to 28 with call 16's outcome** wait on the user (THE USER'S DECISIONS).
+- **A link's notice past a depth refusal or a full cap** says "past the end of this run" for a λ run stopped by depth
+  and for an rxm or clif run stopped at a full stack, heap or frames cap, where the view's step line names the reason,
+  as on main (THE WHOLE-BRANCH REVIEW, item 13(b)); a follow-up.
+- **What lens A declined to judge, for the user to read** (`$R/sdd-pr-b/wbr-code-report.md`). ⏭ named `stop here`
+  carries `aria-disabled="true"` while it is the live stop, so assistive tech announces it as unavailable and Playwright
+  refuses `userEvent.click` on it; spec §4.4 rules "greyed by aria-disabled and still taking presses". A link's
+  positions run one leg at a time, λ, rxm, TM then clif, so a deep λ position holds the TM and rxm positions for as long
+  as λ takes, minutes at about 3,500 steps/s; spec §5.6 rules the order. A clif leg playing when its stepper throws
+  keeps `playing` with `done` `null`: the player idles at the frontier, and a later listing's frames play on unprompted;
+  the spec is silent on it.
+- **The minors still open.** Of the notes the ledger handed to the whole-branch review: the in-flight case's ordering
+  argument rests on Chromium and Gecko putting the parent's and the port's messages on one worker queue, which the HTML
+  spec does not promise, and its sabotage ran in Chromium alone (Task 8a2); `restart-rewind.test.ts`'s "↺ by Enter"
+  timed out once in three Firefox runs before its wait was scoped to its epoch, cause unproven (Task 6b); and the
+  large-reply path of fix (d) has a node case alone. Beside them, what the scoped re-review found and the ledger parked
+  ("Ruling (fix wave residual minors)"): three comment lines over 120 columns that the fix wave added, in `history.ts`,
+  `worker.test.ts` and `sessions.test.ts`, and a dead input in `replies.test.ts`, a `totalCapped` from a capped argument
+  that the new rxm rule never reads.
+
+##### VERIFICATION
+
+**The gate of record, Task 14a,** at `240c0e8`, with `origin/main` at `adb5d5e`; it made no commit.
+`scripts/check-all.sh` with no flag: "all configs green — base, LLVM and browser", its 12 nextest runs 5408 passed, 101
+skipped and 0 failed, the workspace's 2079 passed and 35 skipped among them, and the wasm browser tier 40 passed. `cargo
+llvm-cov nextest --workspace --fail-under-lines 90`: lines 95.45% (34600 lines, 1573 missed), regions 95.10%, functions
+93.50%, its run 2079 passed. `scripts/check-slow.sh`: "slow tier green", 35 passed in 96 test results. Those three exit
+statuses, and that llvm-cov's `clean` ran and its `--fail-under-lines` held, are the report's: the three logs print
+their success only at the end. Step 2's scans: 23 commands in `$L/t14-scans.log`, none exiting non-zero, the comment
+guard among them: "check-comments: no history and no grown block in 111 changed files since adb5d5efd7". CI's web job,
+`$L/t14-web.log`: 11 commands, each `EXIT[…]=0`, the five wasm builds, `build:bindings` (its test results 23, 8, 9 and 5
+passed), the licence check and its self-test, Biome on 504 files and typecheck; then `build:app`, "built in 959ms".
+
+`pnpm run test:coverage`, the node and Chromium tiers together, named every file but the two `fact-12` files, since
+vitest 4.1.12's `--exclude` does not reach the browser projects: 328 files of 330, 3759 passed and 2 expected fail; the
+`All files` row 98.23 / 92.84 / 98.65 / 99.48 (statements, branches, functions, lines) against floors of 95 / 89 / 97 /
+97. A first run, which `--exclude` left holding all 330 files, passed 3785 with 2 expected fail and gave the same row.
+The two `fact-12` files alone under the 3G scope: `hidden-recording` 10 passed in Chromium and in Firefox (19.72 s,
+29.02 s), `examples` 16 passed in each (4.41 s, 7.40 s). The image: `docker build`, "naming to
+docker.io/library/redextape-pr-b:latest done"; the rest is the report's, kept in no log: `docker run`, a health poll
+that read healthy, `/` and `/help.html` answering 200, and `to the end` once in `/help.html`.
+
+**After the gate, the fix wave** (the runs table, *fix wave, part 1* and *fix wave, part 2*). No commit after `240c0e8`
+changes `crates/` or `scripts/`; 12 files change in `web/src`, 15 in `web/tests` and 3 in `docs/superpowers`. At part
+2's end the node tier passed 1755 tests in 89 files, and the Chromium tier, every file but `hidden-recording`,
+`examples` and `result-stopped`, passed 238 files, 2000 tests and 2 expected fail; those three passed alone under the 3G
+scope, `result-stopped` among them, which the gate had run unscoped (lens B's Minor 7). Each of the 8 browser test files
+the wave changes passed in Firefox too, and typecheck and Biome, 498 files, passed in each part.
+`pnpm run test:coverage` and its floors, the whole Firefox tier and the image were not run again before the final
+rebase; THE FINAL REBASE gives the gate at its head.
+
+**Firefox, the whole tier once, recorded and not asserted** (`$L/t14-firefox.log`): every file but the two `fact-12`
+files, 239 of the 241 that `vitest list --filesOnly` lists for the two Firefox projects. The path list itself was not
+saved, so that the two dropped are those two files rests on 239 = 241 − 2. 16 files failed and 223 passed; 50 tests
+failed, 1931 passed, 2 expected fail and 27 skipped. Each of the 16 alone in one tab failed again, 50 tests in all, and
+each alone at main, `adb5d5e`, in `$S` with main's packages built there, failed the same tests: the `FAIL` lines match
+file by file, app.test.ts's by its second run at main after a first that failed to load. All 16 files' failures are
+main's. app.test.ts's is the known scrollTop case, "a step that loops in its own state still releases a
+source-originated link's hold on the table" (expected 465047.65625 to be 465048.375); of the failures the lane knew,
+only app.test.ts's "reattaches through its own control" and extend-focus-probe's case 1 did not recur, and 11 of the 16
+files are ones the lane's list did not name. Firefox is in no CI job.
+
+**`fact-12`'s time to settle under `CPUQuota=50%`, Task 14's M1,** with the 3G scope and one tab, by a probe that
+settles by `examples.test.ts`'s own rule and times from the worker's start as `RUN_MS` does: 8993 ms in Chromium and
+10207 ms in Firefox, against `RUN_MS` 20000, a margin of 49% in the slower, so `RUN_MS` stays. `examples.test.ts` itself
+under the quota passed 16 in each browser, in 16.90 s and 23.59 s, against 4.41 s and 7.40 s alone without it. One
+sample per browser.
+
+**The probes, Task 14b,** each under the heavy lock and the 3G scope, with `pkg` as built at this tree and `fact-12`
+under `binary` to step 1500000: `$R/probes/pr-b/lambda-memory-rewind.mjs` and `lambda-memory-forget.mjs`, run by
+`$R/scripts/pr-b/t14-probes.sh`. The rewind probe (`$L/t14-probe-rewind.log`): pass 1 grew to 578355200 bytes (551.6
+MiB), passing 256 MiB at step 766840 and 512 MiB at step 1411121, the same steps and bytes as spec §8.2's M1 run,
+`lambda-memory-fact12.log`; `rewindLambda()` on that session took 393.8 ms; pass 2, on the same session, grew 0 bytes in
+its 1500000 steps. The forget probe (`$L/t14-probe-forget.log`), which after each chunk of `RECORD_CHUNK` 256 steps
+forgets the checkpoints below the oldest step of a modelled page ring of `HISTORY_BYTES` 33554432: 20447232 bytes (19.5
+MiB) at step 1500000, 720896 bytes (3.7%) above §8.2's M1 `pkg-nockpt` run's 19726336
+(`lambda-memory-fact12-nockpt.log`), against 578355200 without forgetting; 5860 forgets; the ring held 1204 frames,
+33555480 bytes, from step 250000 on; `lambdaTree` asked at that ring's oldest step, 1498797, answered it in 88.4 ms. The
+ring is the probe's model of `History`'s eviction during a run, not a page, and the worker, reading the page's last
+head, forgets at least a chunk later than the model. Step 7, run again at `de10995`: `origin/main` has not moved from
+`adb5d5e`, by `git ls-remote` too, and `git merge-tree --write-tree origin/main HEAD` gives HEAD's own tree.
+
+**The tests the branch adds**, counted from git at `adb5d5e` and at `de10995`: node test files 87 and 89, browser test
+files 243 and 245; `it(` and `test(` calls 1147 and 1225 in the node files, 1510 and 1536 in the browser files. The
+branch adds the node files `head-report`, `session-compile` and `streams` and deletes `record-loop`; it adds the browser
+files `clif-app-fill-threw`, `hidden-recording`, `step-cap`, `step-cap-narrow` and `step-to-end` with the helpers
+`capped-session-worker.ts`, `capped-steps.ts` and `step-boxes.ts`, and deletes `extend-during-recompile`,
+`readout-history-full` and `readout-history-held`. In `crates/` it adds 9 `#[test]`s and 3 `#[wasm_bindgen_test]`s. The
+tiers' counts are the gate's at `240c0e8` and the fix wave's after it, above.
+
+**Each task's runs,** with `L=$R/logs/pr-b`, every heavy run under `flock ~/temp/redextape-heavy.lock`, every browser
+run under `flock ~/temp/redextape-browser.lock`, and every λ run past a few thousand steps under `systemd-run --user
+--scope -q -p MemoryMax=3G -p MemorySwapMax=0`, Chromium unless named. *At* names the commit a run was made for by its
+SHA on `adb5d5e`; a run before the rebase ran on the tree whose commit `$R/rebase-map-pr-b.txt` pairs with that SHA. A
+SHA in a run's description, a log's name or a note is the one its report gave: a report from before the rebase gave the
+commits before it, and the rebase's own runs name `b2db188`, the head before it. A result is the log's own summary
+lines; a note is the task's report's reading of a failure. A log a later run overwrote is not listed: 12a's Chromium and
+Firefox logs hold 12b's runs, and `t8-node.log` and `t8-firefox.log` hold 8c's. The runs of the two merges the rebase
+dropped, `962d87f` and `36ec468` (`t8a2-merge-*.log`, `t11-merge-*.log`), tested trees that no longer exist and are not
+listed. After the tasks come the whole-branch review's fix wave, in its two parts, lens A's probe runs and `de10995`'s
+two checks; lens B's run is a sabotage, in the next table.
+
+| task | at | run | log | result | note |
+|---|---|---|---|---|---|
+| 1 | 1b7ce04 | RED, `cargo nextest run -p redextape-wasm -E "$F"` | `t1-red` | 8 error[E…] lines, no test ran |  |
+|  |  | GREEN, the same | `t1-green` | 3 tests run: 3 passed, 144 skipped |  |
+|  |  | `cargo nextest run -p redextape-wasm` | `t1-wasm-all` | 147 tests run: 147 passed, 0 skipped |  |
+|  |  | the wasm browser tier, `scripts/check-all.sh --browser-only` | `t1-boundary` | test result: ok. 37 passed; 0 failed |  |
+| 2 | 6e8592d | RED node: head-report, session-client, sessions | `t2-red` | Test Files 3 failed (3), Tests 5 failed \| 48 passed (53) |  |
+|  |  | node, the three files | `t2-focus` | Test Files 3 passed (3), Tests 58 passed (58) |  |
+|  |  | node tier | `t2-node` | Test Files 83 passed (83), Tests 1556 passed (1556) |  |
+|  |  | Chromium, 10 files | `t2-browser` | Test Files 10 passed (10), Tests 93 passed (93) |  |
+|  |  | Chromium tier | `t2-browser-tier` | Test Files 1 failed \| 220 passed (221), Tests 1888 passed \| 2 expected fail \| 6 skipped (1896) | share-open-clif failed to load ("Failed to fetch dynamically imported module") and passed alone (next row) |
+|  |  | share-open-clif alone, one tab | `t2-browser-alone` | Test Files 1 passed (1), Tests 6 passed (6) |  |
+| 3 | 87cd04c | RED node, 4 files | `t3-red-node` | Test Files 4 failed (4), Tests 20 failed \| 84 passed (104) |  |
+|  |  | RED Chromium, step-controls and step-focus-recording | `t3-red-browser` | Test Files 2 failed (2), Tests 38 failed \| 27 passed (65) |  |
+|  |  | GREEN node, 5 files | `t3-green-node` | Test Files 5 passed (5), Tests 133 passed (133) |  |
+|  |  | node tier | `t3-node-all` | Test Files 83 passed (83), Tests 1567 passed (1567) |  |
+|  |  | GREEN Chromium, the two files | `t3-green-browser` | Test Files 2 passed (2), Tests 65 passed (65) |  |
+|  |  | Chromium tier | `t3-tier` | Test Files 221 passed (221), Tests 1898 passed \| 2 expected fail (1900) |  |
+|  |  | Firefox, step-controls | `t3-firefox` | Test Files 1 passed (1), Tests 55 passed \| 2 skipped (57) |  |
+|  |  | firefox-capture, step-focus-recording | `t3-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+| 3, fix round 1 | 88536f5 | node, the changed files | `t3-fix1-node` | Test Files 2 passed (2), Tests 42 passed (42) |  |
+|  |  | node tier | `t3-fix1-node-all` | Test Files 83 passed (83), Tests 1570 passed (1570) |  |
+| 4a | 8757ef5 | RED node, session-client | `t4a-red-node` | Test Files 1 failed (1), Tests 2 failed \| 25 passed (27) |  |
+|  |  | RED Chromium, worker `-t "run and stop"` | `t4a-red-browser` | Test Files 1 failed (1), Tests 2 failed \| 26 skipped (28) |  |
+|  |  | node tier | `t4a-node-all` | Test Files 83 passed (83), Tests 1572 passed (1572) |  |
+|  |  | Chromium, worker, 3G scope | `t4a-browser` | Test Files 1 passed (1), Tests 28 passed (28) |  |
+|  |  | Firefox, worker | `t4a-firefox` | Test Files 1 passed (1), Tests 28 passed (28) |  |
+| 4a, fix round 1 | 261a720 | RED Chromium, worker `-t "run and stop"` | `t4a-fix1-red` | Test Files 1 failed (1), Tests 1 failed \| 2 passed \| 26 skipped (29) |  |
+|  |  | Chromium, worker | `t4a-fix1-browser` | Test Files 1 passed (1), Tests 29 passed (29) |  |
+|  |  | Firefox, worker | `t4a-fix1-firefox` | Test Files 1 passed (1), Tests 29 passed (29) |  |
+|  |  | node tier | `t4a-fix1-node-all` | Test Files 83 passed (83), Tests 1572 passed (1572) |  |
+| 4b | b9ce48e | RED node, the new cases against the old source in `$S` | `t4-red` | Test Files 3 failed (3), Tests 18 failed \| 94 passed (112) |  |
+|  |  | node tier | `t4-node` | Test Files 83 passed (83), Tests 1593 passed (1593) |  |
+|  |  | Chromium, step-to-end | `t4-browser` | Test Files 1 passed (1), Tests 1 passed (1) |  |
+|  |  | Firefox, 8 files | `t4-firefox` | Test Files 1 failed \| 6 passed (7), Tests 1 failed \| 125 passed \| 1 skipped (127) | app's scrollTop case, the known Firefox failure |
+|  |  | Chromium tier | `t4-tier` | Test Files 222 passed (222), Tests 1900 passed \| 2 expected fail (1902) |  |
+|  |  | Chromium, result-stopped and worker, 3G scope | `t4b-browser-touchedB` | Test Files 2 passed (2), Tests 39 passed (39) |  |
+| 4b, fix round 1 | dfb1932 | node, 3 files | `t4b-fix1-node` | Test Files 3 passed (3), Tests 113 passed (113) |  |
+|  |  | Chromium, 2 files | `t4b-fix1-browser` | Test Files 2 passed (2), Tests 9 passed (9) |  |
+|  |  | node tier | `t4b-fix1-node-all` | Test Files 83 passed (83), Tests 1594 passed (1594) |  |
+|  |  | λ tree probe, 3G scope | `t4b-fix1-probe-lambda-tree` | no summary line; last line: lambda-tree-cost while4: round trip n=300 median=0.80ms p90=2.70ms max=3.90ms; draw n=300… | killed by the kernel's OOM killer at the 3G cap during list200, exit 143 |
+|  |  | the same probe at the task's base, in `$S` | `t4b-fix1-probe-at-7c6eb0d` | no summary line; last line: [ELIFECYCLE] Command failed with exit code 143. | the same kill, exit 143 |
+| 4b, fix round 2 | a6fba72 | Chromium, step-focus-recording, one tab | `t4b-fix2-sfr-run1` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | the same, six tabs | `t4b-fix2-sfr-run2` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+| 5 | c3cfaea | Chromium, 11 files | `t5-browser` | Test Files 3 failed \| 8 passed (11), Tests 8 failed \| 97 passed (105) | the 8 failed on the unforced second ⏭ press, then forced (next row) |
+|  |  | Chromium, the 3 that failed, after the forced second press | `t5-browser-2` | Test Files 3 passed (3), Tests 62 passed (62) |  |
+|  |  | Firefox, 10 files | `t5-firefox` | Test Files 2 failed \| 8 passed (10), Tests 2 failed \| 95 passed (97) | both failures fail at the task's base too, by the report |
+|  |  | firefox-capture, step-focus-recording | `t5-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | Chromium tier | `t5-tier` | Test Files 222 passed (222), Tests 1900 passed \| 2 expected fail (1902) |  |
+|  |  | λ tree probe, 3G scope | `t5-probe-lambda-tree` | no summary line; last line: lambda-tree-cost while4: round trip n=300 median=0.90ms p90=2.90ms max=7.80ms; draw n=300… | killed by the 3G cap at list200, exit 143, twice; at the task's base one run passed (next row) and one was killed |
+|  |  | the same probe at the task's base, in `$S` | `t5-probe-lambda-tree-at-head` | Test Files 1 passed (1), Tests 1 passed (1) |  |
+| 5, fix round 1 | c97c3c0 | Chromium tier | `t5f-tier` | Test Files 222 passed (222), Tests 1900 passed \| 2 expected fail (1902) |  |
+| 5, fix round 2 | 513202e | Chromium, 7 files | `t5f2-browser` | Test Files 7 passed (7), Tests 87 passed (87) |  |
+|  |  | Firefox, the same 7 | `t5f2-firefox` | Test Files 1 failed \| 6 passed (7), Tests 1 failed \| 86 passed (87) | app's scrollTop case, the known Firefox failure |
+|  |  | firefox-capture, step-focus-recording | `t5f2-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+| 6a | f875b76 | RED node, replies and sessions | `t6a-red-node` | Test Files 2 failed (2), Tests 3 failed \| 79 passed (82) |  |
+|  |  | RED Chromium, worker `-t "says on compiled whether"` | `t6a-red-worker` | Test Files 1 failed (1), Tests 1 failed \| 29 skipped (30) |  |
+|  |  | GREEN node, 5 files | `t6a-green-node` | Test Files 5 passed (5), Tests 172 passed (172) |  |
+|  |  | node tier | `t6a-node` | Test Files 83 passed (83), Tests 1597 passed (1597) |  |
+|  |  | Chromium, 3 files | `t6a-chromium` | Test Files 3 passed (3), Tests 92 passed (92) |  |
+| 6b | 0d80dee | RED node, controls and sessions | `t6-red-node` | Test Files 2 failed (2), Tests 20 failed \| 69 passed (89) |  |
+|  |  | RED Chromium, tm-status-line `-t` | `t6-red-browser` | Test Files 1 failed (1), Tests 1 failed \| 9 skipped (10) |  |
+|  |  | GREEN node | `t6-green-node` | Test Files 2 passed (2), Tests 89 passed (89) |  |
+|  |  | GREEN Chromium, tm-status-line | `t6-green-browser` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Chromium tier before the sweep | `t6-tier-pre` | Test Files 17 failed \| 205 passed (222), Tests 37 failed \| 1848 passed \| 2 expected fail \| 17 skipped (1904) | the tier before the sweep the task then made |
+|  |  | node tier | `t6-node` | Test Files 83 passed (83), Tests 1604 passed (1604) |  |
+|  |  | Chromium tier | `t6-tier` | Test Files 222 passed (222), Tests 1902 passed \| 2 expected fail (1904) |  |
+|  |  | Firefox, 23 files | `t6-firefox` | Test Files 4 failed \| 19 passed (23), Tests 15 failed \| 268 passed \| 3 skipped (286) | app's scrollTop and extend-focus-probe case 1, known; 11 tm-view-narrow, failing alike at the task's base (next row); 2 step-bar-narrow, fixed (t6-firefox-sbn) |
+|  |  | Firefox, the same files at the task's base, in `$S` | `t6-firefox-base` | Test Files 1 failed \| 1 passed (2), Tests 11 failed \| 24 passed (35) | tm-view-narrow's 11 |
+|  |  | Firefox, step-bar-narrow after its fix | `t6-firefox-sbn` | Test Files 1 passed (1), Tests 12 passed (12) |  |
+|  |  | firefox-capture, step-focus-recording | `t6-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | record-cost probe, 3G scope | `t6-probe-record` | Test Files 1 passed (1), Tests 4 passed (4) |  |
+| 6b, fix round 1 | 2a03f19 | node, controls | `t6f1-node` | Test Files 1 passed (1), Tests 41 passed (41) |  |
+|  |  | Chromium, restart-rewind | `t6f1-chromium3` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox, restart-rewind | `t6f1-firefox3` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+| 7 | edab006 | RED node, streams | `t7-red` | Test Files 1 failed (1), Tests no tests |  |
+|  |  | GREEN node, 3 files | `t7-green` | Test Files 3 passed (3), Tests 89 passed (89) |  |
+|  |  | node tier | `t7-node` | Test Files 84 passed (84), Tests 1632 passed (1632) |  |
+| 7, fix round 1 | 3d0985c | node, 3 files | `t7f1-green` | Test Files 3 passed (3), Tests 90 passed (90) |  |
+|  |  | node tier | `t7f1-node` | Test Files 84 passed (84), Tests 1633 passed (1633) |  |
+| 8.0 | 21a91b4 | Chromium, 10 files | `t8-0-focus` | Test Files 10 passed (10), Tests 64 passed (64) |  |
+|  |  | Chromium, result-stopped, 3G scope | `t8-0-focus-rs` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | node tier | `t8-0-node` | Test Files 84 passed (84), Tests 1633 passed (1633) |  |
+|  |  | Chromium tier | `t8-0-tier` | Test Files 222 passed (222), Tests 1902 passed \| 2 expected fail (1904) |  |
+|  |  | Firefox, 9 files | `t8-0-firefox` | Test Files 1 failed \| 8 passed (9), Tests 1 failed \| 55 passed (56) | extend-focus-probe case 1, the known Firefox failure |
+|  |  | firefox-capture, step-focus-recording | `t8-0-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | Firefox, result-stopped | `t8-0-firefox-rs` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+| 8.0, fix round 1 | ce8c9e2 | Chromium | `t8-0f1-chromium` | Test Files 2 passed (2), Tests 18 passed (18) |  |
+|  |  | Chromium, result-stopped | `t8-0f1-chromium-rs` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox | `t8-0f1-firefox` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox, result-stopped | `t8-0f1-firefox-rs` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | firefox-capture | `t8-0f1-firefox-capture` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+| 8a1 | 962f152 | RED node, 4 files | `t8-red-node` | Test Files 1 failed \| 3 passed (4), Tests 1 failed \| 76 passed (77) |  |
+|  |  | RED Chromium, worker | `t8-red-worker` | Test Files 1 failed (1), Tests 11 failed \| 20 passed (31) |  |
+|  |  | GREEN Chromium, worker | `t8-browser` | Test Files 1 passed (1), Tests 31 passed (31) |  |
+| 8a2 | b2f5554 | RED Chromium, clif-worker and examples, at the task's base | `t8a2-before-clif-examples` | Test Files 2 failed (2), Tests 8 failed \| 27 passed (35) |  |
+|  |  | RED node, streams and claim | `t8a2-red-node` | Test Files 1 failed \| 1 passed (2), Tests 2 failed \| 35 passed (37) |  |
+|  |  | GREEN node, the same | `t8a2-green-node-streams` | Test Files 2 passed (2), Tests 37 passed (37) |  |
+|  |  | Chromium, 3 files | `t8a2-browser` | Test Files 3 passed (3), Tests 67 passed (67) |  |
+|  |  | Firefox, the same 3 | `t8a2-firefox` | Test Files 3 passed (3), Tests 67 passed (67) |  |
+|  |  | the stop case ×20, Chromium | `t8a2-stop20-chromium` | no summary line; last line: TALLY chromium pass=20 fail=0 |  |
+|  |  | the stop case ×20, Firefox | `t8a2-stop20-firefox` | no summary line; last line: TALLY firefox pass=20 fail=0 |  |
+|  |  | record-cost probe, 3G scope | `t8a2-probe-record` | Test Files 1 passed (1), Tests 4 passed (4) |  |
+|  |  | node tier | `t8a2-node` | Test Files 87 passed (87), Tests 1693 passed (1693) |  |
+| 8a2, fix round 1 | 63e8761 | Chromium, 4 cases | `t8a2-fix1-focused` | Test Files 2 passed (2), Tests 4 passed \| 50 skipped (54) |  |
+|  |  | Chromium, 2 files | `t8a2-fix1-browser` | Test Files 2 passed (2), Tests 54 passed (54) |  |
+|  |  | Firefox, the same 2 | `t8a2-fix1-firefox` | Test Files 2 passed (2), Tests 54 passed (54) |  |
+|  |  | the run-threw case ×20, Chromium | `t8a2-runthrew20-chromium` | no summary line; last line: TALLY chromium pass=20 fail=0 |  |
+|  |  | the run-threw case ×20, Firefox | `t8a2-runthrew20-firefox` | no summary line; last line: TALLY firefox pass=20 fail=0 |  |
+| 8a2, fix round 2 | d689c56 | Chromium | `t8a2-fix2-chromium` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+|  |  | Firefox | `t8a2-fix2-firefox` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+| 8b | 9976bc4 | RED node, share-positions | `t8b-red-node` | Test Files 1 failed (1), Tests 10 failed \| 20 passed (30) |  |
+|  |  | GREEN, the same | `t8b-green-node` | Test Files 1 passed (1), Tests 30 passed (30) |  |
+|  |  | node tier | `t8b-node` | Test Files 87 passed (87), Tests 1694 passed (1694) |  |
+|  |  | Chromium, share-positions, 3G scope | `t8b-browser-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Chromium, share-open-clif and clif-switch-frames | `t8b-browser-clif` | Test Files 1 failed \| 1 passed (2), Tests 1 failed \| 13 passed (14) | clif-switch-frames' `dropStart` case, which Task 8c changed |
+|  |  | Firefox, share-positions | `t8b-firefox-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Firefox, the two clif files | `t8b-firefox-clif` | Test Files 1 failed \| 1 passed (2), Tests 1 failed \| 13 passed (14) | the same case |
+| 8b, fix round 1 | 2ddd43f | node, 5 files | `t8b-fix-focused` | Test Files 5 passed (5), Tests 177 passed (177) |  |
+|  |  | node tier | `t8b-fix-node` | Test Files 87 passed (87), Tests 1699 passed (1699) |  |
+|  |  | Chromium, share-positions, 3G scope | `t8b-fix-browser-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Chromium, share-open-clif and step-controls | `t8b-fix-browser-rest` | Test Files 2 passed (2), Tests 61 passed (61) |  |
+|  |  | Firefox, share-positions | `t8b-fix-firefox-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Firefox, share-open-clif and step-controls | `t8b-fix-firefox-rest` | Test Files 2 passed (2), Tests 60 passed \| 1 skipped (61) |  |
+| 8c | 33879ff | RED, the Chromium tier at the task's base | `t8c-tier-before` | Test Files 11 failed \| 224 passed (235), Tests 26 failed \| 1937 passed \| 2 expected fail \| 7 skipped (1972) |  |
+|  |  | Chromium, 13 files | `t8c-iter1` | Test Files 1 failed \| 12 passed (13), Tests 1 failed \| 159 passed (160) |  |
+|  |  | Chromium, clif-switch-hold alone after its fix | `t8c-iter2` | Test Files 1 passed (1), Tests 3 passed (3) |  |
+|  |  | node tier | `t8-node` | Test Files 87 passed (87), Tests 1699 passed (1699) |  |
+|  |  | Firefox, 17 files | `t8-firefox` | Test Files 1 failed \| 16 passed (17), Tests 1 failed \| 232 passed \| 1 skipped (234) | app's scrollTop case, the known Firefox failure |
+|  |  | firefox-capture, step-focus-recording | `t8c-firefox-capture` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | record-cost probe, Chromium, 3G scope | `t8c-probe-record` | Test Files 1 passed (1), Tests 4 passed (4) |  |
+|  |  | record-cost probe, Firefox, 3G scope | `t8c-probe-record-firefox` | no summary line; last line: 5:44:42 PM [vite] (client) Re-optimizing dependencies because vite config has changed | OOM-killed at the 3G cap, exit 143 |
+|  |  | Chromium tier | `t8-tier` | Test Files 233 passed (233), Tests 1948 passed \| 2 expected fail (1950) |  |
+| 8c, fix round 1 | 8f7c337 | node | `t8c-f1-node` | Test Files 87 passed (87), Tests 1701 passed (1701) |  |
+|  |  | Chromium | `t8c-f1-chromium` | Test Files 6 passed (6), Tests 25 passed (25) |  |
+|  |  | Firefox | `t8c-f1-firefox` | Test Files 6 passed (6), Tests 25 passed (25) |  |
+|  |  | Chromium, share-positions | `t8c-f1-chromium-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Firefox, share-positions | `t8c-f1-firefox-sp` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+| 9 | 4cf69ea | RED node, 4 files | `t9-red` | Test Files 4 failed (4), Tests 8 failed \| 76 passed (84) |  |
+|  |  | node tier | `t9-node` | Test Files 87 passed (87), Tests 1699 passed (1699) |  |
+|  |  | Chromium, 4 files, 3G scope | `t9-browser-focused` | Test Files 4 passed (4), Tests 87 passed (87) |  |
+|  |  | Chromium tier | `t9-tier` | Test Files 233 passed (233), Tests 1947 passed \| 2 expected fail (1949) |  |
+|  |  | node, pages and readout, after the help page's re-wrap | `t9-node-help` | Test Files 2 passed (2), Tests 29 passed (29) |  |
+| 10 | feadc4e, 141c32b | RED, `cargo nextest run -p redextape-core -p redextape-wasm -E 'test(forget) \| test(the_floor)'` | `t10-red` | 14 error[E…] lines, no test ran |  |
+|  |  | GREEN, the same | `t10-green` | 7 tests run: 7 passed, 1524 skipped |  |
+|  |  | `cargo nextest run -p redextape-core -p redextape-wasm` | `t10-pkgs` | 1499 tests run: 1499 passed, 32 skipped |  |
+|  |  | the wasm browser tier, `scripts/check-all.sh --browser-only` | `t10-boundary` | test result: ok. 38 passed; 0 failed |  |
+|  |  | node tier | `t10-node` | Test Files 87 passed (87), Tests 1699 passed (1699) |  |
+| 11 | 8b9e0db | RED node | `t11-red-node` | Test Files 4 failed (4), Tests 12 failed \| 98 passed (110) |  |
+|  |  | RED Chromium, worker | `t11-red-worker` | Test Files 1 failed (1), Tests 1 failed \| 32 skipped (33) |  |
+|  |  | GREEN node, 4 files | `t11-green-node` | Test Files 4 passed (4), Tests 110 passed (110) |  |
+|  |  | Chromium, worker | `t11-green-worker` | Test Files 1 passed (1), Tests 33 passed (33) |  |
+|  |  | Firefox, worker | `t11-green-worker-firefox` | Test Files 1 passed (1), Tests 33 passed (33) |  |
+|  |  | Chromium tier | `t11-tier` | Test Files 234 passed (234), Tests 1955 passed \| 2 expected fail (1957) |  |
+|  |  | node tier | `t11-node` | Test Files 87 passed (87), Tests 1705 passed (1705) |  |
+| 12a | dd749b7, 98bb07e, 8dcdb1f | node tier | `t12-node` | Test Files 87 passed (87), Tests 1705 passed (1705) |  |
+| 12b | 1b83da7, 3d9961b | Chromium, hidden-recording, 3G scope | `t12-browser` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `t12-firefox` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+| 13a | 11d501f | the wasm browser tier, `scripts/check-all.sh --browser-only` | `t13-browser-only` | test result: ok. 39 passed; 0 failed |  |
+|  |  | Chromium, step-cap | `t13-browser` | Test Files 1 passed (1), Tests 4 passed (4) |  |
+|  |  | Firefox, step-cap | `t13-firefox` | Test Files 1 passed (1), Tests 4 passed (4) |  |
+|  |  | Chromium tier | `t13-tier` | Test Files 236 passed (236), Tests 1967 passed \| 2 expected fail (1969) |  |
+|  |  | node tier | `t13-node` | Test Files 88 passed (88), Tests 1707 passed (1707) |  |
+|  |  | Firefox tier | `t13-firefox-tier` | Test Files 12 failed \| 214 passed (226), Tests 44 failed \| 1696 passed \| 2 expected fail \| 17 skipped (1759) | the same 44 fail alone and at the task's base (next rows) |
+|  |  | Firefox, the 12 failing files alone | `t13-firefox-alone` | Test Files 12 failed (12), Tests 44 failed \| 212 passed \| 3 skipped (259) |  |
+|  |  | Firefox, the same files at the task's base, in `$S` | `t13-firefox-base` | Test Files 12 failed (12), Tests 44 failed \| 212 passed \| 3 skipped (259) |  |
+| 13b | 38e2a64 | Chromium, step-cap and worker | `t13b-browser` | Test Files 2 passed (2), Tests 42 passed (42) |  |
+|  |  | Firefox, the same | `t13b-firefox` | Test Files 2 passed (2), Tests 42 passed (42) |  |
+|  |  | node tier | `t13b-node` | Test Files 88 passed (88), Tests 1707 passed (1707) |  |
+| 13c | c8f5dca | Chromium, step-cap | `t13c-browser` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+|  |  | Firefox, step-cap | `t13c-firefox` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+|  |  | node tier | `t13c-node` | Test Files 88 passed (88), Tests 1707 passed (1707) |  |
+| 13c, fix round 1 | 2dd6696 | Chromium, 4 files | `t13c-fix1-browser` | Test Files 4 passed (4), Tests 31 passed (31) |  |
+|  |  | Firefox, the same 4 | `t13c-fix1-firefox` | Test Files 4 passed (4), Tests 31 passed (31) |  |
+|  |  | node tier | `t13c-fix1-node` | Test Files 88 passed (88), Tests 1707 passed (1707) |  |
+| fix (a) | ef42394, 8f9597d, 85fa780 | `cargo nextest run -p redextape-wasm --no-fail-fast` | `fix-a-g1-nextest` | 151 tests run: 151 passed, 0 skipped |  |
+|  |  | `cargo nextest run -p redextape-core -p redextape-wasm --no-fail-fast` | `fix-a-g2-nextest` | 1499 tests run: 1499 passed, 32 skipped |  |
+|  |  | the same, third batch | `fix-a-g3-nextest` | 1499 tests run: 1499 passed, 32 skipped |  |
+|  |  | node tier | `fix-a-g3-node` | Test Files 88 passed (88), Tests 1707 passed (1707) |  |
+| fix (b) | 936dd12 to 5b2a5e9 | RED node, share-positions, row 215 | `fix-b-215-red` | Test Files 1 failed (1), Tests 1 failed \| 31 passed (32) |  |
+|  |  | GREEN, the same | `fix-b-215-green` | Test Files 1 passed (1), Tests 32 passed (32) |  |
+|  |  | node tier | `fix-b-215-node` | Test Files 88 passed (88), Tests 1708 passed (1708) |  |
+|  |  | RED node, 3 files, row 203 | `fix-b-203-red` | Test Files 1 failed \| 2 passed (3), Tests 1 failed \| 124 passed (125) |  |
+|  |  | GREEN, share-positions | `fix-b-203-green` | Test Files 1 passed (1), Tests 33 passed (33) |  |
+|  |  | node tier | `fix-b-g2-node` | Test Files 88 passed (88), Tests 1713 passed (1713) |  |
+|  |  | node, streams | `fix-b-g3-focused2` | Test Files 1 passed (1), Tests 38 passed (38) |  |
+|  |  | node tier | `fix-b-g3-node` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+| fix (c1) | d00cc64 to aec3f5d | node tier | `fix-c1-node-e` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+|  |  | Chromium, worker | `fix-c1-worker-chr-e` | Test Files 1 passed (1), Tests 34 passed (34) |  |
+|  |  | Firefox, worker | `fix-c1-worker-ff-e` | Test Files 1 passed (1), Tests 34 passed (34) |  |
+|  |  | Chromium, clif-worker | `fix-c1-clifworker-chr-c` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+|  |  | Firefox, clif-worker | `fix-c1-clifworker-ff-c` | Test Files 1 passed (1), Tests 22 passed (22) |  |
+|  |  | Chromium, examples, 3G scope | `fix-c1-examples-chr-c` | Test Files 1 passed (1), Tests 14 passed (14) |  |
+|  |  | Firefox, examples, 3G scope | `fix-c1-examples-ff-c` | Test Files 1 passed (1), Tests 14 passed (14) |  |
+|  |  | Chromium, the 7 `clifFilled` callers | `fix-c1-clifcallers-chr-c` | Test Files 7 passed (7), Tests 39 passed (39) |  |
+|  |  | Chromium, 5 files | `fix-c1-five-chr-d` | Test Files 5 passed (5), Tests 106 passed (106) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-c1-hidden-chr-d` | Test Files 1 passed (1), Tests 8 passed (8) |  |
+|  |  | Firefox, worker and mc-worker | `fix-c1-ff-d` | Test Files 2 passed (2), Tests 42 passed (42) |  |
+| fix (c2a) | 25e918a to 20dfa3d | node tier | `fix-c2a-node-c` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+|  |  | Chromium, step-controls and step-focus-recording | `fix-c2a-sc-chr-1` | Test Files 2 passed (2), Tests 60 passed (60) |  |
+|  |  | Firefox, step-controls | `fix-c2a-sc-ff-1` | Test Files 1 passed (1), Tests 52 passed \| 1 skipped (53) |  |
+|  |  | firefox-capture, step-focus-recording | `fix-c2a-sfr-ff-1` | Test Files 1 passed (1), Tests 7 passed (7) |  |
+|  |  | Chromium, 4 files | `fix-c2a-b-chr` | Test Files 4 passed (4), Tests 31 passed (31) |  |
+|  |  | Firefox, the same 4 | `fix-c2a-b-ff` | Test Files 4 passed (4), Tests 31 passed (31) |  |
+|  |  | Chromium, app | `fix-c2a-c-app-chr` | Test Files 1 passed (1), Tests 47 passed (47) |  |
+|  |  | Firefox, app | `fix-c2a-c-app-ff` | Test Files 1 failed (1), Tests 1 failed \| 46 passed (47) | app's scrollTop case, the known Firefox failure |
+|  |  | Chromium, link-hold and rxm-app | `fix-c2a-c-lr-chr` | Test Files 2 passed (2), Tests 21 passed (21) |  |
+|  |  | Firefox, link-hold and rxm-app | `fix-c2a-c-lr-ff` | Test Files 2 passed (2), Tests 21 passed (21) |  |
+| fix (c2a), round 1 | 9dd37cc | RED, park with a 300 ms wait, at the round's base | `fix-c2a-r1-red` | Test Files 1 failed (1), Tests 3 failed \| 6 passed (9) |  |
+|  |  | GREEN, the same wait after the fix | `fix-c2a-r1-green` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | node tier | `fix-c2a-node-r1b` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+|  |  | Chromium, link-hold and step-controls | `fix-c2a-r1-chr` | Test Files 2 passed (2), Tests 62 passed (62) |  |
+|  |  | Firefox, the same | `fix-c2a-r1-ff` | Test Files 2 passed (2), Tests 61 passed \| 1 skipped (62) |  |
+|  |  | link-hold ×20, Chromium | `fix-c2a-r1-rep-chr` | 20 runs: Tests 9 passed (9) ×20 |  |
+|  |  | link-hold ×20, Firefox | `fix-c2a-r1-rep-ff` | 20 runs: Tests 9 passed (9) ×20 |  |
+|  |  | link-hold ×5 under `CPUQuota=50%`, Chromium | `fix-c2a-r1-q50-chr` | 5 runs: Tests 9 passed (9) ×5 |  |
+|  |  | link-hold ×5 under `CPUQuota=50%`, Firefox | `fix-c2a-r1-q50-ff` | 5 runs: Tests 9 passed (9) ×5 |  |
+|  |  | Chromium, app | `fix-c2a-r1-app-chr-2` | Test Files 1 passed (1), Tests 47 passed (47) |  |
+|  |  | Firefox, app | `fix-c2a-r1-app-ff-5` | Test Files 1 failed (1), Tests 1 failed \| 46 passed (47) | app's scrollTop case, the known Firefox failure |
+| fix (c2b) | e65f486 to 20138d3 | node tier | `fix-c2b-node-d` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+|  |  | Chromium | `fix-c2b-a-chr` | Test Files 3 passed (3), Tests 21 passed (21) |  |
+|  |  | Chromium | `fix-c2b-b-chr` | Test Files 5 passed (5), Tests 33 passed (33) |  |
+|  |  | Firefox | `fix-c2b-b-ff` | Test Files 4 passed (4), Tests 26 passed (26) |  |
+|  |  | Chromium | `fix-c2b-c-chr` | Test Files 3 passed (3), Tests 21 passed (21) |  |
+|  |  | Firefox | `fix-c2b-c-ff` | Test Files 3 passed (3), Tests 21 passed (21) |  |
+|  |  | Chromium, app | `fix-c2b-app-chr` | Test Files 1 passed (1), Tests 47 passed (47) |  |
+|  |  | Firefox, app | `fix-c2b-app-ff` | Test Files 1 failed (1), Tests 1 failed \| 46 passed (47) | app's scrollTop case, the known Firefox failure |
+|  |  | Chromium, clif files | `fix-c2b-clif-chr` | Test Files 1 failed \| 6 passed (7), Tests 1 failed \| 29 passed (30) | clif-app-fill-threw's row 215 case, dropped after (the fix-c2b-s215 rows of the sabotage table) |
+|  |  | Firefox, clif files | `fix-c2b-clif-ff` | Test Files 7 passed (7), Tests 29 passed (29) |  |
+|  |  | Chromium, clif files | `fix-c2b-clif2-chr` | Test Files 7 passed (7), Tests 29 passed (29) |  |
+|  |  | Chromium, examples | `fix-c2b-examples-chr` | Test Files 1 passed (1), Tests 14 passed (14) |  |
+|  |  | Firefox, examples | `fix-c2b-examples-ff` | Test Files 1 passed (1), Tests 14 passed (14) |  |
+|  |  | Chromium, clif-app-fill-threw | `fix-c2b-fill-threw-chr` | Test Files 1 passed (1), Tests 2 passed (2) |  |
+|  |  | Chromium, clif-app-threw | `fix-c2b-threw-chr` | Test Files 2 passed (2), Tests 3 passed (3) |  |
+|  |  | Chromium, hidden-recording | `fix-c2b-hr-chr` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | Firefox, hidden-recording | `fix-c2b-hr-ff` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | Chromium, hidden-recording | `fix-c2b-hr2-chr` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | Firefox, hidden-recording | `fix-c2b-hr2-ff` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+| fix (c2b), round 1 | 3f29e98 | Chromium, clif-app-threw, clif-app-fill-threw and step-cap | `fix-c2b-r1-chr` | Test Files 3 passed (3), Tests 16 passed (16) |  |
+|  |  | Firefox, the same 3 | `fix-c2b-r1-ff` | Test Files 3 passed (3), Tests 16 passed (16) |  |
+|  |  | node tier | `fix-c2b-node-r1` | Test Files 88 passed (88), Tests 1714 passed (1714) |  |
+| docs task | 7803c13, 8b99464, ca14bfa; 7b0b977, 7493628, 3d4b9a8 | `scripts/check-doc-figures.sh` | `docs-task-figures-final` | no summary line; last line: check-doc-figures: 45 documented figures match the tree. |  |
+|  |  | `scripts/check-citations.sh` | `docs-task-citations-final` | no summary line; last line: no file:line citations in tracked source: 1176 files scanned, 0 violations, 3 escape-hatch… |  |
+|  |  | `scripts/check-doc-figures.sh`, round 1 | `docs-task-figures-fix1-final` | no summary line; last line: check-doc-figures: 45 documented figures match the tree. |  |
+|  |  | `scripts/check-citations.sh`, round 1 | `docs-task-citations-fix1-final` | no summary line; last line: no file:line citations in tracked source: 1176 files scanned, 0 violations, 3 escape-hatch… |  |
+| rebase | 3d4b9a8 | node tier | `rebase-node` | Test Files 89 passed (89), Tests 1745 passed (1745) |  |
+|  |  | Chromium, the files the conflicts touched | `rebase-chromium-list` | Test Files 3 failed \| 29 passed (32), Tests 324 passed \| 78 skipped (402) | 3 files failed to load while vite re-optimised its dependencies; they passed again (next row) |
+|  |  | Chromium, those that failed, again | `rebase-chromium-rerun-3` | Test Files 3 passed (3), Tests 78 passed (78) |  |
+|  |  | Firefox, the list | `rebase-firefox-list-2` | Test Files 3 failed \| 28 passed (31), Tests 4 failed \| 389 passed \| 6 skipped (399) | app's scrollTop case, lambda-body and tm-follow-clamp ×2, the same 4 at b2db188 (two rows down) |
+|  |  | Firefox, those that failed, again | `rebase-firefox-rerun-3` | Test Files 3 failed (3), Tests 4 failed \| 89 passed (93) | the same 4 |
+|  |  | Firefox, the same at b2db188, in `$S` | `rebase-firefox-pre-rebase-3` | Test Files 3 failed (3), Tests 4 failed \| 89 passed (93) | the same 4 |
+|  |  | Chromium, hidden-recording, 3G scope | `rebase-chromium-hidden-recording` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `rebase-firefox-hidden-recording` | Test Files 1 passed (1), Tests 9 passed (9) |  |
+|  |  | Chromium, examples, 3G scope | `rebase-chromium-examples` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+|  |  | Firefox, examples, 3G scope | `rebase-firefox-examples` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+| fix (d) | 614bb3c, f4ba772 | RED node | `fix-d-red-node` | Test Files 2 failed (2), Tests 2 failed \| 69 passed (71) |  |
+|  |  | RED Chromium, `-t 'keeps its step 0'` | `fix-d-red-browser2` | Test Files 1 failed (1), Tests 2 failed \| 8 skipped (10) |  |
+|  |  | node tier | `fix-d-node` | Test Files 89 passed (89), Tests 1746 passed (1746) |  |
+|  |  | GREEN Chromium, the two cases | `fix-d-green-focused` | Test Files 1 passed (1), Tests 2 passed \| 8 skipped (10) |  |
+|  |  | Chromium, step-controls | `fix-d-step-controls-chromium` | Test Files 1 passed (1), Tests 53 passed (53) |  |
+|  |  | Firefox, step-controls | `fix-d-step-controls-firefox` | Test Files 1 passed (1), Tests 52 passed \| 1 skipped (53) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-d-hidden-recording-chromium` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `fix-d-hidden-recording-firefox` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Chromium, examples alone | `fix-d-examples-chromium` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+|  |  | Chromium tier without hidden-recording and examples | `fix-d-browser-tier` | Test Files 4 failed \| 235 passed (239), Tests 2017 passed \| 2 expected fail \| 10 skipped (2029) | 4 files failed at import or load and passed alone (next row) |
+|  |  | the 4 that failed there, alone, one tab | `fix-d-browser-tier-rerun` | Test Files 4 passed (4), Tests 13 passed (13) |  |
+| fix (d), round 1 | e186d41, e1d093f | RED node, at f4ba772 | `fix-d-r1-red-node` | Test Files 2 failed (2), Tests 3 failed \| 71 passed (74) |  |
+|  |  | node tier | `fix-d-r1-node` | Test Files 89 passed (89), Tests 1749 passed (1749) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-d-r1-hidden-recording-chromium` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `fix-d-r1-hidden-recording-firefox` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Chromium, step-controls | `fix-d-r1-step-controls-chromium` | Test Files 1 passed (1), Tests 53 passed (53) |  |
+|  |  | Firefox, step-controls | `fix-d-r1-step-controls-firefox` | Test Files 1 passed (1), Tests 52 passed \| 1 skipped (53) |  |
+|  |  | Chromium tier without hidden-recording and examples | `fix-d-r1-browser-tier` | Test Files 239 passed (239), Tests 2030 passed \| 2 expected fail (2032) |  |
+| fix (d), round 2 | d329071, 240c0e8 | RED node, at e1d093f | `fix-d-r2-red-node` | Test Files 2 failed (2), Tests 3 failed \| 71 passed (74) |  |
+|  |  | RED Chromium, at e1d093f | `fix-d-r2-red-browser` | Test Files 1 failed (1), Tests 1 failed \| 1 passed \| 8 skipped (10) |  |
+|  |  | node tier | `fix-d-r2-node` | Test Files 89 passed (89), Tests 1749 passed (1749) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-d-r2-hidden-recording-chromium` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `fix-d-r2-hidden-recording-firefox` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Chromium, step-controls | `fix-d-r2-step-controls-chromium` | Test Files 1 passed (1), Tests 53 passed (53) |  |
+|  |  | Firefox, step-controls | `fix-d-r2-step-controls-firefox` | Test Files 1 passed (1), Tests 52 passed \| 1 skipped (53) |  |
+|  |  | Chromium tier without hidden-recording and examples | `fix-d-r2-browser-tier` | Test Files 239 passed (239), Tests 2030 passed \| 2 expected fail (2032) |  |
+| fix wave, part 1 | c04a447, 70bb3c9, c6cbba7, dbf8c11 | RED node, the engine's run-pause case, at `a054b43` | `fix-wave-1-red-streams` | Test Files 1 failed (1), Tests 1 failed \| 40 passed (41) |  |
+|  |  | node streams, the engine changed | `fix-wave-1-green-streams-1` | Test Files 1 failed (1), Tests 8 failed \| 33 passed (41) | the 8 existing `run` cases, which no head followed, before they paced as the page does (`h.pace`) |
+|  |  | the same, 6 of the 8 paced | `fix-wave-1-green-streams-2` | Test Files 1 failed (1), Tests 2 failed \| 39 passed (41) | the 2 not yet paced |
+|  |  | GREEN node streams | `fix-wave-1-green-streams-3` | Test Files 1 passed (1), Tests 41 passed (41) |  |
+|  |  | RED node, the page's head reports (`replies`, `sessions`) | `fix-wave-1-red-page` | Test Files 2 failed (2), Tests 3 failed \| 90 passed (93) |  |
+|  |  | GREEN the same | `fix-wave-1-green-page` | Test Files 3 passed (3), Tests 134 passed (134) |  |
+|  |  | RED Chromium, the held-head case, in `$S` at `240c0e8` with the new test file | `fix-wave-1-red-hr-base` | Test Files 1 failed (1), Tests 1 failed \| 1 passed \| 10 skipped (12) |  |
+|  |  | Chromium, the held-head case | `fix-wave-1-green-hr-held` | no summary line; last line: RUN v4.1.12 /home/davey/temp/redextape-hidden-recording-b/web | no test result in the log; the case passes in the hidden-recording runs below |
+|  |  | RED Chromium, the hidden-tab case, in `$S` with the engine change alone | `fix-wave-1-red-hr-engine-only` | Test Files 1 failed (1), Tests 1 failed \| 1 passed \| 10 skipped (12) | the run stalls at its start, waiting for a head no frame posts |
+|  |  | GREEN Chromium, the hidden-tab case | `fix-wave-1-green-hr-new` | Test Files 1 passed (1), Tests 2 passed \| 10 skipped (12) |  |
+|  |  | RED node, the rxm rows (lens A M1) | `fix-wave-1-red-results` | Test Files 1 failed (1), Tests 1 failed \| 28 passed (29) |  |
+|  |  | GREEN the same | `fix-wave-1-green-results` | Test Files 3 passed (3), Tests 78 passed (78) |  |
+|  |  | RED node, the link notice (lens A M2) | `fix-wave-1-red-share-positions` | Test Files 1 failed (1), Tests 1 failed \| 33 passed (34) |  |
+|  |  | GREEN the same | `fix-wave-1-green-share-positions` | Test Files 1 passed (1), Tests 34 passed (34) |  |
+|  |  | RED node, a result reply's rxm cap, against `c04a447`'s `replies.ts` | `fix-wave-1-red-replies-rxmcapped` | Test Files 1 failed (1), Tests 1 failed \| 39 skipped (40) |  |
+|  |  | GREEN the same | `fix-wave-1-green-replies-rxmcapped` | Test Files 1 passed (1), Tests 40 passed (40) |  |
+|  |  | node tier | `fix-wave-1-node-final` | Test Files 89 passed (89), Tests 1754 passed (1754) |  |
+|  |  | `pnpm run typecheck` | `fix-wave-1-typecheck` | test result: ok. 23 passed; 0 failed; test result: ok. 8 passed; 0 failed; test result: ok. 9 passed; 0 failed; test result: ok. 5 passed; 0 failed |  |
+|  |  | `pnpm exec biome ci src tests` | `fix-wave-1-biome-final` | no summary line; last line: Checked 498 files in 86ms. No fixes applied. |  |
+|  |  | Chromium tier but hidden-recording, examples and result-stopped | `fix-wave-1-chromium-tier` | Test Files 1 failed \| 235 passed (236), Tests 2 failed \| 1992 passed \| 2 expected fail (1996) | worker.test.ts's 2 cases whose premises the pacing changed; adapted, then green alone in both browsers (rows below) |
+|  |  | Chromium, worker.test.ts, 3G scope | `fix-wave-1-chromium-worker` | Test Files 1 failed (1), Tests 2 failed \| 32 passed (34) | the same 2 cases, before they were adapted |
+|  |  | Firefox, worker.test.ts, 3G scope | `fix-wave-1-firefox-worker` | Test Files 1 failed (1), Tests 2 failed \| 32 passed (34) | the same 2 cases, before they were adapted |
+|  |  | Chromium, worker.test.ts, 3G scope, adapted | `fix-wave-1-chromium-worker-2` | Test Files 1 passed (1), Tests 34 passed (34) |  |
+|  |  | Firefox, worker.test.ts, 3G scope, adapted | `fix-wave-1-firefox-worker-2` | Test Files 1 passed (1), Tests 34 passed (34) |  |
+|  |  | Chromium, clif-worker, step-cap, share-positions and step-to-end | `fix-wave-1-chromium-focused` | Test Files 4 passed (4), Tests 43 passed (43) |  |
+|  |  | Firefox, clif-worker, step-cap and share-positions | `fix-wave-1-firefox-focused` | Test Files 3 passed (3), Tests 42 passed (42) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-wave-1-chromium-hidden-recording` | Test Files 1 passed (1), Tests 12 passed (12) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `fix-wave-1-firefox-hidden-recording` | Test Files 1 passed (1), Tests 12 passed (12) |  |
+|  |  | Chromium, examples, 3G scope | `fix-wave-1-chromium-examples` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+|  |  | Firefox, examples, 3G scope | `fix-wave-1-firefox-examples` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+|  |  | Chromium, result-stopped, 3G scope | `fix-wave-1-chromium-result-stopped` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | lens A's backlog probe again, 2x and 4x, in `$S` at `c6cbba7` | `fix-wave-1-backlog-probe` | Test Files 1 passed (1), Tests 1 passed (1) |  |
+| fix wave, part 2 | 0853233, 397f886, cef6d72, ab8d99f, 361e704, b16d8aa | RED node, the rxm rows (item 13(a)) | `fix-wave-2-red-replies` | Test Files 1 failed (1), Tests 2 failed \| 39 skipped (41) |  |
+|  |  | GREEN results, replies, readout and result-mark | `fix-wave-2-green-rows` | Test Files 4 passed (4), Tests 84 passed (84) |  |
+|  |  | node streams.test.ts | `fix-wave-2-node-streams` | Test Files 1 passed (1), Tests 41 passed (41) |  |
+|  |  | node tier | `fix-wave-2-node-tier` | Test Files 89 passed (89), Tests 1755 passed (1755) |  |
+|  |  | `pnpm run typecheck` | `fix-wave-2-typecheck` | test result: ok. 23 passed; 0 failed; test result: ok. 8 passed; 0 failed; test result: ok. 9 passed; 0 failed; test result: ok. 5 passed; 0 failed |  |
+|  |  | `pnpm exec biome ci src tests` | `fix-wave-2-biome` | no summary line; last line: Checked 498 files in 73ms. No fixes applied. |  |
+|  |  | results, replies, readout and result-mark after `b16d8aa` | `fix-wave-2-node-rows-final` | Test Files 4 passed (4), Tests 84 passed (84) |  |
+|  |  | `scripts/check-doc-figures.sh` | `fix-wave-2-doc-figures` | no summary line; last line: check-doc-figures: 45 documented figures match the tree. |  |
+|  |  | `scripts/check-citations.sh` | `fix-wave-2-citations` | no summary line; last line: no file:line citations in tracked source: 1184 files scanned, 0 violations, 3 escape-hatch… |  |
+|  |  | Chromium, step-cap, restart-rewind, step-bar and session-memory | `fix-wave-2-chromium-focused` | Test Files 4 passed (4), Tests 34 passed (34) |  |
+|  |  | Firefox, the same four | `fix-wave-2-firefox-focused` | Test Files 4 passed (4), Tests 32 passed \| 2 skipped (34) |  |
+|  |  | Chromium, hidden-recording, 3G scope | `fix-wave-2-chromium-hidden-recording` | no summary line; last line: RUN v4.1.12 /home/davey/temp/redextape-hidden-recording-b/web | exit 143: the 3G scope's OOM killer stopped it at 18 s (the journal); run again (next row) |
+|  |  | Chromium, hidden-recording, 3G scope, again | `fix-wave-2-chromium-hidden-recording-2` | Test Files 1 passed (1), Tests 12 passed (12) |  |
+|  |  | Firefox, hidden-recording, 3G scope | `fix-wave-2-firefox-hidden-recording` | Test Files 1 passed (1), Tests 12 passed (12) |  |
+|  |  | Chromium, examples, 3G scope | `fix-wave-2-chromium-examples` | Test Files 1 passed (1), Tests 16 passed (16) |  |
+|  |  | Chromium, result-stopped, 3G scope | `fix-wave-2-chromium-result-stopped` | Test Files 1 passed (1), Tests 10 passed (10) |  |
+|  |  | Chromium tier but hidden-recording, examples and result-stopped, 238 files named | `fix-wave-2-chromium-tier` | Test Files 238 passed (238), Tests 2000 passed \| 2 expected fail (2002) |  |
+|  |  | the node probe of `History`, `$R/scripts/pr-b/fw2-history-probe.mjs` | `fix-wave-2-history-probe` | no summary line; last line: exit 0 |  |
+| whole-branch review, lens A | 240c0e8 | the backlog probe at 1x, in `$S` | `wbr-code-backlog-probe` | no summary line; last line: EXIT=143 | its 1x result line printed before the run ended at `EXIT=143` |
+|  |  | a first run at 2x | `wbr-code-backlog-probe-2` | no summary line; last line: EXIT=143 | ended at `EXIT=143` before its result; lens A's report names the next row for 2x and 4x |
+|  |  | the backlog probe at 2x and 4x, in `$S` | `wbr-code-backlog-probe-3` | Test Files 1 passed (1), Tests 1 passed (1) |  |
+| the re-review's doc minors | de10995 | `scripts/check-doc-figures.sh` | `closing-0-doc-figures` | no summary line; last line: check-doc-figures: 45 documented figures match the tree. |  |
+|  |  | `scripts/check-citations.sh` | `closing-0-citations` | no summary line; last line: no file:line citations in tracked source: 1184 files scanned, 0 violations, 3 escape-hatch… |  |
+
+**The sabotages.** Each was made in `$S=~/temp/redextape-hidden-recording-b-sab` with its file saved to `$R/sab/` first,
+then restored from that copy and compared by `cmp` with the copy and with `git -C $S show HEAD:<path>`; the task
+reports, copied to `$R/sdd-pr-b/`, record both `cmp`s equal and `git -C $S status --porcelain` empty after each. Lens
+B's SC1′, `wbr-tests-sc1-nopause`, is the one made elsewhere: in its own worktree at `240c0e8`,
+`~/temp/redextape-pr-b-wbr-tests`, with the copy in its session's scratchpad, restored and compared by `cmp` the same
+way (`wbr-tests-report.md`). A row is a sabotage log, named by its log, since the labels repeat across tasks: F1, S1,
+T1, R1, L1, U1, E3 and E12 each name different sabotages in different tasks. The change is the report's, and a SHA in a
+change or a note is from before the rebase, as the report gave it; the result and the failed tests are read off the log,
+a cell of more than three failed tests counts them by file, and a long test name is cut. `t1-sab.log` holds R1 and R2,
+and `t5-sab.log` holds S1. A run again on a later commit is a row of its own; the old test form run under the same
+sabotage is in its row's note. 224 rows: 211 failed a test and 13 failed none, each with the report's reason:
+`t8c-sab-E3`, `t13c-sab-R4`, `t13c-sab-R4b`, `t13c-sab-R4c`, `fix-c1-sab-80`, `fix-c1-sab-fill-examples`,
+`fix-c1-sab-fill-clifshown`, `fix-c2b-tmw-new`, `fix-c2b-tmw2-new`, `fix-c2b-tmw3-new`, `fix-c2b-tmw1-final`,
+`fix-c2b-s215c-new`, `fix-c2b-s215d-new`. Beside them, 16 runs with no sabotage as baselines or controls, 18 summary or
+joined logs, and 12 companions (old forms, a first attempt, a probe): the 269 sabotage logs in `$L`, each named once in
+`$E/sabotages.tsv`. Task 13 carries the 10 claims `$L/t8-to-t13.log` moved from Task 8 to the capped worker, with W2 and
+L2's browser half (`t13b-sab-W2-extend-posts-result`, `t13b-sab-L2-past-cap-reads-ended`).
+
+| sabotage, by its log | change | result | failed | note |
+|---|---|---|---|---|
+| `t1-sab` (R1) | session.rs `rxm_compile_capped` answers true for any cap (`matches!(leg.end, RxmEnd::Capped(_))`) | 3 tests run: 2 passed, 1 failed, 144 skipped | wasm › “a_step_capped_rxm_compile_says_so_and_no_other_cap_does” |  |
+| `t1-sab` (R2) | session.rs `tm_compile_capped` answers `Ok(false)` always | 3 tests run: 2 passed, 1 failed, 144 skipped | wasm › “a_capped_tm_compile_says_so” |  |
+| `t2-sab-N1` | head-report.ts posts every leg at every frame (`false &&` in the compare) | Tests 3 failed \| 2 passed (5) | head-report › “none without a change”; head-report › “one on a change of `shown` alone”; head-report › “a held leg posts none, and posts on its first frame after the hold” |  |
+| `t2-sab-N2` | head-report.ts compares without `shown` | Tests 1 failed \| 4 passed (5) | head-report › “one on a change of `shown` alone” |  |
+| `t2-sab-N3` | head-report.ts posts a held leg (`if (h.held) continue` removed) | Tests 1 failed \| 4 passed (5) | head-report › “a held leg posts none, and posts on its first frame after the hold” |  |
+| `t2-sab-N4` | head-report.ts records a held leg's state without posting it | Tests 1 failed \| 4 passed (5) | head-report › “a held leg posts none, and posts on its first frame after the hold” |  |
+| `t2-sab-N5` | head-report.ts compares without `epoch` | Tests 2 failed \| 3 passed (5) | head-report › “a new epoch at the same step posts”; head-report › “a held leg posts none, and posts on its first frame after the hold” |  |
+| `t2-sab-N6` | the session client's `head` posts while a run is awaited | Tests 1 failed \| 24 passed (25) | session-client › “posts a head under the live generation, and none before the first build or…” |  |
+| `t2-sab-N7` | head-report.ts asks a frame per report (`if (asked) return` removed) | Tests 2 failed \| 3 passed (5) | head-report › “one head per leg per frame, however many reports”; head-report › “none without a change” |  |
+| `t3-sab-H1` | history.ts `forward()` at the frontier sets following | Tests 2 failed \| 30 passed (32) | history › “▶ at the frontier owes one step: a chunk of 256 frames moves the head one frame”; history › “forward at the frontier does not follow” |  |
+| `t3-sab-H2` | history.ts `back` leaves the owed step | Tests 2 failed \| 30 passed (32) | history › “a head moved back after ▶ is not moved by the chunk, though stepped onto the…”; history › “◀ drops an owed step” |  |
+| `t3-sab-Y1` | player.ts stops at a `null` frontier | Tests 1 failed \| 10 passed (11) | player › “holds at a frontier whose `done` is null, still playing, and steps on when a…” |  |
+| `t3-sab-C1` | controls.ts reads `waiting` as `recording` was | Tests 1 failed \| 32 passed (33) | controls › “is waiting at the newest kept frame of a run still recording, and nowhere else” |  |
+| `t3-sab-B1` | step-controls.ts: ↺ waits on `waiting` | Tests 3 failed \| 54 passed (57) | step-controls › “↺ pressed by click, when its rewind empties the ring, waits with the focus…”; step-controls › “↺ pressed by Enter, when its rewind empties the ring, waits with the focus…”; step-controls › “↺ waits on `rewinding`, keeping the focus, and hands it on with `waiting` alone” |  |
+| `t3-fix1-sab-P1` | player.ts keeps `rest` at the hold (`carries.set(leg, rest)`) | Tests 1 failed \| 10 passed (11) | player › “holds at a frontier whose `done` is null, still playing, and steps on when a…” |  |
+| `t3-fix1-sab-T1` | transport.ts `forward` without `leg.done === null \|\|` | Tests 1 failed \| 30 passed (31) | sessions › “▶ at the newest step of a run still recording owes one step and asks for…” |  |
+| `t3-fix1-sab-T2` | transport.ts `play` without its `follow(false)` line | Tests 1 failed \| 30 passed (31) | sessions › “⏭ then ⏵, then a chunk: the head stays where ⏵ found it” |  |
+| `t4a-sab-T4` | session-worker.ts: the `stop` arm returns at once | Tests 1 failed \| 1 passed \| 26 skipped (28) | worker › “a `stop` ends a TM run of `EXAMPLE` short of its cap” |  |
+| `t4a-sab-A1` | session-worker.ts `onRun` ignores the epoch | Tests 1 failed \| 1 passed \| 26 skipped (28) | worker › “a `run` of a stale epoch posts nothing, where one of the leg’s epoch records on…” |  |
+| `t4a-sab-A2` | session-worker.ts `onStop` ignores the epoch | Tests 1 failed \| 1 passed \| 26 skipped (28) | worker › “a `stop` ends a TM run of `EXAMPLE` short of its cap” |  |
+| `t4a-fix1-sab-R1` | session-worker.ts `onRewind` posts no result | Tests 1 failed \| 2 passed \| 26 skipped (29) | worker › “a `run` during a rewind’s fill records the leg on to its end, and a `result`…” |  |
+| `t4-sab-T1` | transport.ts `endRun` posts no `stop` | Tests 5 failed \| 41 passed (46) | sessions ×5 |  |
+| `t4-sab-T2` | ⏭'s name stays `to the end` while it runs | Tests 11 failed \| 45 passed (56) | step-controls ×10, step-to-end ×1 |  |
+| `t4-sab-T3` | `pushFrames` leaves `running` at a `done` | Tests 2 failed \| 30 passed (32) | replies › “a frames reply with a `done` of ended ends the run and its following”; replies › “a frames reply with a `done` of capped ends the run and its following” |  |
+| `t4-sab-T5` | ▶ leaves ⏵ playing (no `pause` in `forward`) | Tests 1 failed \| 45 passed (46) | sessions › “▶ (forward) on a playing leg leaves it playing: false” |  |
+| `t4-sab-U1` | ↺'s seek branch skips `endRun` | Tests 1 failed \| 45 passed (46) | sessions › “↺ during a run with step 0 kept posts a stop, ends the run and seeks to step 0” |  |
+| `t4-sab-P3b` | ▶'s held-ring guard put back | Tests 1 failed \| 45 passed (46) | sessions › “▶ at the newest step of a recording not ended owes the step and posts nothing” |  |
+| `t4b-fix1-sab-G1` | replies.ts `takeHeld` without its guard (`if (leg.runAfterHold) {`) | Tests 1 failed \| 32 passed (33) | replies › “the hold's end during a compile drops a waiting ⏭'s run and posts nothing” |  |
+| `t5-sab` | S1: session-worker.ts: the `run` arm returns at once (`if (req.gen >= 0) return`), 8 files | Tests 17 failed \| 78 passed (95) | app ×1, clif-app-threw ×1, clif-app ×1, clif-switch-frames ×1, clif-switch-hold ×3, restart-rewind ×7, rxm-app ×1, step-focus-recording ×2 |  |
+| `t5-sab-S1b` | session-worker.ts posts the result before the fills (a `queueMicrotask` in `recordBuild`'s `compiled`) | Tests 7 failed \| 4 passed (11) | restart-rewind ×7 |  |
+| `t5f-sab-A` | transport.ts `toNewest`: a press on a running ⏭ does nothing, with the fixture's new live check also removed | Tests 6 failed \| 59 passed (74) | clif-app ×1, clif-switch-frames ×1, clif-switch-hold ×2, restart-rewind ×2 | did not fire in app "records further once the TM leg spends its history budget…", whose run ends inside the stop wait; the live check went into `runPast` (t5f-sab-B) |
+| `t5f-sab-A-rr` | t5f-sab-A, `restart-rewind` alone in one tab | Tests 6 failed \| 4 passed (10) | restart-rewind ×6 |  |
+| `t5f-sab-B` | the same press sabotage with the live check in place: all five reviewed sites fail | Tests 11 failed \| 62 passed (74) | app ×1, clif-app ×1, clif-switch-frames ×1, clif-switch-hold ×2, restart-rewind ×6 |  |
+| `t6a-sab-S1` | sessions.ts `rewindLeg` sets `leg.total = null` | Tests 1 failed \| 81 passed (82) | sessions › “`rewindLeg` and `holdClifLeg` keep `total` and `totalCapped`” |  |
+| `t6a-sab-S2` | replies.ts: the `compiled` arm sets `totalCapped = false` | Tests 1 failed \| 81 passed (82) | replies › “on TM and rxm from the reply, a capped TM included, and on λ and clif null and…” |  |
+| `t6-sab-C2` | controls.ts: the stop reason at every step | Tests 2 failed \| 87 passed (89) | controls › “shows the stop reason and continue only at the newest kept step”; controls › “reads a budget stop as a run still going, its reason and keep recording only at…” |  |
+| `t6-sab-C3` | controls.ts: ` — earlier steps dropped` at every step of an evicted ring | Tests 3 failed \| 86 passed (89) | controls › “reads of T+ past a capped compile's cap until the recording ends, and of N once…”; controls › “says earlier steps dropped at the oldest kept step of a ring that dropped…”; controls › “reads the widest line as the longer of the oldest kept step’s and the newest’s” |  |
+| `t6-sab-C4` | controls.ts: `T` from `newestStep` | Tests 8 failed \| 81 passed (89) | controls ×7, sessions ×1 |  |
+| `t6-sab-C5` | controls.ts: rewinding as PR A's `step 0 of 0…` | Tests 4 failed \| 85 passed (89) | controls ×2, sessions ×2 |  |
+| `t6-sab-B2` | controls.ts `stepTextWidest: atNewestStep`, node | Tests 1 failed \| 88 passed (89) | controls › “reads the widest line as the longer of the oldest kept step’s and the newest’s” |  |
+| `t6-sab-B2-browser` | the same, `tm-status-line` in Chromium | Tests 1 failed \| 9 passed (10) | tm-status-line › “keeps its height and the step part’s width at the oldest kept step and at the…” |  |
+| `t6-sab-L1` | `legControlState` passes `total: null, totalCapped: false` | Tests 1 failed \| 88 passed (89) | sessions › “reads as recording from step 0 with its ring empty, where an empty leg at epoch…” |  |
+| `t6-sab-T3C1` | `canForward` without `!stepOwed` (Task 3's sabotage, on the rewrite) | Tests 1 failed \| 40 passed (41) | controls › “keeps forward live at the newest step of a run still recording until it owes…” |  |
+| `t6f1-sab-F1` | replies.ts: the `frames` arm takes an older epoch's frames (`reply.epoch > leg.epoch`) | Tests 1 failed \| 9 passed (10) | restart-rewind › “↺ while the recording that dropped step 0 still brings frames keeps none of them” |  |
+| `t6f1-sab-F1b` | t6f1-sab-F1 with the line check made soft | Tests 1 failed \| 9 skipped (10) | restart-rewind › “↺ while the recording that dropped step 0 still brings frames keeps none of them” |  |
+| `t6f1-sab-F1c` | t6f1-sab-F1 with the line check soft and its wait made non-throwing | Tests 1 failed \| 9 skipped (10) | restart-rewind › “↺ while the recording that dropped step 0 still brings frames keeps none of them” |  |
+| `t7-sab-E1` | resume on any head | Tests 1 failed \| 25 passed (26) | streams › “`follow` pauses at the high mark and resumes only once a head brings the…” |  |
+| `t7-sab-E2` | raise the cap in `run` | Tests 2 failed \| 24 passed (26) | streams › “`continue` raises a capped leg once and returns it to `follow`”; streams › “`run` stops at the cap without raising it, leaving `follow` with `capped`” |  |
+| `t7-sab-E3` | raise the cap in `follow` | Tests 2 failed \| 24 passed (26) | streams › “a cap inside the first fill ends it: `follow`, `done: 'capped'`, and the…”; streams › “a head with `shown: false` returns the leg to `follow`, which stops at the cap” |  |
+| `t7-sab-E4` | ignore `shown` | Tests 1 failed \| 25 passed (26) | streams › “a head with `shown: false` returns the leg to `follow`, which stops at the cap” |  |
+| `t7-sab-E5` | no epoch check on `head` | Tests 1 failed \| 25 passed (26) | streams › “a head of an older epoch is dropped” |  |
+| `t7-sab-E6` | one round-robin over every eligible leg | Tests 2 failed \| 24 passed (26) | streams › “a refilling leg behind its frontier is served before a leg waiting at its…”; streams › “a later first fill waits behind a leg refilling from under its low mark” |  |
+| `t7-sab-E7` | a `result` after each `continue` | Tests 1 failed \| 25 passed (26) | streams › “a `result` after the first fills and at any `done`, none for `continue` alone” |  |
+| `t7-sab-E8` | compare memory to the limit alone | Tests 1 failed \| 25 passed (26) | streams › “memory over the limit at the mark records on, so a rewound leg records again” |  |
+| `t7-sab-E9` | the mark only at build (a rewind keeps the old mark) | Tests 1 failed \| 25 passed (26) | streams › “memory over the limit at the mark records on, so a rewound leg records again” |  |
+| `t7-sab-E10` | the pump lets a throw escape | Tests 1 failed \| 25 passed (26) | streams › “a chunk that throws stops its leg, tells the host, and the other legs record on” |  |
+| `t7-sab-E11` | a cap hit leaves the first fill on | Tests 1 failed \| 25 passed (26) | streams › “a cap inside the first fill ends it: `follow`, `done: 'capped'`, and the…” |  |
+| `t7-sab-E12` | the engine's `stop` is a no-op | Tests 1 failed \| 25 passed (26) | streams › “`stop` ends a run between chunks” |  |
+| `t7-sab-E13` | the chunk skips its generation and epoch check | Tests 2 failed \| 24 passed (26) | streams › “a chunk whose generation moved posts nothing”; streams › “a chunk whose leg's epoch moved posts nothing” |  |
+| `t7-sab-E14` | a leg with no head counts as under the low mark | Tests 16 failed \| 10 passed (26) | streams ×16 |  |
+| `t7-sab-E15` | `memory()` never read | Tests 2 failed \| 24 passed (26) | streams › “memory over the limit and past the mark ends λ with `memory-limit` in that…”; streams › “memory over the limit at the mark records on, so a rewound leg records again” |  |
+| `t7-sab-E16` | first fills before refills (P2 read literally) | Tests 1 failed \| 25 passed (26) | streams › “a later first fill waits behind a leg refilling from under its low mark” |  |
+| `t7-sab-E17` | the engine pauses at a whole window, not the high mark | Tests 19 failed \| 7 passed (26) | streams ×19 |  |
+| `t7-sab-E18` | a cap inside a first fill is never raised | Tests 1 failed \| 25 passed (26) | streams › “a playing, shown leg inside its first fill meets the cap and records on” |  |
+| `t7-sab-E19` | `fresh` checks the engine's own epoch, not the host's | Tests 1 failed \| 25 passed (26) | streams › “`fresh` records only at the leg's epoch, which the host's raise sets” |  |
+| `t7f1-sab-F1` | the old raise condition (`end === 'capped' && this.#plays(b)`) | Tests 1 failed \| 26 passed (27) | streams › “a run with a playing, shown head stops at the cap and does not raise it” |  |
+| `t7f1-sab-E12` | `stop` is a no-op, against the strengthened case | Tests 1 failed \| 26 passed (27) | streams › “`stop` ends a run between chunks” |  |
+| `t8-0-sab-SA0` | control: record-loop.ts `recordLeg` posts `done: null` where it stops at `budget` | Tests 7 failed \| 4 passed (11) | extend-during-recompile ×1, restart-rewind ×6 | a control: every failure is at a `budget` read, none at the re-aimed waits |
+| `t8-0-sab-SA` | `recordLeg` stops every fill at half its window with `done: null` | Tests 11 failed \| 8 passed (19) | extend-during-recompile ×1, restart-rewind ×8, step-focus-recording ×2 |  |
+| `t8-0-sab-SB` | session-worker.ts `onCompile` posts no `result` | Tests 11 failed \| 10 passed (21) | clif-worker ×11 |  |
+| `t8-0-sab-SC` | session-worker.ts `recordClif` posts no `result` | Tests 4 failed \| 5 passed \| 12 skipped (21) | clif-switch-frames ×1, clif-switch-hold ×1, clif-app-threw ×1, clif-shown ×2, clif-switch ×1 |  |
+| `t8-0-sab-SD` | session-worker.ts `onRun` returns at once | Tests 1 failed \| 9 passed (10) | result-stopped › “marks no view whose leg stopped short with a known value” |  |
+| `t8-0f1-sab-SR` | record-loop.ts: a rewound fill is granted half the window and stops short of it with `done: null` | Tests 5 failed \| 5 passed (10) | restart-rewind ×5 |  |
+| `t8-sab-W1` | session-worker.ts `onHead` returns at once | Tests 1 failed \| 30 passed (31) | worker › “a head at a leg’s frontier brings more frames” |  |
+| `t8-sab-HR` | head-report.ts compares without `playing` | Tests 1 failed \| 5 passed (6) | head-report › “one on a change of `playing` alone” |  |
+| `t8a2-sab-M2` | session-worker.ts: the engine's host gets `epoch: { ...epoch }`, so `onClif`'s raise never reaches it | Tests 2 failed \| 19 skipped (21) | clif-worker › “rebuilds the listing and records again under the request's epoch”; clif-worker › “builds for a request sent at compiled only once the run's result is posted” |  |
+| `t8a2-sab-RESULT-node` | streams.ts `#close`: `if (fill.owes?.())`, the post restored, node | Tests 2 failed \| 33 passed (35) | streams › “a chunk that throws stops its leg, tells the host, and the other legs record on”; streams › “a `fresh` fill whose chunk throws settles and owes no `result`” |  |
+| `t8a2-sab-RESULT` | the same, clif-worker in Chromium | Tests 1 failed \| 20 skipped (21) | clif-worker › “says why when it throws as its first fill records” |  |
+| `t8a2-sab-KIF` | session-worker.ts `postResult`: `keepInFlight(rewoundFrom, …)`, the `posted` half gone | Tests 1 failed \| 31 skipped (32) | worker › “keeps the λ part the last result posted in a result posted while a λ rewind…” |  |
+| `t8a2-sab-STOP` | streams.ts `stop` does not leave the run | Tests 1 failed \| 31 skipped (32) | worker › “a stop ends a TM run of EXAMPLE short of its cap” |  |
+| `t8a2-sab-RESET` | streams.ts `reset` lets no fill go | Tests 1 failed \| 1 passed (2) | claim › “waits for the module, then drops the occupant, resets every leg's books and…” |  |
+| `t8a2-sab-KEEP` | session-worker.ts `onClif`: `if (req.listing !== null) dropClif()`, the stepper kept on a null listing | Tests 1 failed \| 1 passed \| 20 skipped (22) | clif-worker › “drops the stepper for a request with no listing” |  |
+| `t8a2-sab-NULLRET` | session-worker.ts `onClif` first line `if (req.listing === null) return` | Tests 2 failed \| 20 skipped (22) | clif-worker › “stops the recording in flight for a request with no listing”; clif-worker › “drops the stepper for a request with no listing” |  |
+| `t8-sab-L1` | share-positions.ts `#runNext` calls `run` without `to` | Tests 6 failed \| 24 passed (30) | share-positions ×6 |  |
+| `t8-sab-L2` | share-positions.ts: a position past the cap reads `'ended'` | Tests 2 failed \| 28 passed (30) | share-positions › “stops a position past the step cap at the cap, says so, and runs the next leg”; share-positions › “names a leg past the step cap with one whose run ended” |  |
+| `t8-sab-M3` | share-positions.ts hands the link on at a `result` alone | Tests 4 failed \| 26 passed (30) | share-positions ×4 |  |
+| `t8-sab-C20` | share-positions.ts sets `#clifFilled` at any `result`, ignoring the CLIF ring | Tests 1 failed \| 29 passed (30) | share-positions › “runs a CLIF position on the first result once the stepper exists” |  |
+| `t8-sab-F1` | sessions.ts `startRun` without its `clifHold` check | Tests 1 failed \| 51 passed (52) | sessions › “posts nothing on a held CLIF ring” |  |
+| `t8-sab-F2` | share-positions.ts: the CLIF latch not keyed to the epoch | Tests 1 failed \| 30 passed (31) | share-positions › “runs a CLIF position again only at a result after a hidden view, shown again,…” |  |
+| `t8-sab-F3` | sessions.ts `startRun`'s guard line deleted | Tests 3 failed \| 49 passed (52) | sessions › “posts nothing on a held CLIF ring”; sessions › “posts nothing while a compile is awaited”; sessions › “posts nothing for frames of a generation the client has moved past” |  |
+| `t8c-sab-S1` | transport.ts: ▶ at a frontier still recording owes no step | Tests 1 failed \| 6 skipped (7) | step-focus-recording › “▶ by Enter at the newest step of a run still recording waits with the focus,…” |  |
+| `t8c-sab-S2` | replies.ts ignores a `clif-listing` with no listing | Tests 1 failed (1) | clif-app-fill-threw › “says why when the CLIF stepper throws as its first fill records, and waits on…” |  |
+| `t8c-sab-S3` | session-worker.ts `postResult` without `keepDecided` | Tests 1 failed \| 9 skipped (10) | restart-rewind › “↺ on the λ view whose run ended past a dropped step 0 records its first fill…” |  |
+| `t8c-sab-E3` | sessions.ts `startRun` posts `leg.epoch - 1`, against the rxm case as it stood | Tests 1 passed \| 9 skipped (10) | none | did not fire: under the engine the follow the press starts records on as a run does, so the case was rewritten to assert the `run` request (t8c-sab-E3b) |
+| `t8c-sab-E3b` | the same, against the rewritten rxm case | Tests 1 failed \| 9 skipped (10) | restart-rewind › “↺ on the rxm view whose step 0 was dropped records its first fill again, and ⏭…” |  |
+| `t8c-sab-F1` | replies.ts without the fix round's two new lines | Tests 2 failed \| 35 passed (37) | replies › “ends the CLIF leg's ⏭ run and its following”; replies › “runs a link's next position once the CLIF leg's ⏭ run has thrown” |  |
+| `t8c-sab-S3b` | `postResult` without `keepDecided`, against the fix round's λ case | Tests 1 failed \| 9 skipped (10) | restart-rewind › “↺ on the λ view whose run ended past a dropped step 0 records its first fill…” |  |
+| `t9-sab-Y2` | player.ts stops at every `capped` frontier | Tests 1 failed \| 18 passed (19) | player › “holds at a `capped` frontier on a shown leg, and steps on when a frame comes” |  |
+| `t9-sab-Y3` | player.ts holds at `capped` unseen too | Tests 1 failed \| 18 passed (19) | player › “stops at a `capped` frontier no view shows, where one still recording holds” |  |
+| `t9-sab-Y4` | player.ts holds at any end on a shown leg | Tests 7 failed \| 12 passed (19) | player ×7 |  |
+| `t9-sab-D1` | the λ note as before | Tests 1 failed \| 27 passed (28) | results › “says the term is still reducing” |  |
+| `t9-sab-D3` | the rxm and clif "so far" branch gone | Tests 3 failed \| 25 passed (28) | results › “and in a count that stopped, or goes on”; results › “counts a run still going so far, and says a capped one stopped at a cap, naming…”; results › “gives the rows the rxm leg would give, under the CLIF leg’s name” |  |
+| `t9-sab-D2` | the help passage without its last sentence | Tests 1 failed \| 18 passed (19) | pages › “words the step controls as the strings say, and none of the removed words” |  |
+| `t9-sab-I2` | ▶'s `extend` post removed (Task 3's) | Tests 1 failed \| 50 passed (51) | sessions › “▶ at the newest step of a `capped` stop posts an extend and owes one step: a…” |  |
+| `t10-sab-R3` | trace.rs drops the last checkpoint at or before `step` (`drain(1..=last)`) | 7 tests run: 3 passed, 4 failed, 1524 skipped | core ×2, wasm ×2 |  |
+| `t10-sab-R4` | trace.rs drops the step-0 checkpoint (`drain(0..last)`) | 7 tests run: 2 passed, 5 failed, 1524 skipped | core ×2, wasm ×3 |  |
+| `t10-sab-R5` | session.rs: no clamp (`step.min(live)`) | 7 tests run: 6 passed, 1 failed, 1524 skipped | wasm › “a_tree_before_the_floor_is_answered_at_the_floor” |  |
+| `t10-sab-R6` | trace.rs `rewind` keeps the floor (`self.floor = 0;` deleted) | 7 tests run: 5 passed, 2 failed, 1524 skipped | core › “a_rewind_after_forgetting_starts_at_step_zero_under_its_cap”; wasm › “a_rewind_after_forgetting_records_what_a_fresh_build_does” |  |
+| `t10-sab-R7` | over-clamp: up to `floor + LAMBDA_CHECKPOINT_EVERY` answered at the floor | 7 tests run: 6 passed, 1 failed, 1524 skipped | wasm › “a_tree_from_the_floor_on_is_the_one_built_without_forgetting” |  |
+| `t10-sab-R8` | the floor without `max` | 7 tests run: 6 passed, 1 failed, 1524 skipped | core › “forget_before_keeps_step_zero_and_from_the_last_at_or_before” |  |
+| `t10-sab-R9` | the clamp includes step 0 (`step.max(floor).min(live)`) | 7 tests run: 6 passed, 1 failed, 1524 skipped | wasm › “a_tree_before_the_floor_is_answered_at_the_floor” |  |
+| `t11-sab-F1` | streams.ts forgets below the head's step (`b.head?.step`), node | Tests 2 failed \| 35 passed (37) | streams › “after each λ chunk the leg forgets below its head's oldest step, not its step”; streams › “a head of an older epoch moves no floor” |  |
+| `t11-sab-F1-worker` | the same, worker.test.ts in Chromium | Tests 1 failed \| 32 skipped (33) | worker › “a λ chunk after a head forgets below its oldest step, and a tree before the…” |  |
+| `t11-sab-F1b` | streams.ts forgets below the newest step (`b.newest`) | Tests 2 failed \| 35 passed (37) | streams › “after each λ chunk the leg forgets below its head's oldest step, not its step”; streams › “a head of an older epoch moves no floor” |  |
+| `t11-sab-F2` | session-worker.ts `RECORDINGS.lambda` without `forget` | Tests 1 failed \| 32 skipped (33) | worker › “a λ chunk after a head forgets below its oldest step, and a tree before the…” |  |
+| `t11-sab-F3` | a floor kept outside the books, set before `#holds` | Tests 1 failed \| 36 passed (37) | streams › “a head of an older epoch moves no floor” |  |
+| `t11-sab-H-a` | head-report.ts compares `oldest` too | Tests 1 failed \| 8 passed (9) | head-report › “none on a change of `oldest` alone, and the next post carries it” |  |
+| `t11-sab-U1` | replies.ts `pushFrames` without the new `heads.now` call | Tests 1 failed \| 36 passed (37) | replies › “posts the heads with no draw, the λ head carrying its new oldest step” |  |
+| `t12-sab-B3` | transport.ts `restart`: the rewind branch does `endRun(...)` and `leg.hist.seek(0)` | Tests 2 failed \| 2 passed (4) | hidden-recording › “↺ on the TM view whose step 0 ⏭ dropped lands on step 0 of 5,000,000+, and the…”; hidden-recording › “↺ during a ⏭ run on the TM view whose step 0 it dropped ends the run: ⏭ reads…” |  |
+| `t12-sab-B4` | step-controls.ts: ▶'s row `waits: null` | Tests 1 failed \| 3 passed (4) | hidden-recording › “⏭ again with the replies held stops the TM view on the newest step the page…” |  |
+| `t12-sab-B5` | history.ts `awaitStep()` also sets `#following = true` | Tests 1 failed \| 3 passed (4) | hidden-recording › “⏭ again with the replies held stops the TM view on the newest step the page…” |  |
+| `t12-sab-B6` | sessions.ts `rewindLeg` without `leg.running = false` | Tests 1 failed \| 3 passed (4) | hidden-recording › “↺ during a ⏭ run on the TM view whose step 0 it dropped ends the run: ⏭ reads…” |  |
+| `t12-sab-M3` | streams.ts `rewind` opens its fill in `run` mode | Tests 2 failed \| 2 passed (4) | hidden-recording › “↺ on the TM view whose step 0 ⏭ dropped lands on step 0 of 5,000,000+, and the…”; hidden-recording › “↺ during a ⏭ run on the TM view whose step 0 it dropped ends the run: ⏭ reads…” |  |
+| `t12-sab-B6s` | transport.ts `restart`'s seek branch without `endRun` | Tests 1 failed \| 3 passed (4) | hidden-recording › “↺ during a ⏭ run on the TM view that keeps its step 0 posts a stop and seeks to…” |  |
+| `t12b-sab-M6-3` | player.ts hold: `if (leg.done === 'capped' && leg.shown)`, `leg.done === null \|\|` dropped | Tests 1 failed \| 7 passed (8) | hidden-recording › “⏵ at 5,000/s on the fact-12 λ view holds at the newest recorded step with … and…” |  |
+| `t12b-sab-M6-5` | step-controls.ts: ↺'s row `waits: null` | Tests 3 failed \| 5 passed (8) | hidden-recording › “↺ on the TM and rxm views whose step 0 ⏭ dropped waits, focused and faint,…”; hidden-recording › “↺ on the λ view whose ⏭ run ended past its dropped step 0 waits, focused and…”; hidden-recording › “no step line or button the cases above showed reads a removed word” | run at 2f2396e and 6facf3b; the log is the last run |
+| `t12b-sab-M6-6` | controls.ts tail `' — recompiling'` → `' — recompiling, keep recording'` | Tests 1 failed \| 7 passed (8) | hidden-recording › “no step line or button the cases above showed reads a removed word” | run at 2f2396e and 6facf3b; the log is the last run |
+| `t12b-sab-B6` | t12-sab-B6 again, for 12b's minors | Tests 1 failed \| 7 passed (8) | hidden-recording › “↺ during a ⏭ run on the TM view whose step 0 it dropped ends the run: ⏭ reads…” |  |
+| `t12b-sab-B6s` | t12-sab-B6s again, for 12b's minors | Tests 1 failed \| 7 passed (8) | hidden-recording › “↺ during a ⏭ run on the TM view that keeps its step 0 posts a stop and seeks to…” |  |
+| `t12b-sab-M3` | t12-sab-M3 again, at 6facf3b | Tests 2 failed \| 6 passed (8) | hidden-recording › “↺ on the TM view whose step 0 ⏭ dropped lands on step 0 of 5,000,000+, and the…”; hidden-recording › “↺ during a ⏭ run on the TM view whose step 0 it dropped ends the run: ⏭ reads…” | its run at 2f2396e ended in EXIT=143 (the tab killed) and led to 6facf3b; the log is the run at 6facf3b |
+| `t13-sab-S0-no-swap` | clif-fixture.ts `const capped = false`: the capped worker not swapped in | Tests 4 failed (4) | step-cap ×4 |  |
+| `t13-sab-B7-player-stops-capped-shown` | player.ts stops at a `capped` frontier on a shown leg (`if (leg.done === null) {`) | Tests 1 failed \| 3 passed (4) | step-cap › “⏵ at 5,000/s from the TM cap stop holds there playing until the steps past it…” |  |
+| `t13-sab-B8-raise-in-follow` | streams.ts `#record` raises the cap without `&& this.#plays(b)` | Tests 3 failed \| 1 passed (4) | step-cap › “⏵ at 5,000/s from the TM cap stop holds there playing until the steps past it…”; step-cap › “▶ onto the TM cap stop shows its tail and continue, ⏭ stops there, and after…”; step-cap › “⏵ on the TM view, then hidden by its toggle, plays its leg unseen to the next…” |  |
+| `t13-sab-D1-draw-shown-true` | draw.ts `leg.shown = true` | Tests 1 failed \| 3 passed (4) | step-cap › “⏵ on the TM view, then hidden by its toggle, plays its leg unseen to the next…” |  |
+| `t13-sab-D2-draw-no-report` | draw.ts without `heads.report(() => headsOf(live))` | Tests 2 failed \| 2 passed (4) | step-cap › “⏵ at 5,000/s from the TM cap stop holds there playing until the steps past it…”; step-cap › “⏵ on the TM view, then hidden by its toggle, plays its leg unseen to the next…” |  |
+| `t13b-sab-B9-held-posts` | head-report.ts without `if (h.held) continue` | Tests 1 failed \| 7 passed (8) | step-cap › “during a clif hold no head, run or stop goes for the clif leg, and ⏭ pressed…” |  |
+| `t13b-sab-B10-hide-keeps-playing` | main.ts clif hide without `leg.playing = false` | Tests 1 failed \| 7 passed (8) | step-cap › “a playing clif view hidden by its toggle and shown again is at step 0, paused” |  |
+| `t13b-sab-W2-extend-posts-result` | session-worker.ts `onExtend` also posts a result | Tests 1 failed \| 33 skipped (34) | worker › “an extend on a capped leg records on, and a result follows only at its next done” |  |
+| `t13b-sab-L2-past-cap-reads-ended` | share-positions.ts `'ended'` in place of `state.done === 'capped' ? 'capped' : 'ended'` | Tests 1 failed \| 7 passed (8) | step-cap › “a link's TM step past the cap stops at the cap stop and says it is past the…” |  |
+| `t13b-sab-S0-no-swap` | t13-sab-S0-no-swap again | Tests 7 failed \| 1 passed (8) | step-cap ×7 | case (4) needs no cap and passes |
+| `t13b-sab-B7-player-stops-capped-shown` | t13-sab-B7 again | Tests 1 failed \| 7 passed (8) | step-cap › “⏵ at 5,000/s from the TM cap stop holds there playing until the steps past it…” |  |
+| `t13b-sab-B8-raise-in-follow` | t13-sab-B8 again | Tests 4 failed \| 4 passed (8) | step-cap ×4 |  |
+| `t13b-sab-D1-draw-shown-true` | t13-sab-D1 again | Tests 1 failed \| 7 passed (8) | step-cap › “⏵ on the TM view, then hidden by its toggle, plays its leg unseen to the next…” |  |
+| `t13b-sab-D2-draw-no-report` | t13-sab-D2 again | Tests 2 failed \| 6 passed (8) | step-cap › “⏵ at 5,000/s from the TM cap stop holds there playing until the steps past it…”; step-cap › “⏵ on the TM view, then hidden by its toggle, plays its leg unseen to the next…” |  |
+| `t13b-sab-X1-held-forward-asks` | transport.ts ▶: `asks` without `leg.clifHold === undefined &&` | Tests 1 failed \| 7 passed (8) | step-cap › “▶ and continue at the clif cap stop ask for nothing while a listing chosen is…” |  |
+| `t13c-sab-X2` | transport.ts `extend` without `if (clifHold === undefined)` | Tests 1 failed \| 21 passed (22) | step-cap › “▶ and continue at the clif cap stop ask for nothing while a listing chosen is…” |  |
+| `t13c-sab-R3` | controls.ts `continueLabel` from `canRecordFurther(v.done, false) && atNewest` | Tests 1 failed \| 21 passed (22) | step-cap › “a recompile withdraws continue and ▶ at the TM cap stop for its window, and the…” |  |
+| `t13c-sab-R4` | style.css without `.controls button[hidden]` | Tests 22 passed (22) | none | did not fire: Chromium blurs a focused button when `hidden` is set whatever its CSS box (t13c-sab-R4d); row 4 holds a fact about the browser, no page code reaches it |
+| `t13c-sab-R4b` | style.css adds `.controls .extend { display: inline-block }` | Tests 22 passed (22) | none | did not fire, as t13c-sab-R4 |
+| `t13c-sab-R4c` | style.css `.controls button[hidden] { display: inline-block }` | Tests 22 passed (22) | none | did not fire, as t13c-sab-R4; `t13c-sab-R4d`: R4c with a `console.error` after `hidden = true`: `display: block`, one client rect, `activeElement` BODY |
+| `t13c-sab-R5` | step-controls.ts without `handOff(extend, [forward, toNewest, play, back, restart, speed])` | Tests 2 failed \| 20 passed (22) | step-cap › “a dispatch that withdraws the focused continue button at the TM cap stop hands…”; step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+| `t13c-sab-R6` | that hand-off list with `toNewest` before `forward` | Tests 1 failed \| 21 passed (22) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+| `t13c-sab-R6b` | transport.ts `extend`: `hist.follow(true)` | Tests 2 failed \| 20 passed (22) | step-cap › “▶ onto the TM cap stop shows its tail and continue, ⏭ stops there, and after…”; step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+| `t13c-sab-R8` | transport.ts ▶: `client.extend(slot.binding.leg, 0)` | Tests 1 failed \| 21 passed (22) | step-cap › “↺ on the rxm view once step 0 is dropped rewinds it, ⏭ goes to the rewound…” |  |
+| `t13c-sab-R9` | style.css `.step-bar-inner { flex-wrap: nowrap }` | Tests 4 failed \| 18 passed (22) | step-cap ×4 |  |
+| `t13c-sab-R10` | style.css `.view-steps .controls { flex-wrap: nowrap }` | Tests 3 failed \| 19 passed (22) | step-cap › “in Explorer’s rxm strip at 320 px, the strip lies inside the view and continue…”; step-cap › “in Explorer’s rxm strip at 390 px, the strip lies inside the view and continue…”; step-cap › “in Explorer’s rxm strip at 1280 px, is two rows of one line each, continue on…” |  |
+| `t13c-fix1-sab-R9` | t13c-sab-R9's edit, the three narrow files | Tests 8 failed \| 10 passed (18) | step-bar-narrow ×4, step-cap-narrow ×4 |  |
+| `t13c-fix1-sab-R10` | t13c-sab-R10's edit, the three narrow files | Tests 5 failed \| 13 passed (18) | step-cap-narrow ×3, view-strip-narrow ×2 |  |
+| `t13c-fix1-sab-R11` | style.css `.step-bar .extend { pointer-events: none }` | Tests 4 failed \| 14 passed (18) | step-cap-narrow ×4 |  |
+| `fix-a-sab-SA1` | trace.rs `LambdaCheckpoints::rewind` without `self.floor = 0;` | 1499 tests run: 1497 passed, 2 failed, 32 skipped | core › “a_rewind_after_forgetting_starts_at_step_zero_under_its_cap”; wasm › “a_rewind_after_forgetting_records_what_a_fresh_build_does” |  |
+| `fix-a-sab-SA2` | session.rs `LambdaLeg::forget_before`'s body → `let _ = step;` | 151 tests run: 148 passed, 3 failed, 0 skipped | wasm › “a_rewind_after_forgetting_records_what_a_fresh_build_does”; wasm › “a_tree_before_the_floor_is_answered_at_the_floor”; wasm › “forget_lambda_before_keeps_step_zero_and_from_the_last_at_or_before” |  |
+| `fix-a-sab-SA3` | session.rs `LambdaLeg::rewind` keeps the cursor | 151 tests run: 147 passed, 4 failed, 0 skipped | wasm ×4 |  |
+| `fix-a-sab-SA4` | session.rs `rxm_compile_capped` answers any cap (`RxmCap::Steps` → `_`) | 151 tests run: 150 passed, 1 failed, 0 skipped | wasm › “a_step_capped_rxm_compile_says_so_and_no_other_cap_does” |  |
+| `fix-b-sab-S215a` | share-positions.ts: the new arm's `delete clif.pending` → `void clif` | Tests 1 failed \| 31 passed (32) | share-positions › “drops a CLIF position when its stepper throws, and runs the leg no more” |  |
+| `fix-b-sab-S215b` | share-positions.ts: the new arm without `reply.epoch === clif.epoch` | Tests 1 failed \| 31 passed (32) | share-positions › “drops a CLIF position when its stepper throws, and runs the leg no more” |  |
+| `fix-b-sab-S203` | share-positions.ts without `&& clif.clifHold === undefined` | Tests 1 failed \| 1712 passed (1713) | share-positions › “runs a CLIF position after a hold only at a result after the new frames” |  |
+| `fix-b-sab-RW1` | sessions.ts `rewindLeg` without `delete leg.clifHold` | Tests 2 failed \| 1711 passed (1713) | replies › “lets go of the listing it kept at a compile and at a rewind”; sessions › “ends a run, a hold and a ⏭ waiting on the hold” |  |
+| `fix-b-sab-RW2` | sessions.ts `rewindLeg` without `leg.running = false` | Tests 2 failed \| 1711 passed (1713) | sessions › “ends a run, a hold and a ⏭ waiting on the hold”; share-positions › “hands the link on when ↺ rewinds the running leg” |  |
+| `fix-b-sab-RW3` | sessions.ts `rewindLeg` without `delete leg.runAfterHold` | Tests 1 failed \| 1712 passed (1713) | sessions › “ends a run, a hold and a ⏭ waiting on the hold” |  |
+| `fix-b-sab-HC1` | sessions.ts `holdClifLeg` without `leg.running = false` | Tests 2 failed \| 1711 passed (1713) | sessions › “ends a run and its following, and keeps a ⏭ waiting on the hold it replaces”; share-positions › “runs a CLIF position after a hold only at a result after the new frames” |  |
+| `fix-b-sab-HC2` | sessions.ts `holdClifLeg` without `if (leg.running) leg.hist.follow(false)` | Tests 1 failed \| 1712 passed (1713) | sessions › “ends a run and its following, and keeps a ⏭ waiting on the hold it replaces” |  |
+| `fix-b-sab-HC3` | sessions.ts `holdClifLeg` adds `delete leg.runAfterHold` | Tests 1 failed \| 1712 passed (1713) | sessions › “ends a run and its following, and keeps a ⏭ waiting on the hold it replaces” |  |
+| `fix-b-sab-NL1` | replies.ts: a null listing during a hold without `delete leg.runAfterHold` | Tests 1 failed \| 1712 passed (1713) | replies › “a reason in place of the listing ends the hold and drops a waiting ⏭'s run” |  |
+| `fix-b-sab-EG1` | transport.ts `endRun` without `&& leg.gen === client.gen` | Tests 1 failed \| 1712 passed (1713) | sessions › “◀ after a recompile is claimed ends the run and posts no stop” |  |
+| `fix-b-sab-S243a` | streams.ts `head()` returns early in `run` mode | Tests 1 failed \| 1713 passed (1714) | streams › “a head during a run moves the floor for the run's chunks” |  |
+| `fix-b-sab-S243b` | history.ts `#evict` `>` → `>=` (one frame fewer kept) | Tests 1 failed \| 37 passed (38) | replies › “posts the heads with no draw, the λ head carrying its new oldest step” | old form (`fix-b-sab-S243b-old`): Tests 38 passed (38) |
+| `fix-c1-sab-123` | session-worker.ts `capped.tm = tm.available` | Tests 1 failed \| 1 passed \| 66 skipped (68) | worker › “says on compiled whether compile stopped the TM and rxm runs at a cap, and…” | the old form passes |
+| `fix-c1-sab-80` | session-worker.ts `postResult`: `tm: posted?.tm ?? PART.tm(held)`, against c966dbd's check | Tests 2 passed \| 66 skipped (68) | none | did not fire: c966dbd's check and the old form both passed, which led to 6f02185 |
+| `fix-c1-sab-80b` | the same, against 6f02185's form | Tests 1 failed \| 1 passed \| 66 skipped (68) | worker › “a run during a rewind’s fill records the leg on to its end, and a result follows” | the old form passes |
+| `fix-c1-sab-194` | the case's stub throws in the second chunk (`throwing('step', 300)`) | Tests 1 failed \| 1 passed \| 42 skipped (44) | clif-worker › “stops the recording in flight for a request with no listing” | the old form passes |
+| `fix-c1-sab-fill-worker` | harness.ts `fillEndIn` without its charge half (`return c.done !== null`), worker | Tests 1 failed \| 33 skipped (34) | worker › “a compile’s first fills each record one window, then a result” |  |
+| `fix-c1-sab-fill-clifworker` | the same, clif-worker | Tests 1 failed \| 21 skipped (22) | clif-worker › “stops the old recording when it rebuilds for another listing” |  |
+| `fix-c1-sab-fill-examples` | the same, examples | Tests 14 passed (14) | none | did not fire: every CLIF fill there ends by `done` inside its window |
+| `fix-c1-sab-fill-clifshown` | the same, clif-shown | Tests 3 passed (3) | none | did not fire, as fix-c1-sab-fill-examples |
+| `fix-c1-sab-done-worker` | harness.ts `fillEndIn` without its done half (`return charge >= HISTORY_BYTES`), worker | Tests 1 failed \| 33 skipped (34) | worker › “a compile’s first fills each record one window, then a result” |  |
+| `fix-c1-sab-done-clifworker` | the same, clif-worker | Tests 1 failed \| 21 skipped (22) | clif-worker › “posts the new listing's CLIF part after a rebuild, not the old listing's end” |  |
+| `fix-c1-sab-done-examples` | the same, examples | Tests 14 skipped (14) | examples ×7 |  |
+| `fix-c1-sab-done-clifshown` | the same, clif-shown | Tests 2 failed \| 1 passed (3) | clif-shown › “key 5 records the CLIF leg from step 0, and hiding it drops its history”; clif-shown › “a split's clif item shows and records it” |  |
+| `fix-c2a-s61` | step-controls.ts: ↺'s `waits: 'waiting'` | Tests 2 failed \| 2 passed \| 102 skipped (106) | step-controls-old-c2a › “↺ waits on `rewinding`, keeping the focus, and hands it on with `waiting` alone”; step-controls › “↺ waits on `rewinding`, keeping the focus, and hands it on with `waiting` alone” | the old form fails once, the new form three times |
+| `fix-c2a-s62` | step-controls.ts: the focus fallback list without `forward` | Tests 3 failed \| 50 passed (53) | step-controls › “moves focus to a neighbour when the continue button it sits on goes away”; step-controls › “[continue] pressed by click hands the focus to ▶, live while it records, so…”; step-controls › “[continue] pressed by Enter hands the focus to ▶, live while it records, so…” |  |
+| `fix-c2a-s89` | transport.ts `endRun` reduced to `leg.running = false` | Tests 5 failed \| 9 passed (14) | step-focus-recording-old-c2a ×1, step-focus-recording ×4 | the old form's B, D, E and F pass |
+| `fix-c2a-s209` | controls.ts `canForward` `\|\| v.done === 'ended'` and transport.ts `forward`'s `asks` `leg.done === 'ended' \|\| …` | Tests 1 failed \| 1 passed \| 92 skipped (94) | app › “does nothing when ▶ is pressed at the frontier of a run that already ended” | the old form passes |
+| `fix-c2b-sc2-new` | transport.ts: ↺ always rewinds | Tests 1 failed \| 12 skipped (13) | step-cap › “↺ on the rxm view once step 0 is dropped rewinds it, ⏭ goes to the rewound…” | old form (`fix-c2b-sc2-old`): Tests 1 passed \| 12 skipped (13) |
+| `fix-c2b-sc1-new` | streams.ts never pauses | Tests 1 failed \| 1 passed \| 11 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” | told nothing apart: the old and new forms both time out in `release()`, so 13c (1) was retitled and its pause check dropped; old form (`fix-c2b-sc1-old`): Tests 1 failed \| 1 passed \| 11 skipped (13) |
+| `fix-c2b-sc1b-new` | streams.ts pauses at twice the high mark | Tests 1 failed \| 1 passed \| 11 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” | told nothing apart, as fix-c2b-sc1-new; old form (`fix-c2b-sc1b-old`): Tests 1 failed \| 1 passed \| 11 skipped (13) |
+| `fix-c2b-sc1c-new` | streams.ts pauses at 1.25 times the high mark | Tests 1 failed \| 1 passed \| 11 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” | told nothing apart, as fix-c2b-sc1-new; old form (`fix-c2b-sc1c-old`): Tests 1 failed \| 1 passed \| 11 skipped (13) |
+| `fix-c2b-sc1d-new` | a late pause, run with a 120 s timeout | Tests 1 failed \| 1 passed \| 11 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” | told nothing apart, as fix-c2b-sc1-new; old form (`fix-c2b-sc1d-old`): Tests 1 failed \| 1 passed \| 11 skipped (13) |
+| `fix-c2b-sh-new` | history.ts evicts at twice the budget | Tests 1 failed \| 2 skipped (3) | clif-switch-hold › “↺ on a history that dropped its start asks for no rewind” | old form (`fix-c2b-sh-old`): Tests 1 passed \| 2 skipped (3) |
+| `fix-c2b-tmw-new` | TMW1: `legRewinding \|\| totalCapped` | Tests 1 passed \| 8 skipped (9) | none | did not fire: an unfocused ↺ never shows the waiting form; old form (`fix-c2b-tmw-old`): Tests 1 passed \| 7 skipped (8) |
+| `fix-c2b-tmw2-new` | TMW2: `legRewinding \|\|` a TM frame | Tests 1 passed \| 8 skipped (9) | none | did not fire, as fix-c2b-tmw-new; old form (`fix-c2b-tmw2-old`): Tests 1 passed \| 7 skipped (8) |
+| `fix-c2b-tmw3-new` | TMW3: `canRestart` off for a capped ring that kept step 0 | Tests 1 passed \| 8 skipped (9) | none | did not fire before 64af8e3's `live` read; old form (`fix-c2b-tmw3-old`): Tests 1 passed \| 7 skipped (8) |
+| `fix-c2b-tmw4-new` | TMW3 against 64af8e3's `live` read | Tests 1 failed \| 8 skipped (9) | hidden-recording › “↺ on the TM and rxm views whose step 0 ⏭ dropped waits, focused and faint,…” |  |
+| `fix-c2b-tmw1-final` | TMW1 on round 1's final form | Tests 1 passed \| 8 skipped (9) | none | did not fire: the re-review judged it an equivalent mutation for that state |
+| `fix-c2b-b5-new` | history.ts `awaitStep()` sets `#following` | Tests 1 failed \| 8 skipped (9) | hidden-recording › “⏭ again with the replies held stops the TM view on the newest step the page…” |  |
+| `fix-c2b-cl-new` | transport.ts: no rewind for clif | Tests 1 failed \| 8 skipped (9) | hidden-recording › “↺ on the clif view whose step 0 ⏭ dropped waits, focused and faint, through its…” |  |
+| `fix-c2b-s215-new` | share-positions.ts: 7cfa04b's `delete clif.pending` undone, against a first case in clif-app-fill-threw | Tests 1 failed \| 1 passed (2) | clif-app-fill-threw › “drops a link's CLIF position when the stepper throws as the link's first fill…” | failed at the case's own wait for the link's CLIF run, not at its claim: the stepper throws inside the first chunk, so the position never runs |
+| `fix-c2b-s215c-new` | the same undo, clif-app-fill-threw's case | Tests 2 passed (2) | none | did not fire; the case was dropped |
+| `fix-c2b-s215d-new` | the same undo, clif-app-threw's first placement | Tests 2 passed (2) | none | did not fire: a position past the run's end throws only at the end's result |
+| `fix-c2b-s215e-new` | the same undo, round 1's clif-app-threw case (the stub throws at clif step 9,000) | Tests 1 failed \| 1 passed (2) | clif-app-threw › “runs a link's CLIF position no more once the stepper throws on the run to it” |  |
+| `fix-c2b-sc6-wrap` | style.css: `nowrap` and an ellipsis on `.step-bar .step` | Tests 2 failed \| 4 passed \| 3 skipped (9) | step-cap-narrow › “on the step bar in debugger at 320 px, lies inside the page with continue…”; step-cap-narrow › “on the step bar in stage at 320 px, lies inside the page with continue clickable” | failed at `barInsidePage`'s scroll-width check before the wrap check, which no sabotage reached |
+| `fix-c2b-sc6b-wrap` | SC6b, the report's second form of the same edit | Tests 2 failed \| 4 passed \| 3 skipped (9) | step-cap-narrow › “on the step bar in debugger at 320 px, lies inside the page with continue…”; step-cap-narrow › “on the step bar in stage at 320 px, lies inside the page with continue clickable” | as fix-c2b-sc6-wrap |
+| `fix-d-sab-node` | `#evict` drops the head's frame again (`this.#head = Math.max(0, this.#head - 1)`), node | Tests 2 failed \| 1744 passed (1746) | history › “keeps the frame under the head past the budget, and evicts behind it once it…”; streams › “a head inside a reply that holds most of the window keeps its frame in the…” |  |
+| `fix-d-sab-browser2` | the same, Chromium `-t 'keeps its step 0'` | Tests 2 failed \| 8 skipped (10) | hidden-recording › “↺ during a ⏭ run on the TM view that keeps its step 0 posts a stop and seeks to…”; hidden-recording › “↺ on the λ view that keeps its step 0, pressed while a refill ⏵ asked for is…” | `fix-d-sab-browser`: a first attempt that failed in `beforeAll` (two `@codemirror/state` instances from vite's optimiser in `$S`); no test ran |
+| `fix-d-sab-step-controls` | the same, step-controls in Chromium | Tests 1 failed \| 52 passed (53) | step-controls › “◀, when a recording evicts the frames before the head” |  |
+| `fix-d-r1-sab-node` | `#evict()` removed from `seek`, `forward` and `follow` | Tests 3 failed \| 1746 passed (1749) | history › “▶ off a parked step 0 past the budget drops step 0 at once and keeps the frame…”; history › “a seek to a later step and following evict behind the head as ▶ does”; streams › “two seeks back in a row, each racing a refill, leave the page's ring within the…” |  |
+| `fix-d-r2-sab-node` | `#movedOn` as `#evict(0)`, slack 0 (round 1's rule), node | Tests 3 failed \| 1746 passed (1749) | history › “after one race, ▶ off a parked step 0 keeps step 0 and ◀ can return to it”; history › “after two races in a row, a forward move evicts back to the budget and one…”; streams › “seeks back in a row, each racing a refill, keep the page's ring within the…” |  |
+| `fix-d-r2-sab-browser` | the same, Chromium `-t 'keeps its step 0'` | Tests 1 failed \| 1 passed \| 8 skipped (10) | hidden-recording › “↺ on the λ view that keeps its step 0, pressed while a refill ⏵ asked for is…” | the TM case passes; the λ case fails |
+| `fix-wave-1-sab-node` | streams.ts: the run-mode pause removed (`if (b.filling \|\| b.mode === 'run') return true` in `#eligible`, `b.mode !== 'run' &&` in the chunk's break), node streams.test.ts | Tests 1 failed \| 40 passed (41) | streams › “a run pauses once its lookahead past the last head reaches the high mark, and…” |  |
+| `fix-wave-1-sab-browser` | the same, Chromium hidden-recording | Tests 1 failed \| 1 passed \| 10 skipped (12) | hidden-recording › “⏭ with the replies held stops the TM run one high mark past the head the page…” | the held-head case fails; the hidden-tab case passes, as it does with no pause |
+| `fix-wave-2-sab-S10-window-pause` | S10 (E17): `#eligible` and `#chunk`'s break at `HISTORY_BYTES` in place of `LOOKAHEAD_HIGH`, node streams.test.ts `-t "keeps its head"` | Tests 1 failed \| 40 skipped (41) | streams › “a paused, shown leg whose engine fills to its high mark keeps its head's frame…” |  |
+| `fix-wave-2-sab-S9a-no-pause` | S9a: streams.ts never pauses, the chunk breaking only on a fill's window, Chromium step-cap `-t "Enter on continue at the TM cap stop"` | Tests 1 failed \| 12 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+| `fix-wave-2-sab-S9b-late-pause` | S9b: streams.ts pauses at `2 * LOOKAHEAD_HIGH`, the same case | Tests 1 failed \| 12 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+| `fix-wave-2-sab-S12-no-grey` | S12: style.css, the `color` line of `.controls button[aria-disabled="true"]` removed, Chromium step-cap `-t "during a clif hold"` | Tests 1 failed \| 12 skipped (13) | step-cap › “during a clif hold no head, run or stop goes for the clif leg, and ⏭ pressed…” |  |
+| `wbr-tests-sc1-nopause` | SC1′: streams.ts `follow` never pauses (`#eligible` never sets `paused`; the chunk loop breaks only on a fill's window), Chromium step-cap `-t "Enter on continue at the TM cap stop"` | Tests 1 failed \| 12 skipped (13) | step-cap › “Enter on continue at the TM cap stop hands the focus to ▶, live while the leg…” |  |
+
+**The record** is `~/temp/redextape-history-restart-record/` (`$R`): the logs in `logs/pr-b/` (`$L`), the sabotage
+copies in `sab/`, the rebase maps in `rebase-map-pr-b.txt` and, for the final rebase, `rebase-map-pr-b-final.txt`, and
+the lane's ledger, pre-flights, briefs, reports and review diffs in `sdd-pr-b/`, copied from the worktree's git-ignored
+`.superpowers/sdd/2026-11-25-hidden-recording-pr-b/`.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh at `de10995`,
+with `R=~/temp/redextape-history-restart-record`, `L=$R/logs/pr-b` and `E=$R/pr-b-entry`. `$E/figures.zsh` runs them,
+each printed above its output, and `$E/figures.log` is that output. `$E/entry-tables.py` builds the two tables above
+from the logs that `$E/runs.tsv` and `$E/sabotages.tsv` name; it exits non-zero when a sabotage log in `$L` is not named
+in `$E/sabotages.tsv` or a log either file names is not there. The figures of Tasks 14a and 14b are read from their
+logs, `$L/t14-*.log`; what those logs do not print, the exit statuses and the image's run named above, is read from
+`task-14a-report.md`. The whole-branch review's figures are read from its logs and from the ledger and its reports. The
+parts above VERIFICATION quote some figures from the record, the spec or a commit message; the last rows of the table
+name where each comes from. THE FINAL REBASE's rows, the last of them, read its reports and git after `ff9d896`, and
+`$E/figures.zsh` does not run them.
+
+| Value | What | Produced by |
+|---|---|---|
+| `de10995`; `adb5d5e` (#207), an ancestor of it | the branch's tip; main, its base | `git rev-parse --short HEAD`; `git log -1 --format="%h %s" adb5d5e \| grep -oE "^[0-9a-f]+\|\(#[0-9]+\)$" \| paste -sd " "`; `git merge-base --is-ancestor adb5d5e HEAD` |
+| 93, 0 merges; 3 and 90 | the commits in `adb5d5e..de10995`; the spec's two and the plan's, and the rest | `git rev-list --count adb5d5e..HEAD`, and with `--merges`; `git rev-list --count adb5d5e..08112f9; git rev-list --count 08112f9..HEAD` |
+| 2026-11-24 to 2026-11-27 | the commits' author dates | `git log --format=%ad --date=short adb5d5e..HEAD \| sort \| sed -n "1p;\$p"` |
+| 116 files changed, 11903 insertions(+), 4493 deletions(-) | the range's diff | `git diff --shortstat adb5d5e HEAD` |
+| `552d8ac`, `c08e7ef`; `08112f9` | the spec's two commits, `f2e6b93` and `0f77cd2` before the rebase; the plan's, `0d341f5` before it | `grep -E "^(f2e6b93\|0f77cd2\|0d341f5) " $R/rebase-map-pr-b.txt` |
+| `b16d8aa`; `ca14bfa`; 78 | the last commit to change `crates/`, `web/` or `scripts/`; the last to change `crates/`; the commits that change any of the three | `git log -1 --format=%h adb5d5e..HEAD -- crates web scripts`, and `-- crates`; `git log --format=%h adb5d5e..HEAD -- crates web scripts \| wc -l` |
+| 1, `a054b43` | the commits up to `de10995` that change the roadmap, before `b31c9b8`, `63a2fa6`, `b2ad424` and the docs commits after it: this entry's first part | `git log --oneline adb5d5e..HEAD -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md \| wc -l`, and with `--format=%h` |
+| 0; 12, 15, 3 | the commits after `240c0e8` that change `crates/` or `scripts/`; the files changed since in `web/src`, `web/tests` and `docs/superpowers` | `git log --format=%h 240c0e8..HEAD -- crates scripts \| wc -l; git diff --name-only 240c0e8 HEAD \| cut -d/ -f1-2 \| sort \| uniq -c` |
+| `b2db188`; 75; `962d87f`, `36ec468` | the head before the rebase; the rebase map's pairs; the merges it dropped | `git rev-parse --short hidden-recording-b-pre-rebase`; `grep -cE "^[0-9a-f]{7} [0-9a-f]{7} " $R/rebase-map-pr-b.txt`, and its `dropped merges` lines |
+| each task's commits; 1, 4, 6, 1 | the ledger's completion lines, through the rebase map, a dropped merge by its first parent, and the commits between | `ranges` in `$E/figures.zsh`, over `$R/sdd-pr-b/progress.md`, its SHAs above its rebase line read as pre-rebase; Task 15b, the fix wave's two parts and `de10995` by their ledger lines, `range1` |
+| 87, 89; 243, 245; 1147, 1225; 1510, 1536 | the node and the browser test files at `adb5d5e` and `de10995`; their `it(` and `test(` calls | `git ls-tree -r --name-only <rev> -- web/tests/node \| grep -c "\.test\.ts$"`, and `browser`; `git grep -hE "^\s*(it\|test)\(" <rev> -- "web/tests/node/*.test.ts" \| wc -l`, and `browser` |
+| the files added and deleted | the test files and their helpers | `git diff --name-status adb5d5e HEAD -- web/tests/node web/tests/browser \| grep -E "^(A\|D)"` |
+| 9; 3 | the `#[test]`s and the `#[wasm_bindgen_test]`s the range adds | `git diff adb5d5e HEAD -- crates \| grep -cE "^\+\s*#\[test\]"`, and `wasm_bindgen_test` |
+| each row of the runs table | each task's runs | `python3 -I $E/entry-tables.py runs $L $E/runs.tsv $E/runs-table.md`: a log's last `Test Files` and `Tests` lines, its nextest `Summary` lines, its `test result:` lines, or its compile errors |
+| 23, none non-zero; 111 changed files | the gate's scans; the comment guard against `adb5d5e` | `grep -c "^EXIT\[" $L/t14-scans.log; grep -c "^EXIT\[.*\]=[1-9]" $L/t14-scans.log`; `grep -h "^check-comments: no history" $L/t14-scans.log` |
+| 224; 211, 13; 16; 18; 12; 269 | the sabotage rows; those that failed a test and those that failed none; the baselines and controls; the summary or joined logs; the companions; the sabotage logs in `$L`, all named | `python3 -I $E/entry-tables.py sab $L $E/sabotages.tsv $E/sabotage-table.md`; ``grep -c "^\| `" $E/sabotage-table.md`` |
+| each row of the sabotage table | each sabotage's result and failed tests | the same: a log's last `Tests` line or its nextest `Summary` lines, and its `FAIL` lines |
+| 10 | the claims Task 8 moved to Task 13 | `grep -v "^#" $L/t8-to-t13.log \| grep -vc "^sabotage "` |
+| 12 runs, 5408 passed, 101 skipped, 0 failed; 2079, 35; 40 | `check-all.sh`'s nextest runs; the workspace's; the wasm browser tier | `nextest_sum $L/t14-check-all.log`; `strip < $L/t14-check-all.log \| grep -aE "Summary \[.*2079 tests\|^all configs green\|test result: ok\. [0-9]+ passed; 0 failed; 0 ignored; 0 filtered out"` |
+| 95.45%, 34600, 1573; 95.10%, 93.50%; 2079 | llvm-cov's lines, regions and functions; its run | `llvm_total $L/t14-llvm-cov.log; nextest_sum $L/t14-llvm-cov.log` |
+| 35 passed, 96 results | the slow tier | `strip < $L/t14-slow.log \| grep -a "^slow tier green"; cargo_passed $L/t14-slow.log` |
+| 11, none non-zero; 504; 23, 8, 9, 5; 959ms | CI's web job; Biome; `build:bindings`; `build:app` | `grep -c "^EXIT\[" $L/t14-web.log`, and `=[1-9]`; `Checked`, `test result: ok` and `built in` in `$L/t14-web-biome.log`, `t14-web-build-bindings.log` and `t14-web-build-app.log` |
+| 328, 3759, 2; 98.23 / 92.84 / 98.65 / 99.48; 95 / 89 / 97 / 97; 330, 3785 | the counted coverage run; its `All files` row; the floors; the first, unscoped run | `strip < $L/t14-coverage.log \| grep -aE "Test Files \|Tests  \|^All files"`; `grep -oE "(lines\|functions\|branches\|statements): [0-9]+" web/vite.config.ts`; the same grep of `$L/t14-coverage-allfiles.log`; `wc -l < $L/t14-list-all.log` |
+| 10, 16; 19.72, 29.02, 4.41, 7.40 s | the two `fact-12` files alone in each browser | `Tests` and `Duration` of `$L/t14-{chromium,firefox}-{hidden-recording,examples}-alone.log` |
+| "naming to docker.io/library/redextape-pr-b:latest done" | the image's build | `strip < $L/t14-docker.log \| grep -a "naming to"` |
+| 241, 239; 16, 223; 50, 1931, 2, 27 | the Firefox projects' files, and those run; the tier's files and tests | `wc -l < $L/t14-list-firefox.log`; `strip < $L/t14-firefox.log \| grep -aE "^ *(Test Files\|Tests ) "` |
+| 16, 50; the same `FAIL` lines; 1 failed, 46 passed | each failing file alone on the branch; against alone at main; app.test.ts's second run at main | `grep -c "^EXIT\[.*\]=1" $L/t14-ff-alone.log`, and its `failed` counts summed; `ff_same` in `$E/figures.zsh`; `diff $L/t14-ff-alone.log $L/t14-ff-main-alone.log` and `Tests` of `$L/t14-ff-main-alone-app-2.log` |
+| the scrollTop case, 465047.65625 against 465048.375; 0; 11 | app.test.ts's failure; the two known cases that did not recur; the failing files outside the lane's list | `FAIL` and `expected 465…` in `$L/t14-ff-alone-app.log`; `grep -cE "reattaches through its own control\|extend-focus-probe"` on the tier's `FAIL` lines; the tier's failing files without tm-view-narrow, follow-kept, tm-follow-clamp, lambda-body and app |
+| 8993, 10207; 20000; 49%; 16.90, 23.59 s | M1: the settle times; `RUN_MS`; the margin; `examples.test.ts` under the quota | `"why":"settled","ms"` in `$L/t14-m1-probe-{chromium,firefox}.log`; `m1_margin` in `$E/figures.zsh`; `Tests` and `Duration` of `$L/t14-m1-examples-{chromium,firefox}.log` |
+| 578355200, 766840, 1411121, 268763136, 536936448; 393.8 ms; 0 | the rewind probe's pass 1, and §8.2's M1 run's; `rewindLambda()`; pass 2's growth | `pass [12].*stopped`, `rewindLambda`, `passed (256\|512) MiB` and `step 1500000:` in `$L/t14-probe-rewind.log` and `$L/lambda-memory-fact12.log` |
+| 256, 33554432; 20447232, 19726336, 720896, 3.7%; 5860; 1204, 33555480, 250000; 1498797, 88.4 ms | the forget probe's chunk and ring budget; its memory against `pkg-nockpt`'s; its forgets; the ring; `lambdaTree` at the ring's oldest step | `HISTORY_BYTES`, `pass 1 stopped`, `lambdaTree` and `pass 1 step` lines of `$L/t14-probe-forget.log`; `step 1500000:` of `$L/lambda-memory-fact12-nockpt.log`; `forget_vs_nockpt` in `$E/figures.zsh` |
+| `01bac9b7640e6b39e7c2661f051b21f7f8e17f72` twice; an ancestor; `adb5d5e`; 8 files | Step 7, at `de10995`: main's merge with the branch, against HEAD's tree; the remote's main; the browser test files the fix wave changes | `git merge-tree --write-tree origin/main HEAD; git rev-parse "HEAD^{tree}"; git merge-base --is-ancestor origin/main HEAD`; `git ls-remote origin refs/heads/main \| cut -c1-7`; `git diff --name-only a054b43 b16d8aa -- web/tests/browser \| grep -c "\.test\.ts$"`, and their names |
+| `52d1cfd`; 75 = 75; 62, 13; 75 | the rebased tree, the same as a merge of `b2db188`, the head before the rebase, with `adb5d5e` built apart; the commit messages compared raw before and after the rebase; the range-diff's equal and changed pairs; the pairs that keep author, date and message | `git rev-parse --short "3d4b9a8^{tree}"`; `grep -oE "75=75 messages byte-identical\|tree 52d1cfd = independent merge; 62 = / 13 ! \(all named or context-only\)\|all 75 pairs keep author, date and message" $R/sdd-pr-b/progress.md` |
+| 38, 39, 40 | `docs/development.md`'s test count at `1b7ce04`, `feadc4e` and `11d501f`, set by the rebase | `grep -o "The count of the tree each lands on: 38, 39, 40" $R/sdd-pr-b/rebase-report.md` |
+| 22,778 to 22,824, 14,148 to 14,151, 2,976 to 2,987, about 356; 50,331,648 | fix (d)'s walk with ◀ off after two races in a row, in TM, rxm, clif and `fact-12` λ steps; the bytes the frames before the newest stay within, before twice the largest frame | `grep -oE "22,778 to 22,824 steps on TM,\|14,148 to 14,151 on rxm and 2,976 to 2,987 on clif\|and about 356 on\|50,331,648 bytes and twice that" docs/superpowers/specs/2026-11-03-hidden-recording-design.md` |
+| 5,000,000; 2.6G; 493k, 75 s; three; 1280 px | the TM steps "an `extend` on a capped leg" runs on the real worker; the record-cost probe's peak in Chromium; the probe under `fact-12`'s description; the Firefox runs of "↺ by Enter"; the view-strip-narrow rows recorded again | `grep -oE "runs TM to 5,000,000 steps\|Chromium peaks at 2\.6G and passes\|rests on a 75 s probe \(493k steps\)\|timed out once in 3 Firefox runs\|1280 px rows re-recorded" $R/sdd-pr-b/progress.md` |
+| five other tabs | beside the two `fact-12` files in the first coverage run | `grep -o "beside five other tabs" $R/sdd-pr-b/task-14a-report.md` |
+| 200 ms | the wait `20dfa3d` replaced | `git log -1 --format=%s 20dfa3d \| grep -o "rather than waiting 200 ms"` |
+| 512 MiB; about 1,490 steps | calls 27 and 28 | `grep -oE "512 MiB \(536,870,912 bytes\)\|about 1,490 steps" docs/superpowers/specs/2026-11-03-hidden-recording-design.md \| sort -u` |
+| `240c0e8`; `a054b43`; each on opus, read by commit | where lenses A and B ran, and lens C; how | `grep -oE "lens A \(code\) …, at 240c0e8\|lens C \(docs\) [0-9a-f]+ dispatched at a054b43\|each on opus, each told to read by commit" $R/sdd-pr-b/progress.md` |
+| with fixes, 0, 1, 2; ready, 0, 0, 7; with fixes, 0, 0, 9 | lens A's, B's and C's verdicts and their Critical, Important and Minor findings | `grep -oE "lens [ABC] \([a-z]+, [0-9a-f]+\): (With fixes\|Ready to merge: Yes); 0 Critical, [0-9]+ Important, [0-9]+ Minor" $R/sdd-pr-b/progress.md` |
+| 8192; 32256; 871443, 3164 ms, 615443 | lens A's probe: the largest backlog at 1x and 2x, and at 4x with its largest lag and the frames past the head the stop left | `backlog` in `$E/figures.zsh` over `$L/wbr-code-backlog-probe.log` and `wbr-code-backlog-probe-3.log`: the step line's step against the newest step posted |
+| about 275 MB | lens A's reckoning of the charge those frames held | `grep -o "about 275 MB of charge" $R/sdd-pr-b/wbr-code-report.md` |
+| 22556, 123 ms, 22287 | the probe at 4x again with part 1's code: the largest backlog and lag, and the frames past the head after the stop | `backlog` over `$L/fix-wave-1-backlog-probe.log` |
+| 3272 ms | lens B's SC1′ failing step-cap's row 6 | `strip < $L/wbr-tests-sc1-nopause.log \| grep -a "× Enter on continue at the TM cap stop" \| grep -oE "[0-9]+ms$"` |
+| all findings addressed, no new Critical or Important | the scoped re-review | `grep -o "All findings addressed, no new Critical/Important breakage" $R/sdd-pr-b/wbr-fixwave-rereview.md` |
+| "22,801", 22,800 | lens C's M5: the walk's old figure, and the rounded high mark it was one more than | `grep -oE "The TM walk bound \"22,801\" is a rounded midpoint\|rounded \"22,800\" plus 1" $R/sdd-pr-b/wbr-docs-report.md` |
+| about 3,500 steps/s | the λ rate in lens A's note on a link's legs | `grep -o "minutes at about 3,500 steps/s" $R/sdd-pr-b/wbr-code-report.md` |
+| 2026-11-29; `9cc82a5` (#221), 15; `ff9d896`, 95 | THE FINAL REBASE: its date; main, and its commits after `adb5d5e`; the rebased head, and the branch's commits on main | `git log -1 --format=%cd --date=short ff9d896`; `git log -1 --format=%s 9cc82a5 \| grep -oE "\(#[0-9]+\)$"`; `git rev-list --count adb5d5e..9cc82a5`; `git rev-list --count 9cc82a5..ff9d896` |
+| three; the same, 95; 0 Critical | the files that conflicted; the messages before and after; the rebase's review | `sed -n "/^## Conflicts/,/^\*\*The roadmap/p" $R/sdd-pr-b/final-rebase-report.md \| grep -oE "web/tests/browser/[a-z-]+\.test\.ts\|the roadmap" \| sort -u \| wc -l`; `grep -o "finds 0 differences in 95" $R/sdd-pr-b/final-rebase-report.md`; `grep -o "Final rebase review (a93008f1cb2b48111): Approved; 0 Critical" $R/sdd-pr-b/progress.md` |
+| 2130, 35; 95.54%, 90; "slow tier green" | the gate at `ff9d896`: the workspace's nextest run; llvm-cov's lines and floor; the slow tier | `grep -oF -e "2130 tests run: 2130 passed, 35 skipped" -e "lines 95.54%" -e "against 90" -e "\"slow tier green\"" $R/sdd-pr-b/final-gate-report.md` |
+| three; 337, 336, 3981, 1; 98.14 / 92.71 / 98.69 / 99.46 | the heavy files left out; the coverage run's files and those that passed, its tests passed and failed; the rerun's `All files` row | `grep -oF -e "except the three heavy ones" -e "336 passed (337)" -e "Tests 1 failed \| 3981 passed" -e "Stmts 98.14, Branch 92.71, Funcs 98.69, Lines 99.46" $R/sdd-pr-b/final-gate-report.md` |
+| 241; 18, 52; 16 | the Firefox tier's files run; the files and tests that failed; those that fail as at `adb5d5e` | `grep -oF -e "Test Files 18 failed \| 223 passed (241)" -e "Tests 52 failed" -e "Known at main (16 files" $R/sdd-pr-b/final-gate-report.md` |
+| 2,998; 45 s; 600 | the λ lowering's bound; the flush's wait; `LOOP_SHORT`'s iterations | `grep -oF -e "declines a literal above 2,998" -e "not heard in 45000 ms" -e "loop(600)" $R/sdd-pr-b/fix-rebase-report.md` |
+| "600-step form", 600 iterations | `a6fea51`'s subject, and the review's minor on it | `git log -1 --format=%s a6fea51 \| grep -o "600-step form"`; `grep -o "subject says \"600-step form\" (600 iterations" $R/sdd-pr-b/progress.md` |
+| 29,439, 574, 30,013; 9, two; 2 of 10, 0 of 10; 500 ms | step-cap: the clif leg's first fill's last step, its distance from the cap stop, and the stop; the group's files and tabs; its failures at `a6fea51` and at `63a2fa6`; the sabotage's delay | `grep -oF -e "at step 29,439, 574 steps short of the cap stop at 30,013" -e "the 9-file group" -e "VITEST_MAX_WORKERS=2" -e "**2 of 10**" -e "**0 of 10**" -e "wait 500 ms" $R/sdd-pr-b/diag-step-cap-firefox.md` |
+| 3 of 3, 10 of 10; three times, 1,910 | the fix under the delay and in the group; the fixed files alone in each browser, and the node tier | `grep -oF -e "**passed 3 of 3**" -e "**passed 10 of 10**" $R/sdd-pr-b/fix-tests-report.md`; `grep -o "Both files 3/3 both browsers; node 1,910" $R/sdd-pr-b/progress.md` |
+| three; two files in `web/tests` | the fixes after `ff9d896`; what they change | `git rev-list --count ff9d896..76809d1`; `git diff --name-only ff9d896 76809d1` |
+| 1.100.1, 1.100.0 | the Rust CI takes, and the gate's | `grep -o "CI takes stable 1.100.1; local 1.100.0" $R/sdd-pr-b/progress.md` |
+| 36 | the step-cap diagnosis's group runs, in which main's `mc-panel-layout` case failed once | `grep -o "it failed once in these 36 group runs" $R/sdd-pr-b/diag-step-cap-firefox.md` |

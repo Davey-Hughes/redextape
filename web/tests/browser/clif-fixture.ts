@@ -1,12 +1,34 @@
 import { commands } from 'vitest/browser'
 import type { ClifHandle } from '../../src/clif-loader'
 import type { FramesReply, RunReply, RunRequest } from '../../src/protocol'
+import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
+import { chargedOf, fillEndIn, host } from './harness'
 
 /** What every request for `pkg-clif` asks for: its module and its wasm. */
 export const CLIF_MATCH = 'redextape_clif_wasm'
 
 /** What a stepper of `throwing`'s throws. */
 export const THROWN = 'the stepper threw'
+
+/**
+ * `measure::CORPUS`'s `loop1000000`, whose rxm and CLIF legs' first fills reach their windows long before its end, so
+ * each can be recorded on, chunk after chunk.
+ */
+export const LOOP = 'let mut i = 0; let mut acc = 0; while i < 1000000 { acc = acc + i; i = i + 1; } acc'
+
+/**
+ * `LOOP` at 600 iterations, whose CLIF leg's first fill as built records far past a stepper's third step and stops at
+ * its window short of its end, so `⏭` runs it on.
+ */
+export const LOOP_SHORT = 'let mut i = 0; let mut acc = 0; while i < 600 { acc = acc + i; i = i + 1; } acc'
+
+/** The CLIF view's `⏭`, found by its class: its name changes with its run. */
+export const clifToEnd = (): HTMLButtonElement =>
+  host('clif-0')?.querySelector<HTMLButtonElement>('.controls button.to-newest') as HTMLButtonElement
+
+/** The sentence of the CLIF view's notice, without the label of any button after it. */
+export const clifNotice = (): string =>
+  host('clif-0')?.querySelector<HTMLElement>('p.clif-notice')?.firstChild?.textContent ?? ''
 
 /**
  * A module to answer the request for `pkg-clif`'s with (`vite.config.ts`'s `stubRequest`): the package itself, loaded
@@ -187,6 +209,26 @@ export function hearSessionWorkers(): {
   }
 }
 
+/**
+ * Make every session worker made from now on `capped-session-worker.ts`, whose TM and rxm runs stop at a step cap of
+ * 2,000, and `restore` to put `Worker` back. **INSTALLED BEFORE `main()`**, and before or after `hearSessionWorkers`:
+ * the worker is made through the `Worker` this replaced, and its URL still names `session-worker`.
+ */
+export function capSessionWorkers(): { restore(): void } {
+  const PageWorker = globalThis.Worker
+  globalThis.Worker = new Proxy(PageWorker, {
+    construct(target, args: ConstructorParameters<typeof Worker>, newTarget) {
+      const capped = String(args[0]).includes('/session-worker.')
+      return Reflect.construct(target, capped ? [new URL(CAPPED_WORKER, import.meta.url), args[1]] : args, newTarget)
+    },
+  })
+  return {
+    restore: () => {
+      globalThis.Worker = PageWorker
+    },
+  }
+}
+
 /** The requests of `kind` in `heard`, in order. */
 export const requestsOf = <K extends RunRequest['kind']>(
   heard: readonly Heard[],
@@ -220,9 +262,16 @@ export const clifChunks = (heard: readonly Heard[], epoch: number): FramesReply<
 export const clifSteps = (heard: readonly Heard[], epoch: number): number[] =>
   clifChunks(heard, epoch).flatMap((c) => c.frames.map((f) => f.step))
 
-/** Whether the CLIF leg's recording under `epoch` has said how it stopped. */
-export const clifStopped = (heard: readonly Heard[], epoch: number): boolean =>
-  clifChunks(heard, epoch).some((c) => c.done !== null)
+/**
+ * Whether the CLIF pass under `epoch` has posted its `result`, which follows the leg's first fill: a `result` after
+ * that fill's end (`fillEndIn`). **NOT ANY `result` AFTER THE FILL BEGAN**: another leg's end can post one mid-fill.
+ */
+export const clifFilled = (heard: readonly Heard[], epoch: number): boolean => {
+  const fill = clifChunks(heard, epoch)
+  const end = fill[fillEndIn(fill.map(chargedOf))]
+  const at = heard.findIndex((h) => 'reply' in h && h.reply === end)
+  return at >= 0 && repliesOf(heard.slice(at), 'result').length > 0
+}
 
 /**
  * Where the text of the CLIF listing's row `row` starts, in columns right of `pc`, the pc column's right edge, a column

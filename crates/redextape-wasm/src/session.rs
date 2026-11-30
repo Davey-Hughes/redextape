@@ -330,9 +330,10 @@ enum RxmEnd {
         pc: usize,
         why: String,
     },
-    /// A cap stopped it. WHICH cap is the recording cursor's to say, once it reaches the same wall under
-    /// the same caps; until then that cursor is running and no cap is named.
-    Capped,
+    /// A cap stopped it, and this is which: `Session::rxm_compile_capped` asks for the step cap, the one a raise
+    /// resumes. `RxmLeg::status` reads its cap off the recording cursor instead, which names none until it
+    /// reaches the same wall under the same caps.
+    Capped(trace::RxmCap),
 }
 
 /// The rxm leg's run, its rewind and four of its answers, **ONE IMPLEMENTATION FOR THE PROGRAM'S LEG AND A COPY'S.**
@@ -354,9 +355,10 @@ impl RxmLeg {
         let end = match run.status().cloned() {
             Some(trace::RxmStatus::Halted) => RxmEnd::Halted(run.into_outcome()),
             Some(trace::RxmStatus::Faulted(why)) => RxmEnd::Faulted { pc: run.pc(), why },
-            // `None` cannot be reached: a cursor stops only by latching a status. It answers as a cap, as
-            // `run_rxm` does for the same arm, rather than panicking, since a panic under wasm aborts the module.
-            Some(trace::RxmStatus::Capped(_)) | None => RxmEnd::Capped,
+            Some(trace::RxmStatus::Capped(cap)) => RxmEnd::Capped(cap),
+            // `None` cannot be reached: a cursor stops only by latching a status. Not a panic, which aborts a wasm
+            // module: the step cap claims no end, and leaves the recording cursor to find one.
+            None => RxmEnd::Capped(trace::RxmCap::Steps),
         };
         RxmLeg {
             program: RxmProgram::of(&program),
@@ -378,7 +380,7 @@ impl RxmLeg {
         // `Session::tm_status`'s rule: past where `compile`'s capped run stopped, to the halt or fault `value` reads
         // or to a later cap, the run has gone as far as the cursor.
         let total_steps = match &self.end {
-            RxmEnd::Capped => self.total_steps.max(self.cursor.steps_taken()),
+            RxmEnd::Capped(_) => self.total_steps.max(self.cursor.steps_taken()),
             RxmEnd::Halted(_) | RxmEnd::Faulted { .. } => self.total_steps,
         };
         RxmStatus { available: true, reason: String::new(), run: Some(run), cap, total_steps: Some(total_steps) }
@@ -419,7 +421,7 @@ impl RxmLeg {
         match &self.end {
             RxmEnd::Halted(outcome) => decode(outcome),
             RxmEnd::Faulted { pc, why } => rxm_fault(*pc, why),
-            RxmEnd::Capped => match self.cursor.status() {
+            RxmEnd::Capped(_) => match self.cursor.status() {
                 Some(trace::RxmStatus::Halted) => {
                     decode(&RxmOutcome { result: self.cursor.rr(), heap: self.cursor.heap().to_vec() })
                 }
@@ -471,7 +473,8 @@ pub(crate) struct LambdaLeg {
 /// A tree for the step a caller asked for, and the step it actually is.
 ///
 /// **`step` IS AN ANSWER, NOT AN ECHO.** A request past the live cursor is clamped to where the run
-/// has reached, and the reply says so, so a view never draws one step's tree under another's number.
+/// has reached, and one after step 0 and before the checkpoints' `floor()` up to it, and the reply says
+/// so, so a view never draws one step's tree under another's number.
 #[derive(Debug)]
 pub struct TreeAt {
     pub step: u64,
@@ -493,6 +496,11 @@ impl LambdaLeg {
         }
     }
 
+    /// Forget the checkpoints no tree from `step` on needs.
+    pub(crate) fn forget_before(&mut self, step: u64) {
+        self.marks.forget_before(step);
+    }
+
     /// Advance one β-step; `false` once the run has ended.
     pub(crate) fn step(&mut self) -> bool {
         let stepped = self.cursor.next().is_some();
@@ -502,11 +510,13 @@ impl LambdaLeg {
         stepped
     }
 
-    /// The tree at `step`, clamped to the live cursor. `links` is consulted only at step 0, where
-    /// `node_to_lambda`'s paths are coordinates into the term being built (spec §4.3).
+    /// The tree at `step`, clamped to the live cursor, and a step after 0 clamped up to the checkpoints'
+    /// floor, so no answer replays from step 0 past what `forget_before` dropped, which on a long run
+    /// would hold the worker. `links` is consulted only at step 0, where `node_to_lambda`'s paths are
+    /// coordinates into the term being built (spec §4.3).
     pub(crate) fn tree(&self, step: u64, node_budget: usize, links: &BTreeMap<NodeId, lambda::Path>) -> TreeAt {
         let live = self.cursor.steps_taken();
-        let wanted = step.min(live);
+        let wanted = if step == 0 { 0 } else { step.max(self.marks.floor()).min(live) };
         // `at` rebuilds any step up to `live`, so its `None` is unreachable here; the live cursor is
         // the honest fallback, because `TreeAt` reports the step it answers rather than the one asked.
         let cursor = if wanted == live { None } else { self.marks.at(wanted) };
@@ -621,10 +631,15 @@ impl Session {
         Session::compile_at(src, kind, None)
     }
 
+    /// The TM run's and the rxm run's caps with each step cap at `steps` and every other cap at its default.
+    pub fn step_caps(steps: u64) -> (tm::TmCaps, tm::rxm::Caps) {
+        (tm::TmCaps { steps, ..tm::TM_DEFAULT_CAPS }, tm::rxm::Caps { steps, ..tm::rxm::DEFAULT_CAPS })
+    }
+
     /// `compile_at` with the TM run's and the rxm run's budgets as parameters rather than constants.
     ///
-    /// PRIVATE, AND EVERY PRODUCT CALLER PASSES `TM_DEFAULT_CAPS` AND `tm::rxm::DEFAULT_CAPS` — the
-    /// boundary exposes no way to choose. They are parameters because `TM_DEFAULT_CAPS` is 5,000,000
+    /// EVERY PRODUCT CALLER PASSES `TM_DEFAULT_CAPS` AND `tm::rxm::DEFAULT_CAPS`; the one export that passes others,
+    /// `compileWithCaps`, is for tests. They are parameters because `TM_DEFAULT_CAPS` is 5,000,000
     /// δ-steps, so the `HitCap` arm below is otherwise only reachable by simulating five million steps and
     /// then five million more through the cursor to reach the same wall. A test that cannot afford that is
     /// a test that never runs, and the arm it cannot reach is the one where `run_end` is `NoHalt` and
@@ -635,7 +650,7 @@ impl Session {
     /// caps — steps, stack, heap and saved-frame memory — ends the run its own way, and at `DEFAULT_CAPS`
     /// reaching the stack cap takes 100,000 frames and the heap and memory caps millions of cells and words.
     /// A small budget reaches each in a few instructions of an ordinary program.
-    fn compile_with_caps(
+    pub fn compile_with_caps(
         src: &str,
         kind: EncodingKind,
         width: Option<usize>,
@@ -832,6 +847,13 @@ impl Session {
         Ok(())
     }
 
+    /// Drop the λ checkpoints no tree from `step` on needs, as `LambdaCheckpoints::forget_before` does; a
+    /// tree asked for before them is answered at the oldest kept after step 0.
+    pub fn forget_lambda_before(&mut self, step: u64) -> Result<(), SessionError> {
+        self.lambda.as_mut().map_err(|_| SessionError::LambdaAbsent)?.forget_before(step);
+        Ok(())
+    }
+
     /// The λ leg's answer, decoded against the program's type.
     ///
     /// `Unfinished` UNTIL THE RUN ENDS, and that is a check on `RunStatus` rather than on the shape
@@ -897,6 +919,16 @@ impl Session {
                 TmStatus { available: false, reason, width: None, run: None, total_steps: None }
             }
         }
+    }
+
+    /// Whether `compile`'s run of the TM leg stopped at a step or cells cap, `total_steps` where it stopped, rather
+    /// than at a final configuration. The step line writes that total `of T+`, since it is not the run's length;
+    /// `tm_status().run` cannot say so, as it reads the cursor, which starts at step 0.
+    ///
+    /// **THE LEG IS READ BEFORE `run_end`**, which is `NoHalt` for a declined leg too.
+    pub fn tm_compile_capped(&self) -> Result<bool, SessionError> {
+        self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
+        Ok(matches!(self.run_end, RunEnd::NoHalt))
     }
 
     /// The cached projection, cloned — never a re-walk. The `map` demo is 3,203 states over 344,999
@@ -1060,6 +1092,14 @@ impl Session {
                 RxmStatus { available: false, reason: rxm_decline_reason(e), run: None, cap: None, total_steps: None }
             }
         }
+    }
+
+    /// Whether `compile`'s run of the rxm leg stopped at its step cap, so that `total_steps` is the cap rather than
+    /// the run's length, and the step line writes it `of T+`: a raised cap carries the run further. A stack, heap
+    /// or memory cap answers `false`, since no raise resumes that run and its `total_steps` is where it ends.
+    pub fn rxm_compile_capped(&self) -> Result<bool, SessionError> {
+        let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
+        Ok(matches!(leg.end, RxmEnd::Capped(trace::RxmCap::Steps)))
     }
 
     /// The cached listing, cloned — never printed again. Built once per compile, as `tm_program`'s
@@ -1701,12 +1741,11 @@ pub const MAX_SCRATCH_TM_BYTES: usize = 6_100_000;
 
 /// `tm_scratch` with the cursor's budget as a parameter rather than a constant.
 ///
-/// PRIVATE, AND EVERY PRODUCT CALLER TAKES THE DEFAULT — the boundary exposes no way to choose, exactly
-/// as `Session::compile_with_caps` does and for the identical reason: `TM_DEFAULT_CAPS` is 5,000,000
-/// δ-steps, so the `Capped` state, and therefore everything `raise_tm_cap` exists for, is otherwise
-/// only reachable by actually simulating five million steps. A test that cannot afford that is a test
-/// that never runs. With a budget of three the same states are reached in microseconds, by the same
-/// code, from the same text.
+/// PRIVATE, AND EVERY PRODUCT CALLER TAKES THE DEFAULT — the boundary exposes no way to choose — for the reason
+/// `Session::compile_with_caps` gives: `TM_DEFAULT_CAPS` is 5,000,000 δ-steps, so the `Capped` state, and therefore
+/// everything `raise_tm_cap` exists for, is otherwise only reachable by actually simulating five million steps. A
+/// test that cannot afford that is a test that never runs. With a budget of three the same states are reached in
+/// microseconds, by the same code, from the same text.
 fn tm_scratch_with_caps(src: &str, caps: tm::TmCaps) -> TmScratched {
     let (parsed, diagnostics) = parse_copy(src, &TM_CEILING, |src| {
         let doc = tm::parse_tm_full(src);
@@ -2343,6 +2382,88 @@ mod tests {
         assert_eq!(s.lambda_tree(15, usize::MAX).expect("λ available").step, 15);
     }
 
+    /// FACT3 capped at 600 and stepped to its cap, which holds checkpoints at 0, 256 and 512.
+    fn fact3_at_its_600_cap() -> Session {
+        let mut s = Session::compile(FACT3, EncodingKind::Unary).session.expect("compiles");
+        s.cap_lambda_at(600);
+        while s.step_lambda().expect("λ available") {}
+        s
+    }
+
+    fn saved_and_floor(s: &Session) -> (Vec<u64>, u64) {
+        let marks = &s.lambda.as_ref().expect("λ available").marks;
+        (marks.saved_steps(), marks.floor())
+    }
+
+    /// FACT3 stepped 50 past its 600 cap raised by 100, handed to `between`, rewound, and recorded again beside a
+    /// fresh build capped at 600: the two record alike, and a tree below anything `between` forgot matches.
+    fn rewound_and_recorded_again(between: impl FnOnce(&mut Session)) -> Session {
+        let mut s = fact3_at_its_600_cap();
+        s.raise_lambda_cap(100).expect("λ available");
+        for _ in 0..50 {
+            assert!(s.step_lambda().expect("λ available"));
+        }
+        between(&mut s);
+        s.rewind_lambda().expect("λ available");
+        assert_eq!(saved_and_floor(&s), (vec![0], 0));
+        let mut fresh = Session::compile(FACT3, EncodingKind::Unary).session.expect("compiles");
+        fresh.cap_lambda_at(600);
+        let frame = |s: &Session| s.lambda_state(512).expect("λ available");
+        let step = |s: &mut Session| s.step_lambda().expect("λ available");
+        let (a, b) = (frames_to_end(&mut s, frame, step), frames_to_end(&mut fresh, frame, step));
+        assert_eq!(a.len(), 601);
+        assert_eq!(a, b);
+        assert_eq!(saved_and_floor(&s), saved_and_floor(&fresh));
+        assert_eq!(s.lambda_status(), fresh.lambda_status());
+        let (x, y) = (s.lambda_tree(300, usize::MAX), fresh.lambda_tree(300, usize::MAX));
+        let (x, y) = (x.expect("λ available"), y.expect("λ available"));
+        assert_eq!((x.step, &x.answer), (300, &y.answer));
+        s
+    }
+
+    #[test]
+    fn forget_lambda_before_keeps_step_zero_and_from_the_last_at_or_before() {
+        let mut s = fact3_at_its_600_cap();
+        s.forget_lambda_before(520).expect("λ available");
+        assert_eq!(saved_and_floor(&s), (vec![0, 512], 512));
+    }
+
+    /// No checkpoint a step from the floor on needs is gone: each tree there is the one a session that forgot
+    /// nothing builds.
+    #[test]
+    fn a_tree_from_the_floor_on_is_the_one_built_without_forgetting() {
+        let mut s = fact3_at_its_600_cap();
+        s.forget_lambda_before(520).expect("λ available");
+        let whole = fact3_at_its_600_cap();
+        for step in [512, 520, 599, 600] {
+            let (a, b) = (s.lambda_tree(step, usize::MAX), whole.lambda_tree(step, usize::MAX));
+            let (a, b) = (a.expect("λ available"), b.expect("λ available"));
+            assert_eq!((a.step, &a.answer), (step, &b.answer), "step {step}");
+        }
+    }
+
+    /// A step after 0 and before the floor is answered at the floor, under the floor's number, rather than by a
+    /// replay from step 0; step 0 keeps its checkpoint and answers itself.
+    #[test]
+    fn a_tree_before_the_floor_is_answered_at_the_floor() {
+        let mut s = fact3_at_its_600_cap();
+        s.forget_lambda_before(520).expect("λ available");
+        let at = |step| s.lambda_tree(step, usize::MAX).expect("λ available");
+        let (before, floor) = (at(300), at(512));
+        assert_eq!((before.step, &before.answer), (512, &floor.answer));
+        assert_eq!(at(0).step, 0);
+    }
+
+    /// A rewind after forgetting drops the raised cap and puts the floor back to 0, and the run it records again
+    /// matches a fresh build's, below the old floor too.
+    #[test]
+    fn a_rewind_after_forgetting_records_what_a_fresh_build_does() {
+        rewound_and_recorded_again(|s| {
+            s.forget_lambda_before(520).expect("λ available");
+            assert_eq!(saved_and_floor(s), (vec![0, 512], 512));
+        });
+    }
+
     #[test]
     fn a_tree_over_budget_is_refused_with_its_size() {
         let s = Session::compile(FACT3, EncodingKind::Unary).session.expect("compiles");
@@ -2550,34 +2671,8 @@ mod tests {
     /// the same checkpoints a fresh one does: its past steps rebuild alike.
     #[test]
     fn a_rewound_lambda_leg_records_what_a_fresh_one_does() {
-        let compile = || {
-            let mut s = Session::compile(FACT3, EncodingKind::Unary).session.expect("compiles");
-            s.cap_lambda_at(600);
-            s
-        };
-        let mut s = compile();
-        while s.step_lambda().expect("λ available") {}
-        s.raise_lambda_cap(100).expect("λ available");
-        for _ in 0..50 {
-            assert!(s.step_lambda().expect("λ available"));
-        }
-        let saved = |s: &Session| s.lambda.as_ref().expect("λ available").marks.saved_steps();
-        assert_eq!(saved(&s), vec![0, 256, 512]);
-        s.rewind_lambda().expect("λ available");
-        assert_eq!(saved(&s), vec![0]);
-        let mut fresh = compile();
-        let frame = |s: &Session| s.lambda_state(512).expect("λ available");
-        let step = |s: &mut Session| s.step_lambda().expect("λ available");
-        let (a, b) = (frames_to_end(&mut s, frame, step), frames_to_end(&mut fresh, frame, step));
-        assert_eq!(a.len(), 601);
-        assert_eq!(a, b);
-        assert_eq!(saved(&s), vec![0, 256, 512], "the run recorded again takes its checkpoints again");
-        assert_eq!(saved(&s), saved(&fresh));
-        assert_eq!(s.lambda_status(), fresh.lambda_status());
-        assert_eq!(
-            s.lambda_tree(300, usize::MAX).expect("λ available").answer,
-            fresh.lambda_tree(300, usize::MAX).expect("λ available").answer
-        );
+        let s = rewound_and_recorded_again(|s| assert_eq!(saved_and_floor(s), (vec![0, 256, 512], 0)));
+        assert_eq!(saved_and_floor(&s).0, vec![0, 256, 512], "the run recorded again takes its checkpoints again");
     }
 
     /// FACT3's step-0 λ text, which a copy made at step 0 is built from.
@@ -2645,15 +2740,53 @@ mod tests {
         assert_eq!(sc.lambda_status(), fresh.lambda_status());
     }
 
-    /// An absent leg has no cursor to rewind: each rewind answers its leg's `Absent`, as `step_*` does.
+    /// An absent leg has no cursor to rewind: each rewind answers its leg's `Absent`, as `step_*` does, and so
+    /// does each question about how compile's run of the leg ended.
     #[test]
-    fn a_rewind_on_an_absent_leg_is_an_error() {
+    fn a_rewind_or_compile_capped_on_an_absent_leg_is_an_error() {
         let mut s = Session::compile(LAMBDA_DECLINES, EncodingKind::Unary).session.expect("the TM leg handles it");
         assert_eq!(s.rewind_lambda(), Err(SessionError::LambdaAbsent));
         let src = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
         let mut s = Session::compile(&src, EncodingKind::Unary).session.expect("a declined leg is still a session");
         assert_eq!(s.rewind_tm(), Err(SessionError::TmAbsent));
         assert_eq!(s.rewind_rxm(), Err(SessionError::RxmAbsent));
+        assert_eq!(s.tm_compile_capped(), Err(SessionError::TmAbsent));
+        assert_eq!(s.rxm_compile_capped(), Err(SessionError::RxmAbsent));
+    }
+
+    /// A TM run `compile` stopped at a cap, the step cap or the cells cap, reached no final configuration, so its
+    /// `total_steps` is where it stopped rather than the run's length; the same program under the default caps halts.
+    #[test]
+    fn a_capped_tm_compile_says_so() {
+        let by_steps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
+        let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 40 };
+        for caps in [by_steps, by_cells] {
+            let s = Session::compile_with_caps("[1, 2, 3]", EncodingKind::Unary, None, caps, tm::rxm::DEFAULT_CAPS)
+                .session
+                .expect("compiles");
+            assert_eq!(s.tm_compile_capped(), Ok(true), "{caps:?}");
+        }
+        let s = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
+        assert_eq!(s.tm_compile_capped(), Ok(false));
+    }
+
+    /// Of the rxm run's ends, only the step cap is one a raise resumes, so only it makes `total_steps` a cap rather
+    /// than the run's length. A halt is not capped, and neither is the stack, heap or memory cap each of
+    /// `hard_cap_cases` stops at.
+    #[test]
+    fn a_step_capped_rxm_compile_says_so_and_no_other_cap_does() {
+        let d = tm::rxm::DEFAULT_CAPS;
+        assert_eq!(compile_rxm_capped("[1, 2, 3]", tm::rxm::Caps { steps: 3, ..d }).rxm_compile_capped(), Ok(true));
+        assert_eq!(compile_rxm_capped("[1, 2, 3]", d).rxm_compile_capped(), Ok(false));
+        for (src, caps, cap) in hard_cap_cases() {
+            let s = compile_rxm_capped(src, caps);
+            let end = s.rxm.as_ref().map(|leg| &leg.end);
+            assert!(
+                matches!(end, Ok(RxmEnd::Capped(c)) if *c == cap),
+                "{cap:?}: the premise, compile's run stopped there"
+            );
+            assert_eq!(s.rxm_compile_capped(), Ok(false), "{cap:?}");
+        }
     }
 
     // --- the λ scratchpad ------------------------------------------------------------------------
@@ -3052,6 +3185,7 @@ mod tests {
         assert!(!s.lambda_status().available, "2048 is above the λ lowering guard too");
         assert_eq!(s.step_lambda(), Err(SessionError::LambdaAbsent));
         assert_eq!(s.raise_lambda_cap(1), Err(SessionError::LambdaAbsent));
+        assert_eq!(s.forget_lambda_before(1), Err(SessionError::LambdaAbsent));
     }
 
     /// `analyze` is the CHEAP diagnostics path, and its separation from `compile` is the whole point:
@@ -3548,6 +3682,18 @@ mod tests {
             .expect("compiles")
     }
 
+    /// A program, the caps under which compile's rxm run stops at a stack, heap or memory cap, and that cap:
+    /// `fact(3)` under a two-frame stack, `[1, 2, 3]` under a one-cell heap, and `fact(3)` with no memory for
+    /// a saved frame.
+    fn hard_cap_cases() -> [(&'static str, tm::rxm::Caps, RxmCap); 3] {
+        let d = tm::rxm::DEFAULT_CAPS;
+        [
+            (FACT3, tm::rxm::Caps { stack: 2, ..d }, RxmCap::Stack),
+            ("[1, 2, 3]", tm::rxm::Caps { heap: 1, ..d }, RxmCap::Heap),
+            (FACT3, tm::rxm::Caps { mem: 0, ..d }, RxmCap::Mem),
+        ]
+    }
+
     /// Step the rxm cursor until it stops, and say how many steps it took.
     fn run_rxm_out(s: &mut Session) -> u64 {
         let mut steps = 0;
@@ -3689,19 +3835,12 @@ mod tests {
         assert!(s.lambda_status().available, "the λ leg runs it, so the refusal is the rxm lowering's own");
     }
 
-    /// A stack, heap or memory cap ends the run as a cap that NAMES ITSELF, and no raise resumes it: `fact(3)`
-    /// under a two-frame stack, `[1, 2, 3]` under a one-cell heap, and `fact(3)` with no memory for a saved
-    /// frame. The cursor stops where `compile`'s run did, and the value stays `Unfinished` because there is
-    /// no end anywhere.
+    /// A stack, heap or memory cap ends the run as a cap that NAMES ITSELF, and no raise resumes it, in each of
+    /// `hard_cap_cases`. The cursor stops where `compile`'s run did, and the value stays `Unfinished` because
+    /// there is no end anywhere.
     #[test]
     fn a_hard_cap_names_itself_and_does_not_resume() {
-        let d = tm::rxm::DEFAULT_CAPS;
-        let cases = [
-            (FACT3, tm::rxm::Caps { stack: 2, ..d }, RxmCap::Stack),
-            ("[1, 2, 3]", tm::rxm::Caps { heap: 1, ..d }, RxmCap::Heap),
-            (FACT3, tm::rxm::Caps { mem: 0, ..d }, RxmCap::Mem),
-        ];
-        for (src, caps, cap) in cases {
+        for (src, caps, cap) in hard_cap_cases() {
             let mut s = compile_rxm_capped(src, caps);
             let total = s.rxm_status().total_steps;
             assert_eq!(Some(run_rxm_out(&mut s)), total, "{cap:?}: the cursor stops where compile's run did");

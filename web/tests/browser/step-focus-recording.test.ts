@@ -1,19 +1,30 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { controlName, historyFills, resetToFirstLoad, SHELL, settledFocus, tmStepText, until } from './harness'
-import { viewKey } from './user-event-fixture'
-
-/**
- * `extend-during-recompile.test.ts`'s `BUDGET_SRC` over a list four times as long, so that the TM leg stops
- * `budget` again after a "keep recording" rather than running the program to its end.
- */
-const LONG_SRC =
-  'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2, 4, 3, 1, 2, 4, 3, 1, 2, 4, 3, 1, 2, 4].map(add1)'
+import { hearSessionWorkers } from './clif-fixture'
+import {
+  controlName,
+  filledHeard,
+  firstFills,
+  frames,
+  framesOfCompile,
+  LONG_SRC,
+  pressable,
+  resetToFirstLoad,
+  SHELL,
+  settledFocus,
+  stepOfLine,
+  tmHeard,
+  tmStepText,
+  until,
+  watch,
+} from './harness'
+import { pressToEnd, viewKey } from './user-event-fixture'
 
 const BACK = 'one step back'
 const FORWARD = 'one step forward'
-const NEWEST = 'to the newest recorded step'
+const NEWEST = 'to the end'
+const STOP_HERE = 'stop here'
 
 let view: EditorView
 
@@ -28,6 +39,9 @@ let held: (() => void)[] | null = null
 
 /** The page's own `Worker`: `beforeAll` wraps it so that the session replies can be held, and `afterAll` puts it back. */
 const PageWorker = globalThis.Worker
+
+/** The requests and the replies the page was handed, which `beforeAll` hears from outside the hold. */
+let hearing: ReturnType<typeof hearSessionWorkers>
 
 /** The copies of held replies that `release` hands the page, which the hold lets through. */
 const handed = new WeakSet<Event>()
@@ -57,52 +71,30 @@ const strip = () => document.querySelector('[data-leaf="tm-0"] .controls') as HT
 const button = (name: string) => strip().querySelector(`button[aria-label="${name}"]`) as HTMLButtonElement
 
 /**
- * The TM line once its leg's first chunk is in and it records on. **NOT `…` ALONE**: the line reads `step 0 of 0…` from
- * the build's `compiled` reply, which carries step 0, and ⏭ is off until a chunk gives it a newer step to go to.
+ * Whether the TM leg's first chunk is in and its first fill records on: **THE REPLIES THE PAGE WAS HANDED, NOT THE
+ * LINE**, which reads the same from the build's `compiled` reply, which carries step 0, to the end of the fill. **THE
+ * FILL'S END BY `filledHeard`**, not by a chunk's `done`, which a fill that reaches its window need not post.
  */
-const FIRST_CHUNK_IN = /^step [\d,]+ of [1-9][\d,]*…/
+const firstChunkIn = (): boolean =>
+  framesOfCompile(hearing.heard, 'tm').some((r) => r.frames.length > 0) && !filledHeard(hearing.heard, 'tm')
 
-/** The readout's step and its newest step. */
+/** The readout's step, and the newest step the page holds, from the replies it was handed. */
 const at = (): { step: number; of: number } => {
-  const m = /^step ([\d,]+) of ([\d,]+)/.exec(tmStepText())
-  if (m === null) throw new Error(`no step in "${tmStepText()}"`)
-  return { step: Number(m[1]?.replaceAll(',', '')), of: Number(m[2]?.replaceAll(',', '')) }
-}
-
-/** Each new value `read` gives, read every frame until the returned function is called, which answers them. */
-const watch = (read: () => string): (() => string[]) => {
-  const seen: string[] = []
-  let on = true
-  const look = () => {
-    if (!on) return
-    const now = read()
-    if (seen.at(-1) !== now) seen.push(now)
-    requestAnimationFrame(look)
-  }
-  look()
-  return () => {
-    on = false
-    return seen
-  }
+  const step = stepOfLine(tmStepText())
+  if (Number.isNaN(step)) throw new Error(`no step in "${tmStepText()}"`)
+  return { step, of: tmHeard(hearing.heard) }
 }
 
 /**
- * **A RECORDING IS WAITED ON IN STAGES OF THIS MANY STEPS**, each within `until`'s one bound, as `harness.ts`'s
- * `historyFills` waits on a fill in halves: a stage that records nothing fails where a single long wait would not.
+ * **A RECORDING IS WAITED ON IN STAGES OF THIS MANY STEPS**, each within `until`'s one bound: a stage that records
+ * nothing fails where a single long wait would not.
  */
 const STAGE = 37_000
 
-/** A `budget` stop with the recording over, past step `before`. */
-const stoppedPast = async (before: number): Promise<void> => {
-  const stopped = () => tmStepText().includes('history is full') && !tmStepText().includes('…') && at().of > before
-  for (let from = before; !stopped(); from = at().of)
-    await until(() => stopped() || at().of >= from + STAGE, `the recording past step ${from} to stop \`budget\``)
-}
-
 /**
- * **A `▶` OR `⏭` THAT A RECORDING TURNS OFF UNDER THE FOCUS WAITS FOR IT WITH THE FOCUS** (`step-controls.ts`), in the
- * app with the worker recording, and `[keep recording]` hands the focus to a waiting `▶`. Where the recording stops
- * `budget`, the focus is on a live `▶`, as after `⏭` at a run already stopped there, and the next Enter records further.
+ * **A `⏭` WAITS WITH THE FOCUS WHILE ITS RUN GOES ON** (`step-controls.ts`), in the app with the worker recording, and
+ * its next press stops the run; `▶` at the newest step of a run still recording waits and takes the one step its press
+ * owes when it comes.
  */
 describe('a step button a recording turns off under the focus, in the app', () => {
   beforeAll(async () => {
@@ -114,12 +106,18 @@ describe('a step button a recording turns off under the focus, in the app', () =
         return worker
       },
     })
+    hearing = hearSessionWorkers()
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
   })
   // A TEST THAT FAILS WHILE IT HOLDS THE REPLIES WOULD LEAVE THE NEXT ONE'S RUN NEVER ARRIVING.
-  afterEach(() => release('let through'))
+  afterEach(() => {
+    release('let through')
+    // EACH CASE COMPILES ITS OWN PROGRAM, so what an earlier one heard is never read and need not be kept.
+    hearing.heard.length = 0
+  })
   afterAll(() => {
+    hearing.restore()
     globalThis.Worker = PageWorker
   })
 
@@ -142,114 +140,82 @@ describe('a step button a recording turns off under the focus, in the app', () =
     }
   })
 
-  it('⏭ at a `budget` stop hands the focus to ▶, which by Enter keeps it while it records; Enter at the stop records further', async () => {
+  it('▶ by Enter at the newest step of a run still recording waits with the focus, and takes one step when it comes, live', async () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: LONG_SRC } })
-    await historyFills()
-    await userEvent.click(button(NEWEST))
-    expect(await settledFocus(), 'where the focus settles after ⏭ at the `budget` stop').toBe(FORWARD)
+    await firstFills(hearing.heard)
+    // `⏭` PUTS THE HEAD ON THE NEWEST STEP THE PAGE HOLDS AND ITS NEXT PRESS STOPS THE RUN THERE, the replies held from
+    // before the first press, so that no frame of the run carries the newest step past the head.
+    held = []
+    await pressToEnd(strip().closest('[data-leaf]') as HTMLElement)
+    expect(await settledFocus(), 'precondition: ⏭ holds the focus while it runs').toBe(STOP_HERE)
+    await userEvent.keyboard('{Enter}')
+    expect(pressable(button(NEWEST)), 'precondition: the run stopped, ⏭ live').toBe(true)
+    button(FORWARD).focus()
     const first = at()
     expect(first.step, 'precondition: the head at the frontier').toBe(first.of)
+    expect(tmStepText(), 'precondition: a run still recording').toMatch(/ …$/)
 
-    held = []
     await userEvent.keyboard('{Enter}')
-    await until(() => (held?.length ?? 0) > 0, 'the recording the Enter asked for to start')
-    release('hold')
-    await until(() => tmStepText().includes('…'), 'the page to show it recording')
-    expect(await settledFocus(), 'where the focus settles while it records').toBe(FORWARD)
-    expect(button(FORWARD).ariaDisabled, '▶ waits while it records').toBe('true')
-    const focus = watch(() => controlName(document.activeElement))
-
+    expect(button(FORWARD).ariaDisabled, '▶ waits for the step its press owes').toBe('true')
+    expect(await settledFocus(), 'where the focus settles while it waits').toBe(FORWARD)
+    await until(() => (held?.length ?? 0) > 0, 'the frames the worker records ahead of the head')
     release('let through')
-    await stoppedPast(first.of)
-    expect(focus(), 'what held the focus from then to the stop').toEqual([FORWARD])
-    expect(button(FORWARD).disabled || button(FORWARD).ariaDisabled !== null, '▶ is live at the stop').toBe(false)
-    const stopped = at()
-    expect(stopped.step, 'precondition: the head followed the recording').toBe(stopped.of)
-
-    await userEvent.keyboard('{Enter}')
-    await until(() => at().of > stopped.of, 'the Enter at the stop to record further')
+    await until(() => at().step > first.of, 'the page to take the frames and the step owed')
+    const chunk = at()
+    expect(chunk.of, 'precondition: the frames brought more than one step').toBeGreaterThan(first.of + 1)
+    expect(chunk.step, 'the one step the Enter owed').toBe(first.of + 1)
+    expect(await settledFocus(), 'where the focus settles once its step has come').toBe(FORWARD)
+    expect(pressable(button(FORWARD)), '▶ once its step has come').toBe(true)
   }, 90_000)
 
-  it('⏭ clicked while it records waits, and hands the focus to ▶ at its `budget` stop, where Enter records further', async () => {
+  it('⏭ clicked while it records runs, waiting with the focus, and Enter on it stops the run where it got to', async () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `${LONG_SRC} ` } })
-    await until(() => FIRST_CHUNK_IN.test(tmStepText()), 'the first recording’s first chunk')
+    await until(firstChunkIn, 'the first recording’s first chunk')
     held = []
-    await userEvent.click(button(NEWEST))
+    const newest = button(NEWEST)
+    await userEvent.click(newest)
     expect(tmStepText(), 'precondition: the click landed while the page knew it to be recording').toContain('…')
-    expect(await settledFocus(), 'where the focus settles while it records').toBe(NEWEST)
-    expect(button(NEWEST).ariaDisabled, '⏭ waits while it records').toBe('true')
-    const focus = watch(() => controlName(document.activeElement))
-
-    release('let through')
-    await stoppedPast(0)
-    expect(await settledFocus(), 'where the focus settles at the stop').toBe(FORWARD)
-    expect(focus(), 'what held the focus from the click until it settled').toEqual([NEWEST, FORWARD])
-    expect(button(NEWEST).disabled, '⏭ is off at the `budget` stop').toBe(true)
-    const stopped = at()
-    expect(stopped.step, 'precondition: the head followed the recording').toBe(stopped.of)
-
-    await userEvent.keyboard('{Enter}')
-    await until(() => at().of > stopped.of, 'the Enter at the stop to record further')
-  }, 90_000)
-
-  it('[keep recording] by Enter hands the focus to ▶, which waits while it records; Enter at the next stop records further', async () => {
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `${LONG_SRC}  ` } })
-    await historyFills()
-    await userEvent.click(button(NEWEST))
-    const extend = strip().querySelector('button.extend') as HTMLButtonElement
-    extend.focus()
-    expect(document.activeElement, 'precondition: the continue button holds the focus').toBe(extend)
-    expect(extend.textContent, 'precondition: the continue button at a `budget` stop').toBe('keep recording')
-    const first = at()
-    expect(first.step, 'precondition: the head at the frontier').toBe(first.of)
-
-    held = []
-    await userEvent.keyboard('{Enter}')
-    await until(() => (held?.length ?? 0) > 0, 'the recording the Enter asked for to start')
-    release('hold')
-    await until(() => tmStepText().includes('…'), 'the page to show it recording')
-    expect(await settledFocus(), 'where the focus settles while it records').toBe(FORWARD)
-    expect(button(FORWARD).ariaDisabled, '▶ waits while it records').toBe('true')
-    const focus = watch(() => controlName(document.activeElement))
-
-    release('let through')
-    await stoppedPast(first.of)
-    expect(focus(), 'what held the focus from then to the stop').toEqual([FORWARD])
-    expect(button(FORWARD).disabled || button(FORWARD).ariaDisabled !== null, '▶ is live at the stop').toBe(false)
-    const stopped = at()
-    expect(stopped.step, 'precondition: the head followed the recording').toBe(stopped.of)
-
-    await userEvent.keyboard('{Enter}')
-    await until(() => at().of > stopped.of, 'the Enter at the stop to record further')
+    expect(await settledFocus(), 'where the focus settles while it runs').toBe(STOP_HERE)
+    expect(newest.ariaDisabled, '⏭ waits while it runs').toBe('true')
+    await stopsOnEnter(
+      newest,
+      watch(() => controlName(document.activeElement)),
+    )
   }, 90_000)
 
   /**
-   * **A REBUILD THAT GIVES THE FOCUS BACK KEEPS A WAITING `⏭` FOCUSED AND WAITING** (`pane-host.ts`'s `keepingFocus`):
+   * **A REBUILD THAT GIVES THE FOCUS BACK KEEPS A RUNNING `⏭` FOCUSED AND WAITING** (`pane-host.ts`'s `keepingFocus`):
    * a divider's drag and a view key. Each starts from the source and TM views side by side, and `⏭` clicked while the
-   * page shows a recording. At the stop `⏭` hands the focus to `▶`, as it does where nothing was rebuilt.
+   * page shows a recording, its replies held. Its next press stops the run, as where nothing was rebuilt.
    */
-  const waitingNewest = async (src: string): Promise<void> => {
+  const runningNewest = async (src: string): Promise<HTMLButtonElement> => {
     await page.viewport(1280, 896)
     await resetToFirstLoad()
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: src } })
-    await until(() => FIRST_CHUNK_IN.test(tmStepText()), 'the first recording’s first chunk')
+    await until(firstChunkIn, 'the first recording’s first chunk')
     held = []
-    await userEvent.click(button(NEWEST))
+    const newest = button(NEWEST)
+    await userEvent.click(newest)
     expect(tmStepText(), 'precondition: the click landed while the page knew it to be recording').toContain('…')
-    expect(await settledFocus(), 'precondition: where the focus settles while it records').toBe(NEWEST)
-    expect(button(NEWEST).ariaDisabled, 'precondition: ⏭ waits while it records').toBe('true')
+    expect(await settledFocus(), 'precondition: where the focus settles while it runs').toBe(STOP_HERE)
+    expect(newest.ariaDisabled, 'precondition: ⏭ waits while it runs').toBe('true')
+    return newest
   }
 
-  /** The stop past the rebuild: the focus on `▶`, where Enter records further. `focus` is the watch begun before it. */
-  const stopsOnForward = async (focus: () => string[]): Promise<void> => {
+  /**
+   * The replies let through, the run past the first fill, and Enter on `newest`, which stops it: named `to the end` and
+   * live with the focus, the head where the stop found it. `focus` is the watch begun with the run.
+   */
+  const stopsOnEnter = async (newest: HTMLButtonElement, focus: () => string[]): Promise<void> => {
     release('let through')
-    await stoppedPast(0)
-    expect(await settledFocus(), 'where the focus settles at the stop').toBe(FORWARD)
-    expect(focus(), 'what held the focus from the rebuild until it settled').toEqual([NEWEST, FORWARD])
-    const stopped = at()
-    expect(stopped.step, 'precondition: the head followed the recording').toBe(stopped.of)
+    await until(() => at().of > STAGE, 'the run to record a stage')
     await userEvent.keyboard('{Enter}')
-    await until(() => at().of > stopped.of, 'the Enter at the stop to record further')
+    const stopped = at().step
+    expect(pressable(newest), '⏭ once stopped').toBe(true)
+    expect(await settledFocus(), 'where the focus settles once stopped').toBe(NEWEST)
+    expect(focus(), 'what held the focus from the run until it settled').toEqual([STOP_HERE, NEWEST])
+    await frames()
+    expect(at().step, 'the step shown two frames after the stop').toBe(stopped)
   }
 
   /** The layout's one divider, dragged 80 px along its split by the driver's pointer. */
@@ -265,50 +231,57 @@ describe('a step button a recording turns off under the focus, in the app', () =
     expect(after, 'precondition: the drag moved the divider').not.toBe(before)
   }
 
-  it('⏭ waiting through a divider’s drag keeps the focus and waits on; at its `budget` stop Enter records further', async () => {
-    await waitingNewest(`${LONG_SRC}   `)
+  it('⏭ running through a divider’s drag keeps the focus and waits on; Enter on it then stops the run', async () => {
+    const newest = await runningNewest(`${LONG_SRC}   `)
     const focus = watch(() => controlName(document.activeElement))
     await dragDivider()
-    expect(await settledFocus(), 'where the focus settles after the drag').toBe(NEWEST)
-    expect(button(NEWEST).ariaDisabled, '⏭ waits on after the drag').toBe('true')
-    expect(button(NEWEST).disabled, '⏭ is not disabled after the drag').toBe(false)
-    await stopsOnForward(focus)
+    expect(await settledFocus(), 'where the focus settles after the drag').toBe(STOP_HERE)
+    expect(newest.ariaDisabled, '⏭ waits on after the drag').toBe('true')
+    expect(newest.disabled, '⏭ is not disabled after the drag').toBe(false)
+    await stopsOnEnter(newest, focus)
 
+    // THE REPLIES ARE HELD, so that the frames still on their way move nothing under the tabs and the drag.
+    held = []
     await userEvent.tab({ shift: true })
-    expect(await settledFocus(), 'precondition: Shift+Tab from ▶ reaches a live ◀').toBe(BACK)
+    await userEvent.tab({ shift: true })
+    expect(await settledFocus(), 'precondition: Shift+Tab twice from ⏭ reaches a live ◀').toBe(BACK)
     await dragDivider()
     expect(await settledFocus(), 'where the focus on ◀ settles after the drag').toBe(BACK)
   }, 90_000)
 
-  it('⏭ waiting through a view key keeps the focus and waits on; at its `budget` stop Enter records further', async () => {
-    await waitingNewest(`${LONG_SRC}    `)
-    const newest = button(NEWEST)
+  it('⏭ running through a view key keeps the focus and waits on; Enter on it then stops the run', async () => {
+    const newest = await runningNewest(`${LONG_SRC}    `)
     const focus = watch(() => controlName(document.activeElement))
     await viewKey('2')
     expect(newest.isConnected, 'precondition: showing the λ view keeps the TM view').toBe(true)
-    expect(await settledFocus(), 'where the focus settles after the view key').toBe(NEWEST)
+    expect(await settledFocus(), 'where the focus settles after the view key').toBe(STOP_HERE)
     expect(newest.ariaDisabled, '⏭ waits on after the view key').toBe('true')
     expect(newest.disabled, '⏭ is not disabled after the view key').toBe(false)
-    await stopsOnForward(focus)
+    await stopsOnEnter(newest, focus)
   }, 90_000)
 
   /**
-   * **A REBUILD THAT TAKES THE WAITING `⏭` OFF THE PAGE ENDS ITS WAIT**: given no focus back, it hears no `blur` the
-   * rebuild sends (`focus-handoff.ts`'s `keepFocusOn`); its page watch ends the wait at the next microtask checkpoint.
+   * **A RUNNING `⏭` TAKEN OFF THE PAGE GOES ON WAITING**, whatever `blur` the rebuild sends: its run goes on, and its
+   * next press, once its view is back, is the stop.
    */
-  it('⏭ waiting when a view key hides its view stops waiting, and is no Tab stop when the view is back', async () => {
-    await waitingNewest(`${LONG_SRC}     `)
-    const newest = button(NEWEST)
+  it('⏭ running when a view key hides its view waits on, and is a Tab stop whose Enter stops the run when it is back', async () => {
+    const newest = await runningNewest(`${LONG_SRC}     `)
     await viewKey('3')
     expect(newest.isConnected, 'precondition: the key took the TM view off the page').toBe(false)
-    expect(newest.ariaDisabled, '⏭ off the page does not wait').toBe(null)
-    expect(newest.disabled, '⏭ off the page is disabled').toBe(true)
-    expect(await settledFocus(), 'where the focus settles once the TM view has gone').not.toBe('BODY')
+    await frames()
+    expect({ waiting: newest.ariaDisabled, disabled: newest.disabled }, '⏭ off the page').toEqual({
+      waiting: 'true',
+      disabled: false,
+    })
     await viewKey('3')
-    expect(button(NEWEST), 'precondition: the key put the same TM view back').toBe(newest)
-    button(BACK).focus()
+    expect(button(STOP_HERE), 'precondition: the key put the same TM view back').toBe(newest)
+    button(FORWARD).focus()
     await userEvent.tab()
-    expect(await settledFocus(), 'where Tab from ◀ goes').toBe('play')
+    expect(await settledFocus(), 'where Tab from ▶ goes').toBe(STOP_HERE)
+    await stopsOnEnter(
+      newest,
+      watch(() => controlName(document.activeElement)),
+    )
   }, 90_000)
 })
 

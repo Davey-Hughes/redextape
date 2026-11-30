@@ -157,10 +157,10 @@ describe("the rule table's height is its view's (spec §9.1)", () => {
     if (!reattach.hidden) reattach.click()
     // **AT A STEP WHOSE ROW IS PAST THE TABLE'S TOP, CHOSEN RATHER THAN CAUGHT.** The check below needs the table
     // scrolled at least `OVERSCAN` rows, or the window's first row is clamped at the top and its last runs further
-    // past the edge; following puts the table wherever the current state is. So the recording finishes, and the run is
-    // walked from step 0 to its first step in `wl1s2.blank`, the first state it reaches whose row sits that far down.
-    const stepText = () => tmPane().querySelector('.step')?.textContent ?? ''
-    await until(() => /^step [\d,]+ of [\d,]+$/.test(stepText()), 'the run to finish recording')
+    // past the edge; following puts the table wherever the current state is. So the recording finishes, which the
+    // run's result says, and the run is walked from step 0 to its first step in `wl1s2.blank`, the first state it
+    // reaches whose row sits that far down.
+    await until(idle, 'the run to finish recording')
     for (const part of walkInParts(tmWalk(tmPane, /^wl1s2\.blank /, 'in wl1s2.blank', true), [])) await part()
     expect(stateTable().scrollTop).toBeGreaterThanOrEqual(OVERSCAN * ROW_HEIGHT)
     // THE DIAGRAM CLOSED FIRST, so the table holds the view alone and its rows are drawn for that height.

@@ -191,9 +191,7 @@ describe('share', () => {
   it('takes a leg’s step where its head is, not where its recording ends', async () => {
     shareMenu().hidePopover()
     await userEvent.click(
-      document.querySelector(
-        '[data-leaf="lambda-0"] button[aria-label="to the newest recorded step"]',
-      ) as HTMLButtonElement,
+      document.querySelector('[data-leaf="lambda-0"] button[aria-label="to the end"]') as HTMLButtonElement,
     )
     await userEvent.click(
       document.querySelector('[data-leaf="lambda-0"] button[aria-label="one step back"]') as HTMLButtonElement,

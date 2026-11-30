@@ -7,19 +7,23 @@ import type { LayoutNode } from '../../src/layout'
 import type { Listing } from '../../src/protocol'
 import { encodeLink, type Positions, type SharePayload } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
-import { clifChunks, clifStopped, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
+import { clifChunks, clifFilled, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
 import {
   everyFrame,
   frames,
+  framesOfCompile,
   host,
+  newestIn,
   noticeText,
   PREFIX,
   resultsText,
   SHELL,
+  startDropped,
   stateIdle,
   stepTextOf,
   until,
 } from './harness'
+import { dropStart } from './user-event-fixture'
 
 /**
  * **A LISTING SWITCH CHANGES THE CLIF VIEW IN ONE FRAME** (CLIF view design §6, *The switch*): from the press until the
@@ -30,8 +34,6 @@ import {
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** `measure::CORPUS`'s `loop1000000`, whose CLIF leg records chunk after chunk until its history is full. */
-const LOOP = 'let mut i = 0; let mut acc = 0; while i < 1000000 { acc = acc + i; i = i + 1; } acc'
 
 let ear: ReturnType<typeof hearSessionWorkers>
 let view: EditorView
@@ -48,7 +50,7 @@ beforeAll(async () => {
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a CLIF view')
   await until(() => requestsOf(ear.heard, 'clif').length > 0, 'the clif request the view posts')
   const shown = requestsOf(ear.heard, 'clif')[0]?.epoch ?? -1
-  await until(() => clifStopped(ear.heard, shown), "the CLIF leg's first recording")
+  await until(() => clifFilled(ear.heard, shown), "the CLIF leg's first recording")
 }, 30_000)
 
 afterAll(() => ear.restore())
@@ -168,7 +170,7 @@ async function switchTo(
     for (let i = 0; i < 3; i++) await frames()
     await ear.release()
   }
-  await until(() => clifStopped(ear.heard.slice(pressed), epoch), "the new listing's recording")
+  await until(() => clifFilled(ear.heard.slice(pressed), epoch), "the new listing's recording")
   await frames()
   await frames()
   watch.stop()
@@ -237,9 +239,9 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
   const mark = ear.heard.length
   ear.hold()
   await open(link)
-  await until(() => requestsOf(ear.heard.slice(mark), 'run').length > 0, "the link's run")
-  const run = requestsOf(ear.heard.slice(mark), 'run')[0]
-  expect(run?.clif, "precondition: the link's run carries the other listing").not.toBe(to)
+  await until(() => requestsOf(ear.heard.slice(mark), 'compile').length > 0, "the link's compile")
+  const request = requestsOf(ear.heard.slice(mark), 'compile')[0]
+  expect(request?.clif, "precondition: the link's compile carries the other listing").not.toBe(to)
   if (press === 'after compiled') {
     await until(() => ear.kept().some((r) => r.kind === 'compiled'), "the link's compiled, kept")
     await ear.release((r) => r.kind === 'compiled')
@@ -263,7 +265,7 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
   await until(() => requestsOf(ear.heard.slice(pressed), 'clif').length > 0, 'the clif request the choice posts')
   const asked = requestsOf(ear.heard.slice(pressed), 'clif')[0]
   expect(asked?.listing, 'precondition: the choice asked for the listing chosen').toBe(to)
-  await until(() => clifStopped(ear.heard.slice(pressed), asked?.epoch ?? -1), "the chosen listing's recording")
+  await until(() => clifFilled(ear.heard.slice(pressed), asked?.epoch ?? -1), "the chosen listing's recording")
   await frames()
   await frames()
   watch.stop()
@@ -316,17 +318,13 @@ describe('a listing switch from a link', () => {
    * **THE STEP LINE GOES ON SAYING WHERE THE LINK WAS TAKING THE CLIF VIEW UNTIL THE SWAP** (`ClifHold.linkStep`): the
    * choice drops the link's CLIF position, so it never lands on the other listing's run, but the line it is in stays as
    * it was, so in a narrow view it re-wraps and moves nothing before the view changes. The position is past the loop's
-   * first fill, so the link continues the leg, and the press is made with the worker's replies kept, while it is still
+   * first fill, so the link runs the leg to it, and the press is made with the worker's replies kept, while it is still
    * pending. **NO DRAW WRITES THE LINE WITHOUT THE LINK STEP BEFORE THE SWAP, NOT EVEN ONE THE NEXT DRAW REPLACES
    * UNPAINTED**: the shorter line re-wraps, the listing's scroll is written for the box that leaves, and a scroll
    * written away and back does not return to the same fraction of a pixel in a browser that keeps one.
    */
   it("keeps the line saying the link's CLIF step, and the rows where they stand, until the swap", async () => {
-    const fill =
-      repliesOf(ear.heard, 'frames')
-        .filter((c) => c.leg === 'clif' && c.done !== null)
-        .at(-1)
-        ?.frames.at(-1)?.step ?? Number.NaN
+    const fill = newestIn(framesOfCompile(ear.heard, 'clif'))
     expect(fill, "precondition: the loop's CLIF fill").toBeGreaterThan(0)
     const step = fill + 30_000
     await open(linkTo(LOOP, { clif: step }))
@@ -379,32 +377,21 @@ describe('a listing switch from a link', () => {
 describe('a listing switch after ↺', () => {
   const button = (name: string) =>
     clif().querySelector<HTMLButtonElement>(`.controls button[aria-label="${name}"]`) as HTMLButtonElement
-  const keepRecording = () => clif().querySelector<HTMLButtonElement>('.controls button.extend') as HTMLButtonElement
 
   /**
    * **A LISTING CHOSEN BEFORE A REWIND'S FIRST FRAMES IS HELD OVER THE RING ↺ EMPTIED**, and the step line goes on
-   * saying the leg records from step 0 until the swap. The loop's history is first kept recording until it drops its
-   * start, so ↺ rewinds; the worker's replies are kept from the page from just before ↺, so the press lands before
-   * the rewind's first frames however long it takes.
+   * saying the leg records from step 0 until the swap. `⏭` first runs the loop on until the view stands past its first
+   * fill, and its second press stops the run, so the history has dropped its start and ↺ rewinds; the worker's replies
+   * are kept from the page from just before ↺, so the press lands before the rewind's first frames however long it
+   * takes.
    */
   it('keeps the line saying the leg records from step 0 until the swap', async () => {
-    expect(keepRecording()?.textContent, 'precondition: the history is full, and can be recorded on').toBe(
-      'keep recording',
-    )
-    const mark = ear.heard.length
-    await userEvent.click(keepRecording(), { force: true })
-    await until(() => requestsOf(ear.heard.slice(mark), 'extend').length > 0, 'the extend keep recording posts')
-    const kept = requestsOf(ear.heard.slice(mark), 'extend')[0]?.epoch ?? -1
-    await until(
-      () => clifChunks(ear.heard.slice(mark), kept).some((c) => c.done !== null),
-      'the recording kept on to stop',
-    )
-    await until(() => stepTextOf('clif-0').includes('oldest kept'), 'the step line saying the start was dropped')
+    await dropStart(clif(), () => startDropped(ear.heard, 'clif'))
     ear.hold()
     const rewound = ear.heard.length
     await userEvent.click(button('back to step 0'), { force: true })
     await until(() => requestsOf(ear.heard.slice(rewound), 'rewind').length > 0, 'the rewind ↺ posts')
     const { before } = await switchTo('optimised', true, { line: true, hold: true })
-    expect(before.line, 'precondition: at the press the line said the leg records from step 0').toBe('step 0 of 0…')
+    expect(before.line, 'precondition: at the press the line said the leg records from step 0').toBe('step 0 …')
   }, 60_000)
 })

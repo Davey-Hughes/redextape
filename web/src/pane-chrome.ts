@@ -10,7 +10,7 @@ import type { ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
 export type PaneEvents = {
   back(): void
   forward(): void
-  /** `⏭`: to the newest recorded step, the end of what the worker has recorded — never asking it for more. */
+  /** `⏭`: runs the leg to its end or its step cap, the view following, and pressed again stops it where it got to. */
   toNewest(): void
   play(): void
   restart(): void

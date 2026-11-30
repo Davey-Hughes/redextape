@@ -5,20 +5,23 @@
 **The compiler is built, and the thing you watch it run in has four kinds of pane: source, λ, rxm
 and Turing machine.** The front end and three backends — λ, Turing machine, and native — all work,
 and each is checked against the others on every commit. `crates/redextape-wasm` compiles the
-compiler to WASM through **eleven exported functions** — the eleventh, `tapeNames()`, labels the five
+compiler to WASM through **twelve exported functions** — the twelfth, `tapeNames()`, labels the five
 Turing-machine tape rows from the lowering's own constants (`build.rs`) rather than a hand-copied
 list, so it can only speak for machines this compiler produced. The module's `start` function,
-`init`, runs when the module loads and is not among the eleven. `web/` is a real app: a source pane
-with lint diagnostics and syntax highlighting driven by a committed tree-sitter grammar — it loads
-asynchronously, so only the first paint waits on it, and every reparse and rebuild after that runs
-inside the same `ViewUpdate` as the keystroke that triggered it — a λ pane that draws the term as a
-tree you can fold, an rxm pane, and a Turing-machine pane showing all five tapes, a status line, a
-state diagram and a virtualized δ-table: current state and the rule about to fire highlighted,
-following the machine by default and a control to reattach it after a manual scroll detaches it,
-toggleable, and tested rendering only a viewport's worth of rows. **All three legs — λ, Turing
-machine and rxm — are steppable forward and backward** through a recorded, byte-budgeted history
-(◀ ▶ ⏵ ↺), with a caps affordance (`[continue]`) for a run that outgrows its recording budget
-before it outgrows its answer.
+`init`, runs when the module loads and is not among the twelve. One of the twelve,
+`compileWithCaps`, lowers the step caps for tests, and no product module calls it: the web app's
+browser-tier tests and `redextape-wasm`'s own browser tests do, to reach a cap stop in a few
+thousand steps. `web/` is a real app: a source pane with lint diagnostics and syntax highlighting
+driven by a committed tree-sitter grammar — it loads asynchronously, so only the first paint waits
+on it, and every reparse and rebuild after that runs inside the same `ViewUpdate` as the keystroke
+that triggered it — a λ pane that draws the term as a tree you can fold, an rxm pane, and a
+Turing-machine pane showing all five tapes, a status line, a state diagram and a virtualized
+δ-table: current state and the rule about to fire highlighted, following the machine by default and
+a control to reattach it after a manual scroll detaches it, toggleable, and tested rendering only a
+viewport's worth of rows. **All three legs — λ, Turing machine and rxm — are steppable forward and
+backward** through a recorded, byte-budgeted history that drops its oldest steps as a run goes on
+(◀ ▶ ⏭ ⏵ ↺), with a caps affordance (`[continue]`) for a run stopped at its step cap, which raises
+the cap and records on.
 Clicking a construct in one pane marks the same construct in the others, and a running step
 underlines the source construct it came from.
 What is left is under [Not built yet](#not-built-yet). See [Development](development.md) to build

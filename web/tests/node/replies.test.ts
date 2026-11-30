@@ -1,15 +1,18 @@
 import type { EditorView } from '@codemirror/view'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import { LambdaTrees } from '../../src/lambda-trees'
+import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
 import { CLIF_ABSENT, clifFrameBytes, lambdaFrameBytes, rxmFrameBytes, tmFrameBytes } from '../../src/protocol'
-import type { ProgramResult } from '../../src/readout'
+import { type ProgramResult, programRows } from '../../src/readout'
 import { createReplies } from '../../src/replies'
-import type { SessionId } from '../../src/session-client'
+import { SessionClient, type SessionId } from '../../src/session-client'
 import type { ClifHold, LegState, SessionEntry, SessionLegs } from '../../src/sessions'
 import { holdClifLeg, rewindLeg, SessionRegistry } from '../../src/sessions'
+import { LinkPositions } from '../../src/share-positions'
 import type {
   ClifListing,
   ClifState,
@@ -23,7 +26,7 @@ import type {
 import { FACT_95 } from './clif-frames'
 import { legState } from './leg-fixture'
 import { frameOf } from './rxm-fixtures'
-import { fakeClient, lambdaFrame } from './session-fixtures'
+import { fakeClient, fakePort, lambdaFrame } from './session-fixtures'
 import { ONE_RULE_PROGRAM, tmFrame } from './tm-machines'
 import { wireOf } from './tree-fixture'
 
@@ -91,6 +94,7 @@ const compiled = (tmProgram: TmProgram | null, tapeNames: string[]): Extract<Run
     tm: tmProgram === null ? null : { program: tmProgram, tapeNames },
     clif: null,
   },
+  capped: { tm: false, rxm: false },
   declinedSpan: null,
   linkIndex: null,
   first: { lambda: null, rxm: null, tm: null, clif: null },
@@ -111,6 +115,7 @@ function driver(
     trees?: LambdaTrees
     onDraw?: () => void
     clif?: NonNullable<Parameters<typeof createReplies>[0]['clif']>
+    heads?: NonNullable<Parameters<typeof createReplies>[0]['heads']>
     /** For the `result` arm alone, which writes `results` and stores what `setProgram` takes. */
     results?: { readonly results: HTMLElement; readonly setProgram: (r: ProgramResult) => void }
   } = {},
@@ -136,6 +141,7 @@ function driver(
     },
     frame: opts.frame ?? ((cb: () => void) => cb()),
     ...(opts.clif === undefined ? {} : { clif: opts.clif }),
+    ...(opts.heads === undefined ? {} : { heads: opts.heads }),
   })
   return { replies, dispatched, indexed, drawn: () => drawn }
 }
@@ -233,6 +239,48 @@ describe('a `clif-listing` reply with no listing', () => {
     expect(entry.legs.clif?.status).toEqual({ available: false, reason: 'the stepper threw' })
     expect(drawn()).toBe(2)
   })
+
+  it("ends the CLIF leg's ⏭ run and its following", () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const leg = entry.legs.clif as LegState<ClifState>
+    leg.running = true
+    leg.hist.follow(true)
+    leg.hist.push(FACT_95, 1)
+    leg.hist.push(FACT_95, 1)
+
+    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' })
+    expect(leg.running, 'running').toBe(false)
+    leg.hist.push(FACT_95, 1)
+    expect(leg.hist.head, 'the head once a frame lands after it, the ring not following').toBe(1)
+  })
+
+  it("runs a link's next position once the CLIF leg's ⏭ run has thrown", () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const run = vi.fn()
+    const positions = new LinkPositions({
+      legOf: (l) => entry.legs[l] as LegState<unknown>,
+      run,
+      awaitingRun: () => false,
+      short: () => undefined,
+      draw: () => undefined,
+    })
+    const hear = (reply: RunReply) => {
+      replies.onReply(SOURCE, reply)
+      positions.onReply(reply)
+    }
+    positions.hold(1, { lambda: 50 })
+    hear(compiled(ONE_RULE_PROGRAM, ['TAPE']))
+    // A `⏭` ON THE CLIF VIEW, RUNNING WHEN THE RUN'S FIRST `result` COMES, so the link's position waits for it.
+    const clif = entry.legs.clif as LegState<ClifState>
+    clif.running = true
+    positions.onReply({ kind: 'result', gen: 1 } as unknown as RunReply)
+    expect(run.mock.calls, 'precondition: no run while the CLIF leg runs').toEqual([])
+
+    hear({ kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' })
+    expect(run.mock.calls).toEqual([['lambda', 50]])
+  })
 })
 
 /**
@@ -310,6 +358,62 @@ describe('a CLIF leg held for a listing chosen', () => {
     expect(clif.clifHold, 'still held').toBeDefined()
   })
 
+  /** A client at generation 1 whose compile has answered, as the hold's generation is. */
+  const answered = (port: ReturnType<typeof fakePort>, client: SessionClient): void => {
+    port.deliver({ kind: 'frames', leg: 'clif', gen: client.supersede(), epoch: 0, frames: [], done: null })
+  }
+
+  /** Plan call P1's case: the `run` is the page's to post, at the leg's new epoch, and the ring follows it. */
+  it("the hold's end posts a waiting ⏭'s run", () => {
+    const { entry, clif } = held()
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    answered(port, client)
+    clif.runAfterHold = true
+    const { replies } = driver({ ...entry, client })
+    replies.onReply(SOURCE, listing(clif.epoch))
+    expect(port.sent, 'nothing before the first chunk').toEqual([])
+    replies.onReply(SOURCE, chunk(clif.epoch))
+    replies.onReply(SOURCE, chunk(clif.epoch))
+    expect(port.sent).toEqual([{ kind: 'run', gen: 1, leg: 'clif', epoch: clif.epoch, to: null }])
+    expect({ running: clif.running, after: clif.runAfterHold, head: clif.hist.head }).toEqual({
+      running: true,
+      after: undefined,
+      head: 1,
+    })
+  })
+
+  /** As `toNewest` does, it posts no `run` of frames the worker no longer holds: a compile claimed since. */
+  it("the hold's end during a compile drops a waiting ⏭'s run and posts nothing", () => {
+    const { entry, clif } = held()
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    answered(port, client)
+    client.supersede()
+    clif.runAfterHold = true
+    const { replies } = driver({ ...entry, client })
+    replies.onReply(SOURCE, listing(clif.epoch))
+    replies.onReply(SOURCE, chunk(clif.epoch))
+    expect({ sent: port.sent, running: clif.running, after: clif.runAfterHold }).toEqual({
+      sent: [],
+      running: false,
+      after: undefined,
+    })
+  })
+
+  /** **A REASON ENDS THE HOLD WITH NO FRAMES TO WAIT FOR**, so a `⏭` waiting on it has no recording to run. */
+  it("a reason in place of the listing ends the hold and drops a waiting ⏭'s run", () => {
+    const { entry, clif } = held()
+    clif.runAfterHold = true
+    const { replies } = driver(entry)
+    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: clif.epoch, listing: null, error: 'threw' })
+    expect({ hold: clif.clifHold, after: clif.runAfterHold, length: clif.hist.length }).toEqual({
+      hold: undefined,
+      after: undefined,
+      length: 0,
+    })
+  })
+
   it('lets go of the listing it kept at a compile and at a rewind', () => {
     for (const end of ['compiled', 'rewind'] as const) {
       const { entry, clif } = held()
@@ -340,6 +444,44 @@ describe('a CLIF leg held for a listing chosen', () => {
     expect(clifOf(stored[0]), 'its generation').toBe(part)
     expect(clifOf(stored[1]), "another generation's").toBe(CLIF_ABSENT)
     expect(stored[0]?.kind === 'result' && stored[0].legs.tm, 'the other legs, as they came').toBe('tm')
+  })
+})
+
+/**
+ * **A `result`'S RXM COUNT IS WHERE COMPILE'S RUN STOPPED UNTIL THE RECORDING RUNS PAST IT** (`LegState.total`), so the
+ * rxm steps row says `so far` only past it: below it the count is an end at a cap, the step cap or a full one.
+ */
+describe("a `result` reply's rxm steps row", () => {
+  const declined = { available: false, reason: 'declined', run: null }
+  const stepsRow = (compiled: { total: number; capped: boolean }, total: number): string | undefined => {
+    const entry = sourceEntry()
+    const stored: ProgramResult[] = []
+    const { replies } = driver(entry, {
+      results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
+    })
+    const rxm = entry.legs.rxm as LegState<RxmState>
+    rxm.total = compiled.total
+    rxm.totalCapped = compiled.capped
+    const status: RxmStatus = { available: true, reason: '', run: 'Running', cap: null, total_steps: total }
+    const legs = {
+      lambda: { status: { ...declined, node: null }, state: null, value: null, declinedSpan: null },
+      rxm: { status, value: 'Unfinished' },
+      tm: { status: { ...declined, width: null, total_steps: null }, value: null },
+      clif: CLIF_ABSENT,
+    }
+    replies.onReply(SOURCE, { kind: 'result', gen: 1, legs, pinned: false } as never)
+    return programRows(stored.at(-1) ?? null).find((r) => r.label === 'rxm steps')?.value
+  }
+
+  it('reads a count a stack, heap or frames cap stopped compile at as stopped at a cap, the recording short of it', () => {
+    expect(stepsRow({ total: 1_234, capped: false }, 1_234)).toBe('stopped after 1,234 instructions at a cap')
+  })
+
+  it('reads the step cap compile stopped at as a cap, and a count a raised cap carried past it as so far', () => {
+    expect(stepsRow({ total: 5_000_000, capped: true }, 5_000_000)).toBe(
+      'stopped after 5,000,000 instructions at a cap',
+    )
+    expect(stepsRow({ total: 5_000_000, capped: true }, 5_100_000)).toBe('5,100,000 instructions so far')
   })
 })
 
@@ -401,8 +543,8 @@ function frameQueue() {
 }
 
 /**
- * **A RECORDING CHUNK'S REDRAW IS COALESCED TO ONE PER FRAME** — the `frames` arm, over three legs.
- * `record-loop.ts`'s `recordLeg` posts one chunk per `RECORD_CHUNK` steps while any leg records, far more often than a
+ * **A RECORDING CHUNK'S REDRAW IS COALESCED TO ONE PER FRAME** — the `frames` arm, over three legs. The worker's
+ * stream engine (`streams.ts`) posts one chunk per `RECORD_CHUNK` steps while any leg records, far more often than a
  * display paints, so the arm pushes the chunk's frames at once and leaves only the paint for the next frame; the chunk
  * that ends the recording paints at once, since a rewound leg's recording gets no `result` reply to paint its last
  * frame.
@@ -479,9 +621,9 @@ describe('a recording chunk redraws once per frame', () => {
 
   it.each(FRAMES_LEGS)('%s: the chunk that ends the recording draws at once', (leg) => {
     const h = harness(leg)
-    h.send(chunk(leg, 0, 'budget').reply)
+    h.send(chunk(leg, 0, 'ended').reply)
 
-    expect(h.leg().done).toBe('budget')
+    expect(h.leg().done).toBe('ended')
     expect(h.drawn()).toBe(1)
     expect(h.q.pending.length).toBe(0)
   })
@@ -499,9 +641,9 @@ describe('a recording chunk redraws once per frame', () => {
     expect({ length: h.leg().hist.length, done: h.leg().done }).toEqual({ length: 0, done: null })
     expect({ drawn: h.drawn(), pending: h.q.pending.length }).toEqual({ drawn: 0, pending: 0 })
 
-    const own = chunk(leg, 0, 'budget', 1)
+    const own = chunk(leg, 0, 'capped', 1)
     h.send(own.reply)
-    expect({ length: h.leg().hist.length, done: h.leg().done }).toEqual({ length: 2, done: 'budget' })
+    expect({ length: h.leg().hist.length, done: h.leg().done }).toEqual({ length: 2, done: 'capped' })
     expect(h.leg().hist.current).toEqual(own.frames[0])
     expect(h.drawn()).toBe(1)
   })
@@ -587,6 +729,138 @@ describe('a recording chunk redraws once per frame', () => {
   })
 })
 
+/**
+ * **`⏭`'S RUN IS THE PAGE'S FLAG, ENDED BY A REPLY ONLY AT THE LEG'S END** (hidden-recording plan call P1): a chunk that
+ * ends the leg ends the run and its following, and a chunk posted before the page's `stop` does not set it again.
+ */
+describe("a frames reply and ⏭'s run", () => {
+  const tmChunk = (from: number, done: RecordEnd | null): RunReply => ({
+    kind: 'frames',
+    leg: 'tm',
+    gen: 1,
+    epoch: 0,
+    frames: [from, from + 1].map((step) => tmFrame(0, step, 'a')),
+    done,
+  })
+  /** The TM leg running and following, as `⏭`'s press leaves it, and the switch over it. */
+  const running = () => {
+    const entry = sourceEntry()
+    const tm = entry.legs.tm as LegState<TmState>
+    tm.running = true
+    tm.hist.follow(true)
+    const { replies, drawn } = driver(entry)
+    /** Whether the ring still follows: a frame pushed by hand moves the head onto it only then. */
+    const follows = () => {
+      tm.hist.push(tmFrame(0, 99, 'a'), 1)
+      return tm.hist.head === tm.hist.length - 1
+    }
+    return { tm, send: (r: RunReply) => replies.onReply(SOURCE, r), follows, drawn }
+  }
+
+  it.each(['ended', 'capped'] as const)('a frames reply with a `done` of %s ends the run and its following', (done) => {
+    const { tm, send, follows } = running()
+    send(tmChunk(0, null))
+    expect(tm.running, 'precondition: a chunk with no end leaves it running').toBe(true)
+    send(tmChunk(2, done))
+    expect({ running: tm.running, follows: follows() }).toEqual({ running: false, follows: false })
+  })
+
+  /**
+   * **A RUN THAT REACHES THE CAP WHILE THE LAST HEAD SAID PLAYING AND SHOWN ENDS THERE** (the engine raises a cap only
+   * on a head it takes after the end), so its `capped` end must reach the line at once rather than leave it waiting.
+   */
+  it('a run ended at the cap leaves the leg capped and draws it at once', () => {
+    const { tm, send, drawn } = running()
+    send(tmChunk(0, null))
+    const before = drawn()
+    send(tmChunk(2, 'capped'))
+    expect({ done: tm.done, running: tm.running, draws: drawn() - before }).toEqual({
+      done: 'capped',
+      running: false,
+      draws: 1,
+    })
+  })
+
+  it('a frames reply posted before the stop does not restart the run', () => {
+    const { tm, send, follows } = running()
+    tm.running = false
+    tm.hist.follow(false)
+    send(tmChunk(0, null))
+    expect({ running: tm.running, follows: follows() }).toEqual({ running: false, follows: false })
+  })
+})
+
+/**
+ * **A CHUNK THAT MOVES A LEG'S OLDEST KEPT STEP REPORTS THE HEADS AT ONCE** (spec §5.5, call 26): the worker forgets the
+ * λ checkpoints below the oldest step a head post names, and a background tab paints no frame for the draw's report.
+ */
+describe("a frames reply that moves a leg's oldest step", () => {
+  it('posts the heads with no draw, the λ head carrying its new oldest step', () => {
+    const q = frameQueue()
+    const entry = sourceEntry()
+    const frameAt = (step: number): LambdaState => ({ ...lambdaFrame(`t${step}`), step })
+    const lambda = legState<LambdaState>(false, 2 * lambdaFrameBytes(frameAt(0)))
+    entry.legs.lambda = lambda
+    // **FOLLOWING WITH NO RUN**, so that what reports is the oldest step alone, not the run's reply.
+    lambda.hist.follow(true)
+    const sent: Omit<HeadOf, 'held'>[] = []
+    const reporter = createHeadReporter({ post: (h) => sent.push(h), frame: q.frame })
+    const d = driver(entry, { frame: q.frame, heads: { session: SOURCE, now: reporter.now } })
+    const chunk = (from: number): RunReply => ({
+      kind: 'frames',
+      leg: 'lambda',
+      gen: 1,
+      epoch: 0,
+      frames: [frameAt(from), frameAt(from + 1)],
+      done: null,
+    })
+    d.replies.onReply(SOURCE, chunk(0))
+    expect(lambda.hist.oldestStep, 'precondition: the first chunk keeps step 0').toBe(0)
+    expect(sent, 'a chunk that moves no oldest step reports nothing').toEqual([])
+    d.replies.onReply(SOURCE, chunk(2))
+    expect(lambda.hist.oldestStep, 'precondition: the second chunk dropped a step').toBeGreaterThan(0)
+    expect(sent.filter((h) => h.leg === 'lambda')).toStrictEqual([
+      { leg: 'lambda', epoch: 0, step: 3, playing: false, shown: false, oldest: 1 },
+    ])
+    expect(d.drawn()).toBe(0)
+  })
+})
+
+/**
+ * **EVERY FRAMES REPLY OF A RUN REPORTS THE HEADS AT ONCE** (spec §5.1, §5.7): the worker paces a run to the head the
+ * page last reported, and a background tab paints no frame for the draw's report.
+ */
+describe('a frames reply of a run', () => {
+  it('posts the heads with no draw, though it moves no oldest step', () => {
+    const q = frameQueue()
+    const entry = sourceEntry()
+    const frameAt = (step: number): LambdaState => ({ ...lambdaFrame(`t${step}`), step })
+    const lambda = legState<LambdaState>(false, 100 * lambdaFrameBytes(frameAt(0)))
+    entry.legs.lambda = lambda
+    lambda.running = true
+    lambda.hist.follow(true)
+    const sent: Omit<HeadOf, 'held'>[] = []
+    const reporter = createHeadReporter({ post: (h) => sent.push(h), frame: q.frame })
+    const d = driver(entry, { frame: q.frame, heads: { session: SOURCE, now: reporter.now } })
+    const chunk = (from: number): RunReply => ({
+      kind: 'frames',
+      leg: 'lambda',
+      gen: 1,
+      epoch: 0,
+      frames: [frameAt(from), frameAt(from + 1)],
+      done: null,
+    })
+    d.replies.onReply(SOURCE, chunk(0))
+    d.replies.onReply(SOURCE, chunk(2))
+    expect(lambda.hist.oldestStep, 'precondition: no chunk dropped a step').toBe(0)
+    expect(sent.filter((h) => h.leg === 'lambda')).toStrictEqual([
+      { leg: 'lambda', epoch: 0, step: 1, playing: false, shown: false, oldest: 0 },
+      { leg: 'lambda', epoch: 0, step: 3, playing: false, shown: false, oldest: 0 },
+    ])
+    expect(d.drawn()).toBe(0)
+  })
+})
+
 /** The program's rxm listing rides `compiled`, kept on the session for a view built after the reply. */
 describe('a session retains its rxm listing', () => {
   const LISTING: RxmProgram = { listing: ['li\trr, #1', 'halt'], labels: [] }
@@ -605,5 +879,39 @@ describe('a session retains its rxm listing', () => {
 
     replies.onReply(SOURCE, compiled(ONE_RULE_PROGRAM, ['TAPE']))
     expect(entry.programs.rxm).toBeNull()
+  })
+})
+
+/**
+ * **COMPILE RUNS THE TM AND RXM MACHINES, SO ITS REPLY HOLDS THEIR RUNS' LENGTHS** and whether each stopped at a cap,
+ * which the arm keeps on the two legs. λ and clif get none: clif's status carries a count here, which compile never
+ * sends, to show the arm does not read it.
+ */
+describe('the `compiled` arm sets `total` and `totalCapped`', () => {
+  it('on TM and rxm from the reply, a capped TM included, and on λ and clif null and false', () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const base = compiled(ONE_RULE_PROGRAM, ['TAPE'])
+
+    replies.onReply(SOURCE, {
+      ...base,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 1_000_008 },
+        tm: { ...base.statuses.tm, total_steps: 5_000_000 },
+        clif: { ...base.statuses.clif, total_steps: 77 },
+      },
+      capped: { tm: true, rxm: false },
+    })
+
+    const kept = Object.fromEntries(
+      LEGS.map((leg) => [leg, { total: entry.legs[leg]?.total, totalCapped: entry.legs[leg]?.totalCapped }]),
+    )
+    expect(kept).toEqual({
+      lambda: { total: null, totalCapped: false },
+      rxm: { total: 1_000_008, totalCapped: false },
+      tm: { total: 5_000_000, totalCapped: true },
+      clif: { total: null, totalCapped: false },
+    })
   })
 })

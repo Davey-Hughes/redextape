@@ -32,13 +32,21 @@ export class History<T> {
   /** The play head, counted from the oldest kept frame. */
   #head = 0
   /**
-   * Whether `push` carries the head to the newest frame. **OFF UNTIL THE USER TAKES THE HEAD TO THE FRONTIER**, so a
-   * run opens on step 0, ready to step from its start, however far the worker records behind it.
+   * Whether `push` carries the head to the newest frame. **ON ONLY WHEN TOLD** (`follow`), so a run opens on step 0,
+   * ready to step from its start, and a head stepped or played onto the newest frame is not carried off by the frames
+   * that arrive after it.
    */
   #following = false
+  /** Whether the next `push` owes the head one step (`awaitStep`). */
+  #stepOwed = false
+  /** How far the worker records past a head it was told of before it pauses: its high mark (`#movedOn`). */
+  readonly #ahead: number
+  /** The largest frame pushed since the ring was last emptied. */
+  #largest = 0
 
-  constructor(budgetBytes: number) {
+  constructor(budgetBytes: number, aheadBytes = 0) {
     this.#budget = budgetBytes
+    this.#ahead = aheadBytes
   }
 
   get length(): number {
@@ -79,40 +87,52 @@ export class History<T> {
     return this.#firstStep > 0
   }
 
-  /**
-   * Append a frame. The head FOLLOWS the frontier only once the user has taken it there — a run opens on
-   * its first step, and a user who has scrubbed back is not yanked forward by frames still arriving behind them.
-   */
-  push(frame: T, bytes: number): void {
-    this.#frames.push(frame)
-    this.#sizes.push(bytes)
-    this.#bytes += bytes
-    if (this.#following) this.#head = this.length - 1
-    this.#evict()
+  get stepOwed(): boolean {
+    return this.#stepOwed
   }
 
   /**
-   * Drop oldest-first until the frames BEFORE THE NEWEST fit the budget, so the newest is never dropped: one frame
-   * larger than the whole budget is still the frame the user is looking at, and an empty pane is a worse answer than
-   * an over-budget one.
+   * Append a frame. The head goes to it while following; else a step owed moves the head one frame, onto it, if the
+   * head was on the newest frame before it. **FOLLOWING WINS OVER A STEP OWED**, and either way this push spends the
+   * step: it is owed for the next frame, not for whichever frame later reaches the head.
+   */
+  push(frame: T, bytes: number): void {
+    const onNewest = this.length > 0 && this.#head === this.length - 1
+    this.#frames.push(frame)
+    this.#sizes.push(bytes)
+    this.#bytes += bytes
+    this.#largest = Math.max(this.#largest, bytes)
+    if (this.#following) this.#head = this.length - 1
+    else if (this.#stepOwed && onNewest) this.#head += 1
+    this.#stepOwed = false
+    this.#evict(0)
+  }
+
+  /**
+   * Drop oldest-first, never the head's frame, until the frames BEFORE THE NEWEST fit the budget and `slack` more, so
+   * the newest is never dropped: one frame larger than the whole budget is still the frame the user is looking at, and
+   * an empty pane is a worse answer than an over-budget one.
    *
-   * **THE NEWEST FRAME MAY PASS THE BUDGET BECAUSE THE WORKER'S RECORDING DOES.** `record-loop.ts` checks a leg's
-   * allowance before each step, so a recording that spends its allowance posts up to one frame past it, and the
-   * allowance is this budget (`HISTORY_BYTES`). A ring that held only the budget would drop the first frames of the
-   * very recording that filled it, and a run would open past step 0.
+   * **THE NEWEST FRAME MAY PASS THE BUDGET BECAUSE THE WORKER'S FIRST FILL DOES.** `streams.ts` checks a fill's charge
+   * before each step, so a fill posts up to one frame past its window, and the window is this budget
+   * (`HISTORY_BYTES`). A ring that held only the budget would drop the first frames of the very recording that filled
+   * it, and a run would open past step 0.
    *
    * **THE EMPTIED PLACES ARE CUT OFF ONCE THEY ARE AS MANY AS THE FRAMES KEPT**, by one copy of the frames kept and
    * their sizes. A cut follows at least as many evictions as the frames it copies, so the copying averages at most one
    * frame and one size per eviction, and between calls each array holds fewer than twice as many places as frames kept.
    */
-  #evict(): void {
+  #evict(slack: number): void {
     const newest = this.#sizes[this.#sizes.length - 1] ?? 0
-    while (this.#bytes - newest > this.#budget) {
+    // NOR THE FRAME UNDER THE HEAD (hidden-recording spec §6): frames the worker recorded before it learned of a head
+    // moved back would drop it and carry the head on by themselves. A push evicts to the budget, a forward move of the
+    // head only past `slack` more (`#movedOn`).
+    while (this.#head > 0 && this.#bytes - newest > this.#budget + slack) {
       this.#bytes -= this.#sizes[this.#start] ?? 0
       this.#frames[this.#start] = undefined
       this.#start += 1
       this.#firstStep += 1
-      this.#head = Math.max(0, this.#head - 1)
+      this.#head -= 1
     }
     if (this.#start > 0 && this.#start >= this.length) {
       this.#frames = this.#frames.slice(this.#start)
@@ -121,43 +141,59 @@ export class History<T> {
     }
   }
 
+  /** The head onto frame `i`, clamped, **NOT FOLLOWING** and owing no step: a head put somewhere stays there. */
   seek(i: number): void {
+    this.#let()
     if (this.length === 0) return
     this.#head = Math.min(Math.max(i, 0), this.length - 1)
-    this.#following = this.#head === this.length - 1
+    this.#movedOn()
   }
 
-  /**
-   * The head onto the oldest kept frame, **NOT FOLLOWING**: `↺`'s seek. `seek(0)` follows on a ring of one frame, whose
-   * oldest frame is also its newest, and the frames still arriving would carry a view the user sent to step 0 away.
-   */
+  /** The head onto the oldest kept frame, not following and owing no step: `↺`'s seek. */
   toStart(): void {
+    this.#let()
     this.#head = 0
-    this.#following = false
   }
 
+  /** `◀`. **IT LETS GO EVEN WHERE IT CANNOT MOVE**, at the oldest frame: a press of `◀` is the user taking the head. */
   back(): boolean {
-    if (this.length === 0) return false
-    // Set even on a clamped no-op: pressing ◀ at all — even from the oldest frame, where it can't
-    // move — is the user taking manual control, and a `push` arriving right after must not yank the
-    // head back to the frontier as if nothing happened.
-    this.#following = false
+    this.#let()
     if (this.#head <= 0) return false
     this.#head -= 1
     return true
   }
 
+  /** `▶` and the player's step. At the frontier it moves nothing and sets nothing: the caller decides what is owed. */
   forward(): boolean {
-    if (this.#head >= this.length - 1) {
-      // AT THE FRONTIER, `▶` ASKS THE WORKER FOR MORE (`transport.ts`), and the frames it brings must carry the head:
-      // set on the clamped no-op, as `back` sets the opposite. A run that opened on its only frame never got here by
-      // stepping, and its head would otherwise stay behind them.
-      if (this.length > 0) this.#following = true
-      return false
-    }
+    if (this.#head >= this.length - 1) return false
     this.#head += 1
-    this.#following = this.#head === this.length - 1
+    this.#movedOn()
     return true
+  }
+
+  /** Follow the newest frame, the head going there now, or stop following, the head staying; both drop a step owed. */
+  follow(on: boolean): void {
+    this.#stepOwed = false
+    this.#following = on
+    if (on && this.length > 0) this.#head = this.length - 1
+    this.#movedOn()
+  }
+
+  /**
+   * After a forward move of the head, evict past the budget and ONE RACE'S SLACK: the worker's high mark and `#largest`,
+   * which may be larger than any frame still kept. Until it hears of a head moved back, the worker records to its high
+   * mark past the reply of the head it last heard of, which the ring holds whole, and checks before each step, so one
+   * race lands less than that past the newest frame the ring held, and a forward move after it drops nothing. A second
+   * race in a row is walked back to here, so the frames before the newest stay within two slacks past the budget (spec
+   * §5.3).
+   */
+  #movedOn(): void {
+    this.#evict(this.#ahead + this.#largest)
+  }
+
+  /** Owe the head one step, which the next `push` pays (`push`): `▶` at the frontier of a recording still going. */
+  awaitStep(): void {
+    this.#stepOwed = true
   }
 
   clear(): void {
@@ -165,8 +201,15 @@ export class History<T> {
     this.#sizes = []
     this.#start = 0
     this.#bytes = 0
+    this.#largest = 0
     this.#firstStep = 0
     this.#head = 0
+    this.#let()
+  }
+
+  /** Stop following and drop a step owed: the head is where the caller put it. */
+  #let(): void {
     this.#following = false
+    this.#stepOwed = false
   }
 }

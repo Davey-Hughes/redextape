@@ -20,13 +20,13 @@ import { fourViewWorkspace, liveText, noticeText, pageCentreOf, SHELL, stateIdle
  * the clamp cannot redraw the notice before the press on a runner of any speed.
  */
 
-/** Whether a `run` posted to a session worker is held back, and the posts held. */
+/** Whether a `compile` posted to a session worker is held back, and the posts held. */
 let holding = false
 const held: (() => void)[] = []
 const post = Worker.prototype.postMessage
 Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]): void {
   const send = () => (post as (...args: unknown[]) => void).apply(this, [message, ...rest])
-  if (holding && (message as { kind?: unknown } | null)?.kind === 'run') held.push(send)
+  if (holding && (message as { kind?: unknown } | null)?.kind === 'compile') held.push(send)
   else send()
 }
 /** Send each held post on, and hold no more. */

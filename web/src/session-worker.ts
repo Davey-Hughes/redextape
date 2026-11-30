@@ -23,12 +23,12 @@
  * **LOGIC PUT HERE IS INVISIBLE TO THE COVERAGE GATE** — `vite.config.ts` excludes this module from
  * the `include` set for a measured instrumentation reason (v8 coverage does not attach to a dedicated
  * worker's context), so a new untested branch in this file moves none of the four numbers. That is
- * why the order a build runs in is `claim.ts`'s and `record-loop.ts`'s, and only the wasm calls and the
+ * why the order a build runs in is `claim.ts`'s and `streams.ts`'s, and only the wasm calls and the
  * state they touch live here.
  *
  * Section and decision citations here are the 5d-i design's unless they name another.
  */
-import init, { compile, tapeNames } from '../../pkg/redextape_wasm.js'
+import init, { type InitOutput, tapeNames } from '../../pkg/redextape_wasm.js'
 import { type Claim, claimLive, liveHandle } from './claim'
 import { type ClifHandle, type ClifModule, clifLoader, type McModule } from './clif-loader'
 import { LEGS, perLeg, unhandled } from './legs'
@@ -56,7 +56,6 @@ import {
   EXTEND_STEPS,
   endOf,
   FRAME_BYTES,
-  HISTORY_BYTES,
   keepDecided,
   keepInFlight,
   LAMBDA_BYTE_BUDGET,
@@ -66,7 +65,8 @@ import {
   rxmRecordEnd,
   TM_RADIUS,
 } from './protocol'
-import { extendLeg, type RecordLeg, type RecordWorker, recordBuild, recordFresh, rewindAndRecord } from './record-loop'
+import { compileSession } from './session-compile'
+import { type RecordLeg, Streams } from './streams'
 import type {
   Decoded,
   Diagnostic,
@@ -94,7 +94,9 @@ type Session = {
   lambdaTree(step: number, nodeBudget: number): LambdaTreeWire
   raiseLambdaCap(extra: number): void
   rewindLambda(): void
+  forgetLambdaBefore(step: number): void
   tmStatus(): TmStatus
+  tmCompileCapped(): boolean
   tmProgram(): TmProgram
   tmState(radius: number): TmState
   stepTm(): boolean
@@ -102,6 +104,7 @@ type Session = {
   rewindTm(): void
   tmValue(): Decoded
   rxmStatus(): RxmStatus
+  rxmCompileCapped(): boolean
   rxmProgram(): RxmProgram
   rxmState(window: RxmWindow): RxmState
   stepRxm(): boolean
@@ -132,7 +135,11 @@ type WorkerScope = {
 }
 const ctx = self as unknown as WorkerScope
 
-const ready = init()
+/** The wasm module's exports once `init` resolves: the λ leg's memory is read off them (`StreamHost.memory`). */
+let wasm: InitOutput | null = null
+const ready = init().then((output) => {
+  wasm = output
+})
 
 /**
  * `pkg-clif`, loaded the first time the page asks for it, for a stepper or on intent, and kept once it loads. **A
@@ -236,7 +243,7 @@ async function answerMc(req: Extract<RunRequest, { kind: 'mc' }>): Promise<void>
 /** The newest generation this worker has been asked for. */
 let latest = 0
 
-/** A run's `result` to come: a promise, and what settles it once `onRun` has posted that `result`. */
+/** A run's `result` to come: a promise, and what settles it once `onCompile` has posted that `result`. */
 type ResultToCome = { readonly gen: number; readonly posted: Promise<void>; readonly settle: () => void }
 
 function resultToCome(gen: number): ResultToCome {
@@ -248,9 +255,9 @@ function resultToCome(gen: number): ResultToCome {
 }
 
 /**
- * The newest `run`'s `result` to come: what a `clif` request waits on before it builds, so that a stepper asked for at
- * `compiled` records neither beside the run's first fills nor ahead of its `result`. **EACH `run` REPLACES IT AS IT
- * STARTS**, so a superseded run, which posts no `result`, never holds a newer generation's request.
+ * The newest `compile`'s `result` to come: what a `clif` request waits on before it builds, so that a stepper asked for
+ * at `compiled` records neither beside the run's first fills nor ahead of its `result`. **EACH `compile` REPLACES IT AS
+ * IT STARTS**, so a superseded run, which posts no `result`, never holds a newer generation's request.
  */
 let runResult = resultToCome(0)
 
@@ -258,7 +265,7 @@ let runResult = resultToCome(0)
  * The ONE live session, with the generation that owns it: `claim.ts`'s `Occupant`, and what the worker keeps
  * beside it.
  *
- * EVERY SESSION TOUCH GOES THROUGH THIS BINDING, never through a captured reference. A record loop
+ * EVERY SESSION TOUCH GOES THROUGH THIS BINDING, never through a captured reference. A recording
  * suspended at a yield can resume after its session has been freed; reading `live` each time means
  * it sees `null` (or a newer generation) and returns, instead of calling into a dangling handle and
  * raising "null pointer passed to rust" from a place no caller can see.
@@ -280,34 +287,16 @@ type Live = {
 let live: Live | null = null
 
 /**
- * Bytes recorded per leg, and the allowance each is spending against. `[continue]` on a `budget`
- * stop buys another `HISTORY_BYTES`; the main thread's ring evicts, so recording further is bounded
- * per click rather than unbounded.
- */
-const recorded: Record<Leg, number> = perLeg(() => 0)
-const allowance: Record<Leg, number> = perLeg(() => HISTORY_BYTES)
-
-/**
- * One record loop per leg at a time. `latest` serializes `run` requests, but two `extend`s carry the
- * SAME generation, so nothing in `live.gen` can distinguish them — two loops would step one cursor
- * and interleave their frames. The same race reaches `onRun`: an `extend` can land while `onRun`'s
- * recording of the TM leg is still in flight, once the λ leg has already posted its `budget` stop.
- *
- * **`postResult` READS IT TOO, AS "THIS LEG MAY BE MID-FILL"**: a `result` keeps a recording leg's last part
- * (`keepInFlight`), so a flag cleared before its loop stops would let a rewound fill be read mid-way.
- */
-const recording: Record<Leg, boolean> = perLeg(() => false)
-
-/**
  * Each leg's epoch: 0 at a build and set by each `rewind`, and each `clif` request for the CLIF leg, to the page's
  * count of them, so that a reply or a request of an older epoch is told apart from the leg's now (the `rewind`
- * request, in `protocol.ts`'s `RunRequest`).
+ * request, in `protocol.ts`'s `RunRequest`). **THE STREAM ENGINE READS THIS RECORD BY REFERENCE** (`StreamHost.epoch`),
+ * so that the raise a `clif` request makes reaches the `fresh` that records its stepper.
  */
 const epoch: Record<Leg, number> = perLeg(() => 0)
 
 /**
  * The legs the live generation's last `result` posted, `null` before its first: what `keepDecided` keeps a decided
- * value from, across a rewind, and `keepInFlight` a leg still recording, which takes `rewoundFrom`'s before the first.
+ * value from, across a rewind, and `keepInFlight` a leg in its first fill, which takes `rewoundFrom`'s before the first.
  */
 let posted: ResultLegs | null = null
 
@@ -399,23 +388,26 @@ const yieldToEventLoop = (): Promise<void> =>
   })
 
 /**
- * What `recordLeg` needs of this thread: the books and flags above, whether a generation still owns what is live, and
- * this thread's post and yield.
+ * The stream engine over the live session (`streams.ts`). **A CHUNK THAT THROWS DROPS WHAT THREW**: the CLIF stepper
+ * alone (`clifThrew`), or the session, as the listener's `catch` drops it (`fail`).
  */
-const worker: RecordWorker = {
-  recording,
-  recorded,
-  allowance,
+const streams = new Streams({
   epoch,
   owns: (gen) => live?.gen === gen,
-  post: (reply, transfer = []) => ctx.postMessage(reply, transfer),
+  post: (reply) => ctx.postMessage(reply),
   yieldToEventLoop,
-}
+  memory: () => wasm?.memory.buffer.byteLength ?? 0,
+  result: (gen) => {
+    if (live?.gen === gen) postResult(gen, live)
+  },
+  failed: (leg, gen, thrown) => (leg === 'clif' ? clifThrew(gen, thrown) : fail(gen, thrown)),
+})
 
 /** What `claimLive` touches on this thread: the module, the occupant, and the parts the last generation kept. */
 const claim: Claim = {
   ready,
   dropLive,
+  resetBooks: () => streams.reset(),
   forgetResult: () => {
     for (const leg of LEGS) rewoundFrom[leg] = null
     posted = null
@@ -425,13 +417,10 @@ const claim: Claim = {
 /** What each leg's recording steps: the session, and for CLIF the session's CLIF stepper. */
 type HandleOf = { [K in CopyLeg]: Session } & { clif: ClifHandle }
 
-/**
- * Each leg's pieces for `record-loop.ts`: a `Session`'s leg. Reached only through `onRun`'s `recordBuild`, `extend`
- * and `rewind` below (`extend`'s doc).
- */
+/** Each leg's pieces for the stream engine: a `Session`'s leg, or for CLIF the session's stepper. */
 const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
   // The λ leg's recording is what decides its value, where TM's and rxm's replay a run `compile` already finished,
-  // whose allowance costs history alone.
+  // whose recording costs history alone.
   lambda: {
     leg: 'lambda',
     handle: (gen) => liveHandle(live, gen),
@@ -442,6 +431,7 @@ const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
     end: (s) => endOf(s.lambdaStatus().run),
     raise: (s) => s.raiseLambdaCap(EXTEND_STEPS),
     rewind: (s) => s.rewindLambda(),
+    forget: (s, step) => s.forgetLambdaBefore(step),
   },
   rxm: {
     leg: 'rxm',
@@ -481,27 +471,11 @@ const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
 }
 
 /**
- * `extendLeg` for `leg`, through its entry in `RECORDINGS`. **GENERIC IN THE LEG, AS `rewind` IS**, so the entry is
- * typed by the one leg `K` and handed on as such: no call passes a `RecordLeg` of the whole union, whose `leg` and
- * frames `tsc` would not tie together.
- */
-function extend<K extends Leg>(leg: K, gen: number): Promise<boolean> {
-  return extendLeg(RECORDINGS[leg], worker, gen)
-}
-
-/** `rewindAndRecord` for `leg`, holding a session's part first when its generation has posted no `result`. */
-function rewind<K extends Leg>(leg: K, gen: number, toEpoch: number): Promise<void> {
-  return rewindAndRecord(RECORDINGS[leg], worker, gen, toEpoch, () => {
-    if (posted === null && live !== null) holdPart(leg, live)
-  })
-}
-
-/**
  * A declined λ leg's refusal, named as a source range — `null` for an available leg or one whose
  * refusal names no node. `sourceSpan` IS RESOLVED HERE because the handle cannot leave this thread; a
  * refusal that names a node the main thread cannot look up would highlight nothing.
  *
- * ONE EXPRESSION, not two written differently in two call sites: `onRun`'s `compiled` message and
+ * ONE EXPRESSION, not two written differently in two call sites: `onCompile`'s `compiled` message and
  * `lambdaLeg` below for the `result` message both call this, and the same fact computed two ways is
  * exactly the shape a future edit changes correctly in one place and not the other.
  */
@@ -537,8 +511,8 @@ function rxmLeg(session: Session): RxmLeg {
 /**
  * Post the live session's `result`, through `keepInFlight` so that a leg a rewind is recording again is not read
  * mid-fill, and `keepDecided` so that a value decided before a rewind is not taken away by the rewound cursor's
- * `Unfinished`, and keep what it posted as `posted`. `onRun`, `onExtend` and the CLIF pass post here, `pinned` as the
- * session's `run` request carried a width.
+ * `Unfinished`, and keep what it posted as `posted`. The stream engine posts here (`StreamHost.result`), after a
+ * build's or a CLIF pass's first fills and at a leg's end, `pinned` as the session's `compile` request carried a width.
  */
 function postResult(gen: number, held: Live): void {
   const read: ResultLegs = {
@@ -549,23 +523,23 @@ function postResult(gen: number, held: Live): void {
     // session's, which ran.
     clif: clifRead(gen, () => PART.clif(held)) ?? CLIF_ABSENT,
   }
-  posted = keepDecided(posted, keepInFlight(posted ?? rewoundFrom, read, recording))
+  posted = keepDecided(posted, keepInFlight(posted ?? rewoundFrom, read, streams.filling()))
   ctx.postMessage({ kind: 'result', gen, legs: posted, pinned: held.pinned })
 }
 
-async function onRun(req: Extract<RunRequest, { kind: 'run' }>): Promise<void> {
+async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise<void> {
   const result = resultToCome(req.gen)
   runResult = result
-  await claimLive(claim, worker)
+  await claimLive(claim)
 
   // `compile` RUNS THE WHOLE TM LEG and is one uninterruptible call. Off the main thread that can only
   // delay the next result; it can never block input, highlighting or linting.
-  const { diagnostics, session } = compile(req.src, req.encoding, req.width ?? null) as CompileResult
+  const { diagnostics, session } = compileSession(req.src, req.encoding, req.width ?? null) as CompileResult
   if (session === null) {
     ctx.postMessage({ kind: 'no-session', gen: req.gen, diagnostics })
     return
   }
-  // Deliberate silence: a newer `run` landed while `compile` (uninterruptible) was in flight. This
+  // Deliberate silence: a newer `compile` request landed while wasm's `compile` (uninterruptible) was in flight. This
   // session was never posted anywhere, so freeing it and returning is the whole cleanup.
   if (latest !== req.gen) {
     session.free()
@@ -584,11 +558,13 @@ async function onRun(req: Extract<RunRequest, { kind: 'run' }>): Promise<void> {
   const tmProgram = tm.available ? session.tmProgram() : null
   // GUARDED FOR `tmProgram`'s REASON: `lambdaTree` throws for a declined λ leg.
   const lambdaTree = lambda.available ? session.lambdaTree(0, LAMBDA_TREE_NODES) : null
+  // GUARDED FOR `tmProgram`'s REASON: each throws for its leg declined.
+  const capped = { tm: tm.available && session.tmCompileCapped(), rxm: rxm.available && session.rxmCompileCapped() }
   // λ, THEN RXM, THEN TM (Plan 7 part 5 spec §5.4), `COPY_LEGS`' order, which is `LEG_NAME`'s less CLIF, which records
   // only while a CLIF view is shown. rxm is the cheapest leg per step, and TM's recording can run to its whole
   // `HISTORY_BYTES` before a leg after it starts; the λ leg stays first, since its recording is what decides its value.
   // `compiled` goes out with every leg's step 0 before any of them.
-  await recordBuild(RECORDINGS, worker, req.gen, (first) =>
+  await streams.build(req.gen, RECORDINGS, (first) =>
     ctx.postMessage(
       {
         kind: 'compiled',
@@ -600,6 +576,7 @@ async function onRun(req: Extract<RunRequest, { kind: 'run' }>): Promise<void> {
           clif: null,
           tm: tmProgram === null ? null : { program: tmProgram, tapeNames: tapeNames() as string[] },
         },
+        capped,
         declinedSpan: declinedSourceSpan(session, lambda),
         linkIndex: index,
         first,
@@ -628,23 +605,25 @@ async function onRun(req: Extract<RunRequest, { kind: 'run' }>): Promise<void> {
 
   // Deliberate silence: superseded while recording ran. The generation that wanted this result is gone.
   if (live?.gen !== req.gen) return
-  postResult(req.gen, live)
+  // THE BUILD'S `result` IS THE ENGINE'S, posted as the last first fill ends and before `build` resolves, so a `clif`
+  // request that waits on `runResult` builds after it.
   result.settle()
   // AFTER THE RESULT, NOT BESIDE THE OTHER LEGS: nothing the other legs or the result do waits on the CLIF pass.
   if (req.clif !== null) await recordClif(req.gen, 0, req.clif)
 }
 
 /**
- * The live session, when it is still `gen`'s and the CLIF leg still at `epoch`; else `null`, and the CLIF pass that
+ * The live session, when it is still `gen`'s and the CLIF leg still at epoch `at`; else `null`, and the CLIF pass that
  * asks has been replaced: by a newer run, which dropped this session, or by a newer CLIF request.
  */
-function clifOwner(gen: number, epoch: number): Live | null {
-  return live?.gen === gen && worker.epoch.clif === epoch ? live : null
+function clifOwner(gen: number, at: number): Live | null {
+  return live?.gen === gen && epoch.clif === at ? live : null
 }
 
 /**
  * The CLIF pass: load `pkg-clif`, build a stepper of `listing` from the live session's `clifInput()`, post the
- * listing, record the leg from step 0 under `epoch`, then post a `result` that carries its part.
+ * listing, and record the leg from step 0 under `epoch`: the engine posts the `result` that carries its part as the
+ * fill ends, while the leg is still this request's.
  *
  * **EVERY AWAIT IS FOLLOWED BY `clifOwner`**, since a newer run or CLIF request can be dispatched at any of them: a
  * pass that went on would build from, and record into, a generation it does not own. **A LOAD OR A BUILD THAT FAILS
@@ -672,10 +651,7 @@ async function recordClif(gen: number, epoch: number, listing: Listing): Promise
   const rows = clifRead(gen, () => stepper.listing())
   if (rows === null) return
   ctx.postMessage({ kind: 'clif-listing', gen, epoch, listing: rows, level: listing, error: null })
-  if ((await clifRecorded(gen, () => recordFresh(RECORDINGS.clif, worker, gen, epoch))) === null) return
-  const after = clifOwner(gen, epoch)
-  if (after === null) return
-  postResult(gen, after)
+  await clifRecorded(gen, () => streams.fresh(gen, RECORDINGS.clif, epoch))
 }
 
 /**
@@ -704,10 +680,10 @@ function clifRead<T>(gen: number, read: () => T): T | null {
 /**
  * Generation `gen`'s CLIF stepper threw `thrown`. **A STEPPER THAT THROWS IS DROPPED, AND THE CLIF VIEW SAYS WHY**, as
  * for a build that fails: left to the listener's `catch`, the throw would be a `worker-error`, which drops a session
- * whose other legs ran. **EVERY CALL ON A STEPPER BUT ITS `free` IS MADE UNDER `clifRecorded` OR `clifRead`**, so no
- * call on one reaches that `catch`. **ITS PART OF THE LAST `result` GOES WITH IT**, as for a `clif` request: a
- * `result` read while a loop is still in flight on the stepper keeps the leg's last part (`keepInFlight`), which
- * would say the stepper dropped here is still running.
+ * whose other legs ran. **EVERY CALL ON A STEPPER BUT ITS `free` IS MADE UNDER `clifRecorded` OR `clifRead`**, or in
+ * one of the engine's chunks, whose throw the engine hands to `StreamHost.failed`, so no call on one reaches that
+ * `catch`. **ITS PART OF THE LAST `result` GOES WITH IT**, as for a `clif` request: a `result` read while the leg is
+ * in its first fill keeps the leg's last part (`keepInFlight`), which would say the stepper dropped here is running.
  */
 function clifThrew(gen: number, thrown: unknown): void {
   dropClif()
@@ -740,16 +716,15 @@ let clifIn = false
 
 /**
  * Build generation `gen`'s CLIF stepper again for another listing, or drop it (the request's doc in `protocol.ts`).
- * **THE EPOCH IS RAISED AND THE STEPPER DROPPED AT ONCE**, so a loop in flight on the old stepper stops at its next
- * chunk and an `extend` of the new epoch finds nothing to step; the flag is cleared for the new loop, as a rewind
- * clears it. **THE BUILD WAITS FOR THE RUN'S `result`**, and `runResult` is that run's while its session is live: the
- * next `run` replaces it and drops the session before this thread reads another request. **AND FOR THE GENERATION'S
- * `mc` REQUESTS TAKEN BEFORE IT** (`onMc`).
+ * **THE EPOCH IS RAISED AND THE STEPPER DROPPED AT ONCE**, so the engine's stream on the old stepper stops at its
+ * next chunk, and a request of the new epoch finds nothing to step until `fresh` records the new one. **THE BUILD WAITS
+ * FOR THE RUN'S `result`**, and `runResult` is that run's while its session is live: the next `compile` replaces it
+ * and drops the session before this thread reads another request. **AND FOR THE GENERATION'S `mc` REQUESTS TAKEN
+ * BEFORE IT** (`onMc`).
  */
 async function onClif(req: Extract<RunRequest, { kind: 'clif' }>): Promise<void> {
   if (live?.gen !== req.gen || req.epoch <= epoch.clif) return
   epoch.clif = req.epoch
-  recording.clif = false
   dropClif()
   // THE PART THE LAST `result` POSTED IS THE OLD STEPPER'S, and `keepDecided` would answer the new stepper's unfinished
   // fill with it: another listing's end, and its count of steps.
@@ -762,66 +737,67 @@ async function onClif(req: Extract<RunRequest, { kind: 'clif' }>): Promise<void>
   await recordClif(req.gen, req.epoch, req.listing)
 }
 
-async function onExtend(req: Extract<RunRequest, { kind: 'extend' }>): Promise<void> {
-  // Deliberate silence: the generation being extended is not the live one anymore (superseded by a
-  // later `run`, or there was never a session for it).
-  if (live?.gen !== req.gen) return
-  // Deliberate silence, and a state the page cannot reach: it raises a leg's epoch only as it posts a `rewind` or a
-  // `clif` request, and this thread takes messages in order, so no `extend` of an older epoch arrives after the
-  // request that replaced it. Checked as the generation is, so that a stale request records nothing whoever posts
-  // it, as `tests/browser/worker.test.ts` does.
-  if (req.epoch !== epoch[req.leg]) return
-  // ONE MORE ALLOWANCE FROM WHERE RECORDING STOPPED, not stacked on the old allowance. On a `budget`
-  // stop `recorded[leg] >= allowance[leg]`, but not necessarily equal to it: the check runs BEFORE
-  // that iteration's frame is added, so `recorded` can overshoot the old `allowance` by up to one
-  // frame's bytes by the time the loop actually stops. Setting `allowance[leg]` to `recorded[leg] +
-  // HISTORY_BYTES` rather than `+= HISTORY_BYTES` grants HISTORY_BYTES from that (slightly later)
-  // point instead. Harmless, and arguably better: it guarantees at least one more step happens after
-  // `[continue]` rather than possibly none. On a `capped` stop `recorded[leg] < allowance[leg]`, and
-  // `+=` would let the unspent remainder stack — a k-th extend would permit (k+1)×HISTORY_BYTES
-  // instead of one more. Setting the allowance itself avoids that stacking in both cases.
-  allowance[req.leg] = recorded[req.leg] + HISTORY_BYTES
+/**
+ * `call`, an engine request for `leg`, **UNDER `clifRead` FOR THE CLIF LEG**: a head or a `continue` can raise the
+ * stepper's cap, and a throw that reached the listener's `catch` would drop a session whose other legs ran.
+ */
+function onEngine(gen: number, leg: Leg, call: () => void): void {
+  if (leg === 'clif') clifRead(gen, call)
+  else call()
+}
 
-  // Written before `extend` asks whether the leg can record: harmless for a leg that never records, and asking first
-  // would ask `extend`'s question twice.
-  const ran =
-    req.leg === 'clif'
-      ? ((await clifRecorded(req.gen, () => extend('clif', req.gen))) ?? false)
-      : await extend(req.leg, req.gen)
-  // A SUPPRESSED CALL MUST NOT POST A RESULT. `ran === false` is a CLIF leg with no stepper, a leg that did not
-  // compile, or a loop already in flight for this leg, which owns it — that loop posts its own frames, and its caller
-  // any `result`, when it finishes. Posting one here too would answer with whatever partial state that other loop had
-  // reached at this instant, then let the real loop's caller post a second, later `result` for the same generation
-  // (the two rapid `extend`s, e.g. a double-click before the UI disables the affordance, this exists to guard).
-  // `true` from a loop a rewind cut short posts one, which keeps the rewound leg's last part (`keepInFlight`).
-  if (!ran) return
+/**
+ * Where the page's play head is for one leg (hidden-recording spec §5.2, §5.7): what pauses and resumes the leg's
+ * recording ahead of it, and what lets it play past its cap while a view shows it.
+ */
+function onHead(req: Extract<RunRequest, { kind: 'head' }>): void {
+  const at = { step: req.step, playing: req.playing, shown: req.shown, oldest: req.oldest }
+  onEngine(req.gen, req.leg, () => streams.head(req.gen, req.leg, req.epoch, at))
+}
 
-  // Deliberate silence: superseded while recording ran, same as `onRun`'s post-record check.
-  if (live?.gen !== req.gen) return
-  postResult(req.gen, live)
+/**
+ * `continue` (spec §5.2): a capped leg's cap raised once and the leg back to following its head. **IT POSTS NOTHING
+ * ITSELF**: a leg it records on posts its frames, and a `result` at its next end.
+ */
+function onExtend(req: Extract<RunRequest, { kind: 'extend' }>): void {
+  onEngine(req.gen, req.leg, () => streams.continue(req.gen, req.leg, req.epoch))
+}
+
+/** ⏭, or a link's position at `to` (spec §5.2): the leg records on to its end, its cap or `to`, paced to its head. */
+function onRun(req: Extract<RunRequest, { kind: 'run' }>): void {
+  onEngine(req.gen, req.leg, () => streams.run(req.gen, req.leg, req.epoch, req.to))
+}
+
+/** End a leg's `run` where it got to: the leg follows its head again (spec §5.1). */
+function onStop(req: Extract<RunRequest, { kind: 'stop' }>): void {
+  onEngine(req.gen, req.leg, () => streams.stop(req.gen, req.leg, req.epoch))
 }
 
 /**
  * Take one leg back to step 0 and record its first fill again, under the epoch the request carries (hidden-recording
- * spec §5.4): the `rewind` the page posts when ↺ finds the leg's step 0 dropped from its ring.
+ * spec §5.4): the `rewind` the page posts when ↺ finds the leg's step 0 dropped from its ring. The part a session's leg
+ * stood at is held first when its generation has posted no `result`.
  *
  * **A STALE GENERATION, A CLIF LEG WITH NO STEPPER, OR A LEG THAT DID NOT COMPILE ANSWERS NOTHING**, the questions
  * the leg's `handle` and `available` ask: a `Session`'s rewind throws for an absent leg, and a throw drops the session.
- * **NOR DOES AN EPOCH NO NEWER THAN THE LEG'S**: the loop in flight would not stop, and two loops would step a cursor.
+ * **NOR DOES AN EPOCH NO NEWER THAN THE LEG'S**, whose frames the page could not tell from the fill they replaced.
  *
- * **THE LOOP IN FLIGHT IS LEFT TO RETURN, NOT AWAITED.** The raised epoch stops it at its next chunk, and it leaves
- * the flag, cleared here, to the new loop. **NO `result` OF ITS OWN** (spec §5.2): one posted while this fill records
- * keeps the leg's last part, read here first if none was posted (`keepInFlight`), and later its decided value.
+ * **NO `result` OF ITS OWN** (spec §5.2): one posted while its fill records keeps the leg's last part, read first if
+ * none was posted (`keepInFlight`), then its decided value.
  */
 async function onRewind(req: Extract<RunRequest, { kind: 'rewind' }>): Promise<void> {
-  if (req.leg === 'clif') await clifRecorded(req.gen, () => rewind('clif', req.gen, req.epoch))
-  else await rewind(req.leg, req.gen, req.epoch)
+  const rewound = () =>
+    streams.rewind(req.gen, req.leg, req.epoch, () => {
+      if (posted === null && live !== null) holdPart(req.leg, live)
+    })
+  if (req.leg === 'clif') await clifRecorded(req.gen, rewound)
+  else await rewound()
 }
 
 /**
  * Answer one `lambda-tree` request, synchronously, between record chunks (Plan 7 part 4 spec §4.1).
  *
- * **NOT A CLAIM ON `latest`.** A tree is a question about what a `run` built, not a new build, so it supersedes
+ * **NOT A CLAIM ON `latest`.** A tree is a question about what a `compile` built, not a new build, so it supersedes
  * nothing; a request for a generation that is no longer live is dropped, as a stale record loop's frames are.
  *
  * **A DECLINED λ LEG IS ASKED NOTHING.** `Session.lambdaTree` throws for an absent leg, and a throw here
@@ -851,15 +827,24 @@ ctx.addEventListener('message', async (e: MessageEvent<RunRequest>) => {
     // otherwise fall off the end and be dropped with no reply and `tsc` green — which is where a new
     // leg's requests arrive (Plan 7 part 5's spec, amendment 8).
     switch (req.kind) {
-      case 'run':
+      case 'compile':
         latest = req.gen
-        await onRun(req)
+        await onCompile(req)
+        break
+      case 'head':
+        onHead(req)
         break
       case 'extend':
-        await onExtend(req)
+        onExtend(req)
         break
       case 'rewind':
         await onRewind(req)
+        break
+      case 'run':
+        onRun(req)
+        break
+      case 'stop':
+        onStop(req)
         break
       case 'lambda-tree':
         onLambdaTree(req)
@@ -884,7 +869,12 @@ ctx.addEventListener('message', async (e: MessageEvent<RunRequest>) => {
     // binding layer (`to_value` can fail even where `session.rs` cannot), so this is a
     // structural guarantee rather than a guard on the few call sites currently known to throw. The
     // session may have thrown mid-record, so it must not stay live.
-    dropLive()
-    ctx.postMessage({ kind: 'worker-error', gen: req.gen, message: err instanceof Error ? err.message : String(err) })
+    fail(req.gen, err)
   }
 })
+
+/** A thrown session call: the session dropped first, so that it cannot stay live, then a `worker-error` says so. */
+function fail(gen: number, thrown: unknown): void {
+  dropLive()
+  ctx.postMessage({ kind: 'worker-error', gen, message: thrown instanceof Error ? thrown.message : String(thrown) })
+}

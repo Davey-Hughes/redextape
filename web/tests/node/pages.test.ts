@@ -9,11 +9,19 @@ import { KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
 import { HINT_ROWS, PREFIX, PREFIX_LABEL, VIEW_KEYS } from '../../src/view-keys'
+import { REMOVED_HELP_WORDS } from '../removed-wording'
 import { readRelative } from './read-fixture'
 
 /** The four pages beside the app (about pages design §4), each as the build reads it. */
 const PAGES = ['about', 'help', 'licences', 'privacy'] as const
 const html = (name: string): string => readRelative(`../../${name}.html`)
+
+/** An element of the help page as a reader has it, `<tag id>`: its tags gone, and each run of white space one space. */
+const prose = (id: string, tag = 'p'): string =>
+  (new RegExp(`<${tag} id="${id}">([\\s\\S]*?)</${tag}>`).exec(html('help'))?.[1] ?? '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 
 /**
  * The `data-key` of every row in `#id`'s table on `page`.
@@ -112,6 +120,26 @@ describe('the help page', () => {
   })
 
   /**
+   * **THE STEP CONTROLS' PASSAGE SAYS WHAT EACH CONTROL DOES TO A RUN** (hidden-recording spec §4.3): the window of kept
+   * steps, and ⏵ past the step cap where ▶ and ⏭ stop. The paragraph on the result follows it unchanged.
+   */
+  it('words the step controls as the strings say, and none of the removed words', () => {
+    const passage = [
+      'Step it with the step controls: ▶ one step forward, ◀ one step back, ↺ back to step 0, ⏭ to the end, and play and',
+      'pause at the chosen speed. Each view keeps its most recent steps and drops earlier ones as a run goes on: ◀ stops at',
+      'the oldest step kept, where the step line says earlier steps dropped, and ↺ runs the view again from step 0. Play',
+      'goes on past the step cap while a view shows the run; ▶ and ⏭ stop at it, continue takes the run further, and ⏭',
+      'pressed again stops where the run has got to.',
+    ].join(' ')
+    const item = prose('step-controls', 'li')
+    expect(item.slice(0, item.indexOf(' At the last step of a run'))).toBe(passage)
+    const page = html('help')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+    expect(REMOVED_HELP_WORDS.filter((w) => page.includes(w))).toEqual([])
+  })
+
+  /**
    * **THE PAGE NAMES THE CHOICE IN THE MENU'S WORDS**, so a reader finds in the settings menu what the page told them
    * to look for. `blur` is the DOM's word for leaving the editor, not a reader's. Whitespace is collapsed, so where
    * the HTML wraps its lines is not a difference.
@@ -151,13 +179,6 @@ describe('the help page’s view keys', () => {
     expect(shown).toBe(PREFIX_LABEL)
     expect(PREFIX_LABEL).toBe(`${PREFIX.ctrl ? 'Ctrl+' : ''}${PREFIX.key}`)
   })
-
-  /** A paragraph of the help page as a reader has it: its tags gone, and each run of white space one space. */
-  const prose = (id: string): string =>
-    (new RegExp(`<p id="${id}">([\\s\\S]*?)</p>`).exec(html('help'))?.[1] ?? '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
 
   /**
    * **BOTH WAYS OUT, AS THE HINT LISTS THEM**: the hint's last row is `Esc`, *or `Ctrl+.` leave*. The machine's own

@@ -72,10 +72,10 @@ export class TmPane extends MachineViewChrome {
    */
   #stepsShown = true
   /**
-   * The readout as it reads at the run's newest recorded step (`ControlState.stepTextAtNewest`), which `#drawStatus`
-   * gives the step part the room of, so the line's rows do not change while a playing run's count gains digits.
+   * The step line's longest form any head position gives (`ControlState.stepTextWidest`), which `#drawStatus` gives the
+   * step part the room of, so the line's rows do not change as the head moves or a playing run's count gains digits.
    */
-  #stepAtNewest = ''
+  #stepWidest = ''
   /** Whether `#frame` is the run's result, whose REG field 0 and HEAP cells the tapes mark: `setResult`. */
   #result = false
   /** Whether the run's fields read least significant digit first, which the status line says beside the result. */
@@ -422,7 +422,7 @@ export class TmPane extends MachineViewChrome {
   render(frame: TmState | null, controls: ControlState, before: TmState | null = null): void {
     this.#frame = frame
     this.steps.update(controls)
-    this.#stepAtNewest = controls.stepTextAtNewest
+    this.#stepWidest = controls.stepTextWidest
     this.#width?.sync()
     this.#diagram.render(this.#program === null ? null : frame, before)
     this.#syncDiagramReattach()
@@ -511,7 +511,7 @@ export class TmPane extends MachineViewChrome {
       this.#stateName.title = name
       parts.push(this.#stateName)
     }
-    if (this.#stepsShown && this.steps.step.textContent !== '') part(this.steps.step, this.#stepAtNewest)
+    if (this.#stepsShown && this.steps.step.textContent !== '') part(this.steps.step, this.#stepWidest)
     if (named) part(`width ${n(program.width)}`)
     this.#endian = named && this.#result && this.#littleEndian ? part('little-endian') : null
     this.#endian?.classList.add('tm-endian')

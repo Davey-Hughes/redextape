@@ -37,7 +37,7 @@ afterAll(() => ear.restore())
 
 it('fetches at start for a stored workspace showing CLIF', async () => {
   expect(mounted(), 'precondition: the stored workspace').toEqual(['source', 'clif-0'])
-  const [first] = requestsOf(ear.heard, 'run')
+  const [first] = requestsOf(ear.heard, 'compile')
   expect(first?.clif, 'the listing the first run carries').toBe('as-built')
   expect(
     requestsOf(ear.heard, 'clif-load'),

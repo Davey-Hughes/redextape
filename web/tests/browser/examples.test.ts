@@ -1,40 +1,66 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { EXAMPLE_ENCODING, EXAMPLES, type Example, type Outcome } from '../../src/examples'
-import { LEGS } from '../../src/legs'
-import type { Leg, RecordEnd, RunReply } from '../../src/protocol'
+import { COPY_LEGS, LEGS } from '../../src/legs'
+import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
+import { filled, paceRuns } from './harness'
 
 /**
- * **EVERY LEG OF EVERY EXAMPLE STOPS WHERE THE MANIFEST DECLARES** — Plan 7 part 6a spec §4.6, which amends umbrella
- * §5's "λ and TM agree on its value within budget". Under the app's own history budget that cannot hold for `fact(4)`
- * and `fact(12)`, whose λ legs fill their history before a value, so the manifest declares how each leg's first
- * recording stops and this holds each of those stops and the value: an example cannot rot unnoticed.
+ * **EVERY LEG OF EVERY EXAMPLE COMES OUT WHERE THE MANIFEST DECLARES** — Plan 7 part 6a spec §4.6, which amends
+ * umbrella §5's "λ and TM agree on its value within budget", which `fact(12)`'s λ leg, reducing on and on, cannot.
  *
- * **WHAT IS HELD IS EACH LEG'S STOP AND THE VALUE, NOT THE DESCRIPTION'S WORDS.** A description says where a leg stops
- * early, and nothing here reads it: one that no longer said what its outcomes are would pass. It is kept in step with
- * them by hand.
+ * **WHAT IS HELD IS EACH LEG'S OUTCOME AND THE VALUE, NOT THE DESCRIPTION'S WORDS**, which nothing here reads: one
+ * that no longer said what its outcomes are would pass. It is kept in step with them by hand.
  *
- * **THE REAL WORKER, ONE `run` PER EXAMPLE**, as `worker.test.ts` asks it: a fresh `session-worker.ts`, the example's
- * text under the default encoding with a CLIF view shown, every reply until the CLIF pass's own `result`. A declined
- * leg is one `compiled` calls unavailable; another leg's stop is its last frames reply's `done`, `ended` or `budget`.
+ * **THE REAL WORKER, ONE `compile` PER EXAMPLE**, as `worker.test.ts` asks it: a new `session-worker.ts`, the example's
+ * text under the default encoding with a CLIF view shown, every reply until the CLIF pass's own `result`, and then
+ * each leg not ended taken on by a `run`, as `⏭` takes it, λ's no further than `LAMBDA_STEPS`. A declined leg is one
+ * `compiled` calls unavailable; another leg's outcome is its last `done`, or a λ run at that step with none.
  *
- * **A FAILURE HERE CAN BE A TRUE ONE: A CHANGE IN A FRAME'S SIZE CAN FLIP A LEG'S STOP.** Plan 7 part 6a spec
- * §4.6's note of 2026-10-01 has the margins under `binary`. A leg that flips has its outcome in the manifest
- * changed, and the example's description with it, by hand.
+ * **A FAILURE HERE CAN BE A TRUE ONE**: a change in how many steps a leg takes can carry it past a step cap, or a λ leg
+ * past `LAMBDA_STEPS`. A leg that flips has its outcome in the manifest changed, and the example's description with
+ * it, by hand.
  */
 
 type Compiled = Extract<RunReply, { kind: 'compiled' }>
 type Result = Extract<RunReply, { kind: 'result' }>
 
-/** What one run said: whether each leg was built, how each leg's first recording stopped, and the run's values. */
-type Heard = { readonly compiled: Compiled; readonly done: Record<Leg, RecordEnd | null>; readonly result: Result }
+/**
+ * What one run said: whether each leg was built, how each leg's run stopped and its newest step, and the values of the
+ * last `result`, which the worker posts at each leg's end.
+ */
+type Heard = {
+  readonly compiled: Compiled
+  readonly done: Record<Leg, RecordEnd | null>
+  readonly newest: Record<Leg, number>
+  readonly result: Result
+}
 
 /** Bounded below vitest's 30 s hook timeout, so a run that never answers is named here rather than by vitest. */
 const RUN_MS = 20_000
 
-function run(example: Example): Promise<Heard> {
+/**
+ * How far a λ run is taken: a λ leg the manifest calls `ended` must reach its normal form by this step, and one it
+ * calls `unfinished` must not, so the bound holds the manifest both ways rather than waiting on a run that may not end.
+ */
+const LAMBDA_STEPS = 10_000
+
+function compileAndRun(example: Example): Promise<Heard> {
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+  paceRuns(worker)
   const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null }
+  const newest: Record<Leg, number> = { lambda: -1, rxm: -1, tm: -1, clif: -1 }
+  /** The CLIF leg's chunks up to the run's post, all `filled` reads. */
+  const clif: FramesReply[] = []
   let compiled: Compiled | null = null
+  let ran = false
+  let result: Result | null = null
+  let endsSinceResult = 0
+  /** Each leg not declined has ended, or is λ at `LAMBDA_STEPS`, and the `result` on hand came after the last end. */
+  const settled = (c: Compiled): boolean =>
+    endsSinceResult === 0 &&
+    LEGS.every(
+      (leg) => !c.statuses[leg].available || done[leg] !== null || (leg === 'lambda' && newest.lambda >= LAMBDA_STEPS),
+    )
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       worker.terminate()
@@ -47,25 +73,40 @@ function run(example: Example): Promise<Heard> {
     }
     worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
       const r = e.data
-      if (r.kind === 'compiled') compiled = r
-      else if (r.kind === 'frames' && r.leg === 'lambda') done.lambda = r.done
-      else if (r.kind === 'frames' && r.leg === 'rxm') done.rxm = r.done
-      else if (r.kind === 'frames' && r.leg === 'tm') done.tm = r.done
-      else if (r.kind === 'frames' && r.leg === 'clif') done.clif = r.done
-      else if (r.kind === 'result') {
-        // THE FIRST `result` COMES BEFORE THE CLIF LEG RECORDS: the one wanted is the CLIF pass's own, after its end.
-        if (done.clif === null) return
+      if (r.kind === 'compiled') {
+        compiled = r
+        for (const leg of COPY_LEGS) if (r.first[leg] !== null) newest[leg] = 0
+        return
+      }
+      if (r.kind === 'frames') {
+        if (done[r.leg] === null && r.done !== null) endsSinceResult += 1
+        done[r.leg] = r.done
+        newest[r.leg] = r.frames.at(-1)?.step ?? newest[r.leg]
+        if (r.leg === 'clif' && !ran) clif.push(r)
+      } else if (r.kind === 'result') {
+        // THE FIRST `result` COMES BEFORE THE CLIF LEG RECORDS: the one wanted is the CLIF pass's own, after its fill.
+        if (!ran && !filled(clif)) return
+        result = r
+        endsSinceResult = 0
         const c = compiled
-        end(() =>
-          c === null
-            ? reject(new Error(`${example.id}: a result with no compiled`))
-            : resolve({ compiled: c, done, result: r }),
-        )
+        if (c === null) return end(() => reject(new Error(`${example.id}: a result with no compiled`)))
+        if (!ran) {
+          ran = true
+          for (const leg of LEGS) {
+            if (!c.statuses[leg].available || done[leg] !== null) continue
+            worker.postMessage({ kind: 'run', gen: 1, leg, epoch: 0, to: leg === 'lambda' ? LAMBDA_STEPS : null })
+          }
+        }
       } else if (r.kind === 'no-session' || r.kind === 'worker-error') {
         end(() => reject(new Error(`${example.id}: ${r.kind}`)))
       } else if ((r.kind === 'clif-load' && r.state === 'failed') || (r.kind === 'clif-listing' && r.error !== null)) {
         // EVERY EXAMPLE HAS A CLIF LEG, so a pass that builds none is named here rather than by the timeout.
         end(() => reject(new Error(`${example.id}: no CLIF stepper: ${JSON.stringify(r)}`)))
+      }
+      const c = compiled
+      if (ran && result !== null && c !== null && settled(c)) {
+        const last = result
+        end(() => resolve({ compiled: c, done, newest, result: last }))
       }
     })
     // A WORKER THAT FAILS TO LOAD, OR THROWS, IS NAMED BY ITS OWN ERROR, rather than by the timeout above twenty seconds
@@ -75,27 +116,27 @@ function run(example: Example): Promise<Heard> {
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${example.id}: ${what}`)))
     })
-    worker.postMessage({ kind: 'run', gen: 1, src: example.text, encoding: EXAMPLE_ENCODING, clif: 'as-built' })
+    worker.postMessage({ kind: 'compile', gen: 1, src: example.text, encoding: EXAMPLE_ENCODING, clif: 'as-built' })
   })
 }
 
-/** How a leg's first recording stopped, in the manifest's words, or what it did instead. */
+/** How a leg's run came out, in the manifest's words, or what it did instead. */
 function stopOf(heard: Heard, leg: Leg): Outcome | string {
   if (!heard.compiled.statuses[leg].available) return 'declined'
   const done = heard.done[leg]
   if (done === 'ended') return 'ended'
-  if (done === 'budget') return 'history-full'
-  return `stopped on ${done}`
+  if (done === null && leg === 'lambda' && heard.newest.lambda >= LAMBDA_STEPS) return 'unfinished'
+  return `stopped on ${done} at step ${heard.newest[leg]}`
 }
 
 describe.each(EXAMPLES)('$title', (example) => {
   let heard: Heard
 
   beforeAll(async () => {
-    heard = await run(example)
+    heard = await compileAndRun(example)
   })
 
-  it('stops each leg where the manifest says', () => {
+  it('ends each leg as the manifest says', () => {
     expect(Object.fromEntries(LEGS.map((leg) => [leg, stopOf(heard, leg)]))).toEqual(
       Object.fromEntries(LEGS.map((leg) => [leg, example.outcomes[leg]])),
     )
@@ -105,10 +146,9 @@ describe.each(EXAMPLES)('$title', (example) => {
     for (const leg of LEGS) {
       const value = heard.result.legs[leg].value
       if (example.outcomes[leg] === 'declined') expect(value, leg).toBeNull()
-      // A λ LEG THAT FILLS ITS HISTORY HAS NOTHING TO HOLD: it has not reached its normal form.
-      else if (leg === 'lambda' && example.outcomes[leg] === 'history-full') expect(value, leg).toBe('Unfinished')
-      // AN ENDED LEG, AND A TM OR RXM LEG WHOSE HISTORY FILLS: `compile` runs those two legs to their end, so both
-      // carry the run's own value, and the legs that end agree on it.
+      // AN UNFINISHED λ LEG HAS NOTHING TO HOLD: it has not reached its normal form.
+      else if (example.outcomes[leg] === 'unfinished') expect(value, leg).toBe('Unfinished')
+      // THE LEGS THAT END AGREE ON THE RUN'S VALUE.
       else expect(value, leg).toEqual({ Value: { text: example.value } })
     }
   })

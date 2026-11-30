@@ -21,7 +21,7 @@ export type MarkedLeg = {
  * frame on screen says: `RUN_ENDED`'s test, or for λ `lambdaEnded`'s.
  *
  * - **`r.gen` IS THE GENERATION OF THE FRAMES**, or the value is an earlier compile's, drawn over a new program's run.
- * - **THE RECORDING `ended`**: a cap, a budget or a full history stops it where the run has not finished.
+ * - **THE RECORDING `ended`**: a cap, a refusal, a full machine or the memory limit stops it short of its end.
  * - **THE NEWEST FRAME**: the last step is where the value is; one before it, the run has not produced it yet.
  * - **AND THE FRAME PROVES THE END.** `endOf` maps a cursor still `Running` to `ended`, so the recording's end alone
  *   could mark a frame mid-run.

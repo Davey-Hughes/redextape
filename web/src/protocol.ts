@@ -73,21 +73,21 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
 /**
  * The ring's cap, PER LEG. ~3,200 λ frames at ~10 KB, or ~58,000 TM frames at ~550 B.
  *
- * It is also what bounds RECORDING, because a step count cannot: a program can take far more steps
- * on its TM leg than on its λ leg, so one step figure would mean two different things. The worker
- * stops when it has produced this many bytes and says so.
+ * It is also what bounds a FIRST FILL, because a step count cannot: a program can take far more steps
+ * on its TM leg than on its λ leg, so one step figure would mean two different things. The worker's
+ * stream engine ends a leg's first fill when it has produced this many bytes (`streams.ts`).
  *
  * **THIS IS THE KNOB 5d-i design §4.4 NAMES — "one knob (bytes per leg)".**
  *
  * IT BOUNDS TWO DIFFERENT THINGS AT TWO DIFFERENT SITES, AND ONLY ONE OF THEM IS MEMORY.
- * `session-worker.ts`'s `allowance` bounds bytes PRODUCED — the worker posts each batch and clears
- * it, so it retains none of them. The `sessions.add` call in `main.ts` constructs the `History` rings,
- * one per leg, that bound bytes RETAINED. They happen to be the same constant, which is why one session
- * of three legs is 96 MB — but it is `main.ts`'s rings and not the worker's `allowance` that make it
- * true. The two come apart on `[continue]`: `onExtend` (`session-worker.ts`) raises the allowance to
- * `recorded + HISTORY_BYTES` every click, so production is unbounded across clicks — while the ring's
- * budget never moves, so retention stays at one `HISTORY_BYTES` per leg, and the newest frame past it
- * (`History`'s `#evict`), however many times the user continues.
+ * A first fill's window bounds bytes PRODUCED — the worker posts each chunk and keeps none of
+ * them. The `sessions.add` call in `main.ts` constructs the `History` rings, one per leg, that bound
+ * bytes RETAINED. They happen to be the same constant, which is why one session's four legs hold 128 MiB at
+ * the budget — but it is `main.ts`'s rings and not the worker's window that make it true. The two come apart past
+ * the first fill: the engine records on ahead of the play head, and to an end on ⏭, so production is unbounded —
+ * while the ring's budget never moves, so retention stays within one `HISTORY_BYTES` per leg, two races' slack and the
+ * newest frame however far the leg records, but for the frames from the head on, which no eviction drops (`History`'s
+ * `#evict`, hidden-recording spec §5.3).
  *
  * **THE UNITS ARE THE RING'S ACCOUNTING AND NOT RETAINED HEAP, AND THE λ AND TM LEGS TRADE AT DIFFERENT
  * RATES.** `tests/browser/session-memory.test.ts` reads the retained heap of a λ or TM leg's frames against
@@ -112,6 +112,20 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  * in both arms cancels exactly. See `DROP_HISTORY_ON_UNFOCUS` below for the measurement that used it.
  */
 export const HISTORY_BYTES = 32 * 1024 * 1024
+
+/**
+ * How far a leg records ahead of its play head, in charge: it pauses at the high mark and resumes once a head brings it
+ * under the low mark (hidden-recording spec §5.3). Fractions of the window, the same for every leg, so that the head's
+ * frame stays in the window as the leg refills, and the gap between them sets how often the worker wakes.
+ */
+export const LOOKAHEAD_HIGH = HISTORY_BYTES / 4
+export const LOOKAHEAD_LOW = HISTORY_BYTES / 8
+
+/**
+ * The λ leg's limit on its session's wasm memory, a backstop for a term whose own size keeps growing (hidden-recording
+ * spec §5.5). The worker reads it against the memory when the leg last started from step 0.
+ */
+export const LAMBDA_MEMORY_LIMIT = 512 * 1024 * 1024
 
 /**
  * Drop a leg's history when its pane loses focus. **`false`, and the default was MEASURED rather than
@@ -149,10 +163,9 @@ export const HISTORY_BYTES = 32 * 1024 * 1024
  * its pane loses focus; whatever first does inherits the decision and its evidence instead of
  * re-deriving a default from an argument.
  *
- * **AND IT STAYS ONE BOOLEAN WITH NO USER-FACING CONTROL** (§4.4). Three modes would triple the
- * wording of *"recording stopped, history is full at step N"* for a switch nobody has evidence anyone
- * wants. A control is justified when a measurement shows the policies produce experiences worth
- * choosing between, and this one does not.
+ * **AND IT STAYS ONE BOOLEAN WITH NO USER-FACING CONTROL** (§4.4; hidden-recording spec A1). The page says nothing
+ * of recording, so a control here would name a policy the user is never shown, and the step cap's two policies are
+ * chosen by gesture: ⏵ plays past it, ▶ and ⏭ stop at it.
  */
 export const DROP_HISTORY_ON_UNFOCUS = false
 
@@ -241,7 +254,7 @@ export const EXTEND_CELLS = 100_000
 export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif'
 
 /**
- * Every leg but CLIF: the legs a compile records at once (`record-loop.ts`'s `recordBuild`). CLIF records only while
+ * Every leg but CLIF: the legs a compile records at once (`Streams.build`). CLIF records only while
  * shown.
  */
 export type CopyLeg = Exclude<Leg, 'clif'>
@@ -290,13 +303,13 @@ export const knownTarget = (v: unknown): McTarget | null => MC_TARGETS.find((t) 
 export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: ClifState }
 
 /**
- * Why recording stopped. FOUR OUTCOMES, NOT THREE, and conflating any two of them is the trap
- * `session.rs`'s `run_lambda` names one layer in ("A SPENT `budget` IS NOT A SPENT CAP"):
+ * Why recording stopped. FOUR OUTCOMES, and only `capped` has a continue, so conflating it with any of the other three
+ * offers a continue that cannot help, or hides one that can:
  *
  *   * `ended`        — the cursor is exhausted. Nothing to continue.
  *   * `capped`       — the cursor's own cap. `[continue]` raises it.
  *   * `depth-refused`— the depth guard. `raise_cap` REFUSES to clear it, so there is no continue.
- *   * `budget`       — `HISTORY_BYTES`. The run is still `Running` and continuing costs nothing.
+ *   * `memory-limit` — the λ worker's memory passed `LAMBDA_MEMORY_LIMIT`. No continue; `↺` recovers.
  *
  * **AND THREE MORE FOR THE RXM LEG, ONE PER CAP A STEP CAP CANNOT HELP** (Plan 7 part 5 spec §8, amendment 10):
  *
@@ -308,7 +321,14 @@ export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: 
  * is no continue. A value of its own each, rather than one `refused` with the cap beside it, so the sentence that
  * says which cap, `controls.ts`'s `doneText`, is a switch `tsc` holds to every one.
  */
-export type RecordEnd = 'ended' | 'capped' | 'depth-refused' | 'budget' | 'stack-full' | 'heap-full' | 'memory-full'
+export type RecordEnd =
+  | 'ended'
+  | 'capped'
+  | 'depth-refused'
+  | 'stack-full'
+  | 'heap-full'
+  | 'memory-full'
+  | 'memory-limit'
 
 /**
  * A λ frame's size in bytes.
@@ -350,10 +370,9 @@ export function tmFrameBytes(f: TmState): number {
 /**
  * A λ or TM cursor's `RunStatus` as a `RecordEnd`.
  *
- * **`Running` OCCURS, AND MAPS TO `ended`.** `extendLeg` asks a cursor that a `budget` stop left running, and any end
- * but `capped` is what keeps it from raising that cursor's cap; a throw would drop the session at every such
- * `[continue]`. A future `RunStatus` variant lands on `ended` too, rather than a throw: the one end that offers no
- * continue, so a variant nothing here knows cannot offer one that does nothing.
+ * **`Running` MAPS TO `ended`, AND NOTHING THROWS.** The stream engine asks only a cursor whose step did not move, and
+ * a throw would drop the session. A future `RunStatus` variant lands on `ended` too, rather than a throw: the one end
+ * that offers no continue, so a variant nothing here knows cannot offer one that does nothing.
  *
  * **HERE AND NOT IN `session-worker.ts`**, where the app calls it, for `rxmRecordEnd`'s reason below.
  */
@@ -382,8 +401,7 @@ export function endOf(run: RunStatus | null): RecordEnd {
  *
  * **HERE AND NOT IN `session-worker.ts`**, where the app calls it: the coverage gate cannot see the worker (that file's
  * module doc: v8 coverage does not attach to a dedicated worker's context), so a branch written there moves none of the
- * gate's numbers. `Running` occurs, at a `budget` stop, and maps to `ended` without throwing, for `endOf`'s reason: so
- * that `extendLeg` raises no cap on a run that was not capped.
+ * gate's numbers. `Running` maps to `ended` without throwing, for `endOf`'s reason.
  */
 export function rxmRecordEnd(status: Pick<RxmStatus, 'run' | 'cap'>): RecordEnd {
   if (status.run !== 'Capped') return 'ended'
@@ -452,8 +470,8 @@ export function clifFrameBytes(f: ClifState): number {
 }
 
 /**
- * Each leg's charge for a frame, keyed as `LegFrame` is: what the worker spends against a leg's allowance and the page
- * charges its ring, through one entry, so that the two sides cannot charge a leg's frame differently.
+ * Each leg's charge for a frame, keyed as `LegFrame` is: what the worker charges against a leg's window and marks and
+ * the page charges its ring, through one entry, so that the two sides cannot charge a leg's frame differently.
  */
 export const LEG_FRAME_BYTES: { readonly [K in Leg]: (frame: LegFrame[K]) => number } = {
   lambda: lambdaFrameBytes,
@@ -501,12 +519,19 @@ export type RunRequest =
    * `clif` is the listing a CLIF view shows, `null` when none is shown: the worker builds and records a CLIF stepper
    * only for a run that carries one, once the other legs have posted their `result`, so a compile never waits on it.
    */
-  | { kind: 'run'; gen: number; src: string; encoding: string; width?: number; clif: Listing | null }
+  | { kind: 'compile'; gen: number; src: string; encoding: string; width?: number; clif: Listing | null }
   /**
-   * Record further. For a `capped` leg the worker raises the cursor cap first; for a `budget` leg it
-   * simply allows another `HISTORY_BYTES` and resumes. `epoch` is the leg's, as `rewind`'s doc says.
+   * `continue` (hidden-recording spec §5.2): a `capped` leg's cap raised once and the leg back to following its head;
+   * any other leg is left as it is, and nothing is posted for it alone. `epoch` is the leg's, as `rewind`'s doc says.
    */
   | { kind: 'extend'; gen: number; leg: Leg; epoch: number }
+  /**
+   * ⏭: record one leg on, under the leg's `epoch`, to its end or its cap, or with `to` to that step for a link's
+   * position, until a `stop` (hidden-recording spec §5.2). Not a build, so the other legs keep their recordings.
+   */
+  | { kind: 'run'; gen: number; leg: Leg; epoch: number; to: number | null }
+  /** End one leg's `run` where it got to: ⏭'s second press, or ◀, ▶ or ⏵ during a run. `epoch` is the leg's. */
+  | { kind: 'stop'; gen: number; leg: Leg; epoch: number }
   /**
    * Take one leg back to step 0 and record its first fill again (hidden-recording spec §5.4), under `epoch`, the
    * leg's count of rewinds and, for the CLIF leg, of `clif` requests, which the page raised as it posted this.
@@ -516,6 +541,24 @@ export type RunRequest =
    * before it. A new `gen` cannot say that, since a generation is a build and claiming one resets every leg.
    */
   | { kind: 'rewind'; gen: number; leg: Leg; epoch: number }
+  /**
+   * Where one leg's play head is (hidden-recording spec §5.2): the step it shows under `epoch`, whether ⏵ plays it, and
+   * whether a view on the page binds it. `head-report.ts` says when the page posts one.
+   *
+   * `oldest` is the oldest step the leg's ring keeps, below which the λ worker forgets its checkpoints (§5.5, call 26).
+   * **THE RING'S OWN, NOT THE HEAD'S STEP**: the page may seek to any step its ring keeps and ask for that step's tree,
+   * and a report that lags names an older step, which keeps more.
+   */
+  | {
+      kind: 'head'
+      gen: number
+      leg: Leg
+      epoch: number
+      step: number
+      playing: boolean
+      shown: boolean
+      oldest: number
+    }
   /**
    * The λ tree at `step` for the live session (spec §4.1). NOT A BUILD: it claims no generation and
    * supersedes nothing, and the worker drops a request whose generation is no longer live.
@@ -614,18 +657,19 @@ function keepDecidedPart<P extends { readonly value: Decoded | null }>(prev: P, 
 export type HeldLegs = { [K in Leg]: LegResult[K] | null }
 
 /**
- * The legs a `result` posts: `next`, except that a leg whose recording is in flight keeps its `held` part when it has
- * one, which is what the generation's last `result` posted, or before its first the part a rewind found the leg at.
+ * The legs a `result` posts: `next`, except that a leg in its first fill (`Streams.filling`, plan call P4) keeps its
+ * `held` part when it has one, which is what the generation's last `result` posted, or before its first the part a
+ * rewind found the leg at.
  *
  * **SO THAT A REWIND'S FILL IS NOT READ MID-WAY.** A rewind posts no `result` (hidden-recording spec §5.2), so a count
- * a `result` of another request read off the rewound cursor mid-fill would stay on the readout until the next
- * `[continue]`. Any other loop in flight is a request's that posts its own `result` when it stops, which reads the leg,
- * so a leg with no part held is read as it stands.
+ * a `result` read off the rewound cursor mid-fill would stay on the readout until the leg's next end. A build's or a
+ * CLIF pass's first fill ends in a `result` of its own, which reads the leg, so a leg with no part held is read as it
+ * stands.
  */
-export function keepInFlight(held: HeldLegs, next: ResultLegs, recording: Readonly<Record<Leg, boolean>>): ResultLegs {
+export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly<Record<Leg, boolean>>): ResultLegs {
   return mapLegs<ResultLegs>((leg) => {
     const part = held[leg]
-    return recording[leg] && part !== null ? part : next[leg]
+    return filling[leg] && part !== null ? part : next[leg]
   })
 }
 
@@ -722,6 +766,11 @@ export type RunReply =
        * session's entry, so a view built after this reply is seeded from it.
        */
       programs: { [K in keyof LegProgram]: LegProgram[K] | null }
+      /**
+       * Whether compile's TM and rxm runs stopped at a cap, so that their `statuses`' `total_steps` is where each
+       * stopped, which a raised cap carries past, rather than the run's length. `false` for a leg not there.
+       */
+      capped: { tm: boolean; rxm: boolean }
       declinedSpan: Span | null
       /**
        * The link index for this compile.
@@ -752,8 +801,8 @@ export type RunReply =
    * the part last posted for it, or before the generation's first `result` the part a rewind found, where there is one
    * (`keepInFlight`); one whose decided value a rewind took away keeps its last `result`'s (`keepDecided`).
    *
-   * `pinned` is whether the `run` request carried a width, so whether the TM leg's `status.width` is the user's choice
-   * or auto's fit: the strip marks a pinned width, since with no TM view open there is no width box to show it
+   * `pinned` is whether the `compile` request carried a width, so whether the TM leg's `status.width` is the user's
+   * choice or auto's fit: the strip marks a pinned width, since with no TM view open there is no width box to show it
    * (the TM width design, decision 23). It is carried with the result, not read from the page's width, because a
    * result on screen can be the previous compile's while a newly chosen width compiles.
    */

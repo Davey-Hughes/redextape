@@ -158,7 +158,7 @@ async function recompile(act: () => Promise<void>): Promise<{ before: Sample; sa
   await frames()
   const before = read()
   expect(
-    LEAVES.every((leaf) => before.lines[LEAVES.indexOf(leaf)]?.startsWith('step 3 of')),
+    LEAVES.every((leaf) => /^step 3\b/.test(before.lines[LEAVES.indexOf(leaf)] ?? '')),
     `precondition: every view at step 3, ${before.lines}`,
   ).toBe(true)
   const stop = sampling()
@@ -192,7 +192,7 @@ function flashes(before: Sample, samples: readonly Sample[]): string[] {
   const lineOf = (s: Sample, leaf: Leaf) => s.lines[LEAVES.indexOf(leaf)] ?? ''
   expect(samples.length, 'precondition: frames were sampled').toBeGreaterThan(10)
   expect(
-    samples.some((s) => LEAVES.every((leaf) => lineOf(s, leaf).startsWith('step 0 of'))),
+    samples.some((s) => LEAVES.every((leaf) => /^step 0\b/.test(lineOf(s, leaf)))),
     'precondition: a sampled frame shows every view at the new step 0',
   ).toBe(true)
   const found = new Map<string, number>()
@@ -304,7 +304,7 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
       location.hash = new URL(link).hash
     })
     expect(
-      samples.at(-1)?.lines.map((l) => l.replace(/ of .*/, '')),
+      samples.at(-1)?.lines.map((l) => /^step [\d,]+/.exec(l)?.[0]),
       'precondition: the link took every view to step 3',
     ).toEqual(['step 3', 'step 3', 'step 3'])
     expect(flashes(before, samples)).toEqual([])
@@ -332,9 +332,12 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
       '[data-leaf="tm-0"] .controls button[aria-label="back to step 0"]',
     ) as HTMLButtonElement
     expect(
-      [stepTextOf('tm-0'), restart.disabled || restart.getAttribute('aria-disabled') === 'true'],
-      'precondition: the TM view waits on its first chunk, ↺ live',
-    ).toEqual(['step 0 of 0…', false])
+      [
+        /^step 0 of [1-9][\d,]*$/.test(stepTextOf('tm-0')),
+        restart.disabled || restart.getAttribute('aria-disabled') === 'true',
+      ],
+      `precondition: the TM view waits on its first chunk, ↺ live: ${stepTextOf('tm-0')}`,
+    ).toEqual([true, false])
     await userEvent.click(restart)
     for (let n = 0; !stateIdle() || (held?.length ?? 0) > 0; n += 1) {
       if (n > 5_000) throw new Error('the new build’s replies did not end')

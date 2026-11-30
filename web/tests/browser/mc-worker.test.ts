@@ -36,8 +36,8 @@ export function machineCode() {
 }
 `
 
-const run = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
-  kind: 'run',
+const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
+  kind: 'compile',
   gen,
   src,
   encoding: EXAMPLE_ENCODING,
@@ -115,7 +115,7 @@ describe('the machine code requests', () => {
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, null))
+        s.worker.postMessage(compile(FACT, null))
         s.worker.postMessage(load())
         await s.wait('the compile', compiled())
         s.worker.postMessage(mc())
@@ -141,10 +141,10 @@ describe('the machine code requests', () => {
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, null, 1))
+        s.worker.postMessage(compile(FACT, null, 1))
         s.worker.postMessage(load())
         await s.wait('the load', loadSaid)
-        s.worker.postMessage(run(FACT, null, 2))
+        s.worker.postMessage(compile(FACT, null, 2))
         await s.wait('generation 2’s compile', compiled(2))
         s.worker.postMessage(mc(1))
         s.worker.postMessage(mc(2))
@@ -164,7 +164,7 @@ describe('the machine code requests', () => {
       await commands.failRequests(MATCH, 1)
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, null))
+        s.worker.postMessage(compile(FACT, null))
         await s.wait('the compile', compiled())
         s.worker.postMessage(mc())
         await s.wait('the failed load', loadSaid)
@@ -187,7 +187,7 @@ describe('the machine code requests', () => {
       await commands.failRequests(MATCH, 1)
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, null))
+        s.worker.postMessage(compile(FACT, null))
         s.worker.postMessage(load())
         await s.wait('the failed load', loadSaid)
         s.worker.postMessage(load())
@@ -209,7 +209,7 @@ describe('the machine code requests', () => {
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(run(LIST, 'as-built'))
+        s.worker.postMessage(compile(LIST, 'as-built'))
         s.worker.postMessage(load())
         await s.wait('the compile', compiled())
         s.worker.postMessage(mc())
@@ -235,7 +235,7 @@ describe('the machine code requests', () => {
       await commands.stubRequest(MATCH, TRAPPING)
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, null))
+        s.worker.postMessage(compile(FACT, null))
         s.worker.postMessage(load())
         await s.wait('the compile', compiled())
         s.worker.postMessage(mc())
@@ -262,7 +262,7 @@ describe('the machine code requests', () => {
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, 'as-built'))
+        s.worker.postMessage(compile(FACT, 'as-built'))
         await s.wait('the as-built listing', (rs) => rs.some((r) => r.kind === 'clif-listing'))
         await commands.holdRequests(MATCH)
         try {
@@ -289,20 +289,20 @@ describe('the machine code requests', () => {
    * target whose package is in, so that the panel changes in the frame the listing does. Taken before the run's
    * `result`, both requests wait on it, and from the `result` on only the `clif` request's wait for the `mc` taken
    * before it (`onMc`) keeps that order; taken after the `result`, the `mc` is answered in the task that took it.
-   * fact's λ leg fills its history between `compiled` and `result`, the time these requests are taken in. **THE WAIT
-   * TAKEN AWAY IS SEEN ONLY ONCE THE `mc`'S PATH FROM THE `result` IS THE LONGER**: while the two are as long, the order
-   * the worker took them in keeps the `mc` first.
+   * fact's λ leg records its first fill between `compiled` and `result`, the time these requests are taken in. **THE
+   * WAIT TAKEN AWAY IS SEEN ONLY ONCE THE `mc`'S PATH FROM THE `result` IS THE LONGER**: while the two are as long, the
+   * order the worker took them in keeps the `mc` first.
    */
   it(
     'answers an mc whose package is in before the listing of a clif request taken after it, both before the run’s result',
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(run(FACT, 'as-built', 1))
+        s.worker.postMessage(compile(FACT, 'as-built', 1))
         s.worker.postMessage(load())
         await s.wait('the as-built listing', (rs) => rs.some((r) => r.kind === 'clif-listing'))
         await s.wait('the load', loadSaid)
-        s.worker.postMessage(run(FACT, null, 2))
+        s.worker.postMessage(compile(FACT, null, 2))
         await s.wait('generation 2’s compile', compiled(2))
         // POSTED IN THE TASK THAT HEARD `compiled`. The `lambda-tree` is answered as it is taken, so where its answer
         // falls says whether the two before it were taken before the run's `result`.

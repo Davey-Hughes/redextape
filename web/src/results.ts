@@ -9,10 +9,9 @@ export type Row = { leg: string; label: string; value: string; note?: string }
 /**
  * How a λ run's end reads.
  *
- * `Running` PRODUCES A ROW. `onRun` posts `result` after a `budget` stop too — the recording ring
- * filled before the cursor did — and `lambdaStatus().run` is `Running` when it does. `lambdaRows`
- * below must not call that term a normal form, and this must say why recording stopped rather than
- * staying silent about it.
+ * `Running` PRODUCES A ROW. The worker posts `result` once every leg's first fill is over, while a λ run may still be
+ * going, and `lambdaStatus().run` is `Running` then. `lambdaRows` below must not call that term a normal form, and
+ * this must say that the run goes on rather than staying silent about it.
  *
  * `Capped` AND `DepthRefused` ARE WORDED DIFFERENTLY ON PURPOSE. Raising the cap helps the first and
  * provably cannot help the second, so the wording carries the distinction `RunStatus` has separate
@@ -21,9 +20,9 @@ export type Row = { leg: string; label: string; value: string; note?: string }
 function runNote(run: RunStatus | null): string | null {
   switch (run) {
     case 'Running':
-      return 'recording stopped before the run did — the term is not finished reducing'
+      return 'still reducing'
     case 'Capped':
-      return 'spent its step budget'
+      return 'stopped at the step cap'
     case 'DepthRefused':
       return 'the term is deeper than the reducer allows'
     default:
@@ -36,9 +35,9 @@ function lambdaRows(l: LambdaLeg): Row[] {
 
   const rows: Row[] = []
   if (l.state) {
-    // ONLY `Ended` EARNS THE NAME "normal form". `Running` here means recording stopped on the history
-    // budget, not that the term stopped reducing — labelling it a normal form next to "value: not
-    // finished" would say two contradictory things with nothing explaining the gap between them.
+    // ONLY `Ended` EARNS THE NAME "normal form". `Running` here means the result came while the term was still
+    // reducing — labelling it a normal form next to "value: not finished" would say two contradictory things with
+    // nothing explaining the gap between them.
     const label = l.status.run === 'Ended' ? 'normal form' : 'term so far'
     const row: Row = { leg: 'λ', label, value: l.state.text }
     // The text is SHOWN as well as marked. A BYTE cut is a prefix of the real term, so showing it is
@@ -101,10 +100,10 @@ const FULL: Readonly<Record<Exclude<RxmCap, 'Steps'>, string>> = {
  * run finished and how far the run has gone otherwise — `tmRows`' distinction, read the same way, off
  * whether the value is `Unfinished`. A fault is an end: it has a length, and its value says what faulted where.
  *
- * **A CAP IS NAMED ONLY WHEN THE RECORDED RUN HAS REACHED IT.** `cap` is the recording cursor's, and a recording that
- * stopped on its history budget first has none; "at a cap" is then all that is known, as for TM.
+ * **A RUN STILL GOING COUNTS SO FAR ONLY PAST `compiled`**, where compile's own run stopped: up to it the count is
+ * that run's end at a cap, read as the TM row's, and the cap is named once the recording has reached it.
  */
-function machineRows(leg: string, a: RxmLeg): Row[] {
+function machineRows(leg: string, a: RxmLeg, compiled: number | null): Row[] {
   if (!a.status.available) return [{ leg, label: 'declined', value: a.status.reason }]
   const rows: Row[] = []
   if (a.status.total_steps !== null) {
@@ -116,18 +115,20 @@ function machineRows(leg: string, a: RxmLeg): Row[] {
       label: 'steps',
       value: finished
         ? steps
-        : cap === null || cap === 'Steps'
-          ? `stopped after ${steps} at a cap`
-          : `stopped after ${steps} — ${FULL[cap]}`,
+        : a.status.run === 'Running' && (compiled === null || a.status.total_steps > compiled)
+          ? `${steps} so far`
+          : cap === null || cap === 'Steps'
+            ? `stopped after ${steps} at a cap`
+            : `stopped after ${steps} — ${FULL[cap]}`,
     })
   }
   if (a.value) rows.push({ leg, label: 'value', value: decodedText(a.value) })
   return rows
 }
 
-/** The rxm leg's rows. */
-function rxmRows(a: RxmLeg): Row[] {
-  return machineRows(LEG_NAME.rxm, a)
+/** The rxm leg's rows, `compiled` the total compile's run of it stopped at (`LegState.total`). */
+function rxmRows(a: RxmLeg, compiled: number | null): Row[] {
+  return machineRows(LEG_NAME.rxm, a, compiled)
 }
 
 /**
@@ -136,19 +137,19 @@ function rxmRows(a: RxmLeg): Row[] {
  * the one place a reader asked for it.
  */
 export function clifResultRows(a: RxmLeg): Row[] {
-  return a.status.available ? machineRows(LEG_NAME.clif, a) : []
+  return a.status.available ? machineRows(LEG_NAME.clif, a, null) : []
 }
 
-const ROWS: { readonly [K in Leg]: (part: LegResult[K]) => Row[] } = {
+const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | null) => Row[] } = {
   lambda: lambdaRows,
   rxm: rxmRows,
   tm: tmRows,
   clif: clifResultRows,
 }
 
-/** Every leg's rows, in `LEGS`' order. */
-export function resultRows(legs: ResultLegs): Row[] {
-  return LEGS.flatMap(<K extends Leg>(leg: K) => ROWS[leg](legs[leg]))
+/** Every leg's rows, in `LEGS`' order, `rxmCompiled` the total compile's rxm run stopped at. */
+export function resultRows(legs: ResultLegs, rxmCompiled: number | null = null): Row[] {
+  return LEGS.flatMap(<K extends Leg>(leg: K) => ROWS[leg](legs[leg], rxmCompiled))
 }
 
 /**

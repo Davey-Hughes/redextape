@@ -52,7 +52,7 @@ import {
  * the cases after it then fail their preconditions.
  *
  * **WHAT A COMPILE POSTS IS READ WHERE IT LEAVES, AT `Worker.prototype.postMessage`**, as `keystrokes-in-flight.test.ts`
- * reads it: the `run` request names the text and the encoding the worker compiles under, which is the property. The
+ * reads it: the `compile` request names the text and the encoding the worker compiles under, which is the property. The
  * picker is held too, but it is what the compile reads, not what it posted. The readout prints each leg's value
  * decoded, the same under either encoding, and tells the two apart only by the TM leg's transitions and tape width,
  * figures the compiler's output decides.

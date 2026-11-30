@@ -1,0 +1,477 @@
+/**
+ * The session worker's stream engine: each leg of the live session records ahead of its play head between two marks,
+ * runs to an end on request, and plays past its cap while a view shows it (hidden-recording spec §5.1-§5.5).
+ *
+ * **ONE PUMP SERVES EVERY LEG, A CHUNK A TURN**, so that one rule picks the leg that records next (`#pick`): a λ chunk
+ * of a long run takes far longer than a TM chunk, and a plain round-robin over every leg would hold a TM that ⏵ plays
+ * to the λ leg's pace. **A MODULE OF ITS OWN, NOT `session-worker.ts`**: v8 coverage does not attach to a dedicated
+ * worker's context, so the coverage gate cannot see the worker, and a branch written there moves none of its numbers.
+ */
+import { COPY_LEGS, LEGS, perLeg } from './legs'
+import type { CopyLeg, FirstFrames, FramesReply, Leg, LegFrame, RecordEnd, RunReply } from './protocol'
+import { HISTORY_BYTES, LAMBDA_MEMORY_LIMIT, LOOKAHEAD_HIGH, LOOKAHEAD_LOW, RECORD_CHUNK } from './protocol'
+
+/**
+ * One leg's pieces. `K` is the leg, `H` the wasm handle that carries it, and `LegFrame[K]` its frame. **A LEG AND ITS
+ * HANDLE ARE TYPE PARAMETERS**, so each leg's pieces are checked against its own wasm type and its own `LegFrame`, and
+ * nothing is cast back out of a union of frames. The legs are built in the worker, beside the wasm types they call.
+ *
+ * **EACH LEG'S OWN END IS ITS OWN.** A λ or TM cursor's `RunStatus` is read by `protocol.ts`'s `endOf`; an rxm
+ * cursor's status by `protocol.ts`'s `rxmRecordEnd`, which names a full cap where the other two have none to name.
+ */
+export type RecordLeg<K extends Leg, H> = {
+  /** The leg whose books a stream keeps, and which its `frames` replies carry. */
+  readonly leg: K
+  /**
+   * The live handle, when generation `gen` still owns it and its kind has this leg; otherwise `null`.
+   *
+   * **ASKED BEFORE EVERY CHUNK, NEVER CAPTURED.** A chunk can come after what its leg was stepping was freed, and asking
+   * again is how it sees that and returns rather than calling into a freed handle.
+   */
+  handle(gen: number): H | null
+  /** Whether the leg compiled: a leg that did not has no cursor to step. */
+  available(handle: H): boolean
+  /** The frame the cursor stands on now. */
+  frame(handle: H): LegFrame[K]
+  /** What a frame costs against the leg's window and marks. */
+  bytes(frame: LegFrame[K]): number
+  /** Advance the cursor one step; `false` once it is finished and did not move. */
+  step(handle: H): boolean
+  /** How the cursor's run ended, read from the leg's status once a step did not move it. */
+  end(handle: H): RecordEnd
+  /** Raise the cursor's cap by what one `continue` grants (`EXTEND_STEPS`, and `EXTEND_CELLS` on the TM leg). */
+  raise(handle: H): void
+  /** Take the cursor back to step 0. */
+  rewind(handle: H): void
+  /**
+   * Drop what no step from `step` on needs, `step` being the oldest the page's ring keeps (spec §5.5, call 26). The λ
+   * leg's alone: its checkpoints are what grows with its run.
+   */
+  forget?(handle: H, step: number): void
+}
+
+/** A leg's mode (spec §5.1). A first fill is not one: `Streams.filling` says it, beside the leg's mode. */
+export type Mode = 'follow' | 'play-past-cap' | 'run' | 'ended'
+
+/** Where a leg's play head is and the oldest step its ring keeps, as the page's latest `head` for the leg's epoch says. */
+export type HeadAt = {
+  readonly step: number
+  readonly playing: boolean
+  readonly shown: boolean
+  readonly oldest: number
+}
+
+/** What the engine needs of the worker. */
+export type StreamHost = {
+  /**
+   * Each leg's epoch, the worker's own record read by reference: a `clif` request raises the CLIF leg's there before
+   * it calls `fresh`, which must see it. The engine zeroes every leg's at `build` and raises one at `rewind`.
+   */
+  readonly epoch: Record<Leg, number>
+  /** Whether generation `gen` still owns what is live. */
+  owns(gen: number): boolean
+  post(reply: RunReply): void
+  /** One macrotask, so that a request is taken between chunks. */
+  yieldToEventLoop(): Promise<void>
+  /** The wasm memory the λ leg's session lives in, in bytes. */
+  memory(): number
+  /** A `result` is due for `gen`. */
+  result(gen: number): void
+  /** A chunk of `leg` threw `thrown`: the leg has stopped, and the host says so. */
+  failed(leg: Leg, gen: number, thrown: unknown): void
+}
+
+/** A posted reply's last step, the leg's charge at its end, and the reply's own charge. */
+type Reply = { readonly step: number; readonly end: number; readonly size: number }
+
+/** One leg's books, replaced whole when the leg starts from step 0. */
+type Books = {
+  readonly leg: Leg
+  /** `null` for a leg with nothing to step: not compiled, or its stream dropped. */
+  readonly piece: RecordLeg<Leg, unknown> | null
+  readonly gen: number
+  /** The epoch the stream started under; a chunk finding the host's moved returns without a post. */
+  readonly epoch: number
+  mode: Mode
+  filling: boolean
+  /** The cursor's own frame goes out first, in the next chunk: a stream from step 0 that announced none. */
+  initial: boolean
+  /** The charge since step 0, step 0 included. */
+  charge: number
+  /**
+   * The replies a head can stand in, oldest first. **A REPLY ENDING A WHOLE WINDOW BEHIND THE NEWEST IS DROPPED**: the
+   * page's ring keeps none of its frames, so no head reports a step in it.
+   */
+  readonly replies: Reply[]
+  newest: number
+  head: HeadAt | null
+  paused: boolean
+  to: number | null
+  done: RecordEnd | null
+  /** The memory when the λ leg last started from step 0 (spec §5.5). */
+  readonly mark: number
+  /** When the leg last had a turn, so that turns go round a group. */
+  served: number
+}
+
+/** Fills awaited together; `owes` answers at their end whether a `result` is due, and is `null` for a rewind's. */
+type Fill = {
+  readonly gen: number
+  readonly legs: Set<Leg>
+  readonly owes: (() => boolean) | null
+  readonly resolve: () => void
+  /** A leg threw in the fill, which then owes no `result`: one would promise that leg's part, and it has none. */
+  failed: boolean
+}
+
+const idle = (leg: Leg, gen: number, served: number): Books => ({
+  leg,
+  piece: null,
+  gen,
+  epoch: 0,
+  mode: 'ended',
+  filling: false,
+  initial: false,
+  charge: 0,
+  replies: [],
+  newest: -1,
+  head: null,
+  paused: false,
+  to: null,
+  done: null,
+  mark: 0,
+  served,
+})
+
+export class Streams {
+  readonly #host: StreamHost
+  readonly #books: Record<Leg, Books> = perLeg((leg) => idle(leg, 0, 0))
+  /**
+   * A table by leg, so that `tsc` checks a chunk's leg and frames together: it refuses a reply generic in its leg
+   * posted straight to `post`, which takes the union of replies.
+   */
+  readonly #post: { readonly [L in Leg]: (reply: FramesReply<L>) => void }
+  #fills: Fill[] = []
+  #pumping = false
+  #turns = 0
+
+  constructor(host: StreamHost) {
+    this.#host = host
+    this.#post = perLeg(() => (reply: RunReply) => host.post(reply))
+  }
+
+  /** Every leg's books handed back: no stream, epoch 0, and every fill awaited let go with no `result`. */
+  reset(): void {
+    for (const fill of this.#fills) fill.resolve()
+    this.#fills = []
+    for (const leg of LEGS) {
+      this.#host.epoch[leg] = 0
+      this.#books[leg] = idle(leg, 0, this.#books[leg].served)
+    }
+  }
+
+  /**
+   * A new generation's streams: the books reset, every leg's step-0 frame to `announce`, charged, then each leg's first
+   * fill, and one `result` once every leg built has filled or ended. **THE λ LEG'S MARK IS READ BEFORE ITS STEP-0
+   * FRAME** is built.
+   */
+  async build<H extends { [K in CopyLeg]: unknown }>(
+    gen: number,
+    legs: { readonly [K in CopyLeg]: RecordLeg<K, H[K]> },
+    announce: (first: FirstFrames) => void,
+  ): Promise<void> {
+    this.reset()
+    announce({
+      lambda: this.#begin(gen, legs.lambda),
+      rxm: this.#begin(gen, legs.rxm),
+      tm: this.#begin(gen, legs.tm),
+      clif: null,
+    })
+    const built = COPY_LEGS.filter((leg) => this.#books[leg].filling)
+    await this.#fill(gen, built, () => this.#host.owns(gen))
+  }
+
+  /** A leg whose handle was just built, recorded from step 0 under `epoch` when that is the leg's, then a `result`. */
+  async fresh<K extends Leg, H>(gen: number, leg: RecordLeg<K, H>, epoch: number): Promise<void> {
+    const held = leg.handle(gen)
+    if (epoch !== this.#host.epoch[leg.leg] || held === null || !leg.available(held)) return
+    this.#settle(leg.leg)
+    this.#open(leg, gen, epoch, true)
+    await this.#fill(gen, [leg.leg], () => this.#host.owns(gen) && this.#host.epoch[leg.leg] === epoch)
+  }
+
+  /**
+   * One leg back to step 0 under `epoch`, newer than the leg's, and its first fill again, with no `result` of its
+   * own. **`hold` RUNS BEFORE THE CURSOR GOES BACK**, so that what it reads is where the leg stood.
+   */
+  async rewind(gen: number, leg: Leg, epoch: number, hold: () => void): Promise<void> {
+    const { piece } = this.#books[leg]
+    if (piece === null || epoch <= this.#host.epoch[leg]) return
+    const held = piece.handle(gen)
+    if (held === null || !piece.available(held)) return
+    this.#host.epoch[leg] = epoch
+    this.#settle(leg)
+    hold()
+    piece.rewind(held)
+    this.#open(piece, gen, epoch, true)
+    await this.#fill(gen, [leg], null)
+  }
+
+  /** The page's play head for `leg`: what pauses and resumes `follow`, and what lets a leg play past its cap. */
+  head(gen: number, leg: Leg, epoch: number, at: HeadAt): void {
+    const b = this.#books[leg]
+    if (!this.#holds(b, gen, epoch)) return
+    b.head = at
+    if (b.mode === 'follow' || b.mode === 'play-past-cap') b.mode = this.#plays(b) ? 'play-past-cap' : 'follow'
+    if (b.done === 'capped' && this.#plays(b)) this.#raise(b)
+    if (b.paused && this.#ahead(b) < LOOKAHEAD_LOW) b.paused = false
+    this.#wake()
+  }
+
+  /**
+   * ⏭, or a link's position at `to`: record to the end, the cap, `to` or a `stop`, pausing between the marks as
+   * `follow` does. **A RUN IS PACED TO THE PAGE'S HEAD**, which follows the run and is reported after each of its
+   * replies (spec §5.7), so what the page has not yet handled stays within the high mark.
+   */
+  run(gen: number, leg: Leg, epoch: number, to: number | null): void {
+    const b = this.#books[leg]
+    if (!this.#holds(b, gen, epoch) || b.mode === 'ended' || b.done === 'capped') return
+    if (to !== null && b.newest >= to) return
+    b.mode = 'run'
+    b.to = to
+    this.#wake()
+  }
+
+  /** End a run where it got to: the leg follows its head again, and records on to its high mark. */
+  stop(gen: number, leg: Leg, epoch: number): void {
+    const b = this.#books[leg]
+    if (this.#holds(b, gen, epoch) && b.mode === 'run') this.#leaveRun(b)
+  }
+
+  /** `continue`: a capped leg's cap raised once, and the leg back to `follow`. */
+  continue(gen: number, leg: Leg, epoch: number): void {
+    const b = this.#books[leg]
+    if (!this.#holds(b, gen, epoch) || b.done !== 'capped' || !this.#raise(b)) return
+    b.mode = 'follow'
+    this.#wake()
+  }
+
+  filling(): Readonly<Record<Leg, boolean>> {
+    return perLeg((leg) => this.#books[leg].filling)
+  }
+
+  mode(leg: Leg): Mode {
+    return this.#books[leg].mode
+  }
+
+  /** Opens `leg` in its first fill and reads its step-0 frame, charged; `null` for a leg with nothing to step. */
+  #begin<K extends CopyLeg>(gen: number, leg: RecordLeg<K, unknown>): LegFrame[K] | null {
+    const held = leg.handle(gen)
+    if (held === null || !leg.available(held)) return null
+    const b = this.#open(leg, gen, 0, false)
+    const first = leg.frame(held)
+    b.charge = leg.bytes(first)
+    b.newest = first.step
+    b.replies.push({ step: first.step, end: b.charge, size: b.charge })
+    return first
+  }
+
+  /** `leg`'s books handed to a stream from step 0 under `epoch`, in its first fill; the λ leg's mark read now. */
+  #open<K extends Leg>(leg: RecordLeg<K, unknown>, gen: number, epoch: number, initial: boolean): Books {
+    const b: Books = {
+      ...idle(leg.leg, gen, this.#books[leg.leg].served),
+      piece: leg,
+      epoch,
+      mode: 'follow',
+      filling: true,
+      initial,
+      mark: leg.leg === 'lambda' ? this.#host.memory() : 0,
+    }
+    this.#books[leg.leg] = b
+    return b
+  }
+
+  #holds(b: Books, gen: number, epoch: number): boolean {
+    return (
+      b.piece !== null &&
+      b.gen === gen &&
+      this.#host.owns(gen) &&
+      b.epoch === epoch &&
+      this.#host.epoch[b.leg] === epoch
+    )
+  }
+
+  #plays(b: Books): boolean {
+    return b.head?.playing === true && b.head.shown
+  }
+
+  /** Raise a capped leg's cap; `false` when its generation holds no cursor for it. */
+  #raise(b: Books): boolean {
+    const held = b.piece?.handle(b.gen) ?? null
+    if (b.piece === null || held === null) return false
+    b.piece.raise(held)
+    b.done = null
+    return true
+  }
+
+  #leaveRun(b: Books): void {
+    b.mode = this.#plays(b) ? 'play-past-cap' : 'follow'
+    b.to = null
+  }
+
+  /** The charge recorded past the reply the head stands in: the head's step, to within one reply (§5.3). */
+  #ahead(b: Books): number {
+    const at = b.head?.step ?? 0
+    const reply = b.replies.find((r) => r.step >= at)
+    return reply === undefined ? 0 : b.charge - reply.end
+  }
+
+  /**
+   * Whether `b` records when its turn comes. **A LEG'S PAUSE IS SET HERE**, where every way into `follow` and `run`
+   * passes (a fill's end, a run's start and end, a `continue`), so none posts an empty chunk to find it out.
+   */
+  #eligible(b: Books): boolean {
+    if (b.piece === null || b.mode === 'ended') return false
+    if (b.filling) return true
+    if (b.done === 'capped') return false
+    if (!b.paused && this.#ahead(b) >= LOOKAHEAD_HIGH) b.paused = true
+    return !b.paused
+  }
+
+  /**
+   * The leg whose turn it is (spec §5.3, with plan call P2's groups): a leg refilling behind its frontier, then a first
+   * fill in `LEGS`' order, then a run and a leg whose head waits at its frontier, its lookahead at most its newest
+   * reply's charge. Turns go round within a group by chunk. **A FIRST FILL WAITS BEHIND A REFILL**, so a clif request or
+   * a rewind does not hold a TM that ⏵ plays; during a build, only a leg whose own fill has ended can refill.
+   */
+  #pick(): Books | null {
+    let refill: Books | null = null
+    let fill: Books | null = null
+    let share: Books | null = null
+    const older = (a: Books | null, b: Books) => (a === null || b.served < a.served ? b : a)
+    for (const leg of LEGS) {
+      const b = this.#books[leg]
+      if (!this.#eligible(b)) continue
+      if (b.filling) fill ??= b
+      else if (b.mode !== 'run' && this.#ahead(b) > (b.replies.at(-1)?.size ?? 0)) refill = older(refill, b)
+      else share = older(share, b)
+    }
+    return refill ?? fill ?? share
+  }
+
+  #wake(): void {
+    if (this.#pumping) return
+    this.#pumping = true
+    void this.#pump()
+  }
+
+  async #pump(): Promise<void> {
+    try {
+      for (let b = this.#pick(); b !== null; b = this.#pick()) {
+        this.#turn(b)
+        await this.#host.yieldToEventLoop()
+      }
+    } finally {
+      this.#pumping = false
+    }
+  }
+
+  /** One chunk of `b`. **A THROW STOPS THE LEG ALONE**: the pump goes on with the others, and the host is told. */
+  #turn(b: Books): void {
+    this.#turns += 1
+    b.served = this.#turns
+    if (b.piece === null) return
+    try {
+      this.#chunk(b.piece, b)
+    } catch (thrown) {
+      b.mode = 'ended'
+      b.to = null
+      this.#host.failed(b.leg, b.gen, thrown)
+      if (b.filling) this.#settle(b.leg, b, true)
+    }
+  }
+
+  #chunk<K extends Leg>(leg: RecordLeg<K, unknown>, b: Books): void {
+    const held = leg.handle(b.gen)
+    // Deliberate silence: a newer build or request took the leg, and answers for it.
+    if (held === null || this.#host.epoch[b.leg] !== b.epoch) {
+      this.#books[b.leg] = idle(b.leg, b.gen, b.served)
+      if (b.filling) this.#settle(b.leg, b)
+      return
+    }
+    const frames: LegFrame[K][] = []
+    const start = b.charge
+    const take = (frame: LegFrame[K]) => {
+      frames.push(frame)
+      b.charge += leg.bytes(frame)
+      b.newest = frame.step
+    }
+    if (b.initial) {
+      b.initial = false
+      take(leg.frame(held))
+    }
+    const base = b.charge - this.#ahead(b)
+    let done: RecordEnd | null = null
+    // A raise takes a turn of the loop, so that a cap no raise lifts cannot hold the worker.
+    for (let n = 0; n < RECORD_CHUNK; n += 1) {
+      if (b.filling ? b.charge >= HISTORY_BYTES : b.charge - base >= LOOKAHEAD_HIGH) break
+      if (b.to !== null && b.newest >= b.to) break
+      if (leg.step(held)) {
+        take(leg.frame(held))
+        continue
+      }
+      const end = leg.end(held)
+      if (end === 'capped' && b.mode !== 'run' && this.#plays(b)) leg.raise(held)
+      else {
+        done = end
+        break
+      }
+    }
+    // Against the mark too: wasm memory never shrinks, so the limit alone would stop a rewound leg at its first chunk.
+    const memory = leg.leg === 'lambda' && done === null ? this.#host.memory() : 0
+    if (memory > LAMBDA_MEMORY_LIMIT && memory > b.mark) done = 'memory-limit'
+    this.#post[leg.leg]({ kind: 'frames', leg: leg.leg, gen: b.gen, epoch: b.epoch, frames, done })
+    // `#open` clears the head, so an older epoch's `oldest` is never read; before this epoch's first, 0 drops nothing.
+    leg.forget?.(held, b.head?.oldest ?? 0)
+    if (frames.length > 0) b.replies.push({ step: b.newest, end: b.charge, size: b.charge - start })
+    while (b.charge - (b.replies[0]?.end ?? b.charge) >= HISTORY_BYTES) b.replies.shift()
+    // A `done` ending a build's or a `fresh`'s fill is in that fill's `result`, which waits for the others' fills.
+    const covered = b.filling && this.#fills.some((f) => f.owes !== null && f.legs.has(b.leg))
+    if (done !== null) {
+      b.done = done
+      b.mode = done === 'capped' ? 'follow' : 'ended'
+      b.to = null
+    } else if (b.to !== null && b.newest >= b.to) this.#leaveRun(b)
+    if (b.filling && (done !== null || b.charge >= HISTORY_BYTES)) this.#settle(b.leg, b)
+    if (done !== null && !covered) this.#host.result(b.gen)
+  }
+
+  /** Waits for `legs`' first fills; a fill with nothing to record ends at once. */
+  #fill(gen: number, legs: readonly Leg[], owes: (() => boolean) | null): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const fill: Fill = { gen, legs: new Set(legs), owes, resolve, failed: false }
+      this.#fills.push(fill)
+      if (legs.length === 0) this.#close(fill)
+      else this.#wake()
+    })
+  }
+
+  /**
+   * `leg`'s first fill is over, by its end, by what replaced it, or by a throw (`failed`); `b`, when given, is no
+   * longer filling.
+   */
+  #settle(leg: Leg, b?: Books, failed = false): void {
+    if (b !== undefined) b.filling = false
+    for (const fill of [...this.#fills]) {
+      if (!fill.legs.delete(leg)) continue
+      if (failed) fill.failed = true
+      if (fill.legs.size === 0) this.#close(fill)
+    }
+  }
+
+  #close(fill: Fill): void {
+    this.#fills.splice(this.#fills.indexOf(fill), 1)
+    fill.resolve()
+    if (!fill.failed && fill.owes?.()) this.#host.result(fill.gen)
+  }
+}

@@ -39,8 +39,7 @@ const PATHS: Readonly<Record<IconName, string>> = {
   // `⏵`: Hack lacks it (part 1's roadmap entry), and `⏸` joins it so the play toggle's two faces match.
   play: 'M5 3.5 L12.5 8 L5 12.5 Z',
   pause: 'M5.5 3.5 V12.5 M10.5 3.5 V12.5',
-  // `⏭`, to the newest recorded step: Hack lacks it (`hack-regular.woff2`'s cmap). `play`'s triangle, moved left,
-  // against a bar.
+  // `⏭`, to the end: Hack lacks it (`hack-regular.woff2`'s cmap). `play`'s triangle, moved left, against a bar.
   'to-newest': 'M3.5 3.5 L10 8 L3.5 12.5 Z M12.5 3.5 V12.5',
   // `☀` and `☾`: Hack lacks both (part 1's roadmap entry); `⚙` is drawn to match. `◐` stays text, set in Inter's
   // stack, which lacks it; `fonts.css`'s STIX Two Math draws it, so its advance is the same on every machine.

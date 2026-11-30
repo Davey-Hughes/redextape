@@ -1,10 +1,9 @@
 /**
  * The session worker's one-occupant rule: what the worker does before it builds anything, and what a recording may
- * step. **HERE AND NOT IN `session-worker.ts`**, for the reason `record-loop.ts`'s module doc gives: the coverage gate
+ * step. **HERE AND NOT IN `session-worker.ts`**, for the reason `streams.ts`'s module doc gives: the coverage gate
  * cannot see the worker. What touches the worker's state or a wasm handle stays there and is passed in.
  * `tests/node/claim.test.ts` holds the order.
  */
-import { type RecordWorker, resetRecording } from './record-loop'
 
 /** What claiming the thread touches in the worker. */
 export type Claim = {
@@ -12,24 +11,27 @@ export type Claim = {
   readonly ready: Promise<unknown>
   /** Empty the occupant, then free its handles. */
   dropLive(): void
+  /** Hand every leg's books to the new build: the stream engine's, each leg's epoch at 0 (`Streams.reset`). */
+  resetBooks(): void
   /** Forget the legs the last `result` posted and the parts a rewind held. */
   forgetResult(): void
 }
 
 /**
- * The one reset before a build: wait for the module, drop the occupant, reset recording, forget the result parts.
+ * The one reset before a build: wait for the module, drop the occupant, reset the books, forget the result parts.
  *
  * **THE OCCUPANT IS DROPPED BEFORE ANYTHING NEW IS BUILT**, so the window with two wasm handles alive on this thread
  * is zero rather than bounded (5d-i design §4.2): the property that makes one worker per session safe. Every build
- * calls this first; the books are reset after the drop, for `resetRecording`'s reason.
+ * calls this first. **THE BOOKS ARE RESET BEFORE ANYTHING IS BUILT**: a fill of the dropped generation that a request
+ * still awaits is let go with no `result`, and every epoch is the new build's 0.
  *
  * **THE OCCUPANT IS ONE SESSION, PLUS AT MOST ONE CLIF STEPPER BUILT FROM IT**, which is dropped with it: the stepper
  * is built from that session's `clifInput()` and lives no longer than the session does.
  */
-export async function claimLive(claim: Claim, worker: RecordWorker): Promise<void> {
+export async function claimLive(claim: Claim): Promise<void> {
   await claim.ready
   claim.dropLive()
-  resetRecording(worker)
+  claim.resetBooks()
   claim.forgetResult()
 }
 
@@ -38,8 +40,7 @@ export type Occupant<S> = { gen: number; session: S }
 
 /**
  * What a recording may step for `gen`: the session `gen` built, else `null`. **A STALE GENERATION ANSWERS `null`**:
- * a record loop suspended at a yield can resume after a newer build replaced its session, and it must stop rather than
- * step the new one.
+ * a chunk can run after a newer build replaced its session, and it must stop rather than step the new one.
  */
 export function liveHandle<S>(live: Occupant<S> | null, gen: number): S | null {
   return live?.gen === gen ? live.session : null

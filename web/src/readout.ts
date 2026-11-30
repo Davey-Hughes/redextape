@@ -1,7 +1,7 @@
 import { showWorkerError } from './banner'
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
-import type { Leg, RecordEnd, ResultLegs } from './protocol'
+import type { ResultLegs } from './protocol'
 import { noSessionRows, type Row, resultRows } from './results'
 import type { Diagnostic } from './types'
 import type { ReadoutSwitch } from './workspace'
@@ -25,48 +25,17 @@ export type ProgramResult =
       readonly kind: 'result'
       /**
        * The generation whose compile this is: the `result` reply's own `gen`. The legs may be recording a later one,
-       * and a recording's fact is drawn only beside a result of the generation it records (`programResultRows`).
+       * and a view marks the value only on frames of this one (`result-mark.ts`).
        */
       readonly gen: number
       readonly legs: Readonly<ResultLegs>
       /** The reply's own `pinned`: whether the TM leg's width is the user's choice, which its rows mark. */
       readonly pinned: boolean
+      /** Where compile's rxm run stopped (`LegState.total`): the rxm row counts so far only past it. */
+      readonly rxmCompiled: number | null
     }
   | { readonly kind: 'no-session'; readonly diagnostics: readonly Diagnostic[] }
   | { readonly kind: 'error'; readonly error: unknown }
-
-/**
- * What the program's readout reads of one leg's live recording: how far it has got, how it stopped, and the step a
- * link's position is taking it to (`LegState.pending`), absent when no link is.
- */
-export type RecordingLeg = {
-  readonly hist: { readonly newestStep: number }
-  readonly done: RecordEnd | null
-  readonly pending?: number
-  /** The CLIF leg's hold, whose link step the step line still says (`ClifHold.linkStep`). */
-  readonly clifHold?: { readonly linkStep?: number }
-}
-
-/**
- * The program's legs as they are recording, and the generation the session client last claimed, which the legs record
- * from its `compiled` reply on; from a supersede to that reply they still hold the earlier one's frames.
- *
- * **EVERY FIELD IS REQUIRED.** The program's session has every leg (`main.ts` builds it so), and a caller that could
- * pass `{}` would draw the readout with no fact and a type checker satisfied. λ's leg is here though no row is read
- * off it (`HISTORY_FULL_ROW`), so that one loop over `LEGS` reads every leg's.
- */
-export type ProgramRecording = { readonly gen: number } & { readonly [K in Leg]: RecordingLeg }
-
-/** Whether a leg whose recording filled its history gets a row saying so (`programResultRows`). */
-const HISTORY_FULL_ROW: Readonly<Record<Leg, boolean>> = {
-  // λ GETS NO SUCH ROW. Its `run` row already says that recording stopped before the run did (`results.ts`'s
-  // `runNote`), read off the result, which the worker posts once every leg has recorded (`onRun`) and again after a
-  // continue of any leg (`onExtend`); a second sentence would say it twice.
-  lambda: false,
-  rxm: true,
-  tm: true,
-  clif: true,
-}
 
 /**
  * What follows a pinned TM width, in the strip and the inspector (the TM width design, decision 23). With no TM view
@@ -75,61 +44,19 @@ const HISTORY_FULL_ROW: Readonly<Record<Leg, boolean>> = {
  */
 const PINNED = '(pinned)'
 
-/**
- * `results.ts`'s rows for the program, with a row saying where a machine leg's recording filled its history.
- *
- * **THE RESULT IS THE COMPILE'S RUN AND THE FACT IS THE RECORDING'S, SO THEY ARE TWO INPUTS.** `compile` runs the rxm
- * and TM legs to their end, so the result counts the whole run; the recording the views step through can stop on its
- * history budget well before that end. Read off the result alone, the readout would say nothing of it while the TM
- * view's step line says `history is full`. The step named is `hist.newestStep`, which is that step line's `of N`,
- * and its words are `HISTORY_FULL_WORDS`.
- *
- * **IT FOLLOWS THE RECORDING, WHICH `draw.ts` HANDS OVER ON EVERY FRAME.** While *keep recording* runs a leg on, its
- * `done` is `null` and the row is gone; it comes back, further on, only if the history fills again, and not once the
- * run ends.
- *
- * **ONLY BESIDE A RESULT OF THE GENERATION THE CLIENT LAST CLAIMED.** The worker posts `result` once every leg has
- * recorded (`onRun`), and a recompile's `compiled` reply resets the legs well before that, so for the whole recording
- * the result on hand is the previous program's, and the readout would draw that program's count beside the new
- * program's `history is full at N`. The result carries its reply's `gen` and the client holds the generation
- * it last claimed, so the comparison needs no state kept in step across the reply arms that could change it, where a
- * flag set at `compiled` and cleared at `result` would. It also leaves no fact from a supersede to the first reply,
- * the window in which the step line says `— recompiling`.
- *
- * **NOT AT A STOP A LINK IS TAKING THE LEG PAST.** While a link's position is pending, the step line says `— going to
- * step N from the link` where it would say `— history is full` (`controls.ts`'s `controlState`): the link continues
- * the recording from that stop, so the readout leaves it unsaid too.
- *
- * **AFTER THE LEG'S `steps` ROW**, so the strip reads it after the leg's count (`programSegments` puts the width last)
- * and the inspector between the count and the value, where λ's `run` row sits. A declined leg has no `steps` row and
- * records nothing, so it gets none.
- */
-function programResultRows(r: Extract<ProgramResult, { kind: 'result' }>, recording: ProgramRecording): Row[] {
-  const rows = resultRows(r.legs).map((row) =>
+/** `results.ts`'s rows for the program, a pinned TM width marked. */
+function programResultRows(r: Extract<ProgramResult, { kind: 'result' }>): Row[] {
+  return resultRows(r.legs, r.rxmCompiled).map((row) =>
     r.pinned && row.leg === 'TM' && row.label === 'width' ? { ...row, value: `${row.value} ${PINNED}` } : row,
   )
-  if (r.gen !== recording.gen) return rows
-  const full = new Map<string, string>()
-  for (const l of LEGS) {
-    const leg = recording[l]
-    if (HISTORY_FULL_ROW[l] && leg.done === 'budget' && (leg.pending ?? leg.clifHold?.linkStep) === undefined)
-      full.set(LEG_NAME[l], `${HISTORY_FULL_WORDS} at ${n(leg.hist.newestStep)}`)
-  }
-  return rows.flatMap((row) => {
-    const fact = row.label === 'steps' ? full.get(row.leg) : undefined
-    return fact === undefined ? [row] : [row, { leg: row.leg, label: 'recording', value: fact }]
-  })
 }
 
-/**
- * One segment per leg: its value, its count and why it stopped, from `results.ts`'s own rows, and where a machine
- * leg's recording filled its history (`programResultRows`).
- */
-export function programSegments(r: ProgramResult | null, recording: ProgramRecording): string[] {
+/** One segment per leg: its value, its count and why it stopped, from `results.ts`'s own rows. */
+export function programSegments(r: ProgramResult | null): string[] {
   if (r === null) return []
   if (r.kind === 'error') return []
   if (r.kind === 'no-session') return noSessionRows([...r.diagnostics]).map((row) => row.value)
-  const rows = programResultRows(r, recording)
+  const rows = programResultRows(r)
   const leg = (name: string): string => {
     const own = rows.filter((row) => row.leg === name)
     const declined = own.find((row) => row.label === 'declined')
@@ -147,12 +74,6 @@ export function programSegments(r: ProgramResult | null, recording: ProgramRecor
   // built (`clifResultRows`), and its bare name would say nothing.
   return LEGS.filter((l) => rows.some((row) => row.leg === LEG_NAME[l])).map((l) => leg(LEG_NAME[l]))
 }
-
-/**
- * What a recording that filled its history says: the words the step line gives the same stop (`controls.ts`'s
- * `doneText`), so the readout and a machine view's step line name it alike.
- */
-const HISTORY_FULL_WORDS = 'history is full'
 
 /**
  * One line of the inspector: what it is, and what it says.
@@ -181,14 +102,13 @@ export type InspectorRow = {
 
 /**
  * The program's rows for the inspector (spec §9) — `results.ts`'s own rows: the compression into segments is the
- * STRIP's special case rather than the other way round. The normal-form text the strip leaves out is here, and so is
- * a machine leg's full history, as the row the strip's segment is built from (`programResultRows`).
+ * STRIP's special case rather than the other way round. The normal-form text the strip leaves out is here.
  */
-export function programRows(r: ProgramResult | null, recording: ProgramRecording): InspectorRow[] {
+export function programRows(r: ProgramResult | null): InspectorRow[] {
   if (r === null || r.kind === 'error') return []
   if (r.kind === 'no-session')
     return noSessionRows([...r.diagnostics]).map((row) => ({ label: row.label, value: row.value }))
-  return programResultRows(r, recording).map((row) => ({
+  return programResultRows(r).map((row) => ({
     label: `${row.leg} ${row.label}`,
     value: row.value,
     ...(row.note === undefined ? {} : { note: row.note }),

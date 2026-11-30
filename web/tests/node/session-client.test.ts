@@ -86,13 +86,65 @@ describe('SessionClient', () => {
     ])
   })
 
+  it('asks for a run at the live generation, with the leg, epoch and step it is given, and not before the first build', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {})
+    c.run('tm', 0, null)
+    expect(sent).toEqual([])
+    c.supersede()
+    const gen = c.supersede()
+    c.run('tm', 1, null)
+    c.run('rxm', 0, 40)
+    expect(sent).toStrictEqual([
+      { kind: 'run', gen, leg: 'tm', epoch: 1, to: null },
+      { kind: 'run', gen, leg: 'rxm', epoch: 0, to: 40 },
+    ])
+  })
+
+  it('asks for a stop at the live generation, with the leg and epoch it is given, and not before the first build', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {})
+    c.stop('tm', 0)
+    expect(sent).toEqual([])
+    c.supersede()
+    const gen = c.supersede()
+    c.stop('tm', 1)
+    c.stop('clif', 2)
+    expect(sent).toStrictEqual([
+      { kind: 'stop', gen, leg: 'tm', epoch: 1 },
+      { kind: 'stop', gen, leg: 'clif', epoch: 2 },
+    ])
+  })
+
+  /**
+   * **NOTHING WHILE IT AWAITS A RUN**: the legs hold the frames of the generation before until the new one answers, so
+   * a head read off them would name a step of a recording the worker no longer keeps under the generation it carries.
+   */
+  it('posts a head under the live generation, and none before the first build or while it awaits a run', () => {
+    const { port, sent, deliver } = fakePort()
+    const c = new SessionClient(port, () => {})
+    const at = { leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 } as const
+    const heads = () => sent.filter((m) => m.kind === 'head')
+    c.head(at)
+    expect(sent).toEqual([])
+    const gen = c.supersede()
+    c.request(gen, 'a', 'unary')
+    c.head(at)
+    expect(heads(), 'awaiting the run').toEqual([])
+    deliver(noSessionReply(gen))
+    c.head(at)
+    expect(heads()).toStrictEqual([
+      { kind: 'head', gen, leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 },
+    ])
+  })
+
   it('stamps each request with a fresh generation', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {})
     c.request(c.supersede(), 'a', 'unary')
     c.request(c.supersede(), 'b', 'unary')
     expect(sent.map((m) => m.gen)).toEqual([1, 2])
-    expect(sent[1]).toEqual({ kind: 'run', gen: 2, src: 'b', encoding: 'unary', clif: null })
+    expect(sent[1]).toEqual({ kind: 'compile', gen: 2, src: 'b', encoding: 'unary', clif: null })
   })
 
   /**
@@ -106,9 +158,9 @@ describe('SessionClient', () => {
     c.request(c.supersede(), 'b', 'binary', null)
     c.request(c.supersede(), 'c', 'binary')
     expect(sent).toStrictEqual([
-      { kind: 'run', gen: 1, src: 'a', encoding: 'binary', width: 8, clif: null },
-      { kind: 'run', gen: 2, src: 'b', encoding: 'binary', clif: null },
-      { kind: 'run', gen: 3, src: 'c', encoding: 'binary', clif: null },
+      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', width: 8, clif: null },
+      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null },
+      { kind: 'compile', gen: 3, src: 'c', encoding: 'binary', clif: null },
     ])
   })
 
@@ -234,6 +286,7 @@ describe('SessionClient streaming', () => {
         clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
       },
       programs: { rxm: null, tm: null, clif: null },
+      capped: { tm: false, rxm: false },
       declinedSpan: null,
       linkIndex: null,
       first: { lambda: null, rxm: null, tm: null, clif: null },
@@ -313,6 +366,7 @@ const compiled = (gen: number): RunReply => ({
     clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
   },
   programs: { rxm: null, tm: null, clif: null },
+  capped: { tm: false, rxm: false },
   declinedSpan: null,
   linkIndex: null,
   first: { lambda: null, rxm: null, tm: null, clif: null },
@@ -350,7 +404,7 @@ describe('SessionClient generation', () => {
     expect(p.sent).toEqual([])
 
     c.request(g2, 'fresh', 'binary')
-    expect(p.sent).toEqual([{ kind: 'run', gen: g2, src: 'fresh', encoding: 'binary', clif: null }])
+    expect(p.sent).toEqual([{ kind: 'compile', gen: g2, src: 'fresh', encoding: 'binary', clif: null }])
   })
 
   it('remembers the encoding posted for a generation', () => {

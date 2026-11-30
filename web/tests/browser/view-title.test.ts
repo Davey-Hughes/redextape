@@ -43,8 +43,12 @@ function lambdaSession(id: SessionId, label: string, text: string): SessionEntry
     status: { available: true, reason: '' },
     done: null,
     playing: false,
+    shown: false,
     epoch: 0,
     gen: 0,
+    running: false,
+    total: null,
+    totalCapped: false,
   }
   return {
     id,
@@ -74,8 +78,30 @@ function bothLegs(id: SessionId, label: string, text: string): SessionEntry {
     label,
     client: fakeClient(),
     legs: {
-      lambda: { hist: lambdaHist, status: ok, done: null, playing: false, epoch: 0, gen: 0 },
-      tm: { hist: tmHist, status: ok, done: null, playing: false, epoch: 0, gen: 0 },
+      lambda: {
+        hist: lambdaHist,
+        status: ok,
+        done: null,
+        playing: false,
+        shown: false,
+        epoch: 0,
+        gen: 0,
+        running: false,
+        total: null,
+        totalCapped: false,
+      },
+      tm: {
+        hist: tmHist,
+        status: ok,
+        done: null,
+        playing: false,
+        shown: false,
+        epoch: 0,
+        gen: 0,
+        running: false,
+        total: null,
+        totalCapped: false,
+      },
     },
     // A TM LEG WITH NO MACHINE BEHIND IT, WHICH IS A STATE THE APP HAS TOO — between registering the
     // source session and its first `compiled` reply. The panes here are built directly rather than by

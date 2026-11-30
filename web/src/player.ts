@@ -11,10 +11,14 @@
  * history. The player therefore checks the flag on every frame and lets go of a leg whose flag something
  * else cleared, rather than keeping a second copy of "is this playing" that could disagree.
  *
- * Play walks recorded frames, stops at the recorded frontier, and never asks the worker for more — `▶` at
- * the frontier and *continue* do that, so play cannot run away with a cap raise nobody clicked. A playing leg whose
- * ring is empty holds, still playing, so that one a rewind emptied plays on from step 0 once its first frames come.
+ * Play walks recorded frames and asks the worker for nothing: its `head` reports are what the worker follows, and one
+ * from a leg that plays and is shown makes the worker raise a cap the leg reaches (hidden-recording spec §5.1). **IT
+ * HOLDS, STILL PLAYING, WHERE A NEXT FRAME IS TO COME**: at the frontier of a leg still recording, `done` null, at a
+ * `capped` one while a view shows the leg, and on a ring a rewind emptied, which plays on from step 0. At any other
+ * frontier it stops, a `capped` one no view shows among them, so that its view comes back on the stop (spec §5.7).
  */
+
+import type { RecordEnd } from './protocol'
 
 /**
  * The longest frame the player honours, in milliseconds. A tab in the background gets no frames, and the
@@ -35,8 +39,16 @@ export function advance(carry: number, speed: number, elapsedMs: number): { step
   return { steps, carry: total - steps }
 }
 
-/** What the player needs of a leg: its flag, and a history it can step forward and count. `LegState` is one. */
-export type Playable = { playing: boolean; readonly hist: { readonly length: number; forward(): boolean } }
+/**
+ * What the player needs of a leg: its flag, how its recording stopped, whether a view shows it, and a history it can
+ * step forward and count. `LegState` is one.
+ */
+export type Playable = {
+  playing: boolean
+  readonly done: RecordEnd | null
+  readonly shown: boolean
+  readonly hist: { readonly length: number; forward(): boolean }
+}
 
 export type Player = {
   /** Start `leg` playing, or stop it if it is playing — the play button's one gesture. */
@@ -83,6 +95,11 @@ export function createPlayer(deps: {
         if (leg.hist.forward()) {
           changed = true
           continue
+        }
+        // HELD WITH ITS CARRY DROPPED, so that it steps on at its own speed from the frame that comes.
+        if (leg.done === null || (leg.done === 'capped' && leg.shown)) {
+          carries.set(leg, 0)
+          break
         }
         leg.playing = false
         carries.delete(leg)

@@ -18,10 +18,10 @@ import { SessionPool } from '../../src/session-client'
  *
  * SO THIS DRIVES THE DAMAGE THAT IS REACHABLE, which is stronger than the deep print because it does not depend on
  * how deep a print the engine survives: **co-tenancy is not survivable at all.** `session-worker.ts` holds ONE live
- * session and frees it at the top of every `run` (`dropLive`, called before `compile`). Two sessions sharing a thread
- * therefore do not merely share damage — the second compile frees the first session's handle out from under a record
- * loop still posting frames for it. §4.2 names that invariant as the reason decision 3 is safe; this is that sentence
- * as an assertion.
+ * session and frees it at the top of every `compile` request (`dropLive`, called before wasm's `compile`). Two sessions
+ * sharing a thread therefore do not merely share damage — the second compile frees the first session's handle out from
+ * under a record loop still posting frames for it. §4.2 names that invariant as the reason decision 3 is safe; this is
+ * that sentence as an assertion.
  *
  * Section and decision citations here are the 5d-i design's unless they name another.
  */
@@ -50,7 +50,7 @@ function realPool(): { pool: SessionPool; workers: Worker[] } {
 }
 
 /**
- * Bind `id` and return a `run` that resolves on that session's next TERMINAL reply.
+ * Bind `id` and return a `compile` that resolves on that session's next TERMINAL reply.
  *
  * TERMINAL IS `result`/`no-session`/`worker-error` AND NOT THE FIRST MESSAGE, the same rule
  * `worker.test.ts`'s `askAll` follows: one generation produces `compiled`, then frame batches,
@@ -72,7 +72,7 @@ function open(pool: SessionPool, id: SessionId) {
       s?.(r)
     }
   })
-  const run = (src: string, timeoutMs = 40_000): Promise<RunReply> =>
+  const compile = (src: string, timeoutMs = 40_000): Promise<RunReply> =>
     new Promise<RunReply>((resolve, reject) => {
       const timer = setTimeout(
         () => reject(new Error(`${id}: no terminal reply for \`${src}\` in ${timeoutMs}ms; saw [${kinds(seen)}]`)),
@@ -84,7 +84,7 @@ function open(pool: SessionPool, id: SessionId) {
       }
       client.request(client.supersede(), src, 'unary')
     })
-  return { run, seen }
+  return { compile, seen }
 }
 
 const kinds = (rs: RunReply[]): string => rs.map((r) => r.kind).join(',')
@@ -129,9 +129,9 @@ describe('SessionPool isolation', () => {
       expect(new Set(workers).size).toBe(3)
 
       const [a, b, c] = await Promise.all([
-        source.run('let x = 40; x + 2'),
-        second.run('let x = 1; x + 2'),
-        third.run('let x = 8; x + 8'),
+        source.compile('let x = 40; x + 2'),
+        second.compile('let x = 1; x + 2'),
+        third.compile('let x = 8; x + 8'),
       ])
 
       expect(answer(a)).toBe('42')

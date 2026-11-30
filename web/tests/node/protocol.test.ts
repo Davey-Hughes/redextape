@@ -302,7 +302,7 @@ describe('rxmRecordEnd', () => {
     expect(rxmRecordEnd({ run: 'Capped', cap: null })).toBe('capped')
   })
 
-  it('reads a run that is still going as ended, so that `extendLeg` raises no cap at a `budget` stop', () => {
+  it('reads a run that is still going as ended, the end that offers no continue, and throws nothing', () => {
     expect(rxmRecordEnd({ run: 'Running', cap: null })).toBe('ended')
   })
 })
@@ -313,7 +313,7 @@ describe('endOf', () => {
     expect(endOf('DepthRefused')).toBe('depth-refused')
   })
 
-  it('ends a finished run, a running one and an absent leg alike, so that `extendLeg` raises no cap at a `budget` stop', () => {
+  it('ends a finished run, a running one and an absent leg alike, and throws for none', () => {
     expect(endOf('Ended')).toBe('ended')
     expect(endOf('Running')).toBe('ended')
     expect(endOf(null)).toBe('ended')

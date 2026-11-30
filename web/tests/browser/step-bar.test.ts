@@ -73,10 +73,9 @@ describe('the step bar', () => {
    * stepping forward once; each of the bar's handlers is a separate closure, so a bar whose `↺` or `⏵` went
    * to the wrong view — or nowhere — would pass it.
    *
-   * `[continue]` IS THE ONE THAT IS NOT HERE: it exists only on a recording that stopped with more to
-   * record, which needs a fixture that spends a step budget. `extend-focus-probe.test.ts` carries that
-   * fixture and the cost of building it; the bar's own `extend` handler is the same one-line delegation
-   * as the others.
+   * `[continue]` IS THE ONE THAT IS NOT HERE: it shows only at a step-cap stop, which needs a worker whose
+   * runs stop at a small cap. `step-cap.test.ts` carries that worker (`capSessionWorkers`) and the cost of
+   * reaching the stop; the bar's own `extend` handler is the same one-line delegation as the others.
    */
   it('drives the target with every one of its buttons', async () => {
     // THE BAR'S OWN READOUT, NOT THE VIEW'S — with the `steps` switch at `bar` the view has no step
@@ -90,7 +89,7 @@ describe('the step bar', () => {
     expect(step()).toContain('step 1 ')
     barButton('one step back').click()
     expect(step()).toContain('step 0 ')
-    barButton('to the newest recorded step').click()
+    barButton('to the end').click()
     expect(step()).toMatch(/^step ([\d,]+) of \1$/)
     barButton('back to step 0').click()
     expect(step()).toContain('step 0 ')

@@ -21,21 +21,23 @@ import { type SessionEntry, type SessionLegs, SessionRegistry } from '../../src/
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
+import { hearSessionWorkers, type Heard as Message } from './clif-fixture'
 import {
   chooseOption,
   clickWorkspaceItem,
   compile,
   controlIn,
-  countOf,
+  framesOfCompile,
   median,
   mountAt,
   ms,
+  newestIn,
   paneOrThrow,
-  recorded,
-  recordingOver,
   results,
   showWideDefault,
+  stateIdle,
   stepLineOf,
+  stepOfLine,
   until,
 } from './harness'
 
@@ -62,9 +64,10 @@ const textOf = (id: string): string => {
 const FACT_12 = textOf('fact-12')
 
 /**
- * **`sum_to(2750)`: THE RXM LEG'S HISTORY FILLS BEFORE ITS LOOP ENDS**, so (b) times a whole rxm recording where
- * (a)'s rxm leg ends after a few frames. A bound much lower lets the rxm leg end; one much higher makes the λ leg
- * refuse on depth, so it records one frame rather than its budget. Its outcomes below fail if either moves past it.
+ * **`sum_to(2750)`: THE RXM LEG'S FIRST FILL REACHES ITS WINDOW BEFORE ITS LOOP ENDS**, so (b) times a whole rxm
+ * recording where (a)'s rxm leg ends after a few frames. A bound much lower lets the rxm leg end; one much higher makes
+ * the λ leg refuse on depth, so it records one frame rather than its budget. Its outcomes below fail if either moves
+ * past it.
  */
 const SUM_TO_N = 2750
 const SUM_TO = textOf('sum-to').replace('sum_to(5)', `sum_to(${SUM_TO_N})`)
@@ -80,15 +83,15 @@ type Heard = {
 }
 
 /** What one leg of a case sends and how it stops, pinned, so that a drift on either side of a comparison fails there. */
-type LegPin = { readonly frames: number; readonly replies: number; readonly done: RecordEnd }
+type LegPin = { readonly frames: number; readonly replies: number; readonly done: RecordEnd | null }
 /**
  * fact-12's three legs, as (a) records them and as (h) replays them: the legs a compile records at once, since CLIF
  * records only while a CLIF view is shown.
  */
 const FACT_12_LEGS: Readonly<Record<CopyLeg, LegPin>> = {
-  lambda: { frames: 1_407, replies: 6, done: 'budget' },
+  lambda: { frames: 1_407, replies: 6, done: null },
   rxm: { frames: 182, replies: 1, done: 'ended' },
-  tm: { frames: 75_851, replies: 297, done: 'budget' },
+  tm: { frames: 75_851, replies: 297, done: null },
 }
 
 /** A leg as heard, in `LegPin`'s shape, so that it compares with its pin whole. */
@@ -152,9 +155,11 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
         legs[leg] = l
         l.frames += r.frames.length
         l.replies += 1
+        // THE LEG'S LAST CHUNK SO FAR, which is its fill's end once the `result` is in: a fill that reaches its window
+        // says no end.
+        l.ms = now - t0
         if (r.done === null) return
         l.done = r.done
-        l.ms = now - t0
         if (last === leg) heard(null)
       } else if (r.kind === 'result' && last === 'result') heard(now - t0)
     })
@@ -163,7 +168,7 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${name}: ${what}`)))
     })
-    worker.postMessage({ kind: 'run', gen: 1, src: '40 + 2', encoding: EXAMPLE_ENCODING, clif: null })
+    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: EXAMPLE_ENCODING, clif: null })
   })
 }
 
@@ -181,7 +186,7 @@ const fixed = (name: string, value: number | string): string => `FIXED ${name}: 
 const fixedLeg = (name: string, pin: LegPin): string[] => [
   fixed(`${name} frames`, pin.frames),
   fixed(`${name} replies`, pin.replies),
-  fixed(`${name} done`, pin.done),
+  fixed(`${name} done`, String(pin.done)),
 ]
 
 type Case = {
@@ -209,7 +214,7 @@ async function measure(c: Case): Promise<void> {
   for (const leg of legs)
     rows.push(
       timed(
-        `${c.id} ${leg} done ms`,
+        `${c.id} ${leg} last chunk ms`,
         runs.map((h) => h.legs[leg]?.ms ?? Number.NaN),
       ),
       ...fixedLeg(`${c.id} ${leg}`, c.legs[leg] as LegPin),
@@ -224,8 +229,8 @@ async function measure(c: Case): Promise<void> {
   console.error(`\n${rows.join('\n')}\n`)
 }
 
-const run = (src: string) => async (): Promise<RunRequest> => ({
-  kind: 'run',
+const compileRequest = (src: string) => async (): Promise<RunRequest> => ({
+  kind: 'compile',
   gen: 2,
   src,
   encoding: EXAMPLE_ENCODING,
@@ -233,15 +238,15 @@ const run = (src: string) => async (): Promise<RunRequest> => ({
 })
 
 const WORKER_CASES: readonly Case[] = [
-  { id: '(a) fact-12', request: run(FACT_12), last: 'result', legs: FACT_12_LEGS },
+  { id: '(a) fact-12', request: compileRequest(FACT_12), last: 'result', legs: FACT_12_LEGS },
   {
     id: `(b) sum_to(${SUM_TO_N})`,
-    request: run(SUM_TO),
+    request: compileRequest(SUM_TO),
     last: 'result',
     legs: {
-      lambda: { frames: 1_265, replies: 5, done: 'budget' },
-      rxm: { frames: 36_922, replies: 145, done: 'budget' },
-      tm: { frames: 74_803, replies: 293, done: 'budget' },
+      lambda: { frames: 1_265, replies: 5, done: null },
+      rxm: { frames: 36_922, replies: 145, done: null },
+      tm: { frames: 74_803, replies: 293, done: null },
     },
   },
 ]
@@ -321,7 +326,7 @@ describe("the app's reply handling", () => {
     async () => {
       const id = "(h) fact-12's replies"
       const capture: RunReply[] = []
-      const heard = await record(`${id}: the capture`, await run(FACT_12)(), 'result', capture)
+      const heard = await record(`${id}: the capture`, await compileRequest(FACT_12)(), 'result', capture)
       for (const leg of COPY_LEGS) expect(heardOf(heard, leg), `${id}: ${leg}`).toEqual(FACT_12_LEGS[leg])
       const kinds: Record<string, number> = {}
       for (const r of capture) {
@@ -359,7 +364,9 @@ const MODES = ['strip', 'inspector'] as const
 type Mode = (typeof MODES)[number]
 /** Per step to a microsecond, where `ms` would round a step's cost to a tenth of a millisecond. */
 const perStep = (x: number): string => x.toFixed(3).padStart(7)
-const stepOf = (line: string): number => countOf(/^step ([\d,]+) of /.exec(line)?.[1] ?? 'NaN')
+
+/** The page's requests and the worker's replies, heard from before the mount: the newest step each leg recorded. */
+let heard: Message[] = []
 
 /** A view's newest step and its walk's K, pinned: K is the newest step, at most `K_CAP`. */
 type WalkPin = { readonly newest: number; readonly k: number }
@@ -394,18 +401,18 @@ function walk(leaf: string, mode: Mode, pin: WalkPin): Walk {
   const pane = paneOrThrow(leaf)
   const [forward, restart] = [controlIn(pane, '▶'), controlIn(pane, '↺')]
   if (forward === undefined || restart === undefined) throw new Error(`${leaf} has no ▶ or ↺`)
-  const newest = recorded(stepLineOf(leaf))
+  const newest = newestIn(framesOfCompile(heard, leaf.replace(/-\d+$/, '') as Leg))
   const k = Math.min(newest, K_CAP)
   expect({ newest, k }, `${leaf}: its newest step and K`).toEqual(pin)
   restart.click()
-  expect(stepOf(stepLineOf(leaf)), `${leaf}: the walk's start`).toBe(0)
+  expect(stepOfLine(stepLineOf(leaf)), `${leaf}: the walk's start`).toBe(0)
   forward.focus()
   expect(document.activeElement === forward, `${leaf}: the focus on its ▶`).toBe(true)
   expectReadout(leaf, mode)
   const t0 = performance.now()
   for (let i = 0; i < k; i++) forward.click()
   const t = performance.now() - t0
-  expect(stepOf(stepLineOf(leaf)), `${leaf}: the step after ${k} presses of ▶`).toBe(k)
+  expect(stepOfLine(stepLineOf(leaf)), `${leaf}: the step after ${k} presses of ▶`).toBe(k)
   return { newest, k, ms: t }
 }
 
@@ -420,6 +427,7 @@ describe('stepping in the mounted app', () => {
 
   beforeAll(async () => {
     localStorage.removeItem(LAYOUT_STORAGE_KEY)
+    heard = hearSessionWorkers().heard
     await mountAt(1280, 896)
     view = await (await import('../../src/main')).ready
     await showWideDefault()
@@ -427,10 +435,11 @@ describe('stepping in the mounted app', () => {
   }, CASE_MS)
 
   const fresh = async (): Promise<void> => {
+    // WHAT AN EARLIER RUN HEARD IS NEVER READ AGAIN, and its frames would stay held beside the ones measured.
+    heard.length = 0
     await compile(view, '40 + 2')
     await compile(view, FACT_12)
-    for (const leaf of Object.values(views))
-      await until(() => recordingOver(stepLineOf(leaf)), `${leaf} to record: ${stepLineOf(leaf)}`, RUN_MS)
+    await until(stateIdle, 'fact-12’s first fills', RUN_MS)
   }
 
   /** `RUNS` runs of `body`, each giving a walk per name, printed as figures. */

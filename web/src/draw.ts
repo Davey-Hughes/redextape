@@ -1,8 +1,9 @@
 import type { EditorView } from '@codemirror/view'
+import { type HeadOf, headsOf } from './head-report'
 import { setFocus } from './highlight'
 import type { LambdaPane } from './lambda-pane'
 import type { LambdaTrees, TreeFor } from './lambda-trees'
-import { perLeg } from './legs'
+import { LEGS } from './legs'
 import { type Focus, isCoincident, type Link, runningFocus, sourceNodeOwner } from './link'
 import type { LambdaLinkState } from './link-status'
 import type { LinkWiring } from './link-wiring'
@@ -77,6 +78,8 @@ export function createDraw(deps: {
   stage: () => boolean
   /** The one bottom bar, brought up to date once per frame after every pane has been painted (spec §8). */
   stepBar: { update(): void }
+  /** Where the live session's play heads are, for its worker (`head-report.ts`), reported at the end of each draw. */
+  heads: { report(read: () => readonly HeadOf[]): void }
 }): () => void {
   const {
     view,
@@ -95,6 +98,7 @@ export function createDraw(deps: {
     stepsInView,
     stage,
     stepBar,
+    heads,
   } = deps
   return () => {
     // "THE" λ, RXM AND TM PANES, RESOLVED THROUGH THE COLLECTION RATHER THAN CLOSED OVER — AND ANY MAY
@@ -333,25 +337,30 @@ export function createDraw(deps: {
     )
 
     // THE READOUT (spec §9): the program's, whichever view is focused, since every view shows the program.
-    // **THE PROGRAM'S LEGS AS THEY ARE RECORDING, AND THE GENERATION THE CLIENT LAST CLAIMED**, which the
-    // legs record from its `compiled` reply on, beside the last result the program's session answered: the result
-    // counts a compile's whole run, and a leg's recording can fill its history before that run's end. Read on every
-    // frame, so the readout follows *keep recording* as the step line does. The result may be an earlier compile's,
-    // since it arrives once every leg has recorded; `readout.ts`'s `programResultRows` draws a recording's fact only
-    // beside a result of the generation the client last claimed.
-    const recording = {
-      gen: sessions.entryOf(sourceSession).client.gen,
-      ...perLeg((leg) => sessions.legOf({ session: sourceSession, leg })),
-    }
     readout.show(program(), {
-      segments: () => programSegments(program(), recording),
-      rows: () => programRows(program(), recording),
+      segments: () => programSegments(program()),
+      rows: () => programRows(program()),
     })
 
     // THE BAR (spec §8), AFTER THE READOUT AND AFTER EVERY PANE. It resolves its own target through the
     // thunks `main.ts` gave it, so this call is only "a frame has been painted, say what is true now" —
     // the same division `readout.show` above takes, and the reason `draw.ts` still needs no layout tree.
     stepBar.update()
+
+    // THE HEADS, ONCE EVERY VIEW IS DRAWN (hidden-recording spec §5.7). `shown` is written first, for every leg of the
+    // live session, from the views on the page, so the heads the reporter reads at its frame say which legs are seen.
+    const live = sessions.entryOf(sourceSession).legs
+    const seen = new Set(
+      panes
+        .all()
+        .filter((p) => onPage(p) && p.slot.binding.session === sourceSession)
+        .map((p) => p.slot.binding.leg),
+    )
+    for (const l of LEGS) {
+      const leg = live[l]
+      if (leg !== undefined) leg.shown = seen.has(l)
+    }
+    heads.report(() => headsOf(live))
   }
 }
 

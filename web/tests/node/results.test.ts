@@ -152,10 +152,10 @@ describe('resultRows — refusals', () => {
   })
 
   // Capped and DepthRefused are worded differently because raising the cap helps only one of them.
-  it('distinguishes a spent budget from a depth refusal', () => {
+  it('distinguishes the step cap from a depth refusal', () => {
     const capped: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'Capped' }, value: 'Unfinished' }
     expect(find(resultRows({ lambda: capped, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT }), 'λ', 'run')?.value).toBe(
-      'spent its step budget',
+      'stopped at the step cap',
     )
 
     const deep: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'DepthRefused' }, value: 'Unfinished' }
@@ -179,10 +179,9 @@ describe('resultRows — refusals', () => {
   })
 })
 
-// `onRun` posts `result` after a `budget` stop (the recording ring filled), and `lambdaStatus().run`
-// is still `Running` when it does. `resultRows` must not call a term still `Running` a normal form,
-// and must say why recording stopped instead of staying silent.
-describe('resultRows — a run stopped by the recording budget, not by ending', () => {
+// The worker posts `result` while a λ run may still be going, and `lambdaStatus().run` is `Running` then.
+// `resultRows` must not call a term still `Running` a normal form, and must say the run goes on.
+describe('resultRows — a λ run still going', () => {
   const running: LambdaLeg = { ...lambdaOk, status: { ...lambdaOk.status, run: 'Running' } }
 
   it('does not call the term a normal form', () => {
@@ -197,11 +196,9 @@ describe('resultRows — a run stopped by the recording budget, not by ending', 
     ).toBe(okState.text)
   })
 
-  it('explains that recording stopped, not that the run ended', () => {
+  it('says the term is still reducing', () => {
     const note = find(resultRows({ lambda: running, rxm: rxmOk, tm: tmOk, clif: CLIF_ABSENT }), 'λ', 'run')?.value
-    expect(note).toBeTruthy()
-    expect(note).not.toMatch(/\bended\b/i)
-    expect(note).toContain('recording stopped')
+    expect(note).toBe('still reducing')
   })
 })
 
@@ -239,7 +236,7 @@ describe('resultRows — a step count of one is singular, on every leg', () => {
     ]).toEqual(['1 reduction', '1 instruction', '1 transition'])
   })
 
-  it('and in a count that stopped', () => {
+  it('and in a count that stopped, or goes on', () => {
     const rows = resultRows({
       lambda: lambdaOk,
       rxm: { status: { ...rxmOk.status, total_steps: 1 }, value: 'Unfinished' },
@@ -247,7 +244,7 @@ describe('resultRows — a step count of one is singular, on every leg', () => {
       clif: CLIF_ABSENT,
     })
     expect([find(rows, 'rxm', 'steps')?.value, find(rows, 'TM', 'steps')?.value]).toEqual([
-      'stopped after 1 instruction at a cap',
+      '1 instruction so far',
       'stopped after 1 transition at a cap',
     ])
   })
@@ -267,14 +264,39 @@ describe('resultRows — the rxm leg', () => {
     expect(find(rows, 'rxm', 'value')?.value).toBe('42')
   })
 
-  it('says a run compile could not finish stopped at a cap, and names a full one once recording reached it', () => {
-    expect(steps(rxm({ total_steps: 5_000_000 }, 'Unfinished'))).toBe('stopped after 5,000,000 instructions at a cap')
+  /** **A RUN STILL GOING COUNTS WHAT IT HAS RUN SO FAR**; a cap is named once the run has reached it. */
+  it('counts a run still going so far, and says a capped one stopped at a cap, naming a full one', () => {
+    expect(steps(rxm({ total_steps: 5_000_000 }, 'Unfinished'))).toBe('5,000,000 instructions so far')
     expect(steps(rxm({ total_steps: 5_000_000, run: 'Capped', cap: 'Steps' }, 'Unfinished'))).toBe(
       'stopped after 5,000,000 instructions at a cap',
     )
     expect(steps(rxm({ total_steps: 1_100_009, run: 'Capped', cap: 'Stack' }, 'Unfinished'))).toBe(
       'stopped after 1,100,009 instructions — the call stack is full',
     )
+  })
+
+  /**
+   * **A COUNT COMPILE'S CAP STOPPED IS NOT A COUNT SO FAR**: up to the total compile's run stopped at, the recording
+   * has not reached that end, a step cap or a full one, and the row says a cap as the TM row does; past it, a raised
+   * cap carried the recording on, and the count is the recording's so far.
+   */
+  it('says a run compile stopped at a cap stopped there while the recording is short of it, and counts past it so far', () => {
+    const rows = (total: number, compiled: number) =>
+      find(
+        resultRows(
+          { lambda: lambdaOk, rxm: rxm({ total_steps: total }, 'Unfinished'), tm: tmOk, clif: CLIF_ABSENT },
+          compiled,
+        ),
+        'rxm',
+        'steps',
+      )?.value
+    expect(rows(5_000_000, 5_000_000), 'at the step cap').toBe('stopped after 5,000,000 instructions at a cap')
+    expect(rows(1_100_009, 1_100_009), 'at a stack cap').toBe('stopped after 1,100,009 instructions at a cap')
+    expect(rows(5_100_000, 5_000_000), 'past a raised step cap').toBe('5,100,000 instructions so far')
+    expect(
+      clifResultRows(rxm({ total_steps: 5_000_000 }, 'Unfinished'))[0]?.value,
+      'the CLIF count is the stepper’s so far',
+    ).toBe('5,000,000 instructions so far')
   })
 
   it('counts a faulted run as an end, and its value says what faulted where', () => {
@@ -309,5 +331,7 @@ describe('clifResultRows', () => {
       { leg: 'clif', label: 'steps', value: '189 instructions' },
       { leg: 'clif', label: 'value', value: '24' },
     ])
+    const going: RxmLeg = { status: { ...part.status, run: 'Running', total_steps: 1_500 }, value: 'Unfinished' }
+    expect(clifResultRows(going)[0]?.value).toBe('1,500 instructions so far')
   })
 })

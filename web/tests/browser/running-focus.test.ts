@@ -110,7 +110,7 @@ const focusReading = () => {
   return `${claim}:${el.textContent ?? ''}`
 }
 
-/** `⏭` on a view's strip: its leg to the newest recorded step. A run opens on step 0 (`History`). */
+/** `⏭` on a view's strip: its leg to the end of its run, which `SAMPLE` reaches. A run opens on step 0 (`History`). */
 const toNewest = (leaf: string) =>
   document.querySelector<HTMLButtonElement>(`[data-leaf="${leaf}"] .controls button.to-newest`)?.click()
 

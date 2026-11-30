@@ -1,7 +1,7 @@
 /**
  * The session worker's loader for `pkg-clif/`, and for `pkg-mc-x86-64/` and `pkg-mc-arm64/`: one load at a time, made
  * the first time it is asked for.
- * **HERE AND NOT IN `session-worker.ts`**, for the reason `record-loop.ts`'s module doc gives: the coverage gate cannot
+ * **HERE AND NOT IN `session-worker.ts`**, for the reason `streams.ts`'s module doc gives: the coverage gate cannot
  * see the worker. The `import()` itself stays there, a literal specifier, since the licence scan reads it.
  */
 import type { Listing } from './protocol'

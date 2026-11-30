@@ -42,11 +42,13 @@ export const NO_TARGET: ControlState = {
   canToNewest: false,
   canPlay: false,
   canRestart: false,
-  recording: false,
+  waiting: false,
+  running: false,
+  rewinding: false,
   playing: false,
   continueLabel: null,
   stepText: 'no view can step',
-  stepTextAtNewest: 'no view can step',
+  stepTextWidest: 'no view can step',
 }
 
 /**

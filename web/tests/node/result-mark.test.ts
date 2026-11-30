@@ -20,6 +20,7 @@ const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
   gen,
   legs: { lambda: null, rxm: { ...rxmSnapshot('Ended'), value }, tm: null, clif: CLIF_ABSENT } as never,
   pinned: false,
+  rxmCompiled: null,
 })
 
 const FIFTEEN = resultOf({ Value: { text: '15' } })
@@ -60,7 +61,14 @@ describe('the result mark', () => {
     expect(resultMarked({ kind: 'error', error: 'x' }, 'rxm', AT_END, true), 'an error').toBe(false)
     expect(resultMarked({ kind: 'no-session', diagnostics: [] }, 'rxm', AT_END, true), 'no session').toBe(false)
     expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, gen: 2 }, true), 'frames of another generation').toBe(false)
-    const ends: (RecordEnd | null)[] = ['capped', 'depth-refused', 'budget', 'stack-full', 'heap-full', 'memory-full']
+    const ends: (RecordEnd | null)[] = [
+      'capped',
+      'depth-refused',
+      'stack-full',
+      'heap-full',
+      'memory-full',
+      'memory-limit',
+    ]
     for (const done of [...ends, null]) {
       expect(resultMarked(FIFTEEN, 'rxm', { ...AT_END, done }, true), `a recording that stopped ${done}`).toBe(false)
     }
@@ -96,6 +104,7 @@ describe('the result mark', () => {
         clif: CLIF_ABSENT,
       } as never,
       pinned: false,
+      rxmCompiled: null,
     }
     expect(resultMarked(overflowed, 'rxm', AT_END, true), 'the control: the rxm leg, which ended with 18').toBe(true)
     expect(resultMarked(overflowed, 'tm', AT_END, true), 'the TM leg, which overflowed').toBe(false)

@@ -2,7 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { compile, host, PREFIX, SHELL, scrollHeldAt, until } from './harness'
+import { LOOP } from './clif-fixture'
+import { compile, host, PREFIX, resultsText, SHELL, scrollHeldAt, until } from './harness'
+import { runPast } from './user-event-fixture'
 
 /**
  * The CLIF view through the whole app (CLIF view design §4): a compile of `fact.rxt` reaches a CLIF view shown with
@@ -14,8 +16,6 @@ import { compile, host, PREFIX, SHELL, scrollHeldAt, until } from './harness'
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 /** `clif-package.test.ts`'s list, which the rxm leg declines, so the CLIF leg has no input to build from. */
 const LIST = `[${Array.from({ length: 2048 }, (_, i) => i).join(', ')}]`
-/** `measure::CORPUS`'s `loop1000000`, which the CLIF leg records chunk after chunk until its history is full. */
-const LOOP = 'let mut i = 0; let mut acc = 0; while i < 1000000 { acc = acc + i; i = i + 1; } acc'
 
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000
@@ -145,19 +145,12 @@ describe('the CLIF view in the app', () => {
   })
 
   it(
-    'keeps recording past a full history',
+    'records past its first fill by ⏭, the view following, until its second press stops the run',
     async () => {
-      /** The newest step recorded, the count after "of"; `NaN` for a line with no count. */
-      const newest = (text: string): number => Number((text.match(/ of ([\d,]+)/)?.[1] ?? '').replaceAll(',', ''))
       await compile(view, LOOP)
-      await until(() => stepOf(clif()).includes('history is full'), 'the CLIF history to fill')
-      const stopped = newest(stepOf(clif()))
-      expect(stopped).toBeGreaterThan(0)
-      const extend = clif().querySelector<HTMLButtonElement>('.controls .extend')
-      expect(extend?.hidden).toBe(false)
-      expect(extend?.textContent).toBe('keep recording')
-      await userEvent.click(extend as HTMLButtonElement)
-      await until(() => newest(stepOf(clif())) > stopped, 'the CLIF leg to record past where it stopped')
+      // THE CLIF PASS'S OWN `result`: the compile's comes before the CLIF leg records, and draws no CLIF rows.
+      await until(() => resultsText().includes('clif'), "the CLIF pass's result in the readout")
+      expect(await runPast(clif()), 'the first fill’s newest step').toBeGreaterThan(0)
     },
     CASE_MS,
   )

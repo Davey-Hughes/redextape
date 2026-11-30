@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { canRecordFurther, controlState } from '../../src/controls'
+import type { RecordEnd } from '../../src/protocol'
 import { legView as view } from '../browser/harness'
+import { REMOVED_STEP_WORDS } from '../removed-wording'
 
 describe('controlState', () => {
   it('disables everything for a declined leg and shows the reason', () => {
@@ -22,39 +24,43 @@ describe('controlState', () => {
   })
 
   it('offers forward while frames remain ahead of the head', () => {
-    expect(controlState(view({ length: 3, head: 1 })).canForward).toBe(true)
-    expect(controlState(view({ length: 3, head: 2 })).canForward).toBe(false)
+    expect(controlState(view({ length: 3, head: 1, done: 'ended' })).canForward).toBe(true)
+    expect(controlState(view({ length: 3, head: 2, done: 'ended' })).canForward).toBe(false)
   })
 
-  // **RECORDED, NOT RECORDABLE**: `⏭` never asks the worker for more, so at the frontier it is off whatever the stop.
-  it('offers ⏭ while recorded frames remain ahead of the head, and not at the frontier', () => {
-    expect(controlState(view({ length: 3, head: 0 })).canToNewest).toBe(true)
-    expect(controlState(view({ length: 3, head: 1 })).canToNewest).toBe(true)
-    expect(controlState(view({ length: 3, head: 2 })).canToNewest).toBe(false)
-    expect(controlState(view({ length: 3, head: 2, done: 'budget' })).canToNewest).toBe(false)
+  // **▶ IS PRESSABLE AT THE NEWEST STEP WHILE A NEXT STEP IS STILL TO COME**: the press owes the leg that step, and ▶
+  // then waits for it, off, until the step is paid.
+  it('keeps forward live at the newest step of a run still recording until it owes the next step', () => {
+    expect(controlState(view({ length: 3, head: 2 })).canForward).toBe(true)
+    expect(controlState(view({ length: 3, head: 2, stepOwed: true })).canForward).toBe(false)
+    expect(controlState(view({ length: 3, head: 2, awaitingRun: true })).canForward).toBe(false)
+  })
+
+  /**
+   * **`⏭` RUNS A RECORDING NOT ENDED** (hidden-recording spec §4.1), so it is live at the newest kept frame while `done`
+   * is `null` and no compile is awaited, and while its run goes on, which its press stops.
+   */
+  it('offers ⏭ ahead of the newest kept frame, at the newest of a recording not ended, and while it runs', () => {
+    expect(controlState(view({ length: 3, head: 0, done: 'ended' })).canToNewest).toBe(true)
+    expect(controlState(view({ length: 3, head: 1, done: 'ended' })).canToNewest).toBe(true)
+    expect(controlState(view({ length: 3, head: 2, done: 'ended' })).canToNewest).toBe(false)
+    expect(controlState(view({ length: 3, head: 2 })).canToNewest, 'done null').toBe(true)
     expect(controlState(view({ length: 3, head: 2, done: 'capped' })).canToNewest).toBe(false)
+    expect(controlState(view({ length: 3, head: 2, awaitingRun: true })).canToNewest, 'recompiling').toBe(false)
+    expect(controlState(view({ length: 3, head: 2, done: 'ended', running: true })).canToNewest, 'running').toBe(true)
     expect(controlState(view({ length: 0, head: 0 })).canToNewest).toBe(false)
   })
 
   it('keeps forward live at the frontier when there is more to record', () => {
     expect(controlState(view({ length: 3, head: 2, done: 'capped' })).canForward).toBe(true)
-    expect(controlState(view({ length: 3, head: 2, done: 'budget' })).canForward).toBe(true)
     expect(controlState(view({ length: 3, head: 2, done: 'ended' })).canForward).toBe(false)
     expect(controlState(view({ length: 3, head: 2, done: 'depth-refused' })).canForward).toBe(false)
-    expect(controlState(view({ available: false, length: 0, head: 0, done: 'budget' })).canForward).toBe(false)
+    expect(controlState(view({ available: false, length: 0, head: 0, done: 'capped' })).canForward).toBe(false)
   })
 
-  // `session.rs`'s `run_lambda` names this trap one layer in: exhausting a BUDGET leaves the run
-  // Running, and only the cursor's own cap yields Capped. Three stop reasons, three different
-  // sentences.
-  it('words a spent recording budget as free to continue', () => {
-    const c = controlState(view({ done: 'budget', length: 500, head: 499, newestStep: 499 }))
-    expect(c.continueLabel).toBe('keep recording')
-  })
-
-  it('words a spent cursor cap as a cap raise', () => {
+  it('labels the continue button continue at a cap stop', () => {
     const c = controlState(view({ done: 'capped', length: 500, head: 499, newestStep: 499 }))
-    expect(c.continueLabel).toBe('continue — raise the step cap')
+    expect(c.continueLabel).toBe('continue')
   })
 
   // THE TRAP. `LambdaCursor::raise_cap` refuses to clear `depth_capped` (its own doc in `trace.rs`,
@@ -73,6 +79,7 @@ describe('controlState', () => {
     ['stack-full', 'the call stack is full'],
     ['heap-full', 'the heap is full'],
     ['memory-full', 'its saved call frames are full'],
+    ['memory-limit', 'the term has grown past the memory limit'],
   ] as const)('offers NO continue for %s, and names the cap', (done, words) => {
     const c = controlState(view({ done, length: 9, head: 8, currentStep: 8, newestStep: 8 }))
     expect(c.continueLabel).toBeNull()
@@ -85,56 +92,155 @@ describe('controlState', () => {
     expect(c.continueLabel).toBeNull()
   })
 
-  it('reads step N of M while recording is still in flight', () => {
-    expect(controlState(view({ length: 5, head: 2, currentStep: 2, newestStep: 4 })).stepText).toBe('step 2 of 4…')
+  /** **TM AND RXM READ THE RUN'S LENGTH COMPILE FOUND**, not the newest step recorded so far (spec §4.2). */
+  it("reads a TM or rxm line as step C of the run's length while its recording goes on", () => {
+    const tm = view({ total: 1_000_008, length: 5, head: 2, currentStep: 2, newestStep: 4 })
+    expect(controlState(tm).stepText).toBe('step 2 of 1,000,008')
   })
 
-  it('drops the ellipsis once recording finished', () => {
-    expect(controlState(view({ done: 'ended', length: 5, head: 2, currentStep: 2, newestStep: 4 })).stepText).toBe(
-      'step 2 of 4',
+  it("reads of T+ past a capped compile's cap until the recording ends, and of N once it ends", () => {
+    const past = { total: 5_000_000, totalCapped: true, evicted: true, length: 100, head: 50, oldestStep: 5_099_950 }
+    expect(controlState(view({ ...past, currentStep: 5_100_000, newestStep: 5_100_049 })).stepText).toBe(
+      'step 5,100,000 of 5,000,000+',
     )
+    const ended = view({ ...past, done: 'ended', currentStep: 5_200_000, newestStep: 5_200_049 })
+    expect(controlState(ended).stepText).toBe('step 5,200,000 of 5,200,049')
   })
 
-  it('is recording exactly while the count carries the ellipsis', () => {
-    expect(controlState(view({ length: 5, head: 4 })).recording).toBe(true)
-    expect(controlState(view({ length: 5, head: 4, done: 'budget' })).recording).toBe(false)
-    expect(controlState(view({ length: 5, head: 4, awaitingRun: true })).recording).toBe(false)
-    expect(controlState(view({ length: 0 })).recording).toBe(false)
-    expect(controlState(view({ available: false, length: 5 })).recording).toBe(false)
+  /** **λ AND CLIF HAVE NO LENGTH FROM COMPILE**, so their line says how far the run goes only once it has ended. */
+  it('reads a λ or clif line as step C until its recording ends, then step C of N', () => {
+    const lambda = { length: 100, head: 40, currentStep: 40, newestStep: 99 }
+    expect(controlState(view(lambda)).stepText).toBe('step 40')
+    expect(controlState(view({ ...lambda, newestStep: 2316, done: 'ended' })).stepText).toBe('step 40 of 2,316')
   })
 
-  // A view that must not reflow as the count grows sizes its readout by this (the TM width design, decision 28): every
-  // part of the readout but the current step, which it reads at the newest recorded step.
-  it('reads the readout at the newest recorded step, endings and all, for the room it needs', () => {
-    expect(controlState(view({ length: 5, head: 2, currentStep: 2, newestStep: 1234 })).stepTextAtNewest).toBe(
-      'step 1,234 of 1,234…',
-    )
-    const c = controlState(
-      view({
-        done: 'budget',
-        evicted: true,
-        length: 100,
-        head: 7,
-        oldestStep: 412,
-        currentStep: 419,
-        newestStep: 12511,
-      }),
-    )
-    expect(c.stepText).toBe('step 419 of 12,511 — history is full (oldest kept: step 412)')
-    expect(c.stepTextAtNewest).toBe('step 12,511 of 12,511 — history is full (oldest kept: step 412)')
-    expect(controlState(view({ length: 0 })).stepTextAtNewest).toBe('not run')
-    expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepTextAtNewest).toBe('no TM leg')
+  it('reads not run for a leg with no frames and no rewind', () => {
+    expect(controlState(view({ length: 0, total: 1_000_008 })).stepText).toBe('not run')
   })
 
-  // Scrubbing past the eviction point must SAY where history begins. The alternatives are lying
-  // about where you are, or silently re-deriving at a cost nobody asked for.
-  it('names the oldest retained step once frames have been evicted', () => {
-    const c = controlState(
-      view({ evicted: true, length: 100, head: 7, oldestStep: 412, currentStep: 419, newestStep: 511 }),
+  /**
+   * **A STOP SHOWS WHERE THE HEAD MEETS IT** (spec §11 call 12): the lookahead reaches the cap before the head does, and
+   * the line and the continue button say nothing of it until the head is on the newest kept step.
+   */
+  it('shows the stop reason and continue only at the newest kept step', () => {
+    const capped = { done: 'capped', total: 5_000_000, totalCapped: true, length: 5, newestStep: 5_000_000 } as const
+    const behind = controlState(view({ ...capped, head: 3, currentStep: 4_999_999 }))
+    expect({ stepText: behind.stepText, continueLabel: behind.continueLabel }).toEqual({
+      stepText: 'step 4,999,999 of 5,000,000+',
+      continueLabel: null,
+    })
+    const at = controlState(view({ ...capped, head: 4, currentStep: 5_000_000 }))
+    expect({ stepText: at.stepText, continueLabel: at.continueLabel }).toEqual({
+      stepText: 'step 5,000,000 of 5,000,000+ — stopped at the step cap',
+      continueLabel: 'continue',
+    })
+  })
+
+  /** **` …` SAYS A NEXT STEP IS TO COME**, so it shows only where the head waits for one. */
+  it('ends the line in … only while waiting, on a ring past its first chunk', () => {
+    const views = [
+      view({ length: 5, head: 4, currentStep: 4, newestStep: 4 }),
+      view({ length: 5, head: 4, currentStep: 4, newestStep: 4, total: 1_000_008 }),
+      view({ length: 5, head: 3, currentStep: 3, newestStep: 4 }),
+      view({ length: 5, head: 0, currentStep: 0, newestStep: 4 }),
+      view({ length: 5, head: 4, currentStep: 4, newestStep: 4, done: 'ended' }),
+      view({ length: 5, head: 4, currentStep: 4, newestStep: 4, done: 'capped' }),
+      view({ length: 5, head: 4, currentStep: 4, newestStep: 4, awaitingRun: true }),
+    ]
+    const read = views.map((v) => {
+      const c = controlState(v)
+      return { stepText: c.stepText, waiting: c.waiting }
+    })
+    expect(read.filter((c) => c.stepText.endsWith(' …') !== c.waiting)).toEqual([])
+    expect(read.map((c) => c.stepText)).toEqual([
+      'step 4 …',
+      'step 4 of 1,000,008 …',
+      'step 3',
+      'step 0',
+      'step 4 of 4',
+      'step 4 — stopped at the step cap',
+      'step 4 — recompiling',
+    ])
+  })
+
+  /**
+   * **THE COMPILE REPLY'S LONE STEP 0 HAS NO ` …`**, as it has no link tail: the line then reads no longer than the one
+   * the first chunk turns it into, where a tail could wrap the view's header and move its panels.
+   */
+  it('leaves … off the lone step 0 of the compile reply, so the first chunk does not shorten the line', () => {
+    const lone = controlState(view({ length: 1, head: 0, total: 1_000_008 }))
+    expect({ stepText: lone.stepText, waiting: lone.waiting }).toEqual({
+      stepText: 'step 0 of 1,000,008',
+      waiting: true,
+    })
+    expect(controlState(view({ length: 1, head: 0 })).stepText).toBe('step 0')
+    const chunk = controlState(view({ length: 2, head: 0, newestStep: 1, total: 1_000_008 }))
+    expect(chunk.stepText).toBe('step 0 of 1,000,008')
+  })
+
+  /** **THE OLDEST KEPT STEP OF A RING THAT DROPPED STEPS SAYS SO** (spec §11 call 23), and no other step does. */
+  it('says earlier steps dropped at the oldest kept step of a ring that dropped steps, and at no other', () => {
+    const ring = { done: 'ended', length: 100, oldestStep: 412, newestStep: 511, total: 511 } as const
+    const at = (head: number, evicted: boolean) =>
+      controlState(view({ ...ring, evicted, head, currentStep: 412 + head })).stepText
+    expect(at(0, true)).toBe('step 412 of 511 — earlier steps dropped')
+    expect(at(0, false), 'a ring that dropped none').toBe('step 412 of 511')
+    expect(at(7, true), 'a step after the oldest').toBe('step 419 of 511')
+    expect(at(99, true), 'the newest of an ended run').toBe('step 511 of 511')
+  })
+
+  it('is waiting at the newest kept frame of a run still recording, and nowhere else', () => {
+    expect(controlState(view({ length: 5, head: 4 })).waiting).toBe(true)
+    expect(controlState(view({ length: 5, head: 4, stepOwed: true })).waiting, 'with a step owed').toBe(true)
+    expect(controlState(view({ length: 5, head: 3 })).waiting, 'one frame behind the newest').toBe(false)
+    expect(controlState(view({ length: 5, head: 4, done: 'capped' })).waiting).toBe(false)
+    expect(controlState(view({ length: 5, head: 4, done: 'ended' })).waiting).toBe(false)
+    expect(controlState(view({ length: 5, head: 4, awaitingRun: true })).waiting).toBe(false)
+    expect(controlState(view({ length: 0 })).waiting).toBe(false)
+    expect(controlState(view({ length: 0, rewinding: true })).waiting).toBe(false)
+    expect(controlState(view({ available: false, length: 5, head: 4 })).waiting).toBe(false)
+  })
+
+  /**
+   * A view that must not reflow as the head moves sizes its line by this (spec §11 call 23): the line at the oldest kept
+   * step and at the newest, both with the newest step's count, whichever is longer, whatever the head is on.
+   */
+  it('reads the widest line as the longer of the oldest kept step’s and the newest’s', () => {
+    const ring = { evicted: true, length: 100, head: 7, oldestStep: 412, currentStep: 419, newestStep: 12_511 }
+    const recording = controlState(view({ ...ring, total: 5_000_000, totalCapped: true }))
+    expect(recording.stepText).toBe('step 419 of 5,000,000+')
+    expect(recording.stepTextWidest, 'the oldest’s longer').toBe('step 12,511 of 5,000,000+ — earlier steps dropped')
+    const capped = controlState(view({ ...ring, total: 5_000_000, totalCapped: true, done: 'capped' }))
+    expect(capped.stepTextWidest, 'the newest’s longer').toBe('step 12,511 of 5,000,000+ — stopped at the step cap')
+    expect(controlState(view({ ...ring, head: 0, currentStep: 412 })).stepTextWidest).toBe(
+      'step 12,511 — earlier steps dropped',
     )
-    expect(c.canBack).toBe(true)
-    expect(c.stepText).toContain('oldest kept: step 412')
-    expect(c.stepText).toContain('step 419 of 511')
+    expect(controlState(view({ length: 0 })).stepTextWidest).toBe('not run')
+    expect(controlState(view({ available: false, reason: 'no TM leg', length: 0 })).stepTextWidest).toBe('no TM leg')
+  })
+
+  it('names no removed wording in any form the line or the continue button takes', () => {
+    const ends: (RecordEnd | null)[] = [
+      null,
+      'ended',
+      'capped',
+      'depth-refused',
+      'stack-full',
+      'heap-full',
+      'memory-full',
+      'memory-limit',
+    ]
+    const read = ends.flatMap((done) =>
+      [0, 50, 99].flatMap((head) =>
+        [null, 5_000_000].map((total) => {
+          const c = controlState(
+            view({ done, head, total, totalCapped: total !== null, evicted: true, length: 100, newestStep: 99 }),
+          )
+          return [c.stepText, c.stepTextWidest, c.continueLabel ?? ''].join('|')
+        }),
+      ),
+    )
+    expect(read.filter((text) => REMOVED_STEP_WORDS.some((w) => text.includes(w)))).toEqual([])
   })
 
   it('allows play whenever more than one frame exists', () => {
@@ -148,55 +254,50 @@ describe('controlState', () => {
   })
 
   it('withdraws the continue button while the session awaits a claimed run', () => {
-    const budget = view({ done: 'budget', length: 500, head: 499, awaitingRun: true })
     const capped = view({ done: 'capped', length: 500, head: 499, awaitingRun: true })
-    expect(controlState(budget).continueLabel).toBeNull()
     expect(controlState(capped).continueLabel).toBeNull()
   })
 
   // The frontier arm dies and the recorded-history arm does not: walking frames that already exist
   // is unaffected by a generation the worker has not seen.
   it('kills a frontier ▶ while awaiting a run but keeps recorded frames walkable', () => {
-    expect(controlState(view({ length: 3, head: 2, done: 'budget', awaitingRun: true })).canForward).toBe(false)
-    expect(controlState(view({ length: 3, head: 1, done: 'budget', awaitingRun: true })).canForward).toBe(true)
+    expect(controlState(view({ length: 3, head: 2, done: 'capped', awaitingRun: true })).canForward).toBe(false)
+    expect(controlState(view({ length: 3, head: 1, done: 'capped', awaitingRun: true })).canForward).toBe(true)
   })
 
   it('says recompiling in place of the stop reason while awaiting a run', () => {
     const c = controlState(
-      view({ done: 'budget', length: 500, head: 499, currentStep: 499, newestStep: 499, awaitingRun: true }),
+      view({ done: 'capped', length: 500, head: 499, currentStep: 499, newestStep: 499, awaitingRun: true }),
     )
-    expect(c.stepText).toBe('step 499 of 499 — recompiling')
+    expect(c.stepText).toBe('step 499 — recompiling')
   })
 
-  // `…` means "this count is not final". For a superseded run it IS final — that run will record
-  // nothing more whatever the new one does — so the ellipsis goes with the stop reason.
-  it('drops the still-recording ellipsis while awaiting a run', () => {
-    const running = view({ done: null, length: 12, head: 4, currentStep: 4, newestStep: 11 })
-    expect(controlState(running).stepText).toBe('step 4 of 11…')
-    expect(controlState({ ...running, awaitingRun: true }).stepText).toBe('step 4 of 11 — recompiling')
+  // A superseded run records nothing more whatever the new one does, so no next step is to come and ` …` goes.
+  it('drops the … while awaiting a run', () => {
+    const running = view({ done: null, length: 12, head: 11, currentStep: 11, newestStep: 11 })
+    expect(controlState(running).stepText).toBe('step 11 …')
+    expect(controlState({ ...running, awaitingRun: true }).stepText).toBe('step 11 — recompiling')
   })
 
-  // PLAN 7 PART 6a spec §5.4: a stop the link will continue past is not where the leg rests, so where it is going is
-  // said in its place; a recompile drops the position, and says so first.
+  // PLAN 7 PART 6a spec §5.4: while a link's position runs the leg, where it is going is said in place of the line's
+  // tail; a recompile drops the position, and says so first.
   it("says where a shared link's position is taking the leg, in place of how its recording stopped", () => {
-    const full = view({ done: 'budget', length: 1386, head: 1385, currentStep: 1386, newestStep: 1386, pending: 3000 })
-    expect(controlState(full).stepText).toBe('step 1,386 of 1,386 — going to step 3,000 from the link')
     const recording = view({ done: null, length: 12, head: 11, currentStep: 11, newestStep: 11, pending: 3000 })
-    expect(controlState(recording).stepText).toBe('step 11 of 11… — going to step 3,000 from the link')
-    expect(controlState({ ...full, awaitingRun: true }).stepText).toBe('step 1,386 of 1,386 — recompiling')
+    expect(controlState(recording).stepText).toBe('step 11 — going to step 3,000 from the link')
+    expect(controlState({ ...recording, awaitingRun: true }).stepText).toBe('step 11 — recompiling')
   })
 
   // RECOMPILE-FLASH DESIGN, review 1's I2: the step 0 `compiled` carried, waiting on the leg's first chunk, reads no
   // longer than the line it turns into.
   it("leaves the link's tail off while the leg holds only the step 0 its build reply carried", () => {
     const waiting = view({ done: null, length: 1, head: 0, currentStep: 0, newestStep: 0, pending: 3 })
-    expect(controlState(waiting).stepText).toBe('step 0 of 0…')
+    expect(controlState(waiting).stepText).toBe('step 0')
     const capped = view({ done: 'capped', length: 1, head: 0, currentStep: 0, newestStep: 0, pending: 3 })
-    expect(controlState(capped).stepText).toBe('step 0 of 0 — going to step 3 from the link')
+    expect(controlState(capped).stepText).toBe('step 0 — going to step 3 from the link')
   })
 
   it('leaves back, ⏭, play and restart alone while awaiting a run', () => {
-    const c = controlState(view({ length: 3, head: 1, done: 'budget', awaitingRun: true }))
+    const c = controlState(view({ length: 3, head: 1, done: 'capped', awaitingRun: true }))
     expect(c.canBack).toBe(true)
     expect(c.canToNewest).toBe(true)
     expect(c.canPlay).toBe(true)
@@ -215,25 +316,29 @@ describe('controlState', () => {
 
   /**
    * **A REWIND'S EMPTY RING IS A RECORDING FROM STEP 0, NOT A LEG NOTHING HAS RUN**: `↺` waits for the first frames
-   * on the `…`, rather than reading `not run` with every step button off.
+   * on the ` …`, rather than reading `not run` with every step button off (spec §11 call 24).
    */
   it('reads a rewinding leg as recording from step 0, with ↺ off until its first frame', () => {
     const c = controlState(view({ length: 0, rewinding: true }))
-    expect({ recording: c.recording, canRestart: c.canRestart, stepText: c.stepText }).toEqual({
-      recording: true,
+    expect({ rewinding: c.rewinding, canRestart: c.canRestart, stepText: c.stepText }).toEqual({
+      rewinding: true,
       canRestart: false,
-      stepText: 'step 0 of 0…',
+      stepText: 'step 0 …',
     })
-    expect(controlState(view({ length: 0 })).stepText).toBe('not run')
+    expect(controlState(view({ length: 0, rewinding: true, total: 100_317 })).stepText).toBe('step 0 of 100,317 …')
+    const capped = view({ length: 0, rewinding: true, total: 5_000_000, totalCapped: true })
+    expect(controlState(capped).stepText).toBe('step 0 of 5,000,000+ …')
+    const unrun = controlState(view({ length: 0 }))
+    expect({ rewinding: unrun.rewinding, stepText: unrun.stepText }).toEqual({ rewinding: false, stepText: 'not run' })
   })
 
   // ↺ FIRST AND THEN AN EDIT, which `restart`'s test cannot see, the edit coming after it: the recompile supersedes the
   // rewind's recording.
   it('reads a rewinding leg during a recompile as recompiling, and not as recording', () => {
     const c = controlState(view({ length: 0, rewinding: true, awaitingRun: true }))
-    expect({ recording: c.recording, stepText: c.stepText }).toEqual({
-      recording: false,
-      stepText: 'step 0 of 0 — recompiling',
+    expect({ rewinding: c.rewinding, stepText: c.stepText }).toEqual({
+      rewinding: false,
+      stepText: 'step 0 — recompiling',
     })
   })
 })
@@ -242,14 +347,14 @@ describe('controlState', () => {
 // `continueLabel`) and `transport.ts`'s `▶`-at-frontier path call this same function; a second copy
 // of the list would be how one of them ends up offering `depth-refused` a continue anyway.
 describe('canRecordFurther', () => {
-  it('is true only for capped and budget, false for ended, depth-refused, and null', () => {
+  it('is true only for capped, false for every other end and for null', () => {
     expect(canRecordFurther('capped', false)).toBe(true)
-    expect(canRecordFurther('budget', false)).toBe(true)
     expect(canRecordFurther('ended', false)).toBe(false)
     expect(canRecordFurther('depth-refused', false)).toBe(false)
     expect(canRecordFurther('stack-full', false)).toBe(false)
     expect(canRecordFurther('heap-full', false)).toBe(false)
     expect(canRecordFurther('memory-full', false)).toBe(false)
+    expect(canRecordFurther('memory-limit', false)).toBe(false)
     expect(canRecordFurther(null, false)).toBe(false)
   })
 
@@ -257,10 +362,18 @@ describe('canRecordFurther', () => {
   // there is no stop reason for which recording further could achieve anything.
   it('is false for every stop reason while a claimed run is awaited', () => {
     expect(canRecordFurther('capped', true)).toBe(false)
-    expect(canRecordFurther('budget', true)).toBe(false)
     expect(canRecordFurther('ended', true)).toBe(false)
     expect(canRecordFurther('depth-refused', true)).toBe(false)
     expect(canRecordFurther(null, true)).toBe(false)
+  })
+})
+
+describe('running', () => {
+  it('is what the leg says while the leg is available and no compile is awaited, and false otherwise', () => {
+    expect(controlState(view({ length: 3, running: true })).running).toBe(true)
+    expect(controlState(view({ length: 3, running: false })).running).toBe(false)
+    expect(controlState(view({ length: 3, running: true, awaitingRun: true })).running, 'recompiling').toBe(false)
+    expect(controlState(view({ available: false, running: true })).running).toBe(false)
   })
 })
 

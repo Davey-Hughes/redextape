@@ -15,7 +15,6 @@ import {
   noticeText,
   paneOrThrow,
   picker,
-  recordingOver,
   rect,
   results,
   SHELL,
@@ -309,10 +308,8 @@ describe('the width box', () => {
     if (widthShown() !== '4') await choose('4')
     const steps = /· ([\d,]+) transitions ·/.exec(tmSegment())?.[1]
     expect(steps, `the run’s length in ${tmSegment()}`).toBeDefined()
-    await until(
-      () => recordingOver(tmStepText()) && tmStepText().includes(`of ${steps}`),
-      'the TM recording to reach the halt',
-    )
+    // THE RUN'S RESULT, WHICH COMES ONCE EVERY LEG HAS RECORDED: the line reads the run's length from its build on.
+    await until(stateIdle, 'the TM recording to reach the halt')
     await userEvent.click(toNewest())
     await until(() => tmStepText().startsWith(`step ${steps} of ${steps}`), `the TM view at step ${steps}`)
     expect(tmStatus().split(' · ')[0]).toMatch(/\boverflow\b/)

@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { controlState as legControls } from '../../src/controls'
 import { EXAMPLES } from '../../src/examples'
 import type { TmProgram } from '../../src/types'
 import {
@@ -10,6 +11,7 @@ import {
   controlState,
   isShown,
   leafEl,
+  legView,
   menuOfId,
   picker,
   presetOf,
@@ -95,7 +97,7 @@ describe('the TM view’s bar at 1280 px, in Explorer', () => {
   /**
    * **EVERY BOX OF THE BAR ON THE TITLE'S ROW, AT EACH COUNT.** The step text's box, which the view draws on its status
    * line, is given each count and put back in the same task, so no frame the run draws in between can replace it.
-   * `keep recording` is not drawn: its wrap is another change's.
+   * `continue` is not drawn: its wrap is another change's.
    */
   it.each(['instrument', 'paper', 'terminal'])(
     'in %s, is one row with the step text at 1, 3, 5 and 7 digits',
@@ -210,7 +212,12 @@ describe('the TM view’s status line while a run plays, in Explorer’s two col
     const stepText = () => statusOf().querySelector('.step')?.textContent ?? ''
     const stepNumber = () => Number((/^step ([\d,]+) of/.exec(stepText())?.[1] ?? '-1').replaceAll(',', ''))
     if (stepNumber() !== 0) await userEvent.click(named('back to step 0') as HTMLElement)
-    await until(() => /^step 0 of \d{1,3}(,\d{3})+$/.test(stepText()), 'the whole run recorded, on step 0')
+    // THE RUN'S RESULT, WHICH COMES ONCE EVERY LEG HAS RECORDED: the line reads the run's length from its build on, and
+    // a reserve read before the newest step is in could still grow by a digit.
+    await until(
+      () => stateIdle() && /^step 0 of \d{1,3}(,\d{3})+$/.test(stepText()),
+      'the whole run recorded, on step 0',
+    )
     await userEvent.selectOptions(controls.querySelector('select.speed') as HTMLSelectElement, '1000')
     const tapes = leaf.querySelector('.tapes') as HTMLElement
     const place = () =>
@@ -306,5 +313,60 @@ describe('the TM view’s status line at a phone’s width, in a view as wide as
     expect.soft(name.clientWidth, 'and still drawn').toBeGreaterThan(0)
     expect.soft(getComputedStyle(name).textOverflow, 'with an ellipsis').toBe('ellipsis')
     expect.soft(name.title, 'its tooltip').toBe(LONG)
+  })
+})
+
+describe('the TM view’s status line as the head moves between the oldest kept step and the newest', () => {
+  /**
+   * A TM view of its own on `MACHINE`, as wide as a phone, whose step line is rendered from `controls.ts`'s
+   * `controlState` of one ring that dropped steps: layout, which no user path reaches at both ends of one ring without
+   * the run moving on under it.
+   */
+  let host: HTMLElement
+  let render: (head: number) => void
+  beforeAll(async () => {
+    await page.viewport(1280, 800)
+    const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 375, height: 400 })
+    host = fixture.host
+    const ring = legView({ evicted: true, length: 100, oldestStep: 1_000, newestStep: 1_099, total: 5_000_000 })
+    render = (head) =>
+      fixture.pane.render(
+        {
+          state: 0,
+          step: 1_000 + head,
+          heads: [0, 0, 0, 0, 0],
+          window_start: [0, 0, 0, 0, 0],
+          window: ['_', '_', '_', '_', '_'],
+          source_node: null,
+          rule: 0,
+          result: null,
+        },
+        legControls({ ...ring, head, currentStep: 1_000 + head }),
+      )
+  })
+
+  /**
+   * **THE LINE RESERVES THE LONGEST FORM ANY HEAD POSITION GIVES** (hidden-recording spec §11 call 23): at the oldest
+   * kept step the tail ` — earlier steps dropped` outgrows the newest step's ` …`, so a reserve of the newest step's
+   * form alone would let the line reflow as the head moves.
+   */
+  it('keeps its height and the step part’s width at the oldest kept step and at the newest', () => {
+    const status = host.querySelector('.tm-status') as HTMLElement
+    const at = (head: number) => {
+      render(head)
+      const part = status.querySelector('.tm-reserved') as HTMLElement
+      return {
+        text: status.querySelector('.step')?.textContent,
+        height: status.getBoundingClientRect().height,
+        width: part.getBoundingClientRect().width,
+      }
+    }
+    const oldest = at(0)
+    const newest = at(99)
+    expect([oldest.text, newest.text], 'precondition: the two forms').toEqual([
+      'step 1,000 of 5,000,000 — earlier steps dropped',
+      'step 1,099 of 5,000,000 …',
+    ])
+    expect({ height: newest.height, width: newest.width }).toEqual({ height: oldest.height, width: oldest.width })
   })
 })

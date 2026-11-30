@@ -7,8 +7,8 @@ import { readout, SHELL, stateIdle, until } from './harness'
 
 /**
  * The setup `share-open-hashchange-encoding.test.ts` and `share-open-hashchange-encoding-binary.test.ts` share: the
- * programs and the `ternary` link they paste, the page's controls they read, every `run` the page posts, and the mount
- * onto a stored program, which differs between the two only in the encoding it is stored under.
+ * programs and the `ternary` link they paste, the page's controls they read, every `compile` the page posts, and the
+ * mount onto a stored program, which differs between the two only in the encoding it is stored under.
  * `program-quota-return.test.ts` and `program-restore.test.ts` take its `stored`, and `share-open-hashchange.test.ts`
  * and `share-open-latest.test.ts` its `workspaceName`.
  *
@@ -35,7 +35,7 @@ export const workspaceName = () => document.querySelector('#workspace')?.textCon
 export const stored = () =>
   parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['unary', 'binary'], fieldWidths() as number[])
 
-/** Every compile the page has posted, in order: the text and the encoding of each `run` request. */
+/** Every compile the page has posted, in order: the text and the encoding of each `compile` request. */
 export const runs: { src: string; encoding: string }[] = []
 const post = Worker.prototype.postMessage
 /** The compiles posted since `from` was `runs.length`, once one carrying `src` is among them. */
@@ -49,13 +49,13 @@ export async function postedSince(
 }
 
 /**
- * Hear each `run` the page posts into `runs`, store `PAGE` under `encoding`, mount the app, and wait for the first
+ * Hear each `compile` the page posts into `runs`, store `PAGE` under `encoding`, mount the app, and wait for the first
  * compile's readout. Returns the source editor.
  */
 export async function mountOn(encoding: string): Promise<EditorView> {
   Worker.prototype.postMessage = function (this: Worker, message: unknown, options?: unknown) {
     const m = message as { kind?: string; src?: string; encoding?: string } | null
-    if (m?.kind === 'run') runs.push({ src: m.src ?? '', encoding: m.encoding ?? '' })
+    if (m?.kind === 'compile') runs.push({ src: m.src ?? '', encoding: m.encoding ?? '' })
     ;(post as (this: Worker, m: unknown, o?: unknown) => void).call(this, message, options)
   }
   localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: PAGE, encoding }))

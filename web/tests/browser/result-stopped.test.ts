@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import {
+  atNewestKept,
   barTitle,
   enterWidth,
   expectStacked,
@@ -22,7 +23,7 @@ import {
   until,
   widthShown,
 } from './harness'
-import { userPickWorkspace } from './user-event-fixture'
+import { runPast, userPickWorkspace } from './user-event-fixture'
 
 /**
  * THE RUNS THAT END WITHOUT A MARK, AND NOTHING OUTSIDE A VIEW MOVING (the return-value highlight design, *When the
@@ -106,10 +107,10 @@ const control = (el: HTMLElement, label: string) =>
   [...el.querySelectorAll<HTMLButtonElement>('.controls button')].find((b) => b.textContent === label)
 /** The step number the step line says. */
 const stepNumber = (el: HTMLElement) => Number((/^step ([\d,]+)/.exec(stepOf(el))?.[1] ?? '').replaceAll(',', ''))
-/** Whether the step line says the newest step recorded, the run's end or where its history filled. */
-const atNewest = (el: HTMLElement) => /^step ([\d,]+) of \1( — history is full)?$/.test(stepOf(el))
-/** Whether the step line says a step of a recording that has ended: no `…`, and not the last program's frame. */
-const recorded = (el: HTMLElement) => /^step [\d,]+ of [\d,]+( — history is full)?$/.test(stepOf(el))
+/** Whether the step line reads the newest step the view keeps, the run's end or a stop short of it. */
+const atNewest = (el: HTMLElement) => atNewestKept(stepOf(el))
+/** Whether the step line reads a step of a run, not a recompile's: read once the run has its result. */
+const recorded = (el: HTMLElement) => /^step [\d,]+/.test(stepOf(el)) && !stepOf(el).includes('— recompiling')
 
 /** Every result mark `leaf` draws: a marked row, box or λ run, a word, a TM's `little-endian`, a λ node's words. */
 const marksIn = (leaf: Leaf) =>
@@ -153,7 +154,7 @@ async function toEnd(leaf: Leaf, el: HTMLElement = pane(leaf), text = false): Pr
 async function back(leaf: Leaf, el: HTMLElement = pane(leaf)): Promise<void> {
   const from = stepNumber(el)
   await userEvent.click(control(el, '◀') as HTMLButtonElement)
-  await until(() => stepOf(el).startsWith(`step ${(from - 1).toLocaleString('en')} of`), `${leaf} to step back`)
+  await until(() => stepNumber(el) === from - 1, `${leaf} to step back`)
   if (leaf === 'lambda-0') await treeShown(el)
 }
 
@@ -265,20 +266,21 @@ describe('the runs that end without a mark', () => {
     'marks no view whose leg stopped short with a known value',
     async () => {
       await run(FACT_12)
-      // THE TM RUN HAS ITS VALUE, AND ITS HISTORY FILLED FIRST; THE λ RUN STOPPED RECORDING BEFORE IT FINISHED.
-      const full = /^step 0 of ([\d,]+) — history is full$/
+      // THE TM RUN HAS ITS VALUE, AND ITS FIRST FILL STOPPED SHORT OF ITS END; THE λ RUN IS STILL REDUCING.
       expect(segment('rxm'), "the readout's value").toMatch(/^rxm 479001600 /)
       expect(segment('TM'), "precondition: the TM's value").toMatch(/^TM 479001600 /)
-      expect(stepOf(pane('tm-0')), "precondition: the TM's history full").toMatch(full)
-      expect(segment('TM'), 'the TM segment').toContain(`history is full at ${full.exec(stepOf(pane('tm-0')))?.[1]}`)
-      expect(stepOf(pane('lambda-0')), "precondition: the λ's history full").toMatch(full)
-      expect(segment('λ'), 'precondition: the λ run unfinished').toContain('recording stopped before the run did')
-      // THE λ LEG HAS NO VALUE HERE, SO ITS HALF IS A PRECONDITION: its view marks nothing whatever its history did.
-      await toEnd('lambda-0', pane('lambda-0'), true)
-      expect(stepOf(pane('lambda-0')), 'precondition: λ at its newest step').toMatch(/ — history is full$/)
+      expect(segment('λ'), 'precondition: the λ run unfinished').toContain('still reducing')
+      // THE λ LEG HAS NO VALUE HERE, SO ITS HALF IS A PRECONDITION: its view marks nothing at a step short of its end.
+      // EACH BY `⏭`, AND `⏭` AGAIN ONCE THE VIEW HAS MOVED PAST ITS FIRST FILL, where `⏵` would play on while the
+      // frontier records: fact-12's λ leg grows the worker's memory as it records, so its run stops a little past the
+      // fill, and each view stands short of its leg's end.
+      await runPast(pane('lambda-0'))
+      await treeShown(pane('lambda-0'), true)
+      expect(stepOf(pane('lambda-0')), 'precondition: λ short of its end').not.toMatch(/ of /)
       expect(marksIn('lambda-0'), 'precondition: no mark in λ, which has no value').toHaveLength(0)
-      await toEnd('tm-0', pane('tm-0'), true)
-      expect(stepOf(pane('tm-0')), 'tm-0 at its newest step').toMatch(/ — history is full$/)
+      await runPast(pane('tm-0'))
+      const tmShort = stepOf(pane('tm-0'))
+      expect(tmShort, 'precondition: the TM short of its end').not.toMatch(/^step ([\d,]+) of \1$/)
       expect(marksIn('tm-0'), 'a mark in tm-0').toHaveLength(0)
       for (const leaf of ['rxm-0', 'clif-0'] as const) {
         await toEnd(leaf)
@@ -289,8 +291,7 @@ describe('the runs that end without a mark', () => {
       // room, and REG at this step does not open on field 0's `#`, so a TM marked there would draw nothing to see.
       await inStage(async () => {
         await showTab('tm-0')
-        await toEnd('tm-0', stepBar())
-        expect(stepOf(stepBar()), 'the TM at its newest step in Stage').toMatch(/ — history is full$/)
+        expect(stepOf(stepBar()), 'the TM where its run stopped, in Stage').toBe(tmShort)
         const status = pane('tm-0').querySelector('.tm-status') as HTMLElement
         const last = status.querySelector('.tm-line')?.lastElementChild as HTMLElement
         const room = status.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(status).paddingRight)
