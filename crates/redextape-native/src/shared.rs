@@ -6,14 +6,16 @@
 #[cfg(any(feature = "llvm", feature = "ll"))]
 use std::borrow::Cow;
 
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+use redextape_core::core::NodeId;
 #[cfg(any(feature = "cranelift", feature = "llvm"))]
 use redextape_core::tm::Caps;
-#[cfg(any(feature = "clif", feature = "ll"))]
-use redextape_core::tm::LowerError;
-use redextape_core::tm::{Program, Reg};
+use redextape_core::tm::{LowerError, Program, Reg};
 #[cfg(any(feature = "cranelift", feature = "llvm"))]
 use redextape_native_rt::RUN_STACK_SIZE;
 
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+use crate::analysis::partition;
 use crate::analysis::{Subroutine, for_each_operand};
 
 /// Reserved off the top of `RUN_STACK_SIZE` (the crate-neutral run-thread stack size, defined once
@@ -66,18 +68,18 @@ const STACK_MARGIN: usize = 8 << 20;
 /// subroutines' worth of slots: inlining a call also inlines that callee's own `rt_enter`, so the
 /// bytes-per-`rt_enter` ratio is preserved — a frame that is `k` merged frames deep also charges the
 /// depth counter `k` times before recursing again.
-#[cfg(any(feature = "cranelift", feature = "llvm"))]
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
 const BYTES_PER_VAR: u64 = 32;
 
 /// Fixed per-frame overhead added on top of the per-slot estimate: return address, saved registers,
 /// the backend's prologue (Cranelift's, or the one LLVM's register allocator emits), and ABI slop.
 /// Also guarantees `frame_bytes >= 1`, so the `safe_depth` division can never divide by zero.
-#[cfg(any(feature = "cranelift", feature = "llvm"))]
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
 const FRAME_BASE: u64 = 2048;
 
 /// A few extra "words" folded into every subroutine's frame estimate to cover `Rr` and the temporary
 /// `Variable`s codegen introduces beyond the `Loc`/`Arg` banks.
-#[cfg(any(feature = "cranelift", feature = "llvm"))]
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
 const FRAME_SLACK_WORDS: u64 = 8;
 
 /// Upper bound on a `Reg::Loc`/`Reg::Arg` index, matching `run_rxm`'s `MAX_REGISTERS` (`rxm.rs`).
@@ -130,6 +132,17 @@ pub(crate) fn n_arg_vars(prog: &Program, sub: &Subroutine) -> u32 {
     max_arg.map_or(0, |m| m + 1).max(param_count(sub))
 }
 
+/// Worst-case frame-size-aware recursion depth that fits inside `budget_bytes`.
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+#[must_use]
+pub(crate) fn safe_depth_for_subs(prog: &Program, subs: &[Subroutine], budget_bytes: u64) -> u64 {
+    let max_frame_words =
+        subs.iter().map(|sub| u64::from(n_arg_vars(prog, sub)) + u64::from(sub.n_locals)).max().unwrap_or(0)
+            + FRAME_SLACK_WORDS;
+    let frame_bytes = max_frame_words.saturating_mul(BYTES_PER_VAR).saturating_add(FRAME_BASE);
+    budget_bytes / frame_bytes
+}
+
 /// The frame-size-aware recursion-depth cap: `min(caps.stack, safe_depth)`, where `safe_depth` is
 /// how many worst-case native frames fit in the reserved recursion budget.
 ///
@@ -163,13 +176,25 @@ pub(crate) fn n_arg_vars(prog: &Program, sub: &Subroutine) -> u32 {
 /// abort, ever. `frame_bytes >= FRAME_BASE >= 1`, so the division never divides by zero.
 #[cfg(any(feature = "cranelift", feature = "llvm"))]
 pub(crate) fn native_depth_cap(prog: &Program, subs: &[Subroutine], caps: Caps) -> u64 {
-    let max_frame_words =
-        subs.iter().map(|sub| u64::from(n_arg_vars(prog, sub)) + u64::from(sub.n_locals)).max().unwrap_or(0)
-            + FRAME_SLACK_WORDS;
-    let frame_bytes = max_frame_words.saturating_mul(BYTES_PER_VAR).saturating_add(FRAME_BASE);
-    let budget = (RUN_STACK_SIZE - STACK_MARGIN) as u64;
-    let safe_depth = budget / frame_bytes;
-    caps.stack.min(safe_depth)
+    caps.stack.min(safe_depth_for_subs(prog, subs, (RUN_STACK_SIZE - STACK_MARGIN) as u64))
+}
+
+/// Conservative recursion-depth limit so native frames stay within `budget_bytes`, used by callers
+/// managing their own stack budget (such as a guest stack in the browser).
+///
+/// # Errors
+/// Returns [`LowerError::Unsupported`] if any register index reaches [`MAX_REGISTERS`] or
+/// [`partition`] rejects `prog`.
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+pub fn safe_depth_for_stack(prog: &Program, budget_bytes: u64) -> Result<u64, LowerError> {
+    if reg_over_cap(prog) {
+        return Err(LowerError::Unsupported {
+            node: NodeId::default(),
+            what: format!("register index exceeds MAX_REGISTERS ({MAX_REGISTERS})"),
+        });
+    }
+    let subs = partition(prog)?;
+    Ok(safe_depth_for_subs(prog, &subs, budget_bytes))
 }
 
 /// The name LLVM gets for the subroutine `label`: `label` itself, unless it starts with `llvm.`, the prefix LLVM
@@ -198,14 +223,11 @@ pub fn decline_reason(e: &LowerError) -> String {
     }
 }
 
-#[cfg(all(test, any(feature = "llvm", feature = "ll")))]
+#[cfg(test)]
 mod tests {
-    // Clippy's `allow-*-in-tests` keys (see `clippy.toml`) recognize a BARE `#[cfg(test)]` only, not
-    // the feature-gated form this module needs, so the test exemption is restated here.
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
     use super::*;
 
+    #[cfg(any(feature = "llvm", feature = "ll"))]
     #[test]
     fn a_label_with_llvms_prefix_gets_a_dollar_and_every_other_label_is_kept() {
         assert_eq!(llvm_function_name("llvm.0"), "$llvm.0");
@@ -214,5 +236,24 @@ mod tests {
         for kept in ["$main", "fact.0", "llvm", "llvmx.0", "_llvm.0", "LLVM.0", "$llvm.0", "\0llvm.0", "llvm\0.0", ""] {
             assert!(matches!(llvm_function_name(kept), Cow::Borrowed(name) if name == kept), "{kept:?}");
         }
+    }
+
+    #[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+    #[test]
+    fn safe_depth_for_stack_scales_with_budget_and_frame_size() {
+        let small = redextape_core::tm::Program { code: vec![redextape_core::tm::Instr::Halt], labels: vec![] };
+        let d_7mib = safe_depth_for_stack(&small, 7 << 20).unwrap();
+        let d_1mib = safe_depth_for_stack(&small, 1 << 20).unwrap();
+        assert!(d_7mib > d_1mib && d_1mib > 0);
+        // A fat subroutine with 200 locals must produce a strictly smaller safe depth than `small`.
+        let fat = redextape_core::tm::Program {
+            code: vec![
+                redextape_core::tm::Instr::Li(redextape_core::tm::Reg::Loc(199), 1),
+                redextape_core::tm::Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let d_fat = safe_depth_for_stack(&fat, 7 << 20).unwrap();
+        assert!(d_fat < d_7mib && d_fat > 0);
     }
 }

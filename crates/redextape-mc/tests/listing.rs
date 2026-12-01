@@ -222,3 +222,27 @@ fn a_listings_target_serialises_as_its_packages_target_export() {
         assert_eq!(serde_json::to_value(rows.target).unwrap(), serde_json::json!(target.name()), "{key}");
     }
 }
+
+#[cfg(feature = "x86")]
+#[test]
+fn machine_executable_matches_machine_listing_and_exposes_raw_bytes_and_relocs() {
+    let src = include_str!("../../../web/src/examples/sum-to.rxt");
+    let ast = redextape_core::parser::parse(src).0.unwrap();
+    let prog = redextape_core::tm::lower_program(&redextape_core::desugar::desugar(&ast)).unwrap();
+    let exec =
+        redextape_mc::machine_executable(&prog, redextape_native::Listing::AsBuilt, redextape_mc::Target::X86_64)
+            .unwrap();
+    let listed =
+        redextape_mc::machine_listing(&prog, redextape_native::Listing::AsBuilt, redextape_mc::Target::X86_64).unwrap();
+    assert_eq!(exec.listing, listed);
+    assert_eq!(exec.functions.len(), 2);
+    assert_eq!(exec.functions[0].bytes.len(), 136);
+    assert_eq!(exec.functions[1].bytes.len(), 176);
+    assert_eq!(exec.rt_imports.len(), redextape_native::RtFn::ALL.len());
+    assert!(exec.safe_depth > 0 && exec.safe_depth < 100_000);
+    // Verify rt_enter (8), sum_to.0 (12), rt_leave (9) in $main and rt_tick (7) in sum_to.0.
+    let main_callees: Vec<(u32, bool)> = exec.functions[0].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
+    assert_eq!(main_callees, [(8, true), (12, false), (9, true)]);
+    let sum_callees: Vec<(u32, bool)> = exec.functions[1].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
+    assert_eq!(sum_callees, [(7, true)]);
+}

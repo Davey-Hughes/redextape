@@ -7,7 +7,10 @@
 
 use std::path::Path;
 
-use redextape_mc::{McFunction, McListing, McRow, McRowKind, McTarget};
+use redextape_mc::{
+    AsmDecodeOutcome, AsmHeapWindow, AsmOutcomeKind, McCodeRange, McCodeReloc, McExecFunction, McExecutable,
+    McFunction, McListing, McRow, McRowKind, McRtImport, McTarget, RtCallOutcome,
+};
 use redextape_test_support::ts_derive_scan::{
     assert_generated_covers_every_derive_site, assert_no_generated_type_carries_bigint,
     assert_overrides_match_field_nullability,
@@ -18,11 +21,20 @@ use ts_rs::TS;
 fn generated() -> Vec<(&'static str, String)> {
     let cfg = ts_rs::Config::new();
     vec![
+        ("AsmDecodeOutcome", AsmDecodeOutcome::export_to_string(&cfg).unwrap()),
+        ("AsmHeapWindow", AsmHeapWindow::export_to_string(&cfg).unwrap()),
+        ("AsmOutcomeKind", AsmOutcomeKind::export_to_string(&cfg).unwrap()),
+        ("McCodeRange", McCodeRange::export_to_string(&cfg).unwrap()),
+        ("McCodeReloc", McCodeReloc::export_to_string(&cfg).unwrap()),
+        ("McExecFunction", McExecFunction::export_to_string(&cfg).unwrap()),
+        ("McExecutable", McExecutable::export_to_string(&cfg).unwrap()),
         ("McFunction", McFunction::export_to_string(&cfg).unwrap()),
         ("McListing", McListing::export_to_string(&cfg).unwrap()),
         ("McRow", McRow::export_to_string(&cfg).unwrap()),
         ("McRowKind", McRowKind::export_to_string(&cfg).unwrap()),
+        ("McRtImport", McRtImport::export_to_string(&cfg).unwrap()),
         ("McTarget", McTarget::export_to_string(&cfg).unwrap()),
+        ("RtCallOutcome", RtCallOutcome::export_to_string(&cfg).unwrap()),
     ]
 }
 

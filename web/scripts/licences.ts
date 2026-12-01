@@ -125,6 +125,36 @@ const COLOUR_SCHEMES: readonly { name: string; spdx: string; url: string; dir: s
   },
 ]
 
+/**
+ * Vendored prebuilt WASM assets under `web/vendor/` rather than a package manager, each naming its upstream
+ * component, pinned commit, and committed licence file under `web/`.
+ */
+export const VENDORED_WASM: readonly {
+  name: string
+  version: string
+  spdx: string
+  url: string
+  dir: string
+  file: string
+}[] = [
+  {
+    name: 'blink (fork of jart/blink)',
+    version: '2a8d1161bc1d',
+    spdx: 'ISC',
+    url: 'https://github.com/robalb/blink',
+    dir: 'vendor/blink',
+    file: 'LICENSE-blink.txt',
+  },
+  {
+    name: 'blinkenlib',
+    version: '9aabe1b9e39c',
+    spdx: 'ISC',
+    url: 'https://github.com/robalb/x86-64-playground',
+    dir: 'vendor/blink',
+    file: 'LICENSE-x86-64-playground.txt',
+  },
+]
+
 const LICENCE_FILE = /licen[cs]e|copying|copyright|notice/i
 
 /**
@@ -371,6 +401,16 @@ export function generate(): string {
       files: licenceFiles(t.name, join(WEB, 'scripts', 'toolchain-licences', t.dir)),
     }))
 
+  const vendoredWasm = (): Package[] =>
+    VENDORED_WASM.map((v) => ({
+      name: v.name,
+      version: v.version,
+      spdx: v.spdx,
+      group: 'wasm' as const,
+      url: v.url,
+      files: [{ file: v.file, text: store(readFileSync(join(WEB, v.dir, v.file), 'utf8')) }],
+    }))
+
   const colourSchemes = (): Package[] =>
     COLOUR_SCHEMES.map((c) => ({
       name: c.name,
@@ -382,7 +422,7 @@ export function generate(): string {
     }))
 
   const ORDER: Record<Group, number> = { code: 0, wasm: 1, toolchain: 2, font: 3, palette: 4 }
-  const packages = [...npm(), ...crates(), ...toolchain(), ...colourSchemes()].sort(
+  const packages = [...npm(), ...crates(), ...vendoredWasm(), ...toolchain(), ...colourSchemes()].sort(
     (a, b) => ORDER[a.group] - ORDER[b.group] || byCodeUnit(a.name, b.name) || byCodeUnit(a.version, b.version),
   )
   // `COPYING` and not `LICENSE.md`: the page draws every text as it is, and `LICENSE.md` is GNU's Markdown edition.

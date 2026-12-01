@@ -17,13 +17,14 @@ crate-type = ["cdylib"]
 # `--no-default-features --features arm64`. `x86` is the default so that a `--workspace` build, which turns on no
 # feature of its own, builds this crate as one of its packages.
 default = ["x86"]
-x86 = ["redextape-mc/x86"]
+x86 = ["redextape-mc/x86", "dep:redextape-wire"]
 arm64 = ["redextape-mc/arm64"]
 
 [dependencies]
 redextape-mc = { path = "../redextape-mc" }
 # For `Listing`. `clif` alone, since the JIT's default features do not build for wasm32.
 redextape-native = { path = "../redextape-native", default-features = false, features = ["clif"] }
+redextape-wire = { path = "../redextape-wire", optional = true }
 serde = "1"
 wasm-bindgen = "0.2.130"
 serde-wasm-bindgen = "0.6.5"

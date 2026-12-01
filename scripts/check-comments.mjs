@@ -34,6 +34,8 @@ function langOf(path) {
   // The docs are where history belongs, so no file under docs/ is judged,
   // whatever its type.
   if (path.startsWith('docs/')) return undefined
+  // Vendored third-party code under web/vendor/ is upstream output, not ours to lint.
+  if (path.startsWith('web/vendor/')) return undefined
   // A Dockerfile's and nginx's comments are whole-line `#` alone, as the hash
   // lexer reads them.
   if (/(?:^|\/)(?:Dockerfile|nginx\.conf)$/.test(path)) return 'hash'
@@ -1341,6 +1343,7 @@ const LANG_CASES = [
   ['deploy/Dockerfile', 'hash'],
   ['docs/Dockerfile.md', undefined],
   ['docs/superpowers/x.ts', undefined],
+  ['web/vendor/blink/blinkenlib.js', undefined],
   ['web/package.json', undefined],
   ['README.md', undefined],
   ['Makefile', undefined],

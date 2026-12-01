@@ -26,6 +26,7 @@ use crate::span::Span;
 use crate::tm::machine::{Machine, Move, StateId, Symbol};
 use crate::tm::rxm::{Program, print_instr, reg_str};
 use crate::trace::{LambdaCursor, RxmCursor, RxmStatus, TmCursor, WordTag};
+use crate::ty::Ty;
 
 pub mod tree;
 
@@ -825,6 +826,28 @@ pub fn reached(root: u64, cells: &[(u64, u64)], tags: &[(WordTag, WordTag)]) -> 
     out
 }
 
+/// The slots of the cells `root` reaches in `cells` when typed by `ty`: same traversal as [`reached`],
+/// using the static `Ty` spine instead of per-word tags so untagged machine words work. An explicit
+/// worklist, since a list can be as long as the heap cap.
+#[must_use]
+pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut todo = vec![(root, ty)];
+    while let Some((word, cur_ty)) = todo.pop() {
+        let Ty::List(elem) = cur_ty else { continue };
+        let Some(i) = slot(word, cells.len()) else { continue };
+        if !out.insert(i) {
+            continue;
+        }
+        let (head, tail) = cells[i];
+        todo.push((tail, cur_ty));
+        if matches!(elem.as_ref(), Ty::List(_)) {
+            todo.push((head, elem));
+        }
+    }
+    out
+}
+
 /// The cells a heap panel shows: the newest `newest` of `cells`, plus each cell a list word in `named`
 /// points at, plus the newest `carry` of `result`'s slots, each once, newest first, each word with its tag
 /// in `tags`. `RxmState::cells` says why the named cells are added, `RxmState::result` why the result's are.
@@ -1199,5 +1222,22 @@ mod tests {
         let past = usize::try_from(u64::from(u32::MAX) + 1).expect("a 64-bit usize");
         let wrote = span_words::serialize(&[(Span::new(0, past), TokenClass::Ident)], serde_json::value::Serializer);
         assert!(wrote.is_err_and(|e| e.to_string().contains("a span offset past u32::MAX")));
+    }
+
+    #[test]
+    fn reached_by_ty_follows_nested_list_heads_and_stops_on_cycles() {
+        use crate::ty::Ty;
+        // Inner list [10]: cell 1 = (10, 0). Inner list [20]: cell 2 = (20, 0).
+        // Outer list [[10], [20]]: cell 3 = (2, 0), cell 4 = (1, 3). Unrelated cell 5 = (99, 0).
+        let cells = vec![(10, 0), (20, 0), (2, 0), (1, 3), (99, 0)];
+        let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
+        assert_eq!(reached_by_ty(4, &ty, &cells), [0, 1, 2, 3].into_iter().collect());
+        // Flat List<Nat> must NOT treat head=1 or head=2 as pointers.
+        let flat = Ty::List(Box::new(Ty::Nat));
+        assert_eq!(reached_by_ty(4, &flat, &cells), [2, 3].into_iter().collect());
+        // Scalar Ty reaches nothing; cyclic tail terminates.
+        assert!(reached_by_ty(4, &Ty::Nat, &cells).is_empty());
+        let cycle = vec![(7, 1)];
+        assert_eq!(reached_by_ty(1, &flat, &cycle), [0].into_iter().collect());
     }
 }

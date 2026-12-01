@@ -59,6 +59,8 @@ COPY --from=wasm /app/pkg-llvm /app/pkg-llvm
 # placement `/app/pkg` and `/app/pkg-lsp` already use. Stage 1 does not build them: these are
 # committed artefacts, not built ones.
 COPY grammars/ /app/grammars/
+# Pinned Blink WASM artefacts live at `web/vendor/blink/` inside `web/`, so `COPY web/ ./` above
+# already includes them and `build:app` emits `blinkenlib.wasm` as a lazy asset.
 ARG COMMIT_HASH
 ENV COMMIT_HASH=$COMMIT_HASH
 # `build:app`, not `build`: this stage has no Rust toolchain — stage 1 already produced

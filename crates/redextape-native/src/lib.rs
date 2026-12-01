@@ -89,6 +89,8 @@ pub use module_free::{
 pub use rt_imports::RtFn;
 #[cfg(any(feature = "clif", feature = "ll"))]
 pub use shared::decline_reason;
+#[cfg(any(feature = "clif", feature = "cranelift", feature = "llvm"))]
+pub use shared::safe_depth_for_stack;
 
 /// An ahead-of-time (AOT) object-emission / link failure. Defined unconditionally (not behind the
 /// `cranelift` feature) so the no-`cranelift` `emit_object` stub can name it too. `Link`/`NoLinker`/

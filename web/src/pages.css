@@ -93,6 +93,7 @@
 }
 .page summary {
   cursor: pointer;
+  overflow-wrap: anywhere;
 }
 .page details pre {
   white-space: pre-wrap;

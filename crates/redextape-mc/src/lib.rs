@@ -11,6 +11,8 @@ mod arm64;
 #[cfg(test)]
 #[cfg(any(feature = "x86", feature = "arm64"))]
 mod compiled;
+mod exec;
+mod runtime;
 #[cfg(feature = "x86")]
 mod x86;
 
@@ -18,19 +20,33 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use redextape_core::core::NodeId;
-use redextape_core::tm::{LowerError, Program};
+use redextape_core::tm::{Caps, LowerError, Program};
+use redextape_core::ty::Ty;
 #[cfg(feature = "arm64")]
 use redextape_native::CodeReloc;
 use redextape_native::analysis::partition;
 use redextape_native::{Listing, MachineFunction, RtFn, machine_code};
 
+pub use exec::{
+    BLINK_STACK_BUDGET, McCodeRange, McCodeReloc, McExecFunction, McExecutable, McRtImport, machine_executable,
+};
 pub use redextape_native::decline_reason;
+pub use runtime::{AsmDecodeOutcome, AsmHeapWindow, AsmOutcomeKind, NativeRuntime, RtCallOutcome};
 
 /// What a listing is built from: the `clifInput()` value the clif package takes, of which only the
 /// program is read, so its type and caps cross and are ignored.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct McInput {
     pub program: Program,
+}
+
+/// What machine-code execution and runtime bridges are built from: the full `clifInput()` value,
+/// carrying the program, result type, and execution caps.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct McExecInput {
+    pub program: Program,
+    pub ty: Ty,
+    pub caps: Caps,
 }
 
 /// A target this build can compile for.
@@ -180,7 +196,7 @@ pub fn machine_listing(prog: &Program, listing: Listing, target: Target) -> Resu
 /// # Errors
 /// `LowerError::Unsupported`, as `decline` words it, where a function's code holds data its target's reader cannot
 /// place: the first such function declines the whole listing, the functions before it included.
-fn list(funcs: &[MachineFunction], names: &[String], target: Target) -> Result<McListing, LowerError> {
+pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) -> Result<McListing, LowerError> {
     let callee = |index: u32| -> String {
         let index_us = index as usize;
         if let Some(rt) = RtFn::ALL.get(index_us) {

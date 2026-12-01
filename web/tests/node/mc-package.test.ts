@@ -129,7 +129,7 @@ describe.each(PACKAGES)('pkg-mc for $name', ({ pkg, name, triple }) => {
 
 it('gives x86-64 rows both syntaxes and arm64 rows one', () => {
   const input = compiled(FACT).clifInput()
-  const insts = (pkg: typeof x86): McRow[] =>
+  const insts = (pkg: Pick<typeof x86, 'machineCode'>): McRow[] =>
     (pkg.machineCode(input, 'as-built') as McListing).rows.filter((r) => r.kind === 'Inst')
   expect(insts(x86).every((r) => r.intel !== null)).toBe(true)
   expect(
