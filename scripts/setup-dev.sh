@@ -12,10 +12,10 @@ cd "$(dirname "$0")/.."
 # LINEAR HISTORY. `main` has no merge commits and is kept that way: `ff = only` makes a
 # non-fast-forward merge or pull FAIL rather than quietly creating one.
 #
-# Feature branches land as ONE squashed commit via a PR, squash-merged with `forge-merge` or in the
-# Forgejo web UI (its "Wrap to 72" button wraps the message) — that is the only route to main. `ff = only` does not conflict with that: it governs local merges/pulls,
-# not the remote's squash-merge, and matters because there is no local landing step to refuse a
-# stale main on your behalf.
+# Feature branches land as ONE squashed commit via a PR: use `forge-merge` or the Forgejo
+# web UI (wrap the message with "Wrap to 72" first). `ff = only` governs local merges and
+# pulls, not the remote's squash merge, and matters because there is no local landing step
+# to refuse a stale main on your behalf.
 #
 # This is convenience, not enforcement — a local setting cannot bind anyone. Two things that do: the
 # remote allows only squash merges, and CI's `linear-history` job rejects a merge commit on main

@@ -132,11 +132,11 @@ Given the PR number `N`, title `T` and description `D`:
 
 `wrap(D)`:
 
-1. Normalise line endings (`\r\n` and `\r` to `\n`), strip trailing whitespace
-   from every line, collapse runs of blank lines to one, trim leading and trailing
-   blank lines, and remove the leading whitespace of the first kept line (Forgejo
-   trims the whole body before git sees it). (This mirrors git's cleanup and
-   Forgejo's trim, so the comparison in CI is exact.)
+1. Normalise line endings (`\r\n` and `\r` to `\n`), then trim Unicode
+   whitespace from both ends of the body, including whitespace-only lines,
+   as Forgejo's Go `strings.TrimSpace` does. Strip trailing ASCII whitespace
+   from every line and collapse runs of blank lines to one, matching git's
+   cleanup so the comparison in CI is exact.
 2. Leave these lines exactly as they are:
    - lines inside fenced code blocks (between ```` ``` ```` or `~~~` fences,
      fence lines included);

@@ -13,8 +13,9 @@ a PR, and once CI has run, squash-merge it with `forge-merge`:
 
 `forge-merge <N>` shows the commit message it will write and asks before merging; `--dry-run` stops
 after showing it, `--yes` skips the question, and the branch follows the repository's default, which
-deletes it on this repo; `--delete-branch` or `--keep-branch` overrides that. The web UI works too: the squash merge form has a **Wrap to 72** button that
-wraps the message in place, and the message must be wrapped before you press merge.
+deletes it on this repo; `--delete-branch` or `--keep-branch` overrides that. The web UI works too:
+the squash merge form has a **Wrap to 72** button that wraps the message in place, and the message
+must be wrapped before you press merge.
 
 Both exist because a squash commit's message is the PR's title and description, and Forgejo writes
 the description into the commit unwrapped. The wrapper (`wrap-commit.js`, served by the forge at
@@ -35,8 +36,8 @@ which together cover every config), and `rust-slow` runs `scripts/check-slow.sh`
 title or body starts none of that tier; the `pull_request` comment in `ci.yml` says why. Changing
 its base branch starts none of it either, so the comment guard, which judges only what the branch
 adds to its base, keeps the old base's verdict: a PR moved onto `main` needs a push, or a close and
-reopen, before its gate covers the new base. (`pr-title` is outside that tier and does run when a title is
-edited.)
+reopen, before its gate covers the new base. (`pr-title` is outside that tier and does run when a
+title is edited.)
 
 A **draft** PR gets `rust-scoped` instead: a fast check that escalates rather than skips; on CI it
 always covers the whole branch diff — see the `rust-scoped` job header for what it actually buys.
