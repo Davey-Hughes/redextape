@@ -1461,16 +1461,13 @@ button.view-title[aria-expanded="true"] {
 .view-menu-pairs button::before {
   content: "";
 }
-/* A SETTING'S CHECKED CHOICE (`view-header.ts`'s `radioGroup`), DRAWN WITHOUT RELYING ON COLOUR: heavier
-   than its siblings, with a bar at its leading edge. The bar takes `--accent`, a palette token; the weight is
-   what still shows in a palette whose colours a reader cannot tell apart. `lambda-display.test.ts` compares
-   the computed weights of a checked and an unchecked choice. "expand all" and a CLIF view's "compact" are
-   settings in force the same way, so each is drawn checked with the same cue. */
+/* A SETTING'S CHECKED CHOICE (`view-header.ts`'s `radioGroup`) OR CHECKBOX (`DisplayMenu.addCheck`),
+   DRAWN WITHOUT RELYING ON COLOUR: heavier than its siblings, with a bar at its leading edge. The bar takes
+   `--accent`, a palette token; the weight is what still shows in a palette whose colours a reader cannot tell
+   apart. `lambda-display.test.ts` and `asm-pane.test.ts` compare the computed weights of checked and
+   unchecked settings, so every checked menu choice and menu checkbox is drawn with the same cue. */
 .view-menu-choice[aria-checked="true"],
-.expand-all[aria-checked="true"],
-.clif-compact[aria-checked="true"],
-.clif-bytes[aria-checked="true"],
-.asm-bytes[aria-checked="true"] {
+.view-menu button[role="checkbox"][aria-checked="true"] {
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
 }

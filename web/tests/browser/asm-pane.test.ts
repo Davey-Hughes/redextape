@@ -214,6 +214,17 @@ describe('AsmPane header pickers and menu', () => {
     expect(focus.getAttribute('aria-checked')).toBe('false')
     expect(ripChange.getAttribute('aria-checked')).toBe('false')
 
+    const cueOf = (el: HTMLElement) => {
+      const s = getComputedStyle(el)
+      return { weight: Number(s.fontWeight), shadow: s.boxShadow }
+    }
+    const offWeights = new Map<HTMLElement, number>()
+    for (const toggle of [bytes, focus, ripChange]) {
+      const { weight, shadow } = cueOf(toggle)
+      expect(shadow).toBe('none')
+      offWeights.set(toggle, weight)
+    }
+
     await userEvent.click(intel)
     expect(intel.getAttribute('aria-checked')).toBe('true')
     expect(rowText()).toContain(instWithIntel?.intel)
@@ -222,17 +233,23 @@ describe('AsmPane header pickers and menu', () => {
 
     await userEvent.click(bytes)
     expect(bytes.getAttribute('aria-checked')).toBe('true')
+    expect(cueOf(bytes).weight).toBeGreaterThan(offWeights.get(bytes) as number)
+    expect(cueOf(bytes).shadow).toContain('inset')
     expect(host.querySelector('.asm-row .mc-bytes')).not.toBeNull()
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true })
     expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(focus)
     expect(focus.getAttribute('aria-checked')).toBe('true')
+    expect(cueOf(focus).weight).toBeGreaterThan(offWeights.get(focus) as number)
+    expect(cueOf(focus).shadow).toContain('inset')
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true, focus: true })
     expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(ripChange)
     expect(ripChange.getAttribute('aria-checked')).toBe('true')
+    expect(cueOf(ripChange).weight).toBeGreaterThan(offWeights.get(ripChange) as number)
+    expect(cueOf(ripChange).shadow).toContain('inset')
     expect(onAsmDisplay).toHaveBeenLastCalledWith({ syntax: 'intel', bytes: true, focus: true, ripChange: true })
     expect(onAsmConfig).not.toHaveBeenCalled()
 
@@ -241,6 +258,13 @@ describe('AsmPane header pickers and menu', () => {
     expect(menu.querySelector('button.asm-bytes')).not.toBeNull()
     expect(menu.querySelector('button.asm-focus')).not.toBeNull()
     expect(menu.querySelector('button.asm-rip-change')).not.toBeNull()
+
+    for (const toggle of [bytes, focus, ripChange]) {
+      await userEvent.click(toggle)
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      expect(cueOf(toggle).weight).toBe(offWeights.get(toggle))
+      expect(cueOf(toggle).shadow).toBe('none')
+    }
   })
 })
 
