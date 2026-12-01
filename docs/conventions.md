@@ -29,6 +29,17 @@ PR title plus ` (#N)`, alone. So:
   renders a single newline in a description as a line break, so a hand-wrapped description reads
   badly on the PR page; the wrapper does the wrapping when the commit is written.
 
+**Write the PR description for someone reading `git log`.** Lead with what changes for users or
+maintainers and why it matters. Keep the constraints, design decisions, compatibility or migration
+notes, and details of regressions the change fixes. Mention validation when it adds useful
+evidence, such as the edge case a test covers or the measured impact of a performance change.
+Say when a material case was not tested.
+
+Leave routine test output in CI. Put review checklists, review-round notes, branch commit lists,
+and screenshots for reviewers in PR comments. Put longer rationale or measurements that future
+maintainers will need in the relevant docs and link them from the description. Read the description
+once before merging and take out anything that only made sense while reviewing the PR.
+
 CI runs against the PR head when a **non-draft** PR is opened, reopened or pushed to, so its result
 is visible on the PR before anyone merges it: `rust`, `rust-llvm` and `rust-browser` run
 `scripts/check-all.sh` (`--no-llvm --no-browser`, `--llvm-only` and `--browser-only` respectively,
