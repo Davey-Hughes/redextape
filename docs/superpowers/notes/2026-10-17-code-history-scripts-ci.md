@@ -652,7 +652,7 @@ order, one untimed warm-up per tree, `bash scripts/check-attributions.sh` with n
 and the two older trees in `git worktree` checkouts:
 
 ```text
-  55750f8  presence rule,    499 sites   2,679-2,830 ms   mean 2,778
+  1e692ba  presence rule,    499 sites   2,679-2,830 ms   mean 2,778
   e7da0a1  presence rule,    471 sites   2,637-2,680 ms   mean 2,662
   HEAD     declaration rule, 471 sites   2,679-2,796 ms   mean 2,765
 ```

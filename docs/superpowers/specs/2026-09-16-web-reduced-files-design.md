@@ -1,12 +1,12 @@
 # TM buffers run reduced files — design
 
-> **Roadmap:** closes the first of the four things `reduced-tm-files` (#95, `bbc35ba`) left open, recorded in its
+> **Roadmap:** closes the first of the four things `reduced-tm-files` (#95, `e54dab3`) left open, recorded in its
 > entry as "full web support for reduced files is its own slice" (`docs/superpowers/plans/2026-07-19-redextape-roadmap.md`,
 > the entry headed *A REDUCED `.tm` FILE RUNS AND DECODES FROM THE FILE ALONE*), and named in that branch's spec
 > as the deferred "plain layout for reduced files" (`docs/superpowers/specs/2026-09-14-reduced-tm-files-design.md`,
 > its decisions table).
 >
-> Line numbers below were taken at `bbc35ba` and may move; symbols are named so they can be found again.
+> Line numbers below were taken at `e54dab3` and may move; symbols are named so they can be found again.
 
 ## What this delivers
 
@@ -69,7 +69,7 @@ the accept-before-cap order that makes a budget spent exactly read `Halted` rath
 
 ### Sizes of reduced files
 
-Release CLI at `bbc35ba`, one command per row:
+Release CLI at `e54dab3`, one command per row:
 `redextape emit <file>.rxt --lang tm --reduce <stages> -o <out>`, with bytes from `stat -c %s`, states from
 `grep -c '^state '`, and steps from the header's `steps` line.
 
@@ -194,7 +194,7 @@ the scratch is `None` and the one diagnostic, spanning line 1, reads:
 It rides the existing `no-session` reply, so it reaches the same surface as a parse error, with no new UI and no
 new wire kind. The constant lives in the wasm crate, and the CLI is untouched.
 
-**That surface, measured 2026-09-16** in the browser tier on `bbc35ba`'s code with a throwaway probe: every TM buffer
+**That surface, measured 2026-09-16** in the browser tier on `e54dab3`'s code with a throwaway probe: every TM buffer
 build failure lands on `#link-status` as `fork failed — <message>`, whether the buffer had a good build before
 (`fork failed — unknown goto target \`nowhere\``) or not, and a freshly minted blank buffer reads
 `fork failed — missing \`tapes <n>\`` at once. The TM editor's gutter shows nothing in either case. `replies.ts`'s
@@ -304,7 +304,7 @@ A sabotage that stays green is recorded as a finding in the roadmap entry, not r
 ## For the plan to measure
 
 1. **The wasm step rate,** for `VALUE_CHUNK`: a release wasm build stepping the fixture's value run in the browser
-   tier. Native `simulate` measured 126 M steps/s at `78ebea6`; nothing here assumes the wasm figure.
+   tier. Native `simulate` measured 126 M steps/s at `8c571e2`; nothing here assumes the wasm figure.
 2. **The ceiling,** for `MAX_SCRATCH_TM_BYTES`: paste each file in the size table above into a blank TM buffer in the
    browser tier, plus intermediate sizes wherever the break falls between two rows, and record per file:
    1. the editor accepting the paste, as a main-thread long task;

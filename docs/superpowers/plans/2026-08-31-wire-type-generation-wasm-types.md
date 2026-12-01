@@ -30,7 +30,7 @@ Copied from the design and from this repository's standing rules. Every task's r
 
 ## What the probe measured, before this plan was written
 
-Run at `7c29b23` by adding the five derives, generating into a scratch directory, and reverting. The tree was left clean (`git status --porcelain` empty, no stray `bindings` directories). **These are measurements, not predictions — the tasks below are built on them.**
+Run at `c16deb9` by adding the five derives, generating into a scratch directory, and reverting. The tree was left clean (`git status --porcelain` empty, no stray `bindings` directories). **These are measurements, not predictions — the tasks below are built on them.**
 
 **1. The five types generate, and the wasm leg runs 5 tests where it ran 0.**
 
@@ -743,7 +743,7 @@ Place it directly after the PR 2 entry (the one headed `THE TWELVE CORE WIRE TYP
 
 - [ ] **Step 2: Measure every VERIFICATION figure, at the branch's last commit before this entry**
 
-Each row names its command and each command is run. **Do not carry a figure forward from an earlier entry or from this plan** — the probe figures above were measured at `7c29b23` against a tree that had no derives.
+Each row names its command and each command is run. **Do not carry a figure forward from an earlier entry or from this plan** — the probe figures above were measured at `c16deb9` against a tree that had no derives.
 
 ```
 <n>   commits                     git rev-list --count <merge-base>..<head>

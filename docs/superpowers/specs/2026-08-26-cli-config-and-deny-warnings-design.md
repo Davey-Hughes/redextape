@@ -19,7 +19,7 @@ tracks separately" (§7). This slice is that question being answered. The consum
 wants warnings fatal has no way to say so, and saying it on every command line is what a config file
 exists to stop.
 
-## §1 The tree as it stands — verified 2026-08-26 at `2f81985`
+## §1 The tree as it stands — verified 2026-08-26 at `d464355`
 
 1. **`redextape-cli` has four subcommands and 61 lines of `clap` surface.** `cli.rs` is declarations
    only; every decision lives in a command module. `main.rs` does dispatch and exit-code mapping and

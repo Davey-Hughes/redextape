@@ -7,7 +7,7 @@ slice takes the last of them:
 > byte-identical, and `until` exists in six distinct bodies across 22 files — which is a tree-wide
 > cleanup deliberately kept out of an accessibility fix.
 
-Every figure below was measured at `7258986` with the command named beside it. **Two of the filing's
+Every figure below was measured at `fe47cc7` with the command named beside it. **Two of the filing's
 own numbers are corrected here**: `until` has **seven** distinct bodies across **23** files, not six
 across 22. The filing counted only `async function until` declarations; `two-lambda-panes.test.ts`
 spells it `const until = async (p: () => boolean, ms = 5000) =>` and was missed by that pattern. The
@@ -368,7 +368,7 @@ Every wait in the tier is then bounded by one number, declared in one place, pro
 smaller of the two harness bounds — so the named condition wins the race in an `it` and in a hook.
 
 **It is red on today's tree — checked — and predicted green after the change.** Run against
-`7258986` it flags all 18 call sites in 7 files, which is verified: that is the tree as it stands. The
+`fe47cc7` it flags all 18 call sites in 7 files, which is verified: that is the tree as it stands. The
 green half is a prediction, not a measurement, because no post-change tree exists yet; it follows from
 the change removing all 23 declarations and all 18 arguments and leaving one `10_000` default, and §7
 lists it as a gate to run rather than a fact already established. A gate that could not go red before
@@ -421,10 +421,10 @@ Every figure re-run at the head being pushed, not at the head it was written aga
 | gate | expected | command |
 |---|---|---|
 | browser tier | 273 passed, 46 files | `pnpm run test:browser` |
-| node tier | 421 passed, 26 files (verified at `7258986`) | `pnpm run test:node` |
+| node tier | 421 passed, 26 files (verified at `fe47cc7`) | `pnpm run test:node` |
 | types | exit 0 | `pnpm run typecheck` |
 | lint/format | exit 0 | `pnpm exec biome ci .` |
-| the new gate | passes on the branch, and flags 18 sites when run against `7258986` | `pnpm run test:node` |
+| the new gate | passes on the branch, and flags 18 sites when run against `fe47cc7` | `pnpm run test:node` |
 
 **Three sabotages, all run and all recorded even if one does not fire:**
 

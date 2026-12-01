@@ -8,7 +8,7 @@ actually is) and §4 (why the commit order is not free). Everything else is book
 
 ## §0 The measurement, and the correction it forced
 
-`cargo clippy --workspace --all-targets -- -W clippy::pedantic` at `32e0f79` reports **1003**
+`cargo clippy --workspace --all-targets -- -W clippy::pedantic` at `b4f2089` reports **1003**
 warnings. That figure was the basis of a first estimate of "~750 in `src/`", and **it was wrong** —
 it split production from test code by file path, which counts the 54 inline `#[cfg(test)]` modules
 living inside `src/` as production.

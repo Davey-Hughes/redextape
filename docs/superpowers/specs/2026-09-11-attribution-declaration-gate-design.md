@@ -112,7 +112,7 @@ no `--self-test`, the two older trees in `git worktree` checkouts:
 
 | tree | rule | sites | range | mean |
 | --- | --- | ---: | --- | ---: |
-| `55750f8` (branch point) | presence | 499 | 2,679-2,830 ms | 2,778 ms |
+| `1e692ba` (branch point) | presence | 499 | 2,679-2,830 ms | 2,778 ms |
 | `e7da0a1` (last presence-rule commit) | presence | 471 | 2,637-2,680 ms | 2,662 ms |
 | HEAD | declaration | 471 | 2,679-2,796 ms | 2,765 ms |
 

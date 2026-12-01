@@ -3,7 +3,7 @@
 **Status:** design. Follow-up to Plan 5c (`2026-08-10-plan5c-dual-focus-design.md`), which
 built the provenance tag and the running focus but tagged only the functional lowering path.
 
-**Line numbers below are as of `8a017a5` and are given sparingly.** Symbol names are the durable
+**Line numbers below are as of `18ea754` and are given sparingly.** Symbol names are the durable
 reference; every pointer in this repo's specs rots as later slices move code, which was verified rather
 than assumed — five merged specs carry pointers that the 5c branch alone invalidated. Prefer the symbol.
 

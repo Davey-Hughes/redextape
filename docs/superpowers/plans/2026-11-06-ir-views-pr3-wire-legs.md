@@ -19,7 +19,7 @@ session worker that is the §7.2 base point for both halves.
 **Tech Stack:** Rust 2024, serde, ts-rs, wasm-bindgen, serde-wasm-bindgen, cargo-nextest; TypeScript, vitest (node
 and browser projects, Chromium), pnpm, Biome.
 
-`$W` is the worktree `~/temp/redextape-ir-wire-legs` (branch `ir-wire-legs`, from `783af0e`); `$R` is the lane record
+`$W` is the worktree `~/temp/redextape-ir-wire-legs` (branch `ir-wire-legs`, from `a4d5083`); `$R` is the lane record
 `~/temp/redextape-ir-wire-legs-record`.
 
 ## Order
@@ -48,12 +48,12 @@ The user's decision (2026-11-06, Q1 below; not to be re-asked):
   crate's entry. R7's move check stays byte-identical (its commit 1). Trimming the moved docs' history goes to a later
   comment pass, which Z4 lists as not closed.
 
-Drafted 2026-11-06 against `783af0e` in `$W`. Every fact below marked "checked" was read with grep/sed or measured at
-`783af0e` while drafting; the rest is a design the implementer derives against the code.
+Drafted 2026-11-06 against `a4d5083` in `$W`. Every fact below marked "checked" was read with grep/sed or measured at
+`a4d5083` while drafting; the rest is a design the implementer derives against the code.
 
 ## Global constraints (Rust)
 
-- Work only in `~/temp/redextape-ir-wire-legs` (branch `ir-wire-legs`, from `783af0e`). Never edit or build in
+- Work only in `~/temp/redextape-ir-wire-legs` (branch `ir-wire-legs`, from `a4d5083`). Never edit or build in
   `/home/davey/projects/redextape` (it serves a dev server). `CARGO_TARGET_DIR=$HOME/.cache/redextape-ir-wire-legs-target`;
   `LLVM_SYS_231_PREFIX=/usr` for any `--features llvm` run; the cargo registry is `~/.local/share/cargo`. A scratch
   worktree (R9) gets its own `CARGO_TARGET_DIR`, never this one.
@@ -76,10 +76,10 @@ Drafted 2026-11-06 against `783af0e` in `$W`. Every fact below marked "checked" 
   crates already in `Cargo.lock`. `bash scripts/check-licences.sh` exits 0 after R7 and R8 (path crates are skipped
   by `web/scripts/licences.ts`, and no third-party crate enters the wasm build's tree).
 - The generated TypeScript does not change. **One baseline:** W0's fresh copy `$R/bindings-783af0e/` (regenerated at
-  `783af0e`, 29 files; web Global constraints). After every Rust commit, `bash scripts/build-web-bindings.sh` (what
+  `a4d5083`, 29 files; web Global constraints). After every Rust commit, `bash scripts/build-web-bindings.sh` (what
   `pnpm run build:bindings` runs) writes 29 files into `web/bindings/` that are byte-identical to that copy, with one
   exception: R7's doc-word commit (its commit 2) and every commit after it carry that commit's JSDoc-only difference,
-  saved as `$R/bindings-r7.diff` (check given in R7). R8 adds no difference (checked at `783af0e`): it moves functions,
+  saved as `$R/bindings-r7.diff` (check given in R7). R8 adds no difference (checked at `a4d5083`): it moves functions,
   which ts-rs does not export, and no doc on a `TS`-derived type in core or wasm names any of the six. One such doc,
   `RxmWord`'s in `viewmodel.rs`, says `serde-wasm-bindgen` is "the serializer `redextape-wasm` puts every frame
   through". That stays true after R8, because the wasm crate still calls it, through the wire crate's `to_value`, so R8
@@ -91,7 +91,7 @@ Drafted 2026-11-06 against `783af0e` in `$W`. Every fact below marked "checked" 
 
 ---
 
-## Facts verified at `783af0e` (Rust half)
+## Facts verified at `a4d5083` (Rust half)
 
 Measured 2026-11-06 on the x86-64 development machine in the worktree, with the target dir above. Nothing was left
 in the worktree: the bindings were written to a scratch directory, and the `crates/*/bindings/` that the `--features
@@ -178,7 +178,7 @@ hand sets `TS_RS_EXPORT_DIR=$PWD/web/bindings`, as `check-all.sh` does, or remov
   run cargo: set `CARGO_TARGET_DIR=$HOME/.cache/redextape-ir-wire-legs-target` and run them under
   `flock ~/temp/redextape-heavy.lock`. Before any browser run, rebuild `pkg/` if `git log -1 --format=%H -- crates/`
   names a commit newer than the last build (record the SHA built in the task's log line): a stale `pkg/` tests the
-  wrong wasm. At `783af0e` the worktree has no `pkg/` or `pkg-lsp/` (checked), so `tsc` reports 17 TS2307 errors, all
+  wrong wasm. At `a4d5083` the worktree has no `pkg/` or `pkg-lsp/` (checked), so `tsc` reports 17 TS2307 errors, all
   "Cannot find module" for those two, and the node project fails 5 tests in `licences-scan.test.ts` and
   `wasm-vocabulary.test.ts` for the same reason (checked). Build both first.
 - Browser runs: `flock ~/temp/redextape-browser.lock env VITEST_MAX_WORKERS=6 pnpm exec vitest run --project browser
@@ -198,7 +198,7 @@ hand sets `TS_RS_EXPORT_DIR=$PWD/web/bindings`, as `check-all.sh` does, or remov
   twin") and keeps one statement of the why at the table; it never raises the budget for this. `web/tests` is 0.2575
   against 0.2641, more than the guard's 0.0050 below, so a commit that leaves fewer comment lines in `web/tests` than the
   base has fails the guard until `scripts/comment-budget.json` takes the share it prints, in that commit. Run
-  `node scripts/check-comments.mjs --base 783af0e` before each commit; the pre-commit hook runs it too.
+  `node scripts/check-comments.mjs --base a4d5083` before each commit; the pre-commit hook runs it too.
 - Comments hold the why only, `/** */` for TypeScript docs, a block at most 8 lines of text, no `file:line` in tracked
   source. A comment that names a symbol this branch deletes is rewritten or removed in the same commit.
 - **Deleted-symbol sweep, every task:** list each exported or module-level name the task deleted or renamed
@@ -224,7 +224,7 @@ hand sets `TS_RS_EXPORT_DIR=$PWD/web/bindings`, as `check-all.sh` does, or remov
 - The Rust half keeps every ts-rs binding name and path and every wasm-bindgen export the web calls (`compile`,
   `lambdaScratchAt`, `tmScratch`, `rxmScratch`, `tapeNames`, and the `Session` and scratch-handle methods listed in
   `session-worker.ts`'s `Session`, `LambdaScratchHandle`, `TmScratchHandle`, `TmValueRunHandle`, `RxmScratchHandle`).
-- **One bindings baseline, built fresh.** W0 regenerates `web/bindings/` at `783af0e` and copies it to
+- **One bindings baseline, built fresh.** W0 regenerates `web/bindings/` at `a4d5083` and copies it to
   `$R/bindings-783af0e/` (W0's last step). It never copies what is already on disk: the worktree has had a
   `web/bindings/` since a drafting probe, so its age and source are unknown. R7 and Z3 compare against that one copy.
   After any Rust commit, `bash scripts/build-web-bindings.sh && diff -r $R/bindings-783af0e web/bindings` (run from `$W`)
@@ -348,7 +348,7 @@ if '--list' in sys.argv:
         print(f'  {f}: {len(fams)}: ' + ' '.join(fams))
 ```
 
-**Baseline at `783af0e`, measured while drafting (no `pkg/`):** T: 97 error lines against 17, 78 new sites, 46 in
+**Baseline at `a4d5083`, measured while drafting (no `pkg/`):** T: 97 error lines against 17, 78 new sites, 46 in
 `web/src` in 15 files and 32 in `web/tests` in 7 files. The `src` sites carry 48 errors: 19 TS2741 (a
 `Record<Leg|PaneKind, …>` literal missing the new key, 7 of them `examples.ts`' per-example outcomes), 10 TS2345
 (`unhandled` arms), 4 TS2366 (a returning `switch` missing an arm), and 10 TS2536 and 5 TS7053 (a type indexed by `Leg`
@@ -366,7 +366,7 @@ rings in its own `affordability-*-worker.ts` workers and reads memory, not time;
 `examples.test.ts` drive the real `session-worker.ts` but time nothing. The probe lands before any code task of either
 half, so that its commit is the §7.2 base for both.
 
-**Why it times stepping too (traced at `783af0e`).** Code that W6 and W7 change runs on every step. A step's handler
+**Why it times stepping too (traced at `a4d5083`).** Code that W6 and W7 change runs on every step. A step's handler
 in `transport.ts` (`events(slot)`'s `back`, `forward`, `toNewest`) moves the history, then calls `draw()`
 synchronously. `player.ts`'s `tick` calls `deps.draw()` once per animation frame in which ▶'s playback moved a step.
 On every call, the closure `draw.ts`'s `createDraw` returns does two things:
@@ -382,7 +382,7 @@ steps. `SessionEntry` seeding is not a per-step path: rebind, reseed, retire and
 none of them on a step.
 
 **W0 touches no Rust** (its Files below are `web/` only, and `web/bindings/` is gitignored, checked: `.gitignore`'s
-`/web/bindings/`). So W0's commit and `783af0e` build the same Rust, and R9's base (`783af0e`) and Z2's base (W0's
+`/web/bindings/`). So W0's commit and `a4d5083` build the same Rust, and R9's base (`a4d5083`) and Z2's base (W0's
 commit) are one base for every Rust figure. The last step below checks this.
 
 **Files:** Create `web/tests/browser/record-cost.test.ts`. Modify `web/vite.config.ts` (`PROBE_FILES` gains it),
@@ -426,12 +426,12 @@ not reach the vitest log), one per figure, in the line format `rxm-copy-cost.tes
 - [ ] Run it 3 times under the browser lock (`pnpm run test:probe:record`); record the medians and spreads in
   `$R/w0-probe.md`.
 - [ ] Baselines, recorded in `$R/progress.md`: the leg count (both scripts, `$R/leg-count/base/`); `tsc` (0 errors once
-  `pkg/` is built); the full node project (71 files, 1,453 tests at `783af0e`, checked, with 5 failing until `pkg/` and
+  `pkg/` is built); the full node project (71 files, 1,453 tests at `a4d5083`, checked, with 5 failing until `pkg/` and
   `pkg-lsp/` exist); the whole browser project's files and tests; `pnpm run test:coverage` under both locks, its four
   figures against the floors 95 / 89 / 97 / 97 (statements / branches / functions / lines, `vite.config.ts`'s
   `thresholds`; #166's gate read 286 files, 3,069 tests, 97.65 / 92.39 / 98.43 / 98.94).
 - [ ] **The one bindings baseline, regenerated.** Do this before any R task, from `$W` while its Rust is still
-  `783af0e`'s.
+  `a4d5083`'s.
   1. `[[ ! -e $R/bindings-783af0e ]]` (refuse to overwrite); `mkdir -p $R/logs` (absent at drafting).
   2. `flock ~/temp/redextape-heavy.lock env CARGO_TARGET_DIR=$HOME/.cache/redextape-ir-wire-legs-target bash
      scripts/build-web-bindings.sh >| $R/logs/w0-bindings.log 2>&1`, exit 0. The script builds a whole new tree and
@@ -443,7 +443,7 @@ not reach the vitest log), one per figure, in the line format `rxm-copy-cost.tes
   browser project's default set. The probe has 6 `it`s (a to f), plus one for each optional copy case taken (the log
   line says which). The node and browser counts recorded above are the base every later task adds to.
 - [ ] Commit `web: a probe that times recording through the session worker (§7.2 base point)`. Then check that W0
-  touched no Rust: `git diff --quiet 783af0e HEAD -- crates Cargo.toml Cargo.lock rust-toolchain.toml` exits 0.
+  touched no Rust: `git diff --quiet a4d5083 HEAD -- crates Cargo.toml Cargo.lock rust-toolchain.toml` exits 0.
 
 ## Task R1: serde for the rxm `Program` (core)
 
@@ -679,7 +679,7 @@ fn parse_copy<P>(src: &str, ceiling: &Ceiling, parse: impl FnOnce(&str) -> (Opti
 ReductionStatus, ValueRun}`, unchanged in shape and derives. TypeScript names and paths unchanged: the web half
 needs nothing.
 
-- [ ] Before any edit: the baseline is W0's `$R/bindings-783af0e/` (one copy, regenerated fresh at `783af0e`; R7 takes
+- [ ] Before any edit: the baseline is W0's `$R/bindings-783af0e/` (one copy, regenerated fresh at `a4d5083`; R7 takes
   none of its own). Run `(cd $R/bindings-783af0e && sha256sum -c --quiet ../bindings-783af0e.sha256)`, which exits 0.
   Then `bash scripts/build-web-bindings.sh && diff -r $R/bindings-783af0e web/bindings` prints nothing: R1-R6 changed no
   binding.
@@ -694,7 +694,7 @@ needs nothing.
   bindings, so it must land in that commit and in no later one. `RxmCap`'s doc in `trace/rxm_cursor.rs` is one: it
   says `redextape-wasm` "reports how a leg's run stands in its own `RunStatus`", and it is in `RxmCap.ts`, checked.
   `git grep -n -E 'redextape[-_]wasm' -- crates scripts .gitignore .forgejo` and read each hit that says the
-  wasm crate declares TS types or holds `ts_bindings.rs` (at `783af0e`: core `tests/ts_bindings.rs` 68-77,
+  wasm crate declares TS types or holds `ts_bindings.rs` (at `a4d5083`: core `tests/ts_bindings.rs` 68-77,
   `redextape-test-support` `Cargo.toml` 30, `src/lib.rs` 34, `src/ts_derive_scan.rs` 5 and 1219, `redextape-lsp-wasm`
   `Cargo.toml` 25 and `src/lib.rs` 5, core `trace/rxm_cursor.rs` 36); reword each that went false.
   `git grep -n 'pub use session::'` → 0 hits.
@@ -774,7 +774,7 @@ export const LEG_FRAME_BYTES: { readonly [K in Leg]: (frame: LegFrame[K]) => num
 that. `RecordLeg<H, F>` becomes `RecordLeg<K extends Leg, H>` with frames `LegFrame[K]`; `recordLeg` posts `{ kind:
 'frames', leg: leg.leg, gen, epoch, frames, done }`.
 
-- [ ] No transfer list is added. At `783af0e` no frames reply carries one (checked: `ctx.postMessage` transfers only for
+- [ ] No transfer list is added. At `a4d5083` no frames reply carries one (checked: `ctx.postMessage` transfers only for
   `compiled`, the link index's eleven buffers, and `lambda-tree`); a λ frame's spans byte string is cloned, and stays
   so. Each leg's encoding is its frame type and its byte function; both are unchanged.
 - [ ] `replies.ts`: one helper `<K extends Leg>(session, reply: FramesReply<K>)` calls the existing `pushFrames` with
@@ -788,7 +788,7 @@ that. `RecordLeg<H, F>` becomes `RecordLeg<K extends Leg, H>` with frames `LegFr
 - [ ] Sabotage: swap `rxm` and `tm` in `LEG_FRAME_BYTES` (each through a cast). Expect a node or browser case that
   checks a history's charge to fail; if none does, add one to `replies.test.ts`'s describe: after one chunk per leg,
   `entry.legs[leg].hist`'s charged bytes equal `LEG_FRAME_BYTES[leg]` summed over the chunk's frames. Restore, `cmp`.
-- [ ] `node scripts/check-comments.mjs --base 783af0e`; the deleted `reply` members took code lines only.
+- [ ] `node scripts/check-comments.mjs --base a4d5083`; the deleted `reply` members took code lines only.
 - [ ] **Adds** 0 browser cases, and 0 node cases, or 1 if the sabotage finds no case and the `replies.test.ts` case
   above is added. Expected node count: W0's, or W0's + 1. The log line says which.
 - [ ] Commit `web: one frames reply carrying its leg, and one frame-bytes table`.
@@ -1197,9 +1197,9 @@ T and N sites left and names each one's reason against this list.
 ## Task R9: §7.2 compile time and the wasm module's size
 
 Run by the controller or one dispatch that does nothing else, in the same quiet-machine hold as the web half's §7.2
-browser round (the controller asks the other sessions for a hold first). Base = `783af0e`; final = the branch head.
+browser round (the controller asks the other sessions for a hold first). Base = `a4d5083`; final = the branch head.
 **R9's base and Z2's base are one base for the Rust figures.** Z2's base is W0's commit, and W0 touches no Rust.
-Before the round, re-run W0's check: `git diff --quiet 783af0e <W0's SHA> -- crates Cargo.toml Cargo.lock
+Before the round, re-run W0's check: `git diff --quiet a4d5083 <W0's SHA> -- crates Cargo.toml Cargo.lock
 rust-toolchain.toml` exits 0. Any change there means stop and report.
 Each side in a scratch worktree (`git worktree add --detach ~/temp/redextape-ir-wire-legs-ct-<side> <sha>`) with its
 own `CARGO_TARGET_DIR=$HOME/.cache/redextape-ir-wire-legs-ct-<side>-target`; scripts and logs in
@@ -1275,7 +1275,7 @@ own `CARGO_TARGET_DIR=$HOME/.cache/redextape-ir-wire-legs-ct-<side>-target`; scr
 
 Run by the controller or one dispatch that does nothing else, on a quiet machine, with the user's word on timing (#166's
 D5). Base = W0's commit (the probe present, no code task of either half); final = the last code commit. W0 touches no
-Rust (checked in W0's last step and again in R9), so for every Rust figure this base is R9's base, `783af0e`: the two
+Rust (checked in W0's last step and again in R9), so for every Rust figure this base is R9's base, `a4d5083`: the two
 rounds share one base for the Rust half. Each side in its
 own scratch worktree (`~/temp/redextape-ir-wire-legs-s72-{base,final}`) with its own `CARGO_TARGET_DIR`
 (`~/.cache/redextape-ir-wire-legs-s72-{base,final}-target`); scripts, rounds and logs in `$R/s72/`.
@@ -1325,7 +1325,7 @@ own scratch worktree (`~/temp/redextape-ir-wire-legs-s72-{base,final}`) with its
   its exit status:
   `scripts/check-all.sh --no-browser` (with `LLVM_SYS_231_PREFIX=/usr`); `scripts/check-all.sh --browser-only`;
   `cargo llvm-cov nextest --workspace --fail-under-lines 90`; `scripts/check-slow.sh`; the eight scans as #166's
-  VERIFICATION runs them, `--self-test` then alone; `node scripts/check-comments.mjs --self-test`, then `--base 783af0e`
+  VERIFICATION runs them, `--self-test` then alone; `node scripts/check-comments.mjs --self-test`, then `--base a4d5083`
   (the merge base with `origin/main`); `scripts/check-licences.sh --self-test`, then alone, from `web/`; `pnpm install
   --frozen-lockfile`, `build:wasm`, `build:lsp-wasm`, `build:bindings`, `biome ci --error-on-warnings`, `typecheck`;
   `pnpm run test:coverage`, its four figures against the floors 95 / 89 / 97 / 97 and against W0's figures, none lower
@@ -1343,13 +1343,13 @@ own scratch worktree (`~/temp/redextape-ir-wire-legs-s72-{base,final}`) with its
 
      | Crate | Default | Features (count) | From |
      |---|---|---|---|
-     | `redextape-core` | 1319 | `serde` 1327, `ts` 1351 | R1: 1319, 1325, 1349 at `783af0e`, + 2 serde-gated |
+     | `redextape-core` | 1319 | `serde` 1327, `ts` 1351 | R1: 1319, 1325, 1349 at `a4d5083`, + 2 serde-gated |
      | `redextape-wasm` | 128 | `probe-no-tm-scratch-ceiling` 127, `probe-rxm-copy` 128; its `ts` feature is gone | R4 + 1, R8 − 1 |
      | `redextape-wire` | 1 | `ts` 12 | R7, R8 |
      | `redextape-native` | 75 | `llvm` 117, with `LLVM_SYS_231_PREFIX=/usr` | unchanged |
 
      Any other figure is a finding. Report it with the task whose figure it contradicts.
-  3. **`scripts/check-all.sh --list`** prints 37 rows (36 at `783af0e`, checked). Four of them name `redextape-wire`:
+  3. **`scripts/check-all.sh --list`** prints 37 rows (36 at `a4d5083`, checked). Four of them name `redextape-wire`:
      `base|clippy|-p redextape-wire --features ts --all-targets`, `base|test|-p redextape-wire --features ts`,
      `base|wasm|-p redextape-wire --lib` and `base|wasm|-p redextape-wire --lib --features ts`. None reads `-p
      redextape-wasm --features ts`. In the `check-all.sh --no-browser` log above, each of the four wire rows ran and

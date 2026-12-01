@@ -19,7 +19,7 @@ Three legs, and they do not cost the same:
 | leg | what exists today | verdict |
 | --- | --- | --- |
 | source → node | `SourceMap::node_to_source: NodeId → Span` | invert it; small |
-| node → TM | `SourceMap::node_to_tm: NodeId → Vec<StateId>`, shipped 2026-07-30 (`9fbd911`) and consumed by **nothing but its own coverage tests** since | 5a-ii's table is the surface; small |
+| node → TM | `SourceMap::node_to_tm: NodeId → Vec<StateId>`, shipped 2026-07-30 (`8247612`) and consumed by **nothing but its own coverage tests** since | 5a-ii's table is the surface; small |
 | node → λ | `SourceMap::node_to_lambda: NodeId → Path` | **not small** |
 
 The λ leg has two independent problems, and both were already written down in the tree before this

@@ -7,33 +7,33 @@ brainstorm that followed he answered eight questions (Q1-Q8, §2) and approved f
 Together they make the recording an implementation detail: the step bar steps, plays and runs, and the worker keeps
 recording ahead of the play head on its own.
 
-Code facts were read at `1b2f0cb` (#162), which `origin/main` was when fetched on 2026-11-03. The step-focus branch, not
-merged, was read at `940295c`. Step-focus merged as #163 (`ec4f11a`), and PR A's plan re-read what PR A touches there:
-`git diff --stat 1b2f0cb ec4f11a -- crates web/src web/help.html` names six files, of which PR A touches
-`web/src/controls.ts` and `web/src/step-controls.ts`, and the line references into those two below are `ec4f11a`'s. "The
+Code facts were read at `a9ee98b` (#162), which `origin/main` was when fetched on 2026-11-03. The step-focus branch, not
+merged, was read at `940295c`. Step-focus merged as #163 (`3953d49`), and PR A's plan re-read what PR A touches there:
+`git diff --stat a9ee98b 3953d49 -- crates web/src web/help.html` names six files, of which PR A touches
+`web/src/controls.ts` and `web/src/step-controls.ts`, and the line references into those two below are `3953d49`'s. "The
 record" is `~/temp/redextape-history-restart-record/`: its `progress.md` holds the user's answers and approvals,
 `facts.md` the read-only fact-finding, `probes/` the node probes and `logs/` their output. The probes load the wasm
-package built from `1b2f0cb` (`wasm-pack build ../crates/redextape-wasm --release --target web`, run from `web/`) and
+package built from `a9ee98b` (`wasm-pack build ../crates/redextape-wasm --release --target web`, run from `web/`) and
 drive its `Session` the way the worker's record loop does (§8.1).
 
-On 2026-11-24, before PR B's plan, the spec was brought up to date with `origin/main` at `2a96b84` (§13): PR A had
+On 2026-11-24, before PR B's plan, the spec was brought up to date with `origin/main` at `002403b` (§13): PR A had
 merged as #165, the clif leg had come with #189 and #190, and copies had gone with #196. The line references the
 record's `drift-pr-b.md` named were re-read there and corrected, the passages about copies were deleted or rewritten,
 and the choices the clif leg and the merged code left open are designer's calls 15 to 25 (§11). §8.1's setup and figures
-are still `1b2f0cb`'s; §3's cursors' ingredients, §9's PR A paragraph and §10's item 5 keep an older commit's line
+are still `a9ee98b`'s; §3's cursors' ingredients, §9's PR A paragraph and §10's item 5 keep an older commit's line
 references, as each says.
 
-On 2026-11-25 PR B's measurements, taken at `2a96b84`, were written in as §8.2, and what the controller decided on them
+On 2026-11-25 PR B's measurements, taken at `002403b`, were written in as §8.2, and what the controller decided on them
 as designer's calls 26 to 28 and call 16's outcome (§11), which were told to the user (§13). PR B built calls 26 to 28
 on his "1 one pr" of 2026-11-25, given after the plan carrying them was put to him; his read of them is still to come.
-The code references in the passages they changed are `2a96b84`'s too.
+The code references in the passages they changed are `002403b`'s too.
 
 On 2026-11-27, once PR B was built, the passages its build changed were brought into line with the branch's code at
 `3f29e98` (`0bfca10` before the branch was rebased onto `main`; the record's `rebase-map-pr-b.txt` maps every SHA the
 rebase replaced) (§13): the clif leg on a Stage tab not selected, the step line's tails before a leg has started, the
 cap raised outside a run, the head reported from a frames reply, the page's `running`, the turns, the links, and a clif
 stepper that throws. Code those passages name for the first time is named by file and function rather than by line; the
-line references they keep are `2a96b84`'s. Fix (d) and the whole-branch review's fix wave changed passages after that,
+line references they keep are `002403b`'s. Fix (d) and the whole-branch review's fix wave changed passages after that,
 to agree with the code at `0853233` (§13).
 
 ## §1 The goal, in the user's words
@@ -118,10 +118,10 @@ call 24 in it ("approved", 2026-11-24/25).
 
 ## §3 What exists
 
-What existed before PR A, read at `1b2f0cb` and `ec4f11a`. Each bullet but the cursors' ingredients was re-read at
-`2a96b84` on 2026-11-24 and says what changed since.
+What existed before PR A, read at `a9ee98b` and `3953d49`. Each bullet but the cursors' ingredients was re-read at
+`002403b` on 2026-11-24 and says what changed since.
 
-- **↺** was `restart: () => { taken(slot).hist.seek(0); draw() }` at `ec4f11a`. `History.seek` clamps to the oldest
+- **↺** was `restart: () => { taken(slot).hist.seek(0); draw() }` at `3953d49`. `History.seek` clamps to the oldest
   kept frame (`web/src/history.ts:119-123`), so after an eviction ↺ went to the oldest kept step, never to step 0, and
   its name was `back to the oldest kept step`. PR A (#165) named it `back to step 0` (`web/src/step-controls.ts:58-61`):
   `restart` (`web/src/transport.ts:158-169`) seeks with `History.toStart` (`history.ts:125-132`) while step 0 is
@@ -146,7 +146,7 @@ What existed before PR A, read at `1b2f0cb` and `ec4f11a`. Each bullet but the c
   (`record-loop.ts:153-154`).
 - **Links** continue a leg towards its position on each `result`, one leg at a time, at most
   `MAX_LINK_CONTINUES = 10` times per leg per open (`web/src/share-positions.ts:24-25`, `#result` at `:237-254`).
-- **The cursors' ingredients**, as read at `1b2f0cb` for §5.4, which PR A built on them (`Session::rewind_lambda`,
+- **The cursors' ingredients**, as read at `a9ee98b` for §5.4, which PR A built on them (`Session::rewind_lambda`,
   `rewind_tm` and `rewind_rxm`, `crates/redextape-wasm/src/session.rs:827`, `:985`, `:1072`). TM: `tm_leg_at` builds
   `TmCursor::new(machine, init, caps)` from an `Rc<Machine>` (`crates/redextape-wasm/src/session.rs:457-470`), and
   `TmCursor::machine` returns `&Machine`, not the `Rc` (`crates/redextape-core/src/trace.rs:321`). rxm: `RxmLeg::run`
@@ -154,7 +154,7 @@ What existed before PR A, read at `1b2f0cb` and `ec4f11a`. Each bullet but the c
   `LambdaLeg::new` pairs a `LambdaCursor` with `LambdaCheckpoints`, which keeps the step-0 cursor as its first entry
   (`session.rs:636-640`; `trace.rs:200-211`); `LambdaCheckpoints::at` lifts the clone's cap to `u64::MAX`
   (`trace.rs:233-244`).
-- **Step-focus** (#163, `ec4f11a`) added `ControlState.recording`, `v.length > 0 && v.done === null &&
+- **Step-focus** (#163, `3953d49`) added `ControlState.recording`, `v.length > 0 && v.done === null &&
   !v.awaitingRun` (`web/src/controls.ts`, `controlState`), and a waiting rule in `web/src/step-controls.ts`'s
   `update`: a focused ▶ or ⏭ that a recording turns off waits as `aria-disabled` (`const waits = !live && held.waits
   && c.recording`, `step-controls.ts:188`), and `[continue]` going away as its recording starts hands the focus to ▶
@@ -381,7 +381,7 @@ On the example the high mark and a frame are 8,388,608 bytes and about 368 more 
 - **High mark: `LOOKAHEAD_HIGH = HISTORY_BYTES / 4`** (8 MiB of charge).
 - **Low mark: `LOOKAHEAD_LOW = HISTORY_BYTES / 8`** (4 MiB of charge).
 
-On the example those are, from the measured charge per quarter window (§8.1, and the same at `2a96b84`, §8.2): TM,
+On the example those are, from the measured charge per quarter window (§8.1, and the same at `002403b`, §8.2): TM,
 22,800 steps high and about 11,400 low, which ⏵ at 5,000 steps/s takes 4.6 s and 2.3 s to play; rxm, 14,150 and about
 7,070, or 2.8 s and 1.4 s; λ on `fact-12`, about 355 and 177, or 0.07 s and 0.035 s. clif, at 2,809.6 to 2,820.0 bytes a
 step on the example, has 2,975 to 2,986 and about 1,490, or 0.60 s and 0.30 s (§8.2, M3; §11, call 19).
@@ -390,7 +390,7 @@ step on the example, has 2,975 to 2,986 and about 1,490, or 0.60 s and 0.30 s (�
 take longer to reach the page than the low mark takes to play. That delay is at most one animation frame for the
 `head` (the player clamps a frame to `MAX_FRAME_MS`, 100 ms, `player.ts`), one chunk of whatever leg the worker is
 recording, one chunk of this leg, and the reply's transit, which is not measured. From the longest chunks measured
-at `1b2f0cb` (§8.1), the delay without transit:
+at `a9ee98b` (§8.1), the delay without transit:
 
 | case | longest chunks | delay, at most | steps ⏵ plays meanwhile |
 | --- | --- | --- | --- |
@@ -399,7 +399,7 @@ at `1b2f0cb` (§8.1), the delay without transit:
 | full speed, with a λ chunk of `fact-12` by step 2,835 | 140.6 ms λ | 245.8 ms | 1,229 |
 | `CPUQuota=25%`, with that λ chunk | 883.8 ms λ | 1,072.2 ms | 5,361 |
 
-Measured again at `2a96b84` with the clif leg (§8.2, M4), from the longer of two runs' longest chunks; in brackets,
+Measured again at `002403b` with the clif leg (§8.2, M4), from the longer of two runs' longest chunks; in brackets,
 §8.1's longer λ chunk, or run 2's shorter clif chunk:
 
 | case | longest chunks | delay, at most | steps ⏵ plays meanwhile |
@@ -420,7 +420,7 @@ TM's low marks, 9,420 steps and more, and rxm's 7,070 cover every case in both t
 figures. On `fact-12` the rxm and clif runs end inside their first fill, and no mark comes into play there.
 
 Once resumed, the worker gains on ⏵: alone, TM records at 236,011 to 324,367 steps/s and rxm at 95,434 to 102,855 at
-full speed, and at 28,527 to 45,973 and 11,775 to 23,290 under `CPUQuota=25%` (§8.1); at `2a96b84`, TM at 189,695 to
+full speed, and at 28,527 to 45,973 and 11,775 to 23,290 under `CPUQuota=25%` (§8.1); at `002403b`, TM at 189,695 to
 384,064 and rxm at 72,717 to 125,252, and at 25,878 to 102,118 and 17,609 to 28,278 (§8.2, M4). Both legs playing at
 5,000 steps/s at once take 7.4 % of the worker at full speed and 60 % of it at 25 %, from §8.1's slowest quarters
 (5,000/236,011 + 5,000/95,434, and 5,000/28,527 + 5,000/11,775). The gap between the marks sets how often the worker
@@ -488,16 +488,16 @@ by at most one chunk's growth, or passes the mark by that much where the mark is
 
 **Why it reads the memory, against a mark.** Wasm memory never shrinks. A rewind frees the term and the checkpoints
 after step 0 into the allocator, but `byteLength` stays where it was, so a limit read from the memory alone would stop
-the rewound leg at its first chunk once the memory is over, and ↺ would not recover. Measured at `1b2f0cb` (§8.1): after
+the rewound leg at its first chunk once the memory is over, and ↺ would not recover. Measured at `a9ee98b` (§8.1): after
 the λ leg of `fact-12` reached 957.6 MiB at step 2,311,000, a fresh session in the same instance recorded the same
 2,311,000 steps again without growing the memory by a byte. So a rewound leg reaches the step it stopped at before its
 worker's memory grows again, and its mark lets it: once the memory is over the limit, the λ leg records on only as far
 as memory the worker already holds lets it.
 
 **The measured growth, and where it went.** On `fact-12`, the repo's λ-heavy example, recorded as the worker records it,
-the λ leg's worker grew at `2a96b84` from 16.3 MiB at step 0 to 551.6 MiB at step 1,500,000, 374.2 bytes a step, rising
+the λ leg's worker grew at `002403b` from 16.3 MiB at step 0 to 551.6 MiB at step 1,500,000, 374.2 bytes a step, rising
 from 282 to 337 bytes a step by 50,000-step stretch before step 500,000 to 410 to 469 after step 1,000,000. It passed
-512 MiB at step 1,411,121, after 401.0 s of recording at 3,475 steps/s overall (§8.2, M2); at `1b2f0cb` the same growth
+512 MiB at step 1,411,121, after 401.0 s of recording at 3,475 steps/s overall (§8.2, M2); at `a9ee98b` the same growth
 went on to 957.6 MiB at step 2,311,000 (§8.1). Of the growth to step 1,500,000, 99.5 % was checkpoint retention (§8.2,
 M1): a build whose λ leg keeps only its step-0 checkpoint held 18.8 MiB at step 1,500,000 against 551.6 MiB, 1.8 bytes a
 step against 374.2, so the live term's own growth was 2.6 MiB, all of it in the first 50,000 steps. Of the 532.8 MiB the
@@ -507,12 +507,12 @@ earlier ones do). With call 26 the worker keeps only those and the step-0 checkp
 the live term's size and does not reach the limit (measured to step 1,500,000 with a modelled page ring, 19.5 MiB
 against `pkg-nockpt`'s 18.8, §8.3, and not past it). So a λ leg plays and runs on as the other legs do, and the limit is
 a backstop. The reading covers the whole `Session` instance, so the TM and rxm legs count towards it: 21,889,024 bytes
-(20.9 MiB) with the instance's baseline on the example, at `1b2f0cb` (§8.1) and at `2a96b84` (§8.2, M4). A compile
+(20.9 MiB) with the instance's baseline on the example, at `a9ee98b` (§8.1) and at `002403b` (§8.2, M4). A compile
 counts too: compiling the example's loop with `n = 1000000` left the memory at 130,547,712 bytes at step 0, against
 21,889,024 with `n = 100000` (§8.2, M2), which the mark, taken when the leg starts, absorbs.
 
 **The worker forgets λ checkpoints the page can no longer use (§11, call 26).** `LambdaCheckpoints`
-(`crates/redextape-core/src/trace.rs:200` at `2a96b84`) keeps a whole `LambdaCursor` every `LAMBDA_CHECKPOINT_EVERY` =
+(`crates/redextape-core/src/trace.rs:200` at `002403b`) keeps a whole `LambdaCursor` every `LAMBDA_CHECKPOINT_EVERY` =
 256 steps (`crates/redextape-wasm/src/session.rs:446`), and each one's term shares nodes with its step's live term, so
 it keeps alive the nodes later steps replaced. Two things read them: ↺'s rewind, which reads the step-0 checkpoint
 (`LambdaCheckpoints::rewind`, `trace.rs:251`), and `LambdaCheckpoints::at` (`:233`), which serves a `lambda-tree`
@@ -529,7 +529,7 @@ hold the worker for about five minutes at M2's 3,475 steps/s (§8.2, M1): the pl
 
 **The clif stepper's memory is flat, so PR B adds no clif limit (§11, call 16).** The same worker loads `pkg-clif`, a
 second wasm module with a memory of its own (`session-worker.ts:140-144`), which the reading above does not see.
-Measured at `2a96b84` (§8.2, M3), it read 8,519,680 bytes before the compile and 8,585,216 once the stepper was built,
+Measured at `002403b` (§8.2, M3), it read 8,519,680 bytes before the compile and 8,585,216 once the stepper was built,
 and 8,585,216 at every 50,000-step sample to step 1,000,000 of the example and of its loop with `n = 1000000`, and at
 the end of `fact-12`'s whole 493-step run. From reading, a `ClifLeg` keeps no per-step history and grows only with the
 program's own stack and heap, which the input's caps bound (inferred). A deeply recursive clif program was not measured.
@@ -723,9 +723,9 @@ three have run: the clif probe this paragraph asked for (§8.2, M3), and these t
 
 ## §8 Measurements
 
-### §8.1 Measurements at `1b2f0cb`
+### §8.1 Measurements at `a9ee98b`
 
-**Setup.** Node v26.12.1, and the wasm package built from `1b2f0cb` with wasm-pack 0.15.0 (`--release --target
+**Setup.** Node v26.12.1, and the wasm package built from `a9ee98b` with wasm-pack 0.15.0 (`--release --target
 web`). Each command ran under `flock ~/temp/redextape-heavy.lock` on a shared machine, once; each figure is from one
 run. The probes import the worker's sizers and frame arguments from `web/src/protocol.ts` (node strips its types) and
 step `compile`'s `Session` as `recordLeg` does: the first frame, then chunks of `RECORD_CHUNK` frames, the allowance
@@ -794,14 +794,14 @@ the memory read 1,004,142,592 bytes at every sample and at the end, 763.9 s late
 old run where a rewind keeps the step-0 cursor, so this stands in for a rewind rather than measuring one; a real
 rewind was measured at `240c0e8` (§8.3): the rewound pass grew 0 bytes.
 
-### §8.2 Measurements at `2a96b84` (2026-11-25)
+### §8.2 Measurements at `002403b` (2026-11-25)
 
 Taken for PR B's plan between 23:09 and 23:26 PST on 2026-11-24 (2026-11-25 UTC). The record's `measure-pr-b.md` gives
 each figure with its reading; the logs named below are in the record's `logs/pr-b/` and the probes in its
 `probes/pr-b/`.
 
-**Setup.** Node v26.13.1 and wasm-pack 0.15.0, in a worktree at `b92ea24`, which is `2a96b84` and the spec commit, so
-the code is `2a96b84`'s. The release packages were built as `web/package.json`'s `build:wasm` and `build:clif-wasm`
+**Setup.** Node v26.13.1 and wasm-pack 0.15.0, in a worktree at `b92ea24`, which is `002403b` and the spec commit, so
+the code is `002403b`'s. The release packages were built as `web/package.json`'s `build:wasm` and `build:clif-wasm`
 build them: `wasm-pack build crates/redextape-wasm --release --target web --out-dir pkg`, and the same for
 `crates/redextape-clif-wasm` into `pkg-clif` (`build-wasm.log`, `build-clif-wasm.log`). One scratch build, `pkg-nockpt`
 (`build-wasm-nockpt.log`), sets `LAMBDA_CHECKPOINT_EVERY` (`crates/redextape-wasm/src/session.rs:446`) to `u64::MAX` in
@@ -875,7 +875,7 @@ ran 49,948 steps/s over the example's first 1,000,000 steps, where its run had n
 allowance a quarter, as §8.1's probe ran them, with the clif leg built from `session.clifInput()` as
 `session-worker.ts`'s `recordClif` builds it. Charges and steps a quarter are the same in both runs, and the same as
 §8.1's for TM, rxm and λ. After TM's and rxm's eight quarters on the example, `pkg`'s memory read 21,889,024 bytes, as
-at `1b2f0cb`.
+at `a9ee98b`.
 
 | program, leg | charge a step | steps a quarter | steps/s, full speed | longest chunk, full speed | steps/s, `CPUQuota=25%` | longest chunk, 25 % |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -929,10 +929,10 @@ measured).
 ## §9 The PR split (approved §4)
 
 Both PRs come after step-focus, since both change `step-controls.ts` and `controls.ts`, which it changed; it merged as
-#163 (`ec4f11a`).
+#163 (`3953d49`).
 
-**PR A: ↺ to step 0, with a per-leg rewind, on today's recording UI.** Small. *Merged as #165 (`18c5272`,
-2026-11-04); what follows is its part of the split as approved, with `ec4f11a`'s line references.*
+**PR A: ↺ to step 0, with a per-leg rewind, on today's recording UI.** Small. *Merged as #165 (`f18ff35`,
+2026-11-04); what follows is its part of the split as approved, with `3953d49`'s line references.*
 
 - The six wasm rewind methods and their Rust tests (§5.4, §7).
 - The `rewind` request and the `epoch` on frames replies and on `extend`; the worker's `rewind` arm, whose first fill
@@ -964,7 +964,7 @@ links (§5.6), head reporting and `History`'s following (§5.7), the step bar an
 (§4.3), the step-focus waiting rule (§4.4) and the held clif leg (§6), with their tests (§7), as §11's calls 15 to 28
 settle them. The clif stepper's memory was measured flat, so PR B gives the clif leg no limit (§5.5, call 16). The
 strings it removes, `keep recording`, `history is full` and `oldest kept`, are on 144 lines in 21 test files and the
-helper `web/tests/browser/harness.ts` (`git grep -c -F` at `2a96b84`), the most in `view-strip-narrow.test.ts` (23),
+helper `web/tests/browser/harness.ts` (`git grep -c -F` at `002403b`), the most in `view-strip-narrow.test.ts` (23),
 `restart-rewind.test.ts` (17), `readout-history-held.test.ts` (16) and `readout-history-full.test.ts` (15). ⏭'s old
 name, `to the newest recorded step`, is on 12 lines in 9 test files.
 
@@ -998,7 +998,7 @@ whose premise alone changes.
    stands and only its premise changes (Q-e). The premise changes under Q3 and Q6: under Q3 the wording it weighs is gone, since the UI says nothing about recording, and under Q6 the cap's two
    policies are the user's to choose by gesture, ⏵ past it and ▶ or ⏭ stopping at it, on his word rather than a
    measurement.
-5. **The ↺ naming comment, `web/src/step-controls.ts:49-51` at `ec4f11a`**, which PR A replaced (`:58-61`): "`restart`
+5. **The ↺ naming comment, `web/src/step-controls.ts:49-51` at `3953d49`**, which PR A replaced (`:58-61`): "`restart`
    IS `hist.seek(0)`, WHICH CLAMPS TO THE OLDEST RETAINED FRAME — the name says what it does rather than promising a
    step 0 an evicted history no longer holds." with the name `back to the oldest kept step`, kept by Plan 7 part 2 §8
    (`docs/superpowers/specs/2026-09-19-plan7-part2-workspace-shell-design.md:220`). Replaced by Q1: ↺ is "back to step
@@ -1048,7 +1048,7 @@ Choices the approved sections leave to the design, each with what it rules out.
     the one whose recording pushes the sum over, not the one that holds the most. A tab now holds one λ leg, and
     call 15 checks its limit in the worker.
 
-The calls below are the controller's, dated 2026-11-24, made when the spec was brought up to date with `2a96b84`
+The calls below are the controller's, dated 2026-11-24, made when the spec was brought up to date with `002403b`
 (§13). They are not the user's rulings.
 
 15. **The λ memory limit is one limit, checked in the worker, against the leg's mark** (§5.5): no `memory` or `mark` on
@@ -1161,11 +1161,11 @@ was not chosen.
 **Why.** PR B was never planned or built, and is planned from this spec. Since its code facts were read, `main` gained
 a fourth leg, clif (#189, #190), and lost copies (#196), and PR A merged (#165). The record's
 `~/temp/redextape-history-restart-record/drift-pr-b.md` named what had moved, what was moot and what the spec left open;
-each reference here was re-read at `2a96b84` before it changed.
+each reference here was re-read at `002403b` before it changed.
 
 **What changed.**
 
-- Code references in §1 to §7 and §9 to §11 point at `2a96b84`, except those marked as `1b2f0cb`'s or `ec4f11a`'s (§3's
+- Code references in §1 to §7 and §9 to §11 point at `002403b`, except those marked as `a9ee98b`'s or `3953d49`'s (§3's
   cursors' ingredients, §9's PR A paragraph, §10's item 5); §3 says what PR A and #196 changed in what it describes.
 - Copies are gone from §1 (A3's `MAX_WARM_BUFFERS`), §3, §4.2, §5.1, §5.4, §5.5, §6 and §7; Q-c and Q-d (§2, §12) carry
   dated notes on what #196 made moot, and §11's call 14 is marked moot.
@@ -1184,17 +1184,17 @@ each reference here was re-read at `2a96b84` before it changed.
 > overwrite history, history is just to make it so we can go back and forth in the browser faster. wouldn't it be
 > better to have a moving window?"
 
-**2026-11-25.** PR B's measurements, taken at `2a96b84`, were written in as §8.2, and what the controller decided on
+**2026-11-25.** PR B's measurements, taken at `002403b`, were written in as §8.2, and what the controller decided on
 them as calls 26 to 28 and call 16's outcome (§11), all told to the user. PR B built calls 26 to 28 on his "1 one pr"
 (2026-11-25); his read of them and of call 16's outcome is still to come. Each change, and why:
 
-- §8's earlier figures are §8.1, labelled `1b2f0cb`'s. §8.2 gives the new setup and load, M1 to M4's figures with their
+- §8's earlier figures are §8.1, labelled `a9ee98b`'s. §8.2 gives the new setup and load, M1 to M4's figures with their
   commands and logs, and what was not measured, marking what is inferred.
 - §5.5: the worker forgets the λ checkpoints the page can no longer use (call 26), since checkpoint retention was 99.5 %
   of the λ worker's growth on `fact-12`; `LAMBDA_MEMORY_LIMIT` is 512 MiB, a backstop (call 27). Its measured growth and
   its stop are rewritten, since with call 26 the measured example does not reach the limit. Gone with them: the 30 to
   48 MiB per 100,000 steps and the 7 minutes to 512 MiB, which described the growth call 26 removes, and the 428 bytes a
-  step overall, which `1b2f0cb`'s log bears out from step 50,000 to step 2,300,000 (from step 0 it is 426).
+  step overall, which `a9ee98b`'s log bears out from step 50,000 to step 2,300,000 (from step 0 it is 426).
 - §5.5 and call 16: `pkg-clif`'s memory stayed at 8,585,216 bytes to step 1,000,000, so PR B adds no clif limit, and §9
   drops the clause that would have added one.
 - §5.3: clif's charge and marks replace the sentence that said they were not measured (call 19); §8.2's delays stand
@@ -1209,7 +1209,7 @@ them as calls 26 to 28 and call 16's outcome (§11), all told to the user. PR B 
 branch's rebase onto `main`, `0bfca10` (the fix task's last, now `3f29e98`) among them, map through the record's
 `rebase-map-pr-b.txt`. Code the changed passages name for the first time is named by file
 and function rather than by line, since the branch is rebased onto `main` after this; the line references they keep
-are `2a96b84`'s. Each change, and why:
+are `002403b`'s. Each change, and why:
 
 - §4.1's ⏵ row, §5.1, §5.7, §6 and call 18: "shown" is a view of the leg on the page, so a clif view on a Stage tab
   not selected keeps its leg without showing it, and a clif leg playing there stops at the cap as any unseen leg does.
@@ -1269,7 +1269,7 @@ are `2a96b84`'s. Each change, and why:
 - Call 24 was approved with the amended spec. Calls 26 to 28 were built on "1 one pr" and still await the user's read;
   the opening paragraphs, §2's notes and §11's introduction to those calls say so.
 
-**2026-11-29, after the branch's rebase onto `9cc82a5`.** Since #212 the λ lowering declines a literal above 2,998 at
+**2026-11-29, after the branch's rebase onto `2a7408f`.** Since #212 the λ lowering declines a literal above 2,998 at
 compile, so the example's λ leg is declined, where §3's base figures, §8.1 and §8.2 measured it refused for depth at
 step 0; each now says both. The branch's SHAs this spec gives from before that rebase, `0853233`, `3f29e98` and
 `240c0e8`, map through the record's `rebase-map-pr-b-final.txt`.

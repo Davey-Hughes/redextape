@@ -1,6 +1,6 @@
 # A list result's cells marked at a run's end — design
 
-Return-value lane, PR 3 of 3 (PR 1, cut text read whole in a tooltip, merged as #194; PR 2, the result marked at a run's end, as #201). Base: main `f59ef8e`. PR 2's design, `2026-11-23-return-value-highlight-design.md`, holds the mark this one extends: when it shows (`result-mark.ts`'s `resultMarked`, unchanged here), its colours and its word.
+Return-value lane, PR 3 of 3 (PR 1, cut text read whole in a tooltip, merged as #194; PR 2, the result marked at a run's end, as #201). Base: main `db06f2d`. PR 2's design, `2026-11-23-return-value-highlight-design.md`, holds the mark this one extends: when it shows (`result-mark.ts`'s `resultMarked`, unchanged here), its colours and its word.
 
 ## Intent
 

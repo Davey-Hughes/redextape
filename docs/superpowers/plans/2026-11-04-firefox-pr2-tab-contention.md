@@ -99,7 +99,7 @@ under it). Section numbers below (§4.3, C1, S5, F3) are the spec's.
   made at once, at that commit: `TABS=1 run.sh <label>-alone-<k> <tree> test:firefox <file> -t '<title>'`, the whole
   file for a chained file (spec §3.6) or a whole-file failure. **One that fails alone is that task's regression: the
   task STOPS and reports it.** One that passes alone is Task 10 Step 6's, which finds its cause. Not recorded: Task
-  1's base runs, one shared Firefox at `ec4f11a`, whose failures outside R are cause 1's (spec §6.2), and the
+  1's base runs, one shared Firefox at `3953d49`, whose failures outside R are cause 1's (spec §6.2), and the
   sabotages' runs, whose failures are made on purpose. Measure 3's R6 runs (`M3` rows) and the R6 update's probes
   (`R6` rows, `$R/logs/pr2-r6/`) are on it too: four view-keys failures in the capture project, two cases, each
   passing alone. **Task 2's rows, 32 distinct cases, take cause 3** (spec §3.8, §6.2; the user's R6): no
@@ -128,11 +128,11 @@ under it). Section numbers below (§4.3, C1, S5, F3) are the spec's.
 
 ## What the plan rests on (probed 2026-11-04)
 
-The probes ran in `$W` at `67b81cc`, whose `web/` is `ec4f11a`'s, with the drafts of this plan's files as untracked
+The probes ran in `$W` at `67b81cc`, whose `web/` is `3953d49`'s, with the drafts of this plan's files as untracked
 files at their final paths and the config as an untracked `web/vite.plan.config.ts`; they were moved to
 `$R/scripts/pr2-plan-probes/` after, and `$W` left clean. The logs are in `$R/logs/pr2-plan-probes/`, and
 `$R/scripts/pr2-plan-probes/README.txt` gives each command. The drafts are this plan's code. The pre-flight round's
-probes ran the same way in `~/temp/redextape-firefox-planfix`, a worktree of `c44d793` (`web/` as at `ec4f11a`), from
+probes ran the same way in `~/temp/redextape-firefox-planfix`, a worktree of `c44d793` (`web/` as at `3953d49`), from
 `$R/scripts/pr2-planfix/` (its `README.txt` gives each command), with logs in `$R/logs/pr2-planfix/`; the tree was
 left clean after each.
 
@@ -200,7 +200,7 @@ left clean after each.
 - **The tooling** (`targets-dsplit.out`): `targets.py` over copies of M2's three D runs, with R as `tabs1-1` and
   `focusobs-1`, gives 0, 1 and 0 outside R, the 1 parked-copy-editor-mount's, the spec's §3.2 figures, and its TSV
   equals `analyse2.py`'s on file and name.
-- **`pkg`, `pkg-lsp` and `web/bindings` exist in `$W`**, built at `1b2f0cb`, and `ec4f11a` changes no file under
+- **`pkg`, `pkg-lsp` and `web/bindings` exist in `$W`**, built at `a9ee98b`, and `3953d49` changes no file under
   `crates/`.
 - **The rest's 6 tabs from `test:firefox`'s environment** (the R6 probe at `d08803e`, `$R/tasks/pr2/r6-update.md`,
   logs `$R/logs/pr2-r6/`, scripts `$R/scripts/pr2-r6/`): an untracked config of Task 3's two projects, the `TC` files,
@@ -231,10 +231,10 @@ left clean after each.
 
 ---
 
-### Task 1: The base at `ec4f11a` (§6.2)
+### Task 1: The base at `3953d49` (§6.2)
 
-The runs PR 2 is measured against, before its first code commit. `$W`'s `web/` is `ec4f11a`'s (`git -C $W diff
---stat ec4f11a -- web` is empty). No commit.
+The runs PR 2 is measured against, before its first code commit. `$W`'s `web/` is `3953d49`'s (`git -C $W diff
+--stat 3953d49 -- web` is empty). No commit.
 
 **Files:** none tracked. Writes `$R/logs/pr2/t1-*` and `$R/tasks/pr2/t1-base.md`.
 
@@ -476,7 +476,7 @@ it('every path on the capture list is a file', () => {
      (M3's R6: 229 and 198 s, 5.30 and 5.25 GiB). It exits 1, F4 reading `NOT met` (the self-tests come in Tasks 4
      and 6); a miss in C2, C7, C8 or C9 is a finding. Each failure C1 lists, a test or a `FILE`, goes in the
      outside-R record with its alone run (Names; ruling 5, "Yes, every run"): one that fails alone stops this task,
-     one that passes alone is Task 10's. D at `1b2f0cb` had 0 to 1 outside the one-tab union, M3's R6 at `d08803e` 1
+     one that passes alone is Task 10's. D at `a9ee98b` had 0 to 1 outside the one-tab union, M3's R6 at `d08803e` 1
      and 0, the 1 in view-keys in the capture project.
   5. The count holds against a caller's: `TABS=1 run.sh t3-tabs1 $W test:firefox tests/browser/${^TC}.test.ts`, then
      `python3 -I $R/scripts/pr2-r6/inflight.py --logdir $R/logs/pr2 t3-tabs1`: each project's peak in flight 1, the
@@ -1121,9 +1121,9 @@ The browser tier's timeout invariant reads every module under `tests/browser/` a
   ${server.browser}\`)` and `two-browsers.test.ts`'s `until(rest, …)` each gain `, 10_000`. From `$S/web`, `pnpm exec
   vitest run --project node tests/node/browser-timeout-invariants.test.ts`: `1 failed | 15 passed (16)`, the received
   list naming both, `../firefox/two-browsers.test.ts:<its line> passes 10_000` and `engine.ts:<its line> passes
-  10_000` (54 at `ec4f11a`, 63 once Tasks 4 and 5 have added nine lines to the `BrowserCommands` block above it).
-  The control: with the invariant test as at `ec4f11a` in place (`git -C $S show
-  ec4f11a:web/tests/node/browser-timeout-invariants.test.ts`), the same command passes, `15 passed (15)`, since it
+  10_000` (54 at `3953d49`, 63 once Tasks 4 and 5 have added nine lines to the `BrowserCommands` block above it).
+  The control: with the invariant test as at `3953d49` in place (`git -C $S show
+  3953d49:web/tests/node/browser-timeout-invariants.test.ts`), the same command passes, `15 passed (15)`, since it
   reads neither a helper module nor `tests/firefox/`. Restore the three files from the saved copies, and `cmp` each
   with its copy and with `git -C $S show HEAD:<path>`.
 
@@ -1231,15 +1231,15 @@ are run again. `$S` is moved to `$W`'s head first (`git -C $S checkout -q --deta
   test:coverage` and, under the heavy lock, `pnpm run build:app`. Expected: each exits 0. Record `test:coverage`'s `All
   files` row.
 
-- [ ] **Step 2: The coverage at the base.** `git diff --stat ec4f11a -- crates` is empty, so `$S`'s copied `pkg` is
-  the base's build. `git -C $S checkout -q --detach ec4f11a`, `git -C $S status --porcelain` empty, then `run.sh
+- [ ] **Step 2: The coverage at the base.** `git diff --stat 3953d49 -- crates` is empty, so `$S`'s copied `pkg` is
+  the base's build. `git -C $S checkout -q --detach 3953d49`, `git -C $S status --porcelain` empty, then `run.sh
   t10-coverage-base $S test:coverage`: exit 0, and its `All files` row equals the head's (§6.1). Then `git -C $S
   checkout -q --detach <head>`.
 
 - [ ] **Step 3: The scans, from `$W`.** Each of `scripts/check-text-bytes.sh`, `check-citations.sh`,
   `check-attributions.sh`, `check-doc-figures.sh`, `check-shared-docs.sh`, `check-colours.sh`, `check-grammar-wasm.sh`
   and `check-lua.sh` with `--self-test` and then without; `node scripts/check-comments.mjs --self-test` and `node
-  scripts/check-comments.mjs --base ec4f11a`. Expected: every one exits 0.
+  scripts/check-comments.mjs --base 3953d49`. Expected: every one exits 0.
 
 - [ ] **Step 4: Chromium and the opt-in, as today (§6.1).**
   1. `run.sh t10-chromium $W test:browser`: the files and tests of `t1-chromium`, all passed, `numPendingTests` 0, no
@@ -1262,9 +1262,9 @@ are run again. `$S` is moved to `$W`'s head first (`git -C $S checkout -q --deta
      2026-11-04: "Yes, they block too"). Fix round A's four rows came from direct `--project` calls, which put the rest
      at Vitest's 12 tabs and leave `firefox-capture` without the `firefox` project two-browsers waits for: the user
      ruled them explained (2026-11-04: "Explained, don't block"), so they take no cause-finding.
-  4. `git diff --stat ec4f11a -- .forgejo` is empty; `git diff --stat ec4f11a -- scripts` is empty or names
-     `scripts/comment-budget.json` alone; `git diff ec4f11a -- web/vite.config.ts | grep -c thresholds` gives 0;
-     `git diff --stat ec4f11a -- web/src` is empty.
+  4. `git diff --stat 3953d49 -- .forgejo` is empty; `git diff --stat 3953d49 -- scripts` is empty or names
+     `scripts/comment-budget.json` alone; `git diff 3953d49 -- web/vite.config.ts | grep -c thresholds` gives 0;
+     `git diff --stat 3953d49 -- web/src` is empty.
 
 - [ ] **Step 5: Cause 1's targets (§6.3), and R6's test of cause 3.** Two full runs as `test:firefox` makes them, the
   rest at 6 tabs, and one at 3, each with `SAMPLE=1`: `run.sh t10-r6-1 $W test:firefox`, `t10-r6-2`, and `TABS=3 …
@@ -1328,7 +1328,7 @@ are run again. `$S` is moved to `$W`'s head first (`git -C $S checkout -q --deta
 
 - [ ] **Step 1: Write the entry,** after Task 10 and after the final code commit, in the shape of the entries above
   it: a `####` heading that says what PR 2 does, with the date, the branch `firefox-contention`, the range from
-  `ec4f11a` to the last code commit, its commit count, "plus this entry"; then `#####` sections.
+  `3953d49` to the last code commit, its commit count, "plus this entry"; then `#####` sections.
   - **WHAT CHANGED**, one bullet per commit, with its SHA (the spec's commits included).
   - **THE USER'S DECISIONS:** approach D and cause 2 in PR 2 (2026-11-04), the six answers to the spec's §10 at
     `08ec2b4`, "Blocks now" on parked-copy-editor-mount's failure, "Yes, every run" on the alone rule's reach (on
@@ -1385,7 +1385,7 @@ are run again. `$S` is moved to `$W`'s head first (`git -C $S checkout -q --deta
     - Anything Tasks 1 to 10 found that is not fixed.
   - **VERIFICATION.** Every figure names its command and log: Task 1's base runs (counts, floor, R's size, the capture
     instrument's 8 files); Task 2's and measure 3's figures behind cause 3 and R6, and the R6 probe's peaks
-    (`$R/logs/pr2-r6/`); the `All files` rows at `ec4f11a` and the head; the Chromium counts; each of Task 10's runs
+    (`$R/logs/pr2-r6/`); the `All files` rows at `3953d49` and the head; the Chromium counts; each of Task 10's runs
     with `targets.py`'s C1 to C9 and F4 lines, the wall times, loads and memory peaks; F1, F2 and F3 with their runs;
     and each sabotage, S1 to S11 and Task 5's precondition, with what failed. The record is
     `~/temp/redextape-firefox-ci-record/` (`logs/pr2/`, `tasks/pr2/`).

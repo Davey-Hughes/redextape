@@ -24,7 +24,7 @@ Design: [`../specs/2026-09-06-lsp-navigation-design.md`](../specs/2026-09-06-lsp
 
 ## Measured facts this plan rests on
 
-Every figure below was produced by running the real code at `64c1164`, not read off a type signature. Fixtures are quoted verbatim from that probe's output.
+Every figure below was produced by running the real code at `d6ecb8c`, not read off a type signature. Fixtures are quoted verbatim from that probe's output.
 
 **`gen-lsp-types` shapes, compiled and run:**
 
@@ -576,7 +576,7 @@ ReferenceContext::include_declaration, which is the client's choice."
 Add to `crates/redextape-core/src/tm/syntax.rs`'s `mod tests`:
 
 ```rust
-    /// Probed at `64c1164`: parses clean, and `scan` appears at 14, 25 and 66 while `halt`
+    /// Probed at `d6ecb8c`: parses clean, and `scan` appears at 14, 25 and 66 while `halt`
     /// appears at 106 and 117. Three occurrences of one name is the point — an assertion that
     /// only checked the NAME would be satisfied by any of them.
     const NAV_TM: &str = "tapes 1\nstart scan\nstate scan:\n  [1] -> write [*], move [R], goto scan\n  [*] -> write [1], move [S], goto halt\nstate halt: accept\n";
@@ -869,7 +869,7 @@ the printer, and navigation does not."
 Add to `crates/redextape-core/src/tm/asm_syntax.rs`'s `mod tests`:
 
 ```rust
-    /// Probed at `64c1164`: parses clean, `labels` is [("f", 0), ("g", 3)] and `code` is
+    /// Probed at `d6ecb8c`: parses clean, `labels` is [("f", 0), ("g", 3)] and `code` is
     /// [Li(Loc(0), 1), Jz(Loc(0), "g"), Jmp("g"), Ret]. Note the TABs — that is what the
     /// printer emits and what the existing fixtures in this file use.
     const NAV_ASM: &str = "result Nat\nf:\n\tli\tr0, #1\n\tjz\tr0, g\n\tjmp\tg\ng:\n\tret\n";

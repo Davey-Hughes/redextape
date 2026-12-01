@@ -1,7 +1,7 @@
 # TM field width control — short design
 
-Every SHA below of a commit on this branch is its SHA before the rebase onto `538b211`: what was run, measured,
-reviewed or tried on it was measured before the rebase, on `486df8d`, and `rebase2/sha-map.txt` in the lane's
+Every SHA below of a commit on this branch is its SHA before the rebase onto `20a26d0`: what was run, measured,
+reviewed or tried on it was measured before the rebase, on `08a7e19`, and `rebase2/sha-map.txt` in the lane's
 record, `~/temp/redextape-tm-width-record/`, maps each to its SHA after it.
 
 ## Intent
@@ -10,7 +10,7 @@ Davey, 2026-11-16: a live control in the web app that sets the bit width of the 
 while viewing and re-running the program as an edit would. It is for teaching: a narrow width makes a TM run small
 enough to follow by eye, and lets a class watch a value run out of bits.
 
-## How width works today (`main` at `1d40a4e`)
+## How width works today (`main` at `e016571`)
 
 - The width is not fixed; it auto-fits. `search_width` (`crates/redextape-core/src/tm.rs:295`) tries 4, 8, 16, 32
   and 64 (`MIN_FIELD_WIDTH`, `MAX_FIELD_WIDTH` in `tm/build.rs:54,72`) and widens only when a run ends in
@@ -53,8 +53,8 @@ PR: a TM that halts in `overflow` never reports a value, through one predicate, 
 fault names the width. **The `tm-width` branch is stacked on `tm-return-tag`** (the controller's call, 2026-11-16,
 so this lane builds on the fix rather than beside it), and its tests may depend on the fix (Task 5 of the plan
 does). Nothing of the fix is copied into this branch, and this lane adds no second overflow check: it reuses
-`tm::is_overflow_guard` and the fix's wording function. `tm-return-tag` merged into `main` as `486df8d` (#179), and
-this branch was rebased onto it, and then onto `538b211`.
+`tm::is_overflow_guard` and the fix's wording function. `tm-return-tag` merged into `main` as `08a7e19` (#179), and
+this branch was rebased onto it, and then onto `20a26d0`.
 
 The controller's calls, kept:
 
@@ -543,7 +543,7 @@ Davey's, from three controls shown to him; three calls on it are the controller'
 
 ## A second finding: a capped run raised into `overflow` decodes its truncated tapes
 
-On `main` at `1d40a4e`, an auto-fitted run that hits a cap before it overflows is kept as a capped leg at the
+On `main` at `e016571`, an auto-fitted run that hits a cap before it overflows is kept as a capped leg at the
 narrow width (only the guard triggers a wider retry). If the cap is then raised, the cursor can run on into the
 overflow guard. `tm_value`'s cursor fallback decodes those tapes. Measured with a temporary test in
 `session.rs`, at a 10-step cap: `let a = 9; let b = 9; a + b` under binary fits width 4, is capped, then is

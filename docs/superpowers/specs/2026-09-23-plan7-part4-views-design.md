@@ -11,7 +11,7 @@ this spec settles on is grouped by asm instruction instead (§8). The umbrella l
 layout comes from the client or a core printer; measured, neither the recorded frames nor a printer can
 carry it, and the answer is a tree served on demand (§4). §14 gives the command behind every figure.
 
-Code facts below were read at `c9b6876` (#105, part 3c's squash merge).
+Code facts below were read at `adf4df5` (#105, part 3c's squash merge).
 
 **Amended 2026-09-23, while writing 4a's plan, before any code.** Three corrections, each to a claim
 the approved text made:
@@ -62,7 +62,7 @@ build settled otherwise than this text:
    out shows its frame's text with one note, a failure the list there did not have.
 
 **Amended 2026-09-25, while writing 4b's plan, before any code.** Code facts in these six were read at
-`ec79f21` (#106, 4a's squash merge). 8 and 13 correct claims the approved text made; 9 to 12 record choices
+`8c363b2` (#106, 4a's squash merge). 8 and 13 correct claims the approved text made; 9 to 12 record choices
 the user approved on 2026-09-25, 11 after a mockup of the program level drawn from `fact(3)`'s emitted
 machine:
 
@@ -577,9 +577,9 @@ dispatching, per the repository's practice for plan code.
 | 32 of 32 | width comparisons in which every shared state name is billed to the same instruction | `probe_4b_widths` (§14.5) |
 | 48 and 9 over 45 rows; 5 over 25 | arcs the program level draws for a TM copy of `fact(3)`, name groups in appearance order and in reach order; and for `fact(3)` compiled, grouped by instruction | the name-order probe (§14.6) |
 
-All measured on 2026-09-23 against `c9b6876`, natively in release, each probe under
+All measured on 2026-09-23 against `adf4df5`, natively in release, each probe under
 `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`, with `CARGO_TARGET_DIR` outside the
-repository — except the six rows from `21, 302` to `32 of 32`, measured on 2026-09-25 against `ec79f21`:
+repository — except the six rows from `21, 302` to `32 of 32`, measured on 2026-09-25 against `8c363b2`:
 the first three with a release CLI rebuilt there, the last three with §14.5's probes run in release under
 the same cap; and the last row, measured on 2026-09-25 by §14.6's probe in Playwright's Chromium.
 
@@ -655,7 +655,7 @@ print(count, 'instructions,', len(arcs), 'arcs, at most',
 
 ### §14.5 The width probes
 
-Two throwaway examples in `redextape-core`, built at `ec79f21` and deleted after. Both lower through
+Two throwaway examples in `redextape-core`, built at `8c363b2` and deleted after. Both lower through
 `parser::parse`, `desugar_mapped`, and `lower_asm_mapped`, retrying through `defunc_mapped` on
 `Unsupported`, as `SourceMap`'s TM half does.
 

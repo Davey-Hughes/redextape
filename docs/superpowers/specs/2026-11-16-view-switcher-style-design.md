@@ -60,15 +60,15 @@ sides: 3.0px wider in all in each style (149.6 to 152.6px in Instrument, 146.0 t
 Terminal). The header's spare width with the widest workspace label (`Debugger`) and the appearance button at its
 default, `system`, which is wider than `light` in every style:
 
-| Style, window | `f6666e9` | With the gap and `0.3em` padding | As built, `0.2em` padding |
+| Style, window | `2e8fce5` | With the gap and `0.3em` padding | As built, `0.2em` padding |
 |---|---|---|---|
 | Instrument, 1280px | 11.9px | −3.1px: two rows | 8.9px |
 | Paper, 1280px | 25.2px | 10.2px | 22.2px |
 | Terminal at its half gap, 1280px | 25.9px | 10.9px | 22.9px |
 | Terminal at its full gap, 1361px | 18.9px | 3.9px | 15.9px |
 
-The as-built column was measured. The `f6666e9` column adds to it the 3.0px the toggles grew by, and the middle one
-takes from the `f6666e9` column the 15.0px they grow by with the gaps at `0.3em` padding. Terminal draws in the
+The as-built column was measured. The `2e8fce5` column adds to it the 3.0px the toggles grew by, and the middle one
+takes from the `2e8fce5` column the 15.0px they grow by with the gaps at `0.3em` padding. Terminal draws in the
 machine's monospace, so its figures are this machine's. Measured with Playwright scripts against `vite` (the sum of
 the header's drawn items, a column gap between each and its padding, against its width; the spacer counted at zero),
 kept in the lane's record and not in the tree.

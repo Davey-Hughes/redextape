@@ -58,7 +58,7 @@ Branch `probe-support` from main.
 **Interfaces:**
 - Produces: each shared file is included with `#[path = "common/<name>.rs"] mod <name>;` and its items are `pub(crate)`.
 
-The candidates, from `clones.py` at `82dc507`:
+The candidates, from `clones.py` at `304048b`:
 
 | What | Copies |
 |---|---|
@@ -99,7 +99,7 @@ Branch `test-helpers` from main after PR 1 merges.
 
 ### Task B2: Rust test helpers
 
-**Files (the clusters, from `clones.py` at `82dc507`):**
+**Files (the clusters, from `clones.py` at `304048b`):**
 
 | Cluster | Copies | Helper goes in |
 |---|---|---|
@@ -168,7 +168,7 @@ python3 $W/worklist.py $W/c/cli-lsp-support crates/redextape-cli crates/redextap
 python3 $W/worklist.py $W/c/scripts-ci scripts .forgejo --max-blocks 150 --first-id 5001
 ```
 
-  Expected at `82dc507` (Part A changes `probes`): about 377, 172, 102, 148, 146 and 92 blocks, so about nine chunks. List every chunk in `progress.md` as a task.
+  Expected at `304048b` (Part A changes `probes`): about 377, 172, 102, 148, 146 and 92 blocks, so about nine chunks. List every chunk in `progress.md` as a task.
 
 ### Task C-chunk: one chunk (repeat for every chunk C0 listed)
 
@@ -229,6 +229,6 @@ python3 $W/worklist.py $W/d/web-src   web/src web/vite.config.ts web/scripts --m
 python3 $W/worklist.py $W/d/web-tests web/tests --max-blocks 150 --first-id 7001
 ```
 
-Expected at `82dc507`: about 607 and 733 blocks, so about five and five chunks; Part B changes `web-tests`. Notes go to `docs/superpowers/notes/2026-10-17-code-history-web-src.md` and `…-web-tests.md`. In TSX, a JSX comment `{/* … */}` that is deleted goes with its braces; the checker counts the container as part of the comment.
+Expected at `304048b`: about 607 and 733 blocks, so about five and five chunks; Part B changes `web-tests`. Notes go to `docs/superpowers/notes/2026-10-17-code-history-web-src.md` and `…-web-tests.md`. In TSX, a JSX comment `{/* … */}` that is deleted goes with its braces; the checker counts the container as part of the comment.
 
 Run Task C-chunk's seven steps for every chunk, then Task C-end's three steps for the part, with `d/` in place of `c/`.

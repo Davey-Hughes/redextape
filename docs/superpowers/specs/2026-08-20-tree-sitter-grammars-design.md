@@ -15,7 +15,7 @@ nothing wired into `web/`. §12 names each exclusion with why.
 
 ---
 
-## §1 The tree as it stands — verified at `ef4f130`, 2026-08-20
+## §1 The tree as it stands — verified at `b26f921`, 2026-08-20
 
 Every claim below was run, not recalled.
 

@@ -194,7 +194,7 @@ The implementer's calls:
   is the panel's width but what it draws can sit to one side of it: around a state with nothing two columns before
   it, in a 1000 px panel, the box held 150 px of nothing on its left in Chromium and 148 in Firefox, and 8 px on its
   right, and the placing, which centred the box, showed the drawing 71 px right of the panel's middle in Chromium and
-  70 in Firefox (measured before the rebase, on `0230e6b`, at `74bfdab`, in `r5/probe3-*.log`; `r6/sha-map.txt`
+  70 in Firefox (measured before the rebase, on `b6dacd0`, at `74bfdab`, in `r5/probe3-*.log`; `r6/sha-map.txt`
   maps the SHA). `LocalLayout.inked` names the part of the
   drawing anything is drawn in, with the margin round it that the drawing has above it, and `#place` centres that: a
   first draw, a step to a new state, a resize and the reset alike. The layout's spread is unchanged.

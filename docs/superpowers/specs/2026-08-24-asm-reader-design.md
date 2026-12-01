@@ -21,7 +21,7 @@ already emits. §3 is the reason, and §4 is what that costs.
 
 ---
 
-## §1 The tree as it stands — verified at `91bda96`, 2026-08-24
+## §1 The tree as it stands — verified at `0ad48d6`, 2026-08-24
 
 Every claim below was run, not recalled.
 
@@ -339,7 +339,7 @@ resolution has an owner, and it is not the grammar.
 **`scripts/check-citations.sh` rejects `file:line` in tracked source.** Every pointer this design
 plants in code — and PR 1 alone touches `asm.rs`, `emit.rs` and several tests — must cite a SYMBOL.
 The `file:line` citations throughout this document are the deliberate exception the gate's own header
-names: `docs/` is out of scope because a citation in a dated spec is an observation about `91bda96`
+names: `docs/` is out of scope because a citation in a dated spec is an observation about `0ad48d6`
 rather than a pointer that must stay true.
 
 ---

@@ -85,7 +85,7 @@ The script runs on redextape with taiyaku's rules unchanged. Only settings and t
 exercise rule 1.
 
 - [ ] Replace `HISTORY` with this table, which was run against the cases below and against all 36 single-line
-      dated pointers on `main` at `7da611b` (none hit). Drop the CSS skip in `historyMarker`, whose label no
+      dated pointers on `main` at `8fd00ef` (none hit). Drop the CSS skip in `historyMarker`, whose label no
       longer exists, and keep the tilde-fence skip.
 
 ```js
@@ -111,7 +111,7 @@ const HISTORY = [
       `node probe-history.mjs dated-pointers.txt` in that directory:
   - fail: `// slice (PR #25):`, `// PR #20's whole point was a palette`, `// is what PR 1 of this slice
     recorded`, `// shipped in pull request #212`, `// Previously this read the cache`, `// measured on
-    2026-10-28`, `# EMPTY ON 2026-10-27, A MEASUREMENT`, ``// fills at 69,008 on `047b0dd` ``, `// amended
+    2026-10-28`, `# EMPTY ON 2026-10-27, A MEASUREMENT`, ``// fills at 69,008 on `23f8e41` ``, `// amended
     2026-10-01 for the order` (no `§`), `// a note of 2026-10-01 says` (no `§`), `// a decision was made on
     2026-10-04 to`, `// spec §5.3 holds. Measured 2026-10-01 and 2026-10-03`;
   - pass: `// what a docs-only PR needs from this job`, `// never on a PR`, `// #99's rule, since a body`,
@@ -123,7 +123,7 @@ const HISTORY = [
     `// (spec §5.3, amended`;
   - keep taiyaku's file-name, ruling, `§`-wrap, `no longer`, non-hash and tilde-fence cases; delete the
     `used to`, `was tried` and CSS-colour cases, and flip `/* the rule draws in #808080 grey */` in `ts` to pass.
-- [ ] Prove it, beyond the self-test: in a scratch clone at `7da611b` with the Task 2 script and budget excluded
+- [ ] Prove it, beyond the self-test: in a scratch clone at `8fd00ef` with the Task 2 script and budget excluded
       through `.git/info/exclude`, run the record's C5 ("every line on main as added", base an empty-tree
       commit). Expected rule-1 hits, from `inventory.md` §3b: the 3 real dates (`.cargo/config.toml`,
       `deny.toml`, `web/tests/browser/share-link.test.ts`), `PR #20` (`web/src/style.css`), `PR #25`
@@ -216,9 +216,9 @@ function matchMoves(grown, removed) {
       12-line block sharing under half its words with a removed one (fails as new); two new blocks that both
       match one removed block (one passes, the other fails as new); a block rewritten in place and grown (fails,
       as today).
-- [ ] Prove it on the two real moves, in a scratch clone with the script excluded: at `fc0a8e7` with
-      `--base fc0a8e7^`, `web/src/pane-host.ts`'s block from line 182 no longer fails; at `4687e79` with
-      `--base 4687e79^`, `scripts/check-all.sh`'s block from line 423 no longer fails. Then sabotage
+- [ ] Prove it on the two real moves, in a scratch clone with the script excluded: at `ede19aa` with
+      `--base ede19aa^`, `web/src/pane-host.ts`'s block from line 182 no longer fails; at `42eb2f4` with
+      `--base 42eb2f4^`, `scripts/check-all.sh`'s block from line 423 no longer fails. Then sabotage
       `matchMoves` to return an empty map (saved copy, restore, `cmp`) and see both fail again.
 - [ ] Commit.
 
@@ -295,8 +295,8 @@ function matchMoves(grown, removed) {
       remove comment lines from an area until it is more than 0.0050 under budget (the stale arm). Each must
       exit 1 with its own message. Record the four outputs.
 - [ ] **The replay,** as the record's C6 with the branch's script excluded in the clone: rules 1 and 2 over the
-      10 squash commits `7da611b`, `7f675a5`, `b3fe23d`, `6c9ad92`, `dec47bb`, `47c8a40`, `349ac8c`,
-      `bdd977d`, `fc0a8e7`, `4687e79`, each with `--base <commit>^`, counting only rule-1 and rule-2 lines. Put
+      10 squash commits `8fd00ef`, `a1afbae`, `3d788d2`, `3afdd91`, `1553340`, `bd3b5f5`, `2361ac8`,
+      `92dd2e6`, `ede19aa`, `42eb2f4`, each with `--base <commit>^`, counting only rule-1 and rule-2 lines. Put
       the table beside `inventory.md` §3d's. The spec's "How the port is proven" item 3 lists what must be gone
       and what must still fail; every remaining failure gets a verdict.
 - [ ] **The gates** at the head: `pre-commit run --all-files` and `scripts/check-doc-figures.sh`.

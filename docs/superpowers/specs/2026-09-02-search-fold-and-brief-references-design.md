@@ -15,7 +15,7 @@ after. Item B touches only comments — no executable line changes in any file i
 
 ---
 
-## §1 The tree as it stands — verified 2026-09-02 at `45aa45a`
+## §1 The tree as it stands — verified 2026-09-02 at `13b6138`
 
 ### §1.1 Item A — the width search
 
@@ -56,7 +56,7 @@ The roadmap filed this at 15 across 10 files, measured with `grep --include='*.r
 measurement was scoped two ways its own filing did not state: to Rust, and to the literal lowercase
 string `"the brief"`. The class is wider in both directions.
 
-**Measured at `45aa45a`**, counting `brief` as a noun (case-insensitive, less `briefly`, less
+**Measured at `13b6138`**, counting `brief` as a noun (case-insensitive, less `briefly`, less
 `LICENSE.md`'s GPL boilerplate, less `docs/` per §3.3):
 
 ```
@@ -96,7 +96,7 @@ selection step is checked.
 **AND THIS SENTENCE WAS ITSELF WRONG IN ITS FIRST DRAFT, BY THE FAMILY OF ERROR IT IS ABOUT.** It read
 *"five of the seven `web/src/` sites"* — the FILE count (five) wearing the SITE label (seven), in the
 one paragraph whose entire subject is a measurement that miscounted. Every one of the five files has
-zero lowercase matches (`git show 45aa45a:<f> | grep -c brief` → `0` for all five), so the
+zero lowercase matches (`git show 13b6138:<f> | grep -c brief` → `0` for all five), so the
 case-sensitive selector dropped all seven sites, not five of them. Caught by the agent writing the
 closing roadmap entry, re-deriving the figure rather than copying it — which is the only reason it was
 caught at all.

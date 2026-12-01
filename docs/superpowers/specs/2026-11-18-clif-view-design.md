@@ -41,7 +41,7 @@ copy editor is its first user. Two listings shown side by side (§10).
 
 ## §2 What exists
 
-From two surveys of `8140a69` (the record's `survey-*.output`):
+From two surveys of `bbd72ca` (the record's `survey-*.output`):
 
 - **CLIF in wasm.** `module_free::build_clif(prog, TargetFrontendConfig) -> Result<Vec<Function>, LowerError>`
   (`crates/redextape-native/src/module_free.rs:62`) builds one `Function` per subroutine, named `u0:11+k`; the 11

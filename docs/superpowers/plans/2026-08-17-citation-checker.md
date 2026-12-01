@@ -64,7 +64,7 @@ Three clauses go with it, each forced by a real case rather than invented:
 
 **(d) A DRIFT NOTE NAMES THE OLD COORDINATE AND THE DELTA. IT NEVER NAMES A NEW ONE.** Added after Task 3's review found the branch quietly minting fresh line pointers inside the notes that exist to condemn them — *"that call is at 810"*, *"the guard is at 363 today"*, *"pushed it down 44 lines to 696"*. Task 2 shipped the same shape first, so this is a branch-wide correction rather than one task's slip.
 
-**The asymmetry is the point, and it is not a style preference.** The OLD coordinate is a permanent historical fact: `lower.rs` line 611 held that call at `0844f27` and always will have. A **present-tense** coordinate is a live pointer with the full drift risk of the thing being retired — and worse than the citations this slice converts, because prose form is deliberately outside the gate (spec §4.3), so nothing will ever catch it going stale.
+**The asymmetry is the point, and it is not a style preference.** The OLD coordinate is a permanent historical fact: `lower.rs` line 611 held that call at `f504b63` and always will have. A **present-tense** coordinate is a live pointer with the full drift risk of the thing being retired — and worse than the citations this slice converts, because prose form is deliberately outside the gate (spec §4.3), so nothing will ever catch it going stale.
 
 So a drift note carries: **the old coordinate, the delta, and the SYMBOL.** The symbol is what says where the material is now.
 

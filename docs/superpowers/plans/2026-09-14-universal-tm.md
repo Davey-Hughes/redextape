@@ -2093,7 +2093,7 @@ fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(5) (Binary) guest  180
 cd "$P" && CARGO_TARGET_DIR="$P/target" systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- cargo nextest run -p redextape-core
 ```
 
-Expected summary line: `1155 tests run: 1155 passed, 16 skipped`. Under load, nextest may add `(N slow)` after `passed`. At `78ebea6` it was `1131 tests run: 1131 passed, 14 skipped`. The difference is this plan's tests:
+Expected summary line: `1155 tests run: 1155 passed, 16 skipped`. Under load, nextest may add `(N slow)` after `passed`. At `8c571e2` it was `1131 tests run: 1131 passed, 14 skipped`. The difference is this plan's tests:
 - **24 normal-tier:** 4 in Task 1, 13 in Task 2, 5 in Task 3, 2 in Task 4.
 - **2 ignored**, from Task 4.
 

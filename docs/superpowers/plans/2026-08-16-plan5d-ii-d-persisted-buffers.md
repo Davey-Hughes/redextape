@@ -20,7 +20,7 @@
 - **Coverage floors are 95 / 89 / 97 / 97** (statements / branches / functions / lines), set in `web/vite.config.ts`. `pnpm test:coverage` must clear all four before the branch is done.
 - **Doc comments are `/** */` in TypeScript**, never `///`.
 - **Commit messages: no attribution trailers.** No `Co-Authored-By`, no `Generated with`.
-- **Baseline at branch point:** `pnpm test` → **547 passed in 56 files** on `main` at `560d465`. Record the new count when the branch closes; do not carry this one forward as if it were fresh.
+- **Baseline at branch point:** `pnpm test` → **547 passed in 56 files** on `main` at `6dd3a15`. Record the new count when the branch closes; do not carry this one forward as if it were fresh.
 
 ## File Structure
 
@@ -1948,6 +1948,6 @@ against a leaf would describe whichever buffer landed there next."
 
 - [ ] Run `pnpm test` and record the count and file count. Do **not** carry forward the 547/56 baseline as if freshly measured — this repo has shipped a stale closing count twice and corrected it twice.
 - [ ] Run `pnpm test:coverage` and record all four figures.
-- [ ] Run `wc -l src/scratch.ts src/main.ts src/buffers-store.ts src/buffer-list.ts` and record against `560d465`.
+- [ ] Run `wc -l src/scratch.ts src/main.ts src/buffers-store.ts src/buffer-list.ts` and record against `6dd3a15`.
 - [ ] Write the roadmap closing entry in `docs/superpowers/plans/2026-07-19-redextape-roadmap.md`, including: the measured cap and its three-run spread, whether the threshold moved the number up or down from eight, §3.2's crash as the finding that outranks the feature, and a **what this slice could not establish** section.
 - [ ] Add the two accessibility items from spec §6.3 to the standing list in the roadmap, with their instances. **Verify their CONTENT after writing, not only their presence** — 5d-ii-c's entry claimed an item it had only checked existed, and two clauses describing its opposite survived.

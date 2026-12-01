@@ -1,6 +1,6 @@
 # Values given the room they need — design
 
-The squeezed values design. Base: main `adb5d5e` (#207). It follows the return-value lane: #194 gave a cut text its tooltip, and #201 showed the result whole at a run's end. This one is every value at every step.
+The squeezed values design. Base: main `093f149` (#207). It follows the return-value lane: #194 gave a cut text its tooltip, and #201 showed the result whole at a run's end. This one is every value at every step.
 
 ## Intent
 

@@ -5,7 +5,7 @@ that cycle and rearrange, drag and drop, and panels inside a view that can be re
 (2026-10-11): the default layout "is interesting but it's cluttered"; make it easy to cycle through layouts or to
 choose exactly which views show, most often the source beside one of the TM, λ or asm views.
 
-Code facts in §2 were read at `7cbac7d` (#140). §15 gives the command behind every figure.
+Code facts in §2 were read at `7b07f7d` (#140). §15 gives the command behind every figure.
 
 **This is the design as amended on 2026-10-12**, after a prototype of §4 to §8 was built and the user tried it. §16
 lists every change from the version approved at `ba4514b`, with what caused it, and §17 what the reviews of the first
@@ -1087,16 +1087,16 @@ A visual check in the three presets, light and dark, as each part's roadmap entr
 
 | Value | What | Produced by |
 |---|---|---|
-| 174 | browser test files at `7cbac7d` | `ls web/tests/browser/*.test.ts \| wc -l` |
+| 174 | browser test files at `7b07f7d` | `ls web/tests/browser/*.test.ts \| wc -l` |
 | 96 | of them naming a default machine view's id | `grep -l -E "lambda-0\|asm-0\|tm-0" web/tests/browser/*.test.ts \| wc -l` |
 | 80 | of them naming `lambda-0` or `asm-0` | `grep -l -E "lambda-0\|asm-0" web/tests/browser/*.test.ts \| wc -l` |
 | 64 | bindings in `defaultKeymap` and `historyKeymap` | in `web/`: `node --input-type=module -e "import { defaultKeymap, historyKeymap } from '@codemirror/commands'; console.log([...defaultKeymap, ...historyKeymap].length)"` |
 | none | of `Ctrl-.`, `Ctrl-,`, `Alt-;` among those bindings' `key`, `linux`, `win` and `mac` | the same import, each binding's four fields collected into a set and each candidate looked up |
-| none | page-level key listeners at `7cbac7d` | `grep -n -E "(document\|window\|globalThis\|body\|documentElement)\.addEventListener\(" web/src/*.ts` prints nothing; `grep -n -E "(^\|[^.A-Za-z_#])addEventListener\(" web/src/*.ts` prints `main.ts`'s `hashchange` and three type declarations |
+| none | page-level key listeners at `7b07f7d` | `grep -n -E "(document\|window\|globalThis\|body\|documentElement)\.addEventListener\(" web/src/*.ts` prints nothing; `grep -n -E "(^\|[^.A-Za-z_#])addEventListener\(" web/src/*.ts` prints `main.ts`'s `hashchange` and three type declarations |
 | 15 | combinations | 2⁴ − 1 |
 | 64, 160 | `MAX_TREE_LEAVES`, `MIN_VIEW_PX` | their declarations in `web/src/layout.ts` |
 | 5.9 px | a TM header's spare width at 1280 px in Explorer | the roadmap's entry for #140, as measured there; not re-measured |
-| 60vh, 120 px, 40vh | the λ term's cap, the term map's height, the outline's cap | `.term`, `.term-map` and `.outline` in `web/src/style.css` at `7cbac7d` |
+| 60vh, 120 px, 40vh | the λ term's cap, the term map's height, the outline's cap | `.term`, `.term-map` and `.outline` in `web/src/style.css` at `7b07f7d` |
 | 120 px to 0 | the TM rule table's scroll across another view's toggle | a probe test on the prototype before it held scroll positions, not kept: the table's `scrollTop` set to 120 at 1280 × 896, read after the asm toggle's press |
 | 147.5, 149.1, 154.0 px | the toggles' width in Paper, Terminal, Instrument | a probe test on the prototype at `b648ec2`, not kept: `#views-shown`'s box at 1280 × 800 in each style |
 | 1,258.1; 1,244.0 to 1,274.0; 1,315.1 and 1,342.1 px | what the header needs at 1280 px | the same probe: the widths of the header's drawn children, a column gap after each, and its padding, in each style and preset named in §6.1 |
@@ -1324,7 +1324,7 @@ The third pull request's first build moved a view as §9 had it, with two rules 
 cannot go is disabled in its menu with the reason, in placeholder words, and a moved view takes half of the view it
 lands beside, as a split halves its view, since the equal share §9.2 named went with `insertBeside` (§20). The user
 decided the rest with the branch open, on 2026-11-26, 27 and 28. This is what changed in §7.3 and §9 from the text
-#195 (`b627fe3`) left.
+#195 (`1919ef1`) left.
 
 | Section | Was | Is |
 |---|---|---|

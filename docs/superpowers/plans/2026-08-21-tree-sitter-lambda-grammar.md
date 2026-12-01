@@ -8,7 +8,7 @@
 
 **Tech Stack:** unchanged from PR 1 — tree-sitter CLI 0.25.10 (generation), `tree-sitter` Rust crate 0.26 (loading), `cc` (compiling generated C), `proptest` via `redextape-test-support`.
 
-**Design:** [`../specs/2026-08-20-tree-sitter-grammars-design.md`](../specs/2026-08-20-tree-sitter-grammars-design.md). This implements its §10 PR 2. PR 1 (the mini-language) merged 2026-08-21 as #53, squash `648b7aa`.
+**Design:** [`../specs/2026-08-20-tree-sitter-grammars-design.md`](../specs/2026-08-20-tree-sitter-grammars-design.md). This implements its §10 PR 2. PR 1 (the mini-language) merged 2026-08-21 as #53, squash `b57d8d5`.
 
 ## Global Constraints
 
@@ -26,7 +26,7 @@ Every task's requirements implicitly include all of these.
 
 ---
 
-## The λ text form, read from the tree at `648b7aa`
+## The λ text form, read from the tree at `b57d8d5`
 
 From `crates/redextape-core/src/lambda/syntax.rs` — `parse_lambda`, `parse_application`, `parse_atom`, `parse_abstraction`, `is_ident_start`, `is_ident_continue`, and the printer's `push_span` calls.
 
@@ -105,7 +105,7 @@ Whitespace between atoms carries no span on either side, so it needs no treatmen
 - [ ] **Step 1: Read what you are moving**
 
 ```bash
-wc -l crates/redextape-grammar-check/src/lib.rs   # 317 at 648b7aa
+wc -l crates/redextape-grammar-check/src/lib.rs   # 317 at b57d8d5
 cargo nextest run -p redextape-grammar-check      # 14 passed — the number to preserve
 ```
 

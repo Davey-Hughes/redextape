@@ -277,7 +277,7 @@ the walk that was happening anyway rather than adding one.
 
 **NO EXTRA WALK IS NOT THE SAME AS FREE, AND THE DIFFERENCE IS MEASURABLE — added 2026-08-10, after
 implementation, before merge.** The sentence above is true and will be read as "costs nothing". It does
-not. `frame_cost_probe` run on the same machine at `2b8900f` and at this branch's head, section D
+not. `frame_cost_probe` run on the same machine at `d8813eb` and at this branch's head, section D
 (`FRAME_BYTES = 512`, the budget the record loop actually uses):
 
 | program | render µs/step, before → after | Δ | frame bytes Δ |

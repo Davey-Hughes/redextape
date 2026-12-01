@@ -163,7 +163,7 @@ Re-run after the fix, with the same commands:
 ## Provenance
 
 Every probe is untracked, in the scratch worktree `.claude/worktrees/agent-a389527aeb539cd2c`, run on
-2026-09-14 at `78ebea6` under `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 --`, with
+2026-09-14 at `8c571e2` under `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 --`, with
 `cargo run --release --example <name> -p redextape-core`. Nothing in the tree re-derives these figures.
 
 - **`reduced_text_size_probe`:** the real-files table.

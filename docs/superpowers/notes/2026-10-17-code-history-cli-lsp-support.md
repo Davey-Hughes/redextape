@@ -290,7 +290,7 @@ measured on `"fn f(p) { fn f(q) { let z = 1; z } f(0) } 0"`, with `attach` sabot
 
 ## `crates/redextape-lsp/src/outline.rs`, above `#[test]`
 
-Probed on 6e0ad6e:
+Probed on a1fdc78:
 
 ## `crates/redextape-lsp/src/outline.rs`, above `#[test]`
 
@@ -298,11 +298,11 @@ Offsets measured on a real run: `f@3-4[x@14-15] z@29-30`.
 
 ## `crates/redextape-lsp/src/outline.rs`, above `#[test]`
 
-Probed on 6e0ad6e:
+Probed on a1fdc78:
 
 ## `crates/redextape-lsp/src/outline.rs`, above `#[test]`
 
-Probed on 6e0ad6e:
+Probed on a1fdc78:
 
 Offsets measured on a real run of this source, not computed by hand:
 

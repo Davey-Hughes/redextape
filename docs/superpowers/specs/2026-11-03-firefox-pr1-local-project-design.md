@@ -6,7 +6,7 @@ pull requests, one at a time: (1) a local Firefox project, with the Chromium-onl
 (3) engine-difference test fixes; (4) the caret bug, after step-focus merges; (5) CI switch-on, with Playwright's
 Firefox in both tiers and geckodriver pinned.
 
-This document covers PR 1 only. Code facts were read at `e9bbf67` (#161), which `origin/main` was when fetched on
+This document covers PR 1 only. Code facts were read at `6e2c8dc` (#161), which `origin/main` was when fetched on
 2026-11-03. The base measurement is `~/temp/redextape-firefox-ci-record/measure-report.md`, taken at the same commit
 with Playwright 1.64.1 (Firefox 157.0, `firefox-1555`; Chromium 156.0.8078.4, `chromium-1248`) and Vitest 4.1.12.
 Its logs and scripts are beside it, and "the record" below means that directory. The probes in §2.5 were run for
@@ -403,14 +403,14 @@ Every browser run happens under `flock ~/temp/redextape-browser.lock systemd-run
 - `pnpm run test:browser`: 213 files and 1,542 tests, all passed, 0 failed and 0 skipped (`numPendingTests` 0 in the
   JSON), and no `Errors` line in the summary. The base is 212 files and 1,540 of 1,540; the difference is
   `engine.test.ts` alone.
-- `pnpm run test:coverage`, run at `e9bbf67` and at the head on the same machine: exit 0 both times, with the four
+- `pnpm run test:coverage`, run at `6e2c8dc` and at the head on the same machine: exit 0 both times, with the four
   figures from its `All files` row recorded for both. No floor is edited:
-  `git diff e9bbf67 -- web/vite.config.ts` has no `thresholds` line.
+  `git diff 6e2c8dc -- web/vite.config.ts` has no `thresholds` line.
 - `pnpm test` prints only the `|node|` and `|browser (chromium)|` tags.
 - `pnpm exec vitest run --project firefox`, with `REDEXTAPE_FIREFOX` unset, fails with `No projects matched the
   filter "firefox".` and exit 1 (P8's form).
 - `REDEXTAPE_FIREFOX=1 pnpm run test:coverage` stops at startup with P5's coverage-v8 error.
-- CI is unchanged: `git diff e9bbf67 --stat -- .forgejo` is empty, and under `scripts` only `comment-budget.json` may
+- CI is unchanged: `git diff 6e2c8dc --stat -- .forgejo` is empty, and under `scripts` only `comment-budget.json` may
   differ (§4).
 
 ### §5.2 Firefox

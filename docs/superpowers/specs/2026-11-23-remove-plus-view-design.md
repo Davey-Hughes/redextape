@@ -1,7 +1,7 @@
 # Remove `+ view` — design
 
 **Date:** 2026-11-23. **Status:** approved by the user on 2026-11-23; G2's name and *Decided*'s last two items are
-the user's, after the plan was written (2026-11-23). **Base:** `main` at `b32af3d`.
+the user's, after the plan was written (2026-11-23). **Base:** `main` at `b6ed845`.
 **Survey:** `~/temp/redextape-remove-plus-view-record/survey.md` (read-only, every fact cited there).
 
 ## Intent

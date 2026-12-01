@@ -297,7 +297,7 @@ templates, Forgejo Actions, bash + rsync over SSH.
   with the single trailing newline removed; compare exactly.
 - [ ] **Step 2: Local proof.** `PR_TITLE='Short title' PR_NUMBER=224 node scripts/forge-commit-message.mjs title`
   → exit 0; a 70-character title → exit 1 naming 77 columns.
-  `node scripts/forge-commit-message.mjs commits d160079~1 d160079` → exit 1
+  `node scripts/forge-commit-message.mjs commits b93dd54~1 b93dd54` → exit 1
   (that commit predates wrapping; the diff shows the long lines), proving the
   check bites.
 - [ ] **Step 3: Workflows.** Both `runs-on: docker`, container

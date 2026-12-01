@@ -45,7 +45,7 @@ Every task's end state was built in the scratch worktree `.claude/worktrees/tm-p
 - Task 2's ratio tests FAIL on today's parser, and the step says so with the ratios measured.
 - Task 3 turns the state-line ratio test green and leaves the `tape`-line one red; Task 4 turns that one green.
 
-**Baseline:** `cargo nextest run -p redextape-core` at `1f0d3e1` gave `1131 tests run: 1131 passed, 14 skipped`. `1f0d3e1`'s code is `78ebea6`'s: `git diff --stat 78ebea6 1f0d3e1` lists only the spec.
+**Baseline:** `cargo nextest run -p redextape-core` at `1f0d3e1` gave `1131 tests run: 1131 passed, 14 skipped`. `1f0d3e1`'s code is `8c571e2`'s: `git diff --stat 8c571e2 1f0d3e1` lists only the spec.
 
 Every embedded file sits between a `<!-- BEGIN name -->` line and an `<!-- END name -->` line. Set these once per shell before any task:
 
@@ -717,7 +717,7 @@ systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- cargo run --
 systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 -- cargo run --release --example reduced_text_size_probe -p redextape-core
 ```
 
-The "before" column is the spec's, measured at `78ebea6` by the same probes.
+The "before" column is the spec's, measured at `8c571e2` by the same probes.
 
 **Real files**, `print_tm` then `parse_tm`, every row round-tripping exactly:
 
@@ -754,8 +754,8 @@ The spec is unchanged; these are for whoever corrects it.
 
 Corrections 6 and 7 were found by the whole-branch review of `78ebea6..cfb2275`, after planning.
 
-6. **"Every other hit is inside a test" is false.** The spec's search, re-run as `git grep -n -F -e '.iter().any(' -e '.contains(&' 78ebea6 --` over the seven files it names, finds three hits outside a test module besides the two scans and `fresh`: `tm/syntax.rs:472`, the range check on a `tapes` line, `(1..=MAX_TAPES).contains(&n)`; `tm/syntax.rs:649`, the error gate after the loop, `diags.iter().any(|d| d.severity == Severity::Error)`; and `tm/header.rs:381`, the range check on `width`, `(1..=MAX_FIELD_WIDTH).contains(&n)`. The test modules open at `#[cfg(test)]` on `tm/syntax.rs:680` and `tm/header.rs:509`. None of the three is a per-line scan: two test one value against a range, and the gate runs once per parse. The spec's conclusion holds.
-7. **The `.tm` header bullet is the fifth, not the second.** The spec's roadmap note places the reduced-machine `.tm` header at stage 3's *What this did not close*, second bullet. At `78ebea6` that section (roadmap line 17021) lists it fifth, as "**A `.tm` header for folded machines** stays open" (line 17027); the second bullet (line 17024) says leg 6's corpus never goes below cell -1.
+6. **"Every other hit is inside a test" is false.** The spec's search, re-run as `git grep -n -F -e '.iter().any(' -e '.contains(&' 8c571e2 --` over the seven files it names, finds three hits outside a test module besides the two scans and `fresh`: `tm/syntax.rs:472`, the range check on a `tapes` line, `(1..=MAX_TAPES).contains(&n)`; `tm/syntax.rs:649`, the error gate after the loop, `diags.iter().any(|d| d.severity == Severity::Error)`; and `tm/header.rs:381`, the range check on `width`, `(1..=MAX_FIELD_WIDTH).contains(&n)`. The test modules open at `#[cfg(test)]` on `tm/syntax.rs:680` and `tm/header.rs:509`. None of the three is a per-line scan: two test one value against a range, and the gate runs once per parse. The spec's conclusion holds.
+7. **The `.tm` header bullet is the fifth, not the second.** The spec's roadmap note places the reduced-machine `.tm` header at stage 3's *What this did not close*, second bullet. At `8c571e2` that section (roadmap line 17021) lists it fifth, as "**A `.tm` header for folded machines** stays open" (line 17027); the second bullet (line 17024) says leg 6's corpus never goes below cell -1.
 8. **The bound is 10, not 8.** §4 asserts `large < 8 × small`. After the fixes for the whole-branch review, the state-line test measured 6.64× under load at `ead0416`, and the bound was raised to 10 by decision, at `9d697df`. At `9d697df`, S1 reddened only the state-line test, at 23.24×, and S2 only the `tape`-line test, at 15.00×. The harness changed too: §4 keeps the fastest of 3 parses of each file, and since `9bf71c8` the test instead parses the small and large files in turn for 5 rounds and keeps each file's fastest parse.
 
 ## Left for the controller

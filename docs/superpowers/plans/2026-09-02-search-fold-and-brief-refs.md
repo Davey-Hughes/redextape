@@ -247,7 +247,7 @@ The commit message must name both sabotages from Step 8 and the tests each redde
 
 **Replacement wording is NOT prescribed here, deliberately.** The `wire-type-generation` slice recorded five of six correction rounds landing on prose the plan or spec wrote rather than an implementer; `minor-findings-cleanup` recorded four defects written by the plan. Writing 45 replacement comments from outside the files would reproduce exactly that. Read each site, decide, write it there.
 
-### The inventory — 45 sites, 27 files, measured at `45aa45a`
+### The inventory — 45 sites, 27 files, measured at `13b6138`
 
 **Rust — 27 sites across 13 files:**
 
@@ -286,7 +286,7 @@ web/tests/browser/tm-pane-editor.test.ts    100
 web/tests/browser/worker.test.ts            66
 ```
 
-Line numbers are as at `45aa45a` and are a starting index, not an authority — re-grep the file rather than trusting the number if an edit above a site has shifted it.
+Line numbers are as at `13b6138` and are a starting index, not an authority — re-grep the file rather than trusting the number if an edit above a site has shifted it.
 
 - [ ] **Step 1: Confirm the starting count**
 
@@ -340,9 +340,9 @@ git ls-files -z | grep -zv '^docs/' | grep -zv '^LICENSE.md$' \
   | xargs -0 grep -lic brief | while read -r f; do
       echo $(( $(grep -ic brief "$f") - $(grep -ic briefly "$f") )); done \
   | paste -sd+ | bc
-git diff --stat 45aa45a -- docs/
+git diff --stat 13b6138 -- docs/
 ```
-Expected: `0` for the first; the second must show only the spec and this plan, and no change to any file that existed at `45aa45a`.
+Expected: `0` for the first; the second must show only the spec and this plan, and no change to any file that existed at `13b6138`.
 
 If the first command errors with `bc: command not found` on an empty pipeline rather than printing `0`, that is the success case reading badly — `paste -sd+` on empty input feeds `bc` nothing. Confirm with `git ls-files -z | grep -zv '^docs/' | grep -zv '^LICENSE.md$' | xargs -0 grep -lic brief | wc -l`, which must print `0`.
 

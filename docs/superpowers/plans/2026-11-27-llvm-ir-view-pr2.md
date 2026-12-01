@@ -25,9 +25,9 @@ wasm-bindgen; `pkg-llvm/` as #209 (`llvm-ir-text`, `b08753d`) built it.
 
 ## Global Constraints
 
-- **Base.** 2a on `main` at `9e7c493`, where #214 merged, rebased from `llvm-ir-text` (`b08753d`) onto `860571d`,
-  where #209 merged, and then onto `9e7c493`. 2b on `main` once hidden-recording-b and move-a-view have merged; every
-  line number in §6 and below is `main`'s at `9e7c493`, so find the place by name.
+- **Base.** 2a on `main` at `e77cd3a`, where #214 merged, rebased from `llvm-ir-text` (`b08753d`) onto `855ccc7`,
+  where #209 merged, and then onto `e77cd3a`. 2b on `main` once hidden-recording-b and move-a-view have merged; every
+  line number in §6 and below is `main`'s at `e77cd3a`, so find the place by name.
 - **Commands.** `NODE f`: `cd web && pnpm exec vitest run --project node tests/node/f.test.ts`. `BROWSER f`:
   `VITEST_MAX_WORKERS=2 pnpm exec vitest run --project browser tests/browser/f.test.ts`, scoped by path. `FIREFOX f`:
   `BROWSER f` with `REDEXTAPE_FIREFOX=1` and `--project firefox`. `TSC`: `pnpm run typecheck`; `LINT`: `pnpm exec biome
@@ -77,7 +77,7 @@ Seen in a sandbox at `b08753d` with Node 22, rustc 1.100 and wasm-pack 0.15.1, e
 - The examples' rxm runs end in 5 (arithmetic), 30 (closure), 79 (is-even), 69 (fact), 260 (map-fold), 84 (sum-to) and
   181 (fact-12) steps.
 - pcs whose lines stand in two runs: 0, 7, 3, 2, 20, 2 and 2 in that order.
-- At `860571d`, where #209 merged: the seven examples' modules, runs and split pcs as above; `fn llvm`
+- At `855ccc7`, where #209 merged: the seven examples' modules, runs and split pcs as above; `fn llvm`
   refused with a sentence naming `llvm.`; and countdown, which #207 added to the examples, 226 lines, two `define`s, 112
   columns at the widest, a run that ends in 71 steps, and 3 pcs whose lines stand in two runs.
 - `pkg-llvm/`'s wasm: 71,014 B gzip -9 without `wasm-opt`; `pkg/`'s 343,473 B built the same way.
@@ -143,7 +143,7 @@ export function llvmNotice(load: ClifLoad, answer: LlvmAnswer | null, reason: st
   are every item with a pc; the run, stepped to its end, stands only on pcs with items, and each `next` has a block.
 - [x] **Step 2: Run** `NODE llvm-view`. Seen: FAIL, `llvm-view` does not exist.
 - [x] **Step 3: Implement** as Interfaces says.
-- [x] **Step 4: Run** `NODE llvm-view` (32 passed; 35 at `860571d`, whose countdown example adds three cases), `TSC`,
+- [x] **Step 4: Run** `NODE llvm-view` (32 passed; 35 at `855ccc7`, whose countdown example adds three cases), `TSC`,
   `LINT`, the comment check.
 - [x] **Step 5: Sabotage.** Each fired; the table below lists them.
 

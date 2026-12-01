@@ -5,7 +5,7 @@ the theming contract, the six built-in palette variants, the three styles and th
 primitive, the icon registry, focus rings, and a non-colour cue for every state the app marks. It answers
 the one question the umbrella's §6 left for this part — Instrument's fonts — in §5.
 
-Code facts below were read at `b0f83a9` (the design branch; its code is `7d1ee20`'s). §13 gives the
+Code facts below were read at `b0f83a9` (the design branch; its code is `798901a`'s). §13 gives the
 command behind each figure.
 
 ## §1 Scope

@@ -15,7 +15,7 @@ pre-commit hook — see Global Constraints.
 
 ## Global Constraints
 
-- **Baseline commit is `32e0f79`; branch is `clippy-pedantic`.** Every count below was measured
+- **Baseline commit is `b4f2089`; branch is `clippy-pedantic`.** Every count below was measured
   there. Re-measure rather than trusting a count if the branch has moved.
 - **The pre-commit hook runs `cargo clippy --workspace --all-targets -- -D warnings` on every commit
   touching `*.rs`.** Every commit must be clean under it. `--no-verify` is not permitted in this
@@ -130,7 +130,7 @@ from 14 to 2.
 cargo nextest run --workspace
 ```
 
-Expected: `871 tests run: 871 passed, 3 skipped` (count as of `32e0f79`; it may have grown).
+Expected: `871 tests run: 871 passed, 3 skipped` (count as of `b4f2089`; it may have grown).
 
 - [ ] **Step 6: Commit**
 
@@ -161,7 +161,7 @@ why the fixes have to precede the config."
   `crates/redextape-core/src/tm.rs:240`, `crates/redextape-core/src/typeck.rs:24`
 - Modify: `crates/redextape-native/src/analysis.rs:139`, `crates/redextape-native/src/aot.rs:85,300`
 
-(Line numbers are as of `32e0f79` and will shift after Task 1's edits — re-run the measurement
+(Line numbers are as of `b4f2089` and will shift after Task 1's edits — re-run the measurement
 command to get current positions.)
 
 **Interfaces:**

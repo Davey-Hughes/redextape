@@ -4,8 +4,8 @@
 (`docs/superpowers/specs/2026-10-27-ir-views-groundwork-design.md`, line 444): the LLVM IR view. Its first pull request,
 #209 (branch `llvm-ir-text`), wrote the module the LLVM backend builds as LLVM prints it, without LLVM, and built
 `pkg-llvm/` to hand it to a page line by line, each line with its rxm pc. This design is the second pull request's: the
-view. Written against `llvm-ir-text` at `b08753d`, which sits on `main` at `7033883`, and, for the files the view will
-touch, `main` at `adb5d5e` (#207). §3's Q1 to Q5 were answered on 2026-11-27.
+view. Written against `llvm-ir-text` at `b08753d`, which sits on `main` at `7cbe87c`, and, for the files the view will
+touch, `main` at `093f149` (#207). §3's Q1 to Q5 were answered on 2026-11-27.
 
 ## §1 Intent, goals, anti-goals
 
@@ -62,7 +62,7 @@ Measured on `b08753d` unless a line says otherwise.
   `prologue` or `exit` block, a closing `}`, the `attributes` line or a blank line.
 - **The run.** Each example's rxm run ends in 5 (arithmetic) to 260 (map-fold) steps. Every pc an example's run stands
   on has lines, and every instruction about to run has an `i<pc>` block (§5's node test).
-- **Kinds and legs** (`main` at `adb5d5e`). `PaneKind` is `'source' | Leg` (`web/src/panes.ts:15`), and its doc says a
+- **Kinds and legs** (`main` at `093f149`). `PaneKind` is `'source' | Leg` (`web/src/panes.ts:15`), and its doc says a
   kind that is not a leg extends it. Five tables are keyed by `PaneKind` (`layout.ts:67-73`, `:83-89`, `:99-105`,
   `:111-117`, `app-header.ts:329-337`), and 41 lines by `Leg` (`Record<Leg, …>` or `[K in Leg]`). `PaneEntry<K extends
   Leg>` (`panes.ts:52`) and `Binding<K extends Leg>` (`sessions.ts:176`) assume a view is a leg.
@@ -74,7 +74,7 @@ Measured on `b08753d` unless a line says otherwise.
   some view shows the leg: the page's `head` message says `shown`, and a leg no view shows stops at the cap.
 - **What the view is built from.** `ListingPanel` (`listing-panel.ts`) lists items and labels, marks the item about to
   run (*runs next*), the items a pin names (`setLink`) and the running focus (`setFocus`). On `main` since
-  listing-follows-end (#214) merged as `9e7c493`, it draws a step with `show(next, step, { follow, last? })`
+  listing-follows-end (#214) merged as `e77cd3a`, it draws a step with `show(next, step, { follow, last? })`
   (`listing-panel.ts:119-129` there), the block it follows named apart from the row it marks, and the rxm and clif
   listings follow the instruction the run stopped on at the end (`rxm-pane.ts:177-179`, `clif-pane.ts:402-406`); that
   `show` is the one 2b calls (§4, *Following the run*). The clif view's machine code panel is the model for the rest:
@@ -105,7 +105,7 @@ Answered by the user on 2026-11-27, `1a 2a 3a 4a 5b`:
 The split (the sixth question put for this design): PR 2a, this design, its plan and the pure `llvm-view.ts` with its
 node test, written in a sandbox with no browser; PR 2b, the rest of §6, on a machine with a browser once
 hidden-recording-b and move-a-view have merged; listing-follows-end (#214), the third it waited for, merged as
-`9e7c493`.
+`e77cd3a`.
 
 ### §3.1 Approaches considered
 
@@ -189,7 +189,7 @@ its items and an `i<pc>` block that `followOf` keeps whole; and each example's r
 
 ## §6 Web (PR 2b)
 
-Line numbers are `main`'s at `9e7c493`; hidden-recording-b and move-a-view move many of them.
+Line numbers are `main`'s at `e77cd3a`; hidden-recording-b and move-a-view move many of them.
 
 - **The kind.** `PaneKind` gains `'llvm'` (`panes.ts:15`); `KIND_ORDER`, `HEADER_ORDER`, `KIND_WORD` (`llvm`) and
   `DEFAULT_LEAF` (`layout.ts:67-117`), and `KIND_GLOSS` (`app-header.ts:329-337`) gain an entry; stored layouts validate
@@ -225,7 +225,7 @@ Line numbers are `main`'s at `9e7c493`; hidden-recording-b and move-a-view move 
 ## §7 Order
 
 1. PR 2a: this design, the plan, `llvm-view.ts` and its node test, on `llvm-ir-text` until #209 merged,
-   then on `main`, at `860571d` and, once #214 merged, `9e7c493`.
+   then on `main`, at `855ccc7` and, once #214 merged, `e77cd3a`.
 2. PR 2b: §6, after hidden-recording-b and move-a-view merge, from the plan's tasks 4 on.
 
 ## §8 Verification
@@ -244,7 +244,7 @@ Line numbers are `main`'s at `9e7c493`; hidden-recording-b and move-a-view move 
 
 - How `PaneEntry` and `Binding` carry a kind whose frames are another leg's: a `leg` beside `kind`, or a map from kind
   to leg, provided `of('rxm')` never hands an `llvm` view out where an `RxmPane` is expected.
-- How the pane's seed, its pick and its title take a kind whose leg is another's (line numbers `main`'s at `9e7c493`).
+- How the pane's seed, its pick and its title take a kind whose leg is another's (line numbers `main`'s at `e77cd3a`).
   `SEED` (`pane-host.ts:276`) is called with `entry.kind` (`:290-292`), and its one cast claims the pane is the class of
   the leg its kind names. The `rebind` arm (`:647-663`) takes a pick as one within the view when `choice.leg` is the
   binding's leg, and otherwise rebuilds the view as `choice.leg`'s kind (`:659`); a pick between an rxm and an `llvm`
@@ -255,7 +255,7 @@ Line numbers are `main`'s at `9e7c493`; hidden-recording-b and move-a-view move 
   binding's (`:125`, `:155`), and the `⋯` menu's *another view of this* splits off `{ kind: mine.leg }` (`:485-496`).
   All of it is typed by `Leg`, so while `PaneOption` keeps its `leg`, `tsc` says nothing, and an `llvm` view is titled
   `rxm · program`, marks the rxm pair current, offers no `llvm` pair and splits off an rxm view.
-- How the link tables keyed by a leg take `llvm`, which is not one (line numbers `main`'s at `9e7c493`). `LinkedLeg`,
+- How the link tables keyed by a leg take `llvm`, which is not one (line numbers `main`'s at `e77cd3a`). `LinkedLeg`,
   `Exclude<Leg, 'lambda'>` (`linked-legs.ts:13`), keys `LINKED` (`:40`), `LINKED_LEGS` (`:121`), `perLinkedLeg`'s
   tables (`:124`) and the status line's `legs` (`link-status.ts:71`), so it widens past `Leg` to take `'llvm'`.
   `LINKED`'s `focusNode(frame: LegFrame[K], …)` (`linked-legs.ts:45`) needs a frame type for `llvm`, which

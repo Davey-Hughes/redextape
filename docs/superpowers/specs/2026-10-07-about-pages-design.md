@@ -4,7 +4,7 @@ Four static pages beside the app, a header menu that reaches them, the deployed 
 third-party licence notices the site does not carry today. The user asked for an about page and a licence page "and
 anything else like that you recommend"; help and privacy are the two recommendations taken (§3).
 
-Code facts below were read at `8dc603d` (#138). §12 gives the command behind every figure.
+Code facts below were read at `38ac245` (#138). §12 gives the command behind every figure.
 
 ## §1 Scope
 
@@ -141,7 +141,7 @@ page links the other three and the app.
 
 An `about ▾` button and popover in `index.html`, after `settings`, wired by `wireMenu`. Its items are links, each
 `target="_blank" rel="noopener"`: about, help, licences, privacy, and `source ↗` to the mirror at the build's commit.
-Below a rule, `build 8dc603d` — the short commit, or `dev build` (§6).
+Below a rule, `build 38ac245` — the short commit, or `dev build` (§6).
 
 `wireMenu`'s first-focus query gains `a[href]`, so the menu opens with its first link focused as the other menus open
 with their first control.
@@ -258,7 +258,7 @@ before the PR, since no PR job builds it, and each page is fetched from the runn
 
 ## §12 Figures, and what produced them
 
-All run 2026-10-07 at `8dc603d`, from the repository root unless a `cd` says otherwise.
+All run 2026-10-07 at `38ac245`, from the repository root unless a `cd` says otherwise.
 
 - 35,149 bytes: `wc -c < LICENSE.md`.
 - Four chunks, no notice in any: `for f in web/dist/assets/*.js; do grep -c -E "Permission is hereby

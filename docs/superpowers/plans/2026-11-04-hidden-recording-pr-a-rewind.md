@@ -19,7 +19,7 @@ messages for that leg alone.
 tiers (Playwright 1.64.1, Chromium and the opt-in Firefox project), Biome, cargo-nextest.
 
 **Spec:** `docs/superpowers/specs/2026-11-03-hidden-recording-design.md`, approved by the user on 2026-11-04 ("Approved,
-plan PR A"), with its line references corrected to `ec4f11a` in `6a7fda9`, and with the user's ruling on P4, the
+plan PR A"), with its line references corrected to `3953d49` in `6a7fda9`, and with the user's ruling on P4, the
 controller's call P3 and ↺ during a recompile (P8) written into its §2, §6 and §9 by the plan's pre-flight fix round.
 Section numbers below (§5.4, §7) are the spec's. PR B is not planned here.
 
@@ -63,7 +63,7 @@ The same rules are in `$R/global-constraints.md`.
 
 ## Names used below
 
-- `W=~/temp/redextape-hidden-recording`, the worktree, at `6a7fda9` when this plan was written (main `ec4f11a` plus
+- `W=~/temp/redextape-hidden-recording`, the worktree, at `6a7fda9` when this plan was written (main `3953d49` plus
   the spec's three commits). `R=~/temp/redextape-history-restart-record`, the lane record. `L=$R/logs/pr-a`, where
   every run of this plan writes its log (`>| $L/t<N>-<name>.log 2>&1; echo EXIT=$?`), and the summary lines are read
   from the log with `grep`, never by piping the run itself.
@@ -109,10 +109,10 @@ The probes ran in a detached worktree of `6a7fda9`, since removed. Their files, 
   5, 4, 2, 3, 5] · 2,316 reductions`.
 - **Not probed:** the rxm case's program (`EXAMPLE`; its rxm first fill is 56,588 frames in node, spec §8), the λ copy
   forked at a step (Task 1), and everything that needs PR A's page and worker.
-- **What `$W` holds:** `web/node_modules` and a `pkg` built from `1b2f0cb`, whose `crates/` equal `ec4f11a`'s; no
+- **What `$W` holds:** `web/node_modules` and a `pkg` built from `a9ee98b`, whose `crates/` equal `3953d49`'s; no
   `pkg-lsp`, no `web/bindings`.
-- **Step-focus at `ec4f11a` does not change PR A's design.** Since the spec's reading of its branch at `940295c` only a
-  comment in `step-controls.ts` moved (`git diff 940295c ec4f11a -- web/src`). Its waiting rule is what plan call P4
+- **Step-focus at `3953d49` does not change PR A's design.** Since the spec's reading of its branch at `940295c` only a
+  comment in `step-controls.ts` moved (`git diff 940295c 3953d49 -- web/src`). Its waiting rule is what plan call P4
   below extends to ↺.
 
 ## Plan calls
@@ -198,7 +198,7 @@ Choices the spec leaves to the plan, each with what it rules out.
   answered its edit with `no-session`); B15 and B14 attack them. Ruled out: turning ↺ off in either state on a leg whose
   step 0 was dropped, which would change what the user sees; keeping `awaitingRun` set across a copy's `no-session`,
   which would read `— recompiling` under an edit nothing is compiling. **The same copy state leaves `extend` unanswered
-  at `ec4f11a`**: ▶ at the frontier and *keep recording* there post one, through `canRecordFurther(…, awaitingRun)`, and
+  at `3953d49`**: ▶ at the frontier and *keep recording* there post one, through `canRecordFurther(…, awaitingRun)`, and
   the worker drops it. PR A leaves that as it is, since turning them off there changes what the user sees, and Task 7's
   entry names it. **An edit typed before the ↺ and still in its editor's debounce is sent first** (Task 4's review, M7):
   `restart` flushes the copy's editor (`EditorCustody.flush`) before the test, so that the edit claims its generation
@@ -206,7 +206,7 @@ Choices the spec leaves to the plan, each with what it rules out.
   5's case 8 hold it; T11 attacks it. **Nor can the test see an edit typed after the ↺**: ↺ on a copy, then an edit that
   does not parse before the rewind's first frames come. That build drops the rewound fill with everything else, and the
   leg reads `step 0 of 0…` with ↺ waiting until an edit parses, as a copy's first fill that such an edit cuts short
-  keeps its `…` at `ec4f11a`. Task 7's entry names it too.
+  keeps its `…` at `3953d49`. Task 7's entry names it too.
 
 P3 and P5 are the controller's calls and P4 the user's ruling, all 2026-11-04; P8 was settled with them and not asked,
 since the screen does what it does today. P8's second state and P3's two further rules are the controller's calls on
@@ -297,7 +297,7 @@ Task 3 is Task 2's sabotages, dispatched on their own so that each fits one disp
   steps at `HitCap`.
 
   The filter `F='test(rewound) | test(a_rewind_)'` names these nine and nothing else (`test(rewind)` alone would also
-  match four core tests at `ec4f11a`, `last_end_rewinds_with_the_buffer` among them). Run `cargo nextest run -p
+  match four core tests at `3953d49`, `last_end_rewinds_with_the_buffer` among them). Run `cargo nextest run -p
   redextape-core -p redextape-wasm --no-fail-fast -E "$F"` (heavy lock, `$L/t1-red.log`): it does not compile (the
   methods do not exist).
 
@@ -449,7 +449,7 @@ The λ, TM and rxm legs rewind to step 0 in Rust, on a session and on the copy t
   arms "are written out separately": it says instead why every case still runs for all six (each passes its own leg
   and sizer to the helper, and a wrong one is wrong in that arm alone).
 
-  Every `LegState` literal under `web/tests` gains `epoch: 0` (at `ec4f11a`, `grep -rn "playing: false" web/tests`
+  Every `LegState` literal under `web/tests` gains `epoch: 0` (at `3953d49`, `grep -rn "playing: false" web/tests`
   lists 16 lines in 9 files, not all of them `LegState`s: let `tsc` name them). Every frames-reply literal gains
   `epoch`: nine of them, record-loop's fake reply (Step 1), four in `replies.test.ts` and four in
   `session-client.test.ts`. `git grep -nE "kind: '(lambda|tm|rxm)-frames'" -- web/tests` lists 11 lines; the other
@@ -649,7 +649,7 @@ without a commit, its logs and its report being what it hands on.
     (§9: PR A reverses only the ↺ name).
 
 - [ ] **Step 3: The sweep.** Every `back to the oldest kept step` under `web/` becomes `back to step 0` (12 lines in 6
-  test files at `ec4f11a`). Six comments that describe ↺ as it was are made true, and none of them keeps the words
+  test files at `3953d49`). Six comments that describe ↺ as it was are made true, and none of them keeps the words
   "oldest kept" or "oldest retained", in either case:
   1. `harness.ts`'s `tmWalk` doc: the walk starts from ↺, step 0, and its clicks after ↺ rely on ↺ being a seek, with
      nothing evicted.
@@ -670,7 +670,7 @@ without a commit, its logs and its report being what it hands on.
      seek alone, which is `transport.ts`'s ↺ while step 0 is kept.
 
   Then `grep -rn "back to the oldest kept step" web` prints nothing, and `grep -rnE "oldest (kept|retained)" web/src
-  web/tests web/help.html` prints the 20 lines it prints at `ec4f11a` less the sweep's: `controls.ts`'s step line,
+  web/tests web/help.html` prints the 20 lines it prints at `3953d49` less the sweep's: `controls.ts`'s step line,
   `history.ts`'s four docs, `share-positions.ts`'s dropped position, and in the tests the step line's and the dropped
   position's cases (`controls`, both `share-positions`, `view-strip-narrow`, `step-bar-narrow`, `rxm-app`,
   `readout-history-full`) and `step-controls.test.ts`'s ◀ eviction. With `-i` it prints 22: those 20, and the
@@ -860,7 +860,7 @@ are run again.
 - [ ] **Step 2: The scans, from `$W`.** `scripts/check-text-bytes.sh`, `check-citations.sh`, `check-attributions.sh`,
   `check-doc-figures.sh`, `check-shared-docs.sh`, `check-colours.sh`, `check-grammar-wasm.sh` and `check-lua.sh`, each
   with `--self-test` and then without; `scripts/check-licences.sh --self-test` and without; `node
-  scripts/check-comments.mjs --self-test` and `--base ec4f11a` (`$L/t6-scans.log`). Every one exits 0.
+  scripts/check-comments.mjs --self-test` and `--base 3953d49` (`$L/t6-scans.log`). Every one exits 0.
 - [ ] **Step 3: CI's `web` job, in order, from `$W/web`.** Heavy lock: `pnpm install --frozen-lockfile`, `pnpm run
   build:wasm`, `pnpm run build:lsp-wasm`, `pnpm run build:bindings`; `pnpm exec biome ci --error-on-warnings`; `pnpm
   run typecheck`; `pnpm run test:coverage` under the browser lock too (`$L/t6-coverage.log`), exit 0 with its `All
@@ -873,9 +873,9 @@ are run again.
   test:firefox --reporter=verbose --reporter=json --outputFile=$L/t6-firefox.json >| $L/t6-firefox.log 2>&1` (the script
   sets `REDEXTAPE_FIREFOX`), then `python3 -I ~/temp/redextape-firefox-ci-record/scripts/pr1/targets.py
   $L/t6-firefox.json` (`$L/t6-firefox-targets.log`). Its T3 line lists the failures outside PR 1's base union, which was
-  measured at `e9bbf67`, before step-focus's tests and PR A's existed. Each is re-run alone in one tab: one that passes
+  measured at `6e2c8dc`, before step-focus's tests and PR A's existed. Each is re-run alone in one tab: one that passes
   alone is contention for Firefox PR 2; one that fails alone in a file PR A touched is PR A's and blocks; one that fails
-  alone in a file PR A did not touch is run alone in `$S` at `ec4f11a`, and if it fails there too it is main's, recorded
+  alone in a file PR A did not touch is run alone in `$S` at `3953d49`, and if it fails there too it is main's, recorded
   for the Firefox lane. The counts are recorded, not asserted.
 - [ ] **Step 6: Leave `$S`.** `git -C $W worktree remove --force $S`; `git -C $W worktree list` no longer shows it.
 
@@ -887,7 +887,7 @@ are run again.
 - Modify: `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` (append, last in the file)
 
 - [ ] **Step 1: Write the entry,** after Task 6 and after the final code commit, in the shape of the entries above it: a
-  `####` heading that says what PR A does, with the date, the branch `hidden-recording`, the range from `ec4f11a` to
+  `####` heading that says what PR A does, with the date, the branch `hidden-recording`, the range from `3953d49` to
   the last code commit, its commit count, "plus this entry"; then `#####` sections.
   - **What changed**, one bullet per task's commit with its SHA, the spec's commits (`53b7755`, `c3b300a`, `6a7fda9`
     and the pre-flight fix round's) and the plan's.

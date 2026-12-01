@@ -16,7 +16,7 @@ hook), `valuesPanel`, `callStackPanel` and `heapPanel` draws the frames, and lin
 `LINKED`, whose clicks become table-driven and whose rows receive the pin.
 
 **Tech Stack:** TypeScript, Vite, Vitest 4 (node; browser on Playwright, Chromium and Firefox), Biome; Rust 1.100, ts-rs
-12, wasm-bindgen 0.2.130, cargo-nextest; `pkg-clif/` as PR 1 (#189, `41d01d7`) built it.
+12, wasm-bindgen 0.2.130, cargo-nextest; `pkg-clif/` as PR 1 (#189, `5e85020`) built it.
 
 **Spec:** `docs/superpowers/specs/2026-11-18-clif-view-design.md` (§4; §6 but its build wiring; §8's no fetch without
 intent, recording, links and hot paths; §7.2). Rulings: `$R/plan-brief-pr2.md` (cited L1-L5, W1-W12, G1-G9). Evidence:
@@ -25,11 +25,11 @@ intent, recording, links and hot paths; §7.2). Rulings: `$R/plan-brief-pr2.md` 
 
 ## Global Constraints
 
-- **Paths.** `W=/home/davey/temp/redextape-clif-view2` (branch `clif-view-2` off `41d01d7`);
+- **Paths.** `W=/home/davey/temp/redextape-clif-view2` (branch `clif-view-2` off `5e85020`);
   `R=/home/davey/temp/redextape-clif-view-record/pr2`; `T=/home/davey/.cache/redextape-clif-view2-target` (every cargo and
   wasm-pack run sets `CARGO_TARGET_DIR=$T`); `B=/home/davey/temp/redextape-clif-view2-base` (Task 13, target
   `/home/davey/.cache/redextape-clif-view2-base-target`); `P=/home/davey/temp/redextape-clif-view2-probe` (read only).
-  Line references are at `41d01d7`; once an earlier task edits a file, find the place by name.
+  Line references are at `5e85020`; once an earlier task edits a file, find the place by name.
 - **Commands** (notation used below; each writes `>| $R/logs/<task>-<what>.log 2>&1`, then `print $?`, and the summary is
   read from the log; zsh has `noclobber`; never pipe a run through `tail`). `NODE f`: `cd $W/web && pnpm exec vitest run
   --project node tests/node/f.test.ts`. `BROWSER f`: `until ! ss -ltn | grep -q ':63315 '; do sleep 5; done` (another
@@ -102,7 +102,7 @@ Failure modes the design implies that no task's main test reaches, most likely f
 
 ## Verified facts
 
-Measured 2026-11-19 in `$P` (release `pkg/` and `pkg-clif/` at `41d01d7`). The three node tests are kept in
+Measured 2026-11-19 in `$P` (release `pkg/` and `pkg-clif/` at `5e85020`). The three node tests are kept in
 `$R/plan-facts/`; copy one into `$P/web/tests/node/` and run `cd $P/web && pnpm exec vitest run --project node
 tests/node/<name>.test.ts`; each writes its `.out` to the path on its last lines (outputs kept beside them).
 
@@ -142,7 +142,7 @@ tests/node/<name>.test.ts`; each writes its `.out` to the path on its last lines
 
 ### Before Task 1: set up (no commit)
 
-- [ ] **Step 1.** `git -C /home/davey/projects/redextape worktree add -b clif-view-2 $W 41d01d7`; `mkdir -p $R/logs $R/sab $R/gate`.
+- [ ] **Step 1.** `git -C /home/davey/projects/redextape worktree add -b clif-view-2 $W 5e85020`; `mkdir -p $R/logs $R/sab $R/gate`.
   From `$W/web`, into `$R/logs/setup.log`: `pnpm install --frozen-lockfile`, `pnpm run build:wasm`, `build:lsp-wasm`,
   `build:clif-wasm`, `build:bindings`. Expected: exit 0; `$W/pkg/`, `pkg-lsp/`, `pkg-clif/` each hold a `_bg.wasm`.
 - [ ] **Step 2.** `NODE clif-package`, `TSC`, and `RUST -p redextape-clif`. Expected: all pass. Copy each summary line to
@@ -980,7 +980,7 @@ Spec §4 *Header* (a stored workspace or link showing CLIF fetches at start), §
 
 Spec §8 *Hot paths*, *Size*. Brief: on a busy machine, INCONCLUSIVE.
 
-- [ ] **Step 1.** `git -C $W worktree add --detach $B 41d01d7`; in `$B/web`: `pnpm install --frozen-lockfile`,
+- [ ] **Step 1.** `git -C $W worktree add --detach $B 5e85020`; in `$B/web`: `pnpm install --frozen-lockfile`,
   `build:wasm`, `build:clif-wasm` (its own target dir). In `$W/web` the same builds at the branch's head.
 - [ ] **Step 2: Size.** `cmp $B/pkg/redextape_wasm_bg.wasm $W/pkg/redextape_wasm_bg.wasm` and both byte sizes; `gzip -9c`
   sizes of both `pkg-clif/redextape_clif_wasm_bg.wasm`. Expected: `pkg/` identical. If not, stop and report.
@@ -994,10 +994,10 @@ Spec §8 *Hot paths*, *Size*. Brief: on a busy machine, INCONCLUSIVE.
 
 **Files:** `scripts/comment-budget.json`; `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` (appended).
 
-- [ ] **Step 1: Budget.** `node scripts/check-comments.mjs --base 41d01d7`; write each value it asks for; commit `The
+- [ ] **Step 1: Budget.** `node scripts/check-comments.mjs --base 5e85020`; write each value it asks for; commit `The
   comment budget records the CLIF view` if anything changed. This is the last code commit.
 - [ ] **Step 2: The gate**, PR 1's (`docs/superpowers/plans/2026-11-19-clif-view-pr1-package.md`, Task 13 Step 2, items 1
-  to 6) with `--base 41d01d7` and logs in `$R/gate/`, under `systemd-run --user --scope -q -p MemoryMax=16G -p
+  to 6) with `--base 5e85020` and logs in `$R/gate/`, under `systemd-run --user --scope -q -p MemoryMax=16G -p
   MemorySwapMax=0`, `rustup check` first; plus `cd $W/web && VITEST_MAX_WORKERS=2 pnpm run test:browser` and
   `REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=2 pnpm run test:firefox` (both after the port wait). Expected: every one exits
   0. A failure stops the task and goes back to the controller.

@@ -1,7 +1,7 @@
 # Remove copies — design
 
 **Date:** 2026-11-23. **Status:** approved 2026-11-23. **Base:** branch `remove-plus-view` at `5b5ef1f`
-(`main` at `b32af3d` plus PR #195, which merges before this work starts). Every `file:line` below was read at
+(`main` at `b6ed845` plus PR #195, which merges before this work starts). Every `file:line` below was read at
 `5b5ef1f`, in the worktree `~/temp/redextape-remove-plus-view`.
 **Surveys:** `~/temp/redextape-remove-plus-view-record/copies-extent-survey.md` (the whole feature, its §8 split and
 its §9 decisions D1-D6) and `copies-survey.md` (the `copies ▾` menu), both taken at `f3b2bd3`. Every fact used here
@@ -368,7 +368,7 @@ PR 3 narrows it to that one:
 
 ## Survey facts corrected at 5b5ef1f
 
-- **#194 (cut-text tooltips, in `b32af3d`) added copy pieces the surveys do not list**: `cut-text.ts:21` watches
+- **#194 (cut-text tooltips, in `b6ed845`) added copy pieces the surveys do not list**: `cut-text.ts:21` watches
   `copies ▾`'s `.buffer-row-term.is-absent` ("no term yet"), with copy words at `:4`, `:9-10` and `:31`;
   `tests/node/cut-text.test.ts:41-45`; `tests/browser/cut-text.test.ts:3`, `:27`, `:440-476`.
 - `help.html`'s lines moved down by one: `:55-56`, `:72-74`, `:79` (surveyed as `:54-55`, `:71-73`, `:78`). `main.ts`
@@ -469,7 +469,7 @@ PR 1, as built, differs from this design where the plan's rulings (*Global Const
 - **The colour registry's key is a type parameter** that defaults to the app's `LanguageId`, so the tests that load the
   four grammars name their own ids and sources (ruling 13), which the compiler requires whenever the keys are not the
   app's.
-- **The corrected facts.** The plan's *Verified facts* lists each fact of this design that did not hold at `b627fe3` and
+- **The corrected facts.** The plan's *Verified facts* lists each fact of this design that did not hold at `1919ef1` and
   was used as corrected: line numbers in `stored-panels-restore.test.ts`, `tests/browser/cut-text.test.ts`,
   `session-worker.ts`, `protocol.ts`, `main.ts`'s restore, `grammars/README.md`, `vite.config.ts` and `view-header.ts`;
   the notice's default; the pieces this design missed, among them `pane-chrome-text-panel.test.ts`,

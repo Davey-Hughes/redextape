@@ -156,7 +156,7 @@ low, so no figure is estimated here, and the plan gates a ceiling and prints the
   `OriginSnapshot::trimmed`.
 
 Checked with `grep -rPl` over `crates/`, `web/src` and `docs/`, excluding this file, on the commit this
-spec was branched from (`22229fb`): `one_way`, `LEFT_END`, `zigzag`, `OriginSnapshot` and
+spec was branched from (`d1207c7`): `one_way`, `LEFT_END`, `zigzag`, `OriginSnapshot` and
 `left_end_collision` each had zero matches — which covers `to_one_way` and `unzigzag` as substrings. The
 character literal `'|'` matched no file under `tm/`; its matches in source are `lexer.rs`, `printer.rs`
 and `redextape-test-support`'s `ts_derive_scan.rs`.

@@ -1,7 +1,7 @@
 # Nullability override gate — design
 
 **Slice:** `nullability-override-gate`. A follow-on to the `wire-type-generation` slice, which closed
-at PR #71 (`65e8fac`) with this gap named in its own WHAT STAYS OPEN list. Extension track, not on
+at PR #71 (`64f7871`) with this gap named in its own WHAT STAYS OPEN list. Extension track, not on
 the critical path to v1.
 
 **One-line statement of what this is:** a `ts-rs` field override replaces the whole field type,
@@ -29,7 +29,7 @@ two checks and changes nothing they are checking.
 
 ---
 
-## §1 The tree as it stands — verified 2026-09-03 at `13f9ad3`
+## §1 The tree as it stands — verified 2026-09-03 at `014358e`
 
 **Four override attribute sites exist across both scanned crates.** Command:
 

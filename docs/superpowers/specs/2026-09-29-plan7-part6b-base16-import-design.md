@@ -11,7 +11,7 @@ also records a revision the user made to that warning after it was measured.** U
 floors, 286 of the 352 schemes the tinted-theming project publishes fail at least one floor (§2.6), so a warning
 that listed every failing pair would have been on screen for four imports in five. §3 records both versions.
 
-Code facts below were read at `18f8225` (#112, part 5c's squash merge). Scheme figures come from
+Code facts below were read at `4a05d49` (#112, part 5c's squash merge). Scheme figures come from
 `tinted-theming/schemes` at `50f6e3b` (2026-09-23) and the archived `tinted-theming/base16-schemes` at `2b6f2d0`,
 cloned into a scratch directory for measurement only; no scheme file enters the repo. §16 gives the command behind
 every figure.
@@ -731,7 +731,7 @@ its own roadmap entry. Its change to the controls gate is coordinated with 6a's 
 ## §16 Figures, and what produced them
 
 The probes (§A) ran under Node v26.10.0, which runs TypeScript by stripping its types, in a scratch directory holding
-the two clones; `W` is this worktree at `18f8225`. Each probe imports `web/src/contrast.ts` and `web/src/palettes.ts`
+the two clones; `W` is this worktree at `4a05d49`. Each probe imports `web/src/contrast.ts` and `web/src/palettes.ts`
 as they are, and lifts `FLOORS` and the binder case out of `palettes.test.ts` as text and runs them, so none
 restates a rule it measures. `probe-detail.mts` checks that the lifted rules can fail: the six built-in variants
 give 0 failures, and a planted defect gives 3 floor and 3 binder failures.

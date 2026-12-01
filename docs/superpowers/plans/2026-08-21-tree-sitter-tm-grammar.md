@@ -8,9 +8,9 @@
 
 **Tech Stack:** unchanged — tree-sitter CLI 0.25.10 (generation), `tree-sitter` Rust crate 0.26 (loading), `cc` (compiling generated C), `proptest` via `redextape-test-support`.
 
-**Design:** [`../specs/2026-08-20-tree-sitter-grammars-design.md`](../specs/2026-08-20-tree-sitter-grammars-design.md). This implements its §10 PR 3. PR 1 merged 2026-08-21 as #53 (`648b7aa`); PR 2 merged 2026-08-21 as #54 (`80ec6d4`).
+**Design:** [`../specs/2026-08-20-tree-sitter-grammars-design.md`](../specs/2026-08-20-tree-sitter-grammars-design.md). This implements its §10 PR 3. PR 1 merged 2026-08-21 as #53 (`b57d8d5`); PR 2 merged 2026-08-21 as #54 (`e70b4e6`).
 
-**The design was amended before this plan was written**, at `80ec6d4`, because PR 3's survey found two of its claims false. §1.6, §5.1, §6.3, §10 and a new §11.5 carry the corrections. Every figure below was **run on this machine at `80ec6d4`**, not recalled — the same standard §1 of the design sets for itself.
+**The design was amended before this plan was written**, at `e70b4e6`, because PR 3's survey found two of its claims false. §1.6, §5.1, §6.3, §10 and a new §11.5 carry the corrections. Every figure below was **run on this machine at `e70b4e6`**, not recalled — the same standard §1 of the design sets for itself.
 
 ## Global Constraints
 
@@ -28,7 +28,7 @@ Every task's requirements implicitly include all of these.
 
 ---
 
-## The TM text form, read from the tree at `80ec6d4`
+## The TM text form, read from the tree at `e70b4e6`
 
 From `crates/redextape-core/src/tm/syntax.rs` (`print_tm_inner`, `parse_tm_full`, `parse_rule_line`, `write_sym`, `write_syms`, `write_moves`, `write_state_name`) and `crates/redextape-core/src/tm/header.rs` (`write_header`, `parse_cells`, `tape_name`).
 
@@ -83,7 +83,7 @@ Every line kind additionally accepts a trailing `;` comment: the parser splits e
 
 λ's corpus was free to print. TM's is not, and this must be decided rather than inherited.
 
-Measured at `80ec6d4`, `arb_expr_over` at the leaf range the mini corpus uses (`0u64..100`), 128 samples, lowered with `lower_asm` → `lower_tm(&Unary::at(8))` and printed with `print_tm_mapped`:
+Measured at `e70b4e6`, `arb_expr_over` at the leaf range the mini corpus uses (`0u64..100`), 128 samples, lowered with `lower_asm` → `lower_tm(&Unary::at(8))` and printed with `print_tm_mapped`:
 
 | | λ (`print_lambda_mapped`) | TM (`print_tm_mapped`) | ratio |
 |---|---|---|---|
@@ -152,7 +152,7 @@ Curated programs are worse. `1 + 2` alone is a **5-tape, 54-state, 170-line, 8,6
 
 `grammars/tree-sitter-redextape/grammar.js` has `extras: $ => [/\s/, $.comment]`. **`/\s/` is ASCII in tree-sitter and the mini-language's authority is `is_ascii_whitespace()`, and they diverge on exactly one code point.** PR 2 found this while widening λ's own `extras` for the opposite reason, proved it with an exhaustive probe over every `char::is_whitespace()` code point plus U+FEFF, and left it open with a comment in `tree-sitter-redextape-lambda/grammar.js` saying so.
 
-**THE DIFFERENTIAL CANNOT SEE THIS DEFECT, AND THAT IS THE FINDING.** Measured at `80ec6d4` on `let x =<VT>1;`:
+**THE DIFFERENTIAL CANNOT SEE THIS DEFECT, AND THAT IS THE FINDING.** Measured at `e70b4e6` on `let x =<VT>1;`:
 
 | | grammar | `classify_source` | `parser::parse` |
 |---|---|---|---|
@@ -431,7 +431,7 @@ fn the_tm_comparison_can_fail() { /* a strict-subset query; assert the error say
 - [x] **Step 4: Measure and record the wall clock.**
 
 ```bash
-cargo nextest run -p redextape-grammar-check      # 28 tests / 0.600s at 80ec6d4 — the baseline
+cargo nextest run -p redextape-grammar-check      # 28 tests / 0.600s at e70b4e6 — the baseline
 ```
 
 Record the new count and the new time. **If the crate is now measured in seconds rather than tenths, the case count was wrong** — halve it and measure again rather than accepting it. If it is barely moved, raising `cases` is defensible; raise it with the number in hand and say so in the code comment.
@@ -446,7 +446,7 @@ Record the new count and the new time. **If the crate is now measured in seconds
 - Modify: `grammars/tree-sitter-redextape-tm/test/corpus/*.txt`, `crates/redextape-grammar-check/tests/tm.rs`
 - Modify: `scripts/check-all.sh`
 
-**What is left after Task 4, and it is much less than the design originally claimed.** Design §6.3 said `print_tm_mapped` emits no `Comment` at all and built a stated gap on it. **That was false** and was corrected at `80ec6d4`: `write_header` emits `Comment`, so Task 4's headered corpus puts real, printer-authored, printer-classified comments inside the differential. What no printer can produce, and therefore what still has no differential authority:
+**What is left after Task 4, and it is much less than the design originally claimed.** Design §6.3 said `print_tm_mapped` emits no `Comment` at all and built a stated gap on it. **That was false** and was corrected at `e70b4e6`: `write_header` emits `Comment`, so Task 4's headered corpus puts real, printer-authored, printer-classified comments inside the differential. What no printer can produce, and therefore what still has no differential authority:
 
 - **a whole-line `;` comment** — no printer emits one;
 - **a trailing `;` comment after any line that is not a named `tape` line** — `parse_tm_full` accepts one after every line kind; `write_header` writes one only after `tape <i>` for `i` in `{reg, work, stack, heap, box}`;
@@ -489,8 +489,8 @@ Figures to take, each with its command:
 
 ```bash
 git rev-list --count 80ec6d4..<final>                          # commits
-cargo nextest run --workspace                                  # 1109 passed, 8 skipped, 38.5s at 80ec6d4
-cargo nextest run -p redextape-grammar-check                   # 28 passed / 0.600s at 80ec6d4
+cargo nextest run --workspace                                  # 1109 passed, 8 skipped, 38.5s at e70b4e6
+cargo nextest run -p redextape-grammar-check                   # 28 passed / 0.600s at e70b4e6
 scripts/check-all.sh --no-llvm --no-browser                    # and quote its own "PARTIAL" line
 wc -c grammars/tree-sitter-redextape-tm/src/parser.c           # siblings: 103,342 and 11,483
 grep -m1 LANGUAGE_VERSION grammars/tree-sitter-redextape-tm/src/parser.c

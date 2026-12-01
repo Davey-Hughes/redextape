@@ -33,7 +33,7 @@ with `preflight-task-<N>.md` beside it, the record's copy of the worktree's git-
 second committing agent in the checkout. The plan calls, the user-facing strings and the task table are corrected in
 place, and each task opens with an *As built* note naming its dispatches, the corrections and rulings that changed its
 steps, and its commits. The SHAs are the branch's before its first rebase onto `main`: `rebase-map-pr-b.txt` in `$R`
-maps them to the branch on `adb5d5e`, and `rebase-map-pr-b-final.txt` maps those to the branch on `9cc82a5`.
+maps them to the branch on `093f149`, and `rebase-map-pr-b-final.txt` maps those to the branch on `2a7408f`.
 
 ## Global constraints
 
@@ -50,7 +50,7 @@ history, measurements, `file:line` or attribution; no AI or tool attribution any
 ## Names used below
 
 - `W=~/temp/redextape-hidden-recording-b`, the worktree (branch `hidden-recording-b`), at `0f77cd2` when this plan
-  was written: `origin/main` `f59ef8e` (#201) plus the spec's two commits. `R=~/temp/redextape-history-restart-record`.
+  was written: `origin/main` `db06f2d` (#201) plus the spec's two commits. `R=~/temp/redextape-history-restart-record`.
   `L=$R/logs/pr-b`: every run writes `>| $L/t<N>-<name>.log 2>&1; echo EXIT=$?`, and summaries are read from the log
   with `grep`.
 - `S=~/temp/redextape-hidden-recording-b-sab`, the sabotage worktree Task 1 makes, with
@@ -79,7 +79,7 @@ history, measurements, `file:line` or attribution; no AI or tool attribution any
 
 ## What the plan rests on
 
-Read at `0f77cd2` (code at `f59ef8e`) on 2026-11-25. `git diff --stat 2a96b84 HEAD -- web/src web/tests crates
+Read at `0f77cd2` (code at `db06f2d`) on 2026-11-25. `git diff --stat 002403b HEAD -- web/src web/tests crates
 web/help.html` names 50 files, all #201's. Of those PR B touches `draw.ts` (#201 added the result mark's
 `resultMarked` calls inside the per-pane loop, :192-200 and :275-278), `session-client.ts` (`request` now keeps each
 generation's encoding, :99-116, and posts the compile request at :104), `tm-pane.ts` (the status line gained a
@@ -1158,7 +1158,7 @@ the rebase that dropped them). M6: an "Every count this entry quotes" block with
   origin/main:docs/superpowers/plans/2026-07-19-redextape-roadmap.md`, whole, plus this PR's entry appended; never a
   merge of the two files.
 - [ ] **Step 2: The entry,** in the shape of the entries above it: a `####` heading saying what PR B does, with the
-  date, the branch, the range from `f59ef8e` to the last code commit, its commit count "plus this entry"; then
+  date, the branch, the range from `db06f2d` to the last code commit, its commit count "plus this entry"; then
   `#####` sections. **What changed**: one bullet per task's commit with its SHA, the spec's commits (`f2e6b93`,
   `0f77cd2`) and the plan's. **The user's decisions**: Q1-Q8, Q-a to Q-d, his approvals of 2026-11-04 and 2026-11-24,
   and his read of calls 24 and 26-28 as given; the controller's calls 15-28 and this plan's P1-P12, each named as

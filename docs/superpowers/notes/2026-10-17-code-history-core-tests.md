@@ -216,7 +216,7 @@ The OLD behaviour attributed every cell to the whole literal, so a three-element
 
 (This is the invariant `tm_half` used to lean on for its fallback — true here, and false on the defunc path, where the root of the tree that gets lowered is `defunc`'s, not this one.)
 
-THE `lower_asm.rs` POINTER IN THE `Var` BULLET READ line 321 UNTIL THIS COMMIT, AND IT WAS ALREADY WRONG THE DAY IT LANDED. `if src != dst` was exactly line 321 at the parent of `9fbd911` — but `9fbd911`, the commit that added this file, also replaced the `unwrap`s in `Ctx::bind` and `Ctx::bind_fn` with `if let` for the no-panic rule, adding seven lines above the guard. The citation shipped seven lines short of the thing it named, inside the commit that wrote it. `clippy::pedantic` (#31) then moved it 35 further, so the guard now sits where the `Var` bullet above names it, in `lower_inner`'s `Core::Var` arm; this conversion found 321 holding a `"$box"` arm of `lower_builtin_apply`, a different function. A coordinate can be stale before it is even pushed; a symbol cannot.
+THE `lower_asm.rs` POINTER IN THE `Var` BULLET READ line 321 UNTIL THIS COMMIT, AND IT WAS ALREADY WRONG THE DAY IT LANDED. `if src != dst` was exactly line 321 at the parent of `8247612` — but `8247612`, the commit that added this file, also replaced the `unwrap`s in `Ctx::bind` and `Ctx::bind_fn` with `if let` for the no-panic rule, adding seven lines above the guard. The citation shipped seven lines short of the thing it named, inside the commit that wrote it. `clippy::pedantic` (#31) then moved it 35 further, so the guard now sits where the `Var` bullet above names it, in `lower_inner`'s `Core::Var` arm; this conversion found 321 holding a `"$box"` arm of `lower_builtin_apply`, a different function. A coordinate can be stale before it is even pushed; a symbol cannot.
 
 ## `crates/redextape-core/tests/span_wellformed.rs`, above `#[test]`
 
@@ -662,7 +662,7 @@ so a bound was never as tight as it could be. It was also weaker than it looked:
 
 ## `crates/redextape-core/tests/tm_parse_scaling.rs`, above `// Test target: a generated file that does not parse as generated is the failure these tes`
 
-Against the parser at `78ebea6`, which still compared each line with every earlier line of its kind, the same files measured 23.08x for `state` lines and 17.17x for `tape` lines in a `--release` build.
+Against the parser at `8c571e2`, which still compared each line with every earlier line of its kind, the same files measured 23.08x for `state` lines and 17.17x for `tape` lines in a `--release` build.
 
 ## `crates/redextape-core/tests/tm_bank_invariant.rs`, above `macro_rules! reg_bank_tests {`
 

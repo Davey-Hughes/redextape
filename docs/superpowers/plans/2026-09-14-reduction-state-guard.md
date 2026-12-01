@@ -1986,7 +1986,7 @@ cd "$P" && CARGO_TARGET_DIR="$P/target" systemd-run --user --scope -q -p MemoryM
 
 Expected summary line: `1145 tests run: 1145 passed, 17 skipped`.
 
-At `78ebea6`, before this plan, it was `1131 tests run: 1131 passed, 14 skipped`. The difference is exactly this plan's new tests:
+At `8c571e2`, before this plan, it was `1131 tests run: 1131 passed, 14 skipped`. The difference is exactly this plan's new tests:
 - **14 normal-tier:** 6 in Task 1, 3 in Task 2, 5 in Task 3.
 - **3 ignored**, from Task 4.
 
@@ -2114,7 +2114,7 @@ Expected: `git status --short` prints nothing for `crates/`.
 9. **S3 reddens one more test than the spec predicted.** The spec expected "the composition test through stage 1". Measured, S3 also reddens `single_tape.rs`'s own `a_refusal_handed_back_in_comes_back_unchanged`, a test the spec's testing list asks for but its sabotage table did not name.
 10. **The spec's reason for the slow tier does not cover a test that already exists.**
    - The spec puts the real-ceiling trips in the slow tier because they allocate a ceiling's worth of states: 669,720–744,844 KB each, measured.
-   - `the_worst_shipped_demo_measured_directly` runs in the normal tier at `78ebea6`, building the unguarded image its doc records at 1,811,054 states, and still does. This plan leaves its tier alone, and its peak RSS was not measured.
+   - `the_worst_shipped_demo_measured_directly` runs in the normal tier at `8c571e2`, building the unguarded image its doc records at 1,811,054 states, and still does. This plan leaves its tier alone, and its peak RSS was not measured.
 11. **"Share that test's copy of the source" was not possible as written.** The copy was a `const` local to one test function. The source now lives in `reduction.rs`'s `#[cfg(test)] pub(crate) fn worst_shipped_demo()`, which that test and the three slow-tier tests call.
 
 ## Left for the controller

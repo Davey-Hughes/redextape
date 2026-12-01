@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Close three of the five ends PR #82 (`6e0ad6e`) filed inside its own shipped code: one `fn`-run boundary scan instead of five, an over-cap `.rxt` file that says "not indexed" instead of "no names", and a `documentSymbol` outline that nests and folds.
+**Goal:** Close three of the five ends PR #82 (`a1fdc78`) filed inside its own shipped code: one `fn`-run boundary scan instead of five, an over-cap `.rxt` file that says "not indexed" instead of "no names", and a `documentSymbol` outline that nests and folds.
 
 **Architecture:** Three independent changes against one design ([`../specs/2026-09-08-lsp-loose-ends-design.md`](../specs/2026-09-08-lsp-loose-ends-design.md)). §1 adds `ast::fn_run_at` and reduces five hand-written scans to calls. §2 gives `parse_inner` a three-state `Completeness` so `nav_rxt` can answer `Option<NameIndex>` and inherit the `nav: None` path that already exists. §3 puts an `extent: Option<Span>` on `Role::Definition` and builds the outline into a tree with an explicit stack, which closes filings 4 and 5 with one field.
 
@@ -61,7 +61,7 @@ Add to `crates/redextape-core/src/ast.rs`'s existing `mod tests`:
             src.push_str(" let after = 1; after");
             let (parsed, _diags) = parse_recovering(&src);
             let stmts = &parsed.program.block.stmts;
-            // Probed on 6e0ad6e: this parses to [Let, Fn * n, Let] with `after` as the tail, so
+            // Probed on a1fdc78: this parses to [Let, Fn * n, Let] with `after` as the tail, so
             // the run is bracketed by a non-`fn` on both sides rather than by the block's ends.
             let first = stmts.iter().position(|s| matches!(s, Stmt::Fn { .. })).expect("a run");
             assert_eq!(first, 1, "n={n}");
@@ -79,7 +79,7 @@ Add to `crates/redextape-core/src/ast.rs`'s existing `mod tests`:
         use crate::ast::fn_run_at;
         use crate::parser::parse_recovering;
 
-        // Probed on 6e0ad6e: [Fn, Let, Fn] with `0` as the tail.
+        // Probed on a1fdc78: [Fn, Let, Fn] with `0` as the tail.
         let (parsed, _diags) = parse_recovering("fn a(n) { n } let x = 0; fn b(n) { n } 0");
         let stmts = &parsed.program.block.stmts;
         assert_eq!(fn_run_at(stmts, 0), 0..1);
@@ -290,7 +290,7 @@ n=2, and answering i..i+1 reddens mutual recursion in lints and binder."
 - Consumes: `ast::fn_run_at` from Task 1.
 - Produces: nothing new.
 
-**Why this is its own task:** it is the only site whose index is not already at the boundary the caller does not scan, so it is the one a reviewer could reject while approving Task 1. The equivalence was measured on `6e0ad6e` and §1.3 of the spec records how; Step 2 below re-runs that measurement on the branch.
+**Why this is its own task:** it is the only site whose index is not already at the boundary the caller does not scan, so it is the one a reviewer could reject while approving Task 1. The equivalence was measured on `a1fdc78` and §1.3 of the spec records how; Step 2 below re-runs that measurement on the branch.
 
 - [ ] **Step 1: Re-run the measurement that justifies the conversion**
 
@@ -320,7 +320,7 @@ Change the first assertion's condition to `false`.
 
 Run: `cargo test -p redextape-core --lib 2>&1 | grep -c "PROBE: i is not the run's exclusive end"`
 
-Expected: a count in the hundreds — it was **100** on `6e0ad6e`. A green probe on an unreached branch is not evidence. **Remove the whole probe block before continuing.**
+Expected: a count in the hundreds — it was **100** on `a1fdc78`. A green probe on an unreached branch is not evidence. **Remove the whole probe block before continuing.**
 
 - [ ] **Step 3: Convert the site**
 
@@ -410,7 +410,7 @@ Add to `crates/redextape-core/src/binder.rs`'s `mod tests`:
     ///
     /// **THE TOKEN COUNTS ARE ASSERTED, NOT ASSUMED.** The fixture is generated, so a lexer change
     /// that moves the boundary would otherwise leave this quietly comparing two under-cap
-    /// programs and passing for the wrong reason. Measured on 6e0ad6e: 19,999 statements is
+    /// programs and passing for the wrong reason. Measured on a1fdc78: 19,999 statements is
     /// 99,996 tokens and 20,000 is 100,001, against a cap of 100,000.
     #[test]
     fn a_program_over_the_token_cap_is_not_indexed_and_one_under_it_is() {
@@ -432,7 +432,7 @@ Add to `crates/redextape-core/src/binder.rs`'s `mod tests`:
     #[test]
     fn a_file_that_did_not_parse_completely_is_still_indexed() {
         let n = nav_rxt("fn f(a) { a").expect("a recovered file is indexed");
-        // Probed on 6e0ad6e: `f` and its parameter `a`.
+        // Probed on a1fdc78: `f` and its parameter `a`.
         assert_eq!(n.definitions().count(), 2);
     }
 ```
@@ -706,7 +706,7 @@ Add to `crates/redextape-core/src/binder.rs`'s `mod tests`:
     /// A `.rxt` definition carries the span of the statement that introduces it, which is the
     /// span `documentSymbol` needs and the name span cannot supply.
     ///
-    /// Offsets probed on 6e0ad6e, not counted by eye.
+    /// Offsets probed on a1fdc78, not counted by eye.
     #[test]
     fn a_definition_carries_the_extent_of_its_statement() {
         let src = "fn f(a) {\n  let x = 1;\n  x\n}\nlet y = 2;\ny";
@@ -936,7 +936,7 @@ mod tests {
             .join(" ")
     }
 
-    /// Probed on 6e0ad6e: `f` extent (0,28) contains `x`'s name at (16,17) and not `y`'s at
+    /// Probed on a1fdc78: `f` extent (0,28) contains `x`'s name at (16,17) and not `y`'s at
     /// (33,34), and the parameter `a` is filtered by `outline_kind` inside the pass's own loop,
     /// before this iteration reaches the stack work.
     #[test]
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(shape(&outline(&nav, src)), "g[y]");
     }
 
-    /// Probed on 6e0ad6e: `a`'s extent ends at 10 and `b`'s name starts at 15, so the pop test
+    /// Probed on a1fdc78: `a`'s extent ends at 10 and `b`'s name starts at 15, so the pop test
     /// pops before `b` attaches. The comparison is `<=` for the general containment semantics;
     /// `<` would behave identically, because a `.rxt` name always lies past its own keyword and so
     /// can never begin exactly where the previous extent ended.
@@ -991,7 +991,7 @@ mod tests {
         assert_eq!(shape(&tree), "f[x] z");
     }
 
-    /// A broken file still outlines. Probed on 6e0ad6e: recovery gives `f` the extent (0,11),
+    /// A broken file still outlines. Probed on a1fdc78: recovery gives `f` the extent (0,11),
     /// which runs to end of input.
     #[test]
     fn a_file_that_did_not_parse_completely_still_outlines() {

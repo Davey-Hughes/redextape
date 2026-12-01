@@ -1,7 +1,7 @@
 # State diagram tidy — short design
 
-Every SHA below is a commit's SHA before the rebase onto `7085aa2`: what was run, measured, reviewed or tried
-on it was measured before the rebase, on `486df8d`, and `rebase2/sha-map.txt` in the lane's record,
+Every SHA below is a commit's SHA before the rebase onto `993de75`: what was run, measured, reviewed or tried
+on it was measured before the rebase, on `08a7e19`, and `rebase2/sha-map.txt` in the lane's record,
 `~/temp/redextape-state-diagram-tidy-record/`, maps each to its SHA after it.
 
 ## Intent

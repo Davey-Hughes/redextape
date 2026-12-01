@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust edition 2024, `lsp-server` 0.10.0, `gen-lsp-types` 0.11.0 (default features), `serde_json`, `redextape-core`.
 
-**Design:** [`../specs/2026-09-04-redextape-lsp-design.md`](../specs/2026-09-04-redextape-lsp-design.md) §3–§6. PR A (comment retention) merged as `2ea57a4` (#77); this is PR B of that two-PR design.
+**Design:** [`../specs/2026-09-04-redextape-lsp-design.md`](../specs/2026-09-04-redextape-lsp-design.md) §3–§6. PR A (comment retention) merged as `5c3b717` (#77); this is PR B of that two-PR design.
 
 ---
 

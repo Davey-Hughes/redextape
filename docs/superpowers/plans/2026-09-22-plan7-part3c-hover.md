@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust (`redextape-core`, `redextape-lsp`, `redextape-lsp-wasm`), `gen-lsp-types` 0.11.0, TypeScript, CodeMirror 6 (`@codemirror/view` 6.43.8), Vitest browser mode with Playwright.
 
-**Spec:** `docs/superpowers/specs/2026-09-20-plan7-part3-editor-intelligence-design.md` §8.1–§8.7, amended at `38fce5f`. Code facts read at `0bd07c5`.
+**Spec:** `docs/superpowers/specs/2026-09-20-plan7-part3-editor-intelligence-design.md` §8.1–§8.7, amended at `38fce5f`. Code facts read at `62476ac`.
 
 ---
 
@@ -27,7 +27,7 @@
 
 ## Pre-flight findings
 
-Taken at `0bd07c5` before this plan was written. Both probes were reverted; the tree is clean.
+Taken at `62476ac` before this plan was written. Both probes were reverted; the tree is clean.
 
 | Finding | Value | How |
 |---|---|---|
@@ -1585,4 +1585,4 @@ Fact-check the body against the tree before opening. Forgejo renders PR bodies w
 
 **Type consistency.** `HoverAnswer { title, lines, span }` is used identically in Tasks 1–5 and rendered once, in Task 1's `markup`. `walk` is introduced in Task 2 returning `Option<(Span, Lit)>` and widened in Task 3 to a `Walked { literal, fns }` whose second field its own commit reads. `LspHover`/`LspMarkupContent` are declared in Task 7 and consumed in Tasks 8 and 9. `MnemonicDoc { mnemonic, summary, operands }` is declared and consumed in Task 5.
 
-**Still unverified by compilation.** This plan's code has not been built. The shapes it was written against were read at `0bd07c5` and are cited per step; the first task to run `cargo test` is Task 1, and any residue surfaces there rather than in review.
+**Still unverified by compilation.** This plan's code has not been built. The shapes it was written against were read at `62476ac` and are cited per step; the first task to run `cargo test` is Task 1, and any residue surfaces there rather than in review.

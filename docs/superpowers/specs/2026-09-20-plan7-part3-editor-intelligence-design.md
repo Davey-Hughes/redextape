@@ -8,9 +8,9 @@ It answers all five questions the umbrella's §6 left for this part, and **four 
 rather than decided** — §14 gives the command behind every figure. The measurements changed two answers
 the umbrella guessed at and added one constraint it did not anticipate (§6.2).
 
-Code facts below were read at `bc592b6` (#102, part 2b's squash merge).
+Code facts below were read at `9546da5` (#102, part 2b's squash merge).
 
-**Amended 2026-09-21, at `79b0f14` (#103, 3a's squash merge), while pricing 3b's plan.** The amendment
+**Amended 2026-09-21, at `434bceb` (#103, 3a's squash merge), while pricing 3b's plan.** The amendment
 splits hover out into its own PR (§1), corrects §6.1's account of the capture→colour map from one table
 to the four that already exist, gives §7's manifest a second hash column, says how §11.3's browser
 differential reaches a Rust authority that cannot be called from a browser, and prices two costs §9
@@ -18,7 +18,7 @@ understated. It also withdraws two claims this document made that are false agai
 description of the `*.wasm` rule's comment, and §8's "its value in the other encodings" for a language
 with no char literal. Every figure it adds is in §14.1, with the command behind it.
 
-**Amended 2026-09-22, at `0bd07c5` (#104, 3b's squash merge), while designing 3c.** §8 named four
+**Amended 2026-09-22, at `62476ac` (#104, 3b's squash merge), while designing 3c.** §8 named four
 decisions it left to 3c's plan and stated a fifth as open. This amendment settles all five and adds a
 sixth the design of the client raised, rewrites §8 around them, and adds the rows they produce to §13.
 Two of the six are reversals of what §8 assumed: TM hover **never reads the machine**, so both TM rows
@@ -113,7 +113,7 @@ keystroke is exactly the lag this split exists to avoid."
 "neither half survives" — `analyze` has had no web caller since 3a made diagnostics a push from the LSP
 worker, and `classifySource` went with the decoration path it fed. The quotation stays because §6.1
 below is an argument *against* that reasoning and needs it on the page; it is marked as what the file
-said at `bc592b6` rather than as what a reader will find there now.
+said at `9546da5` rather than as what a reader will find there now.
 **§6.1 and §5.1 reverse both of those decisions, and the reversal is measured, not asserted.** The
 reasoning above is about the *session* worker, which owns a `Session` handle and is busy running
 reductions. The LSP worker owns a `Server` and is idle between keystrokes, and the grammar-driven
@@ -1083,7 +1083,7 @@ the same image and served by the same nginx, so the difference is the stub's and
 
 ### §14.4 Figures read while designing 3c — 2026-09-22
 
-Read at `0bd07c5` (#104, 3b's squash merge). These are counts and facts about the tree, not timings:
+Read at `62476ac` (#104, 3b's squash merge). These are counts and facts about the tree, not timings:
 nothing in 3c's design rests on a measurement yet, and the two that it will are named at the foot of
 this table as the plan's to take.
 

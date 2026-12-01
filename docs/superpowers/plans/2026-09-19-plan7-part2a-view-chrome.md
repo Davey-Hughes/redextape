@@ -42,7 +42,7 @@ instead of reading `textContent`, which is what let the first version pass a but
 
 ## Global Constraints
 
-- Branch `plan7-part2a-view-chrome`, off `main` at `ff7fbd1` (#99, rebased from `13db3b7`); the spec is its first two commits. #99 changed only `tests/browser/tm-reduced-buffer.test.ts`'s spinner tests and a paragraph of `harness.ts`'s doc, so every code fact this plan quotes from `13db3b7` still holds; Task 3 and Task 4 edit that test file's `beforeAll` and split helper, which #99 left alone. Never `--no-verify`. The pre-commit hook runs the text-byte, citation, attribution, doc-figure, shared-doc and colour gates, then `cargo fmt`, `cargo clippy -D warnings`, `biome ci` and `web typecheck` (which runs `cargo` through `build:bindings`) — each scoped to the files a commit touches.
+- Branch `plan7-part2a-view-chrome`, off `main` at `6dcb18a` (#99, rebased from `42a7261`); the spec is its first two commits. #99 changed only `tests/browser/tm-reduced-buffer.test.ts`'s spinner tests and a paragraph of `harness.ts`'s doc, so every code fact this plan quotes from `42a7261` still holds; Task 3 and Task 4 edit that test file's `beforeAll` and split helper, which #99 left alone. Never `--no-verify`. The pre-commit hook runs the text-byte, citation, attribution, doc-figure, shared-doc and colour gates, then `cargo fmt`, `cargo clippy -D warnings`, `biome ci` and `web typecheck` (which runs `cargo` through `build:bindings`) — each scoped to the files a commit touches.
 - The wasm package must exist at the repo root's `pkg/` before any browser test, `typecheck` or `build:app` runs: `pnpm run build:wasm:dev` from `web/` if it is missing or older than the last change under `crates/redextape-wasm` or `crates/redextape-core`. Task 11 changes Rust; rebuild after it.
 - Run web commands from `web/`. **Scope a test run by passing the path positionally:** `pnpm exec vitest run --project node tests/node/x.test.ts` or `pnpm exec vitest run --project browser tests/browser/x.test.ts`. `pnpm test:node -- x` does NOT scope — it runs every file.
 - Browser runs need Chrome on `PATH`: prefix `PATH="/usr/sbin:$PATH"`. Never run two browser-project runs at once; the tier binds a port. Run `test:coverage` under a memory cap: `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -- pnpm run test:coverage`.
@@ -2184,7 +2184,7 @@ Run, from `web/`, to find every site:
 grep -rln "split left and right\|split top and bottom\|(same)\|close this pane\|✎ fork\|bring the term editor to this pane\|pane-picker\|layout-control" tests
 ```
 
-The inventory at `13db3b7` found these files: `active-pane`, `editor-custody`, `layout-app`, `layout-restore`, `pane-chrome-text-panel`, `pane-kind-switch`, `pane-picker`, `scratch-app`, `scratch-buffers`, `scratch-cap`, `scratch-edit`, `scratch-fork`, `scratch-rebind-editor`, `tm-pane-follows-session`, `tm-reduced-buffer`, `two-lambda-panes`. `pane-picker.test.ts` keeps its name and behaviours (the split menu offers source only while the tree has none; a picked session is where the new view starts; focus lands in what the split created) through `splitVia`. `pane-chrome-text-panel.test.ts`'s "carries the move-editor-here icon" test moves to `view-menu.test.ts` as "move the editor here carries its own icon", asserting `button.claim-editor svg` exists and `button.claim-editor .view-menu-label` reads `move the editor here`.
+The inventory at `42a7261` found these files: `active-pane`, `editor-custody`, `layout-app`, `layout-restore`, `pane-chrome-text-panel`, `pane-kind-switch`, `pane-picker`, `scratch-app`, `scratch-buffers`, `scratch-cap`, `scratch-edit`, `scratch-fork`, `scratch-rebind-editor`, `tm-pane-follows-session`, `tm-reduced-buffer`, `two-lambda-panes`. `pane-picker.test.ts` keeps its name and behaviours (the split menu offers source only while the tree has none; a picked session is where the new view starts; focus lands in what the split created) through `splitVia`. `pane-chrome-text-panel.test.ts`'s "carries the move-editor-here icon" test moves to `view-menu.test.ts` as "move the editor here carries its own icon", asserting `button.claim-editor svg` exists and `button.claim-editor .view-menu-label` reads `move the editor here`.
 
 After the rewrites the grep above must print nothing. `tm-reduced-buffer.test.ts`'s own `pickSplit(…, 'TM · TM scratch 1 (same)')` becomes `splitVia('tm-0', 'row', 'same')`.
 
@@ -3979,7 +3979,7 @@ and reword each comment that describes today's UI in the old words (history para
 
 - [ ] **Step 4: The vacuous negatives**
 
-The inventory at `13db3b7` found 23 negative assertions on old labels. Confirm each was rewritten by the task that renamed its label:
+The inventory at `42a7261` found 23 negative assertions on old labels. Confirm each was rewritten by the task that renamed its label:
 
 ```bash
 grep -rnE "not\.toContain\('(\[detached\]|detached|fork failed|scratch buffers|asleep|orphan|β-steps|δ-steps)" web/tests

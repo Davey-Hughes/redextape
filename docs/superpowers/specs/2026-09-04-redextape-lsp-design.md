@@ -19,7 +19,7 @@ PR A goes first: PR B's formatting handler is one call into whatever PR A lands,
 
 ---
 
-## §1 What is missing, verified against the tree — as of `ebb1970`
+## §1 What is missing, verified against the tree — as of `292eb7f`
 
 **Nothing serves an external editor anything but colour.** The four tree-sitter grammars under
 `grammars/` and `plugin/redextape.lua` give Neovim highlighting and filetype detection for all four
@@ -150,7 +150,7 @@ in scope.
 ### §2.3 What changes and what does not
 
 **Unchanged, with their call sites untouched:** `print_tm`, `print_tm_with`, `print_asm`,
-`print_asm_with`, `parse_tm`, `parse_asm`. Measured at `ebb1970`, that is 44 call sites on the two
+`print_asm_with`, `parse_tm`, `parse_asm`. Measured at `292eb7f`, that is 44 call sites on the two
 narrow parsers and 62 on the four printers that do not move, and it is what keeps the byte-identical
 golden green.
 
@@ -470,7 +470,7 @@ vim.lsp.enable("redextape")
 **Handlers are called directly.** `Server::handle` takes a constructed `RequestObject` and returns
 a `Vec<Outgoing>` — §3.1's correction note is why — and the tests assert on that. No process spawn,
 no stdio, no sleeping, no timing. This is what holds the workspace coverage gate —
-`cargo llvm-cov nextest --workspace --fail-under-lines 90`, measuring ~95% at `ebb1970` — with a new
+`cargo llvm-cov nextest --workspace --fail-under-lines 90`, measuring ~95% at `292eb7f` — with a new
 crate present.
 
 **And exactly one test does spawn the binary.** A test that only calls `Server::handle` never

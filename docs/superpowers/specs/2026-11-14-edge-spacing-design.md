@@ -8,7 +8,7 @@ PR, the settings checkbox `format on blur` gets a label a reader understands: he
 
 ## What a measurement found
 
-A sweep of `main` at `e65b164` (Playwright, 1600×1000 and 390×844, dark and light, every view, menu, dialog and
+A sweep of `main` at `91bcb12` (Playwright, 1600×1000 and 390×844, dark and light, every view, menu, dialog and
 static page; text measured with `Range` rects, controls with their boxes; a side's container is the nearest
 ancestor that draws that side, or an app region) found every gap of 0 px inside the app in one place: a `.pane`
 has no padding and nothing inside it adds inline padding, so `.view-header` (the title button, `⋯`, `×`),

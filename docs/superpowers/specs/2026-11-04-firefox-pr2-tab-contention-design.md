@@ -2,15 +2,15 @@
 
 The user's request (2026-11-03): run the web browser tier and the wasm boundary in Firefox in CI, with every Firefox
 failure fixed first and CI switched on last, in five pull requests, one at a time: (1) a local Firefox project, merged
-as #162 (`1b2f0cb`); (2) tab contention; (3) engine-difference test fixes; (4) the caret bug; (5) CI switch-on. This
+as #162 (`a9ee98b`); (2) tab contention; (3) engine-difference test fixes; (4) the caret bug; (5) CI switch-on. This
 document covers PR 2.
 
-Code facts were read at `ec4f11a` (#163), which `origin/main` was when fetched on 2026-11-04. The measurements were
-made at `1b2f0cb` in `~/temp/redextape-firefox-contention`, with Playwright 1.64.1 (Firefox `firefox-1555`) and
-Vitest 4.1.12, and `ec4f11a` changes none of the files they turn on: `git diff --stat 1b2f0cb ec4f11a --
+Code facts were read at `3953d49` (#163), which `origin/main` was when fetched on 2026-11-04. The measurements were
+made at `a9ee98b` in `~/temp/redextape-firefox-contention`, with Playwright 1.64.1 (Firefox `firefox-1555`) and
+Vitest 4.1.12, and `3953d49` changes none of the files they turn on: `git diff --stat a9ee98b 3953d49 --
 web/vite.config.ts web/package.json web/tests/browser/engine.ts web/tests/browser/collect.ts
 web/tests/browser/setup.ts web/tests/browser/until.ts web/src/separator.ts
-web/tests/node/browser-timeout-invariants.test.ts README.md` is empty. What `ec4f11a` adds that bears on PR 2 is in
+web/tests/node/browser-timeout-invariants.test.ts README.md` is empty. What `3953d49` adds that bears on PR 2 is in
 §3.7.
 
 `R` below is `~/temp/redextape-firefox-ci-record`. **M1** is `$R/pr2/measure-report.md` (2026-11-03) and **M2** is
@@ -81,7 +81,7 @@ From the Log of `$R/progress.md`.
      case's first (§4.5). Its sabotage still shows it firing (S3, S9).
   5. "Blocks PR 2": a failure outside the one-tab set that passes alone blocks PR 2 until its cause is found (§6.2).
      At the spec's review (2026-11-04) the user ruled "Blocks now" on parked-copy-editor-mount's failure in
-     `d-split-2`, at `1b2f0cb`: it blocks PR 2 until its cause is found, whether or not a run at PR 2's head repeats
+     `d-split-2`, at `a9ee98b`: it blocks PR 2 until its cause is found, whether or not a run at PR 2's head repeats
      it. On the plan's pre-flight (2026-11-04) the user ruled "Yes, every run": the rule covers a failure outside R
      that passes alone in any run made during PR 2, the plan's mid-branch runs included, not only the head's, and each
      such failure is put through a cause-finding before the PR opens (§6.2). Since R6 (below), Task 2's
@@ -111,7 +111,7 @@ From the Log of `$R/progress.md`.
 - **The driver** (M1 Q2, read from `firefox-1555`'s Juggler): Playwright opens every page as a top-level window of one
   browser process, and `Page.dispatchMouseEvent` synthesises each event in that process with
   `DEFAULT_MOUSE_POINTER_ID`. Every page's mouse is pointer 0 of one process. Key events do not activate a window.
-- **The one capture site.** At `ec4f11a`, `grep -rn setPointerCapture web/src` finds only `separator.ts`'s
+- **The one capture site.** At `3953d49`, `grep -rn setPointerCapture web/src` finds only `separator.ts`'s
   `pointerDrag`, which calls it synchronously in its `pointerdown` listener, after `preventDefault`. Its users are
   `layout-view.ts`'s `.layout-divider` and `panel-stack.ts`'s `.panel-boundary`, and the `.panel-header` of a region
   that resizes (M2, D's file list, step 1).
@@ -171,7 +171,7 @@ From the Log of `$R/progress.md`.
 
   In D the capture project had 1 file in flight in all three runs, over 72, 92 and 73 s, and the rest had 12, 12 and 3,
   over 174, 211 and 378 s (`peaks.py`). The 1-minute load ran from 54.85 to 71.11 across D's runs.
-- **What D left.** No drag-kind failure beyond one tab in any D run. Each D run skipped 19, the floor at `1b2f0cb`
+- **What D left.** No drag-kind failure beyond one tab in any D run. Each D run skipped 19, the floor at `a9ee98b`
   (`numPendingTests` in each JSON, this spec), so no `beforeAll` was lost. Beyond `tabs1-1`: the view-keys caret test in
   every run (§3.5), view-keys-focus's "leaves the focus alone when the window is narrowed with the f…" ("precondition:
   the toggles are shown", `d-split-1`) and parked-copy-editor-mount's "… has an editor when it comes back"
@@ -284,16 +284,16 @@ cluster 2. In `focusobs-1`, 16 view-keys tests, this one among them, fail on tha
   view-toggles-two-of-a-kind, view-toggles (seven of its cases) and share-open-hashchange (said by share-open-latest's
   doc).
 
-### §3.7 What `ec4f11a` adds
+### §3.7 What `3953d49` adds
 
 - **A file that captures.** `step-focus-recording.test.ts` (new in #163) drags `#views .layout-divider` with
   `userEvent.dragAndDrop` in "⏭ waiting through a divider's drag keeps the focus and waits on; …": a real press on a
-  separator. The grep of §3.3's step 1, re-run at `ec4f11a` (`grep -l "userEvent.dragAndDrop\|[^a-zA-Z.]drag(" *.test.ts`
-  in `web/tests/browser`), finds M2's 6 and this file. The runtime instrument has not run at `ec4f11a`; §6.2's base
+  separator. The grep of §3.3's step 1, re-run at `3953d49` (`grep -l "userEvent.dragAndDrop\|[^a-zA-Z.]drag(" *.test.ts`
+  in `web/tests/browser`), finds M2's 6 and this file. The runtime instrument has not run at `3953d49`; §6.2's base
   run confirms the file (§2, decision 1).
-- **Two more gates.** At `ec4f11a`, `web/tests/browser` holds 19 `chromiumOnly` calls against 17 at `1b2f0cb`, both in
+- **Two more gates.** At `3953d49`, `web/tests/browser` holds 19 `chromiumOnly` calls against 17 at `a9ee98b`, both in
   step-controls, so Firefox's skip floor becomes 21 if each skips one test (§6.2 measures it).
-- **The base's counts are not measured here.** `web/tests/browser` has 221 `.test.ts` files at `ec4f11a` against 220,
+- **The base's counts are not measured here.** `web/tests/browser` has 221 `.test.ts` files at `3953d49` against 220,
   7 of them probes; §6.2's base run records the files and tests.
 
 ### §3.8 Cause 3: one Firefox parent carries every tab's real input, on about half a core under load (T2, M3)
@@ -338,7 +338,7 @@ cluster 2. In `focusobs-1`, 16 view-keys tests, this one among them, fail on tha
 
 ### §4.1 Two Firefox projects
 
-- **Where.** `web/vite.config.ts`'s `FIREFOX` branch, which at `ec4f11a` adds one project,
+- **Where.** `web/vite.config.ts`'s `FIREFOX` branch, which at `3953d49` adds one project,
   `browserProject('firefox', 'firefox', playwright(), { requestGC })`, adds two, both built by `browserProject`:
   - `firefox`, the rest: `include` adds `tests/firefox/**/*.test.ts` (§4.4), `exclude` adds the capture list, and
     its tab count is 6 (§2, R6), from `test:firefox`'s environment (below).
@@ -531,7 +531,7 @@ cluster 2. In `focusobs-1`, 16 view-keys tests, this one among them, fail on tha
 |---|---|---|
 | Firefox's tab count or file parallelism | PR 2, §4.1 | the rulings, D and R6 (the rest at 6 tabs) |
 | T3's 37 cases | PR 2, §6.3 C7 | in D's runs none failed beyond one tab (§3.2) |
-| The one-tab split | PR 2, §6.2 | it becomes the one-tab set, taken again at `ec4f11a` |
+| The one-tab split | PR 2, §6.2 | it becomes the one-tab set, taken again at `3953d49` |
 | Run 1's two lost `beforeAll` clicks | PR 2, §6.3 C3 | cause 1 (M1 Q3); D's runs skipped the floor |
 | The base's 16 drags and 27 contention tests | PR 2, §6.3 C1 and C2 | D: no drag-kind failure beyond one tab |
 | `document.hasFocus()` false at every file's start | PR 2, §4.6's setup call | the frame's start state (§3.4); the frame is given the focus at each file's start, which `frame-focus.test.ts`'s first case holds |
@@ -550,7 +550,7 @@ cluster 2. In `focusobs-1`, 16 view-keys tests, this one among them, fail on tha
 `tests/node/browser-timeout-invariants.test.ts`'s `testFilesUnder` collects `.test.ts` files only, so nothing but
 reading holds the 9 other modules under `tests/browser/` that call `until` to its default: build-reply-fixture,
 editor-view-fixture, engine, format-on-leave-fixture, harness, lambda-deep, lambda-text, share-open-hashchange-fixture
-and user-event-fixture (`grep -rl` at `ec4f11a`, `until.ts` aside). PR 2 widens the scan to every `.ts` module under
+and user-event-fixture (`grep -rl` at `3953d49`, `until.ts` aside). PR 2 widens the scan to every `.ts` module under
 `tests/browser/` and `tests/firefox/`. S5 shows the widening is what catches a numeric timeout there.
 
 ### §4.9 The view-keys caret test is PR 4's
@@ -622,8 +622,8 @@ and the exit, and with `SAMPLE=1` the memory samples. Runs are read with `analys
 ### §6.1 Chromium and the coverage gate, as they are today
 
 - `pnpm run test:browser`: the files and tests of §6.2's base, all passed, `numPendingTests` 0, no `Errors` line.
-- `pnpm run test:coverage` at `ec4f11a` and at the head: exit 0, the same four figures, and no `thresholds` line in
-  `git diff ec4f11a -- web/vite.config.ts`.
+- `pnpm run test:coverage` at `3953d49` and at the head: exit 0, the same four figures, and no `thresholds` line in
+  `git diff 3953d49 -- web/vite.config.ts`.
 - `pnpm test` prints only the `|node|` and `|browser (chromium)|` tags.
 - With `REDEXTAPE_FIREFOX` unset, `--project firefox` and `--project firefox-capture` each fail with "No projects
   matched"; with it set, `pnpm run test:coverage` stops at startup on coverage-v8's error, and `pnpm test:firefox
@@ -633,11 +633,11 @@ and the exit, and with `SAMPLE=1` the memory samples. Runs are read with `analys
   in the plan's Task 10 (`t10-coverage`, `t10-coverage-2`), frame-focus's three among them in both. So this check
   does not hold F4, which §6.4 judges on §6.3's full runs, and its C1 sees only the cases with a result. Its failures
   outside R still take §6.2's rule and block (§2, decision 5, "Yes, they block too").
-- `git diff --stat ec4f11a -- .forgejo` is empty; under `scripts` only `comment-budget.json` may differ.
+- `git diff --stat 3953d49 -- .forgejo` is empty; under `scripts` only `comment-budget.json` may differ.
 
 ### §6.2 The base and the one-tab set
 
-- **The base, at `ec4f11a`, before PR 2's first commit:** one full Firefox run in one tab
+- **The base, at `3953d49`, before PR 2's first commit:** one full Firefox run in one tab
   (`VITEST_MAX_WORKERS=1 pnpm test:firefox`, one project at the base) and two at the default tab count, recording
   files, tests, failures, skips (21 expected, §3.7), wall time and memory; and the capture instrument of §3.3's step 2
   over the tier in A's mode, under the untracked probe config, to confirm §4.2's 8 capture files (§2, decision 1):
@@ -668,7 +668,7 @@ and the exit, and with `SAMPLE=1` the memory samples. Runs are read with `analys
   it. If it fails alone, it is PR 2's regression and blocks the PR. If it passes alone, it blocks the PR too, until a
   cause-finding like parked-copy-editor-mount's names its cause; the cause, with its evidence and the failure's first
   error, goes in the roadmap entry and to the user before the PR opens. Two kinds of run are outside the rule: the
-  base's, at `ec4f11a` in one shared Firefox, whose failures outside R are cause 1's (M1) and are what D removes; and
+  base's, at `3953d49` in one shared Firefox, whose failures outside R are cause 1's (M1) and are what D removes; and
   a sabotage's (§6.5), whose failures are made on purpose.
 - **Task 2's failures outside R that passed alone** (32 distinct cases in `$R/tasks/pr2/outside-r.md`, from T2's D
   runs at the default tab count): their class cause is cause 3 (§3.8), which R6 answers (§2), so they get no
@@ -676,7 +676,7 @@ and the exit, and with `SAMPLE=1` the memory samples. Runs are read with `analys
   failure outside R of that run, and its cause-finding is its own, as the rule above says. Every other failure on the
   record takes the rule above as it stands.
 - **parked-copy-editor-mount's failure in `d-split-2`** ("… has an editor when it comes back", `locator.click:
-  Timeout 680ms`, at `1b2f0cb`, §3.2) blocked PR 2 until its cause was found, as ruled ("Blocks now", §2, decision 5).
+  Timeout 680ms`, at `a9ee98b`, §3.2) blocked PR 2 until its cause was found, as ruled ("Blocks now", §2, decision 5).
   T2 found it, cause 3 (§3.8), and the user answered it with R6 (§2). It goes in the roadmap entry with its evidence,
   as the alone rule's causes do.
 
@@ -685,7 +685,7 @@ and the exit, and with `SAMPLE=1` the memory samples. Runs are read with `analys
 Two full runs as `pnpm test:firefox` makes them, the rest at 6 tabs (6 + 1), and one at `VITEST_MAX_WORKERS=3`
 (3 + 1), at the head:
 
-- **C1.** Failures outside R, tests and whole files alike: 0 in each run. D at `1b2f0cb`, against the one-tab union:
+- **C1.** Failures outside R, tests and whole files alike: 0 in each run. D at `a9ee98b`, against the one-tab union:
   0, 1 and 0 (§3.2). A failure outside R blocks the PR whether it fails or passes alone (§6.2), in these runs and in
   any other run made during PR 2 (§2, decision 5, "Yes, every run"). M3's R6 at `d08803e`: 1 and 0, the 1 in the
   capture project. These runs are also R6's test of cause 3 for Task 2's 32 cases (§6.2).
@@ -742,7 +742,7 @@ is the expected one; a sabotage that does not fire as named is a finding, report
 - **S4, one browser seen as two.** `decoyDuringCapture`'s `'rest'` takes the case's own browser. `two-browsers.test.ts`
   fails where the rest's decoy should count 1 and counts 0.
 - **S5, the timeout scope.** `engine.ts`'s `until` call passes a numeric timeout. The widened invariant fails and names
-  `engine.ts`; with the scan as at `ec4f11a`, the same edit passes.
+  `engine.ts`; with the scan as at `3953d49`, the same edit passes.
 - **S6, the registration.** `firefox-input.ts` skips `registerBrowser`. `two-browsers.test.ts` fails on its
   precondition that the rest's browser registered.
 - **S7, the list's check.** A listed path is misspelt. The node test fails and names it.
@@ -825,7 +825,7 @@ Open to the user's correction:
 
 The answers to the six decisions this section asked at `08ec2b4`, also in §2 and written where each is specified:
 
-1. The capture list at `ec4f11a`, "Add it": `step-focus-recording.test.ts` joins, 8 capture files (§4.2, §6.2).
+1. The capture list at `3953d49`, "Add it": `step-focus-recording.test.ts` joins, 8 capture files (§4.2, §6.2).
 2. The deprecated `browser.fileParallelism`, "Add a permanent check": it stays, held by §4.10's check (S8, C9).
 3. An engine difference in focus found by §4.6, "PR 3": recorded in PR 2 with its evidence, fixed in PR 3 (§4.6, §7).
 4. The step past a case's first `focus()`, "Yes, every one": each `focus()` while the frame lacks the focus (§4.5, S9).

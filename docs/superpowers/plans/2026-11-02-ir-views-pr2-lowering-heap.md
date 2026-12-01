@@ -45,9 +45,9 @@ records nothing.
 
 ---
 
-## Spec §2 facts re-checked at `14621b1`
+## Spec §2 facts re-checked at `f4b16bc`
 
-The spec's §2 was read at `dec47bb`, before #159 (the rxm rename) and #160 (the bumps). At `14621b1` every line
+The spec's §2 was read at `1553340`, before #159 (the rxm rename) and #160 (the bumps). At `f4b16bc` every line
 citation this plan relies on still points at its item: `codegen.rs` `declare_rt` 154, `declare_subroutines` 185,
 `translate_subroutine` 290; native-rt `Runtime` 33, `rt_cons` 100, `rt_run` 467; `rxm_cursor.rs` `Vm` 101,
 `cell` 173, `box_slot` 187, the heap cap checks 282 and 308; `tm/rxm.rs` `reg_str` 157-163; the four runtime
@@ -68,7 +68,7 @@ No `set_srcloc` or `set_val_label` call exists in `crates/`. These do NOT hold, 
    renumbers other names too (`cont7` becomes `cont13`), and the `; preds` comment column after a label moves
    (V11). The check is "equal with every value and label name masked", not "only the allocas changed".
 5. **§4.3, "`rt_run` (spawns a thread) is `cfg`'d out of wasm32 builds".** `redextape-native-rt` already passes
-   `cargo check --target wasm32-unknown-unknown` at `14621b1` (V13): `std::thread` compiles there. The wasm32
+   `cargo check --target wasm32-unknown-unknown` at `f4b16bc` (V13): `std::thread` compiles there. The wasm32
    check is added (Task 11); the `cfg` is not needed for it (Decision D6).
 6. **§4.2's split, "`clif` = `cranelift-codegen` (default features off)".** Not a stale fact but a gap: no
    Cranelift crate enables `cranelift-codegen`'s `host-arch`, so `cranelift` must re-enable today's defaults
@@ -78,7 +78,7 @@ No `set_srcloc` or `set_val_label` call exists in `crates/`. These do NOT hold, 
 
 ## Verified facts
 
-Measured 2026-11-02/03 on the x86-64 development machine, at `14621b1`, by a throwaway worktree and target dir
+Measured 2026-11-02/03 on the x86-64 development machine, at `f4b16bc`, by a throwaway worktree and target dir
 (both deleted). The probe's sources and logs are in `~/temp/redextape-ir-lowering-record/probes/` and
 `probe-out/`. "Probe" below means `probes/zz_probe.rs` run as a `--lib` test with `--features llvm`, with the
 toggles in `probes/probe-wt.diff`.
@@ -97,7 +97,7 @@ toggles in `probes/probe-wt.diff`.
 | V10 | As-built LLVM IR is equal for O0-O3 (12 of 12) and differs for Os and Oz (8 of 8): `apply_size_attributes` runs inside `build_module`. | probe, `run-a1.log` |
 | V11 | Renaming the local allocas `l{i}` → `r{i}`: as-built and post-pass IR (24 + 24 prints) are equal once every `%name`, every label definition and whitespace runs are masked, with equal line counts; unmasked, other names move too (`cont7` → `cont13`). | probe, `run-rn.log` vs `run-s1.log`, compared by script |
 | V12 | CLIF building with no ISA (`Function`, `FunctionBuilder`, `import_signature`, `declare_imported_user_function`, `import_function`, `set_srcloc`, `finalize(TargetFrontendConfig)`) passes `cargo check --target wasm32-unknown-unknown` with `cranelift-codegen = { version = "=0.137.1", default-features = false }` and `cranelift-frontend = "=0.137.1"` (default features, which turn on codegen's `std` and `unwind`). | out-of-tree crate, `probes/clifwasm-*` |
-| V13 | `cargo check -p redextape-native-rt --target wasm32-unknown-unknown` exits 0 at `14621b1`. | probe worktree, `probe-out/rt-wasm.log` |
+| V13 | `cargo check -p redextape-native-rt --target wasm32-unknown-unknown` exits 0 at `f4b16bc`. | probe worktree, `probe-out/rt-wasm.log` |
 | V14 | `cranelift-codegen`'s `build.rs` adds the native target's ISA when no ISA feature is on OR `host-arch` is on; `cranelift-jit`, `-native`, `-module`, `-object` and `-frontend` all depend on it with `default-features = false` and never ask for `host-arch`. `TargetFrontendConfig`'s three fields (`default_call_conv`, `pointer_width`, `page_size_align_log2`) are `pub`, and `TargetIsa::frontend_config()` fills them from the ISA. | vendored `Cargo.toml`s and `build.rs`; `isa/mod.rs` |
 | V15 | The corpus: `native_oracle.rs`'s five lists (46 + 4 + 4 + 3 + 2), the 7 `web/src/examples/*.rxt` and the 4 `measure::CORPUS` programs, 70 in all. Every one parses, lowers, partitions and compiles on both fixed Cranelift targets at all three levels and on the fixed LLVM target at all six. Their text, in the shape of "The snapshot gate", is about 6.06 MB: CLIF 3.43 MB, as-built LLVM ×3 1.74 MB, post-pass LLVM ×5 0.89 MB; the largest program, `FIRST_ORDER_DEMOS[37]`, about 294 KB. Dumping all of it took 3.22 s in a debug test build. No line contains a tab or another C0 byte. | probe `probe_corpus_size`, `probe-out/corpus.log`; `grep -P` over the dumps |
 | V16 | Box builder `fn build(n) { if n == 0 { 0 } else { let mut v = n; let get = |x| v + x; v = v + 1; get(0) + build(n - 1) } } build(30000)` lowers with 1 `box`, 2 `box_get`, 1 `box_set`; the rxm interpreter allocates 30,000 boxes and 60,000 cells in 1,530,014 steps; Cranelift and LLVM at O0 and O3 return `450045000` under `DEFAULT_CAPS`; at `n = 10` all four decode to the reference's `65`. | probe `probe_box_builder`, `probe-out/box.log` |
@@ -273,7 +273,7 @@ Three commits: A moves the corpus (tests only); B makes CLIF deterministic, test
 - [ ] **A1.** Move the five lists to `tests/common/corpus.rs` as `pub const` with their doc comments; include it
   from `native_oracle.rs` by `#[path]`; update the core sync test's path. Check: `cargo nextest run -p
   redextape-native` and `cargo nextest run -p redextape-core --test three_way_oracle` pass with the counts they
-  had at `14621b1` (record both before and after). Sabotage: change one character of a demo in `corpus.rs` →
+  had at `f4b16bc` (record both before and after). Sabotage: change one character of a demo in `corpus.rs` →
   `first_order_demos_stay_synced_across_every_copy` fails naming `corpus.rs`. Commit
   `native tests: move the oracle corpus to tests/common/corpus.rs`.
 - [ ] **B1.** Create `codegen_snapshots.rs` with `corpus()` (keys as in "The snapshot gate", and
@@ -384,7 +384,7 @@ an `I64` parameter, LLVM as `ptr`; that stays in each backend.
 **Files:** Create `crates/redextape-native/src/lower.rs`. Modify `codegen.rs` (`ClifSink`; `translate_subroutine`
 sets up the builder and imports, then calls `lower_subroutine`), `lib.rs`.
 
-**What the walk owns** (§4.2, each verified by reading both `translate_subroutine`s at `14621b1`): bank sizing
+**What the walk owns** (§4.2, each verified by reading both `translate_subroutine`s at `f4b16bc`): bank sizing
 (`param_count`, `n_arg_vars`, `n_locals`), the label → index resolution, the arm for each `Instr`, the order of
 operations inside an arm, `rt_tick` before a backward `Jz`/`Jmp` and before reading `Jz`'s register, `rt_enter`
 before a call's argument reads, `rt_leave` after writing `rr`, an `rt_faulted` guard after `Cons`, `Head`,
@@ -643,7 +643,7 @@ and `into_outcome` stay native-rt's (D6: `rt_run` unchanged).
 **Files:** Modify `crates/redextape-native/src/lib.rs`'s `//!` crate doc (exempt from the 8-line cap; it counts
 toward the area's comment share).
 
-A short section, one item each with its why, from spec §2.2 (re-checked at `14621b1`): the rxm interpreter
+A short section, one item each with its why, from spec §2.2 (re-checked at `f4b16bc`): the rxm interpreter
 charges a step per instruction, native ticks backward edges only (a call counts depth, not steps); only rxm has the
 mem cap; both stop a call at `caps.stack`, rxm at `stack.len() >= caps.stack` before the push and native at `depth >
 min(caps.stack, safe_depth)` after counting the call, so only native's `safe_depth` differs; an rxm callee sees its

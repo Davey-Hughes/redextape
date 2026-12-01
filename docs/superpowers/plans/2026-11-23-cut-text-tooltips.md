@@ -25,7 +25,7 @@ is re-read under *Verified facts*.
 ## Execution notes
 
 - **Paths.** `W=/home/davey/temp/redextape-cut-text-tooltips` (branch `cut-text-tooltips`, cut from `main` at
-  `798fa38`; the design and this plan are its first commit; not pushed);
+  `82518df`; the design and this plan are its first commit; not pushed);
   `R=/home/davey/temp/redextape-return-value-record/pr1`; `L=$R/impl` (every log, probe, sabotage driver and saved copy,
   commit message file and report; never the worktree); `T=/home/davey/.cache/redextape-cut-text-tooltips-target`
   (`export CARGO_TARGET_DIR=$T` in every shell that runs cargo, wasm-pack, `pnpm run typecheck` or `git commit`).
@@ -37,7 +37,7 @@ is re-read under *Verified facts*.
 - **No dev server serves `$W`**, and no task starts one: the sabotages edit `$W`.
 - **One committing agent in `$W` at a time** (the pre-commit hook runs over the whole tree). No task pushes or opens a
   pull request: Davey gives that word, after Task 6.
-- **Line references are at `798fa38`.** Once an earlier step has edited a file, find the place by name.
+- **Line references are at `82518df`.** Once an earlier step has edited a file, find the place by name.
 
 ## Global Constraints
 
@@ -89,7 +89,7 @@ is re-read under *Verified facts*.
     in place of `--project browser` (it imports `machine-views.ts`, which Task 1 changes).
   - `NODE files…`: `pnpm exec vitest run --project node <paths>`.
   - `TSC`: `CARGO_TARGET_DIR=$T pnpm run typecheck`. `LINT`: `pnpm exec biome ci --error-on-warnings`. `COMMENTS`: `node
-    scripts/check-comments.mjs --base 798fa38` from `$W`, as CI's `linear-history` job runs it against its base.
+    scripts/check-comments.mjs --base 82518df` from `$W`, as CI's `linear-history` job runs it against its base.
 - **`AFFECTED`**, run before every commit: `NODE tests/node/cut-text.test.ts`; `BROWSER` on `cut-text` (from Task 2 also
   `cut-text-app`), `machine-panel-headers`, `machine-row`, `machine-row-app`, `panel-boundaries`, `rxm-pane`,
   `clif-pane`, `virtual-grid`, `tm-grid`, `state-diagram`, `buffer-list`, `clif-app`, `rxm-app`, `link-clear` (each
@@ -156,7 +156,7 @@ Inputs the design implies and no line of it tests, most likely first. Each has i
 7. **A copy's row with a term**, which `.buffer-row-term`'s rule cuts as it cuts `no term yet`: it keeps its own title
    after the pointer has rested on it and left. C9, by S15.
 
-## Verified facts (at `798fa38`, read while writing this plan)
+## Verified facts (at `82518df`, read while writing this plan)
 
 - **The rules.** The design's five, in `web/src/style.css`: `.state-cell, .rxm-cell, .clif-cell` (:1834-1840),
   `.program-text` (:2588-2592), `.machine-panel .panel-name, .machine-panel .panel-note` (:3109-3114), `.rxm-register

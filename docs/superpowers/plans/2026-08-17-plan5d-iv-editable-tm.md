@@ -19,7 +19,7 @@
 - **`redextape-core` keeps its dependency gate.** Nothing in this plan adds a dependency to any crate.
 - **Web test scoping:** vitest's `-- <name>` filter does not scope *files*. Always name the file path: `pnpm exec vitest run --project node tests/node/scratch.test.ts`.
 - **Probes get a hard memory cap.** Any measurement task runs its probe under `systemd-run --user --scope -p MemoryMax=8G -p MemorySwapMax=0`. `/tmp` is a 30 GB RAM tmpfs on this machine — write probe output to the scratchpad, not to `/tmp`.
-- **Baseline to compare against:** `cargo nextest run --workspace` → **900 passed, 8 skipped** at `a31f282`. `pnpm test` → **606 passed in 63 files**.
+- **Baseline to compare against:** `cargo nextest run --workspace` → **900 passed, 8 skipped** at `cec8567`. `pnpm test` → **606 passed in 63 files**.
 - **TWO DIFFERENT COVERAGE NUMBERS, AND CONFLATING THEM COST TASK 5 THREE TESTS IT DID NOT NEED.** The
   **enforced gate** is `vite.config.ts`'s `thresholds`: `{ lines: 97, functions: 97, branches: 89,
   statements: 95 }` — a run below any of these FAILS. The **convention** is that a slice should not close

@@ -2,7 +2,7 @@
 
 2026-11-21. A follow-up to the CLIF view (#190): the CLIF and rxm views put their values (registers), call stack and
 heap on one row when the view is wide enough for three, and a closed panel keeps its width. Lane record:
-`~/temp/redextape-panels-row-record/`; the recon (`recon/notes.md`, `recon/geometry.json`) measured `1ac4fc4` in
+`~/temp/redextape-panels-row-record/`; the recon (`recon/notes.md`, `recon/geometry.json`) measured `b416be0` in
 Chromium with the map-and-fold example, each view beside the source. A prototype of the whole design
 (`proto/prototype.patch`, `proto/`, `proto2/`) measured §5.1's and §5.5's numbers and settled the calls §10 lists.
 
@@ -295,7 +295,7 @@ and approach B, and chose §5.5's header rule. These are the designer's, open to
 
 The plan is `docs/superpowers/plans/2026-11-21-machine-panels-row.md` (`72399a4`, with its pre-flight scan's edits in
 `d583e9f`), and the build is the 11 commits `d583e9f..30cb2e9`, which follow this doc's three and the plan's two on
-`2cc48da`, and the branch review's fixes are the 5 commits `8e40675..c6e03ee`. The roadmap's entry for the branch
+`2968c7d`, and the branch review's fixes are the 5 commits `8e40675..c6e03ee`. The roadmap's entry for the branch
 `panels-row` gives the build's figures, its sabotages and what it did not close. Where the build differs from the
 sections above:
 

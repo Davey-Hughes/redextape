@@ -15,7 +15,7 @@ discipline, and diagnostics a human can act on. Nothing in `redextape-core` chan
 
 ---
 
-## §1 The tree as it stands — verified 2026-08-22 at `193225a`
+## §1 The tree as it stands — verified 2026-08-22 at `f7af473`
 
 Every claim below was run, not recalled.
 

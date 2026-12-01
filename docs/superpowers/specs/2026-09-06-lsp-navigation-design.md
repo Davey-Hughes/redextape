@@ -25,7 +25,7 @@ reviewable on its own.
 
 ---
 
-## §1 What is missing, verified against the tree — as of `64c1164`
+## §1 What is missing, verified against the tree — as of `d6ecb8c`
 
 **The server answers no navigation request, and the capability entries say so.** `Server::initialize`
 sets `text_document_sync` and `document_formatting_provider` and leaves the rest at

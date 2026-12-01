@@ -19,11 +19,11 @@ and `insert`'s equal share go, with their node tests.
 
 **Spec:** `docs/superpowers/specs/2026-11-23-remove-plus-view-design.md` (*the design*). `$R/survey.md` (*the
 survey*) is the inventory it rests on; its line numbers were leads, and every line this plan cites was read at
-`798fa38`.
+`82518df`.
 
 ## Execution notes
 
-- **Paths.** `W=/home/davey/temp/redextape-remove-plus-view` (branch `remove-plus-view` on `b32af3d`, this plan's
+- **Paths.** `W=/home/davey/temp/redextape-remove-plus-view` (branch `remove-plus-view` on `b6ed845`, this plan's
   commit the first on it, not pushed); `R=/home/davey/temp/redextape-remove-plus-view-record` (ledger
   `progress.md`); `L=$R/impl` (every log, probe, sabotage driver and saved copy, commit message file and report;
   never the worktree); `T=/home/davey/.cache/redextape-remove-plus-view-target` (`export CARGO_TARGET_DIR=$T` in
@@ -36,7 +36,7 @@ survey*) is the inventory it rests on; its line numbers were leads, and every li
   that process's cwd say which checkout one serves).
 - **One committing agent in `$W` at a time** (the pre-commit hook runs over the whole tree). No task pushes or opens
   a pull request: Davey gives that word, after Task 11.
-- **Line references are at `798fa38`.** Once an earlier task or step has edited a file, find the place by name.
+- **Line references are at `82518df`.** Once an earlier task or step has edited a file, find the place by name.
 - **`$R/plan-common.md` is this plan's head**, from the title to the rule before Task 1. A task's dispatch is that
   file and the task.
 
@@ -90,7 +90,7 @@ survey*) is the inventory it rests on; its line numbers were leads, and every li
   - `FIREFOX files…`: the same with `REDEXTAPE_FIREFOX=1` and `--project firefox --project firefox-capture`.
   - `NODE files…`: `pnpm exec vitest run --project node <paths>` (no paths: the whole node tier); no lock.
   - `TSC`: `CARGO_TARGET_DIR=$T pnpm run typecheck`. `LINT`: `pnpm exec biome ci --error-on-warnings`. `COMMENTS`:
-    `node scripts/check-comments.mjs --base 798fa38` from `$W`.
+    `node scripts/check-comments.mjs --base 82518df` from `$W`.
 - **Chromium is the gate; Firefox is compared against a baseline.** Each task's Step 0 runs its files in both
   engines at the commit the task starts from. A Firefox failure in that baseline that the task did not cause is
   reported, not fixed; one the task caused is fixed.
@@ -139,7 +139,7 @@ Inputs the design implies and no case of today exercises, most likely first. Eac
 5. **A stored workspace, arrangement or link holding duplicates or `+ view`'s equal-share row.** Nothing in the
    parse changes (the survey §5); a node case holds such a tree read back as stored. Task 6, R2 and R3.
 
-## Verified facts (at `798fa38`)
+## Verified facts (at `82518df`)
 
 - **The narrow window.** `placeToggles` (`main.ts:1844-1851`) hands a focused toggle to `nearest(header,
   viewsShown)`, which walks forward first (`focus-handoff.ts:105-112`) and so reaches `+ view`, and sets
@@ -167,7 +167,7 @@ Inputs the design implies and no case of today exercises, most likely first. Eac
 - **The controls gate** runs in the runner's 414 px window, so its *with each header menu open*
   (`controls-gate.test.ts:240`) opens the workspace menu where the toggles will be.
 
-## The deleted-symbol sweep (at `798fa38`)
+## The deleted-symbol sweep (at `82518df`)
 
 Every reference to a symbol the removal deletes, and the task that takes it. `rg` over `web/`, `scripts/` and
 `.forgejo/`; `docs/` holds records only (Task 7 and the rulings above).
@@ -265,7 +265,7 @@ workspace menu in the runner's 414 px window and no task edits: `parked-view-sur
 `NODE tests/node/app-header.test.ts tests/node/harness.test.ts`.
 **`AFFECTED-1-FF`**: `FIREFOX` on the same browser files.
 
-- [ ] **Step 0: Baselines at `798fa38`.** `AFFECTED-1` less `clif-fetch-menu` into `$L/01-base-chromium.log` and
+- [ ] **Step 0: Baselines at `82518df`.** `AFFECTED-1` less `clif-fetch-menu` into `$L/01-base-chromium.log` and
   `$L/01-base-node.log`, `AFFECTED-1-FF` into `$L/01-base-firefox.log`, `TSC` and `LINT` into theirs. Expected:
   Chromium and node pass; the Firefox failures listed in the report.
 - [ ] **Step 1: Write the cases.** In `view-toggles-narrow.test.ts`, whose doc says what the width decides now (where
@@ -365,7 +365,7 @@ workspace menu in the runner's 414 px window and no task edits: `parked-view-sur
 
 | Id | The one edit | Must fail |
 |---|---|---|
-| S1 | `placeToggles` sets `viewsShown.hidden` as at `798fa38` and moves nothing | E1 at 640's place; M1 at the group's parent; C1 at its precondition; G1 |
+| S1 | `placeToggles` sets `viewsShown.hidden` as at `82518df` and moves nothing | E1 at 640's place; M1 at the group's parent; C1 at its precondition; G1 |
 | S2 | the hand-off's candidates `nearest(header, viewsShown)` again | F1 at the narrow window's focus (it lands on `+ view`) |
 | S3 | the toggle not focused again after the move to the header | M6 at `activeElement`, in Chromium and in Firefox |
 | S4 | `workspaceItems` `replaceChildren`s the whole menu | M5 at `firstElementChild`; W1 |
@@ -402,7 +402,7 @@ workspace menu in the runner's 414 px window and no task edits: `parked-view-sur
   bound and the floor are held on; what no case uses any more goes (`plusView`'s import, `ROOM_BESIDE`, `added` where
   unused, `resetPreset`'s Stage branch where unused).
 
-| `add-view-floor.test.ts` at `798fa38` | Ruling |
+| `add-view-floor.test.ts` at `82518df` | Ruling |
 |---|---|
 | `:198` *refuses a 65th view in the cap's words, from + view and from a split, and on the Stage* | kept as *refuses a 65th view in the cap's words, from a split*: the two `+ view` presses and the Stage half go |
 | `:227` *gives the row an equal share for each of five presses…* | deleted; its divider measurement (`:233-238`) moves to the start of `:272` |
@@ -412,7 +412,7 @@ workspace menu in the runner's 414 px window and no task edits: `parked-view-sur
 | `:331`, `:349` *refuses + view where…* | deleted |
 | `:389` *adds on the Stage past the floor tiles would hold…* | deleted: nothing adds a view on the Stage |
 
-| `live-views-bound.test.ts` at `798fa38` | Ruling |
+| `live-views-bound.test.ts` at `82518df` | Ruling |
 |---|---|
 | `:79` *adds a view at 63 live views, which makes 64* | `userSplit('lambda-0', 'same')`; the precondition on the focused view goes |
 | `:97` *refuses the next at 64…* | `userSplit('rxm-0', 'same')`; the room precondition reads `rxm-0`'s width against `2 * MIN_VIEW_PX + DIVIDER_PX` |
@@ -448,7 +448,7 @@ workspace menu in the runner's 414 px window and no task edits: `parked-view-sur
 the view `+ view` was pressed beside, and the `.focus()` that chose it goes; the split puts its view where `+ view` did, right after
 the view, so `mounted()` orders hold. A precondition that read `+ view`'s equal shares reads the split's halves.
 
-| File and case at `798fa38` | Ruling | Sabotage, and where it must fail |
+| File and case at `82518df` | Ruling | Sabotage, and where it must fail |
 |---|---|---|
 | `parked-copy-editor` `parkTheHolder` (`:79`, its press `:95-96`), its 6 cases | `splitVia(leg.view, 'row', 'same')`, the view on the copy | `reseedingSlots` (`pane-host.ts:1756`) passes over a view that is not on the page: each case at *…still holds the editor of the copy it left* |
 | `parked-copy-editor-mount` `:45` | `userSplit('tm-0', 'same')` | from its doc |
@@ -473,7 +473,7 @@ the view, so `mounted()` orders hold. A precondition that read `+ view`'s equal 
 
 **Files:** `web/tests/browser/stage.test.ts`, `stage-gestures.test.ts`, `stage-copy-editor.test.ts`.
 
-| File and case at `798fa38` | Ruling | Sabotage, and where it must fail |
+| File and case at `82518df` | Ruling | Sabotage, and where it must fail |
 |---|---|---|
 | `stage-gestures` `:62` *shows the view that + view creates* | deleted with its doc (`:57-61`): it tests `+ view` alone, and nothing adds a view on the Stage | — |
 | `stage` `:219` *takes the λ half of the link status from the λ view on the page…* | at its *TWO λ VIEWS* step (`:258`): the `views` switch to tiles (`clickWorkspaceItem`), `splitVia('lambda-0', 'row', 'same')`, the switch back to the Stage, and the made view's tab (the one not there before) pressed with `.click()`, in place of the press; the rest as it is | from its doc (*selecting a tab records the focused leaf and marks no pane active*) |
@@ -490,7 +490,7 @@ the view, so `mounted()` orders hold. A precondition that read `+ view`'s equal 
 **Files:** `web/tests/browser/` `app-header`, `menu-focus`, `view-keys-popovers`, `first-load-views`, `clif-shown`,
 `scroll-kept`, `share-positions`, `source-close-remembered`, `view-toggles-two-of-a-kind` (each `.test.ts`).
 
-| File and case at `798fa38` | Ruling | Sabotage, and where it must fail |
+| File and case at `82518df` | Ruling | Sabotage, and where it must fail |
 |---|---|---|
 | `app-header` `:28` *adds a view beside the focused one…* and `:66` *offers source to + view only while…* | deleted | — |
 | `app-header` `:46` *resets the preset…* | its precondition (`:47-48`) made by a `.click()` on the λ toggle first, as the file presses; the viewport comment (`:10-11`) names a split | — (its subject is unchanged) |
@@ -526,7 +526,7 @@ the view, so `mounted()` orders hold. A precondition that read `+ view`'s equal 
   `layout.ts`, `splitLeaf`'s body; no `insertBeside`, `PaneHost.addView`, `addViewItems`, `plusView`,
   `newLambdaViewItem` or `pressedLayout`.
 
-**`AFFECTED-6`**: `BROWSER` on every browser test file this branch has edited (`git diff --name-only 798fa38 --
+**`AFFECTED-6`**: `BROWSER` on every browser test file this branch has edited (`git diff --name-only 82518df --
 web/tests/browser | rg '\.test\.ts$'`, run after the edit) and `layout-notices`, `pane-picker`, `layout-app`,
 `view-menu`, `two-lambda-panes`, `layout-view`, `header-menus-narrow`, `copy-beside-program`; `NODE` on the whole
 tier. **`AFFECTED-6-FF`**: `FIREFOX` on the same browser files.
@@ -667,7 +667,7 @@ tier. **`AFFECTED-6-FF`**: `FIREFOX` on the same browser files.
 lowercase one, from `:40222`), in its shape.
 
 - [ ] **The heading**: a `####` line in capitals saying what the branch does, with the dates, the branch
-  `remove-plus-view`, the code commits' SHAs on `b32af3d` and the docs commits.
+  `remove-plus-view`, the code commits' SHAs on `b6ed845` and the docs commits.
 - [ ] **The paragraphs**: what changed for a person (no `+ view`; at 40rem or narrower the toggles are the workspace
   menu's first row, named `show`, a press leaves the menu open, a focused toggle hands the focus to `Explorer ▾` as
   the window
@@ -675,7 +675,7 @@ lowercase one, from `:40222`), in its shape.
   as an extra Stage tab, an add beside the source view, the equal-share add); the rulings of *Global Constraints*;
   what it did not close (the other specs left as records; *Open, for Davey* where unanswered; §16.3's other items);
   the tests (cases deleted, cases moved, cases added, each counted by command); the lines `web/src` lost and gained
-  (`git diff --numstat 798fa38 -- web/src`); the sabotages and their logs; the gate and the pass by hand.
+  (`git diff --numstat 82518df -- web/src`); the sabotages and their logs; the gate and the pass by hand.
 - [ ] **Every count this entry quotes, with what produces it**: a table in the last entry's shape (`:40317`), every
   row run after the last code commit into `$L/09-figures.log`. Values and SHAs, not "the only" or "all".
 - [ ] **Commit** the entry; the hook's scans, `check-doc-figures` among them, pass. Report `$L/task-9-report.md`.

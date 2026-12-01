@@ -18,13 +18,13 @@ field of that class fails at the commit that adds it rather than in Chrome.
 pnpm, Vitest, Playwright, cargo-nextest.
 
 **Design:** [`../specs/2026-08-29-wire-type-generation-design.md`](../specs/2026-08-29-wire-type-generation-design.md), §11 PR 2.
-**Predecessor:** [`2026-08-29-wire-type-generation-plumbing.md`](2026-08-29-wire-type-generation-plumbing.md) (PR 1, merged as `3fe84d1`, pull request #69).
+**Predecessor:** [`2026-08-29-wire-type-generation-plumbing.md`](2026-08-29-wire-type-generation-plumbing.md) (PR 1, merged as `db3bb37`, pull request #69).
 
 ---
 
 ## Findings this plan was measured against, before it was written
 
-All five were produced at `3fe84d1` by adding the derives, generating, reading the output, and
+All five were produced at `db3bb37` by adding the derives, generating, reading the output, and
 reverting. They are stated here because three of them would have changed the plan and one of them
 **corrects the design**.
 
@@ -181,7 +181,7 @@ rm -rf bindings && pnpm run build:bindings >/dev/null && find bindings -type f |
 ```
 
 Expected: twelve files. Then read each one against its `web/src/types.ts` counterpart. Stripped of
-the generated header and the relocated doc comments, the output measured at `3fe84d1` was:
+the generated header and the relocated doc comments, the output measured at `db3bb37` was:
 
 ```ts
 export type Severity = "Error" | "Warning";
@@ -349,7 +349,7 @@ that `ts(as = "Vec<Move>")` emits both, and that the design says the former.
   `rust` job.
 
 **The code in Step 1 was compiled and run before this plan was written**, extracted verbatim from
-this file at `3fe84d1` with Task 1 applied: both tests pass, `cargo clippy -p redextape-core
+this file at `db3bb37` with Task 1 applied: both tests pass, `cargo clippy -p redextape-core
 --features ts --all-targets -- -D warnings` is clean, `cargo fmt --check` reports no diff, and the
 Step 3 sabotage fails with the message Step 3 quotes. It was revised once after review, against the
 same tree: `the_gate_covers_every_exported_type` compares the exported type NAMES as sets rather than

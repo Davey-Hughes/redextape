@@ -53,11 +53,11 @@ Every task's end state was built and committed, through the unmodified pre-commi
 
 Both branches, and the replay branch below, were local and are deleted once this plan's PR merges, so their commits are named by task here rather than by hash. The embedded patches below are the record of the second branch's commits, less Task 6's fixture, which Task 6 regenerates and checks by hash.
 
-**Each task's patch below is that commit's `git show --format=` output, embedded verbatim. Apply it; do not retype it.** Task 6's omits the 103,028-byte fixture, which Task 6 regenerates with `redextape emit` and checks by hash. The blocks were extracted from this file with `block_of` and applied in order on a replay branch from `bbc35ba` with the spec committed on top, and every step of every task ran there as written, with only `P` and `PLAN` pointed at the replay. After each task's commit, `git diff --quiet <that task's commit> HEAD -- . ':!docs/superpowers/plans'` succeeded: the replay branch carries this plan and the rebuilt branch does not. The summaries, counts and sabotage results each step expects are the replay's. The two whole-branch gate blocks after Task 6 were rewritten once the replay's first run of them showed a pipe hiding an OOM kill, and ran again as they stand here.
+**Each task's patch below is that commit's `git show --format=` output, embedded verbatim. Apply it; do not retype it.** Task 6's omits the 103,028-byte fixture, which Task 6 regenerates with `redextape emit` and checks by hash. The blocks were extracted from this file with `block_of` and applied in order on a replay branch from `e54dab3` with the spec committed on top, and every step of every task ran there as written, with only `P` and `PLAN` pointed at the replay. After each task's commit, `git diff --quiet <that task's commit> HEAD -- . ':!docs/superpowers/plans'` succeeded: the replay branch carries this plan and the rebuilt branch does not. The summaries, counts and sabotage results each step expects are the replay's. The two whole-branch gate blocks after Task 6 were rewritten once the replay's first run of them showed a pipe hiding an OOM kill, and ran again as they stand here.
 
 **No step shows a red-first run of a new test,** because the code existed before the plan. Each task instead runs sabotages on its committed code, each breaking one rule, and records which tests go red.
 
-**Baseline:** `cargo nextest run --workspace` on `bbc35ba` with the spec committed on top, under the cap: `Summary 1744 tests run: 1744 passed, 33 skipped`
+**Baseline:** `cargo nextest run --workspace` on `e54dab3` with the spec committed on top, under the cap: `Summary 1744 tests run: 1744 passed, 33 skipped`
 
 Every embedded file sits between a `<!-- BEGIN name -->` line and an `<!-- END name -->` line, and each block that reads one defines `block_of` to extract it.
 
@@ -3331,7 +3331,7 @@ budget. The same 4,341,300-byte file measured 156.5 ms in the first pass and 144
 band about 12 ms wide, not a line. The editor's own mount, which the ceiling cannot bound, measured 54.9 ms at
 37,923,527 bytes, the largest file priced.
 
-**What a TM buffer shows when its text does not build.** A throwaway browser probe on `bbc35ba`'s code (dev build)
+**What a TM buffer shows when its text does not build.** A throwaway browser probe on `e54dab3`'s code (dev build)
 minted a blank TM buffer, bound the TM pane to it, and replaced its text three times. Every failure landed on
 `#link-status` as `fork failed — <message>`, and the TM editor's gutter held no lint range:
 

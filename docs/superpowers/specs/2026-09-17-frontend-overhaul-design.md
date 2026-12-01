@@ -11,11 +11,11 @@ parts, and fixes the contracts those parts build against. Each part gets its own
 as Plan 5's slices did. Where a part has to settle something before it can be planned, §6 names it
 rather than guessing an answer here.
 
-Every figure below was read at `7d1ee20` on 2026-09-17; §11 gives the command or source for each.
+Every figure below was read at `798901a` on 2026-09-17; §11 gives the command or source for each.
 
 ## §1 What is wrong today
 
-Observed by using the app (dev build at `7d1ee20`, 1440×900) and by a code-level inventory of every
+Observed by using the app (dev build at `798901a`, 1440×900) and by a code-level inventory of every
 interactive control in `web/`:
 
 - **The layout does not hold together.** The λ pane's `✎ fork` button wraps onto two lines; the TM
@@ -205,7 +205,7 @@ instructions carry source nodes for linking the way λ and TM do; whether "edit 
 
 **Part 6 — Reach.** In: the examples and manifest; the first-load example; share-link encode, decode,
 versioning and a size warning; base16 import with its token mapping and contrast warning. The candidate
-examples, each run through the CLI at `7d1ee20`: `let x = 40; x + 2` (42), a closure (42), `is_even(6)`
+examples, each run through the CLI at `798901a`: `let x = 40; x + 2` (42), a closure (42), `is_even(6)`
 by mutual recursion (true), `fact(4)` (24), `map` and `fold` over `[3, 1, 2]` (9), and `sum_to(5)` with
 `while` (15) — plus `fact(12)` as the example that runs out of step budget on purpose. Settle first: the
 step counts each example produces in the browser, and the byte size of a typical link.
@@ -289,9 +289,9 @@ closed; the other thirteen map to parts as below, and part 7 takes whatever is s
 
 | Value | What | Produced by |
 |---|---|---|
-| 29 | distinct interactive controls in `web/` | a read of `web/index.html` and `web/src/*.ts` at `7d1ee20`; no command produces it, and five of its claims were re-checked against the code |
+| 29 | distinct interactive controls in `web/` | a read of `web/index.html` and `web/src/*.ts` at `798901a`; no command produces it, and five of its claims were re-checked against the code |
 | 540 | characters in the initial λ term of `fact(3)` | `redextape --no-config emit fact.rxt --lang lambda \| tr -d '\n' \| wc -m` |
-| 1,319 and 18,574 | β-steps and δ-steps for `fact(3)` in the browser; TM width 8, value 6 | the dev build at `7d1ee20`, source `fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }` then `fact(3)`, unary encoding |
+| 1,319 and 18,574 | β-steps and δ-steps for `fact(3)` in the browser; TM width 8, value 6 | the dev build at `798901a`, source `fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }` then `fact(3)`, unary encoding |
 | 1,199 and 2,816 | states and rules in `fact(3)`'s machine | `emit … --lang tm`, then `grep -c '^state '` and `grep -cE '^\s+\['` |
 | 21 and 4 | instructions and labels in `fact(3)`'s asm | `emit … --lang asm`, then `grep -cE '^\s+[a-z]'` and `grep -cE '^[A-Za-z_.0-9]+:'` |
 | 42, 42, true, 24, 9, 15, 479001600 | the candidate examples' values | `redextape --no-config run <file>` on each |

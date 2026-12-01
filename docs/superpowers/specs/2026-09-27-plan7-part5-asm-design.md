@@ -12,7 +12,7 @@ decision (§3). It also **amends one of the umbrella's premises**: §8.3's oracl
 matches `run_asm`", is circular under §5's own contract that `run_asm` becomes a loop over the stepper, and
 §4.4 replaces it with a check against the TM that was measured before this spec was written.
 
-Code facts below were read at `a4e7c6f` (#107, part 4b's squash merge). §12 gives the command behind every
+Code facts below were read at `6313166` (#107, part 4b's squash merge). §12 gives the command behind every
 figure.
 
 **Amended 2026-09-27, while writing 5a's plan, from its prototype and before any task.** 1 corrects a
@@ -47,7 +47,7 @@ records where the code went:
    second with every tag and written bit overwritten before each step, and requires the same end; both of
    those gates, and each single-instruction one tried, fail it (§4.3).
 
-**Amended 2026-09-27 for 5b, from reading the code at `899c8b2`, before its plan.** 6 and 7 are the user's
+**Amended 2026-09-27 for 5b, from reading the code at `92c1741`, before its plan.** 6 and 7 are the user's
 decisions; 8 to 13 correct or settle what the approved text left open:
 
 6. **5b touches core's view model.** §1 said 5b touches only `redextape-wasm` and `web/`. Every per-step type
@@ -63,7 +63,7 @@ decisions; 8 to 13 correct or settle what the approved text left open:
    5b extracts it from the rule table with no change in behaviour, and the asm listing is its second user. The
    state diagram and the λ body move onto it in a PR of their own after 5b. Decided by the user over a fourth
    copy, and over moving all four in 5b (§6.2, §10).
-8. **The leg inventory is re-derived, and it is larger than §2.3's 14.** A search at `899c8b2` finds two-way
+8. **The leg inventory is re-derived, and it is larger than §2.3's 14.** A search at `92c1741` finds two-way
    branches §2.3 does not name — in `scratch.ts`, `buffer-list.ts`, `main.ts` and `pane-host.ts`'s drop pass —
    and hand-written two-leg shapes: `resetLegs`, `resultRows`, the pin's origin, `link-status.ts`'s per-leg
    clauses and the worker's per-leg resets. The plan records the search and its output. The refactor also
@@ -144,7 +144,7 @@ listing would have inherited:
     is given the program and the pin when it is next shown. The λ body answers the same trap by detaching
     following on a pin's scroll, and the PR that moves it onto the grid chooses between the two.
 
-**Amended 2026-09-28 for 5c, from reading the code at `e29df3c`, before its plan.** 22 and 25 are the user's
+**Amended 2026-09-28 for 5c, from reading the code at `d47f79b`, before its plan.** 22 and 25 are the user's
 decisions; 23, 24 and 26 correct or settle what §7 said; 27 to 30 settle what it left open:
 
 22. **A copy flags a label that names nothing or is defined twice, and refuses to run it.** asm's parser accepts
@@ -412,7 +412,7 @@ view's program level.
 ### §2.3 The web app knows exactly two legs
 
 `Leg = 'lambda' | 'tm'` (`web/src/protocol.ts:260`) and `PaneKind = 'source' | 'lambda' | 'tm'`
-(`web/src/panes.ts:16`). An inventory by reading at `a4e7c6f` found **14 two-way branches on the leg**, most of
+(`web/src/panes.ts:16`). An inventory by reading at `6313166` found **14 two-way branches on the leg**, most of
 which treat every leg that is not λ as TM, and none of which the compiler can flag when a third leg
 arrives (re-derived for 5b and larger, amendment 8) — among them
 `session-worker.ts:779` (`onExtend`), `scratch.ts:869` and `:1048` (`tmScratch` in the else),
@@ -757,17 +757,17 @@ around it.
 | 14,013 and 1,001 | `sum(1000)`'s steps and depth | `asmprobe` with `fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(1000)` |
 | 2,813, 201 and 200 | `upto(200)`'s steps, depth and heap cells | `asmprobe` with `fn upto(n) { if n == 0 { nil } else { cons(n, upto(n - 1)) } } upto(200)` |
 | 1,400,009 | steps of a 100,000-turn `while` loop | `asmprobe` with `let mut n = 100000; let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc` |
-| 107, 260, 7, 11, 23, 3 | the corpus maxima of §2.5 | `asmprobe` with no arguments, over `FIRST_ORDER_DEMOS` copied from `tests/three_way_oracle.rs` at `a4e7c6f` |
+| 107, 260, 7, 11, 23, 3 | the corpus maxima of §2.5 | `asmprobe` with no arguments, over `FIRST_ORDER_DEMOS` copied from `tests/three_way_oracle.rs` at `6313166` |
 | 92 of 92 | runs whose `pc{i}` entry count equals the asm step count | `tmtrace` (§A) with no arguments |
 | 69, and 0 | the most self-loop rules on `pc{i}` states in one unary corpus machine (program 26), and in any binary one | `tmtrace`'s `pc_selfloops` column, its maximum over the `u` rows and every `b` row |
 | 1,319 and 18,574 | `fact(3)`'s λ reductions and TM transitions | umbrella §11 |
 | 100 of 100 | runs whose asm instruction sequence equals the TM's `pc{i}` entries (amendment 2) | 5a's `asm_steps_are_the_instructions_the_tm_enters`, in its prototype |
 | 3.9, 6.2; 0.059, 0.119; 0.013, 0.028 ms | `run_asm` before and after the cursor on the loop, `sum(1000)` and `upto(200)` (amendment 3), at 5a's plan's final state | 5a's plan, its appendix's `asmbench`: the median of 15 runs, two rounds each, alternated with `main` |
 | r4–r8 left over in `fact(0)` | §2.5's `call` behaviour | hand-traced from `redextape --no-config emit fact.rxt --lang asm` against `run_asm`'s `Call` arm |
-| 14 | two-way branches on the leg | a read of `web/src` at `a4e7c6f`, each of the 14 then re-read at its line with `sed` |
-| 1,000,000 | `MAX_REGISTERS` (amendment 22) | `crates/redextape-core/src/tm/asm.rs`'s `const MAX_REGISTERS`, at `e29df3c` |
+| 14 | two-way branches on the leg | a read of `web/src` at `6313166`, each of the 14 then re-read at its line with `sed` |
+| 1,000,000 | `MAX_REGISTERS` (amendment 22) | `crates/redextape-core/src/tm/asm.rs`'s `const MAX_REGISTERS`, at `d47f79b` |
 | 64,000,000 words; ten bytes; 640,000,000 bytes; 64 calls | the memory cap; a saved local's size; their product; the nested calls a million-word bank needs to reach it (amendment 25) | `DEFAULT_CAPS.mem` in `tm/asm.rs`; `trace/asm_cursor.rs`'s `Frame`, which saves a `u64`, a one-byte `WordTag` and a `bool` per local (5a's roadmap entry measured the size); arithmetic |
-| 11 | warm copies, each in its own worker (amendment 25) | `web/src/scratch.ts`'s `MAX_WARM_BUFFERS` and `session-client.ts`'s `SessionPool.bind`, at `e29df3c` |
+| 11 | warm copies, each in its own worker (amendment 25) | `web/src/scratch.ts`'s `MAX_WARM_BUFFERS` and `session-client.ts`'s `SessionPool.bind`, at `d47f79b` |
 | 256 MiB | a copy worker's peak memory budget (amendment 25) | set by the user, not measured |
 | 250 ms | the budget an initiated gesture may take (amendment 24) | `MAX_SCRATCH_TM_BYTES`' doc in `crates/redextape-wasm/src/session.rs` |
 | 5,200,038 bytes under budget in all four runs (241.5, 243.9, 245.5 and 245.4 ms); 5,400,000 bytes over it in two of the three runs that priced it (254.3, 256.7 ms), and 5,300,019 over it in the fourth (250.2 ms); `both`, at `COPY_CAPS`' heap cap, the heaviest run known in every run, at medians 38.4, 36.1, 38.8 and 39.0 ms against the loop's 32.1, 30.7, 32.9 and 31.6; the ceiling, 5,200,000 | each of four runs' largest file under the budget and smallest over it, with the heaviest run the memory probe knows — `both`, not the loop alone — added; that run; the ceiling (amendment 45, supersedes amendment 36's figure) | `cd web && pnpm run test:probe:asm-copy`, `asm-copy-cost.test.ts`'s `SIZE`, `RUN` and `BRACKET` rows, three times in the controller's ceiling measurement and once in the final fix wave |

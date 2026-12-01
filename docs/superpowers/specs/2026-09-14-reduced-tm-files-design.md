@@ -5,14 +5,14 @@
 > ZIG-ZAG FOLD*).
 >
 > **Builds on two branches that merged after this was written:**
-> - `reduction-state-guard` (#92, `3fab0f1`), for `refusal()`
-> - `tm-parse-linear` (#91, `f4cfa21`), for a `.tm` parser that is linear in state count
+> - `reduction-state-guard` (#92, `e40b34b`), for `refusal()`
+> - `tm-parse-linear` (#91, `2fe77ad`), for a `.tm` parser that is linear in state count
 >
 > **Two more merged beside them:** the universal machine (#93) and counter machines (#94). They change no file
 > this design touches, except `tm.rs`'s module list, which gained `pub mod universal;`.
 >
-> This branch is rebased onto `main` at `11f7d66`, and its plan is written against that tree. Line numbers
-> below were taken at `78ebea6` and may have moved; symbols are named so they can be found again.
+> This branch is rebased onto `main` at `4a6c321`, and its plan is written against that tree. Line numbers
+> below were taken at `8c571e2` and may have moved; symbols are named so they can be found again.
 
 ## What this delivers
 
@@ -64,7 +64,7 @@ The simulator ran at 126 million steps per second on the same machine, so the ce
 
 One parse each, as re-measured for `tm-parse-linear`'s roadmap entry:
 
-| machine | rules | bytes | parse at `78ebea6` | parse at `136b29b`, `tm-parse-linear`'s last code commit |
+| machine | rules | bytes | parse at `8c571e2` | parse at `136b29b`, `tm-parse-linear`'s last code commit |
 | --- | --- | --- | --- | --- |
 | `3 - 5`, all three | 160,994 | 11,568,836 | 10.64 s | 159.89 ms |
 | `cons(1, cons(2, nil))`, all three | 1,002,222 | 73,632,864 | 1,230.07 s | 1.10 s |

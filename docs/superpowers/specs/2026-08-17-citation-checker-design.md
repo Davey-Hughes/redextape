@@ -31,7 +31,7 @@ tags the sentences actually name — 655, 810 and 681 — the drift is 44 every 
 those same three tags sit at exactly 611, 637 and 766, which is what makes the three 44s one event
 rather than three coincidences. **The verdict the table exists to support is untouched: three of the four
 hand-checked citations were stale, and all three undershoot.** Only the magnitudes and two of the named
-targets were wrong. Coordinates in this table are as they stood at the branch point `08b3442`; the
+targets were wrong. Coordinates in this table are as they stood at the branch point `4366872`; the
 correction is a rewrite rather than a footnote for the reason §4.4's and §3.4's were — *a wrong number
 gets fixed, and a note saying it is wrong is not a fix* — and because this document is a live contract,
 so a wrong number in it ships as an instruction.
@@ -52,7 +52,7 @@ so a wrong number in it ships as an instruction.
 | the target was deleted, the work relocated to another file | 1 |
 | mechanism not established by the record | 1 |
 
-**The citing-commit case is confirmed four times and only three of the four are stale today**; the fourth is accurate through two errors cancelling. The demonstration is exact: `9fbd911` wrote two citations at `lower_asm.rs:321`, which at `9fbd911~1` *was* the `if src != dst` guard both sentences name, and the same commit then added +4 and +3 lines above it in two unrelated `unwrap` → `if let` rewrites.
+**The citing-commit case is confirmed four times and only three of the four are stale today**; the fourth is accurate through two errors cancelling. The demonstration is exact: `8247612` wrote two citations at `lower_asm.rs:321`, which at `8247612~1` *was* the `if src != dst` guard both sentences name, and the same commit then added +4 and +3 lines above it in two unrelated `unwrap` → `if let` rewrites.
 
 **The correction that matters for §4.1 runs the other way from what this changes.** One lint sweep over 104 files — `clippy::pedantic` (#31), whose only behaviour changes were three edge-case defect fixes in unrelated files — moved the targets of fifteen citations across two test files **while having both of those files open**, and re-resolved none of them. A convention asking authors to be careful cannot reach that, and a convention asking them to re-check pointers into files they are not editing reaches it less. The gate is the answer to the 28, not to the 3.
 

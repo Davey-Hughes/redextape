@@ -722,14 +722,14 @@ are run again.
   test:coverage` and, under the heavy lock, `pnpm run build:app`. Expected: each exits 0. Record `test:coverage`'s `All
   files` row (statements, branches, functions, lines).
 
-- [ ] **Step 2: The coverage at the base.** `git diff --stat e9bbf67 -- crates` is empty, so `$S`'s copied `pkg` is
-  the base's build too. `git -C $S checkout -q --detach e9bbf67`, `git -C $S status --porcelain` empty, then `HEAVY=1
+- [ ] **Step 2: The coverage at the base.** `git diff --stat 6e2c8dc -- crates` is empty, so `$S`'s copied `pkg` is
+  the base's build too. `git -C $S checkout -q --detach 6e2c8dc`, `git -C $S status --porcelain` empty, then `HEAVY=1
   run.sh t4-coverage-base $S test:coverage`: exit 0. Record its `All files` row beside the head's.
 
 - [ ] **Step 3: The scans, from `$W`.** Each of `scripts/check-text-bytes.sh`, `check-citations.sh`,
   `check-attributions.sh`, `check-doc-figures.sh`, `check-shared-docs.sh`, `check-colours.sh`, `check-grammar-wasm.sh`
   and `check-lua.sh` with `--self-test` and then without; `node scripts/check-comments.mjs --self-test` and `node
-  scripts/check-comments.mjs --base e9bbf67`. Expected: every one exits 0.
+  scripts/check-comments.mjs --base 6e2c8dc`. Expected: every one exits 0.
 
 - [ ] **Step 4: Chromium as it is today (spec §5.1).**
   1. `run.sh t4-chromium $W test:browser`: 213 files, 1,542 tests, all passed, `numPendingTests` 0, no `Errors`
@@ -738,8 +738,8 @@ are run again.
      `grep -oE '\|[a-z]+( \([a-z]+\))?\|' <log> | sort -u` prints `|browser (chromium)|` and `|node|` alone.
   3. Unset, `pnpm exec vitest run --project firefox` fails with `No projects matched the filter "firefox".`, exit 1;
      `REDEXTAPE_FIREFOX=1 pnpm run test:coverage` stops with `@vitest/coverage-v8 does not work with`, exit 1.
-  4. `git diff e9bbf67 --stat -- .forgejo` is empty; `git diff e9bbf67 --stat -- scripts` is empty or names
-     `scripts/comment-budget.json` alone; `git diff e9bbf67 -- web/vite.config.ts | grep -c thresholds` gives 0.
+  4. `git diff 6e2c8dc --stat -- .forgejo` is empty; `git diff 6e2c8dc --stat -- scripts` is empty or names
+     `scripts/comment-budget.json` alone; `git diff 6e2c8dc -- web/vite.config.ts | grep -c thresholds` gives 0.
 
 - [ ] **Step 5: Firefox against the targets (spec §5.2).**
   1. Two full runs: `run.sh t4-firefox-1 $W test:firefox` and `run.sh t4-firefox-2 $W test:firefox`.
@@ -769,7 +769,7 @@ are run again.
 - Modify: `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` (append, last in the file)
 
 - [ ] **Step 1: Write the entry,** after Task 4 and after the final code commit, in the shape of the entries above
-  it: a `####` heading that says what PR 1 does, with the date, the branch `firefox-local`, the range from `e9bbf67`
+  it: a `####` heading that says what PR 1 does, with the date, the branch `firefox-local`, the range from `6e2c8dc`
   to the last code commit, its commit count, "plus this entry"; then `#####` sections.
   - **What changed**, one bullet per task's commit, with its SHA.
   - **The user's decisions,** U1 = (b), U2 = (a), U3 = (a), dated 2026-11-03, one line each.
@@ -789,7 +789,7 @@ are run again.
       U3's check that the Chromium run's `numPendingTests` is 0; the wasm boundary's Firefox leg with geckodriver
       pinned; `v8_native_limits`' Firefox figure; README's "nothing else runs it, CI included".
     - Anything Tasks 1 to 4 found that is not fixed.
-  - **VERIFICATION.** Every figure names its command and log: Task 4's `All files` rows at `e9bbf67` and at the
+  - **VERIFICATION.** Every figure names its command and log: Task 4's `All files` rows at `6e2c8dc` and at the
     head, the Chromium counts, both Firefox runs' T1 to T5 with `targets.py`'s lines, the one-tab re-run, S6's count,
     and each sabotage S1 to S11 with what failed. The record is `~/temp/redextape-firefox-ci-record/` (`logs/pr1/`).
 

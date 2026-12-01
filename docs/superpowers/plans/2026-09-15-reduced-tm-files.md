@@ -1181,7 +1181,7 @@ index 03240a3..7653ce4 100644
 +        }
 +    }
 +
-     /// Probed at `64c1164`: parses clean, and `scan` appears at 14, 25 and 66 while `halt`
+     /// Probed at `d6ecb8c`: parses clean, and `scan` appears at 14, 25 and 66 while `halt`
      /// appears at 106 and 117. Three occurrences of one name is the point — an assertion that
      /// only checked the NAME would be satisfied by any of them.
 diff --git a/crates/redextape-core/tests/tm_comments.rs b/crates/redextape-core/tests/tm_comments.rs

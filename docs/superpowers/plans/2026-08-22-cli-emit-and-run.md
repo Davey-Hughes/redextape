@@ -8,7 +8,7 @@
 
 **Tech Stack:** unchanged — `clap` 4 (derive), `ariadne` (diagnostics), `similar` (diffs, unused here), `trycmd` and `assert_cmd` for transcripts.
 
-**Design:** [`../specs/2026-08-22-cli-emit-and-run-design.md`](../specs/2026-08-22-cli-emit-and-run-design.md). Every figure and signature below was read from the tree at `193225a` on 2026-08-22.
+**Design:** [`../specs/2026-08-22-cli-emit-and-run-design.md`](../specs/2026-08-22-cli-emit-and-run-design.md). Every figure and signature below was read from the tree at `f7af473` on 2026-08-22.
 
 ## Global Constraints
 
@@ -24,7 +24,7 @@ Every task's requirements implicitly include all of these.
 
 ---
 
-## What the tree already gives you, read at `193225a`
+## What the tree already gives you, read at `f7af473`
 
 **Do not reach for `analyze` on the λ or TM paths.** `analyze(src) -> Analysis` returns `{ diagnostics, core }` and **no `Program`**, but `typeck::result_type` takes a `&Program`. Both non-reference backends need a result type to decode against, so they must go:
 

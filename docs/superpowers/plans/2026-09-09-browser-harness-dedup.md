@@ -683,7 +683,7 @@ use; the archive below is about a megabyte of text and costs nothing.
 ```bash
 cd /home/davey/projects/redextape
 SCRATCH="$(mktemp -d)"
-git archive 7258986 web/tests/browser | tar -x -C "${SCRATCH:?}"
+git archive fe47cc7 web/tests/browser | tar -x -C "${SCRATCH:?}"
 cd web && REDEXTAPE_SCAN_DIR="${SCRATCH:?}/web/tests/browser" \
   pnpm exec vitest run --project node tests/node/browser-timeout-invariants.test.ts 2>&1 | tail -30
 rm -rf "${SCRATCH:?}"
@@ -708,7 +708,7 @@ their failures printed \"Test timed out\" with no name for what never arrived an
 nothing could say so.
 
 The gate is the invariant this branch establishes: no numeric timeout argument at
-any until call site, one default below 15,000. Run against 7258986 it flags 18
+any until call site, one default below 15,000. Run against fe47cc7 it flags 18
 sites in 7 files. Its scanner carries its own test, because the scan that first
 counted those sites reported two of them."
 ```

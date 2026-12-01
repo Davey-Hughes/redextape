@@ -10,7 +10,7 @@
 
 **Design:** [`2026-09-20-plan7-part3-editor-intelligence-design.md`](../specs/2026-09-20-plan7-part3-editor-intelligence-design.md), as amended at `4ef3de1` and `54acbcf`. §6, §7, §9, §10, §11.1–§11.5. **§8 is not this PR** — hover is 3c.
 
-**Branch:** `plan7-part3b-colour-and-vim`, off `79b0f14` (3a's squash merge).
+**Branch:** `plan7-part3b-colour-and-vim`, off `434bceb` (3a's squash merge).
 
 ---
 

@@ -2302,17 +2302,17 @@ In `web/tests/browser/tm-view-narrow.test.ts`:
 +++ b/web/tests/browser/tm-view-narrow.test.ts
 @@ -517,8 +517,14 @@ describe('the TM view, on sum_to(5)', () => {
     * level, its grid, its runtime column and each of the column's boxes — at its left, top, width and height against the
-    * view's top-left corner, to 0.5px, as a throwaway probe measured them on `53ecbfa` (2026-10-05). The view is
+    * view's top-left corner, to 0.5px, as a throwaway probe measured them on `108bf9c` (2026-10-05). The view is
     * 634px wide at x = 646. The figures are the web fonts', which the browser tier loads.
 +   *
 +   * **BUT FOR THE MAXIMISE BUTTON EACH HEADER GAINED** (the view layouts spec §11.3), 24.78px wide at the right end of
 +   * its actions with the 8px gap before it: the diagram's actions and the radio groups in them are 32.78px further
-+   * left than `53ecbfa` drew them and the box of the actions that much wider, and the rules' header has a box of
++   * left than `108bf9c` drew them and the box of the actions that much wider, and the rules' header has a box of
 +   * actions where it had none (measured on the panel-resizing prototype, 2026-10-12). No panel, header, toggle, name
 +   * or body moved: the boundary between the two panels is as tall as the gap it took the place of.
     */
--  it('at 1280 px, the TM view’s panels are where 53ecbfa drew them', async () => {
-+  it('at 1280 px, the TM view’s panels are where 53ecbfa drew them, but for each header’s maximise button', async () => {
+-  it('at 1280 px, the TM view’s panels are where 108bf9c drew them', async () => {
++  it('at 1280 px, the TM view’s panels are where 108bf9c drew them, but for each header’s maximise button', async () => {
      await at(1280, 800, false)
      expect(tm().scrollTop, 'precondition: the TM view is not scrolled').toBe(0)
      const origin = tm().getBoundingClientRect()

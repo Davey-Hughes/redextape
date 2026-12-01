@@ -14,7 +14,7 @@ The item, as filed:
 > provably cannot work should not be offered — so the fix is a control-visibility rule, moving
 > focus/labelling deliberately, not a second messaging mechanism, which would be worse than the gap.
 
-Every line number and quotation below was read at `d5da8c8`, except where a later baseline is named.
+Every line number and quotation below was read at `bcf4708`, except where a later baseline is named.
 
 | what | where |
 |---|---|
@@ -106,7 +106,7 @@ the true state. Recovery is unchanged and is the header list's retire (design §
 
 ## §3 The repaint: one callback, injected at `SessionPool`'s constructor
 
-**At `d5da8c8`, nothing repaints at dispatch.** `compile.ts`'s `schedule` deliberately shed its `draw()`
+**At `bcf4708`, nothing repaints at dispatch.** `compile.ts`'s `schedule` deliberately shed its `draw()`
 dependency — its own comment says *"nothing here changes a binding now, so there is nothing for this
 path to repaint"*. Without a repaint the flag would first be read when the next reply arrives, which
 is the moment the window **closes**: the control would be withdrawn for zero frames.
@@ -116,14 +116,14 @@ Three shapes were considered, and the call-site census is what decided between t
 | shape | sites it touches | verdict |
 |---|---|---|
 | Each of the three supersede sites calls `draw()` | 3 in `src/` | Three sites to keep in step, and a fourth supersede added later silently reopens the defect |
-| A required third argument to `SessionClient` and to `SessionPool.bind` | **45** — `git grep -c 'new SessionClient(' d5da8c8 -- web` (20) plus `git grep -c 'pool\.bind(' d5da8c8 -- web` (25) | Rejected — see §3.2 |
+| A required third argument to `SessionClient` and to `SessionPool.bind` | **45** — `git grep -c 'new SessionClient(' bcf4708 -- web` (20) plus `git grep -c 'pool\.bind(' bcf4708 -- web` (25) | Rejected — see §3.2 |
 | **`SessionPool` takes it once, at construction; `bind` passes it to every client it makes** | **7** — `main.ts:282` and six test pool constructions | Taken |
 
 **The middle row's figure used to read 36, which could not be reproduced.** That number came from
 grepping `new ScratchBuffers|pool.bind` across `web/tests` only, then reporting it as this row's
-blast radius — a different quantity than the one this row names. Re-measured directly at `d5da8c8`:
-`git grep -c 'new SessionClient(' d5da8c8 -- web` gives 20 (1 in `src`, 19 in tests) and
-`git grep -c 'pool\.bind(' d5da8c8 -- web` gives 25 (2 in `src`, 23 in tests), 45 combined. The
+blast radius — a different quantity than the one this row names. Re-measured directly at `bcf4708`:
+`git grep -c 'new SessionClient(' bcf4708 -- web` gives 20 (1 in `src`, 19 in tests) and
+`git grep -c 'pool\.bind(' bcf4708 -- web` gives 25 (2 in `src`, 23 in tests), 45 combined. The
 argument does not change: the true figure is larger, not smaller, so this shape is rejected more
 firmly than before, and the decisive reason was never the count anyway but
 `web/tests/node/scratch.test.ts`'s two-parameter `pool.bind` interceptor (§3.1).
@@ -224,7 +224,7 @@ than a disabled one. Read correctly, item 1's principle applied to the frontier 
 unusable arrow, not un-disable it — equally unclickable, so no version of that pass makes this call
 "the only gate left."
 
-At `ce2ff70` — this shape does not exist at `d5da8c8`, where `canRecordFurther` still took one
+At `ce2ff70` — this shape does not exist at `bcf4708`, where `canRecordFurther` still took one
 argument — `transport.ts`'s `forward` handler resolves
 `const entry = sessions.entryOf(slot.binding.session)` once (`transport.ts:126`) and reuses it:
 `entry.client.awaitingRun` reaches this gate (`transport.ts:127`) and
@@ -233,7 +233,7 @@ entry, not two separate lookups.
 
 ### §4.2 `LegView` gains one field, and `controlState` changes in three places
 
-| | at `d5da8c8` | with `awaitingRun` |
+| | at `bcf4708` | with `awaitingRun` |
 |---|---|---|
 | `continueLabel` | `capped`/`budget` → a label | `null` — no button |
 | `canForward` | `head < length-1 \|\| canRecordFurther(done)` | frontier arm dead; recorded-history arm untouched |
@@ -280,7 +280,7 @@ measurement is two halves that must not be confused.**
 behaves as item 1 recorded.
 
 **Half two — can a user gesture reach it?** Every trigger of the window is itself a focus-bearing
-interaction somewhere else, verified by enumerating the call sites at `d5da8c8`:
+interaction somewhere else, verified by enumerating the call sites at `bcf4708`:
 
 | trigger | where focus is when it fires |
 |---|---|

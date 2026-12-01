@@ -6,7 +6,7 @@ component and one player, the readout, the copies menu, one notice surface and o
 umbrella's §4 vocabulary. It answers the question the umbrella's §6 left for this part — how Stage's
 tabbed stage sits in the layout tree, and how persisted layouts cross the version change — in §3 and §5.
 
-Code facts below were read at `13db3b7` (#98, part 1's squash merge). §17 gives the command behind each
+Code facts below were read at `42a7261` (#98, part 1's squash merge). §17 gives the command behind each
 figure.
 
 ## §1 Scope, and the two PRs
@@ -393,7 +393,7 @@ sees or hears changes, wherever it is written. The wording the umbrella's table 
   the wasm crate's user-visible strings, and its roadmap entry records what the search still finds:
   comments and history only.
 
-§17 records the size of the change at `13db3b7`.
+§17 records the size of the change at `42a7261`.
 
 ## §13 When things fail
 
@@ -485,8 +485,8 @@ Each PR's roadmap entry records which of these it closed and how it checked.
 | 120 | `PLAY_MS` | `grep -n 'const PLAY_MS' web/src/transport.ts` |
 | 11 | `MAX_WARM_BUFFERS` | `grep -n 'MAX_WARM_BUFFERS = ' web/src/scratch.ts` |
 | 50,000 | `MAX_FORK_RULES` | `grep -n 'MAX_FORK_RULES = ' web/src/protocol.ts` |
-| 1,319 and 18,574 | `fact(3)`'s reductions and transitions in the browser | the umbrella's §11 (a dev build at `7d1ee20`) |
+| 1,319 and 18,574 | `fact(3)`'s reductions and transitions in the browser | the umbrella's §11 (a dev build at `798901a`) |
 | about 165 s, about 39 minutes, about 3.7 s | those counts at 8/s, 8/s and 5,000/s | arithmetic: 1,319 ÷ 8, 18,574 ÷ 8 ÷ 60, 18,574 ÷ 5,000 |
 | eight, three, five | switch combinations, presets, *custom* combinations | 2 × 2 × 2, §4's table, the difference |
 | 43 lines in 10 files | browser tests selecting a split button by its accessible name, which §7 retires | `grep -rEn 'split left and right\|split top and bottom' web/tests \| wc -l`, and `-l` for files |
-| 36 strings; 210 lines in 35 files, 23 of them negative | user-visible strings §12 renames in `web/src` and `index.html`; test lines pinning them (30 browser files, `harness.ts`, 4 node files); assertions that pass vacuously after a rename | a read of `web/` at `13db3b7` by a search agent, each grep hit judged user-visible or not; no single command produces it. Spot-checked against plain greps where one reproduces a count: the split labels above, and `close this pane` in 7 test files || 24 | browser test files that select `#results` | `grep -rl '#results' web/tests/browser \| wc -l` |
+| 36 strings; 210 lines in 35 files, 23 of them negative | user-visible strings §12 renames in `web/src` and `index.html`; test lines pinning them (30 browser files, `harness.ts`, 4 node files); assertions that pass vacuously after a rename | a read of `web/` at `42a7261` by a search agent, each grep hit judged user-visible or not; no single command produces it. Spot-checked against plain greps where one reproduces a count: the split labels above, and `close this pane` in 7 test files || 24 | browser test files that select `#results` | `grep -rl '#results' web/tests/browser \| wc -l` |

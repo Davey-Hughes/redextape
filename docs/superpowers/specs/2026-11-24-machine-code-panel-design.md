@@ -4,7 +4,7 @@
 (`docs/superpowers/specs/2026-10-27-ir-views-groundwork-design.md`), and the target picker the CLIF view's D2 deferred
 to it (`docs/superpowers/specs/2026-11-18-clif-view-design.md`): the x86-64 or arm64 code Cranelift makes from the
 program, as a panel inside the clif view, linked to the clif rows and the rxm instructions through Cranelift's source
-locations. Written against `main` at `b627fe3`. §3's Q1 to Q4 were answered on 2026-11-24 with every pick, and Q5,
+locations. Written against `main` at `1919ef1`. §3's Q1 to Q4 were answered on 2026-11-24 with every pick, and Q5,
 an AT&T and Intel toggle, was added the same day.
 
 ## §1 Intent, goals, anti-goals
@@ -257,7 +257,7 @@ Two PRs, each with its own roadmap entry:
 
 ## §8 Verification
 
-- **Probe** (before this design, on `b627fe3`, rustc 1.100.0): 652 of 652 functions equal the snapshots (§2); its test
+- **Probe** (before this design, on `1919ef1`, rustc 1.100.0): 652 of 652 functions equal the snapshots (§2); its test
   file is kept beside this design's record, not committed.
 - **Bytes.** For every program of the snapshot corpus, both targets, both listings, each function's size and fnv1a64
   hash from `machine_code` equal the snapshot's `none` or `speed` machine code line. Native, and in node through each

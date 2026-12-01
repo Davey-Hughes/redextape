@@ -22,7 +22,7 @@ rewritten.
 
 ---
 
-## §1 The tree as it stands — verified 2026-08-28 at `26ea3c4`
+## §1 The tree as it stands — verified 2026-08-28 at `ab5e5a7`
 
 Three internal decoders, in two families, behind six public entry points.
 
@@ -113,7 +113,7 @@ would convert an out-of-budget decode into a panicking oracle test whose message
 failed and not why.
 
 **Where these figures come from, stated plainly because the file they name does not exist yet.** They
-were measured on `26ea3c4` with a throwaway `crates/redextape-core/tests/zz_scratch_sharing.rs`, which
+were measured on `ab5e5a7` with a throwaway `crates/redextape-core/tests/zz_scratch_sharing.rs`, which
 is deleted before this branch's first commit. §11 rebuilds the same fixtures as
 `crates/redextape-core/tests/sharing_aware_decode.rs`, and the command that reproduces this section
 after that file lands is:
@@ -224,7 +224,7 @@ one; §3 is the measurement that says it needs one.
 ## §7 `decode_asm_reason` and `decode_tape_reason`
 
 `decode_asm` and `decode_tape` keep returning `Option<Value>`, and every one of their existing callers
-keeps compiling. Both figures below are at `26ea3c4`, each with the command that produced it:
+keeps compiling. Both figures below are at `ab5e5a7`, each with the command that produced it:
 
 ```
 62   occurrences outside the defining modules

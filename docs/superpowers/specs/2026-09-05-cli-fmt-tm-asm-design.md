@@ -9,7 +9,7 @@ reachable from the command line. This slice makes it reachable.
 
 ---
 
-## §1 What is missing, verified against the tree at `7b4a1ff`
+## §1 What is missing, verified against the tree at `49bb2b9`
 
 **`redextape fmt` decides the language in exactly one place, and that place hardcodes `.rxt`.**
 `crates/redextape-cli/src/fmt.rs`'s `one` reads the input, calls `redextape_core::format_with_width`,

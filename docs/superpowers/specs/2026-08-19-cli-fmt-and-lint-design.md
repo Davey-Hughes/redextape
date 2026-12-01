@@ -13,13 +13,13 @@ backend front end, and no terminal syntax highlighting. Each is named in §10 wi
 
 ---
 
-## §1 What is missing, verified against the tree — as of `02eca34`
+## §1 What is missing, verified against the tree — as of `49fee74`
 
 Every claim here was checked rather than recalled. The branch before this one closed with three
 falsified rationales, and its own lesson is the reason this section exists.
 
 **DATED AFTER THE FACT, 2026-08-19.** This section was written in the present tense with no date on it,
-and it is a survey of the tree **at `02eca34`**, this branch's own starting point. Every citation in it
+and it is a survey of the tree **at `49fee74`**, this branch's own starting point. Every citation in it
 still resolves exactly there, and §1.3, §1.5 and §1.6 still hold at HEAD. **§1.1, §1.2 and §1.4 are
 false today *by design* — this slice is what falsified them:** `crates/redextape-cli` exists, `clap` is
 a dependency of it, and `Severity::Warning` has two producers in the new `redextape-core/src/lints.rs`.

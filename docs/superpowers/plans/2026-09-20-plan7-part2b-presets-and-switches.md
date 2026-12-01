@@ -12,7 +12,7 @@
 
 ## What 2a already shipped, so no task below re-writes it
 
-Read at `d6b57c2` (#100, part 2a's squash merge). **Check these before starting a task that looks like it needs them.**
+Read at `1fb9bd1` (#100, part 2a's squash merge). **Check these before starting a task that looks like it needs them.**
 
 - **`workspace.ts` already holds the whole switch cube.** `type Switches`, `StepsSwitch`/`ViewsSwitch`/`ReadoutSwitch`, `PRESETS`, `presetOf`, `SPEEDS`, `DEFAULT_SPEED`, `isSpeed`, `Workspace`, `parseWorkspace` (version 2, migrating version 1), `serializeWorkspace`, `defaultFocus`, `withPanel`. Only `inspector` is added, in Task 4.
 - **Spec §14 item 2 is already discharged.** `tests/node/workspace.test.ts`'s `describe('presetOf')` enumerates all eight combinations with a 2×2×2 loop and asserts three presets and five *custom*; `tests/node/layout.test.ts`'s `describe('insertBeside')` covers the source leaf as subject, the source leaf as the only leaf, the refusal of a second source leaf, the refusal of a duplicate id, and the leaves() ordering. **Write nothing new for item 2.** Task 7 records that it was checked, not re-done.
@@ -24,7 +24,7 @@ Read at `d6b57c2` (#100, part 2a's squash merge). **Check these before starting 
 
 ## Global Constraints
 
-- Branch `plan7-part2b-presets-and-switches`, off `main` at `d6b57c2` (#100). Never `--no-verify`. The pre-commit hook runs the text-byte, citation, attribution, doc-figure, shared-doc and colour gates, then `cargo fmt`, `cargo clippy -D warnings`, `biome ci` and `web typecheck` (which runs `cargo` through `build:bindings`) — each scoped to the files a commit touches. **No task below changes Rust**, so no Rust gate should ever have anything to say; if one does, a task touched a file it should not have.
+- Branch `plan7-part2b-presets-and-switches`, off `main` at `1fb9bd1` (#100). Never `--no-verify`. The pre-commit hook runs the text-byte, citation, attribution, doc-figure, shared-doc and colour gates, then `cargo fmt`, `cargo clippy -D warnings`, `biome ci` and `web typecheck` (which runs `cargo` through `build:bindings`) — each scoped to the files a commit touches. **No task below changes Rust**, so no Rust gate should ever have anything to say; if one does, a task touched a file it should not have.
 - The wasm package must exist at the repo root's `pkg/` before any browser test, `typecheck` or `build:app` runs: `pnpm run build:wasm:dev` from `web/` if it is missing or older than the last change under `crates/redextape-wasm` or `crates/redextape-core`.
 - Run web commands from `web/`. **Scope a test run by passing the path positionally:** `pnpm exec vitest run --project node tests/node/x.test.ts` or `pnpm exec vitest run --project browser tests/browser/x.test.ts`. `pnpm test:node -- x` does NOT scope — it runs every file. `passWithNoTests` is unset, so a positional path that matches nothing is an error, not a pass.
 - Browser runs need Chrome on `PATH`: prefix `PATH="/usr/sbin:$PATH"`. **Never run two browser-project runs at once**; the tier binds a port. Run `test:coverage` under a memory cap: `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 -- pnpm run test:coverage`.

@@ -1,7 +1,7 @@
 # Cut text reads whole in a tooltip — design
 
 **Date:** 2026-11-23. **Lane:** the return-value highlight, PR 1 of 3. **Status:** approved by the user on 2026-11-23.
-**Base:** `main` at `798fa38`. **Survey:** `~/temp/redextape-return-value-record/survey-b.md` §1 (read-only, every fact
+**Base:** `main` at `82518df`. **Survey:** `~/temp/redextape-return-value-record/survey-b.md` §1 (read-only, every fact
 cited there).
 
 ## Intent
@@ -20,7 +20,7 @@ The stylesheet cuts text with `text-overflow: ellipsis` in eleven rules. Five al
 (`buffer-list.ts:175-178`; survey-b §1's row 4 misses the row with none). These texts have no way to read the cut text
 (survey-b §1, rows 5, 6, 9, 10, 11, and that row with no term):
 
-| Rule (`web/src/style.css` at `798fa38`) | What it cuts |
+| Rule (`web/src/style.css` at `82518df`) | What it cuts |
 |---|---|
 | `.state-cell, .rxm-cell, .clif-cell` (:1834-1840) | a cell of the TM rule table, the rxm listing, the clif listing |
 | `.program-text` (:2588-2592) | an instruction's text on a TM state-diagram program row |

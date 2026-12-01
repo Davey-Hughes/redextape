@@ -121,7 +121,7 @@ design. A grep for the exact string found both errors in the same second the fix
 is the whole case for grepping the claim instead of reasoning about it.
 
 **AND THE CORRECTION ROTTED AGAIN BEFORE THE SLICE ENDED, WHICH IS THE MORE USEFUL FINDING.** Written
-above as `:305-307`, verified against the tree at `1868c34` when this section was drafted, and stale by
+above as `:305-307`, verified against the tree at `dd996a3` when this section was drafted, and stale by
 nine lines at this slice's close: this slice's own commits (`7043f0f`, `3697c60`, `d37c22a`) grew
 `pane-chrome.ts` above that paragraph and moved it to `:314-316`. All five sites carrying `:305-307` —
 these two, 5d-ii-a's design twice and 5d-ii-b's design once — were re-corrected during Task 9's closing

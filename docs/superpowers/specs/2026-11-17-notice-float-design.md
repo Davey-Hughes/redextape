@@ -225,7 +225,7 @@ each preset at both sizes. The rest of the sweep stays below.
 
 **The sweep.** Every other element the app shows or hides in the page's flow on its own, with its trigger. None is the
 notice line's kind (a passing page-level message laid over the flow), so none is changed here; the user's decision
-above sends them to a separate, measured follow-up PR. The list is a reading of the code at `486df8d`, not a
+above sends them to a separate, measured follow-up PR. The list is a reading of the code at `08a7e19`, not a
 measurement, except the readout's strip: `notice-float.test.ts` first compared boxes mid-run and saw the strip grow
 3.3 px under a run of `fact(4)` and `main` shrink by as much.
 

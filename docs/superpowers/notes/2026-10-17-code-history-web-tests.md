@@ -132,7 +132,7 @@ This is also why the missing warm-up showed up as `n=1`'s per-ring reading runni
 
 ## `web/tests/browser/buffer-affordability.test.ts`, above `const LAMBDA_LEG_RETENTION_RATIO = 0.19451407924488462`
 
-**IT WAS 1.071921708710566 UNTIL THEN.** In two runs on this one, taken in turn with two on `406676e`, before that change, the probe printed a λ ring at exhaustion of 7,898,504 bytes, where it printed 35,939,896 and 35,953,988; a marginal of 16,420,493.33 and 16,421,534.67 bytes a buffer, where it printed 44,458,449.33 and 44,465,050.67; and derived caps of 30 for reading (a) and 28 for reading (b), where it derived 11 and 9 (2026-10-07). Its own n=1 ring read 0.2354 of its charge, 21.016% from this constant, where before the two read 1.0710 to 1.0715 and 1.0719; the intercept uses the probe's own reading, not this. These figures price λ copies only; the TM case below prices the copy that sets `MAX_WARM_BUFFERS`.
+**IT WAS 1.071921708710566 UNTIL THEN.** In two runs on this one, taken in turn with two on `b0240e2`, before that change, the probe printed a λ ring at exhaustion of 7,898,504 bytes, where it printed 35,939,896 and 35,953,988; a marginal of 16,420,493.33 and 16,421,534.67 bytes a buffer, where it printed 44,458,449.33 and 44,465,050.67; and derived caps of 30 for reading (a) and 28 for reading (b), where it derived 11 and 9 (2026-10-07). Its own n=1 ring read 0.2354 of its charge, 21.016% from this constant, where before the two read 1.0710 to 1.0715 and 1.0719; the intercept uses the probe's own reading, not this. These figures price λ copies only; the TM case below prices the copy that sets `MAX_WARM_BUFFERS`.
 
 ## `web/tests/browser/buffer-affordability.test.ts`, above `const MAIN_THREAD_WASM_MODULE_BASELINE_BYTES = SOURCE_WASM_MODULE_BASELINE_BYTES`
 
@@ -414,15 +414,15 @@ MEASURED by bisecting the window against this test: 150 ms fails, 300 ms passes,
 
 ## `web/tests/browser/tm-fork-cost.test.ts`, above `* THE TM-FORK-COST PROBE. 5d-iv design §3.1, §4.2.`
 
-The readings that set `MAX_FORK_RULES` were taken on the branch merged as `ec6900b`, while the parse inside `tmScratch` still found a duplicate state name by comparing it with every earlier one, as it had since `50e6126` and no longer does.
+The readings that set `MAX_FORK_RULES` were taken on the branch merged as `249d22b`, while the parse inside `tmScratch` still found a duplicate state name by comparing it with every earlier one, as it had since `b6b26b2` and no longer does.
 
 ## `web/tests/browser/tm-pane-follows-session.test.ts`, above `async function visitNewBuffer(session: string): Promise<void> {`
 
-As one wait that took 7,100 to 10,384 ms in six runs of this file on `53ecbfa` at `CPUQuota=25%`, timing out once, at 10,384 ms under a load average of 35.62. As two, the build and then the value, the value's still held the whole recording and timed out at 10,094 ms under a load of 33.74.
+As one wait that took 7,100 to 10,384 ms in six runs of this file on `108bf9c` at `CPUQuota=25%`, timing out once, at 10,384 ms under a load average of 35.62. As two, the build and then the value, the value's still held the whole recording and timed out at 10,094 ms under a load of 33.74.
 
 ## `web/tests/browser/tm-reduced-buffer.test.ts`, above `async function recordsHalf(`
 
-As one wait the fixture's took 7,792 to 10,207 ms in six runs of this file on `53ecbfa` at `CPUQuota=25%`, timing out once, at 10,207 ms under a load average of 30.17. As two, the build and then the value, the value's still held the whole recording and timed out at 10,001 ms under a load of 21.41, and a spinner's one wait took 7,589 ms under a load of 30.15.
+As one wait the fixture's took 7,792 to 10,207 ms in six runs of this file on `108bf9c` at `CPUQuota=25%`, timing out once, at 10,207 ms under a load average of 30.17. As two, the build and then the value, the value's still held the whole recording and timed out at 10,001 ms under a load of 21.41, and a spinner's one wait took 7,589 ms under a load of 30.15.
 
 ## `web/tests/browser/tm-scratch-fork.test.ts`, above `const atFork = sourceTmReplies`
 
@@ -434,13 +434,13 @@ Measured, not assumed: over five runs the first post-click change and the editor
 
 ## `web/tests/browser/tm-view-narrow.test.ts`, above `* **A WIDER LEVEL, IN A DESKTOP'S LAYOUT, DOES NOT SCROLL, AND ITS ROWS AND COLUMN SIT SID`
 
-The figures are a throwaway probe's on `53ecbfa`'s stylesheet (2026-10-05).
+The figures are a throwaway probe's on `108bf9c`'s stylesheet (2026-10-05).
 
 ## `web/tests/browser/tm-view-narrow.test.ts`, above `* **AT 1280PX THE TM VIEW'S PANELS ARE WHERE THE FIGURES BELOW PUT THEM**: each box of the`
 
-**AT 1280PX THE TM VIEW'S PANELS ARE WHERE `53ecbfa` DREW THEM**: each box of the rule table's panel and the state diagram's — the header, the toggle, the name, the actions, each radio group and choice, the body, the program level, its grid, its runtime column and each of the column's boxes — at its left, top, width and height against the view's top-left corner, to 0.5px, as a throwaway probe measured them on `53ecbfa` (2026-10-05).
+**AT 1280PX THE TM VIEW'S PANELS ARE WHERE `108bf9c` DREW THEM**: each box of the rule table's panel and the state diagram's — the header, the toggle, the name, the actions, each radio group and choice, the body, the program level, its grid, its runtime column and each of the column's boxes — at its left, top, width and height against the view's top-left corner, to 0.5px, as a throwaway probe measured them on `108bf9c` (2026-10-05).
 
-**BUT FOR THE MAXIMISE BUTTON EACH HEADER GAINED** (the view layouts spec §11.3), 24.78px wide at the right end of its actions with the 8px gap before it: the diagram's actions and the radio groups in them are 32.78px further left than `53ecbfa` drew them and the box of the actions that much wider, and the rules' header has a box of actions where it had none (measured on the panel-resizing prototype, 2026-10-12). No panel, header, toggle, name or body moved: the boundary between the two panels is as tall as the gap it took the place of.
+**BUT FOR THE MAXIMISE BUTTON EACH HEADER GAINED** (the view layouts spec §11.3), 24.78px wide at the right end of its actions with the 8px gap before it: the diagram's actions and the radio groups in them are 32.78px further left than `108bf9c` drew them and the box of the actions that much wider, and the rules' header has a box of actions where it had none (measured on the panel-resizing prototype, 2026-10-12). No panel, header, toggle, name or body moved: the boundary between the two panels is as tall as the gap it took the place of.
 
 ## `web/tests/browser/tm-view-narrow.test.ts`, above `let view: EditorView`
 

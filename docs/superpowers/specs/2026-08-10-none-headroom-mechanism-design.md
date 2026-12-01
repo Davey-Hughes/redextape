@@ -8,7 +8,7 @@ is to answer that, not to assume the figure is a promise."*
 **This produces a probe and a decision, not a feature.** No shipped code changes. Its whole output is
 three tables and a verdict on whether the contractum-inherits slice gets built at all.
 
-**Line numbers below are as of `5e9b227` and are given sparingly.** Symbol names are the durable
+**Line numbers below are as of `b083b9f` and are given sparingly.** Symbol names are the durable
 reference; every pointer in this repo's specs rots as later slices move code. Prefer the symbol.
 
 ## §0 What is already established, and the one thing it does not say

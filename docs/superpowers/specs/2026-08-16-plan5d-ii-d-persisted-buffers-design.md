@@ -43,7 +43,7 @@ probe exists, and the probe imports nothing this slice adds to `src/`.
 
 ## §3 What verification established before any code was written
 
-Every citation below was read out of the tree at `560d465`, not remembered.
+Every citation below was read out of the tree at `6dd3a15`, not remembered.
 
 ### 3.1 THE LAYOUT IS WRITTEN ON EVERY POINTERMOVE, WHICH DECIDES THE KEY SPLIT BEFORE TASTE DOES
 

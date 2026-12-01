@@ -1877,7 +1877,7 @@ Then: `git checkout crates/redextape-core/src/tm/one_way.rs` and `rm -f crates/r
 
 - [ ] **Step 1: Confirm the base the patch was built against**
 
-Run: `git diff --stat 22229fb -- crates/redextape-core/tests/common crates/redextape-core/tests/single_tape_oracle.rs crates/redextape-core/tests/two_symbol_oracle.rs crates/redextape-core/tests/tm_header.rs`
+Run: `git diff --stat d1207c7 -- crates/redextape-core/tests/common crates/redextape-core/tests/single_tape_oracle.rs crates/redextape-core/tests/two_symbol_oracle.rs crates/redextape-core/tests/tm_header.rs`
 Expected: no output — those four files are unchanged since `main`. `one_way_oracle.rs` must be Task 5's end state; if Task 5's review changed it, stop and report, because the patch's last hunk was built against the plan's version.
 
 - [ ] **Step 2: Apply the patch**

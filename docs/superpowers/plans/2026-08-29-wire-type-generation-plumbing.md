@@ -557,7 +557,7 @@ fi
 - [ ] **Step 6: Update the pre-commit hook count in `setup-dev.sh`**
 
 The script's final `pre-commit install` block prints `(6: control bytes, citations, cargo fmt, clippy,
-biome, web typecheck)`. **That count is already wrong** — measured 2026-08-29 at `b77fd04`:
+biome, web typecheck)`. **That count is already wrong** — measured 2026-08-29 at `2ea966e`:
 
 ```bash
 $ grep -c '      - id: ' .pre-commit-config.yaml

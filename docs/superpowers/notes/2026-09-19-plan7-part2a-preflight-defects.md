@@ -2,7 +2,7 @@
 
 Worktree: `/home/davey/projects/redextape/.claude/worktrees/agent-a704ac0b2fda5e58f`, branch `preflight-2a`, from `04050bb`.
 
-Setup note (not a plan defect): the worktree was created at `main` (`13db3b7`), not at the plan branch; `git reset --hard 04050bb` put it on the plan commit before any work. `pnpm install` + `build:wasm:dev` succeeded.
+Setup note (not a plan defect): the worktree was created at `main` (`42a7261`), not at the plan branch; `git reset --hard 04050bb` put it on the plan commit before any work. `pnpm install` + `build:wasm:dev` succeeded.
 
 ## Task 1 — workspace state, `insertBeside`
 

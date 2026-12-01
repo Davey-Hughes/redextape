@@ -14,7 +14,7 @@ the wrong construct — no error, no empty result, just a confidently wrong high
 
 ## `crates/redextape-core/src/binder.rs`, above `#[test]`
 
-Measured on 6e0ad6e: 19,999 statements is
+Measured on a1fdc78: 19,999 statements is
 99,996 tokens and 20,000 is 100,001, against a cap of 100,000.
 
 ## `crates/redextape-core/src/core.rs`, above `#[test]`
@@ -634,7 +634,7 @@ Corrects a prior claim of mine that such states "do not touch the state budget":
 
 ## `crates/redextape-core/src/tm/syntax.rs`, above `const NAV_TM: &str = "tapes 1\nstart scan\nstate scan:\n  [1] -> write [*], move [R], goto`
 
-Probed at `64c1164`: parses clean, and `scan` appears at 14, 25 and 66 while `halt` appears at 106 and 117.
+Probed at `d6ecb8c`: parses clean, and `scan` appears at 14, 25 and 66 while `halt` appears at 106 and 117.
 
 ## `crates/redextape-core/src/tm/syntax.rs`, above `#[test]`
 

@@ -24,7 +24,7 @@ conflated: the visible diagnostics improvement is `parse_inner`'s recovery reach
 
 ---
 
-## §1 The blocker, verified against the tree — as of `fe3d34b`
+## §1 The blocker, verified against the tree — as of `0a82e87`
 
 **`.rxt` has no parse recovery, and the two artifact forms do.** `parse_full` (`parser.rs:38`)
 returns `Some(program)` only when the entire input parsed — it bails on the first lexer diagnostic
@@ -337,19 +337,19 @@ scoping rule iteratively and says why.
 
 ## §9 Verification
 
-Every `file:line` this spec cites was read at `fe3d34b` rather than remembered, and one of them was
+Every `file:line` this spec cites was read at `0a82e87` rather than remembered, and one of them was
 wrong on the first pass — `MAX_PARSE_DEPTH` was cited at `parser.rs:71`, which is a line of its doc
 comment, and the constant is at `parser.rs:74`. The citations are re-checkable in one command:
 
 ```sh
 git grep -n 'pub const MAX_TOKENS\|pub fn parse_full\|fn parse_block_body\|pub const MAX_PARSE_DEPTH' \
-    fe3d34b -- crates/redextape-core/src/parser.rs
+    0a82e87 -- crates/redextape-core/src/parser.rs
 ```
 
 The two claims that are properties rather than line numbers, with the command that answers each:
 
 ```
-Core has no fault variant     git show fe3d34b:crates/redextape-core/src/core.rs
+Core has no fault variant     git show 0a82e87:crates/redextape-core/src/core.rs
                                 | sed -n '/pub enum Core/,/^}/p' | grep -c Error   -> 0
 14 arms across 5 files        cargo build -p redextape-core, with the variants added
                                 and no arms answered: one E0004 per arm, at 17dd18a

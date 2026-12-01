@@ -31,7 +31,7 @@ counts.
 
 **Dropped from taiyaku's list:** the bare word `PR`, `was tried`/`were tried` and `used to`. The measure is the
 one taiyaku tuned its list by: a pattern more than one in five of whose sampled hits are legitimate comments is
-narrowed or dropped. Measured on redextape `main` at `7da611b`, by running the guard's history rule over every
+narrowed or dropped. Measured on redextape `main` at `8fd00ef`, by running the guard's history rule over every
 existing comment line as if it were added:
 
 - the word `PR`: 39 of 40 hits were legitimate, 38 of them about CI ("a docs-only PR");
@@ -44,11 +44,11 @@ existing comment line as if it were added:
 none, and a hash names a commit, which is history whatever the sentence around it says.
 
 **The bare `#N` passes** (the user's decision). Redextape's house rule lets a comment point at an issue number,
-and Forgejo numbers issues and pull requests in one series. Of the 8 `#N` comment lines on `main` at `7da611b`,
+and Forgejo numbers issues and pull requests in one series. Of the 8 `#N` comment lines on `main` at `8fd00ef`,
 7 point at a recorded reason (`#99's rule`, `#28 records …`, `#30's`) and pass. One tells which change built the
 code (`slice (PR #25)`) and fails. `PR #20's whole point` in `web/src/style.css` fails too.
 
-**The dated pointers pass** (the user's decision): the 22 spec-amendment pointers on `main` at `7da611b`, and the
+**The dated pointers pass** (the user's decision): the 22 spec-amendment pointers on `main` at `8fd00ef`, and the
 17 of its 21 decision pointers that name the decision with the word (`the user's decision, DATE`). Their date says
 which decision or amendment, so it is the pointer's key. The other 4 say it otherwise (`The user chose this on
 DATE`, `THE USER'S RULE FOR … (DATE)`) and fail when a branch adds them. The user kept the one phrasing (the
@@ -91,7 +91,7 @@ large removals elsewhere (a 10-line test doc against a 133-line coverage block).
 rule as written passes those two moves and one same-file move in `ts_derive_scan.rs`, and no other block (the
 user's decision, 2026-10-29).
 
-On `main` at `7da611b`, 1,316 of the 12,916 blocks with a counted line are over the cap (measured before the
+On `main` at `8fd00ef`, 1,316 of the 12,916 blocks with a counted line are over the cap (measured before the
 `.scm`, `.lua` and `.html` lexers existed). Rule 2 judges only what a branch adds, so they stand until someone
 grows them.
 
@@ -101,7 +101,7 @@ For each area the share is comment lines ÷ (comment lines + code lines), with b
 It is compared with `scripts/comment-budget.json` to 4 decimals. A share above its budget fails. A share more
 than 0.0050 below its budget also fails, as stale, when the branch has fewer comment lines in that area than its
 base had, so a trim keeps its gain. The exact budget is the user's decision. Of the 10 pull requests up to and
-including `7da611b`, the 8 outside the comment pass were measured: 5 raised a share, by between 0.0001 and
+including `8fd00ef`, the 8 outside the comment pass were measured: 5 raised a share, by between 0.0001 and
 0.0084, and each would have carried a budget edit. Two pull requests that each add comments to one area can each pass
 on its own base and together exceed the area's budget once both land; `main`'s `block_on_outdated_branch`
 branch-protection setting is what stops that, since it makes the later one rebase and re-run before it merges.
@@ -196,10 +196,10 @@ exercised by the run on `main` after the merge, and is checked there.
 2. **One sabotage per rule** in a scratch clone, never this checkout: a branch that adds a history marker, one
    that grows a block, one that raises a share. Each must fail with the expected message. A sabotage that does
    not fire is a finding.
-3. **The replay,** re-run: rules 1 and 2 over each of the 10 pull requests up to and including `7da611b`, each
+3. **The replay,** re-run: rules 1 and 2 over each of the 10 pull requests up to and including `8fd00ef`, each
    squash commit diffed against its parent. Measured with taiyaku's settings, 8 of the 10 failed. The fork's run
    must show the `PR`-word, backticked `#N`, bare `#N`, dated-pointer and moved-block hits gone, and these still
-   failing: `deny.toml`'s dated measurement (#155), the `PR #N` and `53ecbfa` hits in #147, and the new blocks
+   failing: `deny.toml`'s dated measurement (#155), the `PR #N` and `108bf9c` hits in #147, and the new blocks
    of 9 to 33 lines in #149, #150, #153 and #155. Every remaining failure is listed with its verdict.
 4. **The gates:** `pre-commit run --all-files` and `check-doc-figures.sh` at the branch's head.
 

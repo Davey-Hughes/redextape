@@ -112,7 +112,7 @@ named.
 
 ## Verified facts (at `fc8f480`, read while writing this plan)
 
-- `fc8f480` differs from `1ac4fc4` (main, #190) by the design doc alone (`git diff --stat 1ac4fc4 fc8f480`: 1 file).
+- `fc8f480` differs from `b416be0` (main, #190) by the design doc alone (`git diff --stat b416be0 fc8f480`: 1 file).
 - The hooks are `.pre-commit-config.yaml`'s: nine `always_run` scans; `biome ci` for staged
   `web/**/*.{js,ts,jsx,tsx,json,css}`; `pnpm run typecheck` for staged `web/**/*.{ts,tsx}`, which runs `build:bindings`
   (cargo) and needs `pkg/`, `pkg-lsp/` and `pkg-clif/`. There is no `.githooks/` directory.

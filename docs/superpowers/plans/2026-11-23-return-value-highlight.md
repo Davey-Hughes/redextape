@@ -20,13 +20,13 @@ and browser on Playwright: Chromium and Firefox), Biome; CSS.
 
 **Spec:** `docs/superpowers/specs/2026-11-23-return-value-highlight-design.md` (*the design*, committed as `7ffb556`).
 The surveys it cites (`/home/davey/temp/redextape-return-value-record/survey-a.md`, `survey-b.md`, line numbers at
-`b32af3d`) are leads: every fact this plan uses is re-read at `b627fe3` under *Verified facts*, and every fixture value
+`b6ed845`) are leads: every fact this plan uses is re-read at `1919ef1` under *Verified facts*, and every fixture value
 under *Verified fixtures* was measured.
 
 ## Execution notes
 
 - **Paths.** `W=/home/davey/temp/redextape-return-value-highlight` (branch `return-value-highlight`, cut from `main`
-  at `b627fe3`; the design is `7ffb556` and this plan the commit after it; not pushed);
+  at `1919ef1`; the design is `7ffb556` and this plan the commit after it; not pushed);
   `R=/home/davey/temp/redextape-return-value-record/pr2`; `L=$R/impl` (every log, probe, sabotage driver and saved
   copy, commit message file and report; never the worktree);
   `T=/home/davey/.cache/redextape-return-value-highlight-target` (`export CARGO_TARGET_DIR=$T` in every shell that runs
@@ -35,9 +35,9 @@ under *Verified fixtures* was measured.
   reads it and one task. The lane's ledger is `/home/davey/temp/redextape-return-value-record/progress.md`; the plan's
   probes and notes are in `$R/plan/`.
 - **The worktree's build outputs** (gitignored; copies, never symlinks). `pkg/` and `pkg-lsp/` are copies of the main
-  checkout's, built 2026-11-20 23:28-23:29 PST, after `1ac4fc4` (23:20), the last commit to touch `crates/`, and
-  `git diff --stat 1ac4fc4 b627fe3 -- crates grammars Cargo.toml Cargo.lock rust-toolchain.toml` is empty; this branch
-  changes neither crate. `pkg-clif/` and `web/bindings/` were built in `$W` at `b627fe3` into `$T` by the plan's probe
+  checkout's, built 2026-11-20 23:28-23:29 PST, after `b416be0` (23:20), the last commit to touch `crates/`, and
+  `git diff --stat b416be0 1919ef1 -- crates grammars Cargo.toml Cargo.lock rust-toolchain.toml` is empty; this branch
+  changes neither crate. `pkg-clif/` and `web/bindings/` were built in `$W` at `1919ef1` into `$T` by the plan's probe
   (`$R/plan/build-clif-wasm.log`, 28 s; `build-bindings.log`). **Task 1 rebuilds both after its Rust change**; Task 7
   rebuilds all three packages from `$W`. A task that finds one missing rebuilds it the same way, never copies
   `pkg-clif/` from main.
@@ -45,7 +45,7 @@ under *Verified fixtures* was measured.
   `http://localhost:5175/` serves the main checkout; leave it alone.
 - **One committing agent in `$W` at a time** (the pre-commit hook runs over the whole tree and stashes unstaged files).
   No task pushes or opens a pull request: Davey gives that word, after Task 10.
-- **Line references are at `b627fe3`.** Once an earlier step has edited a file, find the place by name.
+- **Line references are at `1919ef1`.** Once an earlier step has edited a file, find the place by name.
 - **zsh**: `noclobber` refuses `>` onto a file and `>>` onto a missing one, so logs are written with `>|` and appended
   with `>>|` (the plan's own probe lost its exit file to a bare `>>`).
 - **The remove-copies lane** (`/home/davey/temp/redextape-remove-copies`) changes the same panes. Whichever of the two
@@ -127,7 +127,7 @@ under *Verified fixtures* was measured.
   - `RUST`: from `$W`, `cargo nextest run -p redextape-clif --features ts --no-fail-fast` (the plan's probe ran its
     `state` and `ts_bindings` targets at the base: 11 passed, `$R/plan/base-clif-tests.log`).
   - `TSC`: `pnpm run typecheck`. `LINT`: `pnpm exec biome ci --error-on-warnings`. `COMMENTS`: `node
-    scripts/check-comments.mjs --base b627fe3` from `$W`.
+    scripts/check-comments.mjs --base 1919ef1` from `$W`.
 - **`AFFECTED`**, run before every commit, is the task's own list (each task names its files) plus `NODE` on
   `tests/node/result-mark.test.ts` once it exists, and `BROWSER` on every `tests/browser/result-*.test.ts` that
   exists. **`AFFECTED-FF`** is `FIREFOX` on the task's new browser files and `marks`, `rxm-pane`, `clif-pane`.
@@ -195,7 +195,7 @@ Inputs the design implies and no line of it pins, most likely first. Each has it
 5. **A value labelled `rr` that is not the returned one** (sum_to(5) as built has `v3 0 [rr]` beside `v8 15 [rr]`):
    only the returned value is marked. V5 and A-clif-1.
 
-## Verified facts (at `b627fe3`, read while writing this plan)
+## Verified facts (at `1919ef1`, read while writing this plan)
 
 - **The frames.** `RxmState.next` is `null` once the run has halted or faulted; `TmState.rule` is `null` at an accept
   state, at `halt` or stuck; `ClifState.next` is `None` after `Ran`, `Fault`, `Trap` and `Broken`

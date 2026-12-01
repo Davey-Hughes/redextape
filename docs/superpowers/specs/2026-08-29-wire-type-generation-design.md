@@ -22,7 +22,7 @@ generator is wrong and gets an override — §6 lists all four.
 
 ---
 
-## §1 The tree as it stands — verified 2026-08-29 at `b77fd04`
+## §1 The tree as it stands — verified 2026-08-29 at `2ea966e`
 
 `web/src/types.ts` is 243 lines with 22 exports: 18 `export type`, one `export const`, three
 `export function`. 133 of the 243 lines are comments.

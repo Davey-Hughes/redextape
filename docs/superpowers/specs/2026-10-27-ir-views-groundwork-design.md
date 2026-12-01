@@ -10,8 +10,8 @@ This document covers only the groundwork. It ships no new view. Every workstream
 that exists today, or generalises something written for exactly four views, so that the five feature pieces
 after it (§9) are mostly configuration.
 
-Code facts in §2 were read at `dec47bb` (#151). Their names and paths follow the later rename of the asm IR
-to rxm, so `tm/rxm.rs`, for example, is the file `dec47bb` calls `tm/asm.rs`.
+Code facts in §2 were read at `1553340` (#151). Their names and paths follow the later rename of the asm IR
+to rxm, so `tm/rxm.rs`, for example, is the file `1553340` calls `tm/asm.rs`.
 
 ## §1 Intent, goals, anti-goals
 

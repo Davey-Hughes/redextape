@@ -12,11 +12,11 @@
 §4.1 step 3's condition, "only if it supports LLVM 22.1 (the CI's pinned LLVM)", is now LLVM 23.1: the user moved the
 pin on 2026-11-02, and Task 4 amends that line of the spec to say so.
 
-**Branch:** `ir-bumps`, from `main` at `1b305e0`, worktree `/home/davey/temp/redextape-ir-bumps`. Lane record: `/home/davey/temp/redextape-ir-bumps-record/`.
+**Branch:** `ir-bumps`, from `main` at `4f72563`, worktree `/home/davey/temp/redextape-ir-bumps`. Lane record: `/home/davey/temp/redextape-ir-bumps-record/`.
 
 ---
 
-## Verified facts (probed 2026-11-02 on `ir-bumps` from `1b305e0`)
+## Verified facts (probed 2026-11-02 on `ir-bumps` from `4f72563`)
 
 Newest versions are from the crates.io API on 2026-11-02 (GitHub releases for LLVM and wasm-pack). Every probe ran in
 the worktree with `CARGO_TARGET_DIR=/home/davey/.cache/redextape-ir-bumps-target`; its logs are in the lane record.
@@ -24,7 +24,7 @@ The first probe's source edits are saved there as `probe-all-steps-source.diff`,
 wasm-pack 0.15.1) as `probe-amend-source.diff`, and the CI-image probe scripts under `ci-probe/`. The probe edits
 were reverted before this plan was committed.
 
-| Dependency (where) | Requirement | Lock at `1b305e0` | Newest | Probe result |
+| Dependency (where) | Requirement | Lock at `4f72563` | Newest | Probe result |
 |---|---|---|---|---|
 | `cranelift-{jit,module,frontend,codegen,object,native}` (`crates/redextape-native/Cargo.toml`) | `"0.134"` | 0.134.2 | 0.137.1 (2026-10-29) | Builds with **no source change**: `cargo check -p redextape-native --all-targets` 0 errors, 0 warnings; clippy `-D warnings` clean with and without `--features llvm`; nextest 66/66 (default features), 104/104 (`--features llvm`) |
 | `inkwell` (same file), feature `llvm22-1` → `llvm23-1` | `"0.9"` | 0.9.0 | 0.11.0 (2026-10-20) | 0.11.0 offers `llvm23-1` (→ `llvm-sys ^231.0.1`; the lock resolves 231.0.2, 2026-10-30). Against the system LLVM 23.1.4, clippy is clean on both LLVM legs, but **40 tests fail at run time**: 22 of 104 (`--features llvm`) and 18 of 45 (`--no-default-features --features llvm`). Each aborts with one of two messages (log `probe-llvm23-nextest.log`): `LLVM ERROR: The optimization level "Os" is no longer supported. Use O2 in conjunction with the optsize attribute instead.` (38) or the same for `"Oz"` and `minsize` (2). With `pass_pipeline` mapping `Os` and `Oz` to `default<O2>`: 104/104, 45/45, and `scripts/check-all.sh --llvm-only` `EXIT=0` (log `probe-llvm23-check-all-llvm-only.log`) |
@@ -52,7 +52,7 @@ existing requirements, counting additions. The ones a reviewer will ask about:
 
 **Size baselines** (x86-64, written by `opt_report --write-baseline`; copies are in the lane record as
 `baseline-{main,step1,step2,step3,step3-llvm23}.txt`):
-- At `1b305e0`: 48 rows (4 programs × 2 backends × 6 levels), sha256 `2586015d1c1c5f14302bf8aa1f6f3d680c46d5f3dcad5b2ddc7b69968e9cfc4e`.
+- At `4f72563`: 48 rows (4 programs × 2 backends × 6 levels), sha256 `2586015d1c1c5f14302bf8aa1f6f3d680c46d5f3dcad5b2ddc7b69968e9cfc4e`.
 - Step 1: every row byte-identical; only the header's version lines change (`# cranelift: 0.134.4`, `# llvm: 221.1.2`).
 - Step 2 (Cranelift 0.137.1): 13 of 48 rows move, all Cranelift, each by 8 B, at most 0.52%
   (`loop1000000` O0 1552 → 1544 B). That is well inside the gate's 10% band.
@@ -101,7 +101,7 @@ reads the codename from `/etc/os-release` and used `llvm-toolchain-bookworm-22`.
 
 **The Mac needs nothing installed.** On 2026-11-02, `100.85.26.57` has Homebrew `llvm` 23.1.4 at `/opt/homebrew/opt/llvm`
 (`brew info llvm@23` resolves to the same formula) and `llvm@22` 22.1.8 at `/opt/homebrew/opt/llvm@22`, with `rustc 1.99.1`. Its `~/projects/redextape` is a clean checkout at
-`fe3d34b` (#80).
+`0a82e87` (#80).
 
 **Toolchain.** `rustup check` on 2026-11-02: stable 1.99.1, up to date. On the six-week cadence (1.99.0 was served
 from 2026-10-01) 1.100.0 is due on 2026-11-12, and CI lints with whatever stable is current on the day it runs.
@@ -466,7 +466,7 @@ Viable because 0.27.1 still loads ABI 15, which the pinned 0.25.10 CLI generates
   `$R/parser-tm.saved`, change its `#define LANGUAGE_VERSION 15` to `12` (below 0.27.1's minimum of 13), and run
   step 3's nextest. The TM grammar's tests must fail, including `tm::tests::abi_version_is_pinned` and tests that
   load the language (`captures_pins_text_and_class_for_a_headered_machine` in `tests/tm.rs`). The probe ran this
-  sabotage on 0.26.13 at `1b305e0`: 16 of 64 failed. Restore with `cp` and `cmp`. Then delete
+  sabotage on 0.26.13 at `4f72563`: 16 of 64 failed. Restore with `cp` and `cmp`. Then delete
   `crates/redextape-grammar-check/tests/tm.proptest-regressions`, which proptest writes when a property fails.
   This is the worktree, which no dev server serves.
 - [ ] **Step 5: Gate.** G1–G4. G1's base tier has the CLI legs (`grammar`, `grammarwasm`), and G4 runs
@@ -543,7 +543,7 @@ when this task runs, record that and go to Task 9.
 **Files:**
 - Modify: `crates/redextape-native/baselines/aarch64-apple-darwin.txt` (written on the Mac by `opt_report`)
 
-- [ ] **Step 1: Get the branch there without pushing.** The Mac's checkout already holds `fe3d34b`, so
+- [ ] **Step 1: Get the branch there without pushing.** The Mac's checkout already holds `0a82e87`, so
   `git bundle create $R/ir-bumps.bundle fe3d34b..ir-bumps` is enough. Copy it with `scp` to the Mac
   (`davey@100.85.26.57`, BatchMode). On the Mac, run `git -C ~/projects/redextape fetch <bundle> ir-bumps:ir-bumps`
   and add a worktree `~/temp/redextape-ir-bumps-mac` on `ir-bumps`. Leave the Mac's own checkout and its other
@@ -558,7 +558,7 @@ when this task runs, record that and go to Task 9.
   Check that `$LLVM_SYS_221_PREFIX/bin/llvm-config --version` prints a 22.1 release and
   `$LLVM_SYS_231_PREFIX/bin/llvm-config --version` a 23.1 release (22.1.8 and 23.1.4 on 2026-11-02). Both are already
   installed; install nothing.
-- [ ] **Step 2: Before.** In the Mac worktree, check out `1b305e0` (detached).
+- [ ] **Step 2: Before.** In the Mac worktree, check out `4f72563` (detached).
   `cargo test -p redextape-native --features llvm --test size_baseline -- --nocapture` passes and prints no NOTE
   line. Then `opt_report --write-baseline`, and save the result as the Mac's before.
 - [ ] **Step 3: After.** Check out `ir-bumps` at Task 7's commit. The size test passes against the committed (old)

@@ -240,7 +240,7 @@ compile's 348, and 10 again after a rewind) and
 `an_rxm_run_carried_to_a_halt_by_a_raised_cap_reports_its_own_length` (a three-instruction cap over
 a program that halts and one that faults). Both failed before the fix, reporting 10 and 3, on code
 where the `total_steps` that `tm_status` reports, and all of `RxmLeg::status`, are `main`'s: `git diff
-19256df f3c9395` changes one line of `tm_status`, the `Overflow` decline's reason, and nothing in
+91f3fa4 f3c9395` changes one line of `tm_status`, the `Overflow` decline's reason, and nothing in
 `RxmLeg::status`.
 Sabotage: the rxm fix without its `Faulted` arm fails the faulting program (3 where the run is 10).
 

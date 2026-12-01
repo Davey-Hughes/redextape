@@ -19,7 +19,7 @@ This PR spends both. It is three things and one dispatch arm:
 
 ---
 
-## §1 What is missing, verified against the tree — as of `1412686`
+## §1 What is missing, verified against the tree — as of `9d3b683`
 
 **`Language::nav` and `Language::symbol_kind` both still read
 `Language::Redextape | Language::Lambda => None`** (`language.rs:115` and `language.rs:97`). Those
@@ -56,7 +56,7 @@ So giving `Role::Definition` a field is a change to `nav.rs` and to the LSP meth
 ## §2 The scoping rules this pass must reproduce
 
 **A navigation answer that disagrees with the typechecker is a wrong answer, not a different one.**
-Every rule below was read at `1412686` rather than inferred from the grammar.
+Every rule below was read at `9d3b683` rather than inferred from the grammar.
 
 | construct | rule | site |
 |---|---|---|
@@ -322,7 +322,7 @@ is a claim to check**, and the branch this one follows shipped three tests that 
    40,000 depth those use. It must also call `nav_rxt` and nothing else: `analyze` recurses to
    `MAX_TYPE_DEPTH = 1500` and overflows 512 KiB on its own, which would redden the test for a
    reason that is not the one it is about.
-6. **A file that does not parse still indexes.** Two fixtures, both probed at `1412686` rather than
+6. **A file that does not parse still indexes.** Two fixtures, both probed at `9d3b683` rather than
    assumed:
    - `let x = ; x` — one diagnostic. `Let` keeps `name: "x"` with an `Expr::Error` value, and the
      tail `Var x` at `10..11` resolves to it. The binding under the cursor survives losing its
@@ -371,7 +371,7 @@ is a claim to check**, and the branch this one follows shipped three tests that 
 
 ## §9 Verification
 
-Every `file:line` in this spec was read at `1412686` rather than remembered. The figures, each with
+Every `file:line` in this spec was read at `9d3b683` rather than remembered. The figures, each with
 the command that produced it:
 
 | figure | command | result |

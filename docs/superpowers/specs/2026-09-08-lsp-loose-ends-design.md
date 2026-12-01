@@ -1,6 +1,6 @@
 # The LSP track's loose ends — design
 
-**A cleanup slice, not a feature.** The LSP track closed with PR #82 (`6e0ad6e`), whose roadmap
+**A cleanup slice, not a feature.** The LSP track closed with PR #82 (`a1fdc78`), whose roadmap
 entry filed five ends left open inside the shipped code. This spec takes three of them, unifies two
 of those three into one mechanism, and records why the fourth is deliberately not done. The fifth —
 `.rxlambda` navigation — is a feature and is not in this slice.
@@ -28,7 +28,7 @@ does not carry. One field closes both.
 
 ## §1 One `fn`-run boundary scan
 
-### §1.1 The five sites, verified against `6e0ad6e`
+### §1.1 The five sites, verified against `a1fdc78`
 
 A maximal run of consecutive `Stmt::Fn` is the unit `typeck::infer_fn_run` pre-binds: every name in
 the run is bound before any body is checked, so a member may forward-reference or mutually recurse
@@ -66,7 +66,7 @@ what it does today with its own back-scan.
 The forward callers never pay for the back-scan, and the backward caller never gets a different
 answer from the forward scan, for one reason: at each of the five sites the index passed in is
 already at a run boundary in the direction the caller does not scan. Both halves were measured on
-`6e0ad6e` rather than argued.
+`a1fdc78` rather than argued.
 
 A probe was patched into `desugar.rs`'s backward branch asserting two things:
 
@@ -103,7 +103,7 @@ document contains no names*. It is instead the claim *the parser never ran*.
 `.tm` and `.asm` are line-oriented and have no such cap, so the asymmetry arrived with `.rxt` and is
 unrecorded outside #82's entry.
 
-**Reproduced on `6e0ad6e`, not inferred.** A generated `let a0 = 0; let a1 = a0; …` program, lexed
+**Reproduced on `a1fdc78`, not inferred.** A generated `let a0 = 0; let a1 = a0; …` program, lexed
 through the same `lex` the cap reads:
 
 | statements | tokens | definitions `nav_rxt` answers |
@@ -254,7 +254,7 @@ only place in that shape where the nesting can be reported at all.
 
 ## §4 Fixtures, every one probed before it was written down
 
-Run through `parse_recovering` and `nav_rxt` on `6e0ad6e` before being committed to this prose. The
+Run through `parse_recovering` and `nav_rxt` on `a1fdc78` before being committed to this prose. The
 byte offsets below are that probe's output, not counted by eye. #82 spent a whole section on three
 fixtures that did not hold the property their test would have asserted; this is the response to it.
 
@@ -372,4 +372,4 @@ Figures to record in the roadmap entry, each with the command that produced it:
 - `git diff --stat <base>..<head> -- crates/`.
 - Every sabotage in §6 run, and observed to fire.
 - The over-cap fixture's token counts, re-measured on the branch rather than carried over from
-  §2.1's table — the numbers there were measured on `6e0ad6e` and this slice edits the parser.
+  §2.1's table — the numbers there were measured on `a1fdc78` and this slice edits the parser.

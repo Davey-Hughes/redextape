@@ -22,9 +22,9 @@ dependencies.
 §8, and the tree-sitter slice's own
 [`../specs/2026-08-20-tree-sitter-grammars-design.md`](../specs/2026-08-20-tree-sitter-grammars-design.md)
 §§5.1, 5.2, 8.1 and 12, which this slice inherits and does not reopen. PR 1 merged 2026-08-25 as #62
-(`1050a19`); PR 2 merged 2026-08-25 as #63 (`8d0fe0d`).
+(`1050a19`); PR 2 merged 2026-08-25 as #63 (`8e42373`).
 
-**Every figure in this plan was run on this machine at `8d0fe0d`**, not recalled — the standard §1 of
+**Every figure in this plan was run on this machine at `8e42373`**, not recalled — the standard §1 of
 both designs sets for itself. The commands are in the sections that quote them.
 
 ## Global Constraints
@@ -70,7 +70,7 @@ Every task's requirements implicitly include all of these.
 
 ---
 
-## The asm text form, read from the tree at `8d0fe0d`
+## The asm text form, read from the tree at `8e42373`
 
 From `crates/redextape-core/src/tm/asm.rs` (`print_asm_mapped`, `print_asm_with_mapped`,
 `instr_parts`, `operand_str`, `reg_str`, `bin_mnemonic`, `Operand::class`, `AsmHeader`,
@@ -168,7 +168,7 @@ cannot reach — see Task 4, which is where that goes.
 TM's plan had to fight its corpus size and set `cases: 32` against proptest's default. **The asm
 form inverts that**, and the number is what decides the case count rather than the other way round.
 
-Measured at `8d0fe0d`, 64 programs drawn from `arb_expr_over`'s shape (`prop_recursive(3, 8, 3, …)`
+Measured at `8e42373`, 64 programs drawn from `arb_expr_over`'s shape (`prop_recursive(3, 8, 3, …)`
 over the five arms, numeric leaves `0..100`), lowered with `lower_asm` and printed with
 `print_asm_mapped`:
 
@@ -199,7 +199,7 @@ seventeenth of what λ's 256-case leg already compares (163K) and a thirtieth of
 records that an inherited default is a number nobody measured, and a reader of this file should be
 able to see that this one was.
 
-**The baseline this PR is accountable to**, measured at `8d0fe0d`:
+**The baseline this PR is accountable to**, measured at `8e42373`:
 
 ```
 $ cargo nextest run -p redextape-grammar-check
@@ -547,7 +547,7 @@ you want to see parse.
       downstream crate rather than as a build-script error.
 
 - [ ] **Step 6: Record `wc -c src/parser.c` and `wc -l grammar.js`** for Tasks 5 and 6. The siblings
-      at `8d0fe0d` are 103,482 / 171 (mini), 11,483 / 78 (λ) and 42,220 / 147 (TM).
+      at `8e42373` are 103,482 / 171 (mini), 11,483 / 78 (λ) and 42,220 / 147 (TM).
 
 - [ ] **Step 7: Commit.**
 
@@ -1287,7 +1287,7 @@ or record why it is unreachable.
 - [ ] **Step 5: Measure and record the wall clock**, for Task 5's README and Task 6's entry.
 
 ```bash
-cargo nextest run -p redextape-grammar-check      # 44 tests / 1.042s at 8d0fe0d — the baseline
+cargo nextest run -p redextape-grammar-check      # 44 tests / 1.042s at 8e42373 — the baseline
 ```
 
 **If the crate is now measured in several seconds rather than a little over one, the case count was
@@ -1574,7 +1574,7 @@ scripts/check-doc-figures.sh --self-test
 scripts/check-doc-figures.sh
 ```
 
-The scan reports how many figures it checked — **24 at `8d0fe0d`**. The new number is a figure for
+The scan reports how many figures it checked — **24 at `8e42373`**. The new number is a figure for
 Task 6's entry. A "NOT FOUND" error means the locator does not match the prose you wrote: fix the
 locator, never delete the row.
 
@@ -1664,10 +1664,10 @@ Figures to take, each with its command:
 
 ```bash
 git rev-list --count 8d0fe0d..<final>                                   # commits
-cargo nextest run --workspace                                            # 1,215 run / 9 skipped / 35.7s at 8d0fe0d
-cargo nextest run -p redextape-grammar-check                             # 44 / 1.042s at 8d0fe0d
+cargo nextest run --workspace                                            # 1,215 run / 9 skipped / 35.7s at 8e42373
+cargo nextest run -p redextape-grammar-check                             # 44 / 1.042s at 8e42373
 scripts/check-all.sh --no-llvm --no-browser                              # quote its own final line
-scripts/check-doc-figures.sh                                             # 24 figures at 8d0fe0d
+scripts/check-doc-figures.sh                                             # 24 figures at 8e42373
 scripts/check-citations.sh
 wc -l < grammars/tree-sitter-redextape-asm/grammar.js                    # siblings: 171, 78, 147
 wc -c < grammars/tree-sitter-redextape-asm/src/parser.c                  # siblings: 103,482 / 11,483 / 42,220

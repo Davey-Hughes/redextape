@@ -19,11 +19,11 @@ task it traces to.
 
 ## Global Constraints
 
-- **Paths.** `W=/home/davey/temp/redextape-ir-panes` (branch `ir-panes`, base `6b77731`),
+- **Paths.** `W=/home/davey/temp/redextape-ir-panes` (branch `ir-panes`, base `79597e8`),
   `R=/home/davey/temp/redextape-ir-panes-record`. Commands run from `$W/web` unless they say otherwise. Logs go in
   `$R/logs/`, written with `>|` (the shell has `noclobber`), and the summary is read from the log: piping a run through
   `tail` hides its exit status.
-- **Line references.** Every `file:line` in this plan is at `6b77731`. After an earlier task has edited a file, find the
+- **Line references.** Every `file:line` in this plan is at `79597e8`. After an earlier task has edited a file, find the
   place by its name.
 - **Cargo.** Every cargo or wasm-pack run sets `CARGO_TARGET_DIR=/home/davey/.cache/redextape-ir-panes-target`.
 - **Nothing changes for a user** (§1 non-goals, §8). No new view, pane kind, leg, stored key or workspace version.
@@ -35,7 +35,7 @@ task it traces to.
   `flock /home/davey/temp/redextape-browser.lock env REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=6 pnpm exec vitest run
   --project firefox --project firefox-capture <files>`. Both project names are always given, because a file in
   `CAPTURE_FILES` (`web/vite.config.ts`) runs only in `firefox-capture`. A Firefox failure is run again on the base
-  worktree from Task 1: one that also fails at `6b77731` is recorded in the task's report and is not this branch's.
+  worktree from Task 1: one that also fails at `79597e8` is recorded in the task's report and is not this branch's.
 - **Sabotage.** `cp <file> $R/sab/<name>`, make the change, run the named test, `cp $R/sab/<name> <file>`, then
   `cmp $R/sab/<name> <file>`. Never `git checkout` to restore. A sabotage that does not fire is a finding: stop and
   report it.
@@ -47,7 +47,7 @@ task it traces to.
   tier and the task's browser files pass, then `git commit` through the pre-commit hook. Never `--no-verify`.
 - **The comment budget moves during the branch, not only at its end.** The hook runs `node scripts/check-comments.mjs`
   on every commit, and `web/src` already sits 0.0129 under its budget (0.4707 against 0.4836), past the guard's 0.0050
-  stale margin. So the first commit with fewer `web/src` comment lines than `6b77731`'s 16,618 is refused (measured on a
+  stale margin. So the first commit with fewer `web/src` comment lines than `79597e8`'s 16,618 is refused (measured on a
   scratch clone: one comment line removed fails with `Lock the gain in: write "web/src": 0.4707`). When the hook refuses
   a commit on Rule 3, in either direction, write the value it prints into `scripts/comment-budget.json` in that same
   commit. Task 18 writes the final value.
@@ -161,13 +161,13 @@ to `$R/baseline.md`.
 - [ ] **Step 3: Make the base worktree**
 
 ```bash
-git -C $W worktree add --detach /home/davey/temp/redextape-ir-panes-base 6b77731
+git -C $W worktree add --detach /home/davey/temp/redextape-ir-panes-base 79597e8
 cd /home/davey/temp/redextape-ir-panes-base/web && pnpm install --frozen-lockfile
 cp -r $W/pkg $W/pkg-lsp /home/davey/temp/redextape-ir-panes-base/
 cp -r $W/web/bindings /home/davey/temp/redextape-ir-panes-base/web/
 ```
 
-Expected: `git -C /home/davey/temp/redextape-ir-panes-base rev-parse --short HEAD` prints `6b77731`. Firefox comparisons
+Expected: `git -C /home/davey/temp/redextape-ir-panes-base rev-parse --short HEAD` prints `79597e8`. Firefox comparisons
 and Task 16 use this worktree.
 
 ### Task 2: A general rule for the default grid
@@ -880,7 +880,7 @@ moves on a run's drawing path. Rxm stepping and recording are untouched: no `cra
 - [ ] **Step 1: Make the two sides**
 
 ```bash
-git -C $W diff --stat 6b77731 HEAD -- crates/ web/src/session-worker.ts   # expected: prints nothing
+git -C $W diff --stat 79597e8 HEAD -- crates/ web/src/session-worker.ts   # expected: prints nothing
 git -C $W worktree add --detach /home/davey/temp/redextape-ir-panes-final HEAD
 cd /home/davey/temp/redextape-ir-panes-final/web && pnpm install --frozen-lockfile
 cp -r $W/pkg $W/pkg-lsp /home/davey/temp/redextape-ir-panes-final/
@@ -888,7 +888,7 @@ cp -r $W/web/bindings /home/davey/temp/redextape-ir-panes-final/web/
 cmp /home/davey/temp/redextape-ir-panes-final/pkg/redextape_wasm_bg.wasm /home/davey/temp/redextape-ir-panes-base/pkg/redextape_wasm_bg.wasm
 ```
 
-Expected: `cmp` exits 0, so the two sides differ in the web code alone. The base side is Task 1's worktree at `6b77731`.
+Expected: `cmp` exits 0, so the two sides differ in the web code alone. The base side is Task 1's worktree at `79597e8`.
 
 - [ ] **Step 2: Instrument both sides the same way** (in those two worktrees only, never in `$W`, never committed)
 
@@ -970,8 +970,8 @@ Traces to survey-panes section 2, item 6, as corrected under Global Constraints.
 
 - [ ] **Step 4: Verify**
 
-Run `node scripts/check-comments.mjs --self-test` and `node scripts/check-comments.mjs --base 6b77731` from `$W`.
-Expected: exit 0, reading `each within its comment budget`. `git diff 6b77731 -- scripts/comment-budget.json` shows `web/src` below `0.4836`.
+Run `node scripts/check-comments.mjs --self-test` and `node scripts/check-comments.mjs --base 79597e8` from `$W`.
+Expected: exit 0, reading `each within its comment budget`. `git diff 79597e8 -- scripts/comment-budget.json` shows `web/src` below `0.4836`.
 
 - [ ] **Step 5: Commit** with the subject `The web source's comment budget locks in what this branch removed`. If `git -C $W diff --quiet -- scripts/comment-budget.json`
   exits 0, the hook already wrote this value on the last code commit: skip the commit, as there is nothing to commit.
@@ -998,7 +998,7 @@ take `/home/davey/temp/redextape-browser.lock` too, and each log goes in `$R/gat
 
 - [ ] **Step 5: The scans**, each `--self-test` and then alone: `check-text-bytes.sh`, `check-citations.sh`, `check-attributions.sh`, `check-doc-figures.sh`,
   `check-shared-docs.sh`, `check-colours.sh`, `check-grammar-wasm.sh`, `check-lua.sh`. Then `node scripts/check-comments.mjs --self-test` and
-  `--base 6b77731`. Expected: every one exits 0.
+  `--base 79597e8`. Expected: every one exits 0.
 
 - [ ] **Step 6: `scripts/check-licences.sh --self-test`, then alone,** from `$W/web`, as CI's `web` job runs it. Expected: exit 0.
 
@@ -1028,7 +1028,7 @@ Traces to the design's §6 and §7.2 ("recorded in the roadmap entry with the ma
 **Files:**
 - Modify: `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` (appended at the end of the file)
 
-- [ ] **Step 1: Write the entry**, headed with the title *IR views groundwork PR 4: panes, layout and links*, the date, the branch `ir-panes`, the range from `6b77731` to Task 18's commit (or to the last code commit, if Task 18 had nothing to commit), the
+- [ ] **Step 1: Write the entry**, headed with the title *IR views groundwork PR 4: panes, layout and links*, the date, the branch `ir-panes`, the range from `79597e8` to Task 18's commit (or to the last code commit, if Task 18 had nothing to commit), the
   commit count and the words *plus this entry*, in the shape the entries above it use. Its sections:
   - What each workstream changed, and the seven departures from the design with their evidence.
   - The four decisions, and the user's answer to each.

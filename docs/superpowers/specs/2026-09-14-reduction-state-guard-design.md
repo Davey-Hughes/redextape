@@ -23,7 +23,7 @@ Core, asm, `encoding`, `Builder` or `lower_tm` changes.
 
 ## What was measured before designing
 
-Every file position this section cites is at `78ebea6`, where it was measured. This branch has since moved
+Every file position this section cites is at `8c571e2`, where it was measured. This branch has since moved
 or deleted several of those lines; the `WORST_SHIPPED_DEMO` const is now local to `reduction.rs`'s
 `worst_shipped_demo`.
 
@@ -323,7 +323,7 @@ shows that wrapping `Names` in a `StateTable` builds the same machines.
 ## Provenance of the scratch measurements
 
 Neither probe is committed, and nothing in the tree re-derives these figures. Both ran on 2026-09-14 at
-`78ebea6` in a scratch worktree with its own `CARGO_TARGET_DIR`, under
+`8c571e2` in a scratch worktree with its own `CARGO_TARGET_DIR`, under
 `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 --`.
 
 - **`examples/stage2_worst_probe.rs`** via `cargo run --release --example stage2_worst_probe -p redextape-core`:

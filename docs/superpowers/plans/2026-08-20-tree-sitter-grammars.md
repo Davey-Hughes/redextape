@@ -70,7 +70,7 @@ Every task's requirements implicitly include all of these.
 - Consumes: nothing.
 - Produces: a tree-sitter language named `redextape`, exporting the C symbol `tree_sitter_redextape()`. Node names later tasks query: `source_file`, `let_statement`, `function_definition`, `while_statement`, `assignment`, `expression_statement`, `block`, `parameters`, `arguments`, `binary_expression`, `call_expression`, `method_call`, `list`, `closure`, `if_expression`, `parenthesized_expression`, `identifier`, `number`, `boolean`, `comment`. Fields: `name`, `value`, `target`, `condition`, `body`, `function`, `receiver`, `method`, `parameter`.
 
-**The grammar this must match.** Read from `crates/redextape-core/src/lexer.rs` and `parser.rs` at `ef4f130`:
+**The grammar this must match.** Read from `crates/redextape-core/src/lexer.rs` and `parser.rs` at `b26f921`:
 
 - Comments are `//` to the byte before the newline. Identifiers are `[_A-Za-z][_A-Za-z0-9]*`, ASCII only. Numbers are `[0-9]+`. Keywords: `fn let mut if else while true false`.
 - Two-character operators are matched before their one-character prefixes: `== != <= >=`. One-character: `+ - * < > = ( ) { } [ ] , ; | .`

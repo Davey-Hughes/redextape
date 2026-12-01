@@ -14,7 +14,7 @@ and TM agree on its value within budget", cannot hold for `fact(4)` or `fact(12)
 before a value, and §4.6 replaces it with a declared outcome per leg (row 12). §2 row 12's "each view's step
 position" is a position per leg, because the views of one leg walk one history (§2.3, row 7).
 
-Code facts below were read at `18f8225` (#112, part 5c's squash merge). §11 gives the command behind every figure.
+Code facts below were read at `4a05d49` (#112, part 5c's squash merge). §11 gives the command behind every figure.
 
 ## §1 Scope, and the two PRs
 
@@ -653,12 +653,12 @@ measures and fixes §5.3's inflate cap.
 
 ## §11 Figures, and what produced them
 
-§A.1 and §A.2 were each placed in `web/tests/browser/` of a worktree at `18f8225` with the setup the lanes use
+§A.1 and §A.2 were each placed in `web/tests/browser/` of a worktree at `4a05d49` with the setup the lanes use
 (`pnpm install --frozen-lockfile`, `pnpm run build:wasm`, `pnpm run build:lsp-wasm`, `pnpm run build:bindings`), run
 once on 2026-09-29, and deleted. Each ran as `cd web && flock <browser lock> systemd-run --user --wait --collect --pipe
 -p MemoryMax=16G -p MemorySwapMax=0 --setenv=PATH=… --working-directory="$PWD" pnpm exec vitest run --project browser
 tests/browser/<file>`. The CLI is `target/release/redextape`, built by `cargo build -p redextape-cli --release` at
-`18f8225`.
+`4a05d49`.
 
 | Value | What | Produced by |
 |---|---|---|

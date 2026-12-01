@@ -25,13 +25,13 @@ CodeMirror 6, web-tree-sitter. No Rust code change: the wasm exports only copies
 PR 2; three Rust comments that cite web code PR 1 removes are re-said (ruling 15).
 
 **Spec:** `docs/superpowers/specs/2026-11-23-remove-copies-design.md` (*the design*), its PR 1 alone. Its
-`file:line` facts are at `5b5ef1f`, whose tree equals `b627fe3`; what planning found wrong is under *Verified facts*.
-The seven read-only surveys behind this plan are `$R/pr1/survey-*.md` (at `b627fe3`; their `T1`-`T8` are the
+`file:line` facts are at `5b5ef1f`, whose tree equals `1919ef1`; what planning found wrong is under *Verified facts*.
+The seven read-only surveys behind this plan are `$R/pr1/survey-*.md` (at `1919ef1`; their `T1`-`T8` are the
 provisional tasks of `$R/pr1/survey-rubric.md`, mapped in *Execution notes*).
 
 ## Execution notes
 
-- **Paths.** `W=/home/davey/temp/redextape-remove-copies` (branch `remove-copies` on `b627fe3`, this plan's commit the
+- **Paths.** `W=/home/davey/temp/redextape-remove-copies` (branch `remove-copies` on `1919ef1`, this plan's commit the
   first on it, not pushed); `R=/home/davey/temp/redextape-remove-copies-record` (ledger `progress.md`);
   `L=$R/pr1/impl` (every log, probe, sabotage driver and saved copy, commit message file and report; never the
   worktree); `T=/home/davey/.cache/redextape-remove-copies-target` (`export CARGO_TARGET_DIR=$T` in every shell that
@@ -44,7 +44,7 @@ provisional tasks of `$R/pr1/survey-rubric.md`, mapped in *Execution notes*).
   process's cwd say which checkout one serves).
 - **One committing agent in `$W` at a time** (the pre-commit hook runs over the whole tree). No task pushes or opens a
   pull request: Davey gives that word, after Task 18.
-- **Line references are at `b627fe3`.** Once an earlier task has edited a file, find the place by name.
+- **Line references are at `1919ef1`.** Once an earlier task has edited a file, find the place by name.
 - **`$R/pr1/plan-common.md` is this plan's head**, from the title to the rule before Task 1. A task's dispatch is that
   file and the task.
 - **The surveys' tags.** A task that cites "the survey's rows" reads them in `$R/pr1/survey-<name>.md` with this map;
@@ -172,7 +172,7 @@ provisional tasks of `$R/pr1/survey-rubric.md`, mapped in *Execution notes*).
   export, a file or a way in also fixes, in the same commit, every importer, caller, citation and test case that uses
   it, in any file, a file a later task deletes included; there the edit is the least that holds: drop the case, the
   citation or the clause. Each task's *R-G1 sites* name what the pre-flight scan found outside its other lists (at
-  `b627fe3`); `TSC`, `ATTR` and the runs find the rest, which the task puts right the same way and its report names.
+  `1919ef1`); `TSC`, `ATTR` and the runs find the rest, which the task puts right the same way and its report names.
 - **R-G2. A commit that deletes comments lowers any budget the comment guard reports stale.** The guard fails an area
   whose share falls more than 50 units below its budget while the branch removed comment lines
   (`scripts/check-comments.mjs:522-527`); the task writes the value the report prints into
@@ -188,7 +188,7 @@ provisional tasks of `$R/pr1/survey-rubric.md`, mapped in *Execution notes*).
   - `FIREFOX files…`: the same with `REDEXTAPE_FIREFOX=1` and `--project firefox --project firefox-capture`.
   - `NODE files…`: `pnpm exec vitest run --project node <paths>` (no paths: the whole node tier); no lock.
   - `TSC`: `CARGO_TARGET_DIR=$T pnpm run typecheck`. `LINT`: `pnpm exec biome ci --error-on-warnings`. `COMMENTS`:
-    `node scripts/check-comments.mjs --base b627fe3` from `$W`. `ATTR`: `scripts/check-attributions.sh` from `$W`.
+    `node scripts/check-comments.mjs --base 1919ef1` from `$W`. `ATTR`: `scripts/check-attributions.sh` from `$W`.
   - `COVERAGE`: `pnpm run test:coverage` under the browser lock, the port wait inside it, in a transient unit with a
     memory cap, as `/home/davey/temp/redextape-panels-row-record/impl2/08g-gate-run.zsh` runs it
     (`systemd-run --user --wait -p MemoryMax=16G -p MemorySwapMax=0`, `--setenv` for `PATH`, `HOME`, `CARGO_HOME`,
@@ -198,11 +198,11 @@ provisional tasks of `$R/pr1/survey-rubric.md`, mapped in *Execution notes*).
     file* rows narrowed to the files task `N` deletes, over `web/ scripts/ crates/ README.md docs/architecture.md
     grammars/` (`--glob '!*.wasm' --glob '!*.json'`), into `$L/<N>-sweep.log`. Task `N` clears the mentions of the
     files it deletes, prose included (a mention in a file a later task deletes is that task's).
-- **Coverage after every task.** Task 1's Step 0 runs `COVERAGE` at `b627fe3` into `$L/00-coverage.log`; every task
+- **Coverage after every task.** Task 1's Step 0 runs `COVERAGE` at `1919ef1` into `$L/00-coverage.log`; every task
   runs it once after its last code edit. The report quotes the `All files` row beside the previous task's. A file of
   `web/src` the task touched whose lines fall below 90 % is named in the report with the reason: what is left of it
   is a later task's, by this plan, or the task removes it now.
-- **Chromium is the gate; Firefox is compared against one baseline.** Task 1's Step 0 runs `FIREFOX` at `b627fe3` on
+- **Chromium is the gate; Firefox is compared against one baseline.** Task 1's Step 0 runs `FIREFOX` at `1919ef1` on
   every surviving browser file any task edits, the 80 of `$R/pr1/ff-files.txt` (each `web/tests/browser/<name>.test.ts`:
   `app-header`, `app`, `base16-remove`, `clif-app`, `clif-switch`, `colour-slices`, `colour`, `controls-gate`, `copy-header`, `custom-palette-load`, `cut-text`, `divider-drag-format-on-blur`, `divider-drag`, `edge-spacing`, `examples-menu`, `field-width`, `first-load-views`, `focus-press`, `grammar-differential`, `header-selects`, `hidden`, `keystrokes-in-flight`, `lambda-display`, `link-clear`, `link-hold`, `lsp-diagnostics`, `lsp-editor-names`, `lsp-hover`, `lsp-outline`, `lsp-restored-panel`, `machine-row-scrollbars`, `machine-row`, `machine-view-chrome`, `menu-focus`, `notice`, `one-id-two-kinds-stored`, `one-id-two-kinds`, `pane-kind-switch`, `pane-picker`, `panel-maximise`, `panel-regions`, `parked-view-replaced`, `parked-view-surfaces`, `pool-isolation`, `program-blocked`, `program-quota`, `recompile-swap`, `restart-rewind`, `rxm-pane`, `session-memory`, `share-open-hashchange`, `share-open`, `share-popover`, `stage-tab-titles`, `state-diagram-local-fan-row`, `state-diagram-local-fans`, `state-diagram-local-layout`, `state-diagram-local-pan`, `state-diagram-local-scrollbars`, `state-diagram-local`, `state-diagram-no-machine`, `step-controls`, `storage-blocked`, `stored-panels-restore`, `strip`, `tm-follow-clamp`, `tm-grid`, `tm-status-line`, `tm-view-narrow`, `view-header`, `view-keys-focus`, `view-keys-format-on-blur`, `view-keys-popovers`, `view-keys`, `view-menu`, `view-title`, `view-toggles-first-paint`, `vim-keymap`, `worker`, `workspace-switches`), into `$L/00-firefox.log`, and lists
   its failures in `$L/00-firefox-fails.txt`. Each task runs `FIREFOX` on the browser files it edited or created:
@@ -266,9 +266,9 @@ Inputs the design implies and no case of today exercises, most likely first. Eac
 5. **↺ on the program's TM, rxm or clif view once the machine views hold no editor** (the custody's flush, ruling 6).
    Expected: the view restarts at step 0 and the page throws nothing. Task 7, R1.
 
-## Verified facts (at `b627fe3`)
+## Verified facts (at `1919ef1`)
 
-- **The design's facts that do not hold at `b627fe3`** (the surveys found them; each is used as corrected):
+- **The design's facts that do not hold at `1919ef1`** (the surveys found them; each is used as corrected):
   - `stored-panels-restore.test.ts:151` does not exist (the file has 82 lines); the `['rules', 'text']` assertion is
     `panel-regions.test.ts:151`. `stored-panels-restore.test.ts:76-81` is the case that expects `LEG_PANELS` plus
     `text`.
@@ -302,7 +302,7 @@ Inputs the design implies and no case of today exercises, most likely first. Eac
   ``web/src/rxm-seed.ts:17: cites `buffers-store-gone.ts`, which is not a tracked file``; restored and `cmp`-equal. Its
   file list is `git ls-files` (`check-attributions.sh:869`), so a staged deletion counts.
 - **Coverage before the change**: the last full run (`remove-plus-view`'s rebase, 2026-11-23, 350 files, 290 s) read
-  statements 97.93, branches 92.25, functions 98.7, lines 99.15; Task 1's Step 0 measures `b627fe3` itself.
+  statements 97.93, branches 92.25, functions 98.7, lines 99.15; Task 1's Step 0 measures `1919ef1` itself.
   `session-worker.ts` and `lsp-worker.ts` are excluded (`coverage.exclude` in `vite.config.ts`): the worker's copy code moves no figure.
 - **The build emits the three grammars today**: `/home/davey/projects/redextape/web/dist/assets/` holds
   `tree-sitter-redextape-lambda-*.wasm`, `-rxm-*` and `-tm-*` beside `tree-sitter-redextape-*`; `colour.ts:11`, `:13`, `:15`
@@ -316,7 +316,7 @@ Inputs the design implies and no case of today exercises, most likely first. Eac
 - **No compiled TM machine reaches the `name` or `none` tier** (the design's *Checks*), and no compiled machine names a
   state `overflow` but the guard (`build.rs:85`, `:203`, pinned by `build.rs:310`; ruling 7).
 
-## The deleted-symbol sweep (at `b627fe3`)
+## The deleted-symbol sweep (at `1919ef1`)
 
 Every reference to a symbol, class, id, storage key, data attribute, string or test helper PR 1 deletes, and the task
 that clears it. Paths are under `web/` unless they start with `scripts/` or `crates/`; `b/` is `web/tests/browser/`,
@@ -326,7 +326,7 @@ file the row lists that survives keeps no hit after the row's task, except a nam
 `bindings-contract.test.ts` (Task 12 points it at the generated binding PR 2 deletes); the Rust exports and comments (PR
 2, but ruling 15's three); `docs/superpowers/` (history). The rows' `rg` patterns are in `$R/pr1/sweep-patterns.txt`.
 
-| Symbols (what the row's `rg` matches) | Files that name them at `b627fe3` (`†`: deleted whole by PR 1) | Task |
+| Symbols (what the row's `rg` matches) | Files that name them at `1919ef1` (`†`: deleted whole by PR 1) | Task |
 |---|---|---|
 | `BUFFERS_STORAGE_KEY`, `BUFFERS_VERSION`, `PersistedBuffer(s)`, `serializeBuffers`, `parseBuffers` | src/buffers-store.ts†, src/custom-palette.ts, src/layout.ts, src/main.ts, src/program-store.ts, src/scratch.ts†, src/transport.ts, b/buffer-restore-invalid.test.ts†, b/buffer-restore.test.ts†, b/buffers-quota-empty.test.ts†, b/buffers-quota-restored.test.ts†, b/buffers-quota.test.ts†, b/copies-undo.test.ts†, b/copy-text-fixture.ts†, b/lsp-restored-panel.test.ts, b/parked-copy-restore.test.ts†, b/program-quota.test.ts, b/rxm-copy-restore.test.ts†, b/share-open-cap.test.ts†, b/share-open.test.ts, b/tm-buffer-restore.test.ts†, n/buffers-store.test.ts† | 3 |
 | `persistBuffers`, `persistBindings`, `onBuffersPersist`, `seedBinding` | src/editor-custody.ts†, src/main.ts, src/pane-host.ts, src/replies.ts, src/scratch.ts†, src/transport.ts, b/buffer-restore-invalid.test.ts†, b/buffer-restore.test.ts†, b/buffers-quota-restored.test.ts†, b/buffers-quota.test.ts†, b/record-cost.test.ts, b/scratch-fork.test.ts†, b/tm-buffer-restore.test.ts†, b/tm-pane-follows-session.test.ts†, n/replies.test.ts, n/sessions.test.ts | 3 |
@@ -425,12 +425,12 @@ None. The design's questions were settled by the user on 2026-11-23 (Q1-Q3); eve
 
 **`AFFECTED-1`**: `BROWSER` on the eight files and `state-diagram-local`, `state-diagram-no-machine`.
 
-- [ ] **Step 0: The PR's baselines at `b627fe3`.** `COVERAGE` into `$L/00-coverage.log`; `FIREFOX` on
+- [ ] **Step 0: The PR's baselines at `1919ef1`.** `COVERAGE` into `$L/00-coverage.log`; `FIREFOX` on
   `$R/pr1/ff-files.txt` into `$L/00-firefox.log`, its failures by file into `$L/00-firefox-fails.txt`; `AFFECTED-1`
   into `$L/01-base.log`; `TSC`, `LINT`. Expected: Chromium, node and coverage pass; Firefox's failures listed.
 - [ ] **Step 1: The fixture and the moves.**
 
-| File and cases at `b627fe3` | Ruling | Sabotage, and where it must fail |
+| File and cases at `1919ef1` | Ruling | Sabotage, and where it must fail |
 |---|---|---|
 | `state-diagram-local-pan`: all 26 cases (`:181`-`:899`, `:942`), the `beforeAll` (`:158-172`), `FIRST` (`:930-939`) | `mountTmFixture` at the file's panel box (`panel()`, `:102-108`, 300 × 160) with `MACHINE` (`:18-21`) and `FIRST` as fixture programs; each ▶ press (`:411-413`, `:884-886`, `:908-910`, `:952-953`) a `render` of the frame it reached; the focus's source at `:277` and `:290-302` a plain `<input>`, not the copy's editor | from its doc, one a describe |
 | `state-diagram-local-scrollbars` `:114`, `:145`, `:153` (setup `:85-104`) | the fixture with `MACHINE` (`:13-50`) as a fixture program; the file stays in `SCROLLBAR_FILES` | from its doc |
@@ -477,7 +477,7 @@ None. The design's questions were settled by the user on 2026-11-23 (Q1-Q3); eve
   press. **If none exists**, the file is left for Task 5, and Task 9 removes `focus-draw.ts`.
 - [ ] **Step 2: The moves.**
 
-| File and cases at `b627fe3` | Ruling | Sabotage, and where it must fail |
+| File and cases at `1919ef1` | Ruling | Sabotage, and where it must fail |
 |---|---|---|
 | `one-id-two-kinds` `:163`, `:219`, `:261` | the TM view picked at `rxm-0` (`:120`) recognised by its element (`inner`, `:125`) and title, not by a copy; on return, element identity replaces `copyNames`; `:261` a fresh element or `liveViewCount()`; the fork goes | from its doc |
 | `one-id-two-kinds-stored` `:111`, `:140` | the parked view recognised by `inner` and its title `rxm · program`; `:112-118`, `:120`, `:122-124`, `:147`, `:149-151` go; `:102`, `:158`, `:178` as they are | from its doc |
@@ -1327,7 +1327,7 @@ whole tier.
 from `:40644`), in its shape; `docs/superpowers/specs/2026-11-23-remove-copies-design.md`, a closing section *As built*.
 
 - [ ] **The heading**: a `####` line in capitals saying what the branch does, with the dates, the branch `remove-copies`,
-  the code commits' SHAs on `b627fe3` and the docs commits.
+  the code commits' SHAs on `1919ef1` and the docs commits.
 - [ ] **The paragraphs**: what changed for a person (no copies: no `copies ▾`, no *edit a copy*, no copy editors, no
   text or outline panel in the λ, TM and rxm views, no ⋯ *format* or *move the editor here* there, no `copy · not
   linked`; the key removed at start-up; the notice line's focus falls to *settings*); **the IR views' CLIF copies and
@@ -1340,7 +1340,7 @@ from `:40644`), in its shape; `docs/superpowers/specs/2026-11-23-remove-copies-d
   `Binding.session`, `pairs()`, labels and `· program`, and `split`'s `choice.session`; `rebind`'s same-leg branch for a
   second session went in Task 9, ruling 12); the images retaken after the merge, and the NAS upload waiting for Davey's
   word (Q2); the tests (files deleted, cases deleted, moved, added, each counted by command); the lines `web/src` lost
-  and gained (`git diff --numstat b627fe3 -- web/src`); the coverage rows at `b627fe3` and at the head; the sabotages
+  and gained (`git diff --numstat 1919ef1 -- web/src`); the coverage rows at `1919ef1` and at the head; the sabotages
   and their logs; the gate and the pass by hand.
 - [ ] **Every count this entry quotes, with what produces it**: a table in the last entry's shape, every row run after
   the last code commit into `$L/16-figures.log`. Values and SHAs, not "the only" or "all".

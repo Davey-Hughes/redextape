@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust edition 2024, `clap` derive, `redextape-core`'s existing parsers and printers. No new dependencies.
 
-**Design:** [`../specs/2026-09-05-cli-fmt-tm-asm-design.md`](../specs/2026-09-05-cli-fmt-tm-asm-design.md). Follows PR A (#77) and PR B (#78), both merged; base is `7b4a1ff`.
+**Design:** [`../specs/2026-09-05-cli-fmt-tm-asm-design.md`](../specs/2026-09-05-cli-fmt-tm-asm-design.md). Follows PR A (#77) and PR B (#78), both merged; base is `49bb2b9`.
 
 ---
 
