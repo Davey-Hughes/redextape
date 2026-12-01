@@ -140,6 +140,27 @@ describe('title', () => {
     assert.match(r.stderr, /wrapper download failed: HTTP 500/)
   })
 
+  test('uses the default forge when FORGE_URL is empty', {
+    skip: !process.allowedNodeEnvironmentFlags.has('--use-env-proxy') && 'requires --use-env-proxy to avoid contacting the live forge',
+  }, async (t) => {
+    const seen = []
+    const onConnect = (req, socket) => {
+      seen.push(req.url)
+      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+    }
+    server.on('connect', onConnect)
+    t.after(() => server.off('connect', onConnect))
+
+    const r = await title('Short', '5', {
+      FORGE_URL: '',
+      NODE_USE_ENV_PROXY: '1',
+      HTTPS_PROXY: forge,
+      HTTP_PROXY: forge,
+    })
+    assert.equal(r.code, 2, r.stderr)
+    assert.deepEqual(seen, ['forge.daveynet.xyz:443'])
+  })
+
   test('needs no token or checkout', async () => {
     const r = await run(['title'], { env: { PR_TITLE: 'Short', PR_NUMBER: '5', FORGEJO_TOKEN: '' }, cwd: tmpdir() })
     assert.equal(r.code, 0)
@@ -194,6 +215,18 @@ describe('commits', () => {
     const head = await commit(dir, 'Add a thing (#7)')
     assert.equal((await check(dir, base, head)).code, 0)
   })
+
+  for (const [state, value] of [['empty', ''], ['unset', undefined]]) {
+    test(`asks about davey/redextape when GITHUB_REPOSITORY is ${state}`, async () => {
+      pulls = { 7: { title: 'Add a thing', body: '' } }
+      const dir = await repo()
+      const base = await git(dir, 'rev-parse', 'HEAD')
+      const head = await commit(dir, 'Add a thing (#7)')
+      const r = await run(['commits', base, head], { cwd: dir, env: { GITHUB_REPOSITORY: value } })
+      assert.deepEqual(requests.filter((url) => url.startsWith('/api/')), ['/api/v1/repos/davey/redextape/pulls/7'])
+      assert.equal(r.code, 0, r.stderr)
+    })
+  }
 
   test('fails an unwrapped body and prints what it should have been', async () => {
     pulls = { 7: { title: 'Add a thing', body: 'one two three four five six' } }
