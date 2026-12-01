@@ -98,7 +98,7 @@ nextest is missing rather than falling back, so the gate behaves the same everyw
 `scripts/setup-dev.sh` installs it. Because nextest does not run doctests, the script pairs every
 config with an explicit `cargo test --doc` at the same feature flags.
 
-There are **fifteen** pre-commit hooks. A Rust change runs `cargo fmt` and `cargo clippy` and nothing
+There are **sixteen** pre-commit hooks. A Rust change runs `cargo fmt` and `cargo clippy` and nothing
 heavier; a `web/` change runs `biome ci` and `tsc --noEmit`; a Lua or `parser.c` change runs
 `check-lua`, which parses the tracked Lua and asserts `plugin/redextape.lua`'s parser names still
 equal the `tree_sitter_*` symbols the committed parsers export — a mismatch there loads the wrong
@@ -113,7 +113,10 @@ Markdown mark added or taken out, fails too; only a new edition from GNU changes
 0.268-0.303 s with its self-test over five runs (2026-11-26, at a 1-minute load average of 21.07 on
 32 cores). `.gitattributes` checks these two files out with no line-ending conversion and every
 other text file with LF, whatever `core.autocrlf` says, so a checkout made with it set to `true`
-still holds the hashes and runs this check and `check-licences`.
+still holds the hashes and runs this check and `check-licences`. A change to
+`scripts/forge-commit-message.mjs` or its tests runs `forge-commit-message`, the script's tests,
+which drive it against a stand-in forge on localhost and reach no network; it took 1.68-1.80 s over
+five runs (2026-12-01, at a 1-minute load average of 14.47 on 32 cores).
 The other nine — `check-text-bytes`, `check-citations`, `check-attributions`, `check-doc-figures`,
 `check-shared-docs`, `check-colours`, `check-grammar-wasm`, `check-licences` and `check-comments` — are
 unscoped and run on every commit whatever is staged: the first eight because they catch things that
@@ -143,7 +146,7 @@ flag; 2026-10-30, at a 1-minute load average of 13.92 on 32 cores). `check-comme
 of the nine and `check-attributions` the slowest, at ~3.2 s against the next slowest's ~1.25 s (each
 hook's `--self-test` and scan, measured 2026-09-18), because it strips comments and string literals
 out of every cited file rather than matching patterns line by line — the price of being able to tell
-a file that OWNS a symbol from one that merely talks about it. All **fifteen** are fast enough for
+a file that OWNS a symbol from one that merely talks about it. All **sixteen** are fast enough for
 every commit: measured interleaved in one session (2026-09-21, five rounds, alternating which set
 went first, after one untimed warm-up of each), the unscoped six ran 5.867-5.955 s and the same six
 plus `check-grammar-wasm` ran 6.042-6.084 s — the ranges do not overlap, so the ~0.09-0.22 s gap is

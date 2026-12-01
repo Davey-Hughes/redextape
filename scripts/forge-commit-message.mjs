@@ -5,6 +5,7 @@
 //
 //   PR_TITLE=... PR_NUMBER=N node scripts/forge-commit-message.mjs title
 //   node scripts/forge-commit-message.mjs commits <before> <after>
+//   node --test scripts/forge-commit-message.test.mjs
 //
 // `title` fails when the subject is over the wrapper's width. `commits` fails when a commit in
 // before..after is not the message its PR's title and description build.
@@ -16,7 +17,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const FORGE = 'https://forge.daveynet.xyz'
+// The public address, not the runner's FORGEJO_SERVER_URL: the wrapper is the one the merge box
+// serves to a browser. FORGE_URL exists so the tests can stand a forge up on localhost.
+const FORGE = process.env.FORGE_URL ?? 'https://forge.daveynet.xyz'
 // The runner sets GITHUB_REPOSITORY, so a copy of the workflow on another repository reads that
 // repository's PRs; the fallback keeps local runs working.
 const REPO = process.env.GITHUB_REPOSITORY ?? 'davey/redextape'
@@ -101,13 +104,13 @@ async function checkCommits(before, after) {
       continue
     }
     const pull = await fetchPull(number)
-    const { message: expected, subjectTooLong } = buildMessage({
+    const { subject: rebuiltSubject, message: expected, subjectTooLong } = buildMessage({
       number,
       title: pull.title,
       description: pull.body ?? '',
     })
     if (subjectTooLong) {
-      console.error(`${sha} (#${number}) subject is ${columns(subject)} columns, over ${WIDTH}`)
+      console.error(`${sha} (#${number}) subject is ${columns(rebuiltSubject)} columns, over ${WIDTH}`)
       failed++
     }
     if (actual !== expected) {

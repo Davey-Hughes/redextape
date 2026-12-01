@@ -124,6 +124,14 @@ repos:
         language: system
         files: (\.lua$|^grammars/.*/src/parser\.c$)
         pass_filenames: false
+      # SCOPED: the tests drive the script against a stand-in forge and wrapper on localhost, so only the
+      # script and its tests can change the result.
+      - id: forge-commit-message
+        name: commit-message script tests pass
+        entry: node --test scripts/forge-commit-message.test.mjs
+        language: system
+        files: ^scripts/forge-commit-message
+        pass_filenames: false
       # SCOPED, and nothing is left to CI alone: what it checks is a property of `LICENSE.md`, `COPYING` and
       # the script that checks them, and `files:` names all three. Self-test first, then the check.
       - id: check-licence-editions

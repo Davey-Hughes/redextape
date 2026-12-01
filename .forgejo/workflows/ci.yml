@@ -276,6 +276,11 @@ jobs:
         run: scripts/check-lua.sh --self-test
       - name: Reject unparsable lua or parser names that disagree with the exported symbols
         run: scripts/check-lua.sh
+      # The script `pr-title.yml` and `merge-message.yml` run. Neither of those runs a test, so without
+      # this step the script's tests would run nowhere. Node and git alone: the tests stand a forge up on
+      # localhost and reach no network. Mirrored by the `forge-commit-message` pre-commit hook.
+      - name: Test the commit-message script
+        run: node --test scripts/forge-commit-message.test.mjs
       # THE COMMENT GUARD'S BASE IS CHOSEN HERE AND PASSED AS `--base`, because the script's default, the
       # merge base with `origin/main`, would give rules 1 and 2 an empty diff on a push to `main`, where
       # `origin/main` is `HEAD`. A pull request takes `base.sha`, its target's tip when the event fired,

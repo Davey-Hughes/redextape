@@ -7,10 +7,10 @@
 # `main` is the signal that a merge bypassed the wrapper. A commit with no `(#N)` fails too, since direct
 # pushes are off and such a commit means something bypassed the merge path.
 #
-# A WORKFLOW OF ITS OWN, WITH NO `paths-ignore`, NOT A JOB IN ci.yml. ci.yml's `paths-ignore: ["docs/**"]`
-# keeps a docs-only push from starting a run that would cancel a code merge's run, and this check has to
-# see exactly those pushes. Its own concurrency group, keyed by the pushed commit, means it never cancels
-# ci.yml and two merges in quick succession each get a run.
+# A WORKFLOW OF ITS OWN, NOT A JOB IN ci.yml: `ci.yml` fires on push, pull_request, schedule and
+# dispatch; a job there would run on those triggers too, including schedule runs where no new commit
+# landed on `main`. NO `paths:` FILTER: the check is on the commit message, not on the files the
+# commit touches; every push to `main` must be checked regardless of what it changes.
 
 name: merge-message
 
@@ -18,6 +18,8 @@ on:
   push:
     branches: [main]
 
+# Keyed by the pushed sha: each push gets its own group, so a re-queued run for the same sha
+# waits for the first rather than running in parallel. Two different merges never share a group.
 concurrency:
   group: merge-message-${{ github.sha }}
 
