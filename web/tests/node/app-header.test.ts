@@ -53,9 +53,9 @@ describe('toggleTitle', () => {
 })
 
 describe('the help page', () => {
-  it('says what the rxm and CLIF views are where it names the views', () => {
+  it('says what the rxm, CLIF and asm views are where it names the views', () => {
     expect(readRelative('../../help.html').replace(/\s+/g, ' ')).toContain(
-      "<strong>TM</strong>, <strong>rxm</strong> and <strong>clif</strong>. The rxm view shows redextape's register" +
+      "<strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong> and <strong>asm</strong>. The rxm view shows redextape's register" +
         " machine, the IR between the source and the Turing machine: its control flow becomes the machine's states," +
         " and its registers, stack and heap become the machine's tapes. A software interpreter steps it, and it is" +
         " not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native backends" +
@@ -65,10 +65,12 @@ describe('the help page', () => {
         ' target. Its <strong>machine code</strong> panel shows the x86-64 or arm64 code Cranelift makes from it, as' +
         ' Linux calls it, in AT&amp;T or Intel syntax on x86-64; each instruction that comes from an rxm instruction' +
         ' links it, and the panel marks and follows the code of the clif instruction about to run. Its step cap' +
-        " counts loop iterations, as the compiled program's does, not instructions. At the end of a run, the rxm" +
-        " and clif listings, the machine code panel and the state diagram's program level show the row the run" +
-        ' stopped on. In the TM, rxm and clif views, a value, an instruction or a line cut short reads whole in a' +
-        " tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
+        " counts loop iterations, as the compiled program's does, not instructions. The asm view shows the emitted" +
+        ' machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine' +
+        ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At the end' +
+        " of a run, the rxm, clif and asm listings, the machine code panel and the state diagram's program level" +
+        ' show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or a line cut' +
+        " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
         ' has needed, so a register is cut only where its panel is narrower than the value with its name, and the' +
         " clif view gives its values the room of a 20-digit value from the run's first step, so a longer value" +
         ' never moves them. A call stack or heap line too long for its panel goes on below, indented. Each' +
@@ -87,13 +89,14 @@ describe('the help page', () => {
     const help = readRelative('../../help.html').replace(/\s+/g, ' ')
     const sentence = help.match(/[^.]*choose which views are shown[^.]*/)?.[0] ?? ''
     expect(sentence, 'the sentence that lists the toggles').toContain('<strong>clif</strong>')
+    expect(sentence, 'the sentence that lists the toggles').toContain('<strong>asm</strong>')
     const label = SWITCH_ROWS.find((r) => r.key === 'views')?.label
     expect(label).toBe('views')
     expect(sentence).not.toContain(`<strong>${label}</strong>`)
   })
 
   /** Each clause and sentence, read against the page's text as a reader sees it, its markup gone. */
-  it('holds each clause of the CLIF tooltip’s gloss', () => {
+  it('holds each clause of the CLIF and asm tooltips’ glosses', () => {
     const help = readRelative('../../help.html')
       .replace(/<[^>]+>/g, '')
       .replace(/&amp;/g, '&')
@@ -104,6 +107,9 @@ describe('the help page', () => {
       'Its machine code panel shows the x86-64 or arm64 code Cranelift makes from it',
     )
     for (const clause of clauses) expect(help).toContain(clause)
+
+    expect(KIND_GLOSS.asm).not.toBeNull()
+    for (const clause of String(KIND_GLOSS.asm).split(/: |\. /)) expect(help).toContain(clause)
   })
 })
 

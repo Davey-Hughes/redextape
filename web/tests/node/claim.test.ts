@@ -53,10 +53,11 @@ function setStreams() {
 
 /** Which of set and reset every leg's books are, or `mixed`. */
 function booksState(booksOf: (leg: Leg) => unknown): string {
+  const isCopy = (leg: Leg) => (COPY_LEGS as readonly Leg[]).includes(leg)
   const set = (leg: Leg) => ({
     epoch: 2,
-    mode: leg === 'clif' ? 'ended' : 'follow',
-    filling: (COPY_LEGS as readonly Leg[]).includes(leg),
+    mode: isCopy(leg) ? 'follow' : 'ended',
+    filling: isCopy(leg),
   })
   const reset = { epoch: 0, mode: 'ended', filling: false }
   const all = (books: (leg: Leg) => unknown) =>

@@ -18,7 +18,7 @@
 
 import { LEGS } from './legs'
 import type { Leg } from './protocol'
-import type { SessionLegs } from './sessions'
+import { isLegHeld, type SessionLegs } from './sessions'
 
 /**
  * One leg's head as `headsOf` reads it: the leg's epoch, its `hist.currentStep`, whether ⏵ plays it, whether a view on
@@ -41,7 +41,7 @@ export function headsOf(legs: SessionLegs): HeadOf[] {
     const leg = legs[l]
     if (leg === undefined) return []
     const { epoch, playing, shown, hist } = leg
-    const held = leg.clifHold !== undefined
+    const held = isLegHeld(leg)
     return [{ leg: l, epoch, step: hist.currentStep, playing, shown, held, oldest: hist.oldestStep }]
   })
 }

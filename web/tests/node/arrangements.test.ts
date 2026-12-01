@@ -39,7 +39,7 @@ import { seededRandom } from './seeded-random'
  */
 
 const of = (...kinds: PaneKind[]): LayoutNode => defaultArrangement(kinds, 'wide')
-/** The four views the cycle's last stop shows: every kind but CLIF, which the cycle leaves out. */
+/** The four views the cycle's last stop shows: every kind but CLIF and asm, which the cycle leaves out. */
 const FOUR_KINDS: PaneKind[] = ['source', 'lambda', 'rxm', 'tm']
 const FOUR = of(...FOUR_KINDS)
 const ALL = treeKey(FOUR)
@@ -498,8 +498,8 @@ describe('the cycle', () => {
 })
 
 describe('the header’s order', () => {
-  it('is source, λ, TM, rxm, CLIF: every kind of KIND_ORDER, each once', () => {
-    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif'])
+  it('is source, λ, TM, rxm, CLIF, asm: every kind of KIND_ORDER, each once', () => {
+    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm'])
     expect([...HEADER_ORDER].sort()).toEqual([...KIND_ORDER].sort())
     expect(new Set(HEADER_ORDER).size).toBe(KIND_ORDER.length)
   })

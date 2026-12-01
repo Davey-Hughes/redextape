@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { EXAMPLE_ENCODING, EXAMPLES, type Example, type Outcome } from '../../src/examples'
 import { COPY_LEGS, LEGS } from '../../src/legs'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
@@ -47,10 +48,11 @@ const LAMBDA_STEPS = 10_000
 function compileAndRun(example: Example): Promise<Heard> {
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   paceRuns(worker)
-  const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null }
-  const newest: Record<Leg, number> = { lambda: -1, rxm: -1, tm: -1, clif: -1 }
-  /** The CLIF leg's chunks up to the run's post, all `filled` reads. */
+  const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null, asm: null }
+  const newest: Record<Leg, number> = { lambda: -1, rxm: -1, tm: -1, clif: -1, asm: -1 }
+  /** The CLIF and asm legs' chunks up to the run's post, all `filled` reads. */
   const clif: FramesReply[] = []
+  const asm: FramesReply[] = []
   let compiled: Compiled | null = null
   let ran = false
   let result: Result | null = null
@@ -83,9 +85,10 @@ function compileAndRun(example: Example): Promise<Heard> {
         done[r.leg] = r.done
         newest[r.leg] = r.frames.at(-1)?.step ?? newest[r.leg]
         if (r.leg === 'clif' && !ran) clif.push(r)
+        if (r.leg === 'asm' && !ran) asm.push(r)
       } else if (r.kind === 'result') {
-        // THE FIRST `result` COMES BEFORE THE CLIF LEG RECORDS: the one wanted is the CLIF pass's own, after its fill.
-        if (!ran && !filled(clif)) return
+        // The first `result` comes before CLIF/asm record; wait until both post-result fills have landed.
+        if (!ran && (!filled(clif) || !filled(asm))) return
         result = r
         endsSinceResult = 0
         const c = compiled
@@ -99,9 +102,14 @@ function compileAndRun(example: Example): Promise<Heard> {
         }
       } else if (r.kind === 'no-session' || r.kind === 'worker-error') {
         end(() => reject(new Error(`${example.id}: ${r.kind}`)))
-      } else if ((r.kind === 'clif-load' && r.state === 'failed') || (r.kind === 'clif-listing' && r.error !== null)) {
-        // EVERY EXAMPLE HAS A CLIF LEG, so a pass that builds none is named here rather than by the timeout.
-        end(() => reject(new Error(`${example.id}: no CLIF stepper: ${JSON.stringify(r)}`)))
+      } else if (
+        (r.kind === 'clif-load' && r.state === 'failed') ||
+        (r.kind === 'clif-listing' && r.error !== null) ||
+        (r.kind === 'asm-load' && r.state === 'failed') ||
+        (r.kind === 'asm-listing' && r.error !== null)
+      ) {
+        // EVERY EXAMPLE HAS CLIF AND ASM LEGS, so a pass that builds neither fails here rather than timing out.
+        end(() => reject(new Error(`${example.id}: no CLIF/asm stepper: ${JSON.stringify(r)}`)))
       }
       const c = compiled
       if (ran && result !== null && c !== null && settled(c)) {
@@ -116,7 +124,14 @@ function compileAndRun(example: Example): Promise<Heard> {
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${example.id}: ${what}`)))
     })
-    worker.postMessage({ kind: 'compile', gen: 1, src: example.text, encoding: EXAMPLE_ENCODING, clif: 'as-built' })
+    worker.postMessage({
+      kind: 'compile',
+      gen: 1,
+      src: example.text,
+      encoding: EXAMPLE_ENCODING,
+      clif: 'as-built',
+      asm: DEFAULT_ASM_CONFIG,
+    })
   })
 }
 

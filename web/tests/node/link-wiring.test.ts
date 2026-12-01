@@ -38,14 +38,14 @@ function wiring(views: Record<string, unknown[]> = {}, steps?: string[]) {
    * is given.
    */
   const line = () => {
-    links.drawLink(null, { rxm: false, tm: false, clif: false }, 'absent')
+    links.drawLink(null, { rxm: false, tm: false, clif: false, asm: false }, 'absent')
     return status.textContent
   }
   return { links, line }
 }
 
 describe('linkInstr', () => {
-  it.each<InstrLeg>(['rxm', 'clif'])(
+  it.each<InstrLeg>(['rxm', 'clif', 'asm'])(
     'linkInstr pins the node, the pc and its origin, %s, and counts one gesture',
     (origin) => {
       const { links } = wiring()
@@ -146,15 +146,17 @@ describe('the fan-out', () => {
     })
   })
 
-  it('gives the rxm views a CLIF row’s pc alone and the TM views its construct’s states, scrolling both', () => {
-    const { links, taken } = wiringOverViews()
-    links.linkInstr(OWNED_PC, 'clif')
-    expect(taken()).toStrictEqual({
-      rxm: [[[OWNED_PC], true]],
-      'rxm split': [[[OWNED_PC], true]],
-      tm: [[STATES, true]],
-      'tm split': [[STATES, true]],
-    })
+  it('gives the rxm views a CLIF or asm row’s pc alone and the TM views its construct’s states, scrolling both', () => {
+    for (const origin of ['clif', 'asm'] as const) {
+      const { links, taken } = wiringOverViews()
+      links.linkInstr(OWNED_PC, origin)
+      expect(taken()).toStrictEqual({
+        rxm: [[[OWNED_PC], true]],
+        'rxm split': [[[OWNED_PC], true]],
+        tm: [[STATES, true]],
+        'tm split': [[STATES, true]],
+      })
+    }
   })
 
   it('reaches the views last, after the source mark, the draw and the announcement', () => {

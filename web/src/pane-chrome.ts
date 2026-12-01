@@ -1,11 +1,12 @@
+import type { AsmConfig } from './asm-view'
 import type { FieldWidth } from './field-width'
 import type { MachineCode } from './machine-code'
 import type { Shares } from './panel-stack'
-import type { ClifLoad, Leg, Listing } from './protocol'
+import type { ClifLoad, Leg, Listing, McTarget } from './protocol'
 import type { SessionId } from './session-client'
 import type { Binding, PaneOption } from './sessions'
 import type { ViewMove } from './view-header'
-import type { ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
+import type { AsmDisplay, ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
 
 export type PaneEvents = {
   back(): void
@@ -64,6 +65,14 @@ export type PaneEvents = {
   tmDisplay?: (d: TmDisplay) => void
   /** A CLIF view's display settings changed — `display`'s twin. */
   clifDisplay?: (d: ClifDisplay) => void
+  /** An asm view's display settings changed — `clifDisplay`'s twin. */
+  asmDisplay?: (d: AsmDisplay) => void
+  /** Leg-wide asm configuration changed (`emitter`, `target`, `listing`). */
+  asmConfig?: (c: AsmConfig) => void
+  /** User showed hover/focus intent on an asm target radio in `AsmPane`. */
+  asmIntent?: (target: McTarget) => void
+  /** User clicked Retry on a failed `AsmPane` package load for `target`. */
+  asmRetry?: (target: McTarget) => void
   /**
    * The program's one field width, which a TM view shows and sets in its header (`field-width.ts`).
    * OPTIONAL for `panel`'s reason: a TM view built without it has no width box.

@@ -115,7 +115,7 @@ export function hearSessionWorkers(): {
         program ??= { worker, post }
         worker.postMessage = (request: RunRequest) => {
           heard.push({ request })
-          gen = request.gen
+          if ('gen' in request) gen = request.gen
           post(request)
         }
         worker.addEventListener('message', (e) => {

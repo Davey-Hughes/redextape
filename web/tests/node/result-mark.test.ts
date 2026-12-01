@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { CLIF_ABSENT, type LambdaTreeWire, type RecordEnd } from '../../src/protocol'
+import type { AsmState } from '../../src/asm-view'
+import { ASM_ABSENT, CLIF_ABSENT, type LambdaTreeWire, type RecordEnd } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { lambdaEnded, type MarkedLeg, RUN_ENDED, resultMarked } from '../../src/result-mark'
 import type { Decoded, TmState } from '../../src/types'
@@ -18,7 +19,13 @@ const GEN = 3
 const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
   kind: 'result',
   gen,
-  legs: { lambda: null, rxm: { ...rxmSnapshot('Ended'), value }, tm: null, clif: CLIF_ABSENT } as never,
+  legs: {
+    lambda: null,
+    rxm: { ...rxmSnapshot('Ended'), value },
+    tm: null,
+    clif: CLIF_ABSENT,
+    asm: ASM_ABSENT,
+  } as never,
   pinned: false,
   rxmCompiled: null,
 })
@@ -102,6 +109,7 @@ describe('the result mark', () => {
           value: { Fault: { message: 'a number the machine stores outgrew the 4-cell tape field' } },
         },
         clif: CLIF_ABSENT,
+        asm: ASM_ABSENT,
       } as never,
       pinned: false,
       rxmCompiled: null,
@@ -118,6 +126,11 @@ describe('the result mark', () => {
     expect(RUN_ENDED.clif({ ...FACT_95, next: null, returned: 8 })).toBe(true)
     expect(RUN_ENDED.clif({ ...FACT_95, next: null, returned: null }), 'a fault or a trap').toBe(false)
     expect(RUN_ENDED.clif({ ...FACT_95, returned: 8 }), 'a frame with an instruction to run').toBe(false)
+
+    expect(RUN_ENDED.asm({ next: null, returned: { Value: { text: '8' } } } as AsmState)).toBe(true)
+    expect(RUN_ENDED.asm({ next: null, returned: null } as AsmState), 'an asm fault or trap').toBe(false)
+    expect(RUN_ENDED.asm({ next: 4, returned: { Value: { text: '8' } } } as AsmState)).toBe(false)
+    expect(RUN_ENDED.asm({ next: 4, returned: null } as AsmState)).toBe(false)
 
     expect(lambdaEnded({ kind: 'tree', tree: tree(null) })).toBe(true)
     expect(lambdaEnded({ kind: 'tree', tree: tree(0) })).toBe(false)

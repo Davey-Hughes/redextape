@@ -109,13 +109,36 @@ export const DEFAULT_CLIF_DISPLAY: ClifDisplay = { layout: 'compact' }
 /** Each CLIF view's display settings, by leaf — a view with none stored draws with `DEFAULT_CLIF_DISPLAY`. */
 export type ClifDisplays = Readonly<Record<LeafId, ClifDisplay>>
 
+/** Per-leaf assembly presentation settings, stored only once chosen. */
+export type AsmDisplay = {
+  readonly syntax?: 'att' | 'intel'
+  readonly bytes?: boolean
+  readonly focus?: boolean
+  readonly ripChange?: boolean
+}
+
+export const DEFAULT_ASM_DISPLAY: AsmDisplay = {}
+
+/** An asm view's display settings, each read from `d` or its default. */
+export function asmDisplay(d: AsmDisplay): Required<AsmDisplay> {
+  return {
+    syntax: d.syntax ?? 'att',
+    bytes: d.bytes ?? false,
+    focus: d.focus ?? false,
+    ripChange: d.ripChange ?? false,
+  }
+}
+
+/** Each asm view's display settings, by leaf — a view with none stored draws with `DEFAULT_ASM_DISPLAY`. */
+export type AsmDisplays = Readonly<Record<LeafId, AsmDisplay>>
+
 /** The settings of each leg whose views have any. */
-export type LegDisplay = { lambda: LambdaDisplay; tm: TmDisplay; clif: ClifDisplay }
+export type LegDisplay = { lambda: LambdaDisplay; tm: TmDisplay; clif: ClifDisplay; asm: AsmDisplay }
 
 export type DisplayLeg = keyof LegDisplay
 
 /** The `Workspace` field each such leg's settings are stored in, `LEG_DISPLAY`'s `field`. */
-type DisplayField = 'display' | 'tmDisplay' | 'clifDisplay'
+type DisplayField = 'display' | 'tmDisplay' | 'clifDisplay' | 'asmDisplay'
 
 /**
  * Each such leg's settings: `field` names both the `Workspace` field and the key they are stored under, `fallback`
@@ -172,6 +195,24 @@ export const LEG_DISPLAY: {
       }
     },
   },
+  asm: {
+    field: 'asmDisplay',
+    fallback: DEFAULT_ASM_DISPLAY,
+    parse(entry) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null
+      const { syntax, bytes, focus, ripChange } = entry as Record<string, unknown>
+      if (syntax !== undefined && syntax !== 'att' && syntax !== 'intel') return null
+      if (bytes !== undefined && typeof bytes !== 'boolean') return null
+      if (focus !== undefined && typeof focus !== 'boolean') return null
+      if (ripChange !== undefined && typeof ripChange !== 'boolean') return null
+      return {
+        ...(syntax === undefined ? {} : { syntax }),
+        ...(bytes === undefined ? {} : { bytes }),
+        ...(focus === undefined ? {} : { focus }),
+        ...(ripChange === undefined ? {} : { ripChange }),
+      }
+    },
+  },
 }
 
 /**
@@ -212,6 +253,8 @@ export type Workspace = {
    * `tmDisplay`'s reason.
    */
   readonly clifDisplay: ClifDisplays
+  /** Each asm view's display settings — absent in workspaces stored before the asm view existed. */
+  readonly asmDisplay: AsmDisplays
   /**
    * The arrangement each combination of views remembers, by `arrangements.ts`'s key — every combination visited but
    * the one `tree` shows (the view layouts spec §4.2). Absent in a workspace stored before it, and not written
@@ -250,6 +293,7 @@ export function defaultWorkspace(shape: Shape): Workspace {
     display: {},
     tmDisplay: {},
     clifDisplay: {},
+    asmDisplay: {},
     arrangements: {},
   }
 }
@@ -478,6 +522,7 @@ export function parseWorkspace(raw: string | null): Workspace | null {
       display: {},
       tmDisplay: {},
       clifDisplay: {},
+      asmDisplay: {},
       arrangements: {},
     }
   }
@@ -511,6 +556,8 @@ export function parseWorkspace(raw: string | null): Workspace | null {
   if (tmDisplay === null) return null
   const clifDisplay = parseDisplays('clif', e, ids)
   if (clifDisplay === null) return null
+  const asmDisplay = parseDisplays('asm', e, ids)
+  if (asmDisplay === null) return null
   return {
     tree,
     switches,
@@ -522,6 +569,7 @@ export function parseWorkspace(raw: string | null): Workspace | null {
     display,
     tmDisplay,
     clifDisplay,
+    asmDisplay,
     arrangements,
   }
 }

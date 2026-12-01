@@ -5,7 +5,6 @@ import type { Decoded } from '../../bindings/Decoded'
 import type { McExecutable } from '../../bindings/McExecutable'
 import { AsmStepper, type AsmWindow, type BlinkRawModule } from '../../src/asm-exec'
 import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
-// @ts-expect-error — vendored Emscripten JS module ships without a .d.ts
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const LISTINGS = ['as-built', 'optimised'] as const

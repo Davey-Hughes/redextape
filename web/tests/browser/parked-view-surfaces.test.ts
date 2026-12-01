@@ -87,9 +87,10 @@ async function unpin(): Promise<void> {
 /** Each case's start: Explorer and all four views, put back and then asserted, with the λ view on the program. */
 function start(): void {
   if (preset() !== 'Explorer') clickWorkspaceItem('[data-preset="explorer"]')
-  // EVERY TOGGLE BUT CLIF'S PRESSED, AND CLIF'S NOT, as `view-keys.test.ts`'s `start` has it.
+  // EVERY TOGGLE BUT CLIF'S AND ASM'S PRESSED, as `view-keys.test.ts`'s `start` has it.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))
-    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif')) b.click()
+    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif' || b.dataset.shows === 'asm'))
+      b.click()
   expect(preset(), 'precondition: Explorer').toBe('Explorer')
   expect(mounted(), 'precondition: all four views').toEqual(FOUR)
   expect(titleText('lambda-0'), 'precondition: the λ view shows the program').toBe('λ · program')

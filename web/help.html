@@ -49,12 +49,12 @@
           field's leftmost cell is its least significant digit.
         </li>
         <li>
-          Click a token in the source, a λ token, an rxm or clif instruction or a machine rule, and the other views
+          Click a token in the source, a λ token, an rxm, clif or asm instruction or a machine rule, and the other views
           show the same point of the program.
         </li>
         <li>
           The view buttons in the header choose which views are shown: <strong>source</strong>,
-          <strong>λ</strong>, <strong>TM</strong>, <strong>rxm</strong> and <strong>clif</strong>. The rxm view shows
+          <strong>λ</strong>, <strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong> and <strong>asm</strong>. The rxm view shows
           redextape's register machine, the IR between the source and the Turing machine: its control flow becomes the
           machine's states, and its registers, stack and heap become the machine's tapes. A software interpreter steps
           it, and it is not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native
@@ -64,9 +64,8 @@
           target. Its <strong>machine code</strong> panel shows the x86-64 or arm64 code Cranelift makes from it, as
           Linux calls it, in AT&amp;T or Intel syntax on x86-64; each instruction that comes from an rxm instruction
           links it, and the panel marks and follows the code of the clif instruction about to run. Its step cap counts loop
-          iterations, as the compiled program's does, not instructions. At the end of a run, the rxm and clif listings,
-          the machine code panel and the state diagram's program level show the row the run stopped on. In the TM, rxm
-          and clif views, a value, an instruction or a line cut short reads whole in a tooltip while the pointer rests
+          iterations, as the compiled program's does, not instructions. The asm view shows the emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At the end of a run, the rxm, clif and asm listings,
+          the machine code panel and the state diagram's program level show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or a line cut short reads whole in a tooltip while the pointer rests
           on it. The rxm view gives its registers the room the run's widest value has needed, so a register is cut only
           where its panel is narrower than the value with its name, and the clif view gives its values the room of a
           20-digit value from the run's first step, so a longer value never moves them. A call stack or heap line too
@@ -131,6 +130,7 @@
           <tr data-key="3"><td><kbd>3</kbd></td><td>show or hide TM</td></tr>
           <tr data-key="4"><td><kbd>4</kbd></td><td>show or hide rxm</td></tr>
           <tr data-key="5"><td><kbd>5</kbd></td><td>show or hide clif</td></tr>
+          <tr data-key="6"><td><kbd>6</kbd></td><td>show or hide asm</td></tr>
           <tr data-key="h"><td><kbd>h</kbd> or <kbd>←</kbd></td><td>move view left</td></tr>
           <tr data-key="j"><td><kbd>j</kbd> or <kbd>↓</kbd></td><td>move view down</td></tr>
           <tr data-key="k"><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>move view up</td></tr>
@@ -162,7 +162,7 @@
             </td>
           </tr>
           <tr>
-            <td>the machine's rules, the rxm and clif listings</td>
+            <td>the machine's rules, the rxm, clif and asm listings</td>
             <td>
               <kbd>↑</kbd> <kbd>↓</kbd> <kbd>PgUp</kbd> <kbd>PgDn</kbd> <kbd>Home</kbd> <kbd>End</kbd> move between rows;
               <kbd>Enter</kbd> links the row

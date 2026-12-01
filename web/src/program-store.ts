@@ -12,7 +12,7 @@
  */
 
 import { listedWidth } from './field-width'
-import { knownListing, type Listing } from './protocol'
+import { knownListing, knownTarget, type Listing, type McTarget } from './protocol'
 
 /** The `localStorage` key, namespaced for the reason `appearance.ts`'s `STORAGE_KEY` gives. */
 export const PROGRAM_STORAGE_KEY = 'redextape.program'
@@ -36,25 +36,31 @@ export type StoredProgram = {
   readonly encoding: string
   readonly width: number | null
   readonly listing: Listing
+  readonly asmTarget: McTarget
+  readonly asmListing: Listing
 }
 
 /**
- * `program` as stored. A `width` left out is auto, as `null` is, and neither writes one; a `listing` left out is
- * as built, and as built writes none.
+ * `program` as stored. Default `width` (`null`), `listing` (`'as-built'`), `asmTarget` (`'x86-64'`) and
+ * `asmListing` (`'as-built'`) are left out so payloads written before these fields existed stay unchanged.
  */
 export function serializeProgram(
-  program: Omit<StoredProgram, 'width' | 'listing'> & {
+  program: Omit<StoredProgram, 'width' | 'listing' | 'asmTarget' | 'asmListing'> & {
     readonly width?: number | null | undefined
     readonly listing?: Listing | undefined
+    readonly asmTarget?: McTarget | undefined
+    readonly asmListing?: Listing | undefined
   },
 ): string {
-  const { text, encoding, width, listing } = program
+  const { text, encoding, width, listing, asmTarget, asmListing } = program
   return JSON.stringify({
     version: PROGRAM_VERSION,
     text,
     encoding,
     ...(typeof width === 'number' ? { width } : {}),
     ...(listing === 'optimised' ? { listing } : {}),
+    ...(asmTarget === 'arm64' ? { asmTarget } : {}),
+    ...(asmListing === 'optimised' ? { asmListing } : {}),
   })
 }
 
@@ -64,7 +70,8 @@ export function serializeProgram(
  *
  * **A `width` THAT IS NOT ONE OF `widths` READS AS AUTO, AND REFUSES NOTHING** (decision 15): refusing the program
  * would lose its text over a field that only says how its TM runs. **A `listing` IT DOES NOT KNOW READS AS BUILT**, for
- * the same reason: it only says which listing the program's CLIF views show.
+ * the same reason: it only says which listing the program's CLIF views show. Unrecognized `asmTarget`/`asmListing`
+ * values fall back to `'x86-64'`/`'as-built'` for the same reason.
  */
 export function parseProgram(
   raw: string | null,
@@ -88,6 +95,8 @@ export function parseProgram(
     encoding: stored.encoding,
     width: listedWidth(stored.width, widths),
     listing: knownListing(stored.listing) ?? 'as-built',
+    asmTarget: knownTarget(stored.asmTarget) ?? 'x86-64',
+    asmListing: knownListing(stored.asmListing) ?? 'as-built',
   }
 }
 

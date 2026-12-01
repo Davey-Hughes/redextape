@@ -44,7 +44,10 @@
       cd web && pnpm install && pnpm run build:wasm && pnpm run build:lsp-wasm && pnpm run build:clif-wasm \
         && pnpm run build:mc-x86-wasm && pnpm run build:mc-arm64-wasm && pnpm run build:llvm-wasm
 
-  Only after that will `pnpm run dev`, `pnpm run typecheck`, or `pnpm test` succeed.
+  The `asm` view's x86-64 stepper also loads the pinned ISC Blink WASM artefacts committed under
+  `web/vendor/blink/` (`blinkenlib.js`, `blinkenlib.wasm`, and upstream licence texts); verify their SHA-256
+  digests offline with `scripts/update-blink.sh --verify`. Only after that will `pnpm run dev`,
+  `pnpm run typecheck`, or `pnpm test` succeed.
 
 ## Checks
 

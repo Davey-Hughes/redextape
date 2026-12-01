@@ -186,6 +186,7 @@ export class Streams {
       rxm: this.#begin(gen, legs.rxm),
       tm: this.#begin(gen, legs.tm),
       clif: null,
+      asm: null,
     })
     const built = COPY_LEGS.filter((leg) => this.#books[leg].filling)
     await this.#fill(gen, built, () => this.#host.owns(gen))

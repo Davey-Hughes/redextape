@@ -14,7 +14,14 @@ const ENCODINGS = ['unary', 'binary']
 /** The widths `main.ts` hands in, as `fieldWidths()` lists them today. */
 const WIDTHS = Array.from({ length: 64 }, (_, i) => i + 1)
 
-const PROGRAM: StoredProgram = { text: 'let x = 40;\nx + 2\n', encoding: 'binary', width: null, listing: 'as-built' }
+const PROGRAM: StoredProgram = {
+  text: 'let x = 40;\nx + 2\n',
+  encoding: 'binary',
+  width: null,
+  listing: 'as-built',
+  asmTarget: 'x86-64',
+  asmListing: 'as-built',
+}
 
 /** A raw value with `fields` merged over a valid one, at auto — the shape a hand-edit produces. */
 const raw = (fields: Record<string, unknown>): string =>
@@ -23,7 +30,14 @@ const raw = (fields: Record<string, unknown>): string =>
 describe('parseProgram', () => {
   it('round-trips a program: its text, whatever it holds, its encoding, its width and its listing', () => {
     expect(parseProgram(serializeProgram(PROGRAM), ENCODINGS, WIDTHS)).toEqual(PROGRAM)
-    const odd: StoredProgram = { text: '', encoding: 'unary', width: null, listing: 'as-built' }
+    const odd: StoredProgram = {
+      text: '',
+      encoding: 'unary',
+      width: null,
+      listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
+    }
     expect(parseProgram(serializeProgram(odd), ENCODINGS, WIDTHS)).toEqual(odd)
     for (const width of [4, 8, 64]) {
       const pinned: StoredProgram = { ...PROGRAM, width }
@@ -31,6 +45,8 @@ describe('parseProgram', () => {
     }
     const optimised: StoredProgram = { ...PROGRAM, width: 8, listing: 'optimised' }
     expect(parseProgram(serializeProgram(optimised), ENCODINGS, WIDTHS)).toEqual(optimised)
+    const asmCustom: StoredProgram = { ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimised' }
+    expect(parseProgram(serializeProgram(asmCustom), ENCODINGS, WIDTHS)).toEqual(asmCustom)
   })
 
   it('writes version 1, the text and the encoding, and nothing else', () => {
@@ -95,6 +111,29 @@ describe('parseProgram', () => {
       { listing: 'optimised' },
     ]) {
       expect(parseProgram(raw({ listing }), ENCODINGS, WIDTHS), JSON.stringify(listing)).toStrictEqual(PROGRAM)
+    }
+  })
+
+  it('stores default asmTarget and asmListing with no keys, round-trips arm64/optimised, and falls back without rejection', () => {
+    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'x86-64', asmListing: 'as-built' }))).toEqual({
+      version: 1,
+      text: PROGRAM.text,
+      encoding: 'binary',
+    })
+    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimised' }))).toEqual({
+      version: 1,
+      text: PROGRAM.text,
+      encoding: 'binary',
+      asmTarget: 'arm64',
+      asmListing: 'optimised',
+    })
+    expect(parseProgram(raw({ asmTarget: 'arm64', asmListing: 'optimised' }), ENCODINGS, WIDTHS)).toStrictEqual({
+      ...PROGRAM,
+      asmTarget: 'arm64',
+      asmListing: 'optimised',
+    })
+    for (const bad of [{ asmTarget: 'riscv64' }, { asmTarget: 42 }, { asmListing: 'sideways' }, { asmListing: null }]) {
+      expect(parseProgram(raw(bad), ENCODINGS, WIDTHS), JSON.stringify(bad)).toStrictEqual(PROGRAM)
     }
   })
 

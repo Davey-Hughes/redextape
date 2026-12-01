@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CLIF_ABSENT } from '../../src/protocol'
+import { ASM_ABSENT, CLIF_ABSENT } from '../../src/protocol'
 import { programRows, programSegments } from '../../src/readout'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
 import { rxmSnapshot } from './rxm-fixtures'
@@ -19,7 +19,12 @@ const TM = {
 const GEN = 3
 /** The program's compile `gen`, as `replies.ts` stores its `result` reply. */
 const result = (gen = GEN, pinned = false) =>
-  ({ kind: 'result', gen, legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: CLIF_ABSENT }, pinned }) as never
+  ({
+    kind: 'result',
+    gen,
+    legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: CLIF_ABSENT, asm: ASM_ABSENT },
+    pinned,
+  }) as never
 /** The strip for `result()`. */
 const PLAIN = ['λ 42 · 7 reductions', 'rxm 42 · 55 instructions', 'TM 42 · 2,870 transitions · width 8']
 
@@ -52,14 +57,23 @@ describe('programSegments', () => {
    * **CLIF HAS A SEGMENT ONLY WHILE ITS LEG HAS ROWS**: none while no stepper is built (`PLAIN`, beside `CLIF_ABSENT`),
    * and the rxm leg's words under CLIF's name once one runs.
    */
-  it('gives the CLIF leg a segment only while it has rows, in the rxm leg’s words', () => {
-    const r = { kind: 'result', gen: GEN, legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: RXM }, pinned: false }
-    expect(programSegments(r as never)).toEqual([...PLAIN, 'clif 42 · 55 instructions'])
+  it('gives the CLIF and asm legs a segment only while each has rows, in the rxm leg’s words', () => {
+    const r = {
+      kind: 'result',
+      gen: GEN,
+      legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: RXM, asm: RXM },
+      pinned: false,
+    }
+    expect(programSegments(r as never)).toEqual([...PLAIN, 'clif 42 · 55 instructions', 'asm 42 · 55 instructions'])
   })
 
   it('says nothing for a leg that was declined but its reason', () => {
     const declined = { status: { ...TM.status, available: false, reason: 'no TM for this program' }, value: null }
-    const r = { kind: 'result', gen: GEN, legs: { lambda: LAMBDA, rxm: RXM, tm: declined, clif: CLIF_ABSENT } } as never
+    const r = {
+      kind: 'result',
+      gen: GEN,
+      legs: { lambda: LAMBDA, rxm: RXM, tm: declined, clif: CLIF_ABSENT, asm: ASM_ABSENT },
+    } as never
     expect(programSegments(r)[2]).toBe('TM declined — no TM for this program')
     expect(programRows(r).filter((row) => row.label.startsWith('TM'))).toEqual([
       { label: 'TM declined', value: 'no TM for this program' },
@@ -77,6 +91,7 @@ describe('programSegments', () => {
       rxm: { status: { ...going.status, total_steps: 40_000 }, value: 'Unfinished' },
       tm: { ...TM, value: 'Unfinished' },
       clif: { status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 }, value: 'Unfinished' },
+      asm: { status: { ...going.status, run: 'Capped', cap: 'Steps', total_steps: 5_000_000 }, value: 'Unfinished' },
     }
     const rows = programRows({ kind: 'result', gen: GEN, legs, pinned: false } as never)
     expect(rows.filter((r) => r.label.endsWith('recording'))).toEqual([])
@@ -108,7 +123,7 @@ describe('programRows', () => {
     const rows = programRows({
       kind: 'result',
       gen: GEN,
-      legs: { lambda: deep, rxm: RXM, tm: TM, clif: CLIF_ABSENT },
+      legs: { lambda: deep, rxm: RXM, tm: TM, clif: CLIF_ABSENT, asm: ASM_ABSENT },
     } as never)
     const nf = rows.find((r) => r.label.includes('normal form') || r.label.includes('term so far'))
     expect(nf, 'no normal-form row to carry a note').toBeDefined()

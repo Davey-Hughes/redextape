@@ -21,6 +21,8 @@ export function followedGridPanel(o: {
   activate(i: number): void
   /** A gesture on the panel's disclosure, after the grid has redrawn for it. */
   onToggle(open: boolean): void
+  /** The panel was drawn open or closed without a disclosure gesture (`Panel.drawOver`). */
+  onDrawn?(): void
 }): { readonly panel: Panel; readonly grid: VirtualGrid } {
   // ADDED AND REMOVED, NEVER DISABLED — same idiom `step-controls.ts` states for the continue button.
   // A reattach only does something while the table is detached, so it exists only then; the grid's
@@ -76,7 +78,10 @@ export function followedGridPanel(o: {
       grid.draw()
       o.onToggle(open)
     },
-    onDrawn: () => grid.draw(),
+    onDrawn: () => {
+      grid.draw()
+      o.onDrawn?.()
+    },
   })
   panel.actions.append(reattach)
   return { panel, grid }

@@ -51,6 +51,38 @@ describe('SessionClient', () => {
     expect(c.awaitingRun).toBe(true)
   })
 
+  it('hands on an asm-load whatever the generation, without clearing awaitingRun', () => {
+    const { port, deliver } = fakePort()
+    const heard: RunReply[] = []
+    const c = new SessionClient(port, (r) => heard.push(r))
+    deliver({ kind: 'asm-load', target: 'x86-64', state: 'ready' })
+    c.supersede()
+    deliver({ kind: 'asm-load', target: 'arm64', state: 'failed', error: 'missing' })
+    expect(heard).toEqual([
+      { kind: 'asm-load', target: 'x86-64', state: 'ready' },
+      { kind: 'asm-load', target: 'arm64', state: 'failed', error: 'missing' },
+    ])
+    expect(c.awaitingRun).toBe(true)
+  })
+
+  it('posts asmLoad unconditionally and gates asm() on a live generation', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {})
+    const cfg = { emitter: 'clif', target: 'arm64', listing: 'optimised' } as const
+    c.asmLoad('arm64')
+    c.asm(cfg, 1)
+    expect(sent).toEqual([{ kind: 'asm-load', target: 'arm64' }])
+
+    const gen = c.supersede()
+    c.asm(cfg, 2)
+    c.asm(null, 3)
+    expect(sent).toEqual([
+      { kind: 'asm-load', target: 'arm64' },
+      { kind: 'asm', gen, epoch: 2, config: cfg },
+      { kind: 'asm', gen, epoch: 3, config: null },
+    ])
+  })
+
   it('a tree reply does not end the wait for a run', () => {
     const { port, deliver } = fakePort()
     const c = new SessionClient(port, () => {})
@@ -143,8 +175,8 @@ describe('SessionClient', () => {
     const c = new SessionClient(port, () => {})
     c.request(c.supersede(), 'a', 'unary')
     c.request(c.supersede(), 'b', 'unary')
-    expect(sent.map((m) => m.gen)).toEqual([1, 2])
-    expect(sent[1]).toEqual({ kind: 'compile', gen: 2, src: 'b', encoding: 'unary', clif: null })
+    expect(sent.map((m) => ('gen' in m ? m.gen : null))).toEqual([1, 2])
+    expect(sent[1]).toEqual({ kind: 'compile', gen: 2, src: 'b', encoding: 'unary', clif: null, asm: null })
   })
 
   /**
@@ -158,9 +190,9 @@ describe('SessionClient', () => {
     c.request(c.supersede(), 'b', 'binary', null)
     c.request(c.supersede(), 'c', 'binary')
     expect(sent).toStrictEqual([
-      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', width: 8, clif: null },
-      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null },
-      { kind: 'compile', gen: 3, src: 'c', encoding: 'binary', clif: null },
+      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', width: 8, clif: null, asm: null },
+      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null, asm: null },
+      { kind: 'compile', gen: 3, src: 'c', encoding: 'binary', clif: null, asm: null },
     ])
   })
 
@@ -284,12 +316,13 @@ describe('SessionClient streaming', () => {
         rxm: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
         tm: TM_OK,
         clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
+        asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
       },
-      programs: { rxm: null, tm: null, clif: null },
+      programs: { rxm: null, tm: null, clif: null, asm: null },
       capped: { tm: false, rxm: false },
       declinedSpan: null,
       linkIndex: null,
-      first: { lambda: null, rxm: null, tm: null, clif: null },
+      first: { lambda: null, rxm: null, tm: null, clif: null, asm: null },
       lambdaTree: null,
     })
     deliver({ kind: 'frames', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
@@ -305,6 +338,7 @@ describe('SessionClient streaming', () => {
         },
         tm: TM_LEG_OK,
         clif: { status: { available: false, reason: '', run: null, cap: null, total_steps: null }, value: null },
+        asm: { status: { available: false, reason: '', run: null, cap: null, total_steps: null }, value: null },
       },
       pinned: false,
     })
@@ -364,12 +398,13 @@ const compiled = (gen: number): RunReply => ({
     rxm: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
     tm: { available: true, reason: '', width: null, run: 'Running', total_steps: null },
     clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
+    asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
   },
-  programs: { rxm: null, tm: null, clif: null },
+  programs: { rxm: null, tm: null, clif: null, asm: null },
   capped: { tm: false, rxm: false },
   declinedSpan: null,
   linkIndex: null,
-  first: { lambda: null, rxm: null, tm: null, clif: null },
+  first: { lambda: null, rxm: null, tm: null, clif: null, asm: null },
   lambdaTree: null,
 })
 
@@ -404,7 +439,7 @@ describe('SessionClient generation', () => {
     expect(p.sent).toEqual([])
 
     c.request(g2, 'fresh', 'binary')
-    expect(p.sent).toEqual([{ kind: 'compile', gen: g2, src: 'fresh', encoding: 'binary', clif: null }])
+    expect(p.sent).toEqual([{ kind: 'compile', gen: g2, src: 'fresh', encoding: 'binary', clif: null, asm: null }])
   })
 
   it('remembers the encoding posted for a generation', () => {

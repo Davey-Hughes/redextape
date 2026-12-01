@@ -1,11 +1,12 @@
-import { type ControlState, controlState } from './controls'
-import { History } from './history'
-import { LEGS } from './legs'
 // A TYPE-ONLY IMPORT, AND THE ONE DIRECTION THAT WOULD OTHERWISE BE A CYCLE — `pane-chrome.ts` already
 // imports `Binding`/`PaneOption` from here. `import type` is erased entirely at build time, so this
 // names a shape rather than creating a load-order relationship between the two modules; `SplitChoices`
 // is declared beside the control that reads it because it is that control's input, not the registry's
 // output — this module does not supply all of it, and a count of what it does would go stale on sight.
+import type { AsmCompiled } from './asm-view'
+import { type ControlState, controlState } from './controls'
+import { History } from './history'
+import { LEGS } from './legs'
 import type { SplitChoices } from './pane-chrome'
 import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd, RxmLeg } from './protocol'
 import { LOOKAHEAD_HIGH } from './protocol'
@@ -60,6 +61,10 @@ export type LegState<T> = {
    */
   clifHold?: ClifHold
   /**
+   * The asm leg's hold while an x86-64 `asm` listing switch replaces the recording its ring holds (`holdAsmLeg`).
+   */
+  asmHold?: AsmHold
+  /**
    * Whether `⏭`'s run goes on, the ring following its newest frame: set by `startRun` as it posts the `run`, and
    * cleared as `transport.ts` posts the `stop`, at a rewind, a reset or a hold, when a frames reply ends the leg
    * (`replies.ts`'s `pushFrames`) or a `clif-listing` says it has no listing, and when a link's run reaches its step
@@ -83,35 +88,23 @@ export type LegState<T> = {
   totalCapped: boolean
 }
 
+type SwitchHold<C, P> = {
+  linkStep?: number
+  readonly part?: P
+  landing?: { readonly gen: number; readonly epoch: number; readonly compiled: C }
+  readonly rewinding: boolean
+}
+
 /**
  * What the CLIF leg keeps on the page while a `clif` request replaces its recording (`holdClifLeg`): **ITS RING, END
  * AND LISTING STAY AS THEY ARE UNTIL THE NEW RECORDING'S FIRST FRAMES COME**, which `replies.ts` shows with the
  * listing that came for them, or until a listing that says the leg has none; and these, which the page goes on saying
  * or keeps until then. Every reset and rewind of the leg drops it whole.
  */
-export type ClifHold = {
-  /**
-   * The step a link's position was taking the leg to when a listing chosen dropped the position: **THE STEP LINE AND
-   * THE READOUT GO ON SAYING IT** until the new frames replace the line it was in, so neither moves before the view
-   * does. `LinkPositions` holds it no longer, so nothing seeks or runs the leg towards it.
-   */
-  linkStep?: number
-  /**
-   * The CLIF part of the result stored when the hold began, and that result's generation: a result of that generation
-   * that comes during the hold keeps it (`replies.ts`), so the readout neither loses nor changes its CLIF rows before
-   * the view changes. A result of another generation is a compile's, which the hold does not outlast.
-   */
-  readonly part?: { readonly gen: number; readonly clif: RxmLeg }
-  /** The listing a `clif-listing` gave for the hold's epoch, kept until that epoch's first frames show it with them. */
-  landing?: { readonly gen: number; readonly epoch: number; readonly compiled: ClifCompiled }
-  /**
-   * Whether a rewind had emptied the ring, its first frames not come, when the first hold began: **THE STEP LINE GOES
-   * ON SAYING THE LEG RECORDS FROM STEP 0** (`ControlState.rewinding`), as it did then, where a ring a compile emptied
-   * goes on reading not run. Kept, because the leg cannot tell the two apart once held: each hold raises the epoch a
-   * compile put to 0, and a recompile claimed during the hold leaves neither ring's frames the client's generation.
-   */
-  readonly rewinding: boolean
-}
+export type ClifHold = SwitchHold<ClifCompiled, { readonly gen: number; readonly clif: RxmLeg }>
+
+/** As `ClifHold`, for an x86-64 asm listing switch while the new Blink recording's first frames load. */
+export type AsmHold = SwitchHold<AsmCompiled, { readonly gen: number; readonly asm: RxmLeg }>
 
 /**
  * The legs one session owns — AT MOST ONE PER `Leg`. Which keys an entry's `legs` record has is what the session
@@ -243,7 +236,7 @@ export function resetLegs(
     if (leg === undefined) continue
     leg.hist.clear()
     leg.done = null
-    delete leg.clifHold
+    clearLegHold(leg)
     leg.playing = false
     leg.running = false
     delete leg.runAfterHold
@@ -255,6 +248,17 @@ export function resetLegs(
   }
 }
 
+/** Whether `leg` is currently held across a CLIF or asm listing switch. */
+export function isLegHeld(leg: LegState<unknown>): boolean {
+  return leg.clifHold !== undefined || leg.asmHold !== undefined
+}
+
+/** Drop any switch hold on `leg`. */
+export function clearLegHold(leg: LegState<unknown>): void {
+  delete leg.clifHold
+  delete leg.asmHold
+}
+
 /**
  * Take a leg back to step 0 for a rewind of its recording: a new epoch, so that frames from the recording it replaces
  * are dropped (`pushFrames`), and an empty ring with no end, which the leg's first frames under that epoch fill
@@ -264,7 +268,7 @@ export function rewindLeg(leg: LegState<unknown>): void {
   leg.epoch += 1
   leg.hist.clear()
   leg.done = null
-  delete leg.clifHold
+  clearLegHold(leg)
   leg.running = false
   delete leg.runAfterHold
 }
@@ -286,7 +290,7 @@ export function startRun(
   report: () => void,
   gen = leg.gen,
 ): boolean {
-  if (leg.clifHold !== undefined || client.awaitingRun || gen !== client.gen) return false
+  if (isLegHeld(leg) || client.awaitingRun || gen !== client.gen) return false
   leg.running = true
   leg.hist.follow(true)
   client.run(l, leg.epoch, to)
@@ -294,22 +298,38 @@ export function startRun(
   return true
 }
 
-/**
- * Raise the CLIF leg's epoch for a `clif` request that replaces the recording its ring holds, as `rewindLeg` does, but
- * keep the ring and its end (`ClifHold`): **A VIEW OF THE LEG GOES STRAIGHT FROM THE RECORDING REPLACED TO THE NEW
- * ONE'S FIRST FRAMES**, with no draw of an empty ring between them. Frames of the recording replaced are still dropped
- * by their epoch (`replies.ts`'s `pushFrames`). **A HOLD BEGUN DURING A HOLD KEEPS ITS LINK STEP AND ITS REWINDING**,
- * which the line it is in still says, and lets go of the listing that came for the epoch it replaces. **IT ENDS
- * `⏭`'S RUN**, as the `clif` request does in the worker, **AND KEEPS A `⏭` WAITING ON THE HOLD IT REPLACES**
- * (`LegState.runAfterHold`), which runs on the new recording.
- */
-export function holdClifLeg(leg: LegState<LegFrame['clif']>, part: ClifHold['part']): void {
+function beginHold(leg: LegState<unknown>, assign: (rewinding: boolean, linkStep: number | undefined) => void): void {
   const rewinding = legRewinding(leg)
   if (leg.running) leg.hist.follow(false)
   leg.running = false
   leg.epoch += 1
-  const linkStep = leg.clifHold?.linkStep
-  leg.clifHold = { ...(linkStep === undefined ? {} : { linkStep }), ...(part === undefined ? {} : { part }), rewinding }
+  assign(rewinding, leg.clifHold?.linkStep ?? leg.asmHold?.linkStep)
+}
+
+/**
+ * Raise the CLIF leg's epoch for a `clif` request that replaces the recording its ring holds, as `rewindLeg` does, but
+ * keep the ring and its end (`ClifHold`): **A VIEW OF THE LEG GOES STRAIGHT FROM THE RECORDING REPLACED TO THE NEW
+ * ONE'S FIRST FRAMES**, with no draw of an empty ring between them.
+ */
+export function holdClifLeg(leg: LegState<LegFrame['clif']>, part: ClifHold['part']): void {
+  beginHold(leg, (rewinding, linkStep) => {
+    leg.clifHold = {
+      ...(linkStep === undefined ? {} : { linkStep }),
+      ...(part === undefined ? {} : { part }),
+      rewinding,
+    }
+  })
+}
+
+/** Raise the asm leg's epoch and hold existing x86-64 frames across a listing switch until the new run's frames arrive. */
+export function holdAsmLeg(leg: LegState<LegFrame['asm']>, part: AsmHold['part']): void {
+  beginHold(leg, (rewinding, linkStep) => {
+    leg.asmHold = {
+      ...(linkStep === undefined ? {} : { linkStep }),
+      ...(part === undefined ? {} : { part }),
+      rewinding,
+    }
+  })
 }
 
 /**
@@ -317,7 +337,7 @@ export function holdClifLeg(leg: LegState<LegFrame['clif']>, part: ClifHold['par
  * an epoch above 0, which a compile's reset puts to 0, or while held what that said when the hold began.
  */
 function legRewinding(leg: LegState<unknown>): boolean {
-  return leg.clifHold?.rewinding ?? (leg.epoch > 0 && leg.hist.length === 0)
+  return leg.clifHold?.rewinding ?? leg.asmHold?.rewinding ?? (leg.epoch > 0 && leg.hist.length === 0)
 }
 
 /**
@@ -583,7 +603,7 @@ export function legControlState<K extends Leg>(
     done: leg.done,
     awaitingRun: reg.entryOf(binding.session).client.awaitingRun,
     playing: leg.playing,
-    pending: leg.pending ?? leg.clifHold?.linkStep ?? null,
+    pending: leg.pending ?? leg.clifHold?.linkStep ?? leg.asmHold?.linkStep ?? null,
     rewinding: legRewinding(leg),
     stepOwed: leg.hist.stepOwed,
     running: leg.running || leg.runAfterHold === true,

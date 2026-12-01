@@ -30,7 +30,13 @@ import type { CopyLeg, Leg } from './protocol'
  * the literal type it keeps has no key for the new leg, so one missing entry would be reported once per site
  * that only reads it.
  */
-export const LEG_NAME: Readonly<Record<Leg, string>> = { lambda: 'λ', rxm: 'rxm', tm: 'TM', clif: 'clif' }
+export const LEG_NAME: Readonly<Record<Leg, string>> = {
+  lambda: 'λ',
+  rxm: 'rxm',
+  tm: 'TM',
+  clif: 'clif',
+  asm: 'asm',
+}
 
 /**
  * Every leg, in the order the app lists them — the title-selector's groups (`SessionRegistry.pairs`) and the
@@ -53,7 +59,7 @@ export const LEGS: readonly Leg[] = Object.keys(LEG_NAME) as Leg[]
  * `LEGS` without CLIF, in `LEGS`' order: the legs a compile records at once (`protocol.ts`'s `CopyLeg`). **CLIF IS LAST
  * IN `LEGS`**, so a walk over these is a walk over `LEGS` that stops before it.
  */
-export const COPY_LEGS: readonly CopyLeg[] = LEGS.filter((leg): leg is CopyLeg => leg !== 'clif')
+export const COPY_LEGS: readonly CopyLeg[] = LEGS.filter((leg): leg is CopyLeg => leg !== 'clif' && leg !== 'asm')
 
 /**
  * A table with one entry per leg, each entry `value(leg)`.

@@ -45,8 +45,8 @@ function holdsTheFive(preset: (typeof PRESETS)[number], style: string): void {
   expect(document.documentElement.dataset.style, 'precondition: the style').toBe(style)
   expect(
     toggles().map((b) => b.dataset.shows),
-    'precondition: the five',
-  ).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif'])
+    'precondition: the six toggles',
+  ).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm'])
   const first = (toggles()[0] as HTMLButtonElement).getBoundingClientRect().top
   for (const b of toggles())
     expect(Math.abs(b.getBoundingClientRect().top - first), `the ${b.dataset.shows} toggle`).toBeLessThanOrEqual(1)

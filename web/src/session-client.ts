@@ -1,3 +1,4 @@
+import type { AsmConfig } from './asm-view'
 import type { HeadOf } from './head-report'
 import type { Leg, Listing, McTarget, RunReply, RunRequest } from './protocol'
 
@@ -27,7 +28,7 @@ export class SessionClient {
       // A `clif-load` HAS NO GENERATION TO MATCH: it says whether the worker holds `pkg-clif`, which outlives every
       // run. NOR IS IT A RUN'S ANSWER, so it ends no wait for one. An `mc-load` says the same of a machine code
       // package.
-      if (e.data.kind === 'clif-load' || e.data.kind === 'mc-load') {
+      if (e.data.kind === 'clif-load' || e.data.kind === 'mc-load' || e.data.kind === 'asm-load') {
         onReply(e.data)
         return
       }
@@ -98,14 +99,21 @@ export class SessionClient {
    * applies, and a future caller that posts without `schedule`'s clearTimeout discipline should not get
    * to skip the generation check because one call site makes it redundant.
    */
-  request(gen: number, src: string, encoding: string, width: number | null = null, clif: Listing | null = null): void {
+  request(
+    gen: number,
+    src: string,
+    encoding: string,
+    width: number | null = null,
+    clif: Listing | null = null,
+    asm: AsmConfig | null = null,
+  ): void {
     if (gen !== this.#gen) return
     this.#encodings.set(gen, encoding)
     // A `null` WIDTH IS AUTO, POSTED AS NO `width` KEY, NOT `width: undefined`: an auto request carries none.
     this.#port.postMessage(
       width === null
-        ? { kind: 'compile', gen, src, encoding, clif }
-        : { kind: 'compile', gen, src, encoding, width, clif },
+        ? { kind: 'compile', gen, src, encoding, clif, asm }
+        : { kind: 'compile', gen, src, encoding, width, clif, asm },
     )
   }
 
@@ -194,6 +202,17 @@ export class SessionClient {
   machineCode(target: McTarget, listing: Listing): void {
     if (this.#gen === 0) return
     this.#port.postMessage({ kind: 'mc', gen: this.#gen, target, listing })
+  }
+
+  /** Ask the worker to preload `target`'s asm package (plus Blink on `x86-64`) without building or running. */
+  asmLoad(target: McTarget): void {
+    this.#port.postMessage({ kind: 'asm-load', target })
+  }
+
+  /** Build or drop the live generation's asm listing/stepper for `config` under `epoch`; never before a build. */
+  asm(config: AsmConfig | null, epoch: number): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({ kind: 'asm', gen: this.#gen, epoch, config })
   }
 
   /** This client's generation — the one a `lambda-tree` request must carry to be answered. */

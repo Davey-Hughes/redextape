@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import type { AsmState } from '../../src/asm-view'
 import { LEGS, mapLegs } from '../../src/legs'
 import {
+  ASM_ABSENT,
+  asmCompileStatus,
+  asmFrameBytes,
   CLIF_ABSENT,
   clifCompileStatus,
   clifFrameBytes,
@@ -289,6 +293,62 @@ describe('clifCompileStatus', () => {
   })
 })
 
+describe('asmFrameBytes and asmCompileStatus', () => {
+  it('charges asm frames according to LEG_FRAME_BYTES.asm and stack/heap size', () => {
+    expect(LEG_FRAME_BYTES.asm).toBe(asmFrameBytes)
+    const empty = {
+      stack: [],
+      heap: { len: 0, cells: [], box_len: 0, boxes: [], result: null },
+    } as unknown as AsmState
+    expect(asmFrameBytes(empty)).toBe(FRAME_OVERHEAD_BYTES + 512)
+    const full = {
+      stack: [{ func: 0, label: 'f', returnOffset: 4, callerRbp: 0n }],
+      heap: {
+        len: 2,
+        cells: [
+          { cell: 1, head: { word: '1', tag: 'Value' }, tail: { word: '0', tag: 'Value' } },
+          { cell: 2, head: { word: '2', tag: 'Value' }, tail: { word: '1', tag: 'List' } },
+        ],
+        box_len: 1,
+        boxes: [{ handle: 1, content: { word: '3', tag: 'Value' } }],
+        result: { shown: [2, 1], len: 2 },
+      },
+    } as unknown as AsmState
+    expect(asmFrameBytes(full)).toBe(FRAME_OVERHEAD_BYTES + 512 + (1 * 2 + 2 * 2 + 1 + 2) * 64)
+  })
+
+  it('marks asmCompileStatus available only for clif + x86-64 when rxm is available', () => {
+    const ok: RxmStatus = { available: true, reason: '', run: 'Ended', cap: null, total_steps: 4 }
+    const dec: RxmStatus = { available: false, reason: 'too deep', run: null, cap: null, total_steps: null }
+    const none = { run: null, cap: null, total_steps: null }
+    expect(asmCompileStatus(ok, { emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toEqual({
+      available: true,
+      reason: '',
+      ...none,
+    })
+    expect(asmCompileStatus(ok, { emitter: 'clif', target: 'arm64', listing: 'as-built' })).toEqual({
+      available: false,
+      reason: '',
+      ...none,
+    })
+    expect(asmCompileStatus(ok, { emitter: 'llvm', target: 'x86-64', listing: 'as-built' })).toEqual({
+      available: false,
+      reason: '',
+      ...none,
+    })
+    expect(asmCompileStatus(ok, null)).toEqual({ available: false, reason: '', ...none })
+    expect(asmCompileStatus(dec, { emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toEqual({
+      available: false,
+      reason: 'too deep',
+      ...none,
+    })
+    expect(ASM_ABSENT).toEqual({
+      status: { available: false, reason: '', run: null, cap: null, total_steps: null },
+      value: null,
+    })
+  })
+})
+
 describe('rxmRecordEnd', () => {
   it('ends a halt or a fault, and names each full cap, and calls only the step cap capped', () => {
     expect(rxmRecordEnd({ run: 'Ended', cap: null })).toBe('ended')
@@ -336,7 +396,13 @@ const tmLeg = (value: Decoded | null): TmLeg => ({
   value,
 })
 const TWO: Decoded = { Value: { text: '2' } }
-const legs = (l: LambdaLeg, r: RxmLeg, t: TmLeg): ResultLegs => ({ lambda: l, rxm: r, tm: t, clif: CLIF_ABSENT })
+const legs = (l: LambdaLeg, r: RxmLeg, t: TmLeg): ResultLegs => ({
+  lambda: l,
+  rxm: r,
+  tm: t,
+  clif: CLIF_ABSENT,
+  asm: ASM_ABSENT,
+})
 
 describe('mapLegs', () => {
   it('builds one entry per leg, in `LEGS` order, calling `value` once for each', () => {
@@ -393,17 +459,17 @@ describe('keepDecided', () => {
  * across the rewind (spec §5.2).
  */
 describe('keepInFlight', () => {
-  const none = { lambda: false, rxm: false, tm: false, clif: false }
-  const all = { lambda: true, rxm: true, tm: true, clif: true }
+  const none = { lambda: false, rxm: false, tm: false, clif: false, asm: false }
+  const all = { lambda: true, rxm: true, tm: true, clif: true, asm: true }
 
   it('reads a leg with no part held as it stands, recording or not', () => {
     const next = legs(lambda('Unfinished', 5), rxm('Unfinished'), tmLeg('Unfinished'))
-    expect(keepInFlight({ lambda: null, rxm: null, tm: null, clif: null }, next, all)).toEqual(next)
+    expect(keepInFlight({ lambda: null, rxm: null, tm: null, clif: null, asm: null }, next, all)).toEqual(next)
   })
 
   it('keeps a part held for one leg alone while it records, as a rewind before the first result holds one', () => {
     const next = legs(lambda('Unfinished', 256), rxm(TWO), tmLeg('Unfinished'))
-    const held: HeldLegs = { lambda: lambda('Unfinished', 1846), rxm: null, tm: null, clif: null }
+    const held: HeldLegs = { lambda: lambda('Unfinished', 1846), rxm: null, tm: null, clif: null, asm: null }
     expect(keepInFlight(held, next, all)).toEqual(legs(lambda('Unfinished', 1846), rxm(TWO), tmLeg('Unfinished')))
     expect(keepInFlight(held, next, none)).toEqual(next)
   })
@@ -411,7 +477,7 @@ describe('keepInFlight', () => {
   it('keeps the posted part of each leg still recording, whatever either value is, and takes the rest new', () => {
     const prev = legs(lambda('Unfinished', 900), rxm('Unfinished'), tmLeg('Unfinished'))
     const next = legs(lambda('Unfinished', 256), rxm(TWO), tmLeg(TWO))
-    expect(keepInFlight(prev, next, { lambda: true, rxm: true, tm: false, clif: false })).toEqual(
+    expect(keepInFlight(prev, next, { lambda: true, rxm: true, tm: false, clif: false, asm: false })).toEqual(
       legs(lambda('Unfinished', 900), rxm('Unfinished'), tmLeg(TWO)),
     )
     expect(keepInFlight(prev, next, none)).toEqual(next)

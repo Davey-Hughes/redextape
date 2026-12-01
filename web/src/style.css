@@ -1104,7 +1104,8 @@ button.view-title[aria-expanded="true"] {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 /* A choice that cannot be made now: dimmed, and its reason is its tooltip (`radioGroup`, umbrella rule 4). */
-.diagram-mode:disabled {
+.diagram-mode:disabled,
+.clif-listing-choice:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -1467,7 +1468,9 @@ button.view-title[aria-expanded="true"] {
    settings in force the same way, so each is drawn checked with the same cue. */
 .view-menu-choice[aria-checked="true"],
 .expand-all[aria-checked="true"],
-.clif-compact[aria-checked="true"] {
+.clif-compact[aria-checked="true"],
+.clif-bytes[aria-checked="true"],
+.asm-bytes[aria-checked="true"] {
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
 }
@@ -1688,7 +1691,8 @@ button.view-title[aria-expanded="true"] {
    full height of its rows and every draw renders every row — but by the view, which the layout sizes. */
 .state-table,
 .rxm-listing,
-.clif-listing {
+.clif-listing,
+.asm-listing {
   overflow-y: auto;
   font-family: var(--font-mono);
   font-size: var(--step--2);
@@ -1696,13 +1700,15 @@ button.view-title[aria-expanded="true"] {
 
 .state-spacer,
 .rxm-spacer,
-.clif-spacer {
+.clif-spacer,
+.asm-spacer {
   position: relative;
 }
 
 .state-rows,
 .rxm-rows,
-.clif-rows {
+.clif-rows,
+.asm-rows {
   position: absolute;
   inset-inline: 0;
   top: 0;
@@ -1711,11 +1717,12 @@ button.view-title[aria-expanded="true"] {
 
 /* MUST equal ROW_HEIGHT in state-table.ts. virtual-list.ts's offset arithmetic assumes it exactly, and
    a mismatch drifts the rows out from under the scrollbar without any test noticing. `tm-pane.ts`
-   re-exports the constant; it does not define it. The rxm and CLIF listings' rows are the same grid's
+   re-exports the constant; it does not define it. The rxm, CLIF and asm listings' rows are the same grid's
    (`virtual-grid.ts`), so the same height and the same marks. */
 .state-row,
 .rxm-row,
-.clif-row {
+.clif-row,
+.asm-row {
   height: 24px;
   line-height: 24px;
   padding-inline: 0.5rem;
@@ -1736,21 +1743,24 @@ button.view-title[aria-expanded="true"] {
 /* A row's one grid cell holds its text, so the text's clipping lives here and not on the row. */
 .state-cell,
 .rxm-cell,
-.clif-cell {
+.clif-cell,
+.asm-cell {
   white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .state-table:focus-visible .state-row.is-active,
 .rxm-listing:focus-visible .rxm-row.is-active,
-.clif-listing:focus-visible .clif-row.is-active {
+.clif-listing:focus-visible .clif-row.is-active,
+.asm-listing:focus-visible .asm-row.is-active {
   --row-active: 0 0 0 2px var(--focus-ring);
 }
 /* A mark's words for a screen reader — "fires next" — as generated content, so they are read and are not the
    row's text; clipped away, so they are not seen. The λ view's marks do the same (`.term [data-marks]`). */
 .state-cell[data-marks]::before,
 .rxm-cell[data-marks]::before,
-.clif-cell[data-marks]::before {
+.clif-cell[data-marks]::before,
+.asm-cell[data-marks]::before {
   content: attr(data-marks);
   position: absolute;
   width: 1px;
@@ -1781,7 +1791,8 @@ button.view-title[aria-expanded="true"] {
    after it, are the ones that win. */
 .state-row.is-linked,
 .rxm-row.is-linked,
-.clif-row.is-linked {
+.clif-row.is-linked,
+.asm-row.is-linked {
   background: var(--link-bg);
   border-inline-start-style: dashed;
   border-inline-start-color: var(--link-edge);
@@ -1802,14 +1813,16 @@ button.view-title[aria-expanded="true"] {
    ITS CUE IS THE BOTTOM EDGE, composed through `--row-edge` so it survives beside the current row's bar. */
 .state-row.is-focus,
 .rxm-row.is-focus,
-.clif-row.is-focus {
+.clif-row.is-focus,
+.asm-row.is-focus {
   background: color-mix(in oklab, var(--tok-operator) 22%, var(--bg));
   --row-edge: 0 -2px 0 var(--tok-operator);
 }
 
 .state-row,
 .rxm-row,
-.clif-row {
+.clif-row,
+.asm-row {
   cursor: pointer;
 }
 
@@ -2877,7 +2890,8 @@ main {
    panel is closed — `panel.ts` hides a closed panel's body — and the state diagram's body would too.
    `hidden.test.ts` looks for the whole class across the app. */
 .outline[hidden],
-.state-diagram[hidden] {
+.state-diagram[hidden],
+.rxm-machine[hidden] {
   display: none;
 }
 
@@ -2886,28 +2900,38 @@ main {
    `.machine-stack` and `.machine-heap`, by the view's width (`machine-row.ts`, the machine panels row design §5): the
    heap's with one share, the call stack's with a part of the row's (the after-the-try design's G1). A closed panel
    keeps only its header's height, and each body keeps a floor (below). A region takes no share of its own while
-   every panel in it is closed. The CLIF view's listing, values, call stack and heap share its height by the same
-   rules. */
+   every panel in it is closed. The CLIF and asm views share height by the same rules. */
 .pane[data-kind="rxm"],
-.pane[data-kind="clif"] {
+.pane[data-kind="clif"],
+.pane[data-kind="asm"] {
   display: flex;
   flex-direction: column;
 }
 .rxm-pane,
-.clif-pane {
+.clif-pane,
+.asm-pane {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
 }
 .rxm-pane > *,
-.clif-pane > * {
+.clif-pane > *,
+.asm-pane > * {
   flex: none;
+}
+/* Header picker groups in `AsmPane` wrap cleanly on narrow panes without overflowing the actions bar. */
+.asm-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
 }
 /* THE CALL STACK'S AND THE HEAP'S REGIONS ARE `hidden` WHILE THEIR PANELS ARE IN THE ROW: a `display` here would
    outrank the browser's `[hidden]` and show them (`hidden.test.ts`), so each is guarded. */
 .rxm-pane > .panel[data-panel="listing"][data-open="true"],
 .clif-pane > .panel[data-panel="listing"][data-open="true"],
 .clif-pane > .panel[data-panel="code"][data-open="true"],
+.asm-pane > .panel[data-panel="listing"][data-open="true"],
 .machine-stack:not([hidden]):has(> .panel[data-open="true"]),
 .machine-stack > .panel[data-open="true"],
 .machine-heap:not([hidden]):has(> .panel[data-open="true"]),
@@ -2926,7 +2950,11 @@ main {
 .clif-pane > .panel[data-panel="code"][data-open="true"],
 .clif-pane > .rxm-machine:has(> .panel[data-open="true"]),
 .clif-pane > .machine-stack:has(> .panel[data-open="true"]),
-.clif-pane > .machine-heap:has(> .panel[data-open="true"]) {
+.clif-pane > .machine-heap:has(> .panel[data-open="true"]),
+.asm-pane > .panel[data-panel="listing"][data-open="true"],
+.asm-pane > .rxm-machine:has(> .panel[data-open="true"]),
+.asm-pane > .machine-stack:has(> .panel[data-open="true"]),
+.asm-pane > .machine-heap:has(> .panel[data-open="true"]) {
   flex: var(--share, 1) 1 0;
 }
 .machine-stack > .panel[data-open="true"],
@@ -2935,7 +2963,7 @@ main {
 }
 /* THE ROW NEVER WRAPS: `machine-row.ts` chooses which panels it holds from the view's width. A wrapped line of closed
    panels would take its line's part of the row's height, an empty gap under its headers (design §5.2). */
-.rxm-machine {
+.rxm-machine:not([hidden]) {
   display: flex;
   align-items: stretch;
   column-gap: var(--space-2);
@@ -2965,7 +2993,8 @@ main {
   align-self: flex-start;
 }
 .rxm-pane > .panel[data-open="true"] > .rxm-listing,
-.clif-pane > .panel[data-open="true"] > .clif-listing {
+.clif-pane > .panel[data-open="true"] > .clif-listing,
+.asm-pane > .panel[data-open="true"] > .asm-listing {
   flex: 1 1 0;
   min-height: calc(5 * 24px);
 }
@@ -3051,11 +3080,13 @@ main {
 }
 /* A CLIF ROW THAT SHOWS NO INSTRUCTION, as Cranelift prints it, dimmed as the rxm view's labels are; the two that head
    what follows them, a function's and a block's, bold. */
-.clif-row.is-label {
+.clif-row.is-label,
+.asm-row.is-label {
   color: var(--fg-dim);
 }
 .clif-cell.is-function,
-.clif-cell.is-block {
+.clif-cell.is-block,
+.asm-cell.is-function {
   font-weight: 600;
 }
 /* THE MACHINE CODE PANEL'S ROWS: an offset and the bytes, dimmed as the pc column is, before the instruction, and the
@@ -3160,15 +3191,24 @@ main {
 /* WHAT A CLIF VIEW'S LISTING, OR ITS MACHINE CODE PANEL, SAYS WHILE IT HAS NONE, at the top of its body: words, so in
    the page's face. */
 .clif-notice,
-.mc-notice {
+.mc-notice,
+.asm-notice {
   margin: 0;
   padding: var(--space-2) 0.5rem;
   font-family: var(--font-ui);
 }
+/* Asm notices sit outside `.asm-listing` inside the panel's flex column, so keep their natural height. */
+.asm-notice {
+  flex: none;
+}
+.asm-notice.is-error {
+  color: var(--error);
+}
 /* THE INSTRUCTION ABOUT TO RUN: the rule table's current-row bar and next-rule outline together, since for rxm the
    two are one row. Its words, "runs next", are the cell's generated content. */
 .rxm-row.is-next,
-.clif-row.is-next {
+.clif-row.is-next,
+.asm-row.is-next {
   background: color-mix(in oklab, var(--accent) 24%, var(--bg));
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -3279,6 +3319,64 @@ main {
   min-width: var(--ret-room, 0);
   text-indent: 0;
 }
+.asm-pane .rxm-ret {
+  display: inline-block;
+  min-width: var(--ret-room, 0);
+  text-indent: 0;
+}
+/* CPU flags strip and atomic redextape-native-rt call badge at the bottom of AsmPane's registers panel. */
+.asm-reg-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-1);
+  padding: var(--space-1) 0 var(--space-1);
+  border-top: 1px solid var(--rule);
+}
+.asm-flags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.asm-flags-label {
+  min-width: 4ch;
+  padding-inline-start: 0.25rem;
+  color: var(--fg-dim);
+}
+.asm-flag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35ch;
+  padding: 0 0.35rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  color: var(--fg-dim);
+  line-height: 1.45;
+}
+.asm-flag-val {
+  font-variant-numeric: tabular-nums;
+}
+.asm-flag.is-set {
+  background: var(--bg-raised);
+  border-color: var(--fg-dim);
+  color: var(--fg);
+  font-weight: 600;
+}
+.asm-flag.is-changed {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.asm-rt-note {
+  margin-inline-start: auto;
+  padding: 0 0.35rem;
+  border: 1px dashed var(--rule);
+  border-radius: var(--radius);
+  color: var(--fg);
+  line-height: 1.45;
+  cursor: help;
+}
 /* EVERY HEAP LINE IS PADDED, LIT OR NOT: a list result's box draws its side edges on the line's own edges, and the
    padding keeps them off the first and last glyph. Padding the lit lines alone would move their text at the step that
    lights them. The start's padding holds the indent of the lines a long one goes on to as well.
@@ -3350,6 +3448,12 @@ main {
 .panel-boundary + .machine-heap,
 .panel-boundary + .machine-stack[hidden] + .machine-heap {
   margin-block-start: 0;
+}
+
+.pane[data-kind="asm"] .asm-pane[data-non-exec] > .rxm-machine,
+.pane[data-kind="asm"] .asm-pane[data-non-exec] > .machine-stack,
+.pane[data-kind="asm"] .asm-pane[data-non-exec] > .machine-heap {
+  display: none;
 }
 
 /* THE SOURCE VIEW IS A COLUMN OF TWO REGIONS (the view layouts spec §11.1): the outline over the editor. The editor

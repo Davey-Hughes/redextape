@@ -45,7 +45,9 @@ describe('SessionPool', () => {
     const source = pool.bind('source', () => {})
     pool.bind('second', () => {})
     source.request(source.supersede(), 'let x = 1; x', 'unary')
-    expect(ports[0]?.sent).toEqual([{ kind: 'compile', gen: 1, src: 'let x = 1; x', encoding: 'unary', clif: null }])
+    expect(ports[0]?.sent).toEqual([
+      { kind: 'compile', gen: 1, src: 'let x = 1; x', encoding: 'unary', clif: null, asm: null },
+    ])
     expect(ports[1]?.sent).toEqual([])
   })
 
@@ -77,8 +79,22 @@ describe('SessionPool', () => {
     expect(second.supersede()).toBe(1)
     source.request(1, 'a', 'unary')
     second.request(1, 'b', 'unary')
-    expect(ports[0]?.sent.at(-1)).toEqual({ kind: 'compile', gen: 1, src: 'a', encoding: 'unary', clif: null })
-    expect(ports[1]?.sent.at(-1)).toEqual({ kind: 'compile', gen: 1, src: 'b', encoding: 'unary', clif: null })
+    expect(ports[0]?.sent.at(-1)).toEqual({
+      kind: 'compile',
+      gen: 1,
+      src: 'a',
+      encoding: 'unary',
+      clif: null,
+      asm: null,
+    })
+    expect(ports[1]?.sent.at(-1)).toEqual({
+      kind: 'compile',
+      gen: 1,
+      src: 'b',
+      encoding: 'unary',
+      clif: null,
+      asm: null,
+    })
   })
 
   // A `SessionClient` takes exactly one `onReply` at construction, so a second bind cannot be

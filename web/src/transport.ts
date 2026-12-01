@@ -6,7 +6,15 @@ import type { PaneEvents } from './pane-chrome'
 import { createPlayer } from './player'
 import type { Leg, LegFrame } from './protocol'
 import type { SessionClient } from './session-client'
-import { type Binding, type LegState, type PaneSlot, rewindLeg, type SessionRegistry, startRun } from './sessions'
+import {
+  type Binding,
+  isLegHeld,
+  type LegState,
+  type PaneSlot,
+  rewindLeg,
+  type SessionRegistry,
+  startRun,
+} from './sessions'
 import type { Speed } from './workspace'
 
 /**
@@ -40,6 +48,9 @@ export function createTransport(deps: {
   clifListing?: NonNullable<PaneEvents['clifListing']>
   /** The page's machine code, handed to every view as `clifLoad` is, for a CLIF view's machine code panel. */
   machineCode?: NonNullable<PaneEvents['machineCode']>
+  asmConfig?: NonNullable<PaneEvents['asmConfig']>
+  asmIntent?: NonNullable<PaneEvents['asmIntent']>
+  asmRetry?: NonNullable<PaneEvents['asmRetry']>
   linkWiring: () => LinkWiring
   /** Post the program's heads at once (`head-report.ts`'s `now`), which a run's start does (`startRun`). */
   heads: () => void
@@ -142,6 +153,9 @@ export function createTransport(deps: {
     ...(deps.clifLoad !== undefined ? { clifLoad: deps.clifLoad } : {}),
     ...(deps.clifListing !== undefined ? { clifListing: deps.clifListing } : {}),
     ...(deps.machineCode !== undefined ? { machineCode: deps.machineCode } : {}),
+    ...(deps.asmConfig !== undefined ? { asmConfig: deps.asmConfig } : {}),
+    ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
+    ...(deps.asmRetry !== undefined ? { asmRetry: deps.asmRetry } : {}),
     legReason: () => slot.resolve(sessions).status.reason,
     back: () => {
       const leg = taken(slot)
@@ -162,7 +176,7 @@ export function createTransport(deps: {
       // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
       // `▶` waits through the hold as `⏭` does; the hold's first frames empty the ring and drop it.
       if (!leg.hist.forward()) {
-        const asks = leg.clifHold === undefined && canRecordFurther(leg.done, client.awaitingRun)
+        const asks = !isLegHeld(leg) && canRecordFurther(leg.done, client.awaitingRun)
         if (asks) client.extend(slot.binding.leg, leg.epoch)
         if (leg.done === null || asks) {
           leg.hist.follow(false)
@@ -180,7 +194,7 @@ export function createTransport(deps: {
       const { client } = sessions.entryOf(slot.binding.session)
       pause(leg)
       if (leg.running || leg.runAfterHold) endRun(leg, slot.binding.leg, client)
-      else if (leg.clifHold !== undefined) leg.runAfterHold = true
+      else if (isLegHeld(leg)) leg.runAfterHold = true
       else if (!(leg.done === null && startRun(leg, slot.binding.leg, client, null, deps.heads)))
         leg.hist.seek(leg.hist.length - 1)
       draw()
@@ -208,11 +222,9 @@ export function createTransport(deps: {
     restart: () => {
       const leg = taken(slot)
       const { client } = sessions.entryOf(slot.binding.session)
-      // **NOT ON A HELD RING** (`ClifHold`), nor `extend` or a frontier `▶` there: its frames are of a recording a CLIF
-      // request replaced, and its end is that recording's. A rewind's epoch would drop the listing the request is
-      // answered with, and a request under the new epoch would act on the listing chosen for a gesture on the other.
-      // A `⏭` RUN ENDS EITHER WAY (spec §6): a rewind ends it in the worker, and a seek posts a `stop` first.
-      if (leg.hist.evicted && leg.gen === client.gen && leg.clifHold === undefined) {
+      // **NOT ON A HELD RING** (`ClifHold` / `AsmHold`), nor `extend` or a frontier `▶` there: its frames are of a
+      // recording a switch replaced.
+      if (leg.hist.evicted && leg.gen === client.gen && !isLegHeld(leg)) {
         rewindLeg(leg)
         client.rewind(slot.binding.leg, leg.epoch)
       } else {
@@ -222,9 +234,9 @@ export function createTransport(deps: {
       draw()
     },
     extend: () => {
-      const { epoch, clifHold } = taken(slot)
+      const leg = taken(slot)
       // NOT ON A HELD RING, as `restart` says.
-      if (clifHold === undefined) sessions.entryOf(slot.binding.session).client.extend(slot.binding.leg, epoch)
+      if (!isLegHeld(leg)) sessions.entryOf(slot.binding.session).client.extend(slot.binding.leg, leg.epoch)
     },
     // THE SELECTOR'S PICK, ON THE SESSION AXIS. `PaneSlot.rebind` writes the session and nothing else —
     // the leg is fixed by `K` and has no writer anywhere in the app, which is what keeps `Binding<K>`'s

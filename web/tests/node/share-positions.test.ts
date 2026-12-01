@@ -36,7 +36,7 @@ beforeEach(() => {
     total: null,
     totalCapped: false,
   })
-  legs = { lambda: leg(), rxm: leg(), tm: leg(), clif: leg() }
+  legs = { lambda: leg(), rxm: leg(), tm: leg(), clif: leg(), asm: leg() }
   awaiting = false
   run = vi.fn((l: Leg) => {
     legs[l].running = true
@@ -57,6 +57,7 @@ const compiled = (declined: readonly Leg[] = [], gen = GEN): RunReply =>
       rxm: { available: !declined.includes('rxm'), reason: '' },
       tm: { available: !declined.includes('tm'), reason: '' },
       clif: { available: !declined.includes('clif'), reason: '' },
+      asm: { available: !declined.includes('asm'), reason: '' },
     },
     capped: { tm: false, rxm: false },
   }) as unknown as RunReply
@@ -202,8 +203,8 @@ describe('LinkPositions', () => {
    * **THE NEXT LEG RUNS WHEN THE ONE BEFORE IT REACHES ITS STEP**, which posts no `result`, as well as at a `result`.
    * The CLIF pass records after the run's `result` and posts one of its own, which comes here while λ runs.
    */
-  it('runs one leg at a time, λ, rxm, TM, clif', () => {
-    positions.hold(GEN, { lambda: 7, rxm: 7, tm: 7, clif: 7 })
+  it('runs one leg at a time, λ, rxm, TM, clif, asm', () => {
+    positions.hold(GEN, { lambda: 7, rxm: 7, tm: 7, clif: 7, asm: 7 })
     positions.onReply(compiled())
     record('lambda', 0, 4, null)
     record('rxm', 0, 4, null)
@@ -211,6 +212,7 @@ describe('LinkPositions', () => {
     result()
     expect(run.mock.calls).toEqual([['lambda', 7]])
     record('clif', 0, 4, null)
+    record('asm', 0, 4, null)
     result()
     expect(run.mock.calls, "at the CLIF pass's result, while λ runs").toEqual([['lambda', 7]])
     record('lambda', 5, 7, null)
@@ -232,8 +234,40 @@ describe('LinkPositions', () => {
       ['clif', 7],
     ])
     record('clif', 5, 7, null)
-    expect(legs.clif.hist.currentStep).toBe(7)
-    expect(legs.clif.running).toBe(false)
+    expect(run.mock.calls).toEqual([
+      ['lambda', 7],
+      ['rxm', 7],
+      ['tm', 7],
+      ['clif', 7],
+      ['asm', 7],
+    ])
+    record('asm', 5, 7, null)
+    expect(legs.asm.hist.currentStep).toBe(7)
+    expect(legs.asm.running).toBe(false)
+  })
+
+  it('drops an asm position when asm-listing is not executable (arm64 or declined)', () => {
+    positions.hold(GEN, { asm: 12 })
+    positions.onReply(compiled())
+    expect(legs.asm.pending).toBe(12)
+    positions.onReply({
+      kind: 'asm-listing',
+      gen: GEN,
+      epoch: 1,
+      listing: null,
+      executable: false,
+    } as unknown as RunReply)
+    expect(legs.asm.pending, 'another epoch').toBe(12)
+    positions.onReply({
+      kind: 'asm-listing',
+      gen: GEN,
+      epoch: 0,
+      listing: null,
+      executable: false,
+    } as unknown as RunReply)
+    expect(legs.asm.pending).toBeUndefined()
+    result()
+    expect(run).not.toHaveBeenCalled()
   })
 
   /**

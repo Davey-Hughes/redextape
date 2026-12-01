@@ -85,10 +85,10 @@ const placedAs = (was: ReturnType<typeof everyPlace>, gesture: string): void => 
  * editor at `CARET`.
  */
 async function start(): Promise<void> {
-  // EVERY TOGGLE BUT CLIF'S PRESSED, AND CLIF'S NOT: a case that fails between showing the CLIF view and hiding it
-  // again leaves it shown.
+  // EVERY TOGGLE BUT CLIF'S AND ASM'S PRESSED: a case that fails between showing either and hiding it again leaves it shown.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))
-    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif')) b.click()
+    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif' || b.dataset.shows === 'asm'))
+      b.click()
   // THE FIRST LOAD'S ARRANGEMENT, PUT BACK WHERE A CASE LEFT THE VIEWS IN OTHER PLACES: a move case that fails between
   // its move and the move back leaves them so, and the toggles above cannot undo it, since all four come back as they
   // were left (the view layouts spec §4.5).

@@ -79,6 +79,7 @@ const compile = (src: string, gen = 1, encoding = 'unary'): RunRequest => ({
   src,
   encoding,
   clif: null,
+  asm: null,
 })
 
 describe('session-worker', () => {
@@ -210,6 +211,7 @@ describe('session-worker', () => {
       src: 'let x = 40; x + 2',
       encoding: 'nonsense',
       clif: null,
+      asm: null,
     })
     worker.terminate()
     const err = replies.find((r) => r.kind === 'worker-error')
@@ -350,9 +352,10 @@ describe('session-worker recording', () => {
       src: 'fn sum(n) { if n == 0 { 0 } else { n + sum(n - 1) } } sum(20)',
       encoding: 'unary',
       clif: null,
+      asm: null,
     })
     await gen1Recording
-    worker.postMessage({ kind: 'compile', gen: 2, src: 'let x = 40; x + 2', encoding: 'unary', clif: null })
+    worker.postMessage({ kind: 'compile', gen: 2, src: 'let x = 40; x + 2', encoding: 'unary', clif: null, asm: null })
     await done
     worker.terminate()
     // Generation 2 completed, so nothing from generation 1 may arrive after it — a stale reply here

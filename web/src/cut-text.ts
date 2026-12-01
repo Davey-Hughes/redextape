@@ -11,6 +11,7 @@ export const CUT_TEXT_SELECTORS: readonly string[] = [
   '.state-cell',
   '.rxm-cell',
   '.clif-cell',
+  '.asm-cell',
   '.program-text',
   '.machine-panel .panel-name',
   '.panel[data-panel="code"] .panel-name',

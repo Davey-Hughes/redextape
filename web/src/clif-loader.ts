@@ -4,6 +4,8 @@
  * **HERE AND NOT IN `session-worker.ts`**, for the reason `streams.ts`'s module doc gives: the coverage gate cannot
  * see the worker. The `import()` itself stays there, a literal specifier, since the licence scan reads it.
  */
+import type { McExecutable } from '../bindings/McExecutable'
+import type { NativeRuntimeLike } from './asm-exec'
 import type { Listing } from './protocol'
 import type { ClifListing, ClifState, ClifStatus, ClifWindow, Decoded, McListing } from './types'
 
@@ -31,6 +33,12 @@ export type ClifModule = { readonly ClifSession: new (input: unknown, listing: L
  * sentence, a string, and traps as an `Error`.
  */
 export type McModule = { readonly machineCode: (input: unknown, listing: Listing) => McListing }
+
+/** What the worker uses of `pkg-mc-x86-64` beyond `McModule`: executable ELF payloads and `NativeRuntime`. */
+export type McX86Module = McModule & {
+  readonly machineCodeExecutable: (input: unknown, listing: Listing) => McExecutable
+  readonly NativeRuntime: new (input: unknown, safeDepth: number) => NativeRuntimeLike
+}
 
 /**
  * One load at a time, kept once it succeeds; a failure is forgotten, so the next call loads again.

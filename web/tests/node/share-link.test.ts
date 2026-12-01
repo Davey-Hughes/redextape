@@ -89,6 +89,8 @@ describe('encodeLink and decodeLink', () => {
       encoding: payload.encoding,
       width: payload.width,
       listing: payload.listing ?? 'as-built',
+      asmTarget: payload.asmTarget ?? 'x86-64',
+      asmListing: payload.asmListing ?? 'as-built',
       workspace: parseWorkspace(payload.workspace),
       positions: payload.positions,
     })
@@ -150,6 +152,17 @@ describe('encodeLink and decodeLink', () => {
         '"workspace":"{}","positions":{"clif":3}}',
     )
   })
+
+  it('writes default asmTarget and asmListing with no keys, and encodes arm64 and optimised when set', async () => {
+    const payload = { program: 'let x = 40; x + 2', encoding: 'binary', workspace: '{}', positions: { asm: 5 } }
+    expect(await inflatedOf(await encodeLink(payload))).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"asm":5}}',
+    )
+    expect(await inflatedOf(await encodeLink({ ...payload, asmTarget: 'arm64', asmListing: 'optimised' }))).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","asmTarget":"arm64","asmListing":"optimised",' +
+        '"workspace":"{}","positions":{"asm":5}}',
+    )
+  })
 })
 
 /**
@@ -174,6 +187,8 @@ describe('the frozen format of a version 1 link', () => {
       width: null,
       // WRITTEN BEFORE A LINK COULD CARRY A LISTING, SO IT CARRIES NONE, AND OPENS AS BUILT.
       listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
       workspace: {
         tree: {
           kind: 'split',
@@ -210,6 +225,7 @@ describe('the frozen format of a version 1 link', () => {
         tmDisplay: {},
         // WRITTEN BEFORE A CLIF VIEW HAD A LAYOUT TO STORE, SO IT CARRIES NONE, AND READS AS NONE STORED.
         clifDisplay: {},
+        asmDisplay: {},
         // WRITTEN BEFORE THE VIEW LAYOUTS, SO IT CARRIES NONE, AND READS AS REMEMBERING NOTHING: its four views are
         // the arrangement on screen, as they were.
         arrangements: {},
@@ -282,6 +298,8 @@ describe('a link that opens the program alone', () => {
     encoding,
     width: null,
     listing: 'as-built',
+    asmTarget: 'x86-64',
+    asmListing: 'as-built',
   })
 
   it('opens the program alone, under its encoding, for a version other than 1', async () => {
@@ -376,6 +394,8 @@ describe('a link carrying a width', () => {
       encoding: 'binary',
       width: null,
       listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
     })
   })
 })
@@ -423,9 +443,49 @@ describe('a link carrying a listing', () => {
   })
 
   it('opens the program alone in its listing, or as built for one it does not know', async () => {
-    const alone = { kind: 'program', program: 'let x = 40; x + 2', encoding: 'binary', width: null }
+    const alone = {
+      kind: 'program',
+      program: 'let x = 40; x + 2',
+      encoding: 'binary',
+      width: null,
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
+    }
     expect(await opened({ version: 2, listing: 'optimised' })).toEqual({ ...alone, listing: 'optimised' })
     expect(await opened({ version: 2, listing: 'sideways' })).toEqual({ ...alone, listing: 'as-built' })
+  })
+})
+
+describe('a link carrying asm target and listing', () => {
+  const whole = { kind: 'whole', program: 'let x = 40; x + 2', encoding: 'binary', width: null }
+  const positions = { asm: 12, rxm: 4 }
+  const opened = (fields: Record<string, unknown>) =>
+    decodeLink(payloadLink({ positions, ...fields }), ENCODINGS, WIDTHS)
+  const positionsOf = (link: OpenedLink) => (link.kind === 'whole' ? link.positions : null)
+
+  it('round-trips x86-64 optimised and defaults with positions.asm kept', async () => {
+    const opt = await opened({ asmListing: 'optimised' })
+    expect(opt).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimised' })
+    expect(positionsOf(opt)).toEqual(positions)
+    const def = await opened({})
+    expect(def).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'as-built' })
+    expect(positionsOf(def)).toEqual(positions)
+  })
+
+  it('strips positions.asm on arm64 and keeps arm64 and other positions whole', async () => {
+    const link = await opened({ asmTarget: 'arm64', asmListing: 'optimised' })
+    expect(link).toMatchObject({ ...whole, asmTarget: 'arm64', asmListing: 'optimised' })
+    expect(positionsOf(link)).toEqual({ rxm: 4 })
+  })
+
+  it('strips positions.asm when asmTarget or asmListing is unrecognized and falls back cleanly', async () => {
+    const badTarget = await opened({ asmTarget: 'riscv64', asmListing: 'optimised' })
+    expect(badTarget).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimised' })
+    expect(positionsOf(badTarget)).toEqual({ rxm: 4 })
+
+    const badListing = await opened({ asmListing: 'sideways' })
+    expect(badListing).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'as-built' })
+    expect(positionsOf(badListing)).toEqual({ rxm: 4 })
   })
 })
 
@@ -474,7 +534,15 @@ describe('a link whose workspace carries remembered arrangements', () => {
  * leaves, and leaf ids whose numbers the leaf counter can step past. A workspace past it opens the program alone.
  */
 describe("a link whose workspace's tree is past the bound", () => {
-  const alone = { kind: 'program', program: 'let x = 40; x + 2', encoding: 'binary', width: null, listing: 'as-built' }
+  const alone = {
+    kind: 'program',
+    program: 'let x = 40; x + 2',
+    encoding: 'binary',
+    width: null,
+    listing: 'as-built',
+    asmTarget: 'x86-64',
+    asmListing: 'as-built',
+  }
   /** The default workspace's string with `tree` in place of its tree, and `pane-1` focused. */
   const holding = (tree: unknown): string => JSON.stringify({ ...JSON.parse(WORKSPACE), tree, focused: 'pane-1' })
   const lambda = (n: number) => ({ kind: 'leaf', id: `pane-${n}`, pane: 'lambda' })

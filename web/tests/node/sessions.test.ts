@@ -73,7 +73,7 @@ function entry(
     label: opts.label ?? id,
     client: fakeClient(),
     legs,
-    programs: { rxm: null, tm: null, clif: null },
+    programs: { rxm: null, tm: null, clif: null, asm: null },
   }
 }
 

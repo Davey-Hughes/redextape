@@ -1,0 +1,460 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { commands } from 'vitest/browser'
+import type { AsmConfig } from '../../src/asm-view'
+import { ASM_ABSENT, type RunReply, type RunRequest } from '../../src/protocol'
+import {
+  asmChunks,
+  asmFillEnd,
+  asmReq,
+  BLINK_JS_WATCH,
+  BLINK_MATCH,
+  CASE_MS,
+  chunksOf,
+  compileReq,
+  doneOf,
+  FACT,
+  LIST_DECLINED,
+  LOOP,
+  listenAsmWorker,
+  MC_ARM64_MATCH,
+  MC_X86_WATCH,
+  ofKind,
+  SUM_TO,
+  settled,
+  watchedUrls,
+} from './asm-fixture'
+
+const X86_BUILT: AsmConfig = { emitter: 'clif', target: 'x86-64', listing: 'as-built' }
+const X86_OPT: AsmConfig = { emitter: 'clif', target: 'x86-64', listing: 'optimised' }
+const ARM64_BUILT: AsmConfig = { emitter: 'clif', target: 'arm64', listing: 'as-built' }
+const CAPPED_LOOP = 'let mut n = 2200; while n > 0 { n = n - 1; } n'
+
+afterEach(async () => {
+  await commands.failRequests(BLINK_JS_WATCH, 0)
+  await commands.stubRequest(MC_X86_WATCH, null)
+})
+
+describe('session-worker asm recording and Blink loading', () => {
+  it(
+    'loads nothing for asm when compiled with asm: null',
+    async () => {
+      await commands.watchRequests('start', '')
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, null))
+        await s.wait('build result', (rs) => settled(rs))
+        await s.flush()
+
+        const [compiled] = ofKind(s.replies, 'compiled')
+        expect(compiled?.statuses.asm.available).toBe(false)
+        expect(compiled?.first.asm).toBeNull()
+        expect(ofKind(s.replies, 'asm-load')).toEqual([])
+        expect(ofKind(s.replies, 'asm-listing')).toEqual([])
+        expect(chunksOf(s.replies, 'asm')).toEqual([])
+
+        const urls = await watchedUrls('')
+        expect(urls.filter((u) => BLINK_MATCH.test(u))).toEqual([])
+        expect(urls.filter((u) => MC_ARM64_MATCH.test(u))).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'loads x86-64 + Blink, posts executable listing, steps to ended, and matches rxm value',
+    async () => {
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
+        await s.wait('asm end and result', (rs) => {
+          const end = doneOf(rs, 'asm')
+          if (end === undefined) return false
+          const endIdx = rs.findIndex((r) => r.kind === 'frames' && r.leg === 'asm' && r.done !== null)
+          return rs.slice(endIdx).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+
+        const [compiled] = ofKind(s.replies, 'compiled')
+        expect(compiled?.statuses.asm.available).toBe(true)
+
+        const loads = ofKind(s.replies, 'asm-load')
+        expect(loads).toEqual([
+          { kind: 'asm-load', target: 'x86-64', state: 'loading' },
+          { kind: 'asm-load', target: 'x86-64', state: 'ready' },
+        ])
+
+        const [listing] = ofKind(s.replies, 'asm-listing')
+        expect(listing?.executable).toBe(true)
+        expect(listing?.error).toBeNull()
+        expect(listing?.listing?.target).toBe('x86-64')
+        expect(listing?.listing?.rows.length ?? 0).toBeGreaterThan(0)
+
+        const chunks = asmChunks(s.replies, 0)
+        expect(chunks.length).toBeGreaterThan(0)
+        expect(chunks.at(-1)?.done).toBe('ended')
+        const steps = chunks.flatMap((c) => c.frames.map((f) => f.step))
+        expect(steps).toEqual(Array.from({ length: steps.length }, (_, i) => i))
+        expect(chunks.at(-1)?.frames.at(-1)?.returned).toEqual({ Value: { text: '15' } })
+
+        const firstResult = s.replies.findIndex((r) => r.kind === 'result')
+        const listingIdx = s.replies.findIndex((r) => r.kind === 'asm-listing')
+        expect(firstResult).toBeGreaterThanOrEqual(0)
+        expect(firstResult).toBeLessThan(listingIdx)
+
+        const finalResult = ofKind(s.replies, 'result').at(-1)
+        expect(finalResult?.legs.asm.value).toEqual(finalResult?.legs.rxm.value)
+        expect(finalResult?.legs.asm.value).toEqual({ Value: { text: '15' } })
+        expect(finalResult?.legs.asm.status).toMatchObject({
+          available: true,
+          run: 'Ended',
+          total_steps: steps.at(-1),
+        })
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'never fetches Blink on arm64 asm-load or arm64 compile (Review Focus #1)',
+    async () => {
+      await commands.watchRequests('start', '')
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage({ kind: 'asm-load', target: 'arm64' } satisfies RunRequest)
+        await s.wait('arm64 asm-load', (rs) =>
+          rs.some((r) => r.kind === 'asm-load' && r.target === 'arm64' && r.state !== 'loading'),
+        )
+        expect(ofKind(s.replies, 'asm-load').at(-1)).toEqual({ kind: 'asm-load', target: 'arm64', state: 'ready' })
+        s.worker.postMessage(compileReq(SUM_TO, ARM64_BUILT))
+        await s.wait('arm64 asm-listing', (rs) => rs.some((r) => r.kind === 'asm-listing'))
+        await s.flush()
+
+        const urls = await watchedUrls('')
+        expect(urls.some((u) => MC_ARM64_MATCH.test(u))).toBe(true)
+        expect(urls.filter((u) => BLINK_MATCH.test(u))).toEqual([])
+
+        const [compiled] = ofKind(s.replies, 'compiled')
+        expect(compiled?.statuses.asm.available).toBe(false)
+        const [listing] = ofKind(s.replies, 'asm-listing')
+        expect(listing?.executable).toBe(false)
+        expect(listing?.error).toBeNull()
+        expect(listing?.listing?.target).toBe('arm64')
+        expect(listing?.listing?.rows.length ?? 0).toBeGreaterThan(0)
+        expect(chunksOf(s.replies, 'asm')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'switches from x86-64 to arm64, clearing asm result to ASM_ABSENT with no frames or worker-error',
+    async () => {
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(FACT, X86_BUILT))
+        await s.wait('x86-64 result', (rs) => ofKind(rs, 'result').some((r) => r.legs.asm.status.available))
+
+        const before = s.replies.length
+        s.worker.postMessage(asmReq(1, ARM64_BUILT))
+        await s.wait('arm64 listing and updated result', (rs) => {
+          const slice = rs.slice(before)
+          const l = slice.findIndex((r) => r.kind === 'asm-listing' && r.epoch === 1)
+          return l >= 0 && slice.slice(l).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+
+        const after = s.replies.slice(before)
+        const [listing] = ofKind(after, 'asm-listing')
+        expect(listing?.executable).toBe(false)
+        expect(listing?.error).toBeNull()
+        expect(listing?.listing?.target).toBe('arm64')
+        expect(listing?.listing?.rows.length ?? 0).toBeGreaterThan(0)
+        expect(asmChunks(after, 1)).toEqual([])
+        expect(ofKind(after, 'result').at(-1)?.legs.asm).toEqual(ASM_ABSENT)
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'switches mid-recording to x86-64 optimised without Blink ownership errors (Review Focus #2)',
+    async () => {
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(LOOP, X86_BUILT))
+        await s.wait('epoch 0 first asm chunk', (rs) => asmChunks(rs, 0).length > 0)
+
+        s.worker.postMessage(asmReq(1, X86_OPT))
+        await s.wait('epoch 1 fill end', (rs) => asmFillEnd(rs, 1) >= 0)
+        expect(asmFillEnd(s.replies, 0), 'epoch 0 fill was cut off mid-recording').toBe(-1)
+
+        const listingIdx = s.replies.findIndex((r) => r.kind === 'asm-listing' && r.epoch === 1)
+        expect(listingIdx).toBeGreaterThanOrEqual(0)
+        const [listing1] = ofKind(s.replies.slice(listingIdx), 'asm-listing')
+        expect(listing1?.executable).toBe(true)
+        expect(listing1?.config).toEqual(X86_OPT)
+        expect(asmChunks(s.replies.slice(listingIdx), 0)).toEqual([])
+        expect(asmChunks(s.replies, 1).length).toBeGreaterThan(0)
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+
+        // Also switch mid-recording through arm64 and back to x86-64 as-built.
+        s.worker.postMessage(asmReq(2, ARM64_BUILT))
+        await s.wait('epoch 2 arm64 listing', (rs) => rs.some((r) => r.kind === 'asm-listing' && r.epoch === 2))
+        s.worker.postMessage(asmReq(3, X86_BUILT))
+        await s.wait('epoch 3 asm chunk', (rs) => asmChunks(rs, 3).length > 0)
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'rewinds the asm leg cleanly from step 0 under a new epoch',
+    async () => {
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
+        await s.wait('epoch 0 asm ended', (rs) => doneOf(rs, 'asm') === 'ended')
+        const epoch0Steps = asmChunks(s.replies, 0).flatMap((c) => c.frames.map((f) => f.step))
+
+        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'asm', epoch: 1 } satisfies RunRequest)
+        await s.wait('epoch 1 asm ended', (rs) => asmChunks(rs, 1).some((c) => c.done === 'ended'))
+        await s.flush()
+
+        const epoch1Chunks = asmChunks(s.replies, 1)
+        const epoch1Steps = epoch1Chunks.flatMap((c) => c.frames.map((f) => f.step))
+        expect(epoch1Steps).toEqual(epoch0Steps)
+        expect(epoch1Chunks.at(-1)?.frames.at(-1)?.returned).toEqual({ Value: { text: '15' } })
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'stops at Steps cap and resumes past cap on extend to finish',
+    async () => {
+      const s = listenAsmWorker({ capped: true })
+      try {
+        s.worker.postMessage(compileReq(CAPPED_LOOP, X86_BUILT))
+        await s.wait('asm capped and result', (rs) => {
+          const capIdx = rs.findIndex((r) => r.kind === 'frames' && r.leg === 'asm' && r.done === 'capped')
+          return capIdx >= 0 && rs.slice(capIdx).some((r) => r.kind === 'result')
+        })
+        const cappedSteps = asmChunks(s.replies, 0).flatMap((c) => c.frames.map((f) => f.step))
+        expect(cappedSteps).toEqual(Array.from({ length: cappedSteps.length }, (_, i) => i))
+        const cappedResult = ofKind(s.replies, 'result').at(-1)
+        expect(cappedResult?.legs.asm.status).toMatchObject({
+          available: true,
+          run: 'Capped',
+          cap: 'Steps',
+          total_steps: cappedSteps.at(-1),
+        })
+        expect(cappedResult?.legs.asm.value).toBe('Unfinished')
+
+        const newestStep = cappedSteps.at(-1) ?? 0
+        const beforeExtend = s.replies.length
+        s.worker.postMessage({
+          kind: 'head',
+          gen: 1,
+          leg: 'asm',
+          epoch: 0,
+          step: newestStep,
+          playing: false,
+          shown: true,
+          oldest: 0,
+        } satisfies RunRequest)
+        s.worker.postMessage({ kind: 'extend', gen: 1, leg: 'asm', epoch: 0 } satisfies RunRequest)
+        await s.wait('asm extended to ended', (rs) => {
+          const slice = rs.slice(beforeExtend)
+          const endIdx = slice.findIndex((r) => r.kind === 'frames' && r.leg === 'asm' && r.done === 'ended')
+          return endIdx >= 0 && slice.slice(endIdx).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+
+        const after = s.replies.slice(beforeExtend)
+        const allSteps = asmChunks(s.replies, 0).flatMap((c) => c.frames.map((f) => f.step))
+        expect(allSteps).toEqual(Array.from({ length: allSteps.length }, (_, i) => i))
+        expect(asmChunks(after, 0).at(-1)?.done).toBe('ended')
+        expect(ofKind(after, 'result').at(-1)?.legs.asm).toMatchObject({
+          status: { available: true, run: 'Ended', cap: null, total_steps: allSteps.at(-1) },
+          value: { Value: { text: '0' } },
+        })
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'isolates Blink load failures and declined/trapping executables without worker-error (Review Focus #4)',
+    async () => {
+      await commands.failRequests(BLINK_JS_WATCH, 1)
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
+        await s.wait('failed blink asm-load', (rs) => rs.some((r) => r.kind === 'asm-load' && r.state === 'failed'))
+        await s.wait('build result despite blink failure', (rs) => settled(rs))
+
+        expect(ofKind(s.replies, 'asm-load')).toEqual([
+          { kind: 'asm-load', target: 'x86-64', state: 'loading' },
+          expect.objectContaining({ kind: 'asm-load', target: 'x86-64', state: 'failed' }),
+        ])
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+
+        // Retry after clearing failure.
+        const beforeRetry = s.replies.length
+        s.worker.postMessage({ kind: 'asm-load', target: 'x86-64' } satisfies RunRequest)
+        await s.wait('retried asm-load ready', (rs) =>
+          rs.slice(beforeRetry).some((r) => r.kind === 'asm-load' && r.state === 'ready'),
+        )
+        expect(ofKind(s.replies.slice(beforeRetry), 'asm-load')).toEqual([
+          { kind: 'asm-load', target: 'x86-64', state: 'loading' },
+          { kind: 'asm-load', target: 'x86-64', state: 'ready' },
+        ])
+
+        // Declined program (clifInput() === null) posts asm-listing with error and no worker-error.
+        s.worker.postMessage(compileReq(LIST_DECLINED, X86_BUILT, 2))
+        await s.wait('declined asm-listing', (rs) => rs.some((r) => r.kind === 'asm-listing' && r.gen === 2))
+        const declinedListing = ofKind(s.replies, 'asm-listing').find((r) => r.gen === 2) as Extract<
+          RunReply,
+          { kind: 'asm-listing' }
+        >
+        expect(declinedListing.listing).toBeNull()
+        expect(declinedListing.executable).toBe(false)
+        expect(declinedListing.error ?? '').not.toBe('')
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'surfaces frame.error while keeping legs.asm as ASM_ABSENT on emulator stop error (Review Focus #4)',
+    async () => {
+      const stub = `
+const real = await import(new URL('?real', import.meta.url).href)
+export default real.default
+export const machineCode = real.machineCode
+export const machineCodeExecutable = real.machineCodeExecutable
+export class NativeRuntime extends real.NativeRuntime {
+  call() {
+    throw new Error('synthetic guest trap')
+  }
+}
+`
+      await commands.stubRequest(MC_X86_WATCH, stub)
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
+        await s.wait('asm error end and result', (rs) => {
+          const endIdx = rs.findIndex((r) => r.kind === 'frames' && r.leg === 'asm' && r.done === 'ended')
+          return endIdx >= 0 && rs.slice(endIdx).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+
+        const frames = asmChunks(s.replies, 0).flatMap((c) => c.frames)
+        expect(frames.map((f) => f.step)).toEqual(Array.from({ length: frames.length }, (_, i) => i))
+        const lastFrame = frames.at(-1)
+        expect(lastFrame?.next).toBeNull()
+        expect(lastFrame?.error?.message).toContain('synthetic guest trap')
+        expect(ofKind(s.replies, 'result').at(-1)?.legs.asm).toEqual(ASM_ABSENT)
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'records head([]) fault with strictly sequential step numbers and matching total_steps',
+    async () => {
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq('head([])', X86_BUILT))
+        await s.wait('asm fault end and result', (rs) => {
+          const endIdx = rs.findIndex((r) => r.kind === 'frames' && r.leg === 'asm' && r.done === 'ended')
+          return endIdx >= 0 && rs.slice(endIdx).some((r) => r.kind === 'result')
+        })
+        await s.flush()
+
+        const frames = asmChunks(s.replies, 0).flatMap((c) => c.frames)
+        expect(frames.map((f) => f.step)).toEqual(Array.from({ length: frames.length }, (_, i) => i))
+        const lastFrame = frames.at(-1)
+        expect(lastFrame?.next).toBeNull()
+        expect(lastFrame?.fault).toContain('head of empty list')
+        expect(ofKind(s.replies, 'result').at(-1)?.legs.asm).toEqual({
+          status: { available: true, reason: '', run: 'Ended', cap: null, total_steps: lastFrame?.step ?? -1 },
+          value: { Fault: { message: lastFrame?.fault ?? '' } },
+        })
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+
+  it(
+    'isolates a stepper throw mid-recording via asmThrew without emitting worker-error',
+    async () => {
+      const stub = `
+const real = await import(new URL('?real', import.meta.url).href)
+export default real.default
+export const machineCode = real.machineCode
+export const machineCodeExecutable = real.machineCodeExecutable
+export class NativeRuntime extends real.NativeRuntime {
+  #calls = 0
+  heapWindow(maxCells, maxBoxes) {
+    if (this.#calls++ >= 3) throw new Error('synthetic heapWindow failure')
+    return super.heapWindow(maxCells, maxBoxes)
+  }
+}
+`
+      await commands.stubRequest(MC_X86_WATCH, stub)
+      const s = listenAsmWorker()
+      try {
+        s.worker.postMessage(compileReq(SUM_TO, X86_BUILT))
+        await s.wait('asm-listing error from asmThrew', (rs) =>
+          rs.some((r) => r.kind === 'asm-listing' && r.error !== null),
+        )
+        await s.flush()
+
+        const listings = ofKind(s.replies, 'asm-listing')
+        expect(listings.at(-1)).toMatchObject({
+          kind: 'asm-listing',
+          gen: 1,
+          epoch: 0,
+          listing: null,
+          executable: false,
+        })
+        expect(listings.at(-1)?.error).toContain('synthetic heapWindow failure')
+        expect(ofKind(s.replies, 'worker-error')).toEqual([])
+
+        // Stepper was dropped by asmThrew; rewind finds nothing to step.
+        const beforeRewind = s.replies.length
+        s.worker.postMessage({ kind: 'rewind', gen: 1, leg: 'asm', epoch: 1 } satisfies RunRequest)
+        await s.flush()
+        expect(asmChunks(s.replies.slice(beforeRewind), 1)).toEqual([])
+      } finally {
+        s.worker.terminate()
+      }
+    },
+    CASE_MS,
+  )
+})

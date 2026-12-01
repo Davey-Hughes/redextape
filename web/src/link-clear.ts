@@ -74,6 +74,8 @@ const KEEPS = [
   '.term-gutter[data-node]',
   '.term-chip',
   '.term-fold',
+  // Unmapped asm instruction rows (`pc === null`) neither pin nor disturb an existing link.
+  '.asm-row[data-unmapped]',
 ].join(', ')
 
 /**

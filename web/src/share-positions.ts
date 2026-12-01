@@ -1,7 +1,7 @@
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
 import type { Leg, RunReply } from './protocol'
-import type { LegState } from './sessions'
+import { isLegHeld, type LegState } from './sessions'
 import type { Positions } from './share-link'
 
 /**
@@ -88,8 +88,8 @@ export class LinkPositions {
   #shorts: Short[] = []
   /** Whether the link's compile has posted its first `result`, which ends the λ, rxm and TM legs' first fills. */
   #resulted = false
-  /** The CLIF leg's epoch at a `result` that came since its stepper exists (`onReply`), `null` before one. */
-  #clifEpoch: number | null = null
+  /** Each post-result leg's epoch at a `result` that came since its stepper exists (`onReply`). */
+  #postEpoch: { clif?: number; asm?: number } = {}
 
   constructor(deps: PositionsDeps) {
     this.#deps = deps
@@ -124,7 +124,7 @@ export class LinkPositions {
     this.#held = {}
     this.#shorts = []
     this.#resulted = false
-    this.#clifEpoch = null
+    this.#postEpoch = {}
     for (const leg of LEGS) delete this.#deps.legOf(leg).pending
   }
 
@@ -156,7 +156,13 @@ export class LinkPositions {
    * holds the CLIF package, so it ends nothing, and nor does an `mc-load`.
    */
   onReply(reply: RunReply): void {
-    if (this.#gen === null || reply.kind === 'lambda-tree' || reply.kind === 'clif-load' || reply.kind === 'mc-load')
+    if (
+      this.#gen === null ||
+      reply.kind === 'lambda-tree' ||
+      reply.kind === 'clif-load' ||
+      reply.kind === 'mc-load' ||
+      reply.kind === 'asm-load'
+    )
       return
     if (reply.gen !== this.#gen) {
       this.#drop()
@@ -178,13 +184,11 @@ export class LinkPositions {
         break
       case 'result': {
         this.#resulted = true
-        // **THE CLIF LEG RUNS FROM THE FIRST `result` ONCE ITS STEPPER EXISTS** (call 20), which a frame in its ring
-        // says: the CLIF pass builds the stepper after the run's first `result` and records from it, and before then a
-        // `run` has nothing to run. **FOR THE LEG'S EPOCH**: a hidden CLIF view's leg is emptied under a new epoch and
-        // its stepper dropped, and a view shown again records from a new stepper. **NOT WHILE HELD**: the ring keeps
-        // the frames of the recording the hold's request replaces, under the new epoch (`holdClifLeg`).
-        const clif = this.#deps.legOf('clif')
-        if (clif.hist.length > 0 && clif.clifHold === undefined) this.#clifEpoch = clif.epoch
+        // Post-result legs run only once their stepper exists (frames in ring) and not while held.
+        for (const leg of ['clif', 'asm'] as const) {
+          const state = this.#deps.legOf(leg)
+          if (state.hist.length > 0 && !isLegHeld(state)) this.#postEpoch[leg] = state.epoch
+        }
         break
       }
       case 'clif-listing': {
@@ -192,6 +196,11 @@ export class LinkPositions {
         // notice, as a declined leg's does: the leg's view says why. Of the leg's epoch only, as `replies.ts` takes it.
         const clif = this.#deps.legOf('clif')
         if (reply.listing === null && reply.epoch === clif.epoch) delete clif.pending
+        break
+      }
+      case 'asm-listing': {
+        const asm = this.#deps.legOf('asm')
+        if (!reply.executable && reply.epoch === asm.epoch) delete asm.pending
         break
       }
       case 'no-session':
@@ -242,8 +251,8 @@ export class LinkPositions {
     if (this.#deps.awaitingRun() || LEGS.some((leg) => this.#deps.legOf(leg).running)) return
     for (const leg of LEGS) {
       const state = this.#deps.legOf(leg)
-      if (state.pending === undefined || state.done !== null || (leg === 'clif' && state.epoch !== this.#clifEpoch))
-        continue
+      if (state.pending === undefined || state.done !== null) continue
+      if ((leg === 'clif' || leg === 'asm') && state.epoch !== this.#postEpoch[leg]) continue
       this.#deps.run(leg, state.pending)
       return
     }

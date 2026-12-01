@@ -45,6 +45,7 @@ const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
   src,
   encoding: EXAMPLE_ENCODING,
   clif,
+  asm: null,
 })
 
 type Reply<K extends RunReply['kind']> = Extract<RunReply, { kind: K }>

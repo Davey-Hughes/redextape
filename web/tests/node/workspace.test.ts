@@ -9,6 +9,7 @@ import {
   splitLeaf,
 } from '../../src/layout'
 import {
+  asmDisplay,
   DEFAULT_SPEED,
   type DisplayLeg,
   defaultFocus,
@@ -35,6 +36,7 @@ const FOUR = fourViews()
 const SPLIT = splitLeaf(FOUR, 'lambda-0', 'row', 'pane-1', 'tm')
 /** The four views and a CLIF view beside the rxm view. */
 const WITH_CLIF = splitLeaf(FOUR, 'rxm-0', 'row', 'clif-0', 'clif')
+const WITH_ASM = splitLeaf(FOUR, 'rxm-0', 'row', 'asm-0', 'asm')
 
 describe('presetOf', () => {
   it('names the three presets and calls the other five combinations custom', () => {
@@ -100,6 +102,7 @@ describe('parseWorkspace', () => {
       display: { 'pane-1': { layout: 'outline' as const, vars: 'debruijn' as const, map: 'minimap' as const } },
       tmDisplay: { 'tm-0': { level: 'local' as const, edges: 'chips' as const } },
       clifDisplay: {},
+      asmDisplay: {},
       arrangements: { 'source+tm': defaultLayout('tall') },
     }
     const raw = serializeWorkspace(ws)
@@ -337,6 +340,52 @@ describe('a CLIF display', () => {
     expect(legDisplayOf(withLegDisplay(ws, 'clif', 'clif-0', { layout: 'compact' }), 'clif', 'clif-0')).toEqual({
       layout: 'compact',
     })
+  })
+})
+
+describe('an asm display', () => {
+  it('defaults a missing asmDisplay to none stored, round-trips syntax and bytes, prunes dead leaves, and refuses malformed entries', () => {
+    const base = { version: 2, tree: WITH_ASM, switches: PRESETS.explorer, speed: 8, focused: 'asm-0', panels: {} }
+    expect(parseWorkspace(JSON.stringify(base))?.asmDisplay).toEqual({})
+    expect(asmDisplay({})).toEqual({ syntax: 'att', bytes: false, focus: false, ripChange: false })
+    expect(asmDisplay({ syntax: 'intel', bytes: true, focus: true, ripChange: true })).toEqual({
+      syntax: 'intel',
+      bytes: true,
+      focus: true,
+      ripChange: true,
+    })
+
+    const intel = { syntax: 'intel' as const, bytes: true, focus: true, ripChange: true }
+    const ws = { ...defaultWorkspace('wide'), tree: WITH_ASM, focused: 'asm-0', asmDisplay: { 'asm-0': intel } }
+    expect(JSON.parse(serializeWorkspace(ws)).asmDisplay).toEqual({ 'asm-0': intel })
+    expect(parseWorkspace(serializeWorkspace(ws))?.asmDisplay).toEqual({ 'asm-0': intel })
+
+    const gone = { ...ws, asmDisplay: { 'pane-9': intel, 'asm-0': intel } }
+    expect(JSON.parse(serializeWorkspace(gone)).asmDisplay).toEqual({ 'asm-0': intel })
+    expect(
+      legDisplayOf(
+        withLegDisplay(ws, 'asm', 'asm-0', { syntax: 'att', bytes: false, focus: false, ripChange: false }),
+        'asm',
+        'asm-0',
+      ),
+    ).toEqual({
+      syntax: 'att',
+      bytes: false,
+      focus: false,
+      ripChange: false,
+    })
+
+    for (const bad of [
+      { 'asm-0': { syntax: 'nasm' } },
+      { 'asm-0': { bytes: 'yes' } },
+      { 'asm-0': { focus: 'yes' } },
+      { 'asm-0': { ripChange: 'yes' } },
+      { 'asm-0': [] },
+      { 'nowhere-9': intel },
+      [],
+    ]) {
+      expect(parseWorkspace(JSON.stringify({ ...base, asmDisplay: bad })), JSON.stringify(bad)).toBeNull()
+    }
   })
 })
 

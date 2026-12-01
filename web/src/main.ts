@@ -32,6 +32,8 @@ import {
   shapeOf,
   toggled,
 } from './arrangements'
+import type { AsmPane } from './asm-pane'
+import { type AsmConfig, asmConfigEqual } from './asm-view'
 import { showBanner } from './banner'
 import { schemeName } from './base16'
 import { createBase16Dialog } from './base16-dialog'
@@ -91,14 +93,16 @@ import { createPanel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
 import { type LeafId, PaneCollection, type PaneKind } from './panes'
 import { forgetCopies, PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram, serializeProgram } from './program-store'
-import type { ClifLoad, Leg, LegProgram, Listing, RunReply } from './protocol'
-import { CLIF_ABSENT, HISTORY_BYTES } from './protocol'
+import type { ClifLoad, Leg, LegProgram, Listing, McTarget, RunReply } from './protocol'
+import { ASM_ABSENT, CLIF_ABSENT, HISTORY_BYTES } from './protocol'
 import { createReadout, type ProgramResult } from './readout'
 import { createReplies, type UnseenViews } from './replies'
 import { type SessionId, SessionPool } from './session-client'
 import {
   freshLeg,
+  holdAsmLeg,
   holdClifLeg,
+  isLegHeld,
   legControlState,
   rewindLeg,
   type SessionLegs,
@@ -681,6 +685,8 @@ async function main(): Promise<EditorView> {
     encoding: EXAMPLE_ENCODING,
     width: null,
     listing: 'as-built',
+    asmTarget: 'x86-64',
+    asmListing: 'as-built',
   }
   /**
    * A LINK IN THE PAGE'S FRAGMENT — Plan 7 part 6a spec §5.3, read before either store is taken from, since a link
@@ -706,6 +712,8 @@ async function main(): Promise<EditorView> {
           encoding: startLink.encoding ?? storedProgram.encoding,
           width: startLink.width,
           listing: startLink.listing,
+          asmTarget: startLink.asmTarget,
+          asmListing: startLink.asmListing,
         }
   picker.value = loaded.encoding
   /**
@@ -718,14 +726,22 @@ async function main(): Promise<EditorView> {
    * a link or an undo replaces it with the program they put in.
    */
   let clifListing: Listing = loaded.listing
+  let asmConfig: AsmConfig = { emitter: 'clif', target: loaded.asmTarget, listing: loaded.asmListing }
   /**
    * The listing the session worker records the CLIF leg for: `clifListing` while the tree in force shows a CLIF view,
    * `null` while it shows none. **THE TREE IN FORCE**, so a CLIF view on a Stage tab not selected counts and one parked
    * by another arrangement does not: the leg records only for a view the page holds.
    */
   const clifWanted = (): Listing | null => (combinationOf(tree).includes('clif') ? clifListing : null)
+  /** Current leg-wide asm config while an asm view is in the active tree, else `null`. */
+  const asmWanted = (): AsmConfig | null => (combinationOf(tree).includes('asm') ? asmConfig : null)
   /** Where the `pkg-clif` load stands, which a CLIF view says while it has no listing. */
   let clifLoadState: ClifLoad = 'idle'
+  /** Per-target package load state (`x86-64` includes Blink; `arm64` never loads Blink). */
+  const asmLoadState: Record<McTarget, { state: ClifLoad; error: string | null }> = {
+    'x86-64': { state: 'idle', error: null },
+    arm64: { state: 'idle', error: null },
+  }
   /**
    * The program's machine code, which every CLIF view's machine code panel shows: asked of the program's session, whose
    * generation its answers are kept for. **THUNKS OVER `sessions`**, which is declared below and read only once a view
@@ -752,6 +768,18 @@ async function main(): Promise<EditorView> {
     clifLoadState = 'loading'
     sessions.entryOf(SOURCE_SESSION).client.clifLoad()
     if (failed) clifSync.retry()
+    draw()
+  }
+
+  /** Preload `target`'s asm package (never loads Blink when `target === 'arm64'`), or retry after a failed load. */
+  const askAsmLoad = (target: McTarget): void => {
+    const current = asmLoadState[target]
+    if (current.state !== 'idle' && current.state !== 'failed') return
+    const failed = current.state === 'failed'
+    asmLoadState[target] = { state: 'loading', error: null }
+    if (target === asmConfig.target) syncOpenAsmPanes()
+    sessions.entryOf(SOURCE_SESSION).client.asmLoad(target)
+    if (failed && target === asmConfig.target) asmSync.retry()
     draw()
   }
 
@@ -861,10 +889,11 @@ async function main(): Promise<EditorView> {
       rxm: freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' }),
       tm: freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' }),
       clif: freshLeg('clif', HISTORY_BYTES, { available: false, reason: '' }),
+      asm: freshLeg('asm', HISTORY_BYTES, { available: false, reason: '' }),
     } satisfies Required<SessionLegs>,
     // NOTHING COMPILED YET: `compiled` fills each leg's program. See `SessionEntry.programs` for what reads this and
     // when.
-    programs: { rxm: null, tm: null, clif: null },
+    programs: { rxm: null, tm: null, clif: null, asm: null },
   })
   /** Where the program's play heads are, which `draw()` reports and its worker hears through its client. */
   const heads = createHeadReporter({ post: (head) => sessions.entryOf(SOURCE_SESSION).client.head(head) })
@@ -880,6 +909,17 @@ async function main(): Promise<EditorView> {
    */
   const forgetClifPart = (): void => {
     if (program?.kind === 'result') program = { ...program, legs: { ...program.legs, clif: CLIF_ABSENT } }
+  }
+  const forgetAsmPart = (): void => {
+    if (program?.kind === 'result') program = { ...program, legs: { ...program.legs, asm: ASM_ABSENT } }
+  }
+  const syncOpenAsmPanes = (): void => {
+    const load = asmLoadState[asmConfig.target]
+    for (const e of panes.of('asm')) {
+      const pane = e.pane as AsmPane
+      pane.setConfig(asmConfig)
+      pane.setLoad(load.state, load.error)
+    }
   }
   /**
    * What the session worker has been told about the CLIF leg (`clif-sync.ts`). **EACH POST RAISES THE LEG'S EPOCH**,
@@ -908,6 +948,24 @@ async function main(): Promise<EditorView> {
     entry.client.clif(listing, leg.epoch)
     draw()
   })
+
+  const asmSync = new ClifSync<AsmConfig>((config) => {
+    const entry = sessions.entryOf(SOURCE_SESSION)
+    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'asm' })
+    const keepHold = config !== null && config.target === 'x86-64' && config.emitter === 'clif' && leg.hist.length > 0
+    if (keepHold) {
+      holdAsmLeg(leg, program?.kind === 'result' ? { gen: program.gen, asm: program.legs.asm } : undefined)
+    } else {
+      // Clear stale target listings, execution frames, and readout cleanly on close, arm64 switch, or fresh load.
+      rewindLeg(leg)
+      leg.playing = false
+      entry.programs.asm = null
+      forgetAsmPart()
+      for (const e of panes.of('asm')) (e.pane as AsmPane).setProgram(null)
+    }
+    entry.client.asm(config, leg.epoch)
+    draw()
+  }, asmConfigEqual)
 
   /**
    * TRANSPORT, BEFORE ANY PANE — its `events(...)` is what each pane is constructed with, so it has
@@ -942,6 +1000,9 @@ async function main(): Promise<EditorView> {
       current: () => clifListing,
       choose: (listing) => chooseClifListing(listing),
     },
+    asmConfig: (config) => chooseAsmConfig(config),
+    asmIntent: (target) => askAsmLoad(target),
+    asmRetry: (target) => askAsmLoad(target),
     linkWiring: () => linkWiring,
   })
 
@@ -1136,7 +1197,9 @@ async function main(): Promise<EditorView> {
         program.text !== restorable.text ||
         program.encoding !== restorable.encoding ||
         program.width !== restorable.width ||
-        program.listing !== restorable.listing
+        program.listing !== restorable.listing ||
+        program.asmTarget !== restorable.asmTarget ||
+        program.asmListing !== restorable.asmListing
       if (differs) unsaved.refused(refusalOf(thrown))
       else unsaved.saved()
     }
@@ -1171,6 +1234,7 @@ async function main(): Promise<EditorView> {
     display: restored.display,
     tmDisplay: restored.tmDisplay,
     clifDisplay: restored.clifDisplay,
+    asmDisplay: restored.asmDisplay,
     arrangements: restored.arrangements,
   }
   /**
@@ -1302,9 +1366,9 @@ async function main(): Promise<EditorView> {
     liveLeaves: () => liveLeaves(tree, ws.arrangements),
     applied: () => {
       viewsToggles.sync(combinationOf(tree), viewsOfKind)
-      // **THE CLIF LEG FOLLOWS THE TREE**, so a CLIF view shown or hidden by any road, a toggle, a key, a `✕`, a
-      // workspace or a link, is told to the session worker here.
+      // **THE CLIF AND ASM LEGS FOLLOW THE TREE**, so views shown or hidden by any route notify the worker here.
       clifSync.want(clifWanted())
+      asmSync.want(asmWanted())
     },
     // NO EDITOR FORMATS AT THE BLUR THIS REBUILD SENDS IT (`focusKept`'s doc).
     rebuilding: (rebuild) => {
@@ -1347,6 +1411,8 @@ async function main(): Promise<EditorView> {
     // otherwise need. `entryOf` throws for a session nothing registered, which is the policy `legOf`
     // already sets for the same class of wiring bug.
     programOf: <K extends keyof LegProgram>(session: SessionId, leg: K) => sessions.entryOf(session).programs[leg],
+    asmConfig: () => asmConfig,
+    asmLoad: (target) => asmLoadState[target],
   })
 
   // `sourceHost`'s own doc above has the argument for why this file builds that host rather than leaving
@@ -1530,6 +1596,10 @@ async function main(): Promise<EditorView> {
   // from `idle` or `failed`, since a load asked for or in needs no other. `viewToggles` has thrown already where the
   // page has no CLIF toggle.
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="clif"]') as HTMLElement, askClifLoad)
+  // Pass `() => askAsmLoad(asmConfig.target)` dynamically so stored `arm64` never preloads Blink.
+  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="asm"]') as HTMLElement, () =>
+    askAsmLoad(asmConfig.target),
+  )
   // **IN A WINDOW 40rem WIDE OR NARROWER THE TOGGLES ARE FIRST IN THE WORKSPACE MENU**, by `app-header.ts`'s
   // `NARROW_WINDOW` (`style.css` has what they would cost the header there). Moved, not hidden, so that a pointer on a
   // phone keeps them, and the same buttons, so that a press, the pressed state and the CLIF intent listener go too.
@@ -1640,7 +1710,7 @@ async function main(): Promise<EditorView> {
       focusedLeaf(),
       panes
         .all()
-        .filter((p) => arranged(p.id))
+        .filter((p) => arranged(p.id) && !(p.kind === 'asm' && asmConfig.target !== 'x86-64'))
         .map((p) => p.id),
       lastSteppable,
     )
@@ -1735,6 +1805,8 @@ async function main(): Promise<EditorView> {
     picker.value = program.encoding
     fieldWidth = program.width
     clifListing = program.listing
+    asmConfig = { emitter: 'clif', target: program.asmTarget, listing: program.asmListing }
+    syncOpenAsmPanes()
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: program.text } })
   }
 
@@ -1823,7 +1895,14 @@ async function main(): Promise<EditorView> {
     clifListing = listing
     pick?.dismiss()
     withdrawOffer()
-    writeProgramStorage({ text: view.state.doc.toString(), encoding: picker.value, width: fieldWidth, listing })
+    writeProgramStorage({
+      text: view.state.doc.toString(),
+      encoding: picker.value,
+      width: fieldWidth,
+      listing,
+      asmTarget: asmConfig.target,
+      asmListing: asmConfig.listing,
+    })
     // **A LINK'S CLIF POSITION GOES**, held for the link's compile or pending on the leg: it is a step of the run of
     // the listing it was made in, and the share link's reader drops one whose listing it cannot run for the same
     // reason. **AFTER THE REQUEST, WHICH DRAWS**: the leg still has the position in that draw and the hold says it from
@@ -1844,6 +1923,32 @@ async function main(): Promise<EditorView> {
     // (`ClifHold.linkStep`), until the new listing's frames replace the line: said no longer at the press, the line
     // would change, and could re-wrap and move the rows, a frame or more before the view does.
     if (going !== undefined && leg.clifHold !== undefined) leg.clifHold.linkStep = going
+    draw()
+  }
+
+  /**
+   * Switch the leg-wide asm config (`target` / `listing` / `emitter`) without recompiling other legs, persisting it
+   * independently of `clifListing` and holding existing x86-64 frames across x86-64 listing changes.
+   */
+  const chooseAsmConfig = (next: AsmConfig): void => {
+    if (asmConfigEqual(next, asmConfig)) return
+    asmConfig = next
+    pick?.dismiss()
+    withdrawOffer()
+    writeProgramStorage({
+      text: view.state.doc.toString(),
+      encoding: picker.value,
+      width: fieldWidth,
+      listing: clifListing,
+      asmTarget: next.target,
+      asmListing: next.listing,
+    })
+    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'asm' })
+    const going = leg.pending
+    syncOpenAsmPanes()
+    asmSync.want(asmWanted())
+    positions.forget('asm')
+    if (going !== undefined && leg.asmHold !== undefined) leg.asmHold.linkStep = going
     draw()
   }
 
@@ -1881,8 +1986,17 @@ async function main(): Promise<EditorView> {
       encoding: picker.value,
       width: fieldWidth,
       listing: clifListing,
+      asmTarget: asmConfig.target,
+      asmListing: asmConfig.listing,
     }
-    replaceProgram({ text: example.text, encoding: EXAMPLE_ENCODING, width: null, listing: 'as-built' })
+    replaceProgram({
+      text: example.text,
+      encoding: EXAMPLE_ENCODING,
+      width: null,
+      listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
+    })
     pick = notices.notify(`opened the example ${example.title}`, {
       action: {
         label: 'undo',
@@ -1918,9 +2032,10 @@ async function main(): Promise<EditorView> {
     const steps: { [L in Leg]?: number } = { ...positions.pendingFor(client.gen) }
     if (!client.awaitingRun) {
       for (const leg of LEGS) {
-        // NOT A HELD RING'S (`ClifHold`): its frames are of the listing the program has just left.
-        const { hist, clifHold } = sessions.legOf({ session: SOURCE_SESSION, leg })
-        if (steps[leg] === undefined && hist.length > 0 && clifHold === undefined) steps[leg] = hist.currentStep
+        // NOT A HELD RING'S (`ClifHold` / `AsmHold`): its frames are of the listing the program has just left.
+        const legState = sessions.legOf({ session: SOURCE_SESSION, leg })
+        if (steps[leg] === undefined && legState.hist.length > 0 && !isLegHeld(legState))
+          steps[leg] = legState.hist.currentStep
       }
     }
     return {
@@ -1928,6 +2043,8 @@ async function main(): Promise<EditorView> {
       encoding: picker.value,
       width: fieldWidth,
       ...(clifListing === 'optimised' ? { listing: clifListing } : {}),
+      ...(asmConfig.target === 'arm64' ? { asmTarget: asmConfig.target } : {}),
+      ...(asmConfig.listing === 'optimised' ? { asmListing: asmConfig.listing } : {}),
       // **THE ARRANGEMENT ON SCREEN AND NO OTHER** (the view layouts spec §4.7): a reader needs what the sender saw, and
       // a link has a size to keep down. Emptied here, `serializeWorkspace` writes no `arrangements` and no state of a
       // view only a remembered arrangement held.
@@ -2058,10 +2175,19 @@ async function main(): Promise<EditorView> {
       encoding: picker.value,
       width: fieldWidth,
       listing: clifListing,
+      asmTarget: asmConfig.target,
+      asmListing: asmConfig.listing,
     }
     if (opened.kind === 'whole') {
       const before: Replaced = { program, workspace: { tree, ...ws } }
-      replaceProgram({ text: opened.program, encoding: opened.encoding, width: opened.width, listing: opened.listing })
+      replaceProgram({
+        text: opened.program,
+        encoding: opened.encoding,
+        width: opened.width,
+        listing: opened.listing,
+        asmTarget: opened.asmTarget,
+        asmListing: opened.asmListing,
+      })
       showWorkspace(opened.workspace)
       announceOpen(opened, before)
     } else {
@@ -2071,6 +2197,8 @@ async function main(): Promise<EditorView> {
           encoding: opened.encoding ?? picker.value,
           width: opened.width,
           listing: opened.listing,
+          asmTarget: opened.asmTarget,
+          asmListing: opened.asmListing,
         })
       announceOpen(opened, { program, workspace: null })
     }
@@ -2164,9 +2292,19 @@ async function main(): Promise<EditorView> {
     width: () => fieldWidth,
     clif: clifWanted,
     clifSync,
+    asm: asmWanted,
+    asmSync,
     view: () => view,
     sourceSession: SOURCE_SESSION,
-    persist: (text, encoding, width) => writeProgramStorage({ text, encoding, width, listing: clifListing }),
+    persist: (text, encoding, width) =>
+      writeProgramStorage({
+        text,
+        encoding,
+        width,
+        listing: clifListing,
+        asmTarget: asmConfig.target,
+        asmListing: asmConfig.listing,
+      }),
   })
 
   /**
@@ -2200,6 +2338,14 @@ async function main(): Promise<EditorView> {
       },
       settled: () => clifSync.settled(),
       absent: forgetClifPart,
+    },
+    asm: {
+      loaded: (target, state, error) => {
+        asmLoadState[target] = { state, error }
+      },
+      settled: () => asmSync.settled(),
+      absent: forgetAsmPart,
+      target: () => asmConfig.target,
     },
     mc: machineCode,
     heads: { session: SOURCE_SESSION, now: heads.now },

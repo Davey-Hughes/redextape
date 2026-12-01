@@ -19,7 +19,6 @@ import {
   RUNTIME_HANDLE,
   resolveRip,
 } from '../../src/asm-exec'
-// @ts-expect-error — vendored Emscripten JS module ships without a .d.ts
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -1330,5 +1329,136 @@ describe('AsmStepper defensive guards and Blink error paths', () => {
     const noRowErr = noRowStepper.step()
     expect(noRowErr.kind).toBe('error')
     noRowStepper.dispose()
+  })
+})
+
+describe('AsmStepper.reset', () => {
+  function spyRuntime(inner: NativeRuntimeLike): { runtime: NativeRuntimeLike; freeSpy: ReturnType<typeof vi.fn> } {
+    const freeSpy = vi.fn()
+    return {
+      freeSpy,
+      runtime: {
+        call: (idx, a0, a1) => inner.call(idx, a0, a1),
+        raiseStepCap: (n) => inner.raiseStepCap(n),
+        heapWindow: (c, b) => inner.heapWindow(c, b),
+        decodeResult: (w, c, b, r) => inner.decodeResult(w, c, b, r),
+        free: () => {
+          freeSpy()
+          inner.free?.()
+        },
+      },
+    }
+  }
+
+  it('rewinds from mid-run and post-halt to step 0 and produces identical halt value and step count', async () => {
+    const input = compiled(SUM_TO).clifInput()
+    const exec = machineCodeExecutable(input, 'as-built') as McExecutable
+    const sharedBlink = await nodeBlinkFactory()
+    const first = spyRuntime(new NativeRuntime(input, exec.safe_depth))
+    const stepper = await AsmStepper.create(sharedBlink, exec, first.runtime)
+
+    try {
+      // Advance mid-run
+      for (let i = 0; i < 10; i += 1) {
+        expect(stepper.step().kind).toBe('running')
+      }
+      expect(stepper.frame().step).toBe(10)
+
+      // Reset from mid-run
+      const second = spyRuntime(new NativeRuntime(input, exec.safe_depth))
+      stepper.reset(second.runtime)
+      expect(first.freeSpy).toHaveBeenCalledTimes(1)
+      expect(stepper.frame().step).toBe(0)
+      expect(stepper.frame().offset).toBe(0)
+      expect(stepper.stop()).toEqual({ kind: 'running' })
+
+      // Step to halt
+      let stop = stepper.stop()
+      while (stop.kind === 'running') stop = stepper.step()
+      expect(stop.kind).toBe('halted')
+      if (stop.kind === 'halted') {
+        expect(stop.outcome.decoded).toEqual({ Value: { text: '15' } })
+      }
+      const haltSteps = stepper.frame().step
+      expect(haltSteps).toBeGreaterThan(0)
+
+      // Reset after halt and re-run to identical halt value and step count
+      const third = spyRuntime(new NativeRuntime(input, exec.safe_depth))
+      stepper.reset(third.runtime)
+      expect(second.freeSpy).toHaveBeenCalledTimes(1)
+      expect(stepper.frame().step).toBe(0)
+      expect(stepper.frame().offset).toBe(0)
+      expect(stepper.stop()).toEqual({ kind: 'running' })
+
+      let rerunStop = stepper.stop()
+      while (rerunStop.kind === 'running') rerunStop = stepper.step()
+      expect(rerunStop.kind).toBe('halted')
+      if (rerunStop.kind === 'halted') {
+        expect(rerunStop.outcome.decoded).toEqual({ Value: { text: '15' } })
+      }
+      expect(stepper.frame().step).toBe(haltSteps)
+    } finally {
+      stepper.dispose()
+    }
+  })
+
+  it('rewinds from a Steps cap trip and throws if already disposed', async () => {
+    const rawInput = compiled(SUM_TO).clifInput() as {
+      program: unknown
+      ty: unknown
+      caps: Record<string, bigint | number>
+    }
+    const cappedInput = { ...rawInput, caps: { ...rawInput.caps, steps: 1 } }
+    const exec = machineCodeExecutable(cappedInput, 'as-built') as McExecutable
+    const first = spyRuntime(new NativeRuntime(cappedInput, exec.safe_depth))
+    const stepper = await AsmStepper.create(nodeBlinkFactory, exec, first.runtime, { initialStepsCap: 1 })
+
+    try {
+      let stop = stepper.stop()
+      while (stop.kind === 'running') stop = stepper.step()
+      expect(stop).toEqual({ kind: 'capped', cap: 'Steps', symbol: 'rt_tick' })
+
+      const second = spyRuntime(new NativeRuntime(cappedInput, exec.safe_depth))
+      stepper.reset(second.runtime)
+      expect(first.freeSpy).toHaveBeenCalledTimes(1)
+      expect(stepper.frame().step).toBe(0)
+      expect(stepper.frame().offset).toBe(0)
+      expect(stepper.stop()).toEqual({ kind: 'running' })
+      expect(stepper.stepsCap).toBe(1)
+
+      // Re-trips at cap 1, then raising cap reaches halt with 15
+      let secondStop = stepper.stop()
+      while (secondStop.kind === 'running') secondStop = stepper.step()
+      expect(secondStop).toEqual({ kind: 'capped', cap: 'Steps', symbol: 'rt_tick' })
+
+      expect(stepper.raiseStepCap(100)).toEqual({ kind: 'running' })
+      let endStop = stepper.stop()
+      while (endStop.kind === 'running') endStop = stepper.step()
+      expect(endStop.kind).toBe('halted')
+      if (endStop.kind === 'halted') {
+        expect(endStop.outcome.decoded).toEqual({ Value: { text: '15' } })
+      }
+    } finally {
+      stepper.dispose()
+    }
+
+    expect(() => stepper.reset(noopRuntime())).toThrow(/disposed/)
+  })
+
+  it('frees old runtime even when reload fails during reset', async () => {
+    const exec = syntheticExec()
+    let failStarti = false
+    const mock = createMockBlink({
+      onStarti(view) {
+        if (failStarti) view.writeReg('rip', 0x1234n)
+      },
+    })
+    const first = spyRuntime(noopRuntime())
+    const second = spyRuntime(noopRuntime())
+    const stepper = await AsmStepper.create(mock.mod, exec, first.runtime)
+    failStarti = true
+    expect(() => stepper.reset(second.runtime)).toThrow(/entry RIP mismatch/i)
+    expect(first.freeSpy).toHaveBeenCalledTimes(1)
+    stepper.dispose()
   })
 })

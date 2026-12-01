@@ -36,14 +36,18 @@ export function resultMarked(r: ProgramResult | null, leg: Leg, state: MarkedLeg
   return value !== null && typeof value === 'object' && 'Value' in value && value.Value.text !== '()'
 }
 
+const returnedEnd = (f: { readonly next: unknown; readonly returned: unknown }): boolean =>
+  f.next === null && f.returned !== null
+
 /**
  * Whether a linked leg's frame shows its run's end: a TM with no rule to fire, an rxm run with no instruction next, and
- * a clif run that returned, since a fault or a trap also leaves it no instruction.
+ * a clif/asm run that returned, since a fault or a trap also leaves it no instruction.
  */
 export const RUN_ENDED: { readonly [K in LinkedLeg]: (frame: LegFrame[K]) => boolean } = {
   rxm: (f) => f.next === null,
   tm: (f) => f.rule === null,
-  clif: (f) => f.next === null && f.returned !== null,
+  clif: returnedEnd,
+  asm: returnedEnd,
 }
 
 /** The encoding whose fields read least significant digit first, the leftmost cell `2⁰`: the TM's `little-endian`. */

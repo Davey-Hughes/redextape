@@ -155,6 +155,18 @@ export class MachineRow {
   }
 
   /**
+   * Show or hide the row and its regions together (non-executable asm mode): while hidden, breakpoint switches keep
+   * `stackRegion` and `heapRegion` hidden; unhiding restores visibility for the active arrangement and re-fits.
+   */
+  setHidden(hidden: boolean): void {
+    this.el.hidden = hidden
+    this.stackRegion.hidden = hidden || this.#arrangement !== 'narrow'
+    this.heapRegion.hidden = hidden || this.#arrangement === 'wide'
+    if (!hidden) this.#fit()
+    this.#stack?.sync()
+  }
+
+  /**
    * Choose the arrangement from `host`'s width from now on, `stack` being the one built on `regions`: at once where
    * `host` is on the page, so a view built there is drawn in its arrangement from its first frame (design §6.1), and in
    * each frame its box changes, before that frame is painted, or as the gesture `stack` holds then ends (§6.7).
@@ -223,6 +235,7 @@ export class MachineRow {
       stack.sync()
       return
     }
+    if (this.el.hidden) return
     if (this.#chosen(host) === this.#arrangement) return
     // NO SWITCH UNDER A GESTURE (design §6.7): a gesture measures its two regions at its first frame, and a switch
     // would open or close a region under it. **THE WIDTH IS READ AGAIN ONCE THE STACK IS FREE**, which is at once
@@ -230,6 +243,7 @@ export class MachineRow {
     this.#waiting = true
     stack.whenFree(() => {
       this.#waiting = false
+      if (this.el.hidden) return
       const next = this.#chosen(host)
       if (next !== this.#arrangement) this.#apply(next, stack)
     })
@@ -252,7 +266,7 @@ export class MachineRow {
     ] as const) {
       const into = inRow.includes(p)
       if ((p.el.parentElement === this.el) === into) continue
-      if (!into) region.hidden = false
+      if (!into) region.hidden = this.el.hidden
       moveInto(into ? this.el : region, p.el)
       if (into) region.hidden = true
       moved.push([p, into ? 'machine' : name])

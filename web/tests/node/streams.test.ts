@@ -73,7 +73,7 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
   const forgets: { step: number; posted: number }[] = []
   const yields: (() => void)[] = []
   const memory = { bytes: 64 * MIB }
-  const epoch: Record<Leg, number> = { lambda: 0, rxm: 0, tm: 0, clif: 0 }
+  const epoch: Record<Leg, number> = { lambda: 0, rxm: 0, tm: 0, clif: 0, asm: 0 }
   const host: StreamHost = {
     epoch,
     owns: (gen) => gen === live.gen,
@@ -232,7 +232,7 @@ describe('Streams, the first fills', () => {
     expect(h.streams.filling().tm).toBe(true)
     await h.drain()
     expect(await settled(built)).toBe(true)
-    expect(h.events[0]).toBe('compiled lambda -, rxm -, tm 0, clif -')
+    expect(h.events[0]).toBe('compiled lambda -, rxm -, tm 0, clif -, asm -')
     expect(h.steps('tm')).toEqual(range(1, WINDOW - 1))
     expect(h.streams.filling().tm).toBe(false)
     expect(h.streams.mode('tm')).toBe('follow')
@@ -248,7 +248,7 @@ describe('Streams, the first fills', () => {
   it('announces none for a leg that did not compile and records none of it, and a leg over at step 0 posts its end alone', async () => {
     const h = await filled({ lambda: cursor(0), tm: cursor(1) })
     expect(h.events).toEqual([
-      'compiled lambda 0, rxm -, tm 0, clif -',
+      'compiled lambda 0, rxm -, tm 0, clif -, asm -',
       'lambda@0 - ended',
       'tm@0 1..1 ended',
       `result ${GEN}`,

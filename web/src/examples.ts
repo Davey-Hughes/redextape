@@ -52,7 +52,7 @@ const SUM_TO: Example = {
   description: 'a while loop adding 5 down to 1; every leg ends at 15',
   text: sumTo,
   value: '15',
-  outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+  outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
 }
 
 export const EXAMPLES: readonly Example[] = [
@@ -62,7 +62,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'a binding and a sum; every leg ends at 42',
     text: arithmetic,
     value: '42',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   {
     id: 'closure',
@@ -70,7 +70,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'a function that captures n; every leg ends at 42',
     text: closure,
     value: '42',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   {
     id: 'is-even',
@@ -78,7 +78,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'two functions calling each other; every leg ends at true',
     text: isEven,
     value: 'true',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   {
     id: 'fact',
@@ -86,7 +86,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'recursion; every leg ends at 24',
     text: fact,
     value: '24',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   {
     id: 'map-fold',
@@ -94,7 +94,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'functions passed as values over a list; every leg ends at 9',
     text: mapFold,
     value: '9',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   {
     id: 'countdown',
@@ -102,7 +102,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'a while loop that builds a list; every leg ends, and the λ, TM, rxm and clif views mark the list',
     text: countdown,
     value: '[4, 3, 2, 1]',
-    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'ended', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
   SUM_TO,
   {
@@ -111,7 +111,7 @@ export const EXAMPLES: readonly Example[] = [
     description: 'a value too wide for unary: rxm and the TM end, λ keeps reducing',
     text: fact12,
     value: '479001600',
-    outcomes: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended' },
+    outcomes: { lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' },
   },
 ]
 

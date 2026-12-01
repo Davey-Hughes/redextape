@@ -2,8 +2,8 @@
 
 ## Status
 
-**The compiler is built, and the thing you watch it run in has four kinds of pane: source, λ, rxm
-and Turing machine.** The front end and three backends — λ, Turing machine, and native — all work,
+**The compiler is built, and the thing you watch it run in has six kinds of pane: source, λ, rxm,
+Turing machine, clif and asm.** The front end and three backends — λ, Turing machine, and native — all work,
 and each is checked against the others on every commit. `crates/redextape-wasm` compiles the
 compiler to WASM through **twelve exported functions** — the twelfth, `tapeNames()`, labels the five
 Turing-machine tape rows from the lowering's own constants (`build.rs`) rather than a hand-copied
@@ -23,7 +23,11 @@ backward** through a recorded, byte-budgeted history that drops its oldest steps
 (◀ ▶ ⏭ ⏵ ↺), with a caps affordance (`[continue]`) for a run stopped at its step cap, which raises
 the cap and records on.
 Clicking a construct in one pane marks the same construct in the others, and a running step
-underlines the source construct it came from.
+underlines the source construct it came from. A top-level **clif** view steps Cranelift IR via `pkg-clif/`
+(`ClifSession`), and a top-level **asm** view adds compiled machine code: under `clif` + `x86-64`, it steps
+real instructions forward and backward via lazy-loaded ISC Blink WASM (`web/vendor/blink/`) paired with
+`NativeRuntime` and `machineCodeExecutable` in `pkg-mc-x86-64/`, linking rows bidirectionally through rxm `pc`;
+under `arm64`, it loads `pkg-mc-arm64/` alone for linked disassembly without fetching Blink.
 What is left is under [Not built yet](#not-built-yet). See [Development](development.md) to build
 and run it, or still `cargo run --example` for the raw backends without a browser.
 
@@ -131,8 +135,9 @@ instruction's offset, bytes, text and the rxm pc of its source range: x86-64 by 
 and arm64 by `yaxpeax-arm`. Each target is a feature.
 
 **`redextape-mc-wasm`** is the fourteenth: that crate's `#[wasm_bindgen]` surface, built twice, into `pkg-mc-x86-64/`
-and `pkg-mc-arm64/`, so that each target is a download of its own. It exports two functions: `machineCode` takes
-what `Session::clifInput` writes and a listing's name and returns the rows, and `target` names the package's target.
+and `pkg-mc-arm64/`, so that each target is a download of its own. Both export `machineCode` (taking what
+`Session::clifInput` writes and a listing's name to return the rows) and `target`; `pkg-mc-x86-64/` also
+exports `machineCodeExecutable` and `NativeRuntime` for the `asm` view's Blink-backed x86-64 stepper.
 
 **`redextape-llvm`** is the fifteenth: a program's LLVM IR as lines, with no `#[wasm_bindgen]` of its own. The lines are
 what `redextape-native`'s `llvm_text` writes under its `ll` feature: the module the LLVM backend builds before any pass,

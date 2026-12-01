@@ -1,6 +1,6 @@
 import { listedWidth } from './field-width'
 import { LEGS } from './legs'
-import { knownListing, type Leg, type Listing } from './protocol'
+import { knownListing, knownTarget, type Leg, type Listing, type McTarget } from './protocol'
 import { parseWorkspace, serializeWorkspace, type Workspace } from './workspace'
 
 /**
@@ -61,6 +61,8 @@ export type SharePayload = {
   readonly encoding: string
   readonly width?: number | null | undefined
   readonly listing?: 'optimised'
+  readonly asmTarget?: 'arm64'
+  readonly asmListing?: 'optimised'
   readonly workspace: string
   readonly positions: Positions
 }
@@ -68,7 +70,7 @@ export type SharePayload = {
 /**
  * What a link opens (spec §5.3): the whole of it; the program alone, under its encoding where that is one of this
  * build's (`null` where it is not); or nothing, where no program can be read from it. Either of the first two carries
- * its width, `null` for auto, and its listing.
+ * its width, `null` for auto, its listing, and its asm target/listing.
  */
 export type OpenedLink =
   | {
@@ -77,6 +79,8 @@ export type OpenedLink =
       readonly encoding: string
       readonly width: number | null
       readonly listing: Listing
+      readonly asmTarget: McTarget
+      readonly asmListing: Listing
       readonly workspace: Workspace
       readonly positions: Positions
     }
@@ -86,6 +90,8 @@ export type OpenedLink =
       readonly encoding: string | null
       readonly width: number | null
       readonly listing: Listing
+      readonly asmTarget: McTarget
+      readonly asmListing: Listing
     }
   | { readonly kind: 'unreadable' }
 
@@ -172,6 +178,8 @@ export async function encodeLink(payload: SharePayload): Promise<string> {
     encoding: payload.encoding,
     ...(typeof payload.width === 'number' ? { width: payload.width } : {}),
     ...(payload.listing === undefined ? {} : { listing: payload.listing }),
+    ...(payload.asmTarget === undefined ? {} : { asmTarget: payload.asmTarget }),
+    ...(payload.asmListing === undefined ? {} : { asmListing: payload.asmListing }),
     workspace: payload.workspace,
     positions: payload.positions,
   })
@@ -266,25 +274,37 @@ async function readLink(
   // DROPPED: it is a step of the run of the listing the link names, and the run as built here is another run.
   const known = knownListing(e.listing)
   const listing = known ?? 'as-built'
+  const knownAsmTarget = knownTarget(e.asmTarget)
+  const asmTarget: McTarget = knownAsmTarget ?? 'x86-64'
+  const knownAsmListing = knownListing(e.asmListing)
+  const asmListing: Listing = knownAsmListing ?? 'as-built'
   const workspace = typeof e.workspace === 'string' ? readWorkspace(e.workspace) : null
   const positions = parsePositions(e.positions)
   if (e.version !== LINK_VERSION || encoding === null || workspace === null || positions === null) {
-    return { kind: 'program', program: e.program, encoding, width, listing }
+    return { kind: 'program', program: e.program, encoding, width, listing, asmTarget, asmListing }
   }
   const ranAtAnotherWidth = e.width !== undefined && width === null
   const ranInAnotherListing = e.listing !== undefined && known === null
-  const { tm, clif, ...rest } = positions
+  // Unrecognized asm settings fall back cleanly; non-executable arm64 has no step position either.
+  const badAsm =
+    (e.asmTarget !== undefined && knownAsmTarget === null) ||
+    (e.asmListing !== undefined && knownAsmListing === null) ||
+    asmTarget === 'arm64'
+  const { tm, clif, asm, ...rest } = positions
   return {
     kind: 'whole',
     program: e.program,
     encoding,
     width,
     listing,
+    asmTarget,
+    asmListing,
     workspace,
     positions: {
       ...rest,
       ...(tm === undefined || ranAtAnotherWidth ? {} : { tm }),
       ...(clif === undefined || ranInAnotherListing ? {} : { clif }),
+      ...(asm === undefined || badAsm ? {} : { asm }),
     },
   }
 }

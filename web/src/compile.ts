@@ -1,4 +1,5 @@
 import type { EditorView } from '@codemirror/view'
+import type { AsmConfig } from './asm-view'
 import type { ClifSync } from './clif-sync'
 import type { Listing } from './protocol'
 import type { SessionId } from './session-client'
@@ -34,6 +35,9 @@ export function createCompile(deps: {
   clif: () => Listing | null
   /** Told that a run is scheduled, then what it carried, so that no `clif` request is posted ahead of its reply. */
   clifSync: Pick<ClifSync, 'scheduled' | 'ran'>
+  /** Current leg-wide asm config (`null` when no asm view is shown) and its sync tracker. */
+  asm?: () => AsmConfig | null
+  asmSync?: Pick<ClifSync<AsmConfig>, 'scheduled' | 'ran'>
   view: () => EditorView
   sourceSession: SessionId
   /**
@@ -42,7 +46,19 @@ export function createCompile(deps: {
    */
   persist: (text: string, encoding: string, width: number | null) => void
 }): { schedule(src: string): void } {
-  const { sessions, results, picker, width: widthNow, clif: clifNow, clifSync, view, sourceSession, persist } = deps
+  const {
+    sessions,
+    results,
+    picker,
+    width: widthNow,
+    clif: clifNow,
+    clifSync,
+    asm: asmNow,
+    asmSync,
+    view,
+    sourceSession,
+    persist,
+  } = deps
 
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -77,12 +93,15 @@ export function createCompile(deps: {
     // keystroke claimed a newer one during the debounce. See `SessionClient.supersede`.
     const gen = client.supersede()
     clifSync.scheduled()
+    asmSync?.scheduled()
     timer = setTimeout(() => {
       const encoding = picker.value
       const width = widthNow()
       const clif = clifNow()
-      client.request(gen, src, encoding, width, clif)
+      const asm = asmNow?.() ?? null
+      client.request(gen, src, encoding, width, clif, asm)
       clifSync.ran(clif)
+      asmSync?.ran(asm)
       // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, an encoding or width change, a
       // picked example and the start-up program all arrive here, so this is the one write site and there is one write
       // per pause. A keystroke in the last `DEBOUNCE_MS` before the tab closes is not stored.

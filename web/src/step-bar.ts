@@ -46,6 +46,7 @@ export const NO_TARGET: ControlState = {
   running: false,
   rewinding: false,
   playing: false,
+  recompiling: false,
   continueLabel: null,
   stepText: 'no view can step',
   stepTextWidest: 'no view can step',

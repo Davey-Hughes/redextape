@@ -1,4 +1,6 @@
 import type { EditorView } from '@codemirror/view'
+import type { AsmPane } from './asm-pane'
+import type { AsmCompiled } from './asm-view'
 import type { ClifPane } from './clif-pane'
 import { type HeadOf, headsOf } from './head-report'
 import { setDecline, setLink } from './highlight'
@@ -9,6 +11,7 @@ import type { LinkWiring } from './link-wiring'
 import type { PaneCollection } from './panes'
 import {
   type ClifCompiled,
+  type ClifLoad,
   type FramesReply,
   LEG_FRAME_BYTES,
   type Leg,
@@ -21,7 +24,15 @@ import type { ProgramResult } from './readout'
 import type { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
 import type { SessionId } from './session-client'
-import { type PaneView, resetLegs, type SessionRegistry, startRun } from './sessions'
+import {
+  clearLegHold,
+  isLegHeld,
+  type LegState,
+  type PaneView,
+  resetLegs,
+  type SessionRegistry,
+  startRun,
+} from './sessions'
 import type { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
 
@@ -89,6 +100,16 @@ export function createReplies(deps: {
    */
   clif?: { loaded(state: 'loading' | 'ready' | 'failed'): void; settled(): void; absent(): void }
   /**
+   * The page's asm state beside the program's legs: target package load state, post-compile sync settle,
+   * readout cleanup when no executable stepper exists (`arm64`/error), and currently selected target.
+   */
+  asm?: {
+    loaded(target: McTarget, state: ClifLoad, error: string | null): void
+    settled(): void
+    absent(): void
+    target(): McTarget
+  }
+  /**
    * The page's machine code (`machine-code.ts`'s `MachineCode`): each `compiled`'s generation, where each target's
    * package load stands, from each `mc-load`, and each `mc` answer. Optional, for `clif`'s reason.
    */
@@ -119,6 +140,7 @@ export function createReplies(deps: {
     frame = (cb: () => void) => void requestAnimationFrame(cb),
     setProgram,
     clif,
+    asm,
     mc,
     heads,
   } = deps
@@ -164,6 +186,7 @@ export function createReplies(deps: {
     tm: (_session, compiled) => (pane) => seedTm(pane as TmPane, compiled),
     // `null` FROM A COMPILE, WHICH CARRIES NO CLIF: a `clif-listing` leaves its views to `draw()`'s seed.
     clif: (_session, compiled) => (pane) => (pane as ClifPane).setProgram(compiled),
+    asm: (_session, compiled) => (pane) => (pane as AsmPane).setProgram(compiled),
   }
 
   /** Store `session`'s `leg` program and tell its views on the page, as `TELL` says: a compile's, or `null`. */
@@ -246,7 +269,7 @@ export function createReplies(deps: {
   const pushFrames = <K extends Leg>(session: SessionId, reply: FramesReply<K>): void => {
     const leg = sessions.legOf({ session, leg: reply.leg })
     if (reply.epoch !== leg.epoch) return
-    if (leg.clifHold !== undefined && !takeHeld(session, reply.gen, reply.epoch)) return
+    if (isLegHeld(leg) && !takeHeld(session, reply.leg, reply.gen, reply.epoch)) return
     leg.gen = reply.gen
     const bytes = LEG_FRAME_BYTES[reply.leg]
     const oldest = leg.hist.oldestStep
@@ -276,29 +299,72 @@ export function createReplies(deps: {
     storeAndSetProgram(session, 'clif', compiled, (pane) => unseen.add(pane))
   }
 
-  /**
-   * The first chunk of epoch `epoch` on `session`'s held CLIF leg (`ClifHold`): the ring is emptied of the recording
-   * it replaces and the listing that came for the epoch shown, **IN THE TASK THAT PUSHES THE CHUNK**, so the next draw
-   * goes from the old listing's frames to the new one's step 0 at once. Says whether the chunk may be pushed.
-   *
-   * **WITH NO LISTING FOR ITS GENERATION AND EPOCH, THE CHUNK IS DROPPED AND THE HOLD STAYS.** The worker posts the
-   * listing before it records, so this is a page out of step with it; pushed, the frames would be drawn under the rows
-   * of the listing the hold keeps, which they were not recorded against. Held, the view shows that listing as it was,
-   * frames and all, until a reset, a hide or another request ends the hold.
-   *
-   * **A `⏭` PRESSED DURING THE HOLD RUNS HERE** (`runAfterHold`), while the worker holds the recording these start.
-   */
-  const takeHeld = (session: SessionId, gen: number, epoch: number): boolean => {
-    const leg = sessions.legOf({ session, leg: 'clif' })
-    const landing = leg.clifHold?.landing
-    if (landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
+  const showAsm = (session: SessionId, compiled: AsmCompiled): void => {
+    sessions.legOf({ session, leg: 'asm' }).status =
+      compiled.kind === 'listing'
+        ? { available: compiled.executable, reason: '' }
+        : { available: false, reason: compiled.error }
+    storeAndSetProgram(session, 'asm', compiled, (pane) => unseen.add(pane))
+  }
+
+  const dropHeld = (leg: LegState<unknown>): void => {
     leg.hist.clear()
     leg.done = null
-    delete leg.clifHold
-    showClif(session, landing.compiled)
-    if (leg.runAfterHold) startRun(leg, 'clif', sessions.entryOf(session).client, null, () => reportHeads(session), gen)
+    clearLegHold(leg)
+    delete leg.runAfterHold
+  }
+
+  const popHeld = <K extends 'clif' | 'asm', C>(
+    session: SessionId,
+    legKey: K,
+    gen: number,
+    epoch: number,
+    hold: { landing?: { readonly gen: number; readonly epoch: number; readonly compiled: C } } | undefined,
+    clear: () => void,
+    show: (compiled: C) => void,
+  ): boolean => {
+    const landing = hold?.landing
+    if (landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
+    const leg = sessions.legOf({ session, leg: legKey })
+    leg.hist.clear()
+    leg.done = null
+    clear()
+    show(landing.compiled)
+    if (leg.runAfterHold) startRun(leg, legKey, sessions.entryOf(session).client, null, () => reportHeads(session), gen)
     delete leg.runAfterHold
     return true
+  }
+
+  /**
+   * The first chunk of `epoch` on `session`'s held CLIF or asm leg: empty the replaced recording, show the
+   * landing listing/program atomically, and run a queued `⏭` (`runAfterHold`) if any.
+   */
+  const takeHeld = (session: SessionId, legKey: Leg, gen: number, epoch: number): boolean => {
+    if (legKey === 'clif') {
+      const leg = sessions.legOf({ session, leg: 'clif' })
+      return popHeld(
+        session,
+        'clif',
+        gen,
+        epoch,
+        leg.clifHold,
+        () => delete leg.clifHold,
+        (c) => showClif(session, c),
+      )
+    }
+    if (legKey === 'asm') {
+      const leg = sessions.legOf({ session, leg: 'asm' })
+      return popHeld(
+        session,
+        'asm',
+        gen,
+        epoch,
+        leg.asmHold,
+        () => delete leg.asmHold,
+        (c) => showAsm(session, c),
+      )
+    }
+    return false
   }
 
   /** `leg`'s step-0 frame from a build reply into its emptied ring, sized as `pushFrames` sizes a chunk's. */
@@ -345,6 +411,7 @@ export function createReplies(deps: {
         // THE RUN HAS ANSWERED, so the sync may post again. With no session the worker drops a `clif` request, and the
         // next run carries the listing.
         clif?.settled()
+        asm?.settled()
         return
       case 'compiled':
         mc?.compiled(reply.gen)
@@ -375,6 +442,7 @@ export function createReplies(deps: {
         // AFTER THE RESET, which put the CLIF leg's epoch back to 0: a request posted now raises it from there, and the
         // worker has taken this run's session, so it hears the request rather than dropping it.
         clif?.settled()
+        asm?.settled()
         return
       // RESOLVED THROUGH `legOf`, NOT READ OFF `legs` DIRECTLY, because a session's legs are optional and a reply
       // naming a leg its session does not have is a wiring bug rather than a state to render. `legOf`'s throw is the
@@ -385,12 +453,15 @@ export function createReplies(deps: {
         return
       case 'result': {
         results.dataset.state = 'idle'
-        // **DURING A CLIF HOLD, A RESULT OF THE HOLD'S GENERATION KEEPS THE CLIF PART THE PAGE HELD**
-        // (`ClifHold.part`): one of another request, a TM `[continue]`'s, carries no CLIF part once the worker has
-        // dropped the stepper the hold replaces, and the readout would lose its CLIF rows and move every view before
-        // the CLIF view changed.
-        const part = sessions.legOf({ session, leg: 'clif' }).clifHold?.part
-        const kept = part !== undefined && part.gen === reply.gen ? { ...reply.legs, clif: part.clif } : reply.legs
+        // During a CLIF/asm switch hold, a concurrent `result` of that generation preserves the held leg's
+        // readout part until the new stepper finishes or aborts.
+        const clifPartHold = sessions.legOf({ session, leg: 'clif' }).clifHold?.part
+        const asmPartHold = sessions.legOf({ session, leg: 'asm' }).asmHold?.part
+        const kept = {
+          ...reply.legs,
+          ...(clifPartHold !== undefined && clifPartHold.gen === reply.gen ? { clif: clifPartHold.clif } : {}),
+          ...(asmPartHold !== undefined && asmPartHold.gen === reply.gen ? { asm: asmPartHold.asm } : {}),
+        }
         const rxmCompiled = sessions.legOf({ session, leg: 'rxm' }).total
         setProgram({ kind: 'result', gen: reply.gen, legs: kept, pinned: reply.pinned, rxmCompiled })
         draw()
@@ -449,12 +520,7 @@ export function createReplies(deps: {
           leg.clifHold.landing = { gen: reply.gen, epoch: reply.epoch, compiled }
           return
         }
-        if (leg.clifHold !== undefined) {
-          leg.hist.clear()
-          leg.done = null
-          delete leg.clifHold
-          delete leg.runAfterHold
-        }
+        if (leg.clifHold !== undefined) dropHeld(leg)
         showClif(session, compiled)
         // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a
         // `[continue]` or a rewind began is followed by no `result` to say so: the readout would keep its rows beside
@@ -464,6 +530,52 @@ export function createReplies(deps: {
           leg.running = false
           leg.hist.follow(false)
           clif?.absent()
+        }
+        draw()
+        return
+      }
+      case 'asm-load': {
+        asm?.loaded(reply.target, reply.state, reply.error ?? null)
+        const leg = sessions.legOf({ session, leg: 'asm' })
+        const forActiveTarget = asm === undefined || asm.target() === reply.target
+        if (reply.state === 'failed' && forActiveTarget) {
+          // Drop any held recording or stale program for the active target so the Retry notice replaces them
+          // and the readout drops stale asm results.
+          if (leg.asmHold !== undefined || sessions.entryOf(session).programs.asm !== null) {
+            dropHeld(leg)
+            leg.running = false
+            leg.hist.follow(false)
+            if (leg.status.available) leg.status = { available: false, reason: '' }
+            setLegProgram(session, 'asm', null)
+          }
+          asm?.absent()
+        }
+        if (forActiveTarget) {
+          for (const p of panes.ofSession('asm', session)) {
+            if (!p.host.isConnected) unseen.add(p.pane)
+            else (p.pane as AsmPane).setLoad(reply.state, reply.error ?? null)
+          }
+        }
+        draw()
+        return
+      }
+      case 'asm-listing': {
+        const leg = sessions.legOf({ session, leg: 'asm' })
+        if (reply.epoch !== leg.epoch) return
+        const compiled: AsmCompiled =
+          reply.listing === null
+            ? { kind: 'error', error: reply.error, config: reply.config }
+            : { kind: 'listing', listing: reply.listing, config: reply.config, executable: reply.executable }
+        if (reply.executable && leg.asmHold !== undefined) {
+          leg.asmHold.landing = { gen: reply.gen, epoch: reply.epoch, compiled }
+          return
+        }
+        if (leg.asmHold !== undefined || !reply.executable) dropHeld(leg)
+        showAsm(session, compiled)
+        if (!reply.executable) {
+          leg.running = false
+          leg.hist.follow(false)
+          asm?.absent()
         }
         draw()
         return

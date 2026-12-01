@@ -1681,6 +1681,7 @@ export const controlState = (
   canForward = true,
   canToNewest = true,
   canPlay = true,
+  recompiling = false,
 ): ControlState => ({
   canRestart: true,
   canBack,
@@ -1691,6 +1692,7 @@ export const controlState = (
   running: false,
   rewinding: false,
   playing: false,
+  recompiling,
   stepText,
   stepTextWidest: stepText,
   continueLabel: null,

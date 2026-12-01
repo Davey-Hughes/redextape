@@ -70,6 +70,7 @@ export const KIND_ORDER: readonly PaneKind[] = Object.keys({
   rxm: 0,
   tm: 0,
   clif: 0,
+  asm: 0,
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**
@@ -86,6 +87,7 @@ export const HEADER_ORDER: readonly PaneKind[] = Object.keys({
   tm: 0,
   rxm: 0,
   clif: 0,
+  asm: 0,
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**
@@ -102,6 +104,7 @@ export const KIND_WORD: Readonly<Record<PaneKind, string>> = {
   rxm: 'rxm',
   tm: 'TM',
   clif: 'clif',
+  asm: 'asm',
 }
 
 /** Whether the views area is wider than it is tall (`wide`) or taller than it is wide (`tall`) — spec §4.4. */
@@ -114,6 +117,7 @@ const DEFAULT_LEAF: Readonly<Record<PaneKind, LeafId>> = {
   rxm: 'rxm-0',
   tm: 'tm-0',
   clif: 'clif-0',
+  asm: 'asm-0',
 }
 
 /**

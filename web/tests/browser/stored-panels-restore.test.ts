@@ -16,11 +16,11 @@ import { fourViewWorkspace, host, inertEvents, SHELL, stateIdle, until } from '.
  */
 
 /**
- * The legs whose views `fourViewWorkspace` shows, every leg but CLIF: a CLIF view draws none of its panels while it
- * says it is loading, so there is nothing of it to read back.
+ * The legs whose views `fourViewWorkspace` shows, every leg but CLIF and asm: `fourViewWorkspace` mounts λ, rxm,
+ * and TM, and CLIF/asm views draw none of their step panels while unloaded or unbuilt.
  */
-type PanelLeg = Exclude<Leg, 'clif'>
-const PANEL_LEGS = LEGS.filter((leg): leg is PanelLeg => leg !== 'clif')
+type PanelLeg = Exclude<Leg, 'clif' | 'asm'>
+const PANEL_LEGS = LEGS.filter((leg): leg is PanelLeg => leg !== 'clif' && leg !== 'asm')
 
 const BUILD_BARE: { readonly [K in PanelLeg]: (el: HTMLElement) => void } = {
   lambda: (el) => {

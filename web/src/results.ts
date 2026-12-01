@@ -131,13 +131,22 @@ function rxmRows(a: RxmLeg, compiled: number | null): Row[] {
   return machineRows(LEG_NAME.rxm, a, compiled)
 }
 
+function optionalMachineRows(leg: string, a: RxmLeg): Row[] {
+  return a.status.available ? machineRows(leg, a, null) : []
+}
+
 /**
  * The CLIF leg's rows: the rxm leg's, under CLIF's name. **NONE WHILE NO CLIF STEPPER IS BUILT** (`CLIF_ABSENT`), not a
  * *declined* row: a leg not built has not been refused, and a CLIF build that fails says why in the CLIF view, which is
  * the one place a reader asked for it.
  */
 export function clifResultRows(a: RxmLeg): Row[] {
-  return a.status.available ? machineRows(LEG_NAME.clif, a, null) : []
+  return optionalMachineRows(LEG_NAME.clif, a)
+}
+
+/** The asm leg's rows when an executable run exists (`ASM_ABSENT` omits rows on arm64/declined/error). */
+export function asmResultRows(a: RxmLeg): Row[] {
+  return optionalMachineRows(LEG_NAME.asm, a)
 }
 
 const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | null) => Row[] } = {
@@ -145,6 +154,7 @@ const ROWS: { readonly [K in Leg]: (part: LegResult[K], rxmCompiled: number | nu
   rxm: rxmRows,
   tm: tmRows,
   clif: clifResultRows,
+  asm: asmResultRows,
 }
 
 /** Every leg's rows, in `LEGS`' order, `rxmCompiled` the total compile's rxm run stopped at. */

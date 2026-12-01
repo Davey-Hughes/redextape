@@ -11,6 +11,7 @@ function pinned({
   focus,
   rxmFocus,
   clif = { emits: true, here: false },
+  asm = { emits: true, here: false },
   ...rest
 }: {
   tm: boolean
@@ -19,10 +20,11 @@ function pinned({
   focus: boolean
   rxmFocus: boolean
   clif?: { emits: boolean; here: boolean }
+  asm?: { emits: boolean; here: boolean }
 }): LinkStatus {
   return {
     state: 'linked',
-    legs: { rxm: { emits: instrs, here: rxmFocus }, tm: { emits: tm, here: focus }, clif },
+    legs: { rxm: { emits: instrs, here: rxmFocus }, tm: { emits: tm, here: focus }, clif, asm },
     ...rest,
   }
 }
@@ -102,7 +104,7 @@ describe('linkStatus', () => {
     ).toBe('')
   })
 
-  it('reports the CLIF run reaching the pin after the rxm run and the machine', () => {
+  it('reports the CLIF and asm runs reaching the pin after the rxm run and the machine', () => {
     expect(
       linkStatus(
         pinned({
@@ -112,9 +114,25 @@ describe('linkStatus', () => {
           focus: true,
           rxmFocus: true,
           clif: { emits: true, here: true },
+          asm: { emits: true, here: true },
         }),
       ),
-    ).toBe('the rxm run is here right now · the machine is here right now · the clif run is here right now')
+    ).toBe(
+      'the rxm run is here right now · the machine is here right now · the clif run is here right now · ' +
+        'the asm run is here right now',
+    )
+    expect(
+      linkStatus(
+        pinned({
+          tm: true,
+          instrs: true,
+          lambda: 'shown',
+          focus: false,
+          rxmFocus: false,
+          asm: { emits: false, here: false },
+        }),
+      ),
+    ).toBe('')
   })
 
   // PLAN 7 PART 5 SPEC AMENDMENT 11: an rxm instruction `defunc` minted links to nothing, and the line says so,

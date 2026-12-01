@@ -52,6 +52,8 @@ describe('a first visit', () => {
       encoding: 'binary',
       width: null,
       listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
     })
   })
 })

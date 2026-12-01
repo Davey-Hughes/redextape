@@ -310,8 +310,18 @@ describe('controlState', () => {
   it('keeps an unavailable leg on its reason rather than on recompiling', () => {
     const c = controlState(view({ available: false, reason: 'not run', length: 0, awaitingRun: true }))
     expect(c.stepText).toBe('not run')
+    expect(c.recompiling).toBe(false)
     expect(c.continueLabel).toBeNull()
     expect(c.canForward).toBe(false)
+  })
+
+  it('exposes recompiling as a boolean matching active awaitingRun, false on unrun and terminal caps', () => {
+    expect(controlState(view({ length: 5, head: 4, awaitingRun: true })).recompiling).toBe(true)
+    expect(controlState(view({ length: 0, rewinding: true, awaitingRun: true })).recompiling).toBe(true)
+    expect(controlState(view({ length: 0, rewinding: false, awaitingRun: true })).recompiling).toBe(false)
+    for (const done of ['stack-full', 'heap-full', 'memory-full', 'memory-limit', 'ended', 'capped'] as const) {
+      expect(controlState(view({ done, length: 9, head: 8, currentStep: 8, newestStep: 8 })).recompiling).toBe(false)
+    }
   })
 
   /**

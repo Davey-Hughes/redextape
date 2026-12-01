@@ -1,3 +1,4 @@
+import type { AsmCompiled, AsmConfig, AsmState } from './asm-view'
 import { mapLegs } from './legs'
 import type { LinkIndexWire } from './link'
 import type {
@@ -251,13 +252,12 @@ export const FRAME_OVERHEAD_BYTES = 64
 export const EXTEND_STEPS = 100_000
 export const EXTEND_CELLS = 100_000
 
-export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif'
+export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif' | 'asm'
 
 /**
- * Every leg but CLIF: the legs a compile records at once (`Streams.build`). CLIF records only while
- * shown.
+ * Every leg compiled eagerly at `Streams.build`: CLIF and asm record only while shown.
  */
-export type CopyLeg = Exclude<Leg, 'clif'>
+export type CopyLeg = Exclude<Leg, 'clif' | 'asm'>
 
 /** A CLIF listing, by the name `ClifSession`'s constructor takes. */
 export type Listing = 'as-built' | 'optimised'
@@ -300,7 +300,7 @@ export const knownTarget = (v: unknown): McTarget | null => MC_TARGETS.find((t) 
  * `LegState<TmState>` with no narrowing at either call site — the property `Binding`'s own doc
  * is about. Two named resolvers would be the duplication 5d-i design §3.1 refused one layer down.
  */
-export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: ClifState }
+export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: ClifState; asm: AsmState }
 
 /**
  * Why recording stopped. FOUR OUTCOMES, and only `capped` has a continue, so conflating it with any of the other three
@@ -469,6 +469,15 @@ export function clifFrameBytes(f: ClifState): number {
   return FRAME_OVERHEAD_BYTES + CLIF_FRAME_BYTES + words * CLIF_WORD_BYTES
 }
 
+/** An asm frame's size in bytes against the history ring budget. */
+export function asmFrameBytes(f: AsmState): number {
+  return (
+    FRAME_OVERHEAD_BYTES +
+    512 +
+    (f.stack.length * 2 + f.heap.cells.length * 2 + f.heap.boxes.length + (f.heap.result?.shown.length ?? 0)) * 64
+  )
+}
+
 /**
  * Each leg's charge for a frame, keyed as `LegFrame` is: what the worker charges against a leg's window and marks and
  * the page charges its ring, through one entry, so that the two sides cannot charge a leg's frame differently.
@@ -478,6 +487,7 @@ export const LEG_FRAME_BYTES: { readonly [K in Leg]: (frame: LegFrame[K]) => num
   rxm: rxmFrameBytes,
   tm: tmFrameBytes,
   clif: clifFrameBytes,
+  asm: asmFrameBytes,
 }
 
 /**
@@ -519,7 +529,15 @@ export type RunRequest =
    * `clif` is the listing a CLIF view shows, `null` when none is shown: the worker builds and records a CLIF stepper
    * only for a run that carries one, once the other legs have posted their `result`, so a compile never waits on it.
    */
-  | { kind: 'compile'; gen: number; src: string; encoding: string; width?: number; clif: Listing | null }
+  | {
+      kind: 'compile'
+      gen: number
+      src: string
+      encoding: string
+      width?: number
+      clif: Listing | null
+      asm: AsmConfig | null
+    }
   /**
    * `continue` (hidden-recording spec §5.2): a `capped` leg's cap raised once and the leg back to following its head;
    * any other leg is left as it is, and nothing is posted for it alone. `epoch` is the leg's, as `rewind`'s doc says.
@@ -588,6 +606,10 @@ export type RunRequest =
    * `clif` request posted after it builds, and a request for a generation no longer live is not answered.
    */
   | { kind: 'mc'; gen: number; target: McTarget; listing: Listing }
+  /** Ask the worker to pre-load machine-code packages for `target` without building or running. */
+  | { kind: 'asm-load'; target: McTarget }
+  /** Build or drop the live generation's asm view (`config === null` drops the stepper). */
+  | { kind: 'asm'; gen: number; epoch: number; config: AsmConfig | null }
 
 /**
  * `declinedSpan` IS RESOLVED IN THE WORKER, not on the main thread, because `sourceSpan` is a
@@ -611,12 +633,30 @@ export const CLIF_ABSENT: RxmLeg = {
   status: { available: false, reason: '', run: null, cap: null, total_steps: null },
   value: null,
 }
+/** The asm part of a `result` while no stepper is built or target is non-executable. */
+export const ASM_ABSENT: RxmLeg = {
+  status: { available: false, reason: '', run: null, cap: null, total_steps: null },
+  value: null,
+}
 /**
  * The CLIF status `compiled` carries: available when the rxm leg is and a CLIF view is shown; rxm's reason otherwise.
  * **NOTHING RUN YET**, since the CLIF stepper is built after the reply, from the session `compiled` announces.
  */
 export function clifCompileStatus(rxm: RxmStatus, listing: Listing | null): RxmStatus {
   return { available: rxm.available && listing !== null, reason: rxm.reason, run: null, cap: null, total_steps: null }
+}
+
+/**
+ * The asm status `compiled` carries: executable (can step) only when `rxm` compiled and `config` selects `'clif'` on `'x86-64'`.
+ */
+export function asmCompileStatus(rxm: RxmStatus, config: AsmConfig | null): RxmStatus {
+  return {
+    available: rxm.available && config !== null && config.emitter === 'clif' && config.target === 'x86-64',
+    reason: rxm.reason,
+    run: null,
+    cap: null,
+    total_steps: null,
+  }
 }
 
 /** A built stepper's part of a `result`: its status with `available: true`, and its value. */
@@ -628,7 +668,7 @@ export function clifPart(status: ClifStatus, value: Decoded): RxmLeg {
  * Each leg's part of a `result`, keyed as `LegFrame` is. **CLIF'S IS THE RXM LEG'S SHAPE**: a `ClifStatus` is an
  * `RxmStatus` without `available` and `reason`, which the worker adds, so the readout words both alike.
  */
-export type LegResult = { lambda: LambdaLeg; rxm: RxmLeg; tm: TmLeg; clif: RxmLeg }
+export type LegResult = { lambda: LambdaLeg; rxm: RxmLeg; tm: TmLeg; clif: RxmLeg; asm: RxmLeg }
 /** Every leg's part of a `result`: what the reply carries as `legs`. */
 export type ResultLegs = { [K in Leg]: LegResult[K] }
 
@@ -695,6 +735,8 @@ export type LegStatus = {
   tm: TmStatus
   /** `clifCompileStatus`'s: whether the run asked for a CLIF stepper the rxm leg can feed. */
   clif: RxmStatus
+  /** `asmCompileStatus`'s: whether `x86-64` `'clif'` asm stepping can run. */
+  asm: RxmStatus
 }
 
 /**
@@ -703,7 +745,7 @@ export type LegStatus = {
  * by `Leg` with a `lambda: never`, so a leg that comes to compile one is added here, and the worker's post fails `tsc`
  * until it sends it.
  */
-export type LegProgram = { rxm: RxmCompiled; tm: TmCompiled; clif: ClifCompiled }
+export type LegProgram = { rxm: RxmCompiled; tm: TmCompiled; clif: ClifCompiled; asm: AsmCompiled }
 
 /** What a CLIF view is handed: the listing, or why there is none. `null` while it is being built. */
 export type ClifCompiled =
@@ -837,6 +879,25 @@ export type RunReply =
       code: McListing | null
       error: string | null
       trapped: boolean
+    }
+  | { kind: 'asm-load'; target: McTarget; state: ClifLoad; error?: string }
+  | {
+      kind: 'asm-listing'
+      gen: number
+      epoch: number
+      listing: McListing
+      config: AsmConfig
+      executable: boolean
+      error: null
+    }
+  | {
+      kind: 'asm-listing'
+      gen: number
+      epoch: number
+      listing: null
+      config: AsmConfig
+      executable: false
+      error: string
     }
   /** The answer to `lambda-tree`; `tree.step` is the step it answers, clamped to the run. */
   | { kind: 'lambda-tree'; gen: number; tree: LambdaTreeWire }

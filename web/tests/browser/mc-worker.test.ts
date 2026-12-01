@@ -42,6 +42,7 @@ const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
   src,
   encoding: EXAMPLE_ENCODING,
   clif,
+  asm: null,
 })
 const load = (target: McTarget = 'x86-64'): RunRequest => ({ kind: 'mc-load', gen: 1, target })
 const mc = (gen = 1, listing: Listing = 'as-built', target: McTarget = 'x86-64'): RunRequest => ({

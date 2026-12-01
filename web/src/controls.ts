@@ -74,6 +74,11 @@ export type ControlState = {
    */
   playing: boolean
   /**
+   * Whether the session is awaiting a claimed compile for an available leg that holds frames or is rewinding
+   * (`LegView.awaitingRun`): true while `stepText` carries `— recompiling`.
+   */
+  recompiling: boolean
+  /**
    * The continue button's label, or `null` for NO BUTTON AT ALL. Whether asking the worker for more
    * frames would achieve anything is exactly `continueLabel !== null` — there is no separate
    * `canExtend` flag carrying the same fact under a second name; `step-controls.ts`'s `update` checks
@@ -153,6 +158,7 @@ export function controlState(v: LegView): ControlState {
       running: false,
       rewinding: false,
       playing: false,
+      recompiling: false,
       continueLabel: null,
       stepText: v.reason,
       stepTextWidest: v.reason,
@@ -169,6 +175,7 @@ export function controlState(v: LegView): ControlState {
 
   const waiting = atNewest && v.done === null && !v.awaitingRun
   const running = v.running && !v.awaitingRun
+  const recompiling = (v.length > 0 || v.rewinding) && v.awaitingRun
   // A CAP IS NOT AN END: the run goes on past it, so the line keeps compile's length for TM and rxm, and none for λ and
   // clif, until the recording ends and its newest step is the run's length.
   const ended = v.done !== null && v.done !== 'capped'
@@ -213,6 +220,7 @@ export function controlState(v: LegView): ControlState {
     running,
     rewinding: v.rewinding && !v.awaitingRun,
     playing: v.playing,
+    recompiling,
     continueLabel,
     stepText: readout(v.currentStep, v.head === 0, atNewest),
     stepTextWidest: atOldestStep.length > atNewestStep.length ? atOldestStep : atNewestStep,

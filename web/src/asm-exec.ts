@@ -572,6 +572,78 @@ function formatSignal(sig: number, code: number): string {
   return `Blink signal ${name} (code ${code})`
 }
 
+function loadElfAndEnterMain(
+  mod: BlinkRawModule,
+  bridge: BlinkBridge,
+  view: BlinkMachineView,
+  elf: BuiltElf,
+  runtime: NativeRuntimeLike,
+  window: AsmWindow,
+): AsmFrame {
+  let capturedSignal: { sig: number; code: number } | null = null
+  let capturedExit: number | null = null
+  bridge.onSignal = (sig, code) => {
+    capturedSignal = { sig, code }
+  }
+  bridge.onExit = (code) => {
+    capturedExit = code
+  }
+
+  try {
+    mod.FS.unlink('/program')
+  } catch {
+    // Ignore missing `/program` on initial run.
+  }
+
+  mod.FS.writeFile('/program', elf.bytes)
+  mod.FS.chmod('/program', 0o777)
+  view.writeCString(mod._blinkenlib_get_progname_string(), '/program')
+  view.writeCString(mod._blinkenlib_get_argc_string(), '/program')
+  view.writeCString(mod._blinkenlib_get_argv_string(), '')
+
+  mod._blinkenlib_starti()
+  view.writeReg('rdi', RUNTIME_HANDLE)
+
+  const entryRip = view.readReg('rip')
+  if (entryRip !== ENTRY_VADDR) {
+    throw new Error(`Blink entry RIP mismatch: expected 0x${ENTRY_VADDR.toString(16)}, got 0x${entryRip.toString(16)}`)
+  }
+
+  // Step past the synthetic `call $main` stub so step 0 starts at `$main` offset 0.
+  capturedSignal = null
+  capturedExit = null
+  mod._blinkenlib_stepi()
+  if (capturedExit !== null) {
+    throw new Error(`Blink exited during entry stub with status ${capturedExit}`)
+  }
+  const sig = capturedSignal as { sig: number; code: number } | null
+  if (sig === null || sig.sig !== SIGTRAP || sig.code !== SIGTRAP_CODE_STEP) {
+    const desc = sig === null ? 'no signal' : formatSignal(sig.sig, sig.code)
+    throw new Error(`Blink failed during entry stub: ${desc}`)
+  }
+
+  const startRip = view.readReg('rip')
+  const startLoc = resolveRip(elf, startRip)
+  if (startLoc.kind !== 'func' || startLoc.func !== 0 || startLoc.offset !== 0) {
+    throw new Error(`entry stub landed at unexpected RIP 0x${startRip.toString(16)}`)
+  }
+
+  return {
+    step: 0,
+    func: startLoc.func,
+    offset: startLoc.offset,
+    row: startLoc.row,
+    pc: startLoc.pc,
+    regs: view.readAllRegs(),
+    flags: view.readFlags(),
+    changedRegs: [],
+    depth: 0,
+    stack: [],
+    heap: runtime.heapWindow(window.cells, window.boxes),
+    rtNote: null,
+  }
+}
+
 /**
  * Instruction-level x86-64 stepper driving Blink WASM with atomic `rt_*` execution via `NativeRuntime`.
  */
@@ -581,11 +653,12 @@ export class AsmStepper {
   readonly #view: BlinkMachineView
   readonly #elf: BuiltElf
   readonly #exec: McExecutable
-  readonly #runtime: NativeRuntimeLike
   readonly #maxStepsPerRun: number
   readonly #window: AsmWindow
+  readonly #initialStepsCap: number | null
   readonly #callStack: AsmStackFrame[] = []
 
+  #runtime: NativeRuntimeLike
   #stepCount = 0
   #rtTicksCompleted = 0
   #stepsCap: number | null
@@ -616,13 +689,18 @@ export class AsmStepper {
     this.#runtime = runtime
     this.#maxStepsPerRun = maxStepsPerRun
     this.#window = window
+    this.#initialStepsCap = initialStepsCap
     this.#stepsCap = initialStepsCap
     this.#currentFrame = initialFrame
-    bridge.owner = this
-    bridge.onSignal = (sig, code) => {
+    this.#bindBridge()
+  }
+
+  #bindBridge(): void {
+    this.#bridge.owner = this
+    this.#bridge.onSignal = (sig, code) => {
       this.#capturedSignal = { sig, code }
     }
-    bridge.onExit = (code) => {
+    this.#bridge.onExit = (code) => {
       this.#capturedExit = code
     }
   }
@@ -649,75 +727,12 @@ export class AsmStepper {
         : blinkModule
     const bridge = ensureBlinkBridge(mod)
     const view = new BlinkMachineView(mod.wasmExports.memory, mod._blinkenlib_get_clstruct())
-
-    let capturedSignal: { sig: number; code: number } | null = null
-    let capturedExit: number | null = null
-    bridge.onSignal = (sig, code) => {
-      capturedSignal = { sig, code }
-    }
-    bridge.onExit = (code) => {
-      capturedExit = code
-    }
+    const window = options?.window ?? DEFAULT_ASM_WINDOW
+    const maxStepsPerRun = options?.maxStepsPerRun ?? DEFAULT_MAX_STEPS_PER_RUN
+    const initialStepsCap = options?.initialStepsCap ?? null
 
     try {
-      mod.FS.unlink('/program')
-    } catch {
-      // Ignore missing `/program` on initial run.
-    }
-    try {
-      mod.FS.writeFile('/program', elf.bytes)
-      mod.FS.chmod('/program', 0o777)
-      view.writeCString(mod._blinkenlib_get_progname_string(), '/program')
-      view.writeCString(mod._blinkenlib_get_argc_string(), '/program')
-      view.writeCString(mod._blinkenlib_get_argv_string(), '')
-
-      mod._blinkenlib_starti()
-      view.writeReg('rdi', RUNTIME_HANDLE)
-
-      const entryRip = view.readReg('rip')
-      if (entryRip !== ENTRY_VADDR) {
-        throw new Error(
-          `Blink entry RIP mismatch: expected 0x${ENTRY_VADDR.toString(16)}, got 0x${entryRip.toString(16)}`,
-        )
-      }
-
-      // Step past the synthetic `call $main` stub so step 0 starts at `$main` offset 0.
-      capturedSignal = null
-      capturedExit = null
-      mod._blinkenlib_stepi()
-      if (capturedExit !== null) {
-        throw new Error(`Blink exited during entry stub with status ${capturedExit}`)
-      }
-      const sig = capturedSignal as { sig: number; code: number } | null
-      if (sig === null || sig.sig !== SIGTRAP || sig.code !== SIGTRAP_CODE_STEP) {
-        const desc = sig === null ? 'no signal' : formatSignal(sig.sig, sig.code)
-        throw new Error(`Blink failed during entry stub: ${desc}`)
-      }
-
-      const startRip = view.readReg('rip')
-      const startLoc = resolveRip(elf, startRip)
-      if (startLoc.kind !== 'func' || startLoc.func !== 0 || startLoc.offset !== 0) {
-        throw new Error(`entry stub landed at unexpected RIP 0x${startRip.toString(16)}`)
-      }
-
-      const window = options?.window ?? DEFAULT_ASM_WINDOW
-      const maxStepsPerRun = options?.maxStepsPerRun ?? DEFAULT_MAX_STEPS_PER_RUN
-      const initialStepsCap = options?.initialStepsCap ?? null
-      const initialFrame: AsmFrame = {
-        step: 0,
-        func: startLoc.func,
-        offset: startLoc.offset,
-        row: startLoc.row,
-        pc: startLoc.pc,
-        regs: view.readAllRegs(),
-        flags: view.readFlags(),
-        changedRegs: [],
-        depth: 0,
-        stack: [],
-        heap: runtime.heapWindow(window.cells, window.boxes),
-        rtNote: null,
-      }
-
+      const initialFrame = loadElfAndEnterMain(mod, bridge, view, elf, runtime, window)
       return new AsmStepper(
         mod,
         bridge,
@@ -740,6 +755,29 @@ export class AsmStepper {
         // Ignore cleanup failures during create rollback.
       }
       throw err
+    }
+  }
+
+  /** Rewind to step 0 synchronously by reloading the ELF image with a fresh runtime. */
+  reset(runtime: NativeRuntimeLike): void {
+    if (this.#disposed) throw new Error('AsmStepper has been disposed')
+    const oldRuntime = this.#runtime
+    try {
+      this.#runtime = runtime
+      const initialFrame = loadElfAndEnterMain(this.#mod, this.#bridge, this.#view, this.#elf, runtime, this.#window)
+      this.#stepCount = 0
+      this.#rtTicksCompleted = 0
+      this.#stepsCap = this.#initialStepsCap
+      this.#pausedCall = null
+      this.#callStack.length = 0
+      this.#disposed = false
+      this.#capturedSignal = null
+      this.#capturedExit = null
+      this.#bindBridge()
+      this.#currentFrame = initialFrame
+      this.#currentStop = { kind: 'running' }
+    } finally {
+      if (oldRuntime !== runtime) oldRuntime.free?.()
     }
   }
 

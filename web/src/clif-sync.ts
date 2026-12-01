@@ -12,42 +12,44 @@ import type { Listing } from './protocol'
  * **ONE POST PER CHANGE**: `post` is called only with a listing other than the last one the worker was told, by a run
  * or by a post, except on `retry`, which asks again for what is wanted after a load that failed.
  */
-export class ClifSync {
-  readonly #post: (listing: Listing | null) => void
-  /** The listing the worker was last told of, by the run or by a post since; `null` for none shown. */
-  #sent: Listing | null = null
-  /** The listing the page shows now, `null` for none. */
-  #wanted: Listing | null = null
+export class ClifSync<T = Listing> {
+  readonly #post: (wanted: T | null) => void
+  readonly #equal: (a: T | null, b: T | null) => boolean
+  /** The config/listing the worker was last told of, by the run or by a post since; `null` for none shown. */
+  #sent: T | null = null
+  /** The config/listing the page shows now, `null` for none. */
+  #wanted: T | null = null
   /** Whether a run is scheduled or in flight whose `compiled` or `no-session` has not come. */
   #awaiting = false
 
-  constructor(post: (listing: Listing | null) => void) {
+  constructor(post: (wanted: T | null) => void, equal: (a: T | null, b: T | null) => boolean = (a, b) => a === b) {
     this.#post = post
+    this.#equal = equal
   }
 
   /**
-   * A run is scheduled: nothing is posted until its reply, since the run will carry the listing shown when it posts.
+   * A run is scheduled: nothing is posted until its reply, since the run will carry the value shown when it posts.
    */
   scheduled(): void {
     this.#awaiting = true
   }
 
-  /** A run carrying `listing` was posted: nothing is posted until its reply. */
-  ran(listing: Listing | null): void {
+  /** A run carrying `wanted` was posted: nothing is posted until its reply. */
+  ran(wanted: T | null): void {
     this.#awaiting = true
-    this.#sent = listing
+    this.#sent = wanted
   }
 
   /** The run's `compiled` or `no-session` came: posts what is wanted if the run carried something else. */
   settled(): void {
     this.#awaiting = false
-    if (this.#wanted !== this.#sent) this.#send(this.#wanted)
+    if (!this.#equal(this.#wanted, this.#sent)) this.#send(this.#wanted)
   }
 
-  /** Posts when `listing` differs from what was sent and no run is awaited. */
-  want(listing: Listing | null): void {
-    this.#wanted = listing
-    if (!this.#awaiting && listing !== this.#sent) this.#send(listing)
+  /** Posts when `wanted` differs from what was sent and no run is awaited. */
+  want(wanted: T | null): void {
+    this.#wanted = wanted
+    if (!this.#awaiting && !this.#equal(wanted, this.#sent)) this.#send(wanted)
   }
 
   /** Posts what is wanted again; nothing while a run is awaited or nothing is wanted. */
@@ -55,8 +57,8 @@ export class ClifSync {
     if (!this.#awaiting && this.#wanted !== null) this.#send(this.#wanted)
   }
 
-  #send(listing: Listing | null): void {
-    this.#sent = listing
-    this.#post(listing)
+  #send(wanted: T | null): void {
+    this.#sent = wanted
+    this.#post(wanted)
   }
 }

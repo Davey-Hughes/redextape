@@ -44,6 +44,8 @@ describe('a link whose reading throws', () => {
       encoding: 'binary',
       width: null,
       listing: 'as-built',
+      asmTarget: 'x86-64',
+      asmListing: 'as-built',
     })
     expect(vi.mocked(parseWorkspace).mock.results.at(-1)?.type).toBe('throw')
   })

@@ -44,9 +44,10 @@ async function press(button: HTMLElement): Promise<HTMLElement> {
 
 async function start(): Promise<void> {
   for (const p of document.querySelectorAll<HTMLElement>(':popover-open')) p.hidePopover()
-  // EVERY TOGGLE BUT CLIF'S PRESSED, AND CLIF'S NOT, as `view-keys.test.ts`'s `start` has it.
+  // EVERY TOGGLE BUT CLIF'S AND ASM'S PRESSED, as `view-keys.test.ts`'s `start` has it.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))
-    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif')) b.click()
+    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif' || b.dataset.shows === 'asm'))
+      b.click()
   view.focus()
   await until(() => view.hasFocus, 'the source editor to take the focus')
   errors.length = 0

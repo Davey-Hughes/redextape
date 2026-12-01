@@ -46,6 +46,7 @@ export class ListingPanel {
     fillLabel?(name: string, cell: HTMLElement): void
     activate(pc: number): void
     onToggle(open: boolean): void
+    onDrawn?(): void
   }) {
     this.#cellClass = o.cellClass
     this.#fillInstr = (pc, cell, row) => o.fillInstr(pc, cell, row)
@@ -64,6 +65,7 @@ export class ListingPanel {
         if (row?.kind === 'instr') o.activate(row.pc)
       },
       onToggle: (open) => o.onToggle(open),
+      onDrawn: () => o.onDrawn?.(),
     })
     this.panel = panel
     this.#grid = grid

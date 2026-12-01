@@ -9,7 +9,6 @@ import type { ClifStatus } from '../../bindings/ClifStatus'
 import type { Decoded } from '../../bindings/Decoded'
 import type { McExecutable } from '../../bindings/McExecutable'
 import { AsmStepper, type BlinkFactory, type BlinkRawModule } from '../../src/asm-exec'
-// @ts-expect-error — vendored Emscripten JS module ships without a .d.ts
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const ROOT = new URL('../../../', import.meta.url)

@@ -1,4 +1,6 @@
 import { EditorView } from '@codemirror/view'
+import { AsmPane } from './asm-pane'
+import type { AsmConfig } from './asm-view'
 import { ClifPane } from './clif-pane'
 import { keepFocusOn } from './focus-handoff'
 import { LambdaPane } from './lambda-pane'
@@ -26,7 +28,7 @@ import { DIVIDER_PX, renderLayout, renderStage, syncSizes } from './layout-view'
 import type { PaneChoice, PaneEvents } from './pane-chrome'
 import type { Shares } from './panel-stack'
 import { LEG_PANELS, type LeafId, type PaneCollection, type PaneEntry, type PaneKind, storedPanels } from './panes'
-import type { Leg, LegFrame, LegProgram } from './protocol'
+import type { ClifLoad, Leg, LegFrame, LegProgram, McTarget } from './protocol'
 import { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
 import type { SessionId } from './session-client'
@@ -36,6 +38,7 @@ import { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
 import type { ViewMove } from './view-header'
 import {
+  type AsmDisplay,
   type ClifDisplay,
   type DisplayLeg,
   type LambdaDisplay,
@@ -148,7 +151,7 @@ function moveRefused(why: MoveRefusal | null, direction: MoveDirection): string 
 }
 
 /** The class of a view on each leg: what `SEED`'s entries are handed. */
-type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane }
+type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane; asm: AsmPane }
 
 /**
  * Build the pane lifecycle over the collection and the app's layout tree.
@@ -266,6 +269,9 @@ export function createPaneHost(deps: {
    * something; the pane is built here, so the push belongs here too.
    */
   programOf<K extends keyof LegProgram>(session: SessionId, leg: K): LegProgram[K] | null
+  /** Current leg-wide asm config and target load status used to seed newly mounted `AsmPane`s. */
+  asmConfig?: () => AsmConfig
+  asmLoad?: (target: McTarget) => { readonly state: ClifLoad; readonly error: string | null }
 }): PaneHost {
   // THE SOURCE SESSION ID KEEPS ITS `main.ts` SPELLING THROUGH A RENAMING DESTRUCTURE: `SOURCE_SESSION` is the
   // name the bodies below and their comments use for it.
@@ -297,6 +303,8 @@ export function createPaneHost(deps: {
     refused,
     draw,
     programOf,
+    asmConfig,
+    asmLoad,
   } = deps
 
   /**
@@ -314,6 +322,17 @@ export function createPaneHost(deps: {
     tm: (pane, session) => seedTm(pane, programOf(session, 'tm')),
     // THE CLIF THE SESSION KEPT, `null` until its listing or its reason came: the view says it is loading until then.
     clif: (pane, session) => pane.setProgram(programOf(session, 'clif')),
+    asm: (pane, session) => {
+      if (asmConfig !== undefined) {
+        const cfg = asmConfig()
+        pane.setConfig(cfg)
+        if (asmLoad !== undefined) {
+          const load = asmLoad(cfg.target)
+          pane.setLoad(load.state, load.error)
+        }
+      }
+      pane.setProgram(programOf(session, 'asm'))
+    },
   }
 
   /**
@@ -364,6 +383,15 @@ export function createPaneHost(deps: {
         storedPanels(LEG_PANELS.clif, (name) => panelOpen(leaf, name)),
         panelSizesOf(leaf) ?? {},
         displayOf('clif', leaf) ?? LEG_DISPLAY.clif.fallback,
+      ),
+    asm: (host, on, leaf) =>
+      new AsmPane(
+        host,
+        on,
+        storedPanels(LEG_PANELS.asm, (name) => panelOpen(leaf, name)),
+        panelSizesOf(leaf) ?? {},
+        displayOf('asm', leaf) ?? LEG_DISPLAY.asm.fallback,
+        asmConfig?.(),
       ),
   }
 
@@ -724,6 +752,10 @@ export function createPaneHost(deps: {
       },
       clifDisplay: (d: ClifDisplay) => {
         setLegDisplay('clif', id, d)
+        persist()
+      },
+      asmDisplay: (d: AsmDisplay) => {
+        setLegDisplay('asm', id, d)
         persist()
       },
     }

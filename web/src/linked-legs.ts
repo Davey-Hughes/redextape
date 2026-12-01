@@ -1,3 +1,4 @@
+import type { AsmPane } from './asm-pane'
 import type { ClifPane } from './clif-pane'
 import type { Link, LinkIndex, Pin } from './link'
 import type { LinkWiring } from './link-wiring'
@@ -36,6 +37,12 @@ export type LinkedPane = {
  *
  * `pane` CASTS BECAUSE `PaneEntry<Leg>` TYPES A VIEW ONLY BY ITS FRAMES. The caller passes an entry of this leg.
  */
+const pinPc = (pin: Pin | null, ...origins: readonly Pin['origin'][]): number[] | null =>
+  pin?.pc !== undefined && origins.includes(pin.origin) ? [pin.pc] : null
+
+const instrFocusNode = (f: { readonly pc: number | null }, index: LinkIndex): number | null =>
+  f.pc === null ? null : index.nodeForInstr(f.pc)
+
 export const LINKED: {
   readonly [K in LinkedLeg]: {
     rows(l: Link, pin: Pin | null): number[]
@@ -48,9 +55,8 @@ export const LINKED: {
   }
 } = {
   rxm: {
-    // A PIN FROM A CLIF ROW NAMES ONE INSTRUCTION, the one that row was lowered from (CLIF view design §4, *Links*), so
-    // the rxm view marks that one and not every instruction of its construct; any other pin names the construct.
-    rows: (l, pin) => (pin?.origin === 'clif' && pin.pc !== undefined ? [pin.pc] : l.instrs),
+    // A pin from a lowered row names one rxm instruction; any other pin names the whole construct.
+    rows: (l, pin) => pinPc(pin, 'clif', 'asm') ?? l.instrs,
     pane: (p) => p.pane as unknown as RxmPane,
     click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'rxm') },
     focusNode: (f) => f.source_node,
@@ -95,18 +101,14 @@ export const LINKED: {
   },
   clif: {
     /**
-     * RXM PCS, WHICH THE CLIF VIEW MAPS TO THE ROWS WHOSE SRCLOC EACH IS. A pin from an rxm or CLIF row names one
+     * RXM PCS, WHICH THE CLIF VIEW MAPS TO THE ROWS WHOSE SRCLOC EACH IS. A pin from an instruction row names one
      * instruction, so the view marks that instruction's rows and not the rows of its construct's other instructions; a
      * construct pinned elsewhere, and a running focus, mark the rows of all of them.
      */
-    rows: (l, pin) => (pin?.pc !== undefined && (pin.origin === 'rxm' || pin.origin === 'clif') ? [pin.pc] : l.instrs),
+    rows: (l, pin) => pinPc(pin, 'rxm', 'clif', 'asm') ?? l.instrs,
     pane: (p) => p.pane as unknown as ClifPane,
     click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'clif') },
-    /**
-     * THE OWNER OF THE RXM INSTRUCTION THE FRAME'S INSTRUCTION WAS LOWERED FROM: a CLIF frame carries its srcloc, not
-     * a construct, so it is resolved through the same index a click on its row is.
-     */
-    focusNode: (f, index) => (f.pc === null ? null : index.nodeForInstr(f.pc)),
+    focusNode: instrFocusNode,
     /**
      * NEVER NAMED: an optimiser's merge leaves some rxm instructions no CLIF row, which is expected and needs no
      * message (CLIF view design §4, *Links*), and a construct with no instruction is already said to emit none.
@@ -114,6 +116,14 @@ export const LINKED: {
     emits: null,
     /** The rxm leg's `here`, one lowering further on: the clause a user watching another view hears of the CLIF run. */
     here: 'the clif run is here right now',
+  },
+  asm: {
+    rows: (l, pin) => pinPc(pin, 'rxm', 'clif', 'asm') ?? l.instrs,
+    pane: (p) => p.pane as unknown as AsmPane,
+    click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'asm') },
+    focusNode: instrFocusNode,
+    emits: null,
+    here: 'the asm run is here right now',
   },
 }
 

@@ -336,6 +336,7 @@ export const KIND_GLOSS: Readonly<Record<PaneKind, string | null>> = {
   clif:
     "Cranelift's IR: what the native backends build from the rxm program. Its machine code panel shows the x86-64 or" +
     ' arm64 code Cranelift makes from it',
+  asm: 'the emitted machine code, stepped one CPU instruction at a time',
 }
 
 /** A `views` toggle's tooltip: `toggleSentence`'s words, then its kind's `KIND_GLOSS` line where it has one. */

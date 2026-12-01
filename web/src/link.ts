@@ -186,7 +186,7 @@ export type Focus = { node: number; claim: 'exact' | 'within' }
 export type Pin = { node: number; origin: 'source' | Leg; pc?: number }
 
 /** The legs whose rows are rxm instructions or name one, so whose pins carry its pc. */
-export type InstrLeg = Extract<Leg, 'rxm' | 'clif'>
+export type InstrLeg = Extract<Leg, 'rxm' | 'clif' | 'asm'>
 
 /**
  * The pin a click on instruction `pc` makes, or `null` for an instruction with no owner: one `defunc` minted, or a

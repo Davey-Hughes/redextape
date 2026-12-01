@@ -1,5 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
+import type { AsmState } from '../../src/asm-view'
 import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
@@ -168,7 +169,7 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${name}: ${what}`)))
     })
-    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: EXAMPLE_ENCODING, clif: null })
+    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: EXAMPLE_ENCODING, clif: null, asm: null })
   })
 }
 
@@ -235,6 +236,7 @@ const compileRequest = (src: string) => async (): Promise<RunRequest> => ({
   src,
   encoding: EXAMPLE_ENCODING,
   clif: null,
+  asm: null,
 })
 
 const WORKER_CASES: readonly Case[] = [
@@ -274,8 +276,9 @@ function replay(capture: readonly RunReply[]): number {
       rxm: legState<RxmState>(false, HISTORY_BYTES),
       tm: legState<TmState>(false, HISTORY_BYTES),
       clif: legState<ClifState>(false, HISTORY_BYTES),
+      asm: legState<AsmState>(false, HISTORY_BYTES),
     } satisfies Required<SessionLegs>,
-    programs: { rxm: null, tm: null, clif: null },
+    programs: { rxm: null, tm: null, clif: null, asm: null },
   }
   const sessions = new SessionRegistry()
   sessions.add(entry)

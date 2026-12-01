@@ -1,17 +1,25 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
+import type { AsmState } from '../../src/asm-view'
 import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
-import { CLIF_ABSENT, clifFrameBytes, lambdaFrameBytes, rxmFrameBytes, tmFrameBytes } from '../../src/protocol'
+import {
+  ASM_ABSENT,
+  CLIF_ABSENT,
+  clifFrameBytes,
+  lambdaFrameBytes,
+  rxmFrameBytes,
+  tmFrameBytes,
+} from '../../src/protocol'
 import { type ProgramResult, programRows } from '../../src/readout'
 import { createReplies } from '../../src/replies'
 import { SessionClient, type SessionId } from '../../src/session-client'
 import type { ClifHold, LegState, SessionEntry, SessionLegs } from '../../src/sessions'
-import { holdClifLeg, rewindLeg, SessionRegistry } from '../../src/sessions'
+import { holdAsmLeg, holdClifLeg, PaneSlot, rewindLeg, SessionRegistry } from '../../src/sessions'
 import { LinkPositions } from '../../src/share-positions'
 import type {
   ClifListing,
@@ -75,8 +83,9 @@ function sourceEntry(): SessionEntry {
       rxm: legState<RxmState>(false, 1_000_000),
       tm: legState<TmState>(false, 1_000_000),
       clif: legState<ClifState>(false, 1_000_000),
+      asm: legState<AsmState>(false, 1_000_000),
     } satisfies Required<SessionLegs>,
-    programs: { rxm: null, tm: null, clif: null },
+    programs: { rxm: null, tm: null, clif: null, asm: null },
   }
 }
 
@@ -88,16 +97,18 @@ const compiled = (tmProgram: TmProgram | null, tapeNames: string[]): Extract<Run
     rxm: { available: false, reason: 'no rxm leg', run: null, cap: null, total_steps: null },
     tm: { available: true, reason: '', width: 8, run: null, total_steps: null },
     clif: { available: false, reason: '', run: null, cap: null, total_steps: null },
+    asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
   },
   programs: {
     rxm: null,
     tm: tmProgram === null ? null : { program: tmProgram, tapeNames },
     clif: null,
+    asm: null,
   },
   capped: { tm: false, rxm: false },
   declinedSpan: null,
   linkIndex: null,
-  first: { lambda: null, rxm: null, tm: null, clif: null },
+  first: { lambda: null, rxm: null, tm: null, clif: null, asm: null },
   lambdaTree: null,
 })
 
@@ -115,7 +126,9 @@ function driver(
     trees?: LambdaTrees
     onDraw?: () => void
     clif?: NonNullable<Parameters<typeof createReplies>[0]['clif']>
+    asm?: NonNullable<Parameters<typeof createReplies>[0]['asm']>
     heads?: NonNullable<Parameters<typeof createReplies>[0]['heads']>
+    panes?: PaneCollection
     /** For the `result` arm alone, which writes `results` and stores what `setProgram` takes. */
     results?: { readonly results: HTMLElement; readonly setProgram: (r: ProgramResult) => void }
   } = {},
@@ -133,7 +146,7 @@ function driver(
     sessions: reg,
     results: opts.results?.results ?? (undefined as unknown as HTMLElement),
     view: () => view,
-    panes: new PaneCollection(),
+    panes: opts.panes ?? new PaneCollection(),
     links,
     draw: () => {
       drawn += 1
@@ -141,6 +154,7 @@ function driver(
     },
     frame: opts.frame ?? ((cb: () => void) => cb()),
     ...(opts.clif === undefined ? {} : { clif: opts.clif }),
+    ...(opts.asm === undefined ? {} : { asm: opts.asm }),
     ...(opts.heads === undefined ? {} : { heads: opts.heads }),
   })
   return { replies, dispatched, indexed, drawn: () => drawn }
@@ -437,7 +451,12 @@ describe('a CLIF leg held for a listing chosen', () => {
       results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
     })
     const result = (gen: number): RunReply =>
-      ({ kind: 'result', gen, legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT }, pinned: false }) as never
+      ({
+        kind: 'result',
+        gen,
+        legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
+        pinned: false,
+      }) as never
     replies.onReply(SOURCE, result(1))
     replies.onReply(SOURCE, result(2))
     const clifOf = (r: ProgramResult | undefined) => (r?.kind === 'result' ? r.legs.clif : 'no result')
@@ -468,6 +487,7 @@ describe("a `result` reply's rxm steps row", () => {
       rxm: { status, value: 'Unfinished' },
       tm: { status: { ...declined, width: null, total_steps: null }, value: null },
       clif: CLIF_ABSENT,
+      asm: ASM_ABSENT,
     }
     replies.onReply(SOURCE, { kind: 'result', gen: 1, legs, pinned: false } as never)
     return programRows(stored.at(-1) ?? null).find((r) => r.label === 'rxm steps')?.value
@@ -512,7 +532,7 @@ describe("a `compiled` reply's step-0 pictures", () => {
 
     replies.onReply(SOURCE, {
       ...compiled(ONE_RULE_PROGRAM, ['TAPE']),
-      first: { lambda, rxm: null, tm, clif: null },
+      first: { lambda, rxm: null, tm, clif: null, asm: null },
       lambdaTree: tree,
     })
 
@@ -900,6 +920,7 @@ describe('the `compiled` arm sets `total` and `totalCapped`', () => {
         rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 1_000_008 },
         tm: { ...base.statuses.tm, total_steps: 5_000_000 },
         clif: { ...base.statuses.clif, total_steps: 77 },
+        asm: { ...base.statuses.asm, total_steps: 99 },
       },
       capped: { tm: true, rxm: false },
     })
@@ -912,6 +933,209 @@ describe('the `compiled` arm sets `total` and `totalCapped`', () => {
       rxm: { total: 1_000_008, totalCapped: false },
       tm: { total: 5_000_000, totalCapped: true },
       clif: { total: null, totalCapped: false },
+      asm: { total: null, totalCapped: false },
     })
+  })
+})
+
+describe('asm replies and hold wiring', () => {
+  const X86_CFG = { emitter: 'clif', target: 'x86-64', listing: 'as-built' } as const
+  const ARM64_CFG = { emitter: 'clif', target: 'arm64', listing: 'as-built' } as const
+  const SAMPLE_MC = { target: 'x86-64', functions: [], rows: [] } as never
+  const SAMPLE_ASM_FRAME = {
+    step: 0,
+    func: 0,
+    offset: 0,
+    next: 1,
+    followRow: 1,
+    pc: 0,
+    regs: {} as never,
+    flags: 0,
+    changedRegs: [],
+    depth: 0,
+    stack: [],
+    heap: { heap_len: 0, cells: [], box_len: 0, boxes: [], result: null },
+    rtNote: null,
+    returned: null,
+    fault: null,
+    error: null,
+  }
+
+  it('forwards asm-load, updates asm-listing state, and calls absent() on arm64/error', () => {
+    const entry = sourceEntry()
+    const loaded: unknown[] = []
+    let absentCalls = 0
+    const { replies, drawn } = driver(entry, {
+      asm: {
+        loaded: (target, state, error) => loaded.push({ target, state, error }),
+        settled: () => {},
+        absent: () => {
+          absentCalls += 1
+        },
+        target: () => 'x86-64',
+      },
+    })
+    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'ready' })
+    expect(loaded).toEqual([{ target: 'x86-64', state: 'ready', error: null }])
+    expect(drawn()).toBe(1)
+
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 1,
+      epoch: 0,
+      listing: SAMPLE_MC,
+      config: ARM64_CFG,
+      executable: false,
+      error: null,
+    })
+    expect(entry.programs.asm).toEqual({
+      kind: 'listing',
+      listing: SAMPLE_MC,
+      config: ARM64_CFG,
+      executable: false,
+    })
+    expect(entry.legs.asm?.status).toEqual({ available: false, reason: '' })
+    expect(absentCalls).toBe(1)
+
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 1,
+      epoch: 0,
+      listing: null,
+      config: X86_CFG,
+      executable: false,
+      error: 'step failed',
+    })
+    expect(entry.programs.asm).toEqual({ kind: 'error', error: 'step failed', config: X86_CFG })
+    expect(entry.legs.asm?.status).toEqual({ available: false, reason: 'step failed' })
+    expect(absentCalls).toBe(2)
+    expect(drawn()).toBe(3)
+  })
+
+  it('holds x86-64 asm frames and readout part across listing switches until the new chunk lands', () => {
+    const entry = sourceEntry()
+    const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
+    asm.hist.push(SAMPLE_ASM_FRAME, 256)
+    asm.gen = 1
+    const part = { held: 'asm readout' } as never
+    const stored: ProgramResult[] = []
+    const withAsm: SessionEntry = { ...entry, legs: { ...entry.legs, asm } }
+    holdAsmLeg(asm, { gen: 1, asm: part })
+
+    const { replies, drawn } = driver(withAsm, {
+      results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
+      asm: {
+        loaded: () => {},
+        settled: () => {},
+        absent: () => {},
+        target: () => 'x86-64',
+      },
+    })
+
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 1,
+      epoch: asm.epoch,
+      listing: SAMPLE_MC,
+      config: { ...X86_CFG, listing: 'optimised' },
+      executable: true,
+      error: null,
+    })
+    expect(asm.asmHold?.landing?.compiled.kind).toBe('listing')
+    expect(drawn()).toBe(0)
+
+    replies.onReply(SOURCE, {
+      kind: 'result',
+      gen: 1,
+      legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
+      pinned: false,
+    } as never)
+    expect(stored[0]?.kind === 'result' && stored[0].legs.asm).toBe(part)
+
+    replies.onReply(SOURCE, {
+      kind: 'frames',
+      leg: 'asm',
+      gen: 1,
+      epoch: asm.epoch,
+      frames: [SAMPLE_ASM_FRAME],
+      done: null,
+    })
+    expect(asm.asmHold).toBeUndefined()
+    expect(withAsm.programs.asm?.kind).toBe('listing')
+    expect(asm.hist.length).toBe(1)
+  })
+
+  it('drops hold, clears stale programs.asm and open panes, and calls absent() when active asm-load fails', () => {
+    const entry = sourceEntry()
+    const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
+    asm.hist.push(SAMPLE_ASM_FRAME, 256)
+    const staleProgram = { kind: 'listing', listing: SAMPLE_MC, config: X86_CFG, executable: true } as const
+    const withAsm: SessionEntry = {
+      ...entry,
+      legs: { ...entry.legs, asm },
+      programs: { ...entry.programs, asm: staleProgram },
+    }
+    holdAsmLeg(asm, { gen: 1, asm: { held: 'asm readout' } as never })
+    let absentCalls = 0
+    const paneCalls: unknown[][] = []
+    const panes = new PaneCollection()
+    panes.add({
+      id: 'asm-leaf',
+      kind: 'asm',
+      slot: new PaneSlot('asm', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: {
+        render: () => {},
+        setLayoutControls: () => {},
+        setStepsShown: () => {},
+        setLink: () => {},
+        setFocus: () => {},
+        setResult: () => {},
+        setProgram: (p: unknown) => paneCalls.push(['program', p]),
+        setLoad: (state: string, error: string | null) => paneCalls.push(['load', state, error]),
+      } as never,
+    })
+
+    const { replies } = driver(withAsm, {
+      panes,
+      asm: {
+        loaded: () => {},
+        settled: () => {},
+        absent: () => {
+          absentCalls += 1
+        },
+        target: () => 'x86-64',
+      },
+    })
+
+    // Failure for another hovered target leaves active x86-64 hold, listing, and readout intact.
+    replies.onReply(SOURCE, { kind: 'asm-load', target: 'arm64', state: 'failed', error: 'no arm64' })
+    expect(asm.asmHold).toBeDefined()
+    expect(asm.hist.length).toBe(1)
+    expect(withAsm.programs.asm).toEqual(staleProgram)
+    expect(absentCalls).toBe(0)
+    expect(paneCalls).toEqual([])
+
+    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
+    expect(asm.asmHold).toBeUndefined()
+    expect(asm.hist.length).toBe(0)
+    expect(asm.status).toEqual({ available: false, reason: '' })
+    expect(withAsm.programs.asm).toBeNull()
+    expect(absentCalls).toBe(1)
+    expect(paneCalls).toEqual([
+      ['program', null],
+      ['load', 'failed', 'offline'],
+    ])
+
+    // Also clears stale programs.asm and open panes when no asmHold was active.
+    withAsm.programs.asm = staleProgram
+    paneCalls.length = 0
+    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'retry failed' })
+    expect(withAsm.programs.asm).toBeNull()
+    expect(absentCalls).toBe(2)
+    expect(paneCalls).toEqual([
+      ['program', null],
+      ['load', 'failed', 'retry failed'],
+    ])
   })
 })

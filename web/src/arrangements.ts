@@ -92,8 +92,8 @@ export function enter(
  * a user asks for that view, so CLIF is shown by its own toggle and key alone.
  */
 export const CYCLE: readonly Combination[] = [
-  ...HEADER_ORDER.filter((k) => k !== 'source' && k !== 'clif').map((k): Combination => ['source', k]),
-  KIND_ORDER.filter((k) => k !== 'clif'),
+  ...HEADER_ORDER.filter((k) => k !== 'source' && k !== 'clif' && k !== 'asm').map((k): Combination => ['source', k]),
+  KIND_ORDER.filter((k) => k !== 'clif' && k !== 'asm'),
 ]
 
 /**

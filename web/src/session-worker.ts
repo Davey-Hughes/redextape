@@ -29,8 +29,12 @@
  * Section and decision citations here are the 5d-i design's unless they name another.
  */
 import init, { type InitOutput, tapeNames } from '../../pkg/redextape_wasm.js'
+import type { McExecutable } from '../bindings/McExecutable'
+import { AsmStepper, type BlinkRawModule, type NativeRuntimeLike } from './asm-exec'
+import { type AsmHandle, AsmSession } from './asm-session'
+import { ASM_COPY, type AsmConfig, DEFAULT_ASM_CONFIG } from './asm-view'
 import { type Claim, claimLive, liveHandle } from './claim'
-import { type ClifHandle, type ClifModule, clifLoader, type McModule } from './clif-loader'
+import { type ClifHandle, type ClifModule, clifLoader, type McModule, type McX86Module } from './clif-loader'
 import { LEGS, perLeg, unhandled } from './legs'
 import type { LinkIndexWire } from './link'
 import type {
@@ -48,6 +52,8 @@ import type {
   TmLeg,
 } from './protocol'
 import {
+  ASM_ABSENT,
+  asmCompileStatus,
   CLIF_ABSENT,
   CLIF_WINDOW,
   clifCompileStatus,
@@ -72,6 +78,7 @@ import type {
   Diagnostic,
   LambdaState,
   LambdaStatus,
+  McListing,
   RxmProgram,
   RxmState,
   RxmStatus,
@@ -187,6 +194,44 @@ async function loadMcAndSay(target: McTarget): Promise<McModule | null> {
 }
 
 /**
+ * Blink WASM emulator, loaded lazily only for executable `x86-64` asm sessions. Literal specifier so the licence scan
+ * and bundler chunking see it statically.
+ */
+const loadBlink = clifLoader<BlinkRawModule>(async () => {
+  const mod = await import('../vendor/blink/blinkenlib.js')
+  return await mod.default({ noInitialRun: true, print: () => {}, printErr: () => {} })
+})
+
+/** Targets whose asm packages are ready (`x86-64` includes Blink). */
+const asmIn = new Set<McTarget>()
+
+type AsmLoaded = { readonly mc: McModule; readonly blink: BlinkRawModule | null }
+
+/**
+ * Load asm packages for `target` and post `asm-load`. `arm64` loads `pkg-mc-arm64` alone and never touches
+ * `loadBlink()`.
+ */
+async function loadAsmAndSay(target: McTarget): Promise<AsmLoaded | null> {
+  if (!asmIn.has(target)) ctx.postMessage({ kind: 'asm-load', target, state: 'loading' })
+  let loaded: AsmLoaded
+  try {
+    if (target === 'x86-64') {
+      const [mc, blink] = await Promise.all([loadMc['x86-64'](), loadBlink()])
+      loaded = { mc, blink }
+    } else {
+      const mc = await loadMc.arm64()
+      loaded = { mc, blink: null }
+    }
+  } catch (e) {
+    ctx.postMessage({ kind: 'asm-load', target, state: 'failed', error: String(e) })
+    return null
+  }
+  asmIn.add(target)
+  ctx.postMessage({ kind: 'asm-load', target, state: 'ready' })
+  return loaded
+}
+
+/**
  * The `mc` requests of generation `gen` taken so far whose package was in, settled once each has answered or been
  * dropped: what a `clif` request of `gen` taken after them waits on before it builds (`onClif`). **ONE GENERATION'S
  * ALONE**: a request waits on its run's `result`, which a superseded run never posts, so an older generation's would
@@ -282,6 +327,8 @@ type Live = {
    * this occupant, not a second one, since `dropLive` frees it with the session.
    */
   clif: { session: ClifHandle; listing: Listing } | null
+  /** Live `asm` stepper and its config when `clif` + `x86-64` is active; freed with the session or on `dropAsm()`. */
+  asm: { session: AsmHandle; config: AsmConfig } | null
 }
 
 let live: Live | null = null
@@ -299,6 +346,8 @@ const epoch: Record<Leg, number> = perLeg(() => 0)
  * value from, across a rewind, and `keepInFlight` a leg in its first fill, which takes `rewoundFrom`'s before the first.
  */
 let posted: ResultLegs | null = null
+let asmSent = false
+let lastAsmConfig: AsmConfig = DEFAULT_ASM_CONFIG
 
 /**
  * Each leg's part as a rewind of a session found it before the generation's first `result`, else `null`. **READ BEFORE
@@ -307,12 +356,13 @@ let posted: ResultLegs | null = null
  */
 const rewoundFrom: HeldLegs = perLeg(() => null)
 
-/** Each leg's part of a session's `result`, read off its cursor, or for CLIF off the stepper beside it. */
+/** Each leg's part of a session's `result`, read off its cursor, or for CLIF/asm off the stepper beside it. */
 const PART: { readonly [K in Leg]: (held: Live) => ResultLegs[K] } = {
   lambda: (held) => lambdaLeg(held.session),
   rxm: (held) => rxmLeg(held.session),
   tm: (held) => tmLeg(held.session),
   clif: (held) => (held.clif === null ? CLIF_ABSENT : clifPart(held.clif.session.status(), held.clif.session.value())),
+  asm: (held) => (held.asm === null ? ASM_ABSENT : held.asm.session.part()),
 }
 
 /** `rewoundFrom`'s part for `leg`, read as `postResult` reads it. */
@@ -353,6 +403,11 @@ function dropLive(): void {
   } catch {
     /* As above. */
   }
+  try {
+    held?.asm?.session.free()
+  } catch {
+    /* As above. */
+  }
 }
 
 /** Drop the live session's CLIF stepper, if it has one: nulled before freed, and freed in its own `try`, as above. */
@@ -360,6 +415,18 @@ function dropClif(): void {
   if (live === null) return
   const held = live.clif
   live.clif = null
+  try {
+    held?.session.free()
+  } catch {
+    /* As in `dropLive`: a stepper that cannot be freed is already unusable. */
+  }
+}
+
+/** Drop the live session's asm stepper and Blink ownership before building the next or on error. */
+function dropAsm(): void {
+  if (live === null) return
+  const held = live.asm
+  live.asm = null
   try {
     held?.session.free()
   } catch {
@@ -388,8 +455,8 @@ const yieldToEventLoop = (): Promise<void> =>
   })
 
 /**
- * The stream engine over the live session (`streams.ts`). **A CHUNK THAT THROWS DROPS WHAT THREW**: the CLIF stepper
- * alone (`clifThrew`), or the session, as the listener's `catch` drops it (`fail`).
+ * The stream engine over the live session (`streams.ts`). **A CHUNK THAT THROWS DROPS WHAT THREW**: the CLIF/asm stepper
+ * alone (`clifThrew` / `asmThrew`), or the session, as the listener's `catch` drops it (`fail`).
  */
 const streams = new Streams({
   epoch,
@@ -400,7 +467,11 @@ const streams = new Streams({
   result: (gen) => {
     if (live?.gen === gen) postResult(gen, live)
   },
-  failed: (leg, gen, thrown) => (leg === 'clif' ? clifThrew(gen, thrown) : fail(gen, thrown)),
+  failed: (leg, gen, thrown) => {
+    if (leg === 'clif') clifThrew(gen, thrown)
+    else if (leg === 'asm') asmThrew(gen, thrown)
+    else fail(gen, thrown)
+  },
 })
 
 /** What `claimLive` touches on this thread: the module, the occupant, and the parts the last generation kept. */
@@ -411,13 +482,14 @@ const claim: Claim = {
   forgetResult: () => {
     for (const leg of LEGS) rewoundFrom[leg] = null
     posted = null
+    asmSent = false
   },
 }
 
-/** What each leg's recording steps: the session, and for CLIF the session's CLIF stepper. */
-type HandleOf = { [K in CopyLeg]: Session } & { clif: ClifHandle }
+/** What each leg's recording steps: the session, and for CLIF/asm their dedicated steppers. */
+type HandleOf = { [K in CopyLeg]: Session } & { clif: ClifHandle; asm: AsmHandle }
 
-/** Each leg's pieces for the stream engine: a `Session`'s leg, or for CLIF the session's stepper. */
+/** Each leg's pieces for the stream engine: a `Session`'s leg, or for CLIF/asm the session's stepper. */
 const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
   // The λ leg's recording is what decides its value, where TM's and rxm's replay a run `compile` already finished,
   // whose recording costs history alone.
@@ -466,6 +538,17 @@ const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
     step: (s) => s.step(),
     end: (s) => rxmRecordEnd(s.status()),
     raise: (s) => s.raiseCap(EXTEND_STEPS),
+    rewind: (s) => s.rewind(),
+  },
+  asm: {
+    leg: 'asm',
+    handle: (gen) => (live?.gen === gen ? (live.asm?.session ?? null) : null),
+    available: () => true,
+    frame: (s) => s.state(),
+    bytes: LEG_FRAME_BYTES.asm,
+    step: (s) => s.step(),
+    end: (s) => s.end(),
+    raise: (s) => s.raise(),
     rewind: (s) => s.rewind(),
   },
 }
@@ -519,11 +602,12 @@ function postResult(gen: number, held: Live): void {
     lambda: PART.lambda(held),
     rxm: PART.rxm(held),
     tm: PART.tm(held),
-    // A STEPPER THAT THROWS AS IT IS READ COSTS THE `result` ITS CLIF PART ALONE: the other legs' parts are the
-    // session's, which ran.
+    // A STEPPER THAT THROWS AS IT IS READ COSTS THE `result` ITS STEPPER PART ALONE: the other legs ran.
     clif: clifRead(gen, () => PART.clif(held)) ?? CLIF_ABSENT,
+    asm: asmRead(gen, () => PART.asm(held)) ?? ASM_ABSENT,
   }
   posted = keepDecided(posted, keepInFlight(posted ?? rewoundFrom, read, streams.filling()))
+  asmSent = posted.asm.status.available
   ctx.postMessage({ kind: 'result', gen, legs: posted, pinned: held.pinned })
 }
 
@@ -545,7 +629,7 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
     session.free()
     return
   }
-  live = { gen: req.gen, session, pinned: req.width !== undefined, clif: null }
+  live = { gen: req.gen, session, pinned: req.width !== undefined, clif: null, asm: null }
 
   const lambda = session.lambdaStatus()
   const rxm = session.rxmStatus()
@@ -569,12 +653,13 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
       {
         kind: 'compiled',
         gen: req.gen,
-        statuses: { lambda, rxm, tm, clif: clifCompileStatus(rxm, req.clif) },
+        statuses: { lambda, rxm, tm, clif: clifCompileStatus(rxm, req.clif), asm: asmCompileStatus(rxm, req.asm) },
         programs: {
           rxm: rxmProgram === null ? null : { program: rxmProgram },
           // A COMPILE BUILDS NO CLIF LISTING: a CLIF view is handed one once its stepper is built.
           clif: null,
           tm: tmProgram === null ? null : { program: tmProgram, tapeNames: tapeNames() as string[] },
+          asm: null,
         },
         capped,
         declinedSpan: declinedSourceSpan(session, lambda),
@@ -608,8 +693,11 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   // THE BUILD'S `result` IS THE ENGINE'S, posted as the last first fill ends and before `build` resolves, so a `clif`
   // request that waits on `runResult` builds after it.
   result.settle()
-  // AFTER THE RESULT, NOT BESIDE THE OTHER LEGS: nothing the other legs or the result do waits on the CLIF pass.
-  if (req.clif !== null) await recordClif(req.gen, 0, req.clif)
+  // AFTER THE RESULT, NOT BESIDE THE OTHER LEGS: nothing the other legs or the result do waits on CLIF/asm.
+  await Promise.all([
+    req.clif !== null ? recordClif(req.gen, 0, req.clif) : undefined,
+    req.asm !== null ? recordAsm(req.gen, 0, req.asm) : undefined,
+  ])
 }
 
 /**
@@ -737,12 +825,146 @@ async function onClif(req: Extract<RunRequest, { kind: 'clif' }>): Promise<void>
   await recordClif(req.gen, req.epoch, req.listing)
 }
 
+function asmOwner(gen: number, at: number): Live | null {
+  return live?.gen === gen && epoch.asm === at ? live : null
+}
+
+function failAsmListing(gen: number, at: number, config: AsmConfig, held: Live | null, error: string): void {
+  ctx.postMessage({ kind: 'asm-listing', gen, epoch: at, listing: null, config, executable: false, error })
+  if (posted !== null) posted = { ...posted, asm: ASM_ABSENT }
+  if (asmSent && held !== null && live === held) postResult(gen, held)
+}
+
 /**
- * `call`, an engine request for `leg`, **UNDER `clifRead` FOR THE CLIF LEG**: a head or a `continue` can raise the
- * stepper's cap, and a throw that reached the listener's `catch` would drop a session whose other legs ran.
+ * Build and record the `asm` leg for `config` under epoch `at`: `arm64` loads `pkg-mc-arm64` alone and emits a
+ * non-executable listing; `x86-64` loads Blink + `pkg-mc-x86-64`, disposes any prior stepper before claiming the
+ * shared Blink bridge, and records from step 0.
+ */
+async function recordAsm(gen: number, at: number, config: AsmConfig): Promise<void> {
+  const initialHeld = asmOwner(gen, at)
+  if (initialHeld === null) return
+  lastAsmConfig = config
+  if (config.emitter !== 'clif') {
+    failAsmListing(gen, at, config, initialHeld, ASM_COPY.llvmTooltip)
+    return
+  }
+  const loaded = await loadAsmAndSay(config.target)
+  if (loaded === null) return
+  const held = asmOwner(gen, at)
+  if (held === null) return
+  const input = held.session.clifInput()
+  if (input === null) {
+    failAsmListing(gen, at, config, held, held.session.rxmStatus().reason)
+    return
+  }
+  if (config.target === 'arm64') {
+    let listing: McListing
+    try {
+      listing = loaded.mc.machineCode(input, config.listing)
+    } catch (e) {
+      failAsmListing(gen, at, config, held, e instanceof Error ? e.message : String(e))
+      return
+    }
+    ctx.postMessage({ kind: 'asm-listing', gen, epoch: at, listing, config, executable: false, error: null })
+    if (posted !== null) posted = { ...posted, asm: ASM_ABSENT }
+    if (asmSent) postResult(gen, held)
+    return
+  }
+  const mc = loaded.mc as McX86Module
+  const blink = loaded.blink
+  if (blink === null) return
+  let exec: McExecutable
+  try {
+    exec = mc.machineCodeExecutable(input, config.listing)
+  } catch (e) {
+    failAsmListing(gen, at, config, held, e instanceof Error ? e.message : String(e))
+    return
+  }
+  // Free any prior stepper before claiming Blink so two AsmSteppers never share the C callback bridge.
+  dropAsm()
+  const makeRuntime = (): NativeRuntimeLike => new mc.NativeRuntime(input, exec.safe_depth)
+  let runtime: NativeRuntimeLike | null = null
+  let stepper: AsmStepper
+  try {
+    runtime = makeRuntime()
+    stepper = await AsmStepper.create(blink, exec, runtime)
+  } catch (e) {
+    try {
+      runtime?.free?.()
+    } catch {
+      /* Ignore cleanup error after a failed stepper construction. */
+    }
+    const still = asmOwner(gen, at)
+    if (still !== null) failAsmListing(gen, at, config, still, e instanceof Error ? e.message : String(e))
+    return
+  }
+  if (asmOwner(gen, at) === null) {
+    try {
+      stepper.dispose()
+    } catch {
+      /* Ignore cleanup error for a superseded stepper. */
+    }
+    return
+  }
+  held.asm = { session: new AsmSession(stepper, makeRuntime), config }
+  ctx.postMessage({
+    kind: 'asm-listing',
+    gen,
+    epoch: at,
+    listing: exec.listing,
+    config,
+    executable: true,
+    error: null,
+  })
+  await asmRecorded(gen, () => streams.fresh(gen, RECORDINGS.asm, at))
+}
+
+async function asmRecorded<T>(gen: number, record: () => Promise<T>): Promise<T | null> {
+  try {
+    return await record()
+  } catch (e) {
+    asmThrew(gen, e)
+    return null
+  }
+}
+
+function asmRead<T>(gen: number, read: () => T): T | null {
+  try {
+    return read()
+  } catch (e) {
+    asmThrew(gen, e)
+    return null
+  }
+}
+
+/** Isolate any `asm` stepper failure to `AsmPane`, clearing only `live.asm` and `posted.asm`. */
+function asmThrew(gen: number, thrown: unknown): void {
+  const config = live?.asm?.config ?? lastAsmConfig
+  dropAsm()
+  if (posted !== null) posted = { ...posted, asm: ASM_ABSENT }
+  const error = thrown instanceof Error ? thrown.message : String(thrown)
+  ctx.postMessage({ kind: 'asm-listing', gen, epoch: epoch.asm, listing: null, config, executable: false, error })
+}
+
+/** Rebuild or drop `live.asm` for `req.config`, bumping `epoch.asm` and freeing the old stepper synchronously. */
+async function onAsm(req: Extract<RunRequest, { kind: 'asm' }>): Promise<void> {
+  if (live?.gen !== req.gen || req.epoch <= epoch.asm) return
+  epoch.asm = req.epoch
+  dropAsm()
+  if (posted !== null) posted = { ...posted, asm: ASM_ABSENT }
+  if (req.config === null) return
+  lastAsmConfig = req.config
+  await runResult.posted
+  await recordAsm(req.gen, req.epoch, req.config)
+}
+
+/**
+ * `call`, an engine request for `leg`, **UNDER `clifRead`/`asmRead` FOR STEPPERS**: a head or `continue` can raise
+ * the stepper's cap, and an unguarded throw would drop a session whose other legs ran.
  */
 function onEngine(gen: number, leg: Leg, call: () => void): void {
   if (leg === 'clif') clifRead(gen, call)
+  else if (leg === 'asm') asmRead(gen, call)
   else call()
 }
 
@@ -791,6 +1013,7 @@ async function onRewind(req: Extract<RunRequest, { kind: 'rewind' }>): Promise<v
       if (posted === null && live !== null) holdPart(req.leg, live)
     })
   if (req.leg === 'clif') await clifRecorded(req.gen, rewound)
+  else if (req.leg === 'asm') await asmRecorded(req.gen, rewound)
   else await rewound()
 }
 
@@ -861,6 +1084,12 @@ ctx.addEventListener('message', async (e: MessageEvent<RunRequest>) => {
       case 'mc':
         await onMc(req)
         break
+      case 'asm-load':
+        await loadAsmAndSay(req.target)
+        break
+      case 'asm':
+        await onAsm(req)
+        break
       default:
         unhandled(req)
     }
@@ -869,7 +1098,7 @@ ctx.addEventListener('message', async (e: MessageEvent<RunRequest>) => {
     // binding layer (`to_value` can fail even where `session.rs` cannot), so this is a
     // structural guarantee rather than a guard on the few call sites currently known to throw. The
     // session may have thrown mid-record, so it must not stay live.
-    fail(req.gen, err)
+    fail('gen' in req ? req.gen : latest, err)
   }
 })
 

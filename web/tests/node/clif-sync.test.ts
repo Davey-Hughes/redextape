@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { type AsmConfig, asmConfigEqual, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { ClifSync } from '../../src/clif-sync'
 import type { Listing } from '../../src/protocol'
 
@@ -69,5 +70,23 @@ describe('ClifSync', () => {
     expect(posts, 'while the run was in flight').toEqual([])
     s.settled()
     expect(posts).toEqual([null])
+  })
+
+  it('uses custom equality for AsmConfig instances with identical fields and posts when target or listing changes', () => {
+    const posts: (AsmConfig | null)[] = []
+    const s = new ClifSync<AsmConfig>((c) => posts.push(c), asmConfigEqual)
+    s.ran(null)
+    s.settled()
+    s.want({ ...DEFAULT_ASM_CONFIG })
+    s.want({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })
+    expect(posts).toEqual([{ emitter: 'clif', target: 'x86-64', listing: 'as-built' }])
+
+    s.want({ emitter: 'clif', target: 'x86-64', listing: 'optimised' })
+    s.want({ emitter: 'clif', target: 'arm64', listing: 'optimised' })
+    expect(posts).toEqual([
+      { emitter: 'clif', target: 'x86-64', listing: 'as-built' },
+      { emitter: 'clif', target: 'x86-64', listing: 'optimised' },
+      { emitter: 'clif', target: 'arm64', listing: 'optimised' },
+    ])
   })
 })

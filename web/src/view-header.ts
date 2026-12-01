@@ -231,6 +231,11 @@ export type ViewMenu = {
    * the chrome builds before the view's fields exist.
    */
   addCheck(className: string, label: string, check: DisplayCheck): void
+  /**
+   * Add a mutually exclusive setting group at the menu's end, optionally gated by `visible` so inapplicable groups
+   * leave the DOM when the view's config changes.
+   */
+  addGroup(group: DisplayGroup, visible?: () => boolean): { readonly sync: () => void }
 }
 
 /** One group of mutually exclusive settings in a view's `⋯` menu — `layout: code | outline`. */
@@ -566,42 +571,45 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     })
   }
 
-  const displayItems: HTMLElement[] = []
+  const displayItems: { readonly el: HTMLElement; readonly visible?: () => boolean }[] = []
   const syncs: (() => void)[] = []
   const syncChecked = (): void => {
     for (const s of syncs) s()
   }
+  const addGroupItem = (g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } => {
+    const group = radioGroup(g, 'view-menu-choice')
+    group.el.className = 'view-menu-group'
+    const title = document.createElement('span')
+    title.className = 'view-menu-group-label'
+    title.setAttribute('aria-hidden', 'true')
+    title.textContent = g.label
+    group.el.prepend(title)
+    syncs.push(group.sync)
+    displayItems.push({ el: group.el, ...(visible === undefined ? {} : { visible }) })
+    return group
+  }
   if (opts.display !== undefined) {
     const display = opts.display
-    for (const g of display.groups) {
-      const group = radioGroup(g, 'view-menu-choice')
-      group.el.className = 'view-menu-group'
-      const title = document.createElement('span')
-      title.className = 'view-menu-group-label'
-      title.setAttribute('aria-hidden', 'true')
-      title.textContent = g.label
-      group.el.prepend(title)
-      syncs.push(group.sync)
-      displayItems.push(group.el)
-    }
+    for (const g of display.groups) addGroupItem(g)
     const expand = checkItem('expand-all', 'expand all', display.expandAll)
     syncs.push(expand.sync)
-    displayItems.push(expand.el)
+    displayItems.push({ el: expand.el })
     const reset = item('reset-folds', 'reset folds')
     reset.addEventListener('click', () => {
       shut()
       display.reset()
     })
-    displayItems.push(reset)
+    displayItems.push({ el: reset })
   }
 
   menu.addEventListener('beforetoggle', (e) => {
     const open = e.newState === 'open'
     more.setAttribute('aria-expanded', String(open))
-    if (open) syncChecked()
-    // BEFORE THE FIRST ITEM IS CHOSEN BELOW, which skips a disabled one.
-    if (open) syncMoves()
     if (open) {
+      sync()
+      syncChecked()
+      // BEFORE THE FIRST ITEM IS CHOSEN BELOW, which skips a disabled one.
+      syncMoves()
       // THE FIRST ITEM A TAB COULD REACH, which in a radio group is its checked choice and not its first.
       // The last open's mark is cleared first: an unchecked choice is still focusable, and the popover
       // focuses the first `autofocus` in tree order, so a stale one before the checked choice would win.
@@ -621,7 +629,9 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     const wanted: HTMLElement[] = []
     if (tiled) wanted.push(...splitItems, ...moveItems)
     if (fmt !== null) wanted.push(fmt)
-    wanted.push(...displayItems)
+    for (const d of displayItems) {
+      if (d.visible === undefined || d.visible()) wanted.push(d.el)
+    }
     // RECONCILED, NOT REPLACED, FOR `paint`'s REASON ONE LEVEL OUT: `replaceChildren` takes every item
     // out of the document, and an item holding the focus does not get it back. Reachable while the menu
     // is open and a frame changes what applies — a recording ending.
@@ -676,8 +686,18 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     addCheck(className: string, label: string, check: DisplayCheck): void {
       const added = checkItem(className, label, check)
       syncs.push(added.sync)
-      displayItems.push(added.el)
+      displayItems.push({ el: added.el })
       sync()
+    },
+    addGroup(g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } {
+      const added = addGroupItem(g, visible)
+      sync()
+      return {
+        sync() {
+          added.sync()
+          sync()
+        },
+      }
     },
   }
 }
