@@ -595,17 +595,6 @@ export type RunRequest =
    * stepper's frames of an older request are told apart, and a request of an epoch no newer than the leg's is ignored.
    */
   | { kind: 'clif'; gen: number; epoch: number; listing: Listing | null }
-  /**
-   * Load `target`'s machine code package and build nothing: the page's intent to show that target. Answered by an
-   * `mc-load`, as `clif-load` is, whatever generation is live.
-   */
-  | { kind: 'mc-load'; gen: number; target: McTarget }
-  /**
-   * Generation `gen`'s machine code on `target` as `listing`. **NOT RECORDED AND NOT KEPT**: the package holds no
-   * state, so the worker answers once from the live session's `clifInput()`, after the run's `result` and before any
-   * `clif` request posted after it builds, and a request for a generation no longer live is not answered.
-   */
-  | { kind: 'mc'; gen: number; target: McTarget; listing: Listing }
   /** Ask the worker to pre-load machine-code packages for `target` without building or running. */
   | { kind: 'asm-load'; target: McTarget }
   /** Build or drop the live generation's asm view (`config === null` drops the stepper). */
@@ -864,22 +853,6 @@ export type RunReply =
    */
   | { kind: 'clif-listing'; gen: number; epoch: number; listing: ClifListing; level: Listing; error: null }
   | { kind: 'clif-listing'; gen: number; epoch: number; listing: null; error: string }
-  /** Where `target`'s machine code package's load stands, as `clif-load` says `pkg-clif`'s: no generation. */
-  | { kind: 'mc-load'; target: McTarget; state: 'loading' | 'ready' | 'failed'; error?: string }
-  /**
-   * The answer to an `mc` request: the rows, or with `code` `null`, why there are none: the rxm leg's refusal or the
-   * build's sentence, or with `trapped`, the message of the trap the package stopped on, which says nothing of the
-   * program. Not a `worker-error`, for `clif-load`'s reason.
-   */
-  | {
-      kind: 'mc'
-      gen: number
-      target: McTarget
-      listing: Listing
-      code: McListing | null
-      error: string | null
-      trapped: boolean
-    }
   | { kind: 'asm-load'; target: McTarget; state: ClifLoad; error?: string }
   | {
       kind: 'asm-listing'

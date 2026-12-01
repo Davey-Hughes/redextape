@@ -26,9 +26,9 @@ export class SessionClient {
     this.#onSupersede = onSupersede
     port.addEventListener('message', (e) => {
       // A `clif-load` HAS NO GENERATION TO MATCH: it says whether the worker holds `pkg-clif`, which outlives every
-      // run. NOR IS IT A RUN'S ANSWER, so it ends no wait for one. An `mc-load` says the same of a machine code
-      // package.
-      if (e.data.kind === 'clif-load' || e.data.kind === 'mc-load' || e.data.kind === 'asm-load') {
+      // run. NOR IS IT A RUN'S ANSWER, so it ends no wait for one. An `asm-load` says the same of an asm target's
+      // packages.
+      if (e.data.kind === 'clif-load' || e.data.kind === 'asm-load') {
         onReply(e.data)
         return
       }
@@ -188,20 +188,6 @@ export class SessionClient {
     if (this.#gen === 0 || this.#awaitingRun) return
     const { leg, epoch, step, playing, shown, oldest } = h
     this.#port.postMessage({ kind: 'head', gen: this.#gen, leg, epoch, step, playing, shown, oldest })
-  }
-
-  /** Ask the worker to load `target`'s machine code package and build nothing: `clifLoad`'s twin. */
-  mcLoad(target: McTarget): void {
-    this.#port.postMessage({ kind: 'mc-load', gen: this.#gen, target })
-  }
-
-  /**
-   * Ask the worker for the live generation's machine code on `target` as `listing`, answered by an `mc` of this
-   * generation. Not a supersede, for `rewind`'s reason, and never before the first build.
-   */
-  machineCode(target: McTarget, listing: Listing): void {
-    if (this.#gen === 0) return
-    this.#port.postMessage({ kind: 'mc', gen: this.#gen, target, listing })
   }
 
   /** Ask the worker to preload `target`'s asm package (plus Blink on `x86-64`) without building or running. */

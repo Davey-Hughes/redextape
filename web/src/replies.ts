@@ -110,15 +110,6 @@ export function createReplies(deps: {
     target(): McTarget
   }
   /**
-   * The page's machine code (`machine-code.ts`'s `MachineCode`): each `compiled`'s generation, where each target's
-   * package load stands, from each `mc-load`, and each `mc` answer. Optional, for `clif`'s reason.
-   */
-  mc?: {
-    compiled(gen: number): void
-    loaded(target: McTarget, state: 'loading' | 'ready' | 'failed'): void
-    answered(reply: Extract<RunReply, { kind: 'mc' }>): void
-  }
-  /**
    * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
    * oldest step a leg of that session keeps or belongs to a run, and a `⏭` that waited on a hold as it starts: the
    * worker forgets the λ checkpoints below that step and paces a run to the head, and a background tab paints no frame
@@ -141,7 +132,6 @@ export function createReplies(deps: {
     setProgram,
     clif,
     asm,
-    mc,
     heads,
   } = deps
 
@@ -414,7 +404,6 @@ export function createReplies(deps: {
         asm?.settled()
         return
       case 'compiled':
-        mc?.compiled(reply.gen)
         resetLegs(legs, reply.statuses)
         // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
         for (const leg of ['tm', 'rxm'] as const) {
@@ -495,15 +484,6 @@ export function createReplies(deps: {
       // **IDEMPOTENT**: every CLIF pass says the load again, so two passes that overlap say `ready` twice.
       case 'clif-load':
         clif?.loaded(reply.state)
-        draw()
-        return
-      case 'mc-load':
-        mc?.loaded(reply.target, reply.state)
-        draw()
-        return
-      // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it), so an answer is the program's as it now stands.
-      case 'mc':
-        mc?.answered(reply)
         draw()
         return
       // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it). ONE OF ANOTHER EPOCH IS DROPPED: it answers a
