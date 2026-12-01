@@ -27,7 +27,6 @@ import {
   until,
 } from './harness'
 import { mountLambdaBody } from './lambda-body-fixture'
-import { codePanelOf, codeRows } from './mc-fixture'
 import { mountTmFixture } from './tm-fixture'
 
 /**
@@ -35,8 +34,7 @@ import { mountTmFixture } from './tm-fixture'
  * clif heaps light the four cells of `[4, 3, 2, 1]` as one box, the TM boxes them on HEAP with no word there, and the
  * λ view marks the list; at the step before none of it. Two of its cells with one it does not reach between them are
  * two boxes, `[]`, the tail of `[1]`, lights none of the heap's cells, and `[1, 2]`'s one λ row, in a view too narrow
- * for the word after it, drops the word. With the clif view's machine code panel open, the clif marks hold, the panel
- * marks the run's place up to the end, and the end moves nothing outside the view. Then a λ body, a heap's lines and
+ * for the word after it, drops the word. Then a λ body, a heap's lines and
  * a TM view built by hand: a block, its word after its first row or dropped where that row has no room for it, and
  * each box's far edge, its right or its bottom, kept in a view at a fractional place, scrolled to its end or not.
  */
@@ -496,48 +494,6 @@ describe('a list result in the app', () => {
         expect(marks[0]?.textContent, 'the term it holds').toBe(lambdaTerm()?.textContent)
       } finally {
         await run(COUNTDOWN, '[4, 3, 2, 1]')
-      }
-    },
-    CASE_MS,
-  )
-  it(
-    "keeps the clif view's marks with its machine code panel open, the panel following the run to its end, and moves nothing outside the view",
-    async () => {
-      const toggle = codePanelOf(clif()).querySelector('.panel-toggle') as HTMLElement
-      const current = () => codeRows(clif()).filter((r) => r.classList.contains('is-current'))
-      const pcOf = (r: HTMLElement) => r.querySelector('.rxm-pc')?.textContent ?? ''
-      await userEvent.click(toggle)
-      try {
-        await until(() => codeRows(clif()).length > 0, "the machine code panel's rows")
-        await toEnd(clif())
-        await back(clif())
-        const next = clif().querySelector<HTMLElement>('.panel[data-panel="listing"] .clif-row.is-next')
-        const pc = next === null ? '' : pcOf(next)
-        expect(pc, 'precondition: the clif instruction about to run has a pc').not.toBe('')
-        const box = codePanelOf(clif()).querySelector('.mc-listing') as HTMLElement
-        const shown = (r: HTMLElement) => {
-          const [row, room] = [r.getBoundingClientRect(), box.getBoundingClientRect()]
-          return row.top >= room.top - 1 && row.bottom <= room.bottom + 1
-        }
-        // MORE ROWS THAN THE BOX SHOWS START AT ITS TOP, as `clif-pane.ts` follows the run: the first is in view.
-        await until(
-          () => current().length > 0 && shown(current()[0] as HTMLElement),
-          "the machine code panel to mark the run's place in view",
-        )
-        expect(current().map(pcOf), 'the rows marked: the instruction about to run').toEqual(current().map(() => pc))
-        expect(
-          codeRows(clif()).filter((r) => pcOf(r) === pc && !r.classList.contains('is-current')),
-          'a row of that instruction not marked',
-        ).toEqual([])
-        const before = outside('clif-0')
-
-        await toEnd(clif())
-        expect(lit(clif()), 'the heap lines lit').toHaveLength(4)
-        expect(clif().querySelectorAll('.rxm-register.is-result'), "the result's value").toHaveLength(1)
-        expect(current(), 'machine rows marked at the end, where nothing is about to run').toEqual([])
-        expect(outside('clif-0'), 'what is outside the view').toEqual(before)
-      } finally {
-        await userEvent.click(toggle)
       }
     },
     CASE_MS,

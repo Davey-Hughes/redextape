@@ -62,13 +62,11 @@ describe('the help page', () => {
         ' build from the rxm program, stepped one clif instruction at a time by the rules the compiled program runs' +
         " by. Its <strong>as built</strong> and <strong>optimised</strong> buttons switch between redextape's" +
         " lowering before Cranelift's passes and Cranelift's output at every opt level from O1 up, the same for every" +
-        ' target. Its <strong>machine code</strong> panel shows the x86-64 or arm64 code Cranelift makes from it, as' +
-        ' Linux calls it, in AT&amp;T or Intel syntax on x86-64; each instruction that comes from an rxm instruction' +
-        ' links it, and the panel marks and follows the code of the clif instruction about to run. Its step cap' +
+        ' target. Its step cap' +
         " counts loop iterations, as the compiled program's does, not instructions. The asm view shows the emitted" +
         ' machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine' +
         ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At the end' +
-        " of a run, the rxm, clif and asm listings, the machine code panel and the state diagram's program level" +
+        " of a run, the rxm, clif and asm listings and the state diagram's program level" +
         ' show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
         ' has needed, so a register is cut only where its panel is narrower than the value with its name, and the' +
@@ -102,11 +100,7 @@ describe('the help page', () => {
       .replace(/&amp;/g, '&')
       .replace(/\s+/g, ' ')
     expect(KIND_GLOSS.clif).not.toBeNull()
-    const clauses = String(KIND_GLOSS.clif).split(/: |\. /)
-    expect(clauses, 'the gloss names the machine code panel').toContain(
-      'Its machine code panel shows the x86-64 or arm64 code Cranelift makes from it',
-    )
-    for (const clause of clauses) expect(help).toContain(clause)
+    for (const clause of String(KIND_GLOSS.clif).split(/: |\. /)) expect(help).toContain(clause)
 
     expect(KIND_GLOSS.asm).not.toBeNull()
     for (const clause of String(KIND_GLOSS.asm).split(/: |\. /)) expect(help).toContain(clause)

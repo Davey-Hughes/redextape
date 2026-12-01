@@ -8,10 +8,9 @@ import type { Labels } from './label-rows'
 import type { McAnswer } from './machine-code'
 import type { ClifCompiled, ClifLoad, Listing, McTarget } from './protocol'
 import type { McListing, McRow } from './types'
-import type { ClifDisplay } from './workspace'
 
 /** An x86-64 syntax: the one Cranelift prints, or Intel's. */
-export type McSyntax = NonNullable<ClifDisplay['syntax']>
+export type McSyntax = 'att' | 'intel'
 
 /** The rows of an `McListing` as `ListingPanel` takes them, and the maps between its rows and the rxm pcs. */
 export type McRows = {

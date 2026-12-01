@@ -104,37 +104,14 @@ describe('the CLIF view without a listing', () => {
     expect(document.activeElement).toBe(listingPanel(host).querySelector('.panel-toggle'))
   })
 
-  /**
-   * **TWO RETRIES, TWO NAMES**: with both packages failed, the notice's Retry and the machine code panel's show in the
-   * one view, each reading Retry, and a reader hears what each would load.
-   */
-  it('names its Retry apart from the machine code panel’s when both failed to load', () => {
-    const host = fixtureHost('clif-pane-fixture')
-    host.dataset.kind = 'clif'
-    host.style.height = '800px'
-    const machineCode = {
-      load: () => 'failed' as const,
-      intent: vi.fn(),
-      code: () => null,
-      want: vi.fn(),
-      retry: vi.fn(),
-    }
-    const clifLoad = { state: () => 'failed' as const, retry: vi.fn() }
-    const pane = new ClifPane(host, { ...paneEvents(), clifLoad, machineCode }, { code: true }, {})
-    pane.setProgram(null)
-    pane.render(null, controlState(false, ''))
-    const retries = [...host.querySelectorAll<HTMLButtonElement>('button.clif-retry, button.mc-retry')]
-    expect(retries.map((b) => b.textContent)).toEqual(['Retry', 'Retry'])
-    for (const b of retries) {
-      const box = b.getBoundingClientRect()
-      const drawn = box.width > 0 && box.height > 0 && getComputedStyle(b).visibility === 'visible'
-      expect(drawn, `${b.className} drawn, so both show at once`).toBe(true)
-    }
-    expect(retries.map((b) => computeAccessibleName(b)).sort()).toEqual([
-      'Retry loading clif',
-      'Retry loading machine code',
-    ])
-    for (const b of retries) expect(b.title, 'the tooltip is the name').toBe(computeAccessibleName(b))
+  it('names its Retry for what it loads', () => {
+    const { host } = mount('failed', null)
+    const button = host.querySelector<HTMLButtonElement>('button.clif-retry') as HTMLButtonElement
+    expect(button.textContent).toBe('Retry')
+    const box = button.getBoundingClientRect()
+    expect(box.width > 0 && box.height > 0 && getComputedStyle(button).visibility === 'visible').toBe(true)
+    expect(computeAccessibleName(button)).toBe('Retry loading clif')
+    expect(button.title, 'the tooltip is the name').toBe(computeAccessibleName(button))
   })
 
   it('says why a program has no CLIF', () => {

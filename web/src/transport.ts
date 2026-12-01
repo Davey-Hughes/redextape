@@ -46,8 +46,6 @@ export function createTransport(deps: {
   clifLoad?: NonNullable<PaneEvents['clifLoad']>
   /** The program's one listing, handed to every view as `fieldWidth` is, for a CLIF view to show and switch. */
   clifListing?: NonNullable<PaneEvents['clifListing']>
-  /** The page's machine code, handed to every view as `clifLoad` is, for a CLIF view's machine code panel. */
-  machineCode?: NonNullable<PaneEvents['machineCode']>
   asmConfig?: NonNullable<PaneEvents['asmConfig']>
   asmIntent?: NonNullable<PaneEvents['asmIntent']>
   asmRetry?: NonNullable<PaneEvents['asmRetry']>
@@ -152,7 +150,6 @@ export function createTransport(deps: {
     ...(deps.fieldWidth !== undefined ? { fieldWidth: deps.fieldWidth } : {}),
     ...(deps.clifLoad !== undefined ? { clifLoad: deps.clifLoad } : {}),
     ...(deps.clifListing !== undefined ? { clifListing: deps.clifListing } : {}),
-    ...(deps.machineCode !== undefined ? { machineCode: deps.machineCode } : {}),
     ...(deps.asmConfig !== undefined ? { asmConfig: deps.asmConfig } : {}),
     ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
     ...(deps.asmRetry !== undefined ? { asmRetry: deps.asmRetry } : {}),

@@ -1,28 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { commands, userEvent } from 'vitest/browser'
+import { commands } from 'vitest/browser'
 import { INTENT_MS } from '../../src/clif-intent'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { BLINK_MATCH, CASE_MS, MC_ARM64_MATCH, MC_X86_MATCH, watchedUrls } from './asm-fixture'
+import { BLINK_MATCH, MC_ARM64_MATCH, MC_X86_MATCH, watchedUrls } from './asm-fixture'
 import { hearSessionWorkers, sleep } from './clif-fixture'
 import { frame, mountAt, pageCentreOf, resetToFirstLoad, stateIdle, toggle, until } from './harness'
-import { codePanelOf, codeRows, targetChoice } from './mc-fixture'
 
 /**
- * Zero-fetch-without-intent browser checks for Blink and asm: neither the default workspace, nor CLIF's passive
- * machine-code panel (x86-64 or arm64), nor a pointer passing over or resting under the `asm` toggle may fetch Blink.
+ * Zero-fetch-without-intent browser checks for Blink and asm: neither the default workspace nor a pointer passing
+ * over or resting under the `asm` toggle may fetch Blink.
  */
-
-const clif = () => document.querySelector<HTMLElement>('#views [data-kind="clif"]')
-const stepOf = (pane: HTMLElement) => pane.querySelector('.step')?.textContent ?? ''
-const control = (pane: HTMLElement, name: string) =>
-  pane.querySelector<HTMLButtonElement>(`.controls button[aria-label="${name}"]`) as HTMLButtonElement
 
 let ear: ReturnType<typeof hearSessionWorkers>
 
 const fetchedAsmAssets = async (): Promise<string[]> =>
   (await watchedUrls('')).filter((u) => BLINK_MATCH.test(u) || MC_X86_MATCH.test(u) || MC_ARM64_MATCH.test(u))
-
-const fetchedBlink = async (): Promise<string[]> => (await watchedUrls('')).filter((u) => BLINK_MATCH.test(u))
 
 beforeAll(async () => {
   localStorage.removeItem(LAYOUT_STORAGE_KEY)
@@ -107,27 +99,4 @@ describe('asm and Blink lazy loading without intent', () => {
       for (const type of ['pointerover', 'pointermove']) document.removeEventListener(type, hear, true)
     }
   })
-
-  it(
-    'fetches zero Blink assets when CLIF passive machine-code panel opens x86-64, switches to arm64, and steps',
-    async () => {
-      await userEvent.click(toggle('clif'))
-      await until(() => clif()?.querySelector('.clif-row.is-next') !== null, 'a clif view at its step 0')
-      const pane = clif() as HTMLElement
-
-      await userEvent.click(codePanelOf(pane).querySelector('.panel-toggle') as HTMLElement)
-      await until(() => codeRows(pane).length > 0, 'the passive panel to show x86-64 rows')
-      await userEvent.click(targetChoice(pane, 'arm64'))
-      await until(() => targetChoice(pane, 'arm64').getAttribute('aria-checked') === 'true', 'arm64 chosen')
-      await until(() => codeRows(pane).length > 0, 'the passive panel to show arm64 rows')
-
-      for (let step = 1; step <= 3; step += 1) {
-        await userEvent.click(control(pane, 'one step forward'))
-        await until(() => stepOf(pane).startsWith(`step ${step} of`), `the clif view to reach step ${step}`)
-      }
-      await sleep(1000)
-      expect(await fetchedBlink()).toEqual([])
-    },
-    CASE_MS,
-  )
 })

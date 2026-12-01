@@ -3,7 +3,6 @@ import { CLIF_COPY } from '../../src/clif-view'
 import { MC_COPY, mcFunctionLine, mcLine, mcNotice, mcOffset, mcRows, mcTitle } from '../../src/mc-view'
 import type { ClifCompiled } from '../../src/protocol'
 import type { McListing, McRow } from '../../src/types'
-import { LEG_DISPLAY, mcDisplay } from '../../src/workspace'
 
 const inst = (offset: number, pc: number | null, text: string, more: Partial<McRow> = {}): McRow => ({
   kind: 'Inst',
@@ -117,25 +116,5 @@ describe('the machine code rows', () => {
     expect(MC_COPY.retryName).toBe('Retry loading machine code')
     expect(CLIF_COPY.retryName).toBe('Retry loading clif')
     for (const copy of [MC_COPY, CLIF_COPY]) expect(copy.retryName.startsWith(`${copy.retry} `)).toBe(true)
-  })
-})
-
-describe('a CLIF view’s machine code settings', () => {
-  it('default to x86-64 in AT&T syntax without bytes', () => {
-    expect(mcDisplay({ layout: 'compact' })).toEqual({ target: 'x86-64', syntax: 'att', bytes: false })
-  })
-
-  it('are read back as stored, and a malformed one is refused', () => {
-    const { parse } = LEG_DISPLAY.clif
-    expect(parse({ layout: 'exact' })).toEqual({ layout: 'exact' })
-    expect(parse({ layout: 'exact', target: 'arm64', syntax: 'intel', bytes: true })).toEqual({
-      layout: 'exact',
-      target: 'arm64',
-      syntax: 'intel',
-      bytes: true,
-    })
-    expect(parse({ layout: 'exact', target: 'riscv' })).toBeNull()
-    expect(parse({ layout: 'exact', syntax: 'masm' })).toBeNull()
-    expect(parse({ layout: 'exact', bytes: 'yes' })).toBeNull()
   })
 })
