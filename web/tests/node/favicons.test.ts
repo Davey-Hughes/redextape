@@ -167,6 +167,15 @@ describe('favicon.ico', () => {
   it.each(entries(ico).map((e) => [e.width, e]))('draws the art in its %i px frame', (_, { at, bytes }) => {
     expectArt(ico.subarray(at, at + bytes))
   })
+
+  it.each(entries(ico).map((e) => [e.width, e]))(
+    'fills its %i px frame horizontally without empty side padding',
+    (width, { at, bytes }) => {
+      const all = pixels(ico.subarray(at, at + bytes))
+      const xs = all.flatMap((p, i) => (p[3] > 0 ? [i % width] : []))
+      expect([Math.min(...xs), Math.max(...xs)], 'leftmost and rightmost painted columns').toEqual([0, width - 1])
+    },
+  )
 })
 
 describe('apple-touch-icon.png', () => {
