@@ -5,19 +5,38 @@
 passes the gate on its own. Work happens on a feature branch, which lands as **one squashed commit**.
 
 Pull requests are the only route to `main` — there is no local landing script. Push the branch, open
-a PR, and once CI has run, squash-merge it in the Forgejo web UI:
+a PR, and once CI has run, squash-merge it with `forge-merge`:
 
     git push -u origin my-branch
-    # open a PR at forge.daveynet.xyz, squash-merge once CI is green
+    # open a PR at forge.daveynet.xyz, then once CI is green:
+    forge-merge <N>
+
+`forge-merge <N>` shows the commit message it will write and asks before merging; `--dry-run` stops
+after showing it, `--yes` skips the question, and the branch follows the repository's default, which
+deletes it on this repo; `--delete-branch` or `--keep-branch` overrides that. The web UI works too: the squash merge form has a **Wrap to 72** button that
+wraps the message in place, and the message must be wrapped before you press merge.
+
+Both exist because a squash commit's message is the PR's title and description, and Forgejo writes
+the description into the commit unwrapped. The wrapper (`wrap-commit.js`, served by the forge at
+`/assets/js/wrap-commit.js`) hard-wraps the body at 72 columns and leaves the subject, which is the
+PR title plus ` (#N)`, alone. So:
+
+- **A PR title is at most 65 characters** (64 from PR #1000). The subject, the title plus ` (#N)`,
+  must fit in 72 columns, and 65 is what that leaves for a PR numbered up to #999. The subject is
+  never wrapped or shortened, so a longer title cannot be fixed at merge time.
+- **A PR description is ordinary Markdown, one line per paragraph, never wrapped by hand.** Forgejo
+  renders a single newline in a description as a line break, so a hand-wrapped description reads
+  badly on the PR page; the wrapper does the wrapping when the commit is written.
 
 CI runs against the PR head when a **non-draft** PR is opened, reopened or pushed to, so its result
 is visible on the PR before anyone merges it: `rust`, `rust-llvm` and `rust-browser` run
 `scripts/check-all.sh` (`--no-llvm --no-browser`, `--llvm-only` and `--browser-only` respectively,
 which together cover every config), and `rust-slow` runs `scripts/check-slow.sh`. Editing a PR's
-title or body starts no run; the `pull_request` comment in `ci.yml` says why. Changing its base
-branch starts no run either, so the comment guard, which judges only what the branch adds to its
-base, keeps the old base's verdict: a PR moved onto `main` needs a push, or a close and reopen,
-before its gate covers the new base.
+title or body starts none of that tier; the `pull_request` comment in `ci.yml` says why. Changing
+its base branch starts none of it either, so the comment guard, which judges only what the branch
+adds to its base, keeps the old base's verdict: a PR moved onto `main` needs a push, or a close and
+reopen, before its gate covers the new base. (`pr-title` is outside that tier and does run when a title is
+edited.)
 
 A **draft** PR gets `rust-scoped` instead: a fast check that escalates rather than skips; on CI it
 always covers the whole branch diff — see the `rust-scoped` job header for what it actually buys.
@@ -75,6 +94,17 @@ first newline and falls back to the *default* body when there is no second part,
 brings the `Reviewed-on:` trailer back. `MERGE_TEMPLATE.md` keeps `${PullRequestDescription}` because
 the non-squash prefill does not prepend the description — it is unreachable while the remote has merge
 commits disabled, and correct if they are ever re-enabled.
+
+Two workflows guard the message path, and neither runs the gate:
+
+- `pr-title.yml` runs when a PR is opened, edited, reopened or pushed to, and fails when the title
+  plus ` (#N)` is over 72 columns. It is separate from `ci.yml` because `ci.yml` deliberately
+  ignores an edit, so a description change cannot reset `gate`. Its status,
+  `pr-title / check (pull_request)`, is a required check on `main`.
+- `merge-message.yml` runs after every push to `main`. It rebuilds each new commit's message from
+  its PR's title and description with the served wrapper and fails on any difference, and on a
+  commit with no `(#N)`. It cannot block a merge: a red mark on `main` is the signal. It skips a
+  forced push, whose range is not a set of new merges.
 
 Three layers keep this true, none of which trusts the other two:
 

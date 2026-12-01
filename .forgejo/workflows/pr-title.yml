@@ -1,0 +1,33 @@
+# Fails a pull request whose squash subject, `title + " (#N)"`, is over 72 columns, after Forgejo's draft
+# prefix (`WIP:`, `[WIP]`) comes off. The subject is never wrapped or shortened by the merge, so the title
+# is the only place to fix it. The width is measured by the wrapper the forge serves, the same file the
+# merge box and `forge-merge` use; the script is scripts/forge-commit-message.mjs.
+#
+# A WORKFLOW OF ITS OWN, NOT A JOB IN ci.yml. ci.yml deliberately ignores `edited`, because Forgejo sends a
+# title edit and a description edit as one `edited` event and a description edit must not re-run the whole
+# tier or set `gate` back to pending. This check has to run on `edited`, since a title edit is the one thing
+# that changes its answer, and it is cheap enough to run on every one. It is not a job `gate` lists.
+
+name: pr-title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+# Two quick edits must not leave the older run's status on a required check.
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: docker
+    container:
+      image: node:26-bookworm          # node + git present; JS actions work
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Subject fits in 72 columns
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/forge-commit-message.mjs title

@@ -1,0 +1,36 @@
+# Checks that each commit a push brought onto `main` is the message its PR's title and description build:
+# the PR's number comes from the `(#N)` suffix, and the message from the wrapper the forge serves, the same
+# file the merge box and `forge-merge` use. A commit that differs fails the run and the diff is printed.
+# The script is scripts/forge-commit-message.mjs.
+#
+# IT CANNOT BLOCK A MERGE, AND IS NOT MEANT TO: it runs after the commit is on `main`, so a red mark on
+# `main` is the signal that a merge bypassed the wrapper. A commit with no `(#N)` fails too, since direct
+# pushes are off and such a commit means something bypassed the merge path.
+#
+# A WORKFLOW OF ITS OWN, WITH NO `paths-ignore`, NOT A JOB IN ci.yml. ci.yml's `paths-ignore: ["docs/**"]`
+# keeps a docs-only push from starting a run that would cancel a code merge's run, and this check has to
+# see exactly those pushes. Its own concurrency group, keyed by the pushed commit, means it never cancels
+# ci.yml and two merges in quick succession each get a run.
+
+name: merge-message
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: merge-message-${{ github.sha }}
+
+jobs:
+  check:
+    runs-on: docker
+    container:
+      image: node:26-bookworm          # node + git present; JS actions work
+    steps:
+      - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0               # `before` must be in the history to list before..after
+      - name: Commit messages match their PRs
+        env:
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: node scripts/forge-commit-message.mjs commits ${{ github.event.before }} ${{ github.sha }}
