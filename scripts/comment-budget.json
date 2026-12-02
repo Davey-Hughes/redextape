@@ -1,5 +1,5 @@
 {
-  "crates/redextape-cli": 0.2894,
+  "crates/redextape-cli": 0.2627,
   "crates/redextape-clif": 0.1668,
   "crates/redextape-clif-wasm": 0.3495,
   "crates/redextape-core": 0.3078,
@@ -13,12 +13,12 @@
   "crates/redextape-native": 0.3148,
   "crates/redextape-native-rt": 0.3323,
   "crates/redextape-test-support": 0.2982,
-  "crates/redextape-wasm": 0.3616,
-  "crates/redextape-wire": 0.6667,
+  "crates/redextape-wasm": 0.3465,
+  "crates/redextape-wire": 0.6812,
   "web/src": 0.3680,
   "web/tests": 0.1720,
   "web/scripts": 0.2139,
-  "scripts": 0.3200,
+  "scripts": 0.2974,
   "grammars": 0.5866,
   ".forgejo": 0.4991
 }

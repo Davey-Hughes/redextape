@@ -135,8 +135,8 @@ pub struct StateView {
     pub accept: bool,
     pub rules: Vec<RuleView>,
     /// The line of `TmProgram.listing` whose instruction built this state — `SourceMap::tm_instr` — or
-    /// `None` for machine scaffolding, and for every state of a machine with no map behind it: a copy, a
-    /// reduced file.
+    /// `None` for machine scaffolding, and for every state of a machine projected with no map, as one read
+    /// from `.tm` text is.
     pub instr: Option<usize>,
 }
 
@@ -567,7 +567,7 @@ impl TmProgram {
     /// not something a `Machine` carries, so it comes in as a parameter rather than a re-derivation.
     ///
     /// `map` supplies each state's instruction, the listing and the labels, and `None` leaves them empty:
-    /// a copy or a reduced file has no program behind it. **A MAP MUST HAVE BEEN BUILT AT `width`**, since
+    /// a machine read from `.tm` text has no program behind it. **A MAP MUST HAVE BEEN BUILT AT `width`**, since
     /// it answers by state name and names depend on the width (`SourceMap::tm_instr`).
     #[must_use]
     pub fn of(m: &Machine, width: usize, map: Option<&SourceMap>) -> TmProgram {
@@ -619,21 +619,19 @@ impl TmState {
     /// state's name, which allocates nothing and so does not disturb the cost above. See the struct doc
     /// for what it resolves and the three cases where it honestly answers `None`.
     ///
-    /// **`Option<&SourceMap>` BECAUSE A CALLER CAN HONESTLY HAVE NO MAP AT ALL**, which is
-    /// `redextape-wasm`'s `TmScratch`: a machine typed straight into a pane was never lowered from a
-    /// Core, so there is no lowering for `tm_owner` to have recorded anything in. `Session::tm_state`
-    /// passes `Some(&self.map)`; a scratch passes `None`, and `source_node` becomes `None` on exactly the
-    /// path where it has no meaning. See
-    /// `docs/superpowers/specs/2026-08-11-plan5d-i-session-model-design.md` §3.1.
+    /// **`Option<&SourceMap>` BECAUSE A CALLER CAN HONESTLY HAVE NO MAP AT ALL**: a machine read from `.tm`
+    /// text was never lowered from a Core, so there is no lowering for `tm_owner` to have recorded anything
+    /// in, and `source_node` is `None` on exactly the path where it has no meaning. `redextape-wasm`'s
+    /// `Session::tm_state` always passes `Some(&self.map)`; core keeps the `Option` for such a machine,
+    /// which its own tests project. See `docs/superpowers/specs/2026-08-11-plan5d-i-session-model-design.md`
+    /// §3.1.
     ///
-    /// **THIS IS THE SHAPE §3.1's DECISION 2 REJECTED ONE LAYER OUT, AND IT IS ADMISSIBLE HERE FOR A
-    /// REASON THAT DOES NOT TRANSFER.** At the wasm boundary that design chose three distinct types
-    /// over one type with `Option` fields, because `redextape-wasm`'s `session.rs` records what the
-    /// looser shape cost there: a fabricated, permanently uncovered user-facing status for a state no
-    /// program could produce. Here the *output* field is ALREADY `Option<NodeId>` and independently
-    /// reachable — a `Session` whose lowering recorded nothing gets `source_node: None` today, and the
-    /// struct doc above lists three kinds of state that do — so the parameter adds no state to the type
-    /// and there is no status to fabricate.
+    /// **AN `Option` IS ADMISSIBLE HERE THOUGH `redextape-wasm` KEEPS ONE OUT OF ITS SESSION, FOR A
+    /// REASON THAT DOES NOT TRANSFER.** There, `session.rs` records what the looser shape would cost: a
+    /// fabricated, permanently uncovered user-facing status for a state no program could produce. Here
+    /// the *output* field is ALREADY `Option<NodeId>` and independently reachable — a `Session` whose
+    /// lowering recorded nothing gets `source_node: None` today, and the struct doc above lists three kinds
+    /// of state that do — so the parameter adds no state to the type and there is no status to fabricate.
     ///
     /// **THE REJECTED ALTERNATIVE IS A SECOND `window_unmapped` CONSTRUCTOR.** It duplicates the
     /// window, heads and rule computation — the part of this function with logic in it — so a change
@@ -988,7 +986,7 @@ fn words(pairs: &[(u64, WordTag)]) -> Vec<RxmWord> {
 /// **THE λ VIEW DOES NOT LINK THROUGH THIS.** It links through the tree it draws, `LambdaTree`'s per-node
 /// `link`, at whatever step it shows. `lambda_spans` and `lambda_nodes` cross the wasm boundary but have
 /// no reader in the web app; what it reads here is the source spans, the TM owners and `lambda_text`, the
-/// initial term a copy is seeded from.
+/// initial term.
 ///
 /// NOT A FRAME, AND THE DIFFERENCE IS THE WHOLE DESIGN. `LambdaState` is recorded per step at
 /// `FRAME_BYTES`; this is built once, at the readout's budget, for the INITIAL term only. That is what

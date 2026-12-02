@@ -321,9 +321,9 @@ pub struct RxmHeader {
 impl RxmHeader {
     /// The header `.rxm` text carries for a program of type `ty`, or `None` when no header can name it.
     ///
-    /// **THE ONE PLACE A WRITER BUILDS A HEADER FROM A PROGRAM'S TYPE** — `redextape emit --lang rxm`,
-    /// the wasm session's `rxm_text` that *edit a copy* posts, and the grammar check's headered corpus — so
-    /// the file the CLI writes and the text a copy runs cannot disagree about which programs get one.
+    /// **THE ONE PLACE A WRITER BUILDS A HEADER FROM A PROGRAM'S TYPE** — `redextape emit --lang rxm` and
+    /// the grammar check's headered corpus — so the file the CLI writes and the corpus the grammars are checked
+    /// against cannot disagree about which programs get one.
     ///
     /// **A FREE TYPE VARIABLE IS WRITTEN AS `Nat`** (`ty::ground` says why that reads the same value), so
     /// `[]`, `[[]]` and `head([])` are headered. **A TYPE THAT HOLDS A FUNCTION GETS NONE**: `parse_ty`
@@ -332,10 +332,9 @@ impl RxmHeader {
     /// computed on the line above — rather than `ty::is_decodable`, which would ground it a second time for
     /// nothing; the two share the one round-trip check (`ty::is_decodable_ground`'s own doc), so the header
     /// is always one its own reader accepts — a file whose reader refuses its header is worse than one with
-    /// no header at all. `redextape emit --lang tm` and the wasm session's `tmText` ask
-    /// `ty::is_decodable_ground` directly too, on a type each has already grounded itself, for a TM header,
-    /// which is never optional the way this one is — see that function's own doc for why that leg refuses a
-    /// whole file rather than omitting a line.
+    /// no header at all. `redextape emit --lang tm` asks `ty::is_decodable_ground` directly too, on a type it
+    /// has already grounded itself, for a TM header, which is never optional the way this one is — see that
+    /// function's own doc for why that leg refuses a whole file rather than omitting a line.
     #[must_use]
     pub fn for_type(ty: &Ty) -> Option<RxmHeader> {
         let result = crate::ty::ground(ty.clone());

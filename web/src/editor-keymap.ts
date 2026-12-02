@@ -123,9 +123,10 @@ export class KeymapSetting {
   /**
    * Take `view` under this setting: put it in the mode in force now, and keep it in step from here on.
    *
-   * **IT RECONFIGURES ON JOINING RATHER THAN TRUSTING THE CALLER.** An editor's slot is filled from `this.mode`
-   * when it is built, so the dispatch is usually a no-op; but a mode chosen between the build and the join would
-   * otherwise leave the editor in the old one until the next time the user touched the control.
+   * **IT RECONFIGURES ON JOINING RATHER THAN TRUSTING THE CALLER.** The source editor's slot is filled from
+   * `this.mode` when it is built, and it joins in the same task, so there the dispatch is a no-op; an editor that
+   * joined later than it was built would otherwise keep the mode it was built in until the user next touched the
+   * control.
    */
   follow(view: EditorView): void {
     this.#followers.add(view)

@@ -157,8 +157,8 @@ export function wordText(w: RxmWord): string {
  * The label a saved frame's function was called by: the operand of the `call` just before its return `pc`.
  *
  * **NOT CARRIED BY THE FRAME** (spec §5.3): the instruction before `ret_pc` is the `call` that pushed it, so the
- * listing already says it. `null` when that instruction is not a `call` — which no program `ret` can return through
- * produces, but a hand-written one could.
+ * listing already says it. `null` for a `retPc` with no `call` before it, which no frame of `p`'s own run has: only a
+ * `call` pushes a frame, and it saves the `pc` after its own.
  */
 export function calleeOf(p: RxmProgram, retPc: number): string | null {
   const line = p.listing[retPc - 1]

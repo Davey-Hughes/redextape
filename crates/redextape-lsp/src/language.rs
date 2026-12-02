@@ -52,9 +52,9 @@ impl Language {
     ///
     /// **`.rxm` ADDS ITS LABEL MARKS TO THE PARSE'S DIAGNOSTICS**: a jump to a label nothing
     /// defines, a label defined twice, a label name the printer cannot write. The parser accepts
-    /// all three and `Program::validate` refuses all three, so `redextape run` refuses the file
-    /// and a web copy will not run it; `rxm_label_diagnostics` is the same check with spans, and
-    /// the index it reads outlives a parse that fails, so both kinds show together.
+    /// all three and `Program::validate` refuses all three, so `redextape run` refuses the file;
+    /// `rxm_label_diagnostics` is the same check with spans, and the index it reads outlives a parse
+    /// that fails, so both kinds show together.
     #[must_use]
     pub fn diagnostics(self, src: &str) -> Vec<Diagnostic> {
         match self {

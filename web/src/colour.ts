@@ -407,8 +407,8 @@ export function colourPluginClass<K extends string = LanguageId>(
           // `new Parser()`, `setLanguage`, `view.dispatch` — or an `onFailure` that throws, which
           // rejects the registry's promise instead of resolving it. Nothing awaits this promise, so
           // there is no consumer to see any of them, and the outcome is the one design §10 already
-          // specifies for a grammar that will not load: that language shows uncoloured, and the
-          // other three are unaffected.
+          // specifies for a grammar that will not load: that language shows uncoloured, and any
+          // other grammar the registry loads is unaffected.
         })
     }
 

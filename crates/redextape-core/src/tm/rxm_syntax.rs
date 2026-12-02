@@ -460,8 +460,8 @@ pub fn parse_rxm(src: &str) -> (Option<Program>, Vec<Diagnostic>) {
 ///
 /// **SEPARATE FROM THE PARSE, NOT MORE OF ITS DIAGNOSTICS.** `parse_rxm_full`'s diagnostics are exactly the
 /// reasons it has no program, and none of these takes the program away: `redextape fmt` still formats such
-/// a file, and navigation still answers in it. The language server reports both, and a web copy refuses to
-/// run a file with either.
+/// a file, and navigation still answers in it. The language server reports both, and `redextape run` refuses
+/// a file with either.
 #[must_use]
 pub fn rxm_label_diagnostics(nav: &NameIndex) -> Vec<Diagnostic> {
     let mut defined: HashSet<&str> = HashSet::new();

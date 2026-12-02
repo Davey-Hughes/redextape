@@ -210,8 +210,8 @@ pub fn is_overflow_guard(m: &Machine, state: StateId) -> bool {
 /// The value a finished run's tapes hold under `h`: a capped run first, then a lowered run halting in its
 /// overflow state, then a reduced run halting outside an accept state, then [`decode_reduced`].
 ///
-/// **THE ONE DECISION `redextape run` AND THE WEB APP'S TM BUFFERS BOTH READ A VALUE WITH.** Neither restates
-/// these checks; each words the failures for its own surface.
+/// **THE DECISION `redextape run` READS A VALUE WITH.** The CLI restates none of these checks and words only the
+/// failures, for a terminal.
 ///
 /// # Errors
 ///

@@ -223,80 +223,6 @@ pub struct RxmStatus {
     pub total_steps: Option<u64>,
 }
 
-/// Where a `TmScratch`'s machine stands. **NOT `TmStatus`, AND THE DIFFERENCE IS A TRAP.**
-///
-/// `TmStatus::total_steps` is "how long the WHOLE run is, in δ-steps, from the run `compile` performed" — it
-/// comes from `run_tm_described_program`, and a scratch is never described-run. It is *stepped*. So there is no
-/// such total to report, and the two candidate ways to report one anyway are both worse than not having the
-/// field: `Some(0)` is a lie a progress bar would render as "step 40 of 0", and `None` beside `available: true`
-/// is a shape `TmStatus`'s own doc reserves for a DECLINED leg. The doc on `Session`'s `tm` field records at
-/// length what a fabricated status for an unreachable state costs; this type does not fabricate one.
-///
-/// The Rust side pins the field list by an exhaustive destructuring in `redextape-wasm`'s session tests
-/// (`let TmScratchStatus { available, reason, width, run, header, reduction } = sc.tm_status();`), so a seventh
-/// field added here fails to compile there with `E0027` rather than merely going unrendered.
-///
-/// **`width` AND `run` ARE NOT `Option`, WHICH IS THE SAME ARGUMENT IN THE OTHER DIRECTION.** They are
-/// optional on `TmStatus` because a `Session`'s TM backend can decline; a `TmScratch` exists only for
-/// text that parsed to a machine, so both are always answerable and an `Option` would be a state
-/// nothing can produce.
-///
-/// **`available` AND `reason` ARE DEGENERATE AND KEPT ANYWAY**, because they are TRUE rather than
-/// fabricated — the leg genuinely is there and there genuinely is nothing to explain — and because one
-/// renderer reads a status off either session kind. That is the same call `LambdaScratch::lambda_status`
-/// makes; `total_steps` is different in kind, not merely in degeneracy, which is why it is absent
-/// rather than constant.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TmScratchStatus {
-    pub available: bool,
-    pub reason: String,
-    /// The field width the machine's encoding uses. **INVENTED WHEN `header` IS `false`** — see that
-    /// field.
-    pub width: usize,
-    /// Where the CURSOR stands. `Ended` for a halted machine, `Capped` for one that spent its budget,
-    /// `Running` otherwise. `DepthRefused` is λ-only and unreachable here: there is no term to recurse
-    /// over, which is the same asymmetry `redextape-wasm`'s `tm_run_status` notes.
-    pub run: RunStatus,
-    /// Whether the text carried a header at all.
-    ///
-    /// **`false` MEANS THE PANE IS SHOWING SOMETHING THE FILE DID NOT SAY, AND MUST SAY SO** — design
-    /// decision 6, where "and the pane says so" is load-bearing rather than decoration. A headerless
-    /// `.tm` file records δ and the start state and nothing about an initial configuration, so the
-    /// `width` above and the blank tapes the cursor started on were both chosen by this boundary. This
-    /// field is the only thing that lets a renderer distinguish that from a file that asked for exactly
-    /// those values.
-    pub header: bool,
-    /// The stages a `version 2` header names and the step count it records, or `None` for a lowered or
-    /// headerless file. The pane says both, because a reduced file's tapes mean nothing read as lowered ones.
-    pub reduction: Option<ReductionStatus>,
-}
-
-/// A reduced file's stages, by `StageKind::name`, and the steps its header records.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ReductionStatus {
-    pub stages: Vec<String>,
-    /// `number`, not `bigint`, for the reason `TmStatus::total_steps` records.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub steps: u64,
-}
-
-/// How far a `TmValueRun` has got.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ValueRun {
-    /// `Running` while `run` may advance it, `Ended` once it halted, `Capped` once it spent `cap`. Never
-    /// `DepthRefused`, which is λ's alone.
-    pub run: RunStatus,
-    /// `number`, not `bigint`, for the reason `TmStatus::total_steps` records.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub steps: u64,
-    /// The steps this run may take: the header's recorded count for a reduced file, `TM_DEFAULT_CAPS`' otherwise.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub cap: u64,
-}
-
 /// THE SERIALIZER EVERY SERIALIZED ANSWER BUT ONE CROSSES BY, so the boundary answers `None` the same way everywhere.
 ///
 /// `serde_wasm_bindgen`'s default renders `Option::None` as `undefined`, and §5.1's TypeScript writes
@@ -347,8 +273,6 @@ pub fn decoded_value(v: &redextape_core::value::Value) -> Decoded {
         None => Decoded::TooLargeToPrint,
     }
 }
-
-pub use redextape_core::grouped;
 
 /// A decoder's `Option<Value>` answer (`decode_lambda_ty`, `decode_tape_ty`, `decode_rxm_ty`), turned into a
 /// `Decoded` — the shared "decode answered, print-or-refuse" step for the value of each `redextape-wasm` leg.

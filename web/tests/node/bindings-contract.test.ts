@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest'
-import type { TmScratchStatus } from '../../bindings/TmScratchStatus'
 import type {
   ClifRow,
   ClifState,
@@ -55,7 +54,6 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     const tmStatusWidth: TmStatus['width'] = null
     const tmStatusRun: TmStatus['run'] = null
     const tmStatusTotalSteps: TmStatus['total_steps'] = null
-    const tmScratchStatusReduction: TmScratchStatus['reduction'] = null
     const stateViewInstr: StateView['instr'] = null
     const ruleViewRead: RuleView['read'][number] = null
     const ruleViewWrite: RuleView['write'][number] = null
@@ -85,7 +83,6 @@ describe('the generated bindings keep the nullability the wire carries', () => {
     expect(tmStatusWidth).toBeNull()
     expect(tmStatusRun).toBeNull()
     expect(tmStatusTotalSteps).toBeNull()
-    expect(tmScratchStatusReduction).toBeNull()
     expect(stateViewInstr).toBeNull()
     expect(ruleViewRead).toBeNull()
     expect(ruleViewWrite).toBeNull()

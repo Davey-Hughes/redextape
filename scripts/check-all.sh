@@ -179,15 +179,6 @@ LEGS=(
   "base|clippy|-p redextape-llvm --features ts --all-targets"
   "base|test|-p redextape-llvm --features ts"
   "base|wasm|-p redextape-llvm --lib --features ts"
-  # `probe-no-tm-scratch-ceiling` switches `MAX_SCRATCH_TM_BYTES`' check off for one browser probe, and its doc in
-  # `crates/redextape-wasm/Cargo.toml` says why. It changes which tests `crates/redextape-wasm/src/session.rs` compiles,
-  # so it is a config like `ts`, and a config no leg builds is one whose tests never run.
-  "base|clippy|-p redextape-wasm --features probe-no-tm-scratch-ceiling --all-targets"
-  "base|test|-p redextape-wasm --features probe-no-tm-scratch-ceiling"
-  # `probe-rxm-copy` does the same for `MAX_SCRATCH_RXM_BYTES`, and adds an export; the same reason gives
-  # it a leg of its own.
-  "base|clippy|-p redextape-wasm --features probe-rxm-copy --all-targets"
-  "base|test|-p redextape-wasm --features probe-rxm-copy"
   # `redextape-lsp-wasm` is a `cdylib` the browser loads, so "does it build for wasm32" is a
   # different question from the one the `--workspace` rows above answer, which build natively.
   #

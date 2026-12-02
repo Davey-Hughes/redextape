@@ -318,10 +318,9 @@ mod tests {
         assert!(out[0]["error"].is_object(), "an unserved request must answer an error: {:?}", out[0]);
     }
 
-    /// **RXM HOVER AT THE BOUNDARY, THROUGH `handle`'s JSON EXACTLY AS A WORKER SENDS IT.** An rxm
-    /// copy's editor is served by this server, and `web/tests/browser/rxm-copy.test.ts` hovers one
-    /// label in it through the UI. This test checks below the UI what that one gesture does not: an
-    /// instruction's answer, and a label's two roles, each answering its own sentence.
+    /// **RXM HOVER AT THE BOUNDARY, THROUGH `handle`'s JSON EXACTLY AS A WORKER SENDS IT**, since this server
+    /// serves `.rxm` as well as the source: an instruction's answer, and a label's two roles, each answering
+    /// its own sentence.
     ///
     /// The fixture below carries a label defined once and referenced twice, so both roles get hovered,
     /// including `hover::rxm`'s `Role::Reference` branch (`"A jump or call target."`), and their answers

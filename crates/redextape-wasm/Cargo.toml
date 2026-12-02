@@ -24,26 +24,6 @@ serde-wasm-bindgen = "0.6.5"
 js-sys = "0.3.107"
 console_error_panic_hook = "0.1.7"
 
-[features]
-# SWITCHES OFF THE SIZE CHECK IN `tm_scratch_with_caps` (`src/session.rs`), SO A TM SCRATCH PARSES TEXT OF ANY
-# LENGTH. It exists for one caller: `web`'s `test:probe:tm-buffer` script, which builds this crate with it into
-# `target/probe-tm-buffer-wasm/` for `web/tests/browser/tm-buffer-cost.test.ts`, and never into `pkg/`.
-# `MAX_SCRATCH_TM_BYTES` is set from what a build costs on BOTH sides of it, and a build that refuses every longer
-# file before parsing it can only price one side.
-#
-# A FEATURE RATHER THAN A PARAMETER, because no product caller chooses the ceiling, as none chooses the caps
-# `tm_scratch_with_caps` takes. The ceiling's tests in `session.rs` compile only without it; with it, one test
-# there holds what it does instead, and `scripts/check-all.sh` gives it a clippy and test leg of its own so that
-# test runs. No wasm build a gate or the app loads enables it.
-probe-no-tm-scratch-ceiling = []
-# `probe-no-tm-scratch-ceiling`'s twin for rxm copies, and one thing more. It switches off the size check in
-# `rxm_scratch_with_caps` (`src/session.rs`), so an rxm copy parses text of any length, for
-# `web/tests/browser/rxm-copy-cost.test.ts`, which prices a build on both sides of `MAX_SCRATCH_RXM_BYTES`; and it
-# exports `rxmScratchWithCaps`, so `web/tests/browser/rxm-copy-memory.test.ts` can build a copy under `DEFAULT_CAPS`
-# and under `COPY_CAPS` and read the worker's memory after each. Built by `web`'s `test:probe:rxm-copy` script into
-# `target/probe-rxm-copy-wasm/`, never into `pkg/`; `scripts/check-all.sh` gives it a clippy and test leg.
-probe-rxm-copy = []
-
 [dev-dependencies]
 wasm-bindgen-test = "0.3.80"
 

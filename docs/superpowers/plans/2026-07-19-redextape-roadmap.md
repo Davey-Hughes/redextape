@@ -41450,7 +41450,8 @@ the controller's rule below.
   recording (ruling 2).
 - Rulings 3 to 8, 10 and 13 are under *HOW IT IS BUILT*.
 - **A test that put hand-written content in a view through a copy** moved onto a compiled program where one has the
-  shape, otherwise onto a component fixture, `tm-fixture.ts`, whose every state carries an instruction (ruling 9).
+  shape, otherwise onto a component fixture, `tm-fixture.ts`, whose every state is billed to a line of its listing
+  or, as a runtime routine's, to none (ruling 9).
 - **Of the design's 70 whole files**, 4 stay and 3 more go (ruling 11; *THE TESTS*).
 - **`rebind`'s same-leg branch for a session other than the view's went in PR 1**, in Task 9, with the cases that made a
   copy only to reach a second session: the pre-flight reversed ruling 12, which had left it for PR 3, since every taker
@@ -49858,3 +49859,230 @@ redextape`, and `p.rxt` the program named.
 | 51; six; four; 10 | the figures `check-doc-figures.sh` checks; its rows for the CLI README; the values those rows read; at `75cfefd`, their sabotages | `scripts/check-doc-figures.sh`; `grep -c '^crates/redextape-cli/README' scripts/check-doc-figures.sh`; *The sabotages* |
 | `a017107`, `b295ef5`; `7116985` | the commits after `006b08b`, this entry's sixth; the commit after `f2bc1aa`, its seventh | `git log --reverse --format=%h 006b08b..b295ef5; git log --format=%h f2bc1aa..7116985` |
 | `42`, `1`, `#2`, `#1`, `#4`; `clif 42`, `clif true`, `clif [1, 2]`, `clif <fn>`, `clif [<fn>, <fn>]` | at `52e342c` on `9c4da7e`, the clif view's marked first row and the results line's clif segment at the last step of `let x = 40; x + 2`, `true`, `[1, 2]`, `\|x\| x + 1` and `[\|x\| x, \|y\| y + 1]` | two probes that mount the app as the browser tests do, with the clif view open and, in the second, the asm view, take each view to its last step with ⏭ and print `#results .segment` and each view's `.is-result` rows |
+
+#### THE WASM AND WIRE CRATES HOLD NO CODE THAT ONLY COPIES USED: THE λ, TM AND RXM SCRATCHPADS, `Session`'s `tmText`, `tmResultDecodable` AND `rxmText`, THE PROBE MODULE AND ITS TWO FEATURES, AND THE WIRE'S `TmScratchStatus`, `ReductionStatus`, `ValueRun` AND RE-EXPORT OF `grouped` ARE GONE, AND THE RXM AND TM LEGS ALWAYS TAKE THE SESSION'S SOURCE MAP (PR 2 of three; 2026-11-30 to 12-02 UTC, branch `remove-copies-pr2`, `4212c68..d510773`, 28 commits by `git rev-list --count`, seven of them this entry's earlier writings, `cff6e87`, `0548961`, `4b890f0`, `2a17cd8`, `b25923b`, `2b1ddb9` and `965fdf6`, plus the commit that brings it and the design's *As built* up to `d510773`)
+
+PR 2 of the remove-copies design (`docs/superpowers/specs/2026-11-23-remove-copies-design.md`, *PR 2*), on `main`
+`4212c68` (#242). PR 1 (#196) took copies out of the web app and left to this one the Rust and wasm code that only
+copies used, still tested in Rust (*WHAT THIS DID NOT CLOSE* of its entry above). This branch removes that code with its
+tests and re-says the comments that named a copy as a reader. It is not meant to change anything a person using
+redextape sees: at `4212c68` no line of `web/src` names a removed export or type, and what the branch changes under
+`web/src` is comment. The first three commits are dated 2026-11-30 and the twenty-five after them 2026-12-02, UTC. The
+branch was written on `ff9c0c0` (#234) and rebased onto `9c4da7e` (#238), where the rebase stopped only in
+`scripts/comment-budget.json`, whose `web/src` and `web/tests` lines main had lowered, and then onto `4212c68`, where it
+stopped only in this file, at main's appended entries.
+
+| Commit | What it does |
+| --- | --- |
+| `f1547b1` | removes the code in `crates/redextape-wasm` and `crates/redextape-wire` with its tests; re-says or removes the comments in core, the CLI and the two LSP crates that named it; moves the figures `docs/architecture.md` and `docs/development.md` give for the wasm crate; writes three comment budgets |
+| `fa0c647` | comments PR 1 left: `tm-fixture.ts`'s states, in PR 1's roadmap entry and in the design's *As built*; `editor-keymap.ts`'s `follow`; `tm-seed.ts`'s doc, re-flowed; and `colour.ts`'s other grammars |
+| `20cc30d` | core's docs on a TM projection with no source map, in `viewmodel.rs`, and a section comment in `tests/rxm_roundtrip.rs` |
+| `4af8efc` | the `scripts` area's comment budget, at its share then |
+| `97e1e40` | `rxm_label_diagnostics`' doc, in `tm/rxm_syntax.rs`, names `redextape run` where it named a web copy |
+| `241225a` | two session tests assert the owner of the rxm halt frame that drops its result cells |
+| `34daa50` | `tapeNames`' doc no longer warns of a hand-written machine |
+| `f5e204a` | a test doc in `tests/viewmodel_contract.rs` cites 5d-i §3.1 only for the constructor it rejected |
+| `d82773e` | a test doc in `tests/rxm_roundtrip.rs` says what a badly minted label would cost `emit --lang rxm` |
+| `92a771e`, `428c57a` | the design's *As built* gains its paragraph on PR 2 |
+| `4b90809` | `calleeOf`'s doc, in `web/src/rxm-view.ts`, no longer speaks of a hand-written program |
+| `d221e28` | the design's *As built* names the comments PR 1 left in `web/src` and the comment guard's 0.0050 condition |
+| `8d33ae7` | removes the wire's re-export of `grouped`, which nothing used, and writes the wire's budget at the share the guard then reports |
+| `f483c2f` | writes the wasm crate's and the `scripts` area's budgets at their shares on `9c4da7e` |
+| `c679d2c` | the design's *As built* names the `grouped` re-export |
+| `8c47df9` | `value_of_run`'s doc in core's `tm/reduced_file.rs` and `run_artifact_text`'s in the CLI's `run.rs` name `redextape run` as the reader, where they also named the web app's TM buffers |
+| `4b754e1` | the doc of core's fixture test in `tests/reduced_tm_file.rs` says what the test pins, where it said a browser test pastes the file into a TM buffer |
+| `54097f9` | writes the wasm crate's and the `scripts` area's budgets at their shares on `4212c68` |
+| `fa8131e` | the design's *As built* names the files `8c47df9` and `4b754e1` change |
+| `d510773` | `run_artifact_text`'s doc says its checks sit in core's `tm` module with the `TmHeader` they read, where it said beside the header; core's fixture test is renamed for the text it pins |
+
+##### WHAT THE BRANCH DOES
+
+- **`crates/redextape-wasm/src/lib.rs`** loses the exports `lambdaScratch`, `lambdaScratchAt`, `tmScratch` and
+  `rxmScratch`, their types `LambdaScratch`, `TmScratch`, `TmValueRun` and `RxmScratch`, `Session`'s `tmText`,
+  `tmResultDecodable` and `rxmText`, and `mod probe`. 8 free exports are left, and the file is
+  715 lines where it was 1175.
+- **`src/probe.rs` is deleted, and the crate has no features.** `Cargo.toml` loses `probe-no-tm-scratch-ceiling` and
+  `probe-rxm-copy`, cargo refuses a build that asks for either, and `scripts/check-all.sh` loses the four legs that
+  built them.
+- **`crates/redextape-wasm/src/session.rs`** loses `tm_text`, `tm_result_decodable`, `rxm_text` and `rxm_text_within`,
+  the scratch types with their caps `MAX_SCRATCH_RXM_BYTES`, `MAX_SCRATCH_TM_BYTES` and `COPY_CAPS`, and 54 of its 157
+  tests. The file is 3102 lines where it was 5004.
+- **What only a scratchpad passed goes with it**, which the design's *PR 2* section does not list. `FieldFrom::Header`
+  is gone. `RxmLeg::state` takes the source map and the result type, `RxmLeg::value` the result type and `build_tm_leg`
+  the map by plain reference, where each took an `Option`, and `tm_leg_at` is folded into `build_tm_leg`. Core's
+  `Option<&SourceMap>` parameters stay, as the design's non-goals keep `TmProgram::of`'s. The user confirmed this on
+  2026-12-02.
+- **`crates/redextape-wasm/tests/browser.rs`** loses 12 tests and `mod scratch_methods_that_must_not_exist`, and
+  `the_rewind_bindings_cross_on_a_session_and_on_each_copy` keeps its session half as
+  `the_rewind_bindings_cross_on_a_session`. 28 tests are left of 40.
+- **`crates/redextape-wire`** loses `TmScratchStatus`, `ReductionStatus` and `ValueRun`, so 5 types carry `ts(export)`
+  where 8 did. `tests/ts_bindings.rs` loses their three rows and `web/tests/node/bindings-contract.test.ts` its
+  `TmScratchStatus` lines. Its `pub use redextape_core::grouped;` goes too (`8d33ae7`): the lines under `crates` that
+  name `grouped` are now core's definition, its call in `lambda/lower.rs` and two in core's own test.
+- **Comments.** Under `crates/` outside those two crates the branch changes two lines that are not comment, the names of
+  two of core's tests: `every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked`, which ended
+  `_to_text_a_copy_runs`, and the fixture test of the next bullet. It re-says comments in core's `ty.rs`, `tm/rxm.rs`,
+  `tm/rxm_syntax.rs`, `tm/reduced_file.rs`, `viewmodel.rs`, `tests/rxm_roundtrip.rs` and `tests/viewmodel_contract.rs`,
+  the CLI's `emit.rs` and `run.rs`, `redextape-lsp`'s `language.rs` and `redextape-lsp-wasm`'s `lib.rs`, and core's
+  `examples/tm_emit.rs` loses 17 lines, none of them code. `value_of_run`'s doc and `run_artifact_text`'s named the web
+  app's TM buffers as a second reader of a value through `run_caps` and `value_of_run`; that reader was the TM scratch's
+  value run, and the two now name `redextape run` alone (`8c47df9`).
+- **The comments PR 1 left** (`fa0c647`, `4b90809`, `4b754e1`, `d510773`). PR 1's roadmap entry and the design's
+  *As built* said every state of `tm-fixture.ts` carries an instruction; both now say each is billed to a line of its
+  listing or, as a runtime routine's, to none, as the fixture's own doc does. The design keeps history documents as they
+  were written, and these two sentences are corrected in place all the same, since the file they describe is in the
+  tree; the user confirmed both on 2026-12-02. `follow`'s doc in `editor-keymap.ts` now says the source editor joins in
+  the task that built it, `tm-seed.ts`'s doc is re-flowed, and `colour.ts` no longer counts three other grammars.
+  `calleeOf`'s doc in `rxm-view.ts` said a hand-written program could reach its `null` arm; it now says no frame of the
+  program's own run does, since only a `call` pushes a frame, saving the `pc` after its own. In core, the doc of the
+  test that holds `tests/fixtures/five_minus_three_single_tape.tm` to what `reduce` writes said the browser tier pastes
+  the file into a TM buffer, which no test has done since #196; it now says the test pins the text itself, which the
+  round trips hold only to what it parses back to. Its name, `the_web_fixture_is_the_file_reduce_writes`, is now
+  `the_single_tape_fixture_is_exactly_the_text_reduce_writes` (`d510773`).
+- **Four comment budgets move** in `scripts/comment-budget.json`, each to the share the comment guard measures at
+  `54097f9`. Three come down: `crates/redextape-wasm` from 0.3616 to 0.3465, `crates/redextape-cli` from 0.2894 to
+  0.2627 and `scripts` from 0.3200 to 0.2974. The rebase onto `4212c68` moved two of these: #242 adds a comment line to
+  `session.rs` and code and comment to `scripts/check-doc-figures.sh`, so `54097f9` writes the wasm crate's and
+  `scripts`' shares again, where `f483c2f` wrote 0.3464 and 0.2978 on `9c4da7e`. `crates/redextape-wire` goes up, from
+  0.6667 to 0.6812: the crate has 282 comment lines where it had 328, over 132 code lines, and with the budget left at
+  0.6667 the guard fails it as above its budget. The user chose on 2026-12-02 to remove `grouped` and write the share
+  the guard then reports, rather than keep 0.6667 by cutting comment.
+- **The design's *As built*** gains a paragraph on where the branch went past *PR 2* (`92a771e`, `428c57a`, `d221e28`,
+  `c679d2c`, `fa8131e`, and the commit that brings this entry up to `d510773`).
+
+##### THE TESTS
+
+No test is added. Two session tests gain three lines each (`241225a`):
+`a_list_of_functions_result_carries_no_result_cells` and `a_result_too_large_to_print_carries_no_result_cells` now
+assert that the halt has an owner in the session's source map and that the frame `rxm_state` returns names it.
+`RxmLeg::state` windows the cursor a second time for a result no view marks, and each of its two calls now writes
+`Some(map)` for itself, where both passed one `map` variable. With that second call given `None`, these two tests fail;
+with `241225a`'s six lines taken out as well, none of the 104 does (*The sabotages*). The first of the two takes its
+premise from `ty::is_decodable`, where it took it from `tm_result_decodable`.
+
+A sweep at `d510773` for 32 names the branch removes, over `crates`, `scripts`, `web`, `.forgejo` and `docs` outside
+`docs/superpowers`, finds 4 lines: the locals `tm_text` and `rxm_text` in
+`crates/redextape-grammar-check/tests/golden.rs`, 2 lines each. The same sweep finds every one of the 32 at `4212c68`.
+
+##### THE SABOTAGES
+
+At `54097f9`, each with the file saved first, the change made, the run, the file restored and compared with `cmp`. The
+seven in `session.rs` ran `cargo nextest run -p redextape-wasm --lib --no-fail-fast`, 104 tests, all passing unbroken
+before the first and after the last; the one in `ts_bindings.rs` ran `cargo nextest run -p redextape-wire --features ts
+--no-fail-fast`, 8 tests, which passed unbroken after it.
+
+| Broken | Failed |
+| --- | --- |
+| `RxmLeg::state` keeps the result's cells whatever `value` says | 2 of 104: `a_list_of_functions_result_carries_no_result_cells` and `a_result_too_large_to_print_carries_no_result_cells` |
+| the first of those tests compiles `[xs]`, a result that decodes | 1 of 104: that test, at its premise |
+| `build_tm_leg` projects the TM program with no source map | 1 of 104: `every_billed_state_resolves_at_the_width_the_run_fitted` |
+| `build_tm_leg` projects it at `header.width + 1` | 8 of 104 |
+| `RxmLeg::state`'s first window takes no source map | 1 of 104: `the_rxm_state_windows_the_cursor_and_names_its_owner` |
+| `RxmLeg::state`'s second window takes no source map | 2 of 104: the two tests of the first row |
+| the same, with `241225a`'s six lines taken out first | none of 104 |
+| `TmStatus`'s row taken out of `ts_bindings.rs`'s `generated()` | 1 of 8: `the_gate_covers_every_exported_type` |
+
+Five more in `lib.rs`'s bindings, under `wasm-pack test --headless --chrome crates/redextape-wasm`, 28 tests, which
+passed unbroken after the last.
+
+| Broken | Failed |
+| --- | --- |
+| `rewindLambda` returns without rewinding | 2 of 28: `the_rewind_bindings_cross_on_a_session` and `a_lambda_limitation_program_reports_a_tm_only_session` |
+| `rewindTm` returns without rewinding | 1 of 28: `the_rewind_bindings_cross_on_a_session` |
+| `rewindRxm` returns without rewinding | 2 of 28: `the_rewind_bindings_cross_on_a_session` and `a_declined_rxm_leg_reports_why_and_its_methods_throw` |
+| `rewindTm` swallows an absent leg's error | 1 of 28: `the_rewind_bindings_cross_on_a_session` |
+| `tmCompileCapped` answers `false` for an absent leg | 1 of 28: `the_rewind_bindings_cross_on_a_session` |
+
+One more at `d510773`, the same way, under `cargo nextest run -p redextape-core --test reduced_tm_file --no-fail-fast`,
+7 tests, which passed unbroken before and after it: `print_tm_with` made to append a newline to the text it prints
+failed 1 of 7, `the_single_tape_fixture_is_exactly_the_text_reduce_writes`, and the six round trips passed.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The `crates/redextape-cli` and `scripts` budgets come down by more than this branch removes.** It takes 1 comment
+  line net from the CLI, 1597 to 1596, and 5 from `scripts`, 2202 to 2197; the guard asks a branch that removes comment
+  lines from an area more than 0.0050 under its budget to write the area's share down. A branch that removes a comment
+  line under either before this one merges is asked the same, and the two then conflict on that line of
+  `scripts/comment-budget.json`. The user chose on 2026-12-02 to book both here.
+- **`TmLegParts` keeps the `tm::TmHeader`**, which `Session` takes out of it in one place, `tm_value`, and reads there
+  only for its width. Dropping it is a change to the TM leg, not part of this removal; the user chose on 2026-12-02 to
+  leave it.
+- **`ty::is_decodable` has no caller outside tests**: its own two in `ty.rs`, and the premise of the session test above.
+  It stays, doc and all, as the user chose on 2026-12-02.
+- **`tests/fixtures/five_minus_three_single_tape.tm` has no reader but its own test** since #196 took out the browser
+  test that pasted it into a TM buffer. The test stays, as a pin of the text `reduce` writes (`4b754e1`), and is named
+  for it (`d510773`); whether the fixture is worth keeping is not decided here.
+- **The sweep is by name.** A comment that speaks of a copy and names nothing removed is outside it; `97e1e40` re-says
+  one such, and no command here shows there is no other. Core's public functions that lost their last caller outside
+  tests, other than `ty::is_decodable`, were not listed.
+- **In `web/src`, left for PR 3**: `follow`'s doc in `editor-keymap.ts` now describes a dispatch that does nothing for
+  its one caller in `web/src`, `main.ts`'s source editor. The user left it to PR 3 on 2026-12-02.
+- **PR 3**, the narrowing to one session, is not started.
+- **Not run:** Firefox; the `opt_report` example; the docker image; CI.
+
+##### VERIFICATION
+
+On this machine, with rustc 1.100.1, Node 26.13.1, LLVM 23.1.5 and Chrome 158, each long run written to a log outside
+the tree and read from its summary lines. The runs were made on `4212c68`, first at `54097f9`, then at `d510773`, the
+last commit that changes code, which renames one of core's tests and re-says one of the CLI's docs; between the two,
+`fa8131e` and `965fdf6` change `docs` alone. The count table's `git` commands ran with `H` at `d510773`. This commit
+changes this file and the design alone.
+
+**At `54097f9`:** `pnpm install --frozen-lockfile`, the six wasm builds and `pnpm run build:bindings`, each exit 0;
+`pnpm exec biome ci --error-on-warnings`, 527 files; `pnpm run typecheck` and `pnpm run build:app`, exit 0; `pnpm exec
+vitest run --project node`, 99 files, 2152 tests passed; `scripts/check-all.sh --no-browser`, the base and LLVM tiers,
+exit 0, its `cargo nextest run --workspace` 2098 passed and 35 skipped; `scripts/check-all.sh --browser-only`, exit 0,
+28 wasm browser tests passed; `pnpm run test:coverage` with CI's `VITEST_MAX_WORKERS=10`, under a 16G memory cap, exit 0
+on its first run, 347 files, 4278 tests passed and 2 expected to fail, statements 98.2%, branches 92.95%, functions
+98.51% and lines 99.44% against floors of 95, 89, 97 and 97; `scripts/check-slow.sh`, exit 0, 35 tests ok, "slow tier
+green"; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, exit 0, 2108 tests
+passed and 35 skipped, lines 95.76%; `check-comments.mjs`, its self-test's 225 cases, and `--base 4212c68`, 22 areas
+within budget and no history and no grown block in 27 changed files; the ten scans `check-text-bytes`,
+`check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+`check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`, each with its self-test, each exit 0,
+`check-doc-figures` matching 51 figures; `node --test scripts/forge-commit-message.test.mjs`, 29 tests passed;
+`scripts/ci-docs-only.sh --self-test`, exit 0; the sabotages; and the guard runs behind the budget figures below.
+
+**At `d510773`:** the pre-commit hook, whose checks include `cargo fmt`, `cargo clippy` and the comment guard, exit 0;
+`cargo nextest run -p redextape-core -p redextape-cli --no-fail-fast`, exit 0, 1561 tests passed and 33 skipped; the
+sabotage of `print_tm_with`; `check-comments.mjs`, its self-test's 225 cases, and `--base 4212c68`, 22 areas within
+budget and no history and no grown block in 27 changed files; the guard runs behind the budget figures below, which give
+the shares and lines they gave at `54097f9`; the ten scans, each with its self-test, each exit 0, `check-doc-figures`
+matching 51 figures; `node --test scripts/forge-commit-message.test.mjs`, 29 tests passed;
+`scripts/ci-docs-only.sh --self-test`, exit 0; and the count table's commands.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, with
+`B=4212c68`, `H=d510773`, `S=crates/redextape-wasm/src/session.rs`, `W=crates/redextape-wasm/tests/browser.rs` and
+`J=scripts/comment-budget.json`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| #242; 28; 3 and 25 | the base's PR; the commits from it to `d510773`; those dated 2026-11-30 and 2026-12-02 | `git log -1 --format=%s $B \| grep -o '(#[0-9]*)$'; git rev-list --count $B..$H; TZ=UTC git log --format=%ad --date=format-local:%F $B..$H \| sort \| uniq -c` |
+| #196 | PR 1 | `git log --format=%s $B \| grep -o 'copies from the web app (#196)$'` |
+| 0; 0 | the files of `web/src` at `4212c68` that name a removed export or type; the lines the branch changes under `web/src` that are not comment | `git grep -c -E 'Scratch\|tmText\|rxmText\|tmResultDecodable\|ReductionStatus\|ValueRun' $B -- web/src \| wc -l; git diff -U0 $B $H -- web/src \| grep -E '^[-+]' \| grep -vE '^(\+\+\+\|---)' \| grep -vcE '^[-+]\s*(//\|\*\|/\*)'` |
+| 8 | the wasm crate's free exports | `scripts/check-doc-figures.sh --self-test \| grep 'derive(wasm_exports)'` |
+| 1175, 715; 5004, 3102 | `lib.rs` and `session.rs` in lines, at the base and now | `for f in crates/redextape-wasm/src/lib.rs $S; do git show ${B}:$f \| wc -l; git show ${H}:$f \| wc -l; done` |
+| 0; 101, 101; 4, 0 | the wasm crate's `[features]` sections; cargo's exit status for a build with each feature; `check-all.sh`'s probe legs at the base and now | `git show ${H}:crates/redextape-wasm/Cargo.toml \| grep -c '^\[features\]'; for f in probe-rxm-copy probe-no-tm-scratch-ceiling; do cargo build -p redextape-wasm --features $f; echo $?; done; git show ${B}:scripts/check-all.sh \| grep -c -- '--features probe-'; git show ${H}:scripts/check-all.sh \| grep -c -- '--features probe-'` |
+| 0; 6, in 2 hunks | the lines the diff adds outside `docs` that mark a test (`#[test]`, `#[wasm_bindgen_test]`, `it(`, `test(`); the lines `241225a` adds, and its hunks | `git diff -U0 $B $H -- ':!docs' \| grep -cE '^\+.*(#\[test\]\|#\[wasm_bindgen_test\]\|\bit\(\|\btest\()'; git show --numstat --format= 241225a; git show -U0 --format= 241225a \| grep -c '^@@'` |
+| 157, 103, so 54 | `session.rs`'s tests at the base and now | `git show ${B}:$S \| grep -c '#\[test\]'; git show ${H}:$S \| grep -c '#\[test\]'` |
+| 2, 0; 4, 0 | the lines under `crates` that name `FieldFrom::Header`, and `tm_leg_at`, at the base and now | `for n in FieldFrom::Header tm_leg_at; do git grep -F -w $n $B -- crates \| wc -l; git grep -F -w $n $H -- crates \| wc -l; done` |
+| 40, 28, so 12; 2 | `browser.rs`'s tests at the base and now; the diff's lines that rename the rewind test | `git show ${B}:$W \| grep -c '#\[wasm_bindgen_test\]'; git show ${H}:$W \| grep -c '#\[wasm_bindgen_test\]'; git diff $B $H -- $W \| grep -c '^[-+]fn the_rewind_bindings_cross_on_a_session'` |
+| 8, 5 | the wire's `ts(export)` types at the base and now | `git show ${B}:crates/redextape-wire/src/lib.rs \| grep -c 'ts(export)'; git show ${H}:crates/redextape-wire/src/lib.rs \| grep -c 'ts(export)'` |
+| 4, the two renames; 17 | the changed lines under `crates/` outside the wasm and wire crates that are not comment; the lines `tm_emit.rs` loses | `git diff -U0 $B $H -- crates ':!crates/redextape-wasm' ':!crates/redextape-wire' \| grep -E '^[-+]' \| grep -vE '^(\+\+\+\|---)' \| grep -vE '^[-+]\s*(//\|$)'; git diff --numstat $B $H -- crates/redextape-core/examples/tm_emit.rs` |
+| 0.3616, 0.3465; 0.2894, 0.2627; 0.6667, 0.6812; 0.3200, 0.2974 | the four budgets, at the base and now | `git diff -U0 $B $H -- $J \| grep '^[-+] '` |
+| 0.3465, 0.2627, 0.6812, 0.2974; 328, 282, 132; 1597, 1596; 2202, 2197 | the shares the guard measures for the wasm crate, the CLI, the wire and `scripts`; the wire's comment lines at the base and now, and its code lines; the CLI's comment lines at the base and now; `scripts`' | `node scripts/check-comments.mjs --base $B`, with each of the four budgets raised by 0.1 in `$J` for the run and the file restored after: the guard fails each area and prints its share and its lines |
+| "above its budget of 0.6667" | the guard on the wire with its old budget | the same, with only the wire's budget put back to 0.6667 |
+| 4; 3 | the lines under `crates` that define, import or call `grouped`; those that call `is_decodable`, 2 of them in `ty.rs`'s tests | `git grep -n -w grouped $H -- crates \| grep -cE 'grouped\(\|::grouped'; git grep -n -E '[^`_a-z]is_decodable\(' $H -- crates \| grep -vc 'fn is_decodable'` |
+| 32; 4; 0 | the names the sweep asks for; the lines it finds at `d510773`; the names it does not find at `4212c68` | `for r in $H $B; do for n in LambdaScratch lambdaScratch lambdaScratchAt TmScratch TmValueRun tmScratch RxmScratch rxmScratch tmText tmResultDecodable rxmText tm_text tm_result_decodable rxm_text rxm_text_within lambda_scratch tm_scratch rxm_scratch TmScratchStatus ReductionStatus ValueRun MAX_SCRATCH_RXM_BYTES MAX_SCRATCH_TM_BYTES COPY_CAPS probe-rxm-copy probe-no-tm-scratch-ceiling tm_leg_at FieldFrom::Header Scratched 'mod probe' without_map scratch_methods_that_must_not_exist; do echo "$(git grep -F -w -e $n $r -- crates scripts web .forgejo docs ':!docs/superpowers' \| wc -l) $n"; done; done` |
+| 104; 2, 1, 1, 8, 1, 2, 0; 8, 1 | the wasm crate's library tests; those each sabotage of `session.rs` failed, in the table's order; the wire's tests under `ts`, and those its sabotage failed | `cargo nextest run -p redextape-wasm --lib --no-fail-fast` and `cargo nextest run -p redextape-wire --features ts --no-fail-fast`: each run's `Summary` line and `FAIL` lines |
+| 28; 2, 1, 2, 1, 1 | the wasm browser tests, and those each sabotage of `lib.rs` failed, in the table's order | `wasm-pack test --headless --chrome crates/redextape-wasm`: each run's `test result` line and `FAIL` lines |
+| 2098, 35 | the workspace's tests passed and skipped at `54097f9` | `scripts/check-all.sh --no-browser`: the `Summary` line of its `cargo nextest run --workspace` |
+| 1561, 33; 7, 1 | the core and CLI crates' tests passed and skipped at `d510773`; the tests of core's `tests/reduced_tm_file.rs` and those the sabotage of `print_tm_with` failed | `cargo nextest run -p redextape-core -p redextape-cli --no-fail-fast`: its `Summary` line; `cargo nextest run -p redextape-core --test reduced_tm_file --no-fail-fast`: its `Summary` and `FAIL` lines |
+| 527 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 99; 2152 | the node tier's files; its tests passed | `(cd web && pnpm exec vitest run --project node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 347; 4278, 2; 98.2, 92.95, 98.51, 99.44; 95, 89, 97, 97 | the coverage run's files; its tests passed and expected to fail; statements, branches, functions and lines; their floors | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'; grep -oE '(statements\|branches\|functions\|lines): [0-9]+' web/vite.config.ts` |
+| 225; 22; 27 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test \| tail -1; node scripts/check-comments.mjs --base $B \| tail -2` |
+| 51 | the figures `check-doc-figures.sh` matches | `scripts/check-doc-figures.sh \| tail -1` |
+| 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
+| 28; 35; 2108, 35, 95.76% | the wasm browser tests; the slow tier's tests; llvm-cov's tests passed and skipped, and its lines | `scripts/check-all.sh --browser-only`: its `test result` line; `scripts/check-slow.sh`: its lines ending `... ok`, counted; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: its `Summary` and `TOTAL` lines |
+| 1.100.1; 26.13.1; 23.1.5; 158 | rustc; Node; LLVM; Chrome | `rustc --version; node --version; llvm-config --version; google-chrome-stable --version` |

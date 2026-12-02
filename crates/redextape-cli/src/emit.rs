@@ -234,9 +234,8 @@ pub fn run(
         Lang::Rxm => {
             // Refused before lowering, as `--lang tm` refuses: `run` will not read a listing with no
             // `result` line, so a file without one is not worth writing. `RxmHeader::for_type` is the
-            // check because it is the function the wasm session's `rxm_text` calls too, so the file
-            // written here and the text a copy runs agree on which types get a header; the copy shows
-            // a listing with none, since it is a view rather than a file `run` reads.
+            // check because it is the one place a header is built from a program's type, so this file
+            // and the grammar check's headered corpus agree on which types get one.
             let Some(header) = redextape_core::tm::RxmHeader::for_type(&ty) else {
                 write_undecodable_result(err, "rxm", "an rxm file's", &redextape_core::ty::ground(ty))?;
                 return Ok(Outcome::ToolFailed);

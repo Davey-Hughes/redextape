@@ -132,9 +132,9 @@ pub fn run(
 /// reduction to undo: `decode_reduced` decodes a header with no reduction exactly as
 /// `decode_tape_ty_reason` does.
 ///
-/// **THOSE CHECKS ARE `run_caps` AND `value_of_run`, NOT CODE IN THIS FUNCTION.** The web app's TM buffers
-/// read a value through the same two, so the CLI and the browser cannot disagree about one; what stays
-/// here is only the wording of each `RunFailure` for a terminal.
+/// **THOSE CHECKS ARE `run_caps` AND `value_of_run`, NOT CODE IN THIS FUNCTION.** They sit in core's `tm`
+/// module with the `TmHeader` they read, where core's own tests hold each `RunFailure` to its cause; what
+/// stays here is only the wording of each for a terminal.
 fn run_artifact_text(
     src: &str,
     label: &str,

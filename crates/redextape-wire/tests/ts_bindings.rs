@@ -24,14 +24,12 @@ use redextape_test_support::ts_derive_scan::{
     assert_generated_covers_every_derive_site, assert_no_generated_type_carries_bigint,
     assert_overrides_match_field_nullability,
 };
-use redextape_wire::{
-    Decoded, LambdaStatus, ReductionStatus, RunStatus, RxmStatus, TmScratchStatus, TmStatus, ValueRun,
-};
+use redextape_wire::{Decoded, LambdaStatus, RunStatus, RxmStatus, TmStatus};
 use ts_rs::TS;
 
 /// Every type in this crate carrying `#[ts(export)]`, paired with the file it generates.
 ///
-/// **EIGHT, AND NONE OF CORE'S ARE AMONG THEM.** Each crate's gate covers its own
+/// **FIVE, AND NONE OF CORE'S ARE AMONG THEM.** Each crate's gate covers its own
 /// derive sites, because `ts_deriving_type_names_in_crate` scans one crate root and a type declared
 /// in the other one is invisible to it from here. That is the correct division: a core type added
 /// without an entry in core's `generated()` fails core's gate, not this one.
@@ -41,12 +39,9 @@ fn generated() -> Vec<(&'static str, String)> {
     vec![
         ("Decoded", Decoded::export_to_string(&cfg).unwrap()),
         ("LambdaStatus", LambdaStatus::export_to_string(&cfg).unwrap()),
-        ("ReductionStatus", ReductionStatus::export_to_string(&cfg).unwrap()),
         ("RunStatus", RunStatus::export_to_string(&cfg).unwrap()),
         ("RxmStatus", RxmStatus::export_to_string(&cfg).unwrap()),
-        ("TmScratchStatus", TmScratchStatus::export_to_string(&cfg).unwrap()),
         ("TmStatus", TmStatus::export_to_string(&cfg).unwrap()),
-        ("ValueRun", ValueRun::export_to_string(&cfg).unwrap()),
     ]
 }
 

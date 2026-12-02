@@ -303,7 +303,7 @@ fn a_header_changes_the_program_not_at_all() {
 }
 
 // ---------------------------------------------------------------------------
-// The text a web copy starts from: the program `lower_program` returns, `defunc` included.
+// The program the web app runs: the one `lower_program` returns, `defunc` included.
 // ---------------------------------------------------------------------------
 
 /// Two programs `lower_rxm` refuses and `defunc` rewrites: a closure passed as a value, and a `let mut` a
@@ -324,15 +324,15 @@ fn web_app_programs() -> impl Iterator<Item = (&'static str, Program)> {
 }
 
 /// Every program the web app runs prints to text that reads back to it, with nothing for
-/// `rxm_label_diagnostics` to mark — so *edit a copy* never hands the user a copy that refuses to run.
+/// `rxm_label_diagnostics` to mark — so `redextape emit --lang rxm` never writes a file `run` refuses.
 ///
 /// **OVER `lower_program`, WHICH NOTHING ABOVE REACHES.** The round trips above lower with `lower_rxm` alone;
 /// the web session lowers through `lower_program`'s dispatch, which retries through `defunc`, and `defunc`
 /// mints the labels of the functions it builds. A minted name the printer could not write back, or two minted
-/// with one name, would reach a copy as a mark on text the user never wrote. The two corpora together reach
-/// all 16 instruction variants, which this test counts.
+/// with one name, would make `emit --lang rxm` write a file `run` refuses for its labels. The two corpora
+/// together reach all 16 instruction variants, which this test counts.
 #[test]
-fn every_program_the_web_app_runs_prints_to_text_a_copy_runs() {
+fn every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked() {
     let mut seen: Vec<&'static str> = Vec::new();
     for (src, prog) in web_app_programs() {
         let text = print_rxm_with(&prog, &RxmHeader { result: Ty::Nat });

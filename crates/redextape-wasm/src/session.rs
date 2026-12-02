@@ -20,8 +20,7 @@ use redextape_core::viewmodel::{
 };
 use redextape_core::{Diagnostic, Severity, Span, lints, parser, typeck};
 use redextape_wire::{
-    Decoded, LambdaStatus, ReductionStatus, RunStatus, RxmStatus, TmScratchStatus, TmStatus, ValueRun, decoded_of,
-    decoded_or_undecodable, decoded_value, grouped, rxm_fault,
+    Decoded, LambdaStatus, RunStatus, RxmStatus, TmStatus, decoded_of, decoded_or_undecodable, rxm_fault,
 };
 
 /// The deepest term any print through the session may walk — the two big-budget prints
@@ -163,8 +162,7 @@ pub struct Session {
     /// PARAGRAPHS ABOVE GIVE FOR THE PAIR ITSELF.** A header exists exactly when this `Result` is `Ok` — `compile`
     /// reads it off `run_tm_described_program`, which always produces one on a non-declining arm — so an
     /// `Option<TmHeader>` next to this field could spell "an available leg with no header", a state no program can
-    /// reach and every reader would have to handle. It is retained because `tm_text` needs it: `print_tm` without a
-    /// header reparses to a machine running from blank tapes at `MIN_FIELD_WIDTH` instead of from this program's input.
+    /// reach and every reader would have to handle. It is retained because `tm_value` reads its width.
     /// Cost is O(tapes x width), not O(states). The `TmStart` joins too, for the same reason: it is what the cursor was
     /// opened from, for `rewind_tm` to open again.
     pub(crate) tm: Result<TmLegParts, TmDecline>,
@@ -176,7 +174,7 @@ pub struct Session {
     /// exactly that case. Nothing else may treat this field as "has the run finished" — `tm_status().run`
     /// is the only honest answer to that question.
     pub(crate) run_end: RunEnd,
-    /// `Pinned` when `compile_at` was handed its width, `Fit` when it fitted one; never `Header`. Only the words of
+    /// `Pinned` when `compile_at` was handed its width, `Fit` when it fitted one. Only the words of
     /// `tm_value`'s overflow fault depend on it: a caller who pinned a width gets a wider width or auto to choose
     /// from, while an auto-fit run is not fitted again.
     pub(crate) width_from: FieldFrom,
@@ -234,49 +232,20 @@ pub const FIELD_WIDTHS: std::ops::RangeInclusive<usize> = tm::PINNED_FIELD_WIDTH
 /// `header` BY REFERENCE: both uses (`init`, `.width`) only ever read it, and the call site still owns
 /// its `TmHeader` afterward — there is nothing here for taking it by value to buy.
 ///
-/// **`&TmHeader` AND NOT `Option<&TmHeader>`, WHICH IS THE OPPOSITE CALL FROM `TmState::window`'S, AND
-/// DELIBERATELY SO.** `TmScratch` also has to build a leg and may have no header (§3.4), so widening this
-/// would let both callers share one function. It is not widened, because `source_node: None` was ALREADY
-/// reachable on the `Session` path and "blank tapes at `MIN_FIELD_WIDTH`" is not: `compile` reads its
-/// header off `run_tm_described_program`, which always produces one, so a `None` here would be a state no
-/// `Session` can reach and every `Session` could spell. Widening would put decision 6's invented width and
-/// invented tapes one accidental `None` away from a compiled program. The shared part is factored into
-/// `tm_leg_at` instead, which knows nothing about headers.
-///
 /// `map` IS THE SESSION'S OWN, BUILT AT `header.width` — `compile_at`'s doc says why it has to be — and gives
-/// the projection each state's instruction and the listing. A scratch has none.
+/// the projection each state's instruction and the listing.
 fn build_tm_leg(
     header: &tm::TmHeader,
-    machine: Rc<Machine>,
+    machine: Machine,
     caps: tm::TmCaps,
-    map: Option<&SourceMap>,
-) -> (TmProgram, TmCursor<Rc<Machine>>, TmStart) {
-    let init = header.init(machine.tapes);
-    tm_leg_at(machine, header.width, &init, caps, map)
-}
-
-/// Project a machine and open a cursor on it at an explicit `width` and initial configuration, kept beside it as the
-/// `TmStart` a rewind opens it from again — the part of building a TM leg that has nothing to do with where those two
-/// came from.
-///
-/// EXTRACTED SO THERE IS ONE PROJECTION SITE, not two. `build_tm_leg` (above) derives `width`/`init`
-/// from a `TmHeader`; `tm_scratch` derives them from a header or, absent one, from §3.4's defaults.
-/// Both then do the same two things, which would rot if they were written twice.
-///
-/// **THE CALLER MAKES THE `Rc`**, so that `tm_scratch` can hand the same machine to the `TmValueRun` beside
-/// this cursor rather than holding it twice.
-fn tm_leg_at(
-    machine: Rc<Machine>,
-    width: usize,
-    init: &[Vec<Symbol>],
-    caps: tm::TmCaps,
-    map: Option<&SourceMap>,
+    map: &SourceMap,
 ) -> (TmProgram, TmCursor<Rc<Machine>>, TmStart) {
     // `TmProgram` is projected ONCE, here, and cached — never per step. The `map` demo is 3,203 states
     // over 344,999 steps; re-projecting per `tmState` is the cost the `TmProgram`/`TmState` split
     // exists to avoid.
-    let program = TmProgram::of(&machine, width, map);
-    let start = TmStart { machine, init: init.to_vec(), caps };
+    let program = TmProgram::of(&machine, header.width, Some(map));
+    let init = header.init(machine.tapes);
+    let start = TmStart { machine: Rc::new(machine), init, caps };
     (program, start.cursor(), start)
 }
 
@@ -336,18 +305,15 @@ enum RxmEnd {
     Capped(trace::RxmCap),
 }
 
-/// The rxm leg's run, its rewind and four of its answers, **ONE IMPLEMENTATION FOR THE PROGRAM'S LEG AND A COPY'S.**
-/// `Session` and `RxmScratch` each hold an `RxmLeg` that `run` built, and their `rxm_status`, `step_rxm`,
-/// `rxm_state`, `rxm_value` and `rewind_rxm` forward to `status`, `step`, `state`, `value` and `rewind`; the two
-/// differ only in what they hand in — the session its `SourceMap` and the program's type, a copy no map and its
-/// header's type, if it has one. Their `rxm_program` and `raise_rxm_cap` need no method here: each reads the
-/// `program` field or raises the `cursor`'s cap directly, as `Session::rxm_text` prints the cursor's program.
+/// The rxm leg's run, its rewind and four of its answers. `Session`'s `rxm_status`, `step_rxm`, `rxm_state`,
+/// `rxm_value` and `rewind_rxm` forward to `status`, `step`, `state`, `value` and `rewind`, handing in its
+/// `SourceMap` and the program's type. Its `rxm_program` and `raise_rxm_cap` need no method here: each reads the
+/// `program` field or raises the `cursor`'s cap directly.
 impl RxmLeg {
-    /// Run `program` to its end under `caps`, then open the cursor a view records, for a program from a lowering
-    /// or from text alike.
+    /// Run `program` to its end under `caps`, then open the cursor a view records.
     ///
     /// **THE WHOLE RUN HAPPENS HERE, ONCE** (Plan 7 part 5 spec amendment 13): the step total and the value both come
-    /// from it, and a program that never halts spends the whole step cap before `compile` or `rxm_scratch` returns.
+    /// from it, and a program that never halts spends the whole step cap before `compile` returns.
     fn run(program: Rc<Program>, caps: tm::rxm::Caps) -> RxmLeg {
         let mut run = RxmCursor::new(Rc::clone(&program), caps);
         for _ in run.by_ref() {}
@@ -396,28 +362,23 @@ impl RxmLeg {
         self.cursor.next().is_some()
     }
 
-    /// The cursor's machine cut to `window`; `map` resolves `source_node`, and a copy has none. The result's cells
-    /// only where `ty` decodes the result to a value `value` prints, the one result a view marks: `ResultCells` says
-    /// why.
-    fn state(&self, map: Option<&SourceMap>, window: RxmWindow, ty: Option<&redextape_core::ty::Ty>) -> RxmState {
-        let state = RxmState::window(&self.cursor, map, window);
+    /// The cursor's machine cut to `window`; `map` resolves `source_node`. The result's cells only where `ty`
+    /// decodes the result to a value `value` prints, the one result a view marks: `ResultCells` says why.
+    fn state(&self, map: &SourceMap, window: RxmWindow, ty: &redextape_core::ty::Ty) -> RxmState {
+        let state = RxmState::window(&self.cursor, Some(map), window);
         // Only the halt's frame names result cells, so only it pays for `value`'s decode and capped print.
-        if state.result.is_none() || (ty.is_some() && matches!(self.value(ty), Decoded::Value { .. })) {
+        if state.result.is_none() || matches!(self.value(ty), Decoded::Value { .. }) {
             return state;
         }
-        let mut state = RxmState::window(&self.cursor, map, RxmWindow { result: 0, ..window });
+        let mut state = RxmState::window(&self.cursor, Some(map), RxmWindow { result: 0, ..window });
         state.result = None;
         state
     }
 
     /// The run's answer: `rr` decoded by `ty` from the leg's own run, or from the cursor once a raised cap has
-    /// carried it further — `Session::rxm_value` says why in that order. With no `ty`, the raw word, marked:
-    /// a copy with no `result` header has nothing to decode against.
-    fn value(&self, ty: Option<&redextape_core::ty::Ty>) -> Decoded {
-        let decode = |outcome: &RxmOutcome| match ty {
-            Some(ty) => decoded_or_undecodable(tm::decode_rxm_ty(outcome, ty)),
-            None => Decoded::Value { text: format!("{} (no result type)", outcome.result) },
-        };
+    /// carried it further — `Session::rxm_value` says why in that order.
+    fn value(&self, ty: &redextape_core::ty::Ty) -> Decoded {
+        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty(outcome, ty));
         match &self.end {
             RxmEnd::Halted(outcome) => decode(outcome),
             RxmEnd::Faulted { pc, why } => rxm_fault(*pc, why),
@@ -530,11 +491,11 @@ impl LambdaLeg {
 
 /// Where a λ cursor's run stands, as the four-state `RunStatus` a renderer switches on.
 ///
-/// **THE ONE PLACE THIS MAPPING LIVES**, because §3.3 puts the whole λ leg on `LambdaScratch`
-/// unchanged and a transplant that copies the mapping is a second chance to get it wrong. The wrong
-/// way is specific and known: folding `DepthRefused` back into `Capped`, which puts a "continue"
-/// affordance on the one run that provably cannot continue — see `RunStatus`'s own doc and
-/// `LambdaCursor::raise_cap`'s refusal to clear the depth latch.
+/// **THE ONE PLACE THIS MAPPING LIVES**, because `lambda_status` and `run_lambda` both answer it, and
+/// a second copy of the mapping is a second chance to get it wrong. The wrong way is specific and known:
+/// folding `DepthRefused` back into `Capped`, which puts a "continue" affordance on the one run that
+/// provably cannot continue — see `RunStatus`'s own doc and `LambdaCursor::raise_cap`'s refusal to clear
+/// the depth latch.
 ///
 /// `depth_capped` is what separates the two: the cursor latches `HitCap` for both producers, and only
 /// the step cap can be raised out of.
@@ -565,20 +526,17 @@ pub(crate) enum FieldFrom {
     Fit,
     /// The session's leg at a width its caller pinned.
     Pinned,
-    /// A copy or a `.tm` buffer: its header records it.
-    Header,
 }
 
 /// The answer for a machine that halted in its overflow guard at `width`: a fault, never the value its cut fields
 /// decode to. Nothing is fitted or run again, so below the widest width the words point at a wider one, and at it
 /// they name the encoding's limit. A pinned width's pointer is the width select's other choices, to try rather than
-/// promised: some programs fit no width. The session's leg and every copy word an overflow here, so they agree.
+/// promised: some programs fit no width.
 fn overflowed_at(width: usize, from: FieldFrom) -> Decoded {
     let what = tm::OVERFLOWING_NUMBER;
     let field = match from {
         FieldFrom::Fit => format!("the {width}-cell tape field this run was fitted to"),
         FieldFrom::Pinned => format!("the {width}-cell tape field chosen for this run"),
-        FieldFrom::Header => format!("the {width}-cell tape field its header records"),
     };
     let message = if width >= tm::MAX_FIELD_WIDTH {
         format!("{what} outgrew {field}, the widest there is; this is the encoding's limit")
@@ -590,9 +548,8 @@ fn overflowed_at(width: usize, from: FieldFrom) -> Decoded {
     Decoded::Fault { message }
 }
 
-/// Advance `leg` up to `budget` β-steps, then report where the run stands. The shared body of
-/// `Session::run_lambda` and `LambdaScratch::run_lambda`; the two differ only in how they reach a
-/// leg, and `Session::run_lambda`'s doc carries the argument for why this is chunked at all.
+/// Advance `leg` up to `budget` β-steps, then report where the run stands. `Session::run_lambda`'s
+/// doc carries the argument for why this is chunked at all.
 ///
 /// **A SPENT `budget` LEAVES THE RUN `Running`, AND THAT FALLS OUT OF THE LOOP RATHER THAN BEING
 /// ASSERTED.** Nothing here writes a status: the answer comes from `lambda_run_status` reading the
@@ -744,7 +701,7 @@ impl Session {
         // fact — every kept run builds the same leg.
         let (tm, run_end) = match kept {
             Ok((header, machine, end)) => {
-                let (p, c, start) = build_tm_leg(&header, Rc::new(machine), caps, Some(&map));
+                let (p, c, start) = build_tm_leg(&header, machine, caps, &map);
                 (Ok((p, c, header, start)), end)
             }
             Err(d) => (Err(d), RunEnd::NoHalt),
@@ -942,50 +899,6 @@ impl Session {
         Ok(p.clone())
     }
 
-    /// This session's machine as `.tm` text, or `None` for a declined leg or a result type a header
-    /// cannot name.
-    ///
-    /// **UNCONDITIONAL ON SIZE.** Asked, it prints, however many rules the machine has — `list60` is
-    /// 94,182 of them (127,881 is the δ-table's ROW count, states plus rules) and about 7.8 MB of text.
-    /// A size decision belongs to the caller, which needs the rule count to WORD a refusal as well as to
-    /// make it, so a threshold here would be a second home for one number.
-    ///
-    /// **`None` FOR A FUNCTION-VALUED PROGRAM TOO, NOT ONLY FOR A DECLINED LEG.** `header.result` is
-    /// `ty::ground(self.ty)` (`describe_at`'s own doc), and grounding a `Fun` leaves it a `Fun` — a type
-    /// `ty::is_decodable` refuses, and a `result` line naming it is one `parse_tm_full` refuses to read
-    /// back. Checked here rather than at `compile`, which still builds this leg for a function-valued
-    /// program exactly as it does for any other: the TM VIEW is not affected, only the text a fork or
-    /// `emit --lang tm` would write, which `redextape emit`'s own up-front refusal makes for the
-    /// identical reason.
-    ///
-    /// `print_tm_with` AND NOT `print_tm`: without the header the text reparses to a machine running
-    /// from blank tapes at `MIN_FIELD_WIDTH`, which is decision 6's state and is not this machine.
-    pub fn tm_text(&self) -> Option<String> {
-        let (_, cursor, header, _) = self.tm.as_ref().ok()?;
-        // `header.result` IS ALREADY GROUND (this method's own doc: `ty::ground(self.ty)`), so
-        // `is_decodable_ground` asks the round-trip question directly rather than `is_decodable`
-        // grounding it a second time — `RxmHeader::for_type`'s own idiom for the identical reason.
-        if !redextape_core::ty::is_decodable_ground(&header.result) {
-            return None;
-        }
-        Some(tm::print_tm_with(cursor.machine(), header))
-    }
-
-    /// Whether this session's result type has a decoding a `.tm` header's `result` line can name —
-    /// `false` only for a function-valued program.
-    ///
-    /// **ASKED OF `self.ty`, NOT THE TM LEG'S OWN HEADER**, so it reads the same whether or not that leg
-    /// even built — a session with no TM leg still has a type, and the answer does not depend on which
-    /// legs happened to lower. `tmText` folds this same question in for its own reason (it is one of the
-    /// facts behind its `None`, beside a declined leg); this exists separately because a caller that
-    /// withholds the call for the machine's size — a fact this crate cannot see — needs this to tell the
-    /// two refusals apart and word its disabled reason correctly (the umbrella's §4 rule: disabled with
-    /// the reason that is actually true).
-    #[must_use]
-    pub fn tm_result_decodable(&self) -> bool {
-        redextape_core::ty::is_decodable(&self.ty)
-    }
-
     /// Advance one δ-step. `false` once the run has halted or hit a cap — `tm_status().run` says
     /// which, and is the only thing that can.
     pub fn step_tm(&mut self) -> Result<bool, SessionError> {
@@ -1122,7 +1035,7 @@ impl Session {
     /// program's type decodes the result to a value `rxm_value` prints.
     pub fn rxm_state(&self, window: RxmWindow) -> Result<RxmState, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.state(Some(&self.map), window, Some(&self.ty)))
+        Ok(leg.state(&self.map, window, &self.ty))
     }
 
     /// Extend the step budget, additively and saturating. It resumes a run the STEP cap stopped and nothing
@@ -1164,7 +1077,7 @@ impl Session {
     /// succeeded and a value too large for `decoded_value`'s capped print. See `Decoded`'s table.
     pub fn rxm_value(&self) -> Result<Decoded, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.value(Some(&self.ty)))
+        Ok(leg.value(&self.ty))
     }
 
     /// The rxm leg's program, the program's type and the caps `compile` ran it under, for the CLIF package; `None`
@@ -1175,36 +1088,6 @@ impl Session {
     pub fn clif_input(&self) -> Option<ClifInputRef<'_>> {
         let leg = self.rxm.as_ref().ok()?;
         Some(ClifInputRef { program: &leg.source, ty: &self.ty, caps: leg.caps })
-    }
-
-    /// This session's rxm program as `.rxm` text, headed by the program's result type — what *edit a copy*
-    /// seeds an `RxmScratch` from. `None` for a declined leg, and for text longer than `MAX_SCRATCH_RXM_BYTES`,
-    /// which a copy would refuse (`rxm_text_within`).
-    ///
-    /// **THE PROGRAM THE CURSOR RUNS, `defunc` INCLUDED**, printed by `print_rxm_with`, and read back by
-    /// `rxm_scratch` to the same program: `rxm_roundtrip.rs`'s
-    /// `every_program_the_web_app_runs_prints_to_text_a_copy_runs` holds both halves, and that
-    /// `rxm_label_diagnostics` finds nothing to refuse in it.
-    ///
-    /// **THE HEADER IS `RxmHeader::for_type`'s, THE ONE `redextape emit --lang rxm` WRITES** — `Nat`, `Bool`,
-    /// `Unit` or a list of them, with a free type variable written as `Nat`, so a copy of `[]` reads `[]`. A
-    /// program whose type holds a function prints with no header, and its copy's value is the raw word, marked,
-    /// where the program's is `Undecodable`: there was never a value of its type to decode.
-    pub fn rxm_text(&self) -> Option<String> {
-        self.rxm_text_within(MAX_SCRATCH_RXM_BYTES)
-    }
-
-    /// `rxm_text`, `None` too when the text is longer than `limit` bytes: a copy could not build it, so *edit a copy*
-    /// is offered disabled with its reason rather than posted text a build refuses. A parameter so a test can reach
-    /// the refusal without a program that prints megabytes.
-    fn rxm_text_within(&self, limit: usize) -> Option<String> {
-        let leg = self.rxm.as_ref().ok()?;
-        let program = leg.cursor.program();
-        let text = match tm::RxmHeader::for_type(&self.ty) {
-            Some(header) => tm::print_rxm_with(program, &header),
-            None => tm::print_rxm(program),
-        };
-        (text.len() <= limit).then_some(text)
     }
 
     // --- the reference leg --------------------------------------------------------------------
@@ -1287,690 +1170,11 @@ impl Session {
     }
 }
 
-// --- the scratchpads --------------------------------------------------------------------------
-
-/// What a scratchpad constructor answers: the thing, or the diagnostics saying why not.
-///
-/// **THE SAME SHAPE AS `Compiled`, AND GENERIC RATHER THAN WRITTEN TWICE.** `lambda_scratch` and `rxm_scratch`
-/// answer it: their parsers (`lambda::parse_lambda`, `tm::parse_rxm_nav`) return a value alongside diagnostics,
-/// so both constructors answer the same pair. `tm_scratch` answers `TmScratched` instead, which carries a value
-/// run beside the pair. `Compiled` stays its own struct only because its payload field is named `session` and
-/// nothing is gained by renaming it. See the design's §4.1.
-///
-/// **A `None` HERE IS "THE TEXT DID NOT PARSE", NOT "A BACKEND DECLINED"** — the distinction `Compiled`
-/// draws in the other direction. A `Session` with every leg declined is still a session, because
-/// declining is a backend's answer about a program; a scratchpad IS its parsed artifact, so text that
-/// does not parse leaves nothing to hold.
-pub struct Scratched<T> {
-    pub diagnostics: Vec<Diagnostic>,
-    pub scratch: Option<T>,
-}
-
-/// A λ term typed straight into a pane: **a `LambdaCursor`, and nothing else** (design §4.1).
-///
-/// **NO `ty`, SO NO `lambda_value`.** Decoding is type-directed — `decode_lambda_ty(nf, &ty)` — and λ
-/// text carries no result type (`lambda/syntax.rs`'s module doc: `\a.\b. b` is `false` and `church(0)`
-/// at once). So the method is not merely unavailable here, there is nothing to decode *against*, which
-/// is decision 2 stated precisely: a method that needs a `ty` DOES NOT EXIST on a scratch rather than
-/// being available-and-declining. `tests/browser.rs` pins that absence at compile time.
-///
-/// **NO `initial_lambda`.** That field's doc on `Session` says it is kept "so `link_index` can print
-/// step 0 after the cursor has moved", and `link_index` is its only consumer in this file. §3.3 puts
-/// `linkIndex` off every scratch type — it needs a `SourceMap` as well, and a scratch has none — so
-/// the field would be retained for nobody. `lambda_state` prints from the cursor, not from it. Keeping
-/// it "for the same `Rc`-bump reason as `Session`" would be a reason to keep a field cheap, not a
-/// reason to have one.
-///
-/// **NO `SourceMap` EITHER, WHICH IS WHAT DETACHED MEANS.** `sourceSpan` and `linkIndex` are the two
-/// linking affordances, and neither exists here — see §4.5 for why that has to be said out loud in the UI
-/// rather than merely being true.
-pub struct LambdaScratch {
-    lambda: LambdaLeg,
-}
-
-/// Build a λ scratchpad from λ TEXT — not from source, and not from a `Session`.
-///
-/// A FREE FUNCTION BESIDE `compile`, because there is no compilation step to hang it off: §4.1's
-/// scratchpads are built from text a user typed, so the front end (parse, typecheck, desugar, lower)
-/// never runs and there is no `Core`, no `Ty` and no `SourceMap` to produce.
-///
-/// **THE CAP IS `MAX_REDUCTION_STEPS`, THE SAME ONE `compile_with_caps` HANDS `LambdaCursor::new`.** A
-/// scratch reduces the same reducer under the same guard; a different number here would make the same
-/// term reach `Capped` at two different step counts depending only on which pane it was typed into.
-///
-/// `parse_lambda` answers `(Option<LambdaTerm>, Vec<Diagnostic>)` and its `None` is always accompanied
-/// by a diagnostic, so this cannot produce a silent empty answer.
-pub fn lambda_scratch(src: &str) -> Scratched<LambdaScratch> {
-    let (term, diagnostics) = lambda::parse_lambda(src);
-    let scratch = term.map(|t| LambdaScratch { lambda: LambdaLeg::new(&t, lambda::MAX_REDUCTION_STEPS) });
-    Scratched { diagnostics, scratch }
-}
-
-/// An rxm program typed or pasted into a copy: **an `RxmLeg` and the type its header names, and nothing else.**
-///
-/// **THE PROGRAM'S LEG, NOT A COPY'S VARIANT OF IT.** `rxm_scratch` runs the parsed program to its end and
-/// opens a fresh cursor exactly as `compile` does for a lowered one, so `rxm_status`, `rxm_program`,
-/// `step_rxm`, `rxm_state`, `raise_rxm_cap`, `rxm_value` and `rewind_rxm` are `RxmLeg`'s, and every field of
-/// `RxmStatus` is true of a copy — which is why this answers `RxmStatus` where `TmScratch` needs a status of its own.
-///
-/// **NO `SourceMap`, SO NO `sourceSpan` OR `linkIndex`** — `LambdaScratch`'s reason, and `rxm_state`'s
-/// `source_node` is `null` on every frame. A copy links to nothing.
-///
-/// **A HEADER'S TYPE, WHEN IT HAS ONE.** `.rxm` text may carry `result <type>`, and a copy decodes its value
-/// by it; without one there is nothing to decode against, and `rxm_value` is the raw `rr` word, marked as
-/// having no result type.
-pub struct RxmScratch {
-    leg: RxmLeg,
-    ty: Option<redextape_core::ty::Ty>,
-}
-
-/// Build an rxm copy from `.rxm` TEXT, or say why not.
-///
-/// **TEXT OVER `MAX_SCRATCH_RXM_BYTES` IS REFUSED FIRST, UNPARSED**, with a diagnostic naming both sizes — a
-/// bound on the build's cost that `redextape run` does not have.
-///
-/// **OTHERWISE IT REFUSES WHAT `redextape run` REFUSES**: text that does not parse, and — through
-/// `rxm_label_diagnostics` — a jump to a label nothing defines, a label defined twice, or a label name the
-/// printer cannot write back. The parser accepts those three and `Program::validate` refuses them; a copy's
-/// editor marks them, from the same function, so a refusal always has its reason on screen. `validate`'s one
-/// other check a text can fail, a register at or over `MAX_REGISTERS`, is not refused: it has no name to
-/// mark, and the cursor faults on it at step 0, which the view shows as the run's end.
-///
-/// **THE WHOLE RUN HAPPENS HERE, ONCE**, as in `compile` (Plan 7 part 5 spec amendment 26), under `COPY_CAPS`
-/// rather than `compile`'s caps: the step total and the value come with the build.
-pub fn rxm_scratch(src: &str) -> Scratched<RxmScratch> {
-    rxm_scratch_with_caps(src, COPY_CAPS)
-}
-
-/// The longest `.rxm` text an rxm copy builds, in bytes, and the longest `Session::rxm_text` hands out for one
-/// (Plan 7 part 5 spec amendment 24; the figure below is amendment 45's).
-///
-/// **MEASURED, NOT CHOSEN, AGAINST THE 250 MS AN INITIATED GESTURE MAY TAKE** — `MAX_SCRATCH_TM_BYTES`' budget. A
-/// copy's build pays four costs before its first frame: the text's structured clone to the worker; `rxm_scratch`,
-/// which parses it, checks its labels, projects the listing and runs the program to its end; reading the reply's
-/// status, listing and value off the handle; and the reply's clone back. `web/tests/browser/rxm-copy-cost.test.ts`
-/// prices the four together (`cd web && pnpm run test:probe:rxm-copy`), over generated files that halt on their first
-/// instruction, and prices every run the memory probe knows apart from that, since none of them grows with the text:
-/// a loop to the step cap, and the memory probe's worst cases, among them `both`, the heap filled and then locals
-/// saved, at `COPY_CAPS`' heap cap — the heaviest of those runs is what the figures below add, not the loop alone.
-///
-/// FOUR RUNS, RELEASE BUILD, THIS CHECK OFF (`probe-rxm-copy`). In three of them 5,200,038 bytes stayed under the 250
-/// ms budget with `both` added while 5,400,000 was over it in two; in the fourth, 5,200,038 bytes stayed under and
-/// 5,300,019 bytes, the next size up, was over it at 250.2 ms. The ceiling is the largest size known under budget in
-/// every run, with the heaviest run known added, so it is 5,200,000.
-///
-/// ONE CONSTANT FOR BOTH DIRECTIONS (Plan 7 part 5 spec amendment 24): the text a copy parses, and the text
-/// *edit a copy* would post, since a text over it is one the copy would refuse.
-pub const MAX_SCRATCH_RXM_BYTES: usize = 5_200_000;
-
-/// The caps an rxm copy runs under: `DEFAULT_CAPS` with fewer heap cells and fewer saved words
-/// (Plan 7 part 5 spec amendment 25).
-///
-/// **SET SO A COPY'S WORKER STAYS UNDER 256 MIB, THE BUDGET THE USER SET, AND MEASURED THERE.** Each warm copy has a
-/// worker of its own, up to `MAX_WARM_BUFFERS` of them, and a wasm memory only grows, so a copy that once filled its
-/// caps holds that memory until its worker ends. Under `DEFAULT_CAPS` a hand-written copy can fill far more:
-/// `web/tests/browser/rxm-copy-memory.test.ts` (`cd web && pnpm run test:probe:rxm-copy`) builds each worst case in a
-/// worker of its own, records it as the session worker does, and reads the worker's wasm memory. Under these caps a
-/// copy that fills the heap to its cap and then saves locals to theirs — the two together, since a run stops at the
-/// first cap it meets — reads 168.4 MiB.
-///
-/// A copy of the program therefore stops, heap-full or with its saved frames full, where the program's own session
-/// runs on: the session keeps `DEFAULT_CAPS`, and the step line names the cap that ended a copy.
-pub const COPY_CAPS: tm::rxm::Caps = tm::rxm::Caps { heap: 2_000_000, mem: 12_000_000, ..tm::rxm::DEFAULT_CAPS };
-
-/// A copy's size ceiling: the longest text it builds, in bytes, and the copy's name in the refusal.
-struct Ceiling {
-    bytes: usize,
-    /// The probe feature that switches the check off, as `cfg!` rather than `#[cfg]` on the check, so `bytes` is read
-    /// in every build and no build has to excuse it as dead code. The features' docs in this crate's manifest say why
-    /// a probe needs longer text parsed.
-    off: bool,
-    copy: &'static str,
-}
-
-const TM_CEILING: Ceiling =
-    Ceiling { bytes: MAX_SCRATCH_TM_BYTES, off: cfg!(feature = "probe-no-tm-scratch-ceiling"), copy: "a TM copy" };
-
-const RXM_CEILING: Ceiling =
-    Ceiling { bytes: MAX_SCRATCH_RXM_BYTES, off: cfg!(feature = "probe-rxm-copy"), copy: "an rxm copy" };
-
-/// Refuse `src` unparsed when it is longer than `ceiling.bytes`, and otherwise `parse` it.
-///
-/// **BEFORE THE PARSE, BECAUSE THE PARSE IS ONE OF THE COSTS THE CEILING BOUNDS.** The refusal's span is zero-width
-/// at the origin, as `lambda_scratch_at`'s is: the diagnostic is about the whole file, not a place in it.
-fn parse_copy<P>(
-    src: &str,
-    ceiling: &Ceiling,
-    parse: impl FnOnce(&str) -> (Option<P>, Vec<Diagnostic>),
-) -> (Option<P>, Vec<Diagnostic>) {
-    if !ceiling.off && src.len() > ceiling.bytes {
-        let message = format!(
-            "this file is {} bytes; {} builds files up to {} bytes — `redextape run` has no such limit",
-            grouped(src.len() as u64),
-            ceiling.copy,
-            grouped(ceiling.bytes as u64)
-        );
-        return (None, vec![Diagnostic::error(Span { start: 0, end: 0 }, message)]);
-    }
-    parse(src)
-}
-
-/// `rxm_scratch` under `caps`, so a test can reach a cap without millions of steps, and the memory probe can price
-/// `DEFAULT_CAPS` beside `COPY_CAPS` (`probe-rxm-copy`).
-pub(crate) fn rxm_scratch_with_caps(src: &str, caps: tm::rxm::Caps) -> Scratched<RxmScratch> {
-    let (parsed, diagnostics) = parse_copy(src, &RXM_CEILING, |src| {
-        let (doc, nav) = tm::parse_rxm_nav(src);
-        let mut diagnostics = doc.diagnostics;
-        diagnostics.extend(tm::rxm_label_diagnostics(&nav));
-        (doc.program.map(|program| (program, doc.header)), diagnostics)
-    });
-    let scratch = match parsed {
-        Some((program, header)) if diagnostics.is_empty() => {
-            Some(RxmScratch { leg: RxmLeg::run(Rc::new(program), caps), ty: header.map(|h| h.result) })
-        }
-        _ => None,
-    };
-    Scratched { diagnostics, scratch }
-}
-
-impl RxmScratch {
-    /// See `Session::rxm_status`; always `available`.
-    pub fn rxm_status(&self) -> RxmStatus {
-        self.leg.status()
-    }
-
-    /// The listing and labels, projected once when the copy was built.
-    pub fn rxm_program(&self) -> RxmProgram {
-        self.leg.program.clone()
-    }
-
-    /// See `Session::step_rxm`.
-    pub fn step_rxm(&mut self) -> bool {
-        self.leg.step()
-    }
-
-    /// The cursor's machine cut to `window`, with no map: `source_node` is `None` on every frame. The result's
-    /// cells only where the header's type decodes the result to a value `rxm_value` prints.
-    pub fn rxm_state(&self, window: RxmWindow) -> RxmState {
-        self.leg.state(None, window, self.ty.as_ref())
-    }
-
-    /// See `Session::raise_rxm_cap`.
-    pub fn raise_rxm_cap(&mut self, extra_steps: u64) {
-        self.leg.cursor.raise_cap(extra_steps);
-    }
-
-    /// Back to step 0 under the build's caps.
-    pub fn rewind_rxm(&mut self) {
-        self.leg.rewind();
-    }
-
-    /// See `Session::rxm_value`, decoded by the header's type; with no header, the raw word, marked.
-    pub fn rxm_value(&self) -> Decoded {
-        self.leg.value(self.ty.as_ref())
-    }
-}
-
-/// A λ scratchpad forked from step `step` of `src`, **and the text that built it**.
-///
-/// A THIRD FIELD RATHER THAN `Scratched<LambdaScratch>`, because the caller needs the string. Design
-/// §4.1: the editor is seeded from the same text that created the scratch rather than from a second
-/// print that could disagree with it, and a `Scratched` has no room to say what that was.
-///
-/// **`text` IS `None` FOR EXACTLY THE CASES `scratch` IS**, which is one fact rather than two: no
-/// scratch was built, so there is no string that built one. A non-null text beside a null scratch
-/// would be a fourth state for a renderer to switch on — the redundancy `protocol.ts`'s
-/// `scratch-compiled` doc already refused for a `no-scratch` variant.
-pub struct ForkedAt {
-    pub diagnostics: Vec<Diagnostic>,
-    pub scratch: Option<LambdaScratch>,
-    pub text: Option<String>,
-}
-
-/// Fork a λ scratchpad from **step `step`** of `src`, printing the forked term at `byte_budget`.
-///
-/// **PAST STEP 0, TWO REDUCTIONS IN ONE CALL, AND THE SECOND PARSE IS THE POINT RATHER THAN THE PRICE**
-/// (design §4.1). `lambda_scratch` builds from λ TEXT, so for the fork's step 0 to BE the term that was on
-/// screen, that term's text has to exist. It does not: history frames print at 512 bytes and the
-/// full-fidelity print exists only at step 0, in the `compiled` reply. Re-deriving it here and then
-/// building the scratch from the derived string is what makes the editor's contents, the scratch's
-/// step 0, and the term the user was looking at one object instead of three that agree until they do
-/// not — and it puts the whole path through `lambda/syntax.rs`'s round-trip guarantee.
-///
-/// **AT STEP 0 THE TEXT IS `src` ITSELF, AND THE SCRATCH IS THE ONE `src` BUILT.** Nothing is replayed, so
-/// the text that built the scratch exists already and is the caller's: an edit as it was typed, a paused
-/// copy's text of record, or the program's step-0 print for a copy made at step 0. The app puts this
-/// answer in the copy's editor and in its text of record, so answering with the print would replace
-/// whatever the printer spells differently under the caret each time a build is answered — a space typed
-/// at the end would be gone before the next letter, and a caret inside the text would go to its start.
-/// Tidying a copy's text is *format*'s. The cut's refusal below comes first at step 0 too. **TEXT LONGER
-/// THAN `byte_budget` IS ANSWERED WITH THE PRINT ALL THE SAME**: a copy's text of record is never longer
-/// than a print that was not cut, and text padded past the budget would be.
-///
-/// **`step` IS CLAMPED BY THE REDUCTION, NOT VALIDATED.** `step_lambda` answers `false` at the normal
-/// form, so a step past the end lands on the normal form. A history's step count and a fresh
-/// reduction's cannot disagree today, but a caller is a pane and a pane is not a proof.
-///
-/// **A CUT REFUSES THE FORK, AND THAT IS §4.1's MOVED REFUSAL RATHER THAN A NEW ONE.** `detachButton`
-/// already declines a truncated 512-byte frame because a `Bytes` cut is a prefix that will not parse
-/// and a `Depth` cut is not even a prefix. At `byte_budget` the same hazard is 128x further out, not
-/// gone, so the same refusal applies with a message a pane can show.
-#[must_use]
-pub fn lambda_scratch_at(src: &str, step: u32, byte_budget: usize) -> ForkedAt {
-    let Scratched { diagnostics, scratch } = lambda_scratch(src);
-    let Some(mut tmp) = scratch else {
-        return ForkedAt { diagnostics, scratch: None, text: None };
-    };
-    for _ in 0..step {
-        if !tmp.step_lambda() {
-            break;
-        }
-    }
-    let state = tmp.lambda_state(byte_budget);
-    if state.cut.is_some() {
-        // A ZERO-WIDTH SPAN AT THE ORIGIN, because this diagnostic is about the TERM and not about a
-        // location in the text the user typed — there is no offset in `src` that names "the result of
-        // reducing this 40,000 times is too big to print".
-        return ForkedAt {
-            diagnostics: vec![Diagnostic::error(
-                Span { start: 0, end: 0 },
-                "the term at this step is too large to copy — scrub to an earlier step",
-            )],
-            scratch: None,
-            text: None,
-        };
-    }
-    // `tmp` WAS BUILT FROM `src` AND HAS NOT STEPPED, so it is the scratch and `src` is its text.
-    if step == 0 && src.len() <= byte_budget {
-        return ForkedAt { diagnostics, scratch: Some(tmp), text: Some(src.to_owned()) };
-    }
-    let Scratched { diagnostics: reparse_diagnostics, scratch } = lambda_scratch(&state.text);
-    // `text` FOLLOWS `scratch`, never independently. The second parse can still fail — a printed term
-    // that does not re-parse would be a round-trip bug in `lambda/syntax.rs` rather than a user error,
-    // and reporting a text that built nothing would hide it behind a seeded editor.
-    let text = scratch.is_some().then_some(state.text);
-    ForkedAt { diagnostics: reparse_diagnostics, scratch, text }
-}
-
-impl LambdaScratch {
-    /// **`available` IS ALWAYS `true` AND `reason` IS ALWAYS EMPTY, AND THAT IS NOT A FABRICATION.**
-    /// A `LambdaScratch` exists only for text that parsed, so the leg genuinely is there and there
-    /// genuinely is nothing to explain — degenerate values that are TRUE, unlike the `total_steps` a
-    /// `TmScratch` would have to invent (see `TmScratch::tm_status`, and the `tm` field's doc on what
-    /// fabricating a status for an unreachable state costs).
-    ///
-    /// The struct is shared with `Session` rather than narrowed so one renderer can read either kind of
-    /// session's λ leg through one shape; `run` is the field it actually switches on.
-    pub fn lambda_status(&self) -> LambdaStatus {
-        LambdaStatus {
-            available: true,
-            reason: String::new(),
-            node: None,
-            run: Some(lambda_run_status(&self.lambda.cursor)),
-        }
-    }
-
-    /// Advance one β-step. `false` once the run has ended — `lambda_status().run` says which.
-    ///
-    /// **NO `Result`, AND THE DIFFERENCE FROM `Session::step_lambda` IS THE POINT.** There is the
-    /// `SessionError::LambdaAbsent` a `Session` can answer, and there is no state of this type that
-    /// could produce it: the cursor is not a `Result` here, so a "leg absent" error would be a variant
-    /// no input can reach — exactly the shape the `tm` field's doc records as costly. The JS-facing
-    /// type is unchanged either way (`Result<bool, JsValue>` and `bool` both cross as `boolean`), so
-    /// nothing on the TypeScript side pays for this.
-    pub fn step_lambda(&mut self) -> bool {
-        self.lambda.step()
-    }
-
-    /// Advance up to `budget` β-steps, then report how the run stands. Chunked for the reason
-    /// `Session::run_lambda`'s doc gives — a five-million-step call blocks the thread with no progress
-    /// and no cancellation — and through the same shared loop, so the two cannot drift.
-    pub fn run_lambda(&mut self, budget: u64) -> RunStatus {
-        run_lambda_cursor(&mut self.lambda, budget)
-    }
-
-    /// The current term, printed at `byte_budget` under the boundary's `MAX_PRINT_DEPTH`.
-    ///
-    /// THE DEPTH CAP IS NOT NEGOTIABLE PER SESSION KIND. It is a fact about a Web Worker's call stack
-    /// (see `MAX_PRINT_DEPTH`), and a scratch prints through the same worker; a scratch that printed
-    /// deeper would poison the module the same way.
-    pub fn lambda_state(&self, byte_budget: usize) -> LambdaState {
-        LambdaState::render(&self.lambda.cursor, byte_budget, MAX_PRINT_DEPTH)
-    }
-
-    /// The term at `step` as a `LambdaTree`. A scratch has no `SourceMap`, so its trees carry owner
-    /// tags only — and a scratch's term was parsed from text, so it has none of those either.
-    pub fn lambda_tree(&self, step: u64, node_budget: usize) -> TreeAt {
-        self.lambda.tree(step, node_budget, &BTreeMap::new())
-    }
-
-    /// Extend a capped run's budget. Additive and saturating; clears `HitCap` only when the STEP CAP
-    /// produced it, never the depth guard.
-    pub fn raise_lambda_cap(&mut self, extra: u64) {
-        self.lambda.cursor.raise_cap(extra);
-    }
-
-    /// Back to the first step this copy holds, under the cap it began with.
-    pub fn rewind_lambda(&mut self) {
-        self.lambda.rewind();
-    }
-
-    /// Rebuild the cursor with a small cap, so a test has something to raise from. TEST-ONLY, for the
-    /// reason `Session::cap_lambda_at` records: there is no product reason to lower a budget, and
-    /// `MAX_REDUCTION_STEPS` is 5,000,000, so `Capped` is otherwise only reachable by actually spending
-    /// five million β-steps on a divergent term.
-    #[cfg(test)]
-    fn cap_lambda_at(&mut self, cap: u64) {
-        self.lambda = LambdaLeg::new(self.lambda.cursor.term(), cap);
-    }
-}
-
-/// A Turing machine typed straight into a pane: the projected program, the cursor walking it, and the
-/// header the text carried — **if it carried one** (design §4.1).
-///
-/// **NO `ty`, SO NO `tm_value`.** `Session::tm_value` reads `self.ty`, `self.run_end` and
-/// `self.kind`; decoding is type-directed and TM text carries a `result` type only inside a header,
-/// which may be absent, and there is no compile-time run to have recorded final tapes from. Decision
-/// 2: the method does not exist rather than existing and declining. `tests/browser.rs` pins that at
-/// compile time. A headered file's value is read instead by `TmValueRun`, which `tm_scratch` builds beside
-/// the scratch, and only for a file with a header.
-///
-/// **NO `SourceMap`.** `tm_state` is the method a TM pane renders from every frame, and `TmState::window`,
-/// which it calls, takes `Option<&SourceMap>`: this passes `None`, so `source_node` is `None` on exactly
-/// the leg where a Core node would be meaningless — see §3.1 and that function's own doc.
-///
-/// **`Option<TmHeader>` AND THAT `None` IS NOT AN ERROR.** `parse_tm_full` already answers
-/// `Option<TmHeader>` and explicitly does not treat absence as a failure (`HeaderParts::finish`).
-/// Decision 6 is what `None` MEANS at the pane, and `tm_status().header` is how the pane learns it.
-pub struct TmScratch {
-    program: TmProgram,
-    cursor: TmCursor<Rc<Machine>>,
-    /// Kept whole rather than reduced to the `width` the cursor already runs at, because the pane has
-    /// more than one question for it — `result`, `encoding` and the literal `tape` lines are all in
-    /// here — and because `tm_status().header` is a fact about the FILE, not about the width.
-    header: Option<tm::TmHeader>,
-    /// What `cursor` was opened from, for `rewind_tm`.
-    start: TmStart,
-}
-
-/// Build a TM scratchpad from TM TEXT — the `.tm` form, not rxm and not source.
-///
-/// **A HEADERLESS FILE RUNS FROM BLANK TAPES AT `MIN_FIELD_WIDTH`, WHERE `examples/tm_emit.rs`'s `run`
-/// DECLINES THE SAME FILE**, on the grounds that it "genuinely cannot be run without the caller
-/// supplying `init` by hand". That is true there, and the difference is who is present: `tm_emit` is a
-/// batch tool with nobody to supply anything, and **a scratchpad IS the caller supplying `init` by
-/// hand** — the user typed the machine into a pane and is looking at it. Design §3.4 takes that
-/// decision deliberately rather than by drift, and `tm_emit`'s own comment names this path so the tree
-/// does not assert two opposite things about one condition. Because the values are invented,
-/// `tm_status().header` reports `false` and the pane is obliged to say so (decision 6).
-///
-/// `TM_DEFAULT_CAPS`, THE SAME BUDGET `compile` USES. `compile_with_caps` hands `build_tm_leg` the caps
-/// the described run already spent, so its cursor and its reported outcome agree; a scratch has no
-/// described run to agree with, so it takes the product default the boundary exposes no way to change.
-pub fn tm_scratch(src: &str) -> TmScratched {
-    tm_scratch_with_caps(src, tm::TM_DEFAULT_CAPS)
-}
-
-/// The largest `.tm` text, in bytes, a TM scratch builds. Longer text is refused before it is parsed.
-///
-/// **MEASURED, NOT CHOSEN, AGAINST THE 250 MS AN INITIATED GESTURE MAY TAKE.** A TM buffer's build pays four costs
-/// before its first frame: the text's structured clone to the worker, this parse, the `tm_program` projection, and
-/// that projection's clone back. `web/tests/browser/tm-buffer-cost.test.ts` prices the four together, and one
-/// command runs it:
-///
-/// ```text
-/// cd web && pnpm run test:probe:tm-buffer
-/// ```
-///
-/// **THE READINGS ARE ONE RUN OF THAT COMMAND**, a release build with this check switched off
-/// (`probe-no-tm-scratch-ceiling`), so files over the ceiling were parsed too, in the browser test tier's headless
-/// Chromium. Each file's cost is the median over seven passes of each of the four costs, summed. The largest
-/// file under budget was 6,053,591 bytes at 223.1 ms, and the smallest over it 6,617,969 bytes at 274.8 ms. This
-/// is the first round hundred thousand at or above the first. The 6,053,591-byte file's seven passes took 215.6
-/// to 231.9 ms in total, so the ceiling is a band, not a line.
-///
-/// **BYTES,** because bytes are the one size known before parsing, and the parse is one of the costs being bounded.
-/// They do not predict the cost alone. In the same run `head([1, 2])` reduced through `fold, two-symbol` is 5,351,636
-/// bytes and projected in 111.6 ms, while through `single-tape, two-symbol` it is 6,053,591 bytes and projected in
-/// 92.6 ms.
-///
-/// **THE EDITOR IS NOT BOUNDED BY THIS.** The text is already in the pane's editor on the main thread before a
-/// build is posted, so a refusal here cannot spare that cost, and the probe does not price it either. Its `mount`
-/// column waits for two animation frames, and in the same run it read 29.5 to 31.3 ms for every file under 300,000
-/// bytes and 12.9 to 23.6 ms for every file over 7,000,000, falling as the text grew.
-pub const MAX_SCRATCH_TM_BYTES: usize = 6_100_000;
-
-/// `tm_scratch` with the cursor's budget as a parameter rather than a constant.
-///
-/// PRIVATE, AND EVERY PRODUCT CALLER TAKES THE DEFAULT — the boundary exposes no way to choose — for the reason
-/// `Session::compile_with_caps` gives: `TM_DEFAULT_CAPS` is 5,000,000 δ-steps, so the `Capped` state, and therefore
-/// everything `raise_tm_cap` exists for, is otherwise only reachable by actually simulating five million steps. A
-/// test that cannot afford that is a test that never runs. With a budget of three the same states are reached in
-/// microseconds, by the same code, from the same text.
-fn tm_scratch_with_caps(src: &str, caps: tm::TmCaps) -> TmScratched {
-    let (parsed, diagnostics) = parse_copy(src, &TM_CEILING, |src| {
-        let doc = tm::parse_tm_full(src);
-        (doc.machine.map(|m| (m, doc.header)), doc.diagnostics)
-    });
-    let Some((m, header)) = parsed else {
-        return TmScratched { diagnostics, scratch: None, value: None };
-    };
-    let m = Rc::new(m);
-    // THE VALUE RUN SHARES THIS `Rc`, SO A MACHINE IS HELD ONCE HOWEVER MANY CURSORS WALK IT. A reduced file can
-    // run to a million rules, and cloning one for a second cursor would double the largest thing a scratch holds.
-    let value = header.clone().map(|h| TmValueRun::new(Rc::clone(&m), h));
-    let scratch = {
-        let (program, cursor, start) = match &header {
-            // The IDENTICAL function `compile` builds its leg with, not a copy of it — which is what
-            // makes "a headered scratch matches the `Session` path" a property of one code path rather
-            // than an agreement between two.
-            Some(h) => build_tm_leg(h, m, caps, None),
-            // BLANK TAPES, SPELLED AS AN EMPTY `init` RATHER THAN AS `vec![Vec::new(); m.tapes]`.
-            // `TmCursor::new` reads `init.get(i)` and falls back to an empty slice per tape, so the two
-            // are the same configuration — and it is also exactly what `TmHeader::init`
-            // (`tm/header.rs`) yields for a header carrying no `tape` directives, which is the sense in
-            // which decision 6's default is not a new kind of configuration, only a new way to reach
-            // one.
-            None => tm_leg_at(m, tm::MIN_FIELD_WIDTH, &[], caps, None),
-        };
-        TmScratch { program, cursor, header, start }
-    };
-    TmScratched { diagnostics, scratch: Some(scratch), value }
-}
-
-impl TmScratch {
-    /// See `TmScratchStatus` for why this is a different type from `TmStatus` rather than the same one
-    /// with a hole in it.
-    pub fn tm_status(&self) -> TmScratchStatus {
-        TmScratchStatus {
-            available: true,
-            reason: String::new(),
-            width: self.program.width,
-            run: tm_run_status(self.cursor.status()),
-            header: self.header.is_some(),
-            reduction: self.header.as_ref().and_then(|h| h.reduction.as_ref()).map(|r| ReductionStatus {
-                stages: r.stages.iter().map(|s| s.kind().name().to_owned()).collect(),
-                steps: r.steps,
-            }),
-        }
-    }
-
-    /// What the pane labels each tape: the lowered bank names, or one label for the tape a single-tape stage
-    /// interleaved them onto.
-    ///
-    /// **ONLY THE SINGLE-TAPE STAGE CHANGES WHAT A TAPE IS.** The fold lays each tape out zig-zag and the
-    /// two-symbol stage spells each cell in bits, but tape `i` is still lowered tape `i` after either, so the bank
-    /// names stay true. A headerless file names no stages and keeps them too.
-    pub fn tape_names(&self) -> Vec<String> {
-        let interleaved = self.header.as_ref().and_then(|h| h.reduction.as_ref()).and_then(|r| {
-            r.stages.iter().find_map(|s| match s {
-                tm::Stage::SingleTape { k } => Some(*k),
-                tm::Stage::Fold | tm::Stage::TwoSymbol { .. } => None,
-            })
-        });
-        match interleaved {
-            Some(k) => vec![format!("{k} tapes, interleaved")],
-            None => tm::TAPE_NAMES.iter().map(|&n| n.to_owned()).collect(),
-        }
-    }
-
-    /// The cached projection, cloned — never a re-walk, for the reason `Session::tm_program` records.
-    ///
-    /// NO `Result`: there is no absent leg here for `SessionError::TmAbsent` to describe, so declaring
-    /// one would put an unreachable throw on the boundary. Same call as `LambdaScratch::step_lambda`.
-    pub fn tm_program(&self) -> TmProgram {
-        self.program.clone()
-    }
-
-    /// Advance one δ-step. `false` once the run has halted or hit a cap — `tm_status().run` says which.
-    pub fn step_tm(&mut self) -> bool {
-        self.cursor.next().is_some()
-    }
-
-    /// `source_node` is `None` for every state this renders, because a scratch has no lowering that could
-    /// have recorded an owner — which is what "detached" means at §4.5 and why the pane has to announce
-    /// it rather than merely show nothing highlighted.
-    pub fn tm_state(&self, radius: usize) -> TmState {
-        TmState::window(&self.cursor, None, radius)
-    }
-
-    /// Cells `from..to` of tape `tape`, in the same materialized coordinates `tm_state` reports.
-    ///
-    /// **THE ONE SCRATCH METHOD THAT KEEPS ITS `Result`**, and the reason is that its error is
-    /// reachable: `SessionError::NoSuchTape` is a caller naming a tape the machine does not have, which
-    /// has nothing to do with whether a leg is present. `TmAbsent` is what a scratch cannot produce.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(SessionError::NoSuchTape)` when `tape` is past the machine's tape count. `from`/`to`
-    /// need no guard because `Tape::slice` clamps both.
-    pub fn tape_slice(&self, tape: usize, from: usize, to: usize) -> Result<Vec<Symbol>, SessionError> {
-        let tapes = self.cursor.tapes();
-        let t = tapes.get(tape).ok_or(SessionError::NoSuchTape { tape, tapes: tapes.len() })?;
-        Ok(t.slice(from, to))
-    }
-
-    /// Extend a capped run's budget. Additive and saturating, like every other cap raise here.
-    pub fn raise_tm_cap(&mut self, extra_steps: u64, extra_cells: u64) {
-        self.cursor.raise_cap(extra_steps, extra_cells);
-    }
-
-    /// Back to step 0 under the build's caps.
-    pub fn rewind_tm(&mut self) {
-        self.cursor = self.start.cursor();
-    }
-}
-
-/// `tm_scratch`'s answer: the diagnostics, the scratch, and the run that reads the scratch's value.
-///
-/// **NOT `Scratched<TmScratch>`, WHICH `lambda_scratch` SHARES.** A λ scratch has no value run to carry, so
-/// widening the shared type would put a field on it that is `None` by construction.
-pub struct TmScratched {
-    pub diagnostics: Vec<Diagnostic>,
-    pub scratch: Option<TmScratch>,
-    /// `Some` exactly when `scratch` is and the text carried a header. See `TmValueRun`.
-    pub value: Option<TmValueRun>,
-}
-
-/// The run that reads a headered scratch's value: a second cursor over the scratch's machine, which renders no
-/// frame and which nothing but `run` advances.
-///
-/// **A TYPE OF ITS OWN, AND DECISION 2 IS WHY.** A method that needs a result type does not exist on a scratch
-/// rather than existing and declining, and a headerless file has no result type. So the value lives on a handle
-/// `tm_scratch` builds only for a file that has one, and `TmScratch` still has no `tm_value`.
-///
-/// **NO RAISE.** A reduced file's recorded step count is its contract, and `raise_tm_cap` belongs to the scratch,
-/// whose cursor this is not.
-pub struct TmValueRun {
-    cursor: TmCursor<Rc<Machine>>,
-    header: tm::TmHeader,
-}
-
-impl TmValueRun {
-    fn new(machine: Rc<Machine>, header: tm::TmHeader) -> TmValueRun {
-        let init = header.init(machine.tapes);
-        let cursor = TmCursor::new(machine, &init, tm::run_caps(&header));
-        TmValueRun { cursor, header }
-    }
-
-    /// Advance up to `budget` steps, then say where the run stands.
-    pub fn run(&mut self, budget: u64) -> ValueRun {
-        for _ in 0..budget {
-            if self.cursor.next().is_none() {
-                break;
-            }
-        }
-        ValueRun {
-            run: tm_run_status(self.cursor.status()),
-            steps: self.cursor.steps_taken(),
-            cap: tm::run_caps(&self.header).steps,
-        }
-    }
-
-    /// The value, once the run has finished: `value_of_run`'s answer, worded for a pane.
-    ///
-    /// **`DecodeFailure::BudgetExhausted` IS A `Fault`, NOT `Undecodable`,** because it is this tool's limit on a
-    /// file that may be perfectly good, the distinction `redextape run` draws with exit 2 against exit 1.
-    pub fn value(&self) -> Decoded {
-        let Some(status) = self.cursor.status() else { return Decoded::Unfinished };
-        match tm::value_of_run(self.cursor.machine(), &self.header, self.cursor.tapes(), self.cursor.state(), status) {
-            Ok(v) => decoded_value(&v),
-            Err(failure) => self.failure_value(failure),
-        }
-    }
-
-    /// How `value` words a finished run that has no value.
-    ///
-    /// **ITS OWN METHOD SO EVERY `RunFailure` CAN BE PINNED, INCLUDING ONE NO TEST HERE RUNS INTO.** Reaching
-    /// `MAX_DECODE_NODES` takes a decode far larger than any test machine, for the reason `redextape run`'s test of
-    /// the same failure gives before calling its `report_tm_decode` with the error directly; this is that seam's twin.
-    fn failure_value(&self, failure: tm::RunFailure) -> Decoded {
-        match failure {
-            tm::RunFailure::HitCap => {
-                let cap = tm::run_caps(&self.header);
-                let message = match &self.header.reduction {
-                    // THE CELLS TOO, AS `redextape run` SAYS: `run_caps` keeps `TM_DEFAULT_CAPS`' cell cap under a
-                    // reduced header, so a run can stop on cells before its recorded steps are spent.
-                    Some(r) => format!(
-                        "did not halt within the {} steps its header records, or {} tape cells",
-                        grouped(r.steps),
-                        grouped(cap.cells)
-                    ),
-                    None => {
-                        format!("did not halt within {} steps or {} tape cells", grouped(cap.steps), grouped(cap.cells))
-                    }
-                };
-                Decoded::Fault { message }
-            }
-            tm::RunFailure::NotAccept(s) => {
-                let name = self.cursor.machine().states.get(s as usize).map_or("?", |st| st.name.as_str());
-                Decoded::Fault { message: format!("halted in `{name}`, which is not an accept state") }
-            }
-            tm::RunFailure::Overflow => overflowed_at(self.header.width, FieldFrom::Header),
-            tm::RunFailure::Decode(tm::DecodeFailure::Mismatch) => Decoded::Undecodable,
-            tm::RunFailure::Decode(tm::DecodeFailure::BudgetExhausted) => Decoded::Fault {
-                message: "ran out of decode budget; the value may be fine, and this is the tool's limit".to_owned(),
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use redextape_core::trace::RxmCap;
 
     use super::*;
-
-    /// `p` with every field a `SourceMap` supplies emptied — what a scratch of the same machine projects,
-    /// since a scratch has no map.
-    fn without_map(mut p: TmProgram) -> TmProgram {
-        for s in &mut p.states {
-            s.instr = None;
-        }
-        p.listing.clear();
-        p.labels.clear();
-        p
-    }
     use redextape_core::tm::EncodingKind;
 
     /// From `three_way_oracle.rs`'s `LAMBDA_LIMITATION_DEMOS` — the corpus of programs the λ backend
@@ -2476,15 +1680,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_scratch_tree_clamps_and_carries_no_links() {
-        let mut sc = lambda_scratch("(\\x. x x) ((\\y. y) (\\z. z))").scratch.expect("parses");
-        assert!(sc.step_lambda());
-        let at = sc.lambda_tree(99, usize::MAX);
-        assert_eq!(at.step, 1);
-        assert!(tree(&at).link.iter().all(|&l| l == redextape_core::viewmodel::tree::NO_LINK));
-    }
-
     // --- the rewind ---------------------------------------------------------------------------
 
     /// Every frame `step` takes `s` through from where it stands to its end, its first frame included: what a
@@ -2523,32 +1718,6 @@ mod tests {
             assert_eq!(a.len(), frames, "{caps:?}");
             assert_eq!(a, b, "{caps:?}");
             assert_eq!(s.tm_status(), fresh.tm_status(), "{caps:?}");
-        }
-    }
-
-    /// A TM copy's rewind goes back to the caps it was built with, as the session's goes back to compile's, a raised
-    /// step cap and a raised cells cap alike. The machine takes a new cell at every step, so either cap of 3 stops it.
-    #[test]
-    fn a_rewound_tm_copy_records_what_a_fresh_one_does() {
-        let spin = "tapes 1\nstart go\n\nstate go:\n  [*] -> write [*], move [R], goto go\n";
-        let by_steps = tm::TmCaps { steps: 3, cells: tm::TM_DEFAULT_CAPS.cells };
-        let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 3 };
-        for (caps, (extra_steps, extra_cells)) in [(by_steps, (4, 0)), (by_cells, (0, 4))] {
-            let build = || tm_scratch_with_caps(spin, caps).scratch.expect("parses");
-            let mut sc = build();
-            while sc.step_tm() {}
-            sc.raise_tm_cap(extra_steps, extra_cells);
-            assert!(sc.step_tm(), "{caps:?}");
-            sc.rewind_tm();
-            let mut fresh = build();
-            let frame = |s: &TmScratch| s.tm_state(40);
-            let (a, b) = (
-                frames_to_end(&mut sc, frame, TmScratch::step_tm),
-                frames_to_end(&mut fresh, frame, TmScratch::step_tm),
-            );
-            assert_eq!(a.len(), 4, "{caps:?}");
-            assert_eq!(a, b, "{caps:?}");
-            assert_eq!(sc.tm_status(), fresh.tm_status(), "{caps:?}");
         }
     }
 
@@ -2644,101 +1813,12 @@ mod tests {
         }
     }
 
-    /// An rxm copy's rewind goes back to the caps it was built with.
-    #[test]
-    fn a_rewound_rxm_copy_records_what_a_fresh_one_does() {
-        let text =
-            Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles").rxm_text().expect("rxm");
-        let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
-        let build = || rxm_scratch_with_caps(&text, caps).scratch.expect("builds");
-        let mut sc = build();
-        while sc.step_rxm() {}
-        sc.raise_rxm_cap(5);
-        assert!(sc.step_rxm());
-        sc.rewind_rxm();
-        let mut fresh = build();
-        let frame = |s: &RxmScratch| s.rxm_state(RXM_WHOLE);
-        let (a, b) = (
-            frames_to_end(&mut sc, frame, RxmScratch::step_rxm),
-            frames_to_end(&mut fresh, frame, RxmScratch::step_rxm),
-        );
-        assert_eq!(a.len(), 4);
-        assert_eq!(a, b);
-        assert_eq!(sc.rxm_status(), fresh.rxm_status());
-        assert_eq!(sc.rxm_value(), fresh.rxm_value());
-    }
-
     /// The λ rewind drops the raised cap and every checkpoint past step 0, and the run it records again takes
     /// the same checkpoints a fresh one does: its past steps rebuild alike.
     #[test]
     fn a_rewound_lambda_leg_records_what_a_fresh_one_does() {
         let s = rewound_and_recorded_again(|s| assert_eq!(saved_and_floor(s), (vec![0, 256, 512], 0)));
         assert_eq!(saved_and_floor(&s).0, vec![0, 256, 512], "the run recorded again takes its checkpoints again");
-    }
-
-    /// FACT3's step-0 λ text, which a copy made at step 0 is built from.
-    fn fact3_lambda_text() -> String {
-        Session::compile(FACT3, EncodingKind::Unary)
-            .session
-            .expect("compiles")
-            .lambda_state(usize::MAX)
-            .expect("λ")
-            .text
-    }
-
-    /// A λ copy's rewind drops its raised cap and its later checkpoints, as the session's does, and the run it
-    /// records again takes the same checkpoints a fresh one does.
-    #[test]
-    fn a_rewound_lambda_copy_records_what_a_fresh_one_does() {
-        let text = fact3_lambda_text();
-        let build = || {
-            let mut sc = lambda_scratch(&text).scratch.expect("parses");
-            sc.cap_lambda_at(600);
-            sc
-        };
-        let mut sc = build();
-        while sc.step_lambda() {}
-        sc.raise_lambda_cap(100);
-        assert!(sc.step_lambda());
-        sc.rewind_lambda();
-        let saved = |s: &LambdaScratch| s.lambda.marks.saved_steps();
-        assert_eq!(saved(&sc), vec![0]);
-        let mut fresh = build();
-        let frame = |s: &LambdaScratch| s.lambda_state(512);
-        let (a, b) = (
-            frames_to_end(&mut sc, frame, LambdaScratch::step_lambda),
-            frames_to_end(&mut fresh, frame, LambdaScratch::step_lambda),
-        );
-        assert_eq!(a.len(), 601);
-        assert_eq!(a, b);
-        assert_eq!(saved(&sc), vec![0, 256, 512], "the run recorded again takes its checkpoints again");
-        assert_eq!(saved(&sc), saved(&fresh));
-        assert_eq!(sc.lambda_status(), fresh.lambda_status());
-    }
-
-    /// A copy forked at a step is built from that step's term, so its first step is that term and its rewind goes
-    /// back there, not to the program's step 0 (spec §5.4).
-    #[test]
-    fn a_rewound_lambda_copy_forked_at_a_step_starts_at_that_step() {
-        let text = fact3_lambda_text();
-        let fork = || lambda_scratch_at(&text, 300, usize::MAX);
-        let forked = fork();
-        let at = forked.text.expect("the step-300 term prints whole");
-        let mut sc = forked.scratch.expect("the step-300 term reparses");
-        for _ in 0..40 {
-            assert!(sc.step_lambda());
-        }
-        sc.rewind_lambda();
-        let first = sc.lambda_state(usize::MAX);
-        assert_eq!((first.step, first.text), (0, at));
-        let mut fresh = fork().scratch.expect("the step-300 term reparses");
-        let frame = |s: &LambdaScratch| s.lambda_state(512);
-        let (a, b) = (
-            frames_to_end(&mut sc, frame, LambdaScratch::step_lambda),
-            frames_to_end(&mut fresh, frame, LambdaScratch::step_lambda),
-        );
-        assert_eq!(a, b);
-        assert_eq!(sc.lambda_status(), fresh.lambda_status());
     }
 
     /// An absent leg has no cursor to rewind: each rewind answers its leg's `Absent`, as `step_*` does, and so
@@ -2788,189 +1868,6 @@ mod tests {
             );
             assert_eq!(s.rxm_compile_capped(), Ok(false), "{cap:?}");
         }
-    }
-
-    // --- the λ scratchpad ------------------------------------------------------------------------
-
-    #[test]
-    fn a_lambda_scratch_parses_text_and_reduces_it() {
-        let made = lambda_scratch("(\\x. x) (\\y. y)");
-        assert!(made.diagnostics.is_empty(), "{:?}", made.diagnostics);
-        let mut sc = made.scratch.expect("a well-formed term yields a scratch");
-
-        let st = sc.lambda_status();
-        assert!(st.available, "a scratch that exists has its leg");
-        assert!(st.reason.is_empty(), "and nothing to explain");
-        assert_eq!(st.node, None, "no lowering refused anything, so no node is named");
-        assert_eq!(st.run, Some(RunStatus::Running), "a fresh cursor has not ended");
-
-        assert_eq!(sc.lambda_state(usize::MAX).step, 0);
-        assert!(sc.step_lambda(), "this term takes a step");
-        assert!(!sc.step_lambda(), "and exactly one");
-        assert_eq!(sc.lambda_status().run, Some(RunStatus::Ended));
-        assert_eq!(sc.lambda_state(usize::MAX).text, "λy. y", "the identity applied to the identity");
-    }
-
-    /// **THE FIXTURE FOR DETACH, ASSERTED HERE WHERE IT IS CHEAP.** Detaching a source-derived λ pane
-    /// seeds a `LambdaScratch` with that pane's current TEXT (design §4.3), so the scratch's whole
-    /// value depends on the round trip: `print_lambda` -> `parse_lambda` -> the same reduction.
-    ///
-    /// **IT IS ALSO WHAT PINS THE CAP.** `lambda_scratch` hands `LambdaCursor::new` the same
-    /// `MAX_REDUCTION_STEPS` `compile_with_caps` does; a different constant here would show up as the
-    /// same term reaching `Capped` in one pane and `Ended` in another. Seven β-steps to Church 42 is
-    /// the figure `the_reference_program_produces_the_figures_the_browser_test_pins` owns for the
-    /// session path, and this asserts the scratch path reaches it identically.
-    ///
-    /// The binder is REPRINTED AS `x0`, not `x`: `print_lambda` renames so no binder shadows an
-    /// enclosing one, and `λf. λx.` re-prints from the reparsed term with the hint already taken. That
-    /// is the text form's documented behaviour, not a defect, so the assertion is on the applications
-    /// rather than on the binder spelling.
-    #[test]
-    fn a_scratch_seeded_from_a_sessions_own_lambda_text_reduces_identically() {
-        let s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        let text = s.lambda_state(usize::MAX).expect("λ available").text;
-
-        let made = lambda_scratch(&text);
-        assert!(made.diagnostics.is_empty(), "a printed term must reparse: {:?}", made.diagnostics);
-        let mut sc = made.scratch.expect("a printed term must reparse");
-
-        let mut beta = 0u64;
-        while sc.step_lambda() {
-            beta += 1;
-        }
-        assert_eq!(beta, 7, "β step count must match the session leg the text came from");
-        assert_eq!(sc.lambda_status().run, Some(RunStatus::Ended));
-
-        let nf = sc.lambda_state(usize::MAX).text;
-        assert!(nf.starts_with("λf. λx0. f "), "the normal form is Church 42, got {nf:?}");
-        assert_eq!(nf.matches("f (").count() + 1, 42, "Church 42 applies `f` 42 times, got {nf:?}");
-    }
-
-    /// Text that does not parse is diagnostics and no scratch — the "the parser refused" case, which is
-    /// NOT `compile`'s "a backend declined" case. There is no backend here to decline.
-    #[test]
-    fn unparseable_lambda_text_yields_diagnostics_and_no_scratch() {
-        let made = lambda_scratch("(\\x.");
-        assert!(!made.diagnostics.is_empty(), "an unterminated abstraction must be reported");
-        assert!(made.scratch.is_none(), "and must not yield a scratch to step");
-
-        // Trailing input is the OTHER `None` producer in `parse_lambda`, and it is the one a user
-        // typing into a pane actually hits — a second term pasted after the first.
-        let trailing = lambda_scratch("(\\x. x) )");
-        assert!(!trailing.diagnostics.is_empty());
-        assert!(trailing.scratch.is_none());
-    }
-
-    /// `runLambda`'s chunk/cap distinction has to hold on a scratch too, and it is the same shared loop
-    /// — so this is a check that the scratch goes through it, not a re-test of the loop.
-    ///
-    /// THE DIVERGENT TERM IS ω = `(λx. x x) (λx. x x)`, which β-reduces to itself forever. A spent
-    /// CHUNK leaves it `Running`; only the cursor's own cap yields `Capped`, which `cap_lambda_at`
-    /// reaches without spending `MAX_REDUCTION_STEPS`' five million steps.
-    #[test]
-    fn a_scratch_separates_a_spent_chunk_from_a_spent_cap() {
-        let mut sc = lambda_scratch("(\\x. x x) (\\x. x x)").scratch.expect("omega parses");
-        assert_eq!(sc.run_lambda(3), RunStatus::Running, "a spent chunk budget has not capped anything");
-        assert_eq!(sc.lambda_state(usize::MAX).step, 3, "the chunk ran exactly its budget");
-
-        sc.cap_lambda_at(2);
-        assert_eq!(sc.run_lambda(1_000_000), RunStatus::Capped, "the CURSOR ran out, not the chunk");
-        sc.raise_lambda_cap(5);
-        assert_eq!(sc.lambda_status().run, Some(RunStatus::Running), "continuing is honest here");
-        assert!(sc.step_lambda(), "and the raise really does let it proceed");
-    }
-
-    #[test]
-    fn the_lambda_tree_on_a_scratch_refuses_a_budget_it_cannot_meet() {
-        let sc = lambda_scratch("(\\x. x) (\\y. y)").scratch.expect("parses");
-        assert!(matches!(sc.lambda_tree(0, 1).answer, TreeAnswer::Refused { .. }), "a 1-node budget must refuse");
-        assert!(matches!(sc.lambda_tree(0, usize::MAX).answer, TreeAnswer::Tree(_)));
-    }
-
-    // --- the fork -------------------------------------------------------------------------------
-
-    #[test]
-    fn lambda_scratch_at_step_zero_keeps_the_text_it_was_given() {
-        // Nothing is replayed at step 0, so the text that built the scratch is the caller's own: spelled
-        // with `\`, with parentheses the printer does not write, a line break and a trailing space, and
-        // answered as given. The printer's spelling of it is what someone typing into a copy would find
-        // their text replaced with each time a build is answered.
-        let src = "(\\x. (x))\n  (\\y. y) ";
-        let out = lambda_scratch_at(src, 0, 65_536);
-        assert!(out.diagnostics.is_empty());
-        assert_eq!(out.text.as_deref(), Some(src));
-        // And the scratch holds that text's term at its step 0, which the printer spells its own way.
-        let state = out.scratch.expect("a scratch for a term that parsed").lambda_state(65_536);
-        assert_eq!(state.step, 0);
-        assert_eq!(state.text, "(λx. x) (λy. y)");
-    }
-
-    #[test]
-    fn lambda_scratch_at_step_zero_keeps_a_text_up_to_the_budget_and_prints_a_longer_one() {
-        // Text padded with spaces, whose term prints well inside the budget either way. At the budget's
-        // own length it is answered as given; one byte longer, with the print, as every later step is.
-        let at = format!("\\x. x{}", " ".repeat(59));
-        assert_eq!(at.len(), 64);
-        assert_eq!(lambda_scratch_at(&at, 0, 64).text.as_deref(), Some(at.as_str()));
-        let over = format!("{at} ");
-        let out = lambda_scratch_at(&over, 0, 64);
-        assert!(out.scratch.is_some());
-        assert_eq!(out.text.as_deref(), Some("λx. x"));
-    }
-
-    #[test]
-    fn lambda_scratch_at_step_zero_refuses_a_text_whose_print_is_cut() {
-        // The cut's refusal comes before a text is answered as given: these 4 bytes fit a 5-byte budget,
-        // and the print of their term, `λx. x`, does not.
-        let out = lambda_scratch_at("\\x.x", 0, 5);
-        assert!(out.scratch.is_none());
-        assert!(out.text.is_none());
-        assert!(out.diagnostics[0].message.contains("too large to copy"));
-    }
-
-    #[test]
-    fn lambda_scratch_at_replays_to_the_requested_step() {
-        // One β-step of `(\x. x) (\y. y)` is `\y. y`, and the scratch that comes back must be at ITS
-        // step 0 holding that term — not at step 1 of the original.
-        let out = lambda_scratch_at("(\\x. x) (\\y. y)", 1, 65_536);
-        assert_eq!(out.text.as_deref(), Some("λy. y"));
-        let scratch = out.scratch.expect("a scratch for a term that parsed");
-        assert_eq!(scratch.lambda_state(65_536).step, 0, "the fork's step 0 is the term forked");
-    }
-
-    #[test]
-    fn lambda_scratch_at_clamps_a_step_past_the_end() {
-        // `step` is what a pane was showing, and a history can outlive nothing — asking for step 500
-        // of a 1-step reduction must still answer the term the reduction actually ended on.
-        //
-        // THIS DOES NOT PIN THE REPLAY LOOP'S `break`. `LambdaCursor::next` latches permanently once
-        // ended (`trace.rs`: `self.status.is_some()` short-circuits every call after the first `None`),
-        // so `step_lambda` answers `false` forever past the end — looping the full 500 iterations and
-        // breaking out early reach bit-identical state, which is why deleting the `break` kills nothing
-        // here. What this genuinely pins is that `lambda_scratch_at` survives a step far past the
-        // reduction's length and reports the right term, rather than panicking or spinning.
-        let out = lambda_scratch_at("(\\x. x) (\\y. y)", 500, 65_536);
-        assert_eq!(out.text.as_deref(), Some("λy. y"));
-    }
-
-    #[test]
-    fn lambda_scratch_at_refuses_unparseable_text() {
-        let out = lambda_scratch_at("(\\x.", 0, 65_536);
-        assert!(out.scratch.is_none());
-        assert!(out.text.is_none(), "no string built a scratch, so there is no string to report");
-        assert!(!out.diagnostics.is_empty());
-    }
-
-    #[test]
-    fn lambda_scratch_at_refuses_a_term_over_budget() {
-        // Design §4.1's moved refusal: a term that does not fit the print budget yields a CUT, and a
-        // cut is a prefix that will not parse (or worse, parses to a different term). A tiny budget
-        // reproduces at 8 bytes what 64 KiB does for a genuinely enormous term.
-        let out = lambda_scratch_at("(\\xxxxxxxx. xxxxxxxx) (\\yyyyyyyy. yyyyyyyy)", 0, 8);
-        assert!(out.scratch.is_none(), "a cut term must not seed a scratch");
-        assert!(out.text.is_none());
-        assert_eq!(out.diagnostics.len(), 1);
-        assert!(out.diagnostics[0].message.contains("too large to copy"));
     }
 
     // --- the TM leg ---------------------------------------------------------------------------
@@ -3117,13 +2014,16 @@ mod tests {
     #[test]
     fn a_list_of_functions_result_carries_no_result_cells() {
         let mut s = Session::compile("let xs = [1, 2]; [|x| xs]", EncodingKind::Binary).session.expect("compiles");
-        assert!(!s.tm_result_decodable(), "the premise: the type does not decode");
+        assert!(!redextape_core::ty::is_decodable(&s.ty), "the premise: the type does not decode");
         while s.step_rxm().expect("rxm available") {}
         let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
         let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
         assert!(walked.result.is_some_and(|r| r.len == 5), "the premise: the walk reaches five cells");
         let st = s.rxm_state(rr_only).expect("rxm available");
         assert_eq!((st.result, st.cells.len()), (None, 1), "rr's cell alone");
+        let owner = s.map.rxm_owner(st.pc);
+        assert!(owner.is_some(), "the premise: the halt has an owner");
+        assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
         let last = last_tm_frames(&mut s).1;
         let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
@@ -3152,6 +2052,9 @@ mod tests {
         assert!(walked.result.is_some_and(|r| r.len == 46), "the premise: the walk reaches 46 cells");
         let st = s.rxm_state(rr_only).expect("rxm available");
         assert_eq!((st.result, st.cells.len()), (None, 1), "rr's cell alone");
+        let owner = s.map.rxm_owner(st.pc);
+        assert!(owner.is_some(), "the premise: the halt has an owner");
+        assert_eq!(st.source_node, owner, "the frame without the result's cells names its owner still");
 
         let last = last_tm_frames(&mut s).1;
         assert_eq!(s.tm_value(), Ok(Decoded::TooLargeToPrint), "the premise: the TM decodes it and refuses the print");
@@ -3945,6 +2848,11 @@ mod tests {
         assert!(owners.iter().all(|o| *o >= 0), "a first-order program owns every instruction: {owners:?}");
     }
 
+    /// A higher-order program: `lower_rxm` refuses it and `defunc` rewrites it, so its rxm has labels
+    /// `defunc` minted.
+    const MAP: &str = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
+                       map([3, 1, 2], |x| x + 1)";
+
     /// The rxm leg and the map index one lowering, on a program that lowers through `defunc`: the cursor's
     /// listing is the map's, line for line, and the link index's rxm column leaves unowned exactly the
     /// instructions `defunc` minted, at the same positions as the map.
@@ -3956,816 +2864,6 @@ mod tests {
         let unowned: Vec<bool> = s.link_index(65_536).rxm_owner.iter().map(|o| *o < 0).collect();
         let minted: Vec<bool> = s.map.rxm_owner.iter().map(Option::is_none).collect();
         assert_eq!((unowned.iter().filter(|u| **u).count(), &unowned), (17, &minted));
-    }
-
-    // --- the rxm copy -------------------------------------------------------------------------------
-
-    /// A higher-order program: `lower_rxm` refuses it and `defunc` rewrites it, so its rxm has labels
-    /// `defunc` minted.
-    const MAP: &str = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
-                       map([3, 1, 2], |x| x + 1)";
-
-    /// Step a copy's cursor until it stops, and say how many steps it took.
-    fn run_copy_out(sc: &mut RxmScratch) -> u64 {
-        let mut steps = 0;
-        while sc.step_rxm() {
-            steps += 1;
-        }
-        steps
-    }
-
-    /// A copy of the program's text runs as the program does: the same status before a step, the same listing,
-    /// the same value, and the same frame at every step but for its owner, which a copy has none of. Over a
-    /// first-order program, a recursive one, one that faults, one with a heap, one `defunc` rewrote, and two
-    /// whose type has a free variable, `List<t>` and `List<List<t>>`, whose headers name it as `Nat`.
-    #[test]
-    fn a_copy_of_the_programs_text_runs_as_the_program_does() {
-        for src in ["let x = 40; x + 2", FACT3, "head([])", "[1, 2, 3]", MAP, "[]", "[[]]"] {
-            let mut s = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
-            let text = s.rxm_text().expect("the rxm leg is there");
-            let made = rxm_scratch(&text);
-            assert_eq!(made.diagnostics, Vec::new(), "{src}");
-            let mut sc = made.scratch.expect("the program's text builds a copy");
-            assert_eq!(sc.rxm_status(), s.rxm_status(), "{src}");
-            assert_eq!(Ok(sc.rxm_program()), s.rxm_program(), "{src}");
-            assert_eq!(Ok(sc.rxm_value()), s.rxm_value(), "{src}");
-            loop {
-                let (mine, theirs) = (sc.rxm_state(RXM_WHOLE), s.rxm_state(RXM_WHOLE).expect("rxm available"));
-                assert_eq!(mine.source_node, None, "{src}: a copy has no owners");
-                assert_eq!(mine, RxmState { source_node: None, ..theirs }, "{src}");
-                let (a, b) = (sc.step_rxm(), s.step_rxm().expect("rxm available"));
-                assert_eq!(a, b, "{src}: the two stop together");
-                if !a {
-                    break;
-                }
-            }
-            assert_eq!(sc.rxm_status(), s.rxm_status(), "{src}: and end together");
-        }
-    }
-
-    /// The text carries the program's type as its header when a header can name it, a free variable as `Nat`, and
-    /// none when it cannot: a function-typed program's copy has no type to decode by, so its value is the raw
-    /// word, marked, where the program's own is `Undecodable`.
-    #[test]
-    fn a_copy_decodes_by_its_header_and_marks_a_raw_word_without_one() {
-        let s = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
-        let text = s.rxm_text().expect("the rxm leg is there");
-        assert!(text.starts_with("result List<Nat>\n"), "{text}");
-        assert_eq!(
-            rxm_scratch(&text).scratch.expect("builds").rxm_value(),
-            Decoded::Value { text: "[1, 2, 3]".into() }
-        );
-
-        let s = Session::compile("[]", EncodingKind::Unary).session.expect("compiles");
-        assert!(matches!(&s.ty, redextape_core::ty::Ty::List(t) if matches!(**t, redextape_core::ty::Ty::Var(_))));
-        let text = s.rxm_text().expect("the rxm leg is there");
-        assert!(text.starts_with("result List<Nat>\n"), "a free variable is written as `Nat`: {text}");
-
-        let s = Session::compile("|x| x + 1", EncodingKind::Unary).session.expect("compiles");
-        let text = s.rxm_text().expect("the rxm leg is there");
-        assert!(!text.contains("result"), "a function type has no header: {text}");
-        let sc = rxm_scratch(&text).scratch.expect("builds");
-        assert_eq!(s.rxm_value(), Ok(Decoded::Undecodable), "the program's own value");
-        assert!(matches!(sc.rxm_value(), Decoded::Value { text } if text.ends_with(" (no result type)")));
-
-        let sc = rxm_scratch("\tli\trr, #42\n\thalt\n").scratch.expect("builds");
-        assert_eq!(sc.rxm_value(), Decoded::Value { text: "42 (no result type)".into() });
-    }
-
-    /// No rxm leg, no text.
-    #[test]
-    fn a_declined_rxm_leg_has_no_text() {
-        let src = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
-        let s = Session::compile(&src, EncodingKind::Unary).session.expect("a declined leg is still a session");
-        assert!(!s.rxm_status().available, "the premise");
-        assert_eq!(s.rxm_text(), None);
-    }
-
-    /// A copy refuses what `redextape run` refuses, and says why in the diagnostics its editor shows: a line
-    /// that does not parse, a jump to nothing, a label defined twice.
-    #[test]
-    fn a_copy_refuses_a_parse_error_and_a_label_mistake() {
-        for (text, message) in [
-            ("\tbogus\n", "unknown mnemonic `bogus`"),
-            ("\tjmp\tnowhere\n", "undefined label `nowhere`"),
-            ("f:\nf:\n\thalt\n", "label `f` is already defined, and every jump to it reaches the first"),
-        ] {
-            let made = rxm_scratch(text);
-            assert!(made.scratch.is_none(), "{text:?} builds nothing");
-            let said: Vec<_> = made.diagnostics.iter().map(|d| d.message.as_str()).collect();
-            assert_eq!(said, [message], "{text:?}");
-        }
-    }
-
-    /// What a copy cannot refuse by name ends its run at step 0 instead, and the value says where: a register
-    /// over the cap, and an empty program, whose first fetch runs past its end.
-    #[test]
-    fn a_register_over_the_cap_and_an_empty_program_fault_at_step_0() {
-        for (text, fault) in [
-            ("\tli\tr1000000, #0\n\thalt\n", "register index exceeds MAX_REGISTERS at pc0"),
-            ("", "ran past end of program at pc0"),
-        ] {
-            let mut sc = rxm_scratch(text).scratch.expect("it parses and has no label to mark");
-            assert_eq!(sc.rxm_status().total_steps, Some(0), "{text:?}");
-            assert_eq!(sc.rxm_value(), Decoded::Fault { message: fault.into() }, "{text:?}");
-            assert_eq!(run_copy_out(&mut sc), 0, "{text:?}");
-            assert_eq!(sc.rxm_status().run, Some(RunStatus::Ended), "{text:?}");
-        }
-    }
-
-    /// A copy the step cap stopped resumes under a raised cap to its value, read off the cursor.
-    #[test]
-    fn a_capped_copy_resumes_to_its_value() {
-        let s = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
-        let text = s.rxm_text().expect("the rxm leg is there");
-        let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
-        let mut sc = rxm_scratch_with_caps(&text, caps).scratch.expect("builds");
-        assert_eq!((sc.rxm_status().total_steps, sc.rxm_value()), (Some(3), Decoded::Unfinished));
-        assert_eq!(run_copy_out(&mut sc), 3);
-        assert_eq!(sc.rxm_status().cap, Some(RxmCap::Steps));
-        sc.raise_rxm_cap(1_000_000);
-        run_copy_out(&mut sc);
-        assert_eq!(sc.rxm_value(), Decoded::Value { text: "[1, 2, 3]".into() });
-    }
-
-    /// `.rxm` text of exactly `bytes` bytes: one `halt`, and a comment to make up the rest.
-    fn rxm_padded_to(bytes: usize) -> String {
-        let text = format!("    halt\n;{}\n", "x".repeat(bytes - "    halt\n;\n".len()));
-        assert_eq!(text.len(), bytes);
-        text
-    }
-
-    /// The ceiling admits a file of exactly its size and refuses one byte more, before parsing it, in words that name
-    /// both sizes.
-    #[cfg(not(feature = "probe-rxm-copy"))]
-    #[test]
-    fn an_rxm_copy_at_the_ceiling_builds_and_one_byte_more_is_refused_unparsed() {
-        let at = rxm_scratch(&rxm_padded_to(MAX_SCRATCH_RXM_BYTES));
-        assert!(at.diagnostics.is_empty() && at.scratch.is_some(), "{:?}", at.diagnostics);
-        let over = rxm_scratch(&rxm_padded_to(MAX_SCRATCH_RXM_BYTES + 1));
-        assert!(over.scratch.is_none());
-        let said: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(
-            said,
-            [format!(
-                "this file is {} bytes; an rxm copy builds files up to {} bytes — `redextape run` has no such limit",
-                grouped(MAX_SCRATCH_RXM_BYTES as u64 + 1),
-                grouped(MAX_SCRATCH_RXM_BYTES as u64)
-            )]
-        );
-        // UNPARSED: a file too long and with a label mistake hears only about its size.
-        let both = rxm_scratch(&format!("\tjmp\tnowhere\n{}", rxm_padded_to(MAX_SCRATCH_RXM_BYTES)));
-        assert_eq!(both.diagnostics.len(), 1, "{:?}", both.diagnostics);
-        assert!(both.diagnostics[0].message.starts_with("this file is "), "{:?}", both.diagnostics);
-    }
-
-    /// The probe build parses what the product build refuses, so its probe can price both sides of the ceiling.
-    #[cfg(feature = "probe-rxm-copy")]
-    #[test]
-    fn the_probe_build_parses_rxm_text_over_the_ceiling() {
-        let over = rxm_scratch(&rxm_padded_to(MAX_SCRATCH_RXM_BYTES + 1));
-        assert!(over.diagnostics.is_empty() && over.scratch.is_some(), "{:?}", over.diagnostics);
-    }
-
-    /// A session hands out no text a copy would refuse.
-    #[test]
-    fn a_session_hands_out_no_rxm_text_longer_than_the_limit() {
-        let s = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        let text = s.rxm_text().expect("the rxm leg is there");
-        assert_eq!(s.rxm_text_within(text.len()), Some(text.clone()), "exactly the limit is handed out");
-        assert_eq!(s.rxm_text_within(text.len() - 1), None, "one byte over is not");
-    }
-
-    /// A copy runs under `COPY_CAPS`, not `DEFAULT_CAPS`: a `cons` a step stops heap-full at `COPY_CAPS.heap` cells, where
-    /// `DEFAULT_CAPS` would run on to its step cap; and a thousand-word locals bank saved by every `call` stops with its
-    /// saved frames full after `COPY_CAPS.mem` / 1,000 calls. Each allocates about what its cap allows.
-    #[test]
-    fn a_copy_runs_under_copy_caps() {
-        let cons = format!("    nil\tr0\nloop:\n{}    jmp\tloop\n", "    cons\tr0, r1, r0\n".repeat(100));
-        let mut sc = rxm_scratch(&cons).scratch.expect("builds");
-        run_copy_out(&mut sc);
-        let end = sc.rxm_state(RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 0 });
-        assert_eq!((sc.rxm_status().cap, end.heap_len), (Some(RxmCap::Heap), 2_000_000));
-
-        let saved = "f:\n    li\tr999, #1\n    call\tf\n";
-        let mut sc = rxm_scratch(saved).scratch.expect("builds");
-        assert_eq!(
-            sc.rxm_status().total_steps,
-            Some(2 * 12_000 + 1),
-            "12,000 calls, and the `li` before the refused one"
-        );
-        run_copy_out(&mut sc);
-        assert_eq!(sc.rxm_status().cap, Some(RxmCap::Mem));
-    }
-
-    // --- the TM scratchpad -----------------------------------------------------------------------
-
-    /// A hand-written unary incrementer with NO header — δ and a start state and nothing else, which is
-    /// exactly the file `examples/tm_emit.rs`'s `run` declines. Copied from `tm/syntax.rs`'s own
-    /// round-trip fixture rather than invented, so the text form it exercises is one that file already
-    /// pins as representable.
-    ///
-    /// ON BLANK TAPES IT TAKES EXACTLY ONE STEP: the head reads `_`, which the second rule's `*`
-    /// wildcard matches, writes `1`, stays put and goes to the accept state. That is short enough to
-    /// assert the whole configuration and long enough that the cursor is genuinely stepped rather than
-    /// merely constructed.
-    const HEADERLESS_TM: &str = "\
-; a hand-written incrementer, header-free
-tapes 1
-start scan
-
-state scan:
-  [1] -> write [*], move [R], goto scan
-  [*] -> write [1], move [S], goto halt
-state halt: accept
-";
-
-    /// **DECISION 6, WHERE `examples/tm_emit.rs` DECLINES THE SAME MACHINE** (its comment names
-    /// this path). A headerless machine runs, from blank tapes, at `MIN_FIELD_WIDTH` — and
-    /// `tm_status().header` is `false`, which is the ONLY thing that lets a pane tell an invented
-    /// configuration from one the file asked for.
-    ///
-    /// THE WIDTH IS ASSERTED AGAINST THE CONSTANT AND AGAINST ITS VALUE. `MIN_FIELD_WIDTH` alone would
-    /// stay green if the constant itself moved; `4` alone would break for a reason that has nothing to
-    /// do with this code. Both together fail loudly for the right one — and a default taken from some
-    /// other width (`MAX_FIELD_WIDTH`, say) fails with a concrete number rather than a shape error.
-    #[test]
-    fn a_headerless_machine_runs_from_blank_tapes_at_the_minimum_width() {
-        let made = tm_scratch(HEADERLESS_TM);
-        assert!(made.diagnostics.is_empty(), "a missing header is not a diagnostic: {:?}", made.diagnostics);
-        let mut sc = made.scratch.expect("a headerless file is still a machine");
-
-        let st = sc.tm_status();
-        assert!(st.available, "the machine parsed, so the leg is there");
-        assert!(st.reason.is_empty());
-        assert!(!st.header, "this file carried no header, and the pane has to be able to say so");
-        assert_eq!(st.width, tm::MIN_FIELD_WIDTH, "a headerless machine takes the narrowest width");
-        assert_eq!(st.width, 4, "and `MIN_FIELD_WIDTH` is 4 — pinned so a moved constant is visible here");
-        assert_eq!(st.run, RunStatus::Running, "a fresh cursor has not ended");
-
-        // BLANK, not merely short: the one materialized cell is the blank symbol, so nothing was
-        // seeded. This is the assertion a fabricated `init` would fail.
-        let before = sc.tm_state(3);
-        assert_eq!(before.step, 0);
-        assert_eq!(before.window, vec![vec!['_']], "a headerless machine starts on blank tape");
-        assert_eq!(before.source_node, None, "a scratch has no lowering, so no state can own a Core node");
-
-        assert!(sc.step_tm(), "the wildcard rule fires on the blank");
-        assert!(!sc.step_tm(), "and lands in the accept state, which has no rules");
-        assert_eq!(sc.tm_status().run, RunStatus::Ended, "a halted machine has ended, not capped");
-
-        let after = sc.tm_state(3);
-        assert_eq!(after.step, 1);
-        assert_eq!(after.window, vec![vec!['1']], "the rule wrote its mark");
-        assert_eq!(sc.tm_program().width, tm::MIN_FIELD_WIDTH, "tmProgram and tmStatus must agree on the width");
-        assert_eq!(sc.tm_program().tapes, 1);
-    }
-
-    /// **THE TEST THAT CATCHES A HEADERLESS DEFAULT LEAKING INTO THE MAPPED PATH.** A `.tm` file WITH a
-    /// header, pasted into a scratch pane, must produce exactly what the `Session` path produces for
-    /// the program it came from — same projection, same frame — because both go through the same
-    /// `build_tm_leg`. If the scratch ever reached for `MIN_FIELD_WIDTH` or blank tapes when a header
-    /// was present, this fails on the width and on the tapes at once.
-    ///
-    /// THE TEXT IS PRODUCED THE WAY `tm_emit emit` PRODUCES IT — `run_tm_described` then
-    /// `print_tm_with` — rather than hand-written, so this also exercises the round trip a user
-    /// actually performs: emit a file, paste it into a pane.
-    ///
-    /// **WHAT A MAP SUPPLIES IS ALL THAT MAY DIFFER, AND THE TWO ASSERTIONS THAT STRIP IT ARE WHAT SAY SO:**
-    /// `source_node` on each state, and each state's `instr` with the `listing` and `labels` on the
-    /// projection. That is the map's whole contract seen from the consumer side: the scratch passes `None` to
-    /// `TmState::window` and to `TmProgram::of`, so it loses the sync anchor and the listing and nothing
-    /// else. `core`'s
-    /// `an_absent_map_zeroes_the_source_node_and_leaves_every_other_field_alone` pins the same property
-    /// at the builder; this pins that the boundary actually wired it that way.
-    #[test]
-    fn a_headered_scratch_matches_the_session_path_except_for_the_source_node() {
-        let src = "let x = 40; x + 2";
-        let kind = EncodingKind::Unary;
-
-        let (program, ds) = parser::parse(src);
-        assert!(ds.is_empty(), "{ds:?}");
-        let program = program.expect("the fixture parses");
-        let ty = typeck::result_type(&program).expect("the fixture types");
-        let enc = kind.at(tm::MIN_FIELD_WIDTH);
-        let (core, _map) = SourceMap::build_from_program(&program, &*enc);
-        let described =
-            tm::run_tm_described(&core, kind, ty, tm::TM_DEFAULT_CAPS).expect("the fixture lowers and runs");
-        let text = tm::print_tm_with(&described.machine, &described.header);
-
-        let made = tm_scratch(&text);
-        assert!(made.diagnostics.is_empty(), "an emitted file must reparse: {:?}", made.diagnostics);
-        let mut sc = made.scratch.expect("an emitted file must reparse");
-
-        let st = sc.tm_status();
-        assert!(st.header, "this file HAS a header, and nothing invented its width");
-        assert_eq!(st.width, 64, "the width the auto-fit chose, not `MIN_FIELD_WIDTH`");
-
-        let mut s = Session::compile(src, kind).session.expect("compiles");
-        assert_eq!(
-            sc.tm_program(),
-            without_map(s.tm_program().expect("TM available")),
-            "same machine, same projection"
-        );
-
-        // Driven in lockstep rather than compared only at step 0: a wrong `init` can still agree on an
-        // empty tape at step 0 and diverge the moment the machine reads one.
-        //
-        // `owned` IS LOAD-BEARING. If the mapped side resolved no owner anywhere in this window, both
-        // sides would carry `source_node: None` and the struct-update assertion would hold for a reason
-        // that has nothing to do with the scratch — a green test proving nothing, which is the trap
-        // core's `tm_state_resolves_its_source_node_through_the_map` steps past the same way.
-        let mut owned = 0usize;
-        for step in 0..50u32 {
-            let mapped = s.tm_state(3).expect("TM available");
-            owned += usize::from(mapped.source_node.is_some());
-            assert_eq!(
-                sc.tm_state(3),
-                TmState { source_node: None, ..mapped.clone() },
-                "step {step}: the scratch loses `source_node` and must lose nothing else"
-            );
-            assert_eq!(sc.step_tm(), s.step_tm().expect("TM available"), "step {step}: the two must stop together");
-        }
-        assert!(owned > 0, "the mapped side resolved no owner in 50 steps, so the comparison proves nothing");
-    }
-
-    /// **`tm_text` MUST PRODUCE TEXT THAT REBUILDS THE SAME MACHINE, NOT MERELY TEXT THAT PARSES.**
-    /// `a_headered_scratch_matches_the_session_path_except_for_the_source_node` already proves that
-    /// property for text produced by a hand-assembled `print_tm_with` call. This proves it for the
-    /// SHIPPED path — the method the app will actually call — which is the one that can regress.
-    ///
-    /// **THE WIDTH ASSERTION IS WHAT CATCHES A DROPPED HEADER.** Without one, `tm_scratch` falls back
-    /// to `MIN_FIELD_WIDTH` (4) and blank tapes; this fixture's auto-fit chooses 64, so a header lost
-    /// anywhere between `compile` and `print_tm_with` fails here rather than showing up as a machine
-    /// that quietly computes nothing.
-    #[test]
-    fn tm_text_round_trips_through_tm_scratch_to_the_same_machine() {
-        let src = "let x = 40; x + 2";
-        let mut s = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
-
-        let text = s.tm_text().expect("an available TM leg has text");
-        let made = tm_scratch(&text);
-        assert!(made.diagnostics.is_empty(), "a printed machine must reparse: {:?}", made.diagnostics);
-        let mut sc = made.scratch.expect("a printed machine must reparse");
-
-        let st = sc.tm_status();
-        assert!(st.header, "the header survived `compile` and reached the printer");
-        assert_eq!(st.width, 64, "the auto-fit width, not `MIN_FIELD_WIDTH`");
-        assert_eq!(
-            sc.tm_program(),
-            without_map(s.tm_program().expect("TM available")),
-            "same machine, same projection"
-        );
-
-        // Lockstep rather than a step-0 comparison: a wrong `init` can agree on an empty tape at step 0
-        // and diverge the moment the machine reads one.
-        let mut owned = 0usize;
-        for step in 0..50u32 {
-            let mapped = s.tm_state(3).expect("TM available");
-            owned += usize::from(mapped.source_node.is_some());
-            assert_eq!(
-                sc.tm_state(3),
-                TmState { source_node: None, ..mapped.clone() },
-                "step {step}: the scratch loses `source_node` and must lose nothing else"
-            );
-            assert_eq!(sc.step_tm(), s.step_tm().expect("TM available"), "step {step}: the two must stop together");
-        }
-        assert!(owned > 0, "the mapped side resolved no owner in 50 steps, so the comparison proves nothing");
-    }
-
-    /// **A DECLINED TM LEG HAS NO TEXT, AND `None` IS THE ONLY HONEST ANSWER.** There is no machine to
-    /// print. This is the same condition `tm_program` answers `SessionError::TmAbsent` on, read off the
-    /// same `Result`, so the two cannot disagree about whether a leg exists.
-    #[test]
-    fn a_declined_tm_leg_has_no_text() {
-        let s = Session::compile("let mut n = 1; while n > 0 { n = n + 1; } n", EncodingKind::Unary)
-            .session
-            .expect("compiles");
-        assert!(s.tm_program().is_err(), "this fixture's TM leg must decline for the test to mean anything");
-        assert_eq!(s.tm_text(), None);
-    }
-
-    /// **A FUNCTION-VALUED PROGRAM'S TM LEG BUILDS — THE VIEW STILL SHOWS IT — BUT ITS TEXT IS
-    /// WITHHELD.** `|x| x + 1` types as `(Nat) -> Nat`; `tm_program` proves the leg is genuinely there
-    /// (unlike the declined-leg case above), and `tm_text` is `None` anyway because the header's
-    /// `result` would have to name that type, which `ty::is_decodable` refuses and `parse_tm_full`
-    /// would refuse to read back. `[]` (a free type variable, grounded to `Nat`) and an ordinary
-    /// program are the positive controls: both still get text.
-    #[test]
-    fn tm_text_is_none_for_a_function_valued_program_and_some_for_others() {
-        let fun = Session::compile("|x| x + 1", EncodingKind::Unary).session.expect("compiles");
-        assert!(fun.tm_program().is_ok(), "this fixture's TM leg must build for the test to mean anything");
-        assert_eq!(fun.tm_text(), None);
-        assert!(!fun.tm_result_decodable());
-
-        let var = Session::compile("[]", EncodingKind::Unary).session.expect("compiles");
-        assert!(var.tm_text().is_some(), "a free type variable is grounded to `Nat`, and still gets text");
-        assert!(var.tm_result_decodable());
-
-        let ord = Session::compile("let x = 40; x + 2", EncodingKind::Unary).session.expect("compiles");
-        assert!(ord.tm_text().is_some());
-        assert!(ord.tm_result_decodable());
-    }
-
-    /// **`TmScratchStatus` HAS EXACTLY THESE SIX FIELDS, AND A SEVENTH FAILS TO COMPILE HERE.** The
-    /// field this type exists in order NOT to have is `total_steps` — `Session::tm_status` reports one
-    /// from the run `compile` performed, and a scratch is stepped rather than described-run, so any
-    /// value it put there would be invented. See `TmScratchStatus`'s own doc.
-    ///
-    /// **A DESTRUCTURING PATTERN RATHER THAN SIX FIELD READS, BECAUSE ONLY THE PATTERN IS EXHAUSTIVE.**
-    /// Rust requires a struct pattern to name every field (or say `..`), so adding one to the type
-    /// breaks this line with `missing field in pattern` — while six `assert_eq!(st.field, ..)` lines
-    /// would happily keep passing beside a newly fabricated seventh.
-    ///
-    /// **ONLY THE PATTERN CATCHES A FABRICATED FIELD WHATEVER ITS TYPE.** `redextape-wire`'s
-    /// `no_generated_type_carries_bigint` gate sees one only when it is an un-overridden `u64`, and
-    /// `tests/browser.rs`'s wire assertion checks just that `total_steps` is undefined. So, outside this
-    /// test, a `total_steps` overridden to `number | null` (as `Option<u64>` is) or not a `u64` at all
-    /// would be caught only by that browser assertion, and such a field under any other name by neither.
-    /// The browser tier needs Chrome and is skippable; the biggest trap on this type should not depend on
-    /// a tier that can be skipped.
-    #[test]
-    fn the_tm_scratch_status_has_no_field_for_a_total_it_cannot_know() {
-        let sc = tm_scratch(HEADERLESS_TM).scratch.expect("parses");
-        let TmScratchStatus { available, reason, width, run, header, reduction } = sc.tm_status();
-        assert!(available);
-        assert!(reason.is_empty());
-        assert_eq!(width, tm::MIN_FIELD_WIDTH);
-        assert_eq!(run, RunStatus::Running);
-        assert!(!header);
-        assert_eq!(reduction, None);
-    }
-
-    /// Text that does not parse to a machine is diagnostics and a `None` scratch — and a MISSING HEADER
-    /// is not one of those cases, which is the half worth pinning: `parse_tm_full` deliberately does not
-    /// treat header absence as failure, and `a_headerless_machine_runs_from_blank_tapes_at_the_minimum
-    /// _width` above depends on that staying true.
-    #[test]
-    fn unparseable_tm_text_yields_diagnostics_and_no_scratch() {
-        let made = tm_scratch("tapes 1\nstart s\nstate s:\n  [*] -> write [*], move [S], goto nowhere\n");
-        assert!(made.diagnostics.iter().any(|d| d.message.contains("nowhere")), "{:?}", made.diagnostics);
-        assert!(made.scratch.is_none(), "an unresolvable goto leaves no machine to step");
-
-        let garbage = tm_scratch("this is not a machine");
-        assert!(!garbage.diagnostics.is_empty());
-        assert!(garbage.scratch.is_none());
-    }
-
-    // --- the size ceiling -------------------------------------------------------------------------
-    //
-    // Two tests hold the ceiling and compile only without `probe-no-tm-scratch-ceiling`, which switches it off.
-    // With it, one test holds what it does instead; `scripts/check-all.sh`'s leg for that feature runs it.
-
-    /// `HEADERLESS_TM` padded with one comment line to exactly `bytes` bytes.
-    fn padded_to(bytes: usize) -> String {
-        let text = format!("{HEADERLESS_TM};{}\n", "x".repeat(bytes - HEADERLESS_TM.len() - 2));
-        assert_eq!(text.len(), bytes);
-        text
-    }
-
-    #[cfg(not(feature = "probe-no-tm-scratch-ceiling"))]
-    #[test]
-    fn a_file_at_the_ceiling_builds_and_one_byte_more_is_refused() {
-        let at = tm_scratch(&padded_to(MAX_SCRATCH_TM_BYTES));
-        assert!(at.diagnostics.is_empty(), "{:?}", at.diagnostics);
-        assert!(at.scratch.is_some());
-
-        let over = tm_scratch(&padded_to(MAX_SCRATCH_TM_BYTES + 1));
-        assert!(over.scratch.is_none() && over.value.is_none());
-        let messages: Vec<&str> = over.diagnostics.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(
-            messages,
-            vec![format!(
-                "this file is {} bytes; a TM copy builds files up to {} bytes — `redextape run` has no such limit",
-                grouped(MAX_SCRATCH_TM_BYTES as u64 + 1),
-                grouped(MAX_SCRATCH_TM_BYTES as u64)
-            )]
-        );
-    }
-
-    /// Both copies' size refusals mark the whole file, not a place in it: one zero-width span at the origin.
-    #[cfg(not(any(feature = "probe-no-tm-scratch-ceiling", feature = "probe-rxm-copy")))]
-    #[test]
-    fn a_copy_refused_for_its_size_marks_no_place_in_the_file() {
-        let tm = tm_scratch(&padded_to(MAX_SCRATCH_TM_BYTES + 1)).diagnostics;
-        let rxm = rxm_scratch(&rxm_padded_to(MAX_SCRATCH_RXM_BYTES + 1)).diagnostics;
-        for (copy, said) in [("a TM copy", tm), ("an rxm copy", rxm)] {
-            let spans: Vec<Span> = said.iter().map(|d| d.span).collect();
-            assert_eq!(spans, [Span { start: 0, end: 0 }], "{copy}: {said:?}");
-        }
-    }
-
-    /// Text that is both too long and not a machine hears only about its size: the parse never ran.
-    #[cfg(not(feature = "probe-no-tm-scratch-ceiling"))]
-    #[test]
-    fn an_oversized_file_is_refused_before_it_is_parsed() {
-        let text = format!("this is not a machine\n;{}\n", "x".repeat(MAX_SCRATCH_TM_BYTES));
-        let made = tm_scratch(&text);
-        assert_eq!(made.diagnostics.len(), 1, "{:?}", made.diagnostics);
-        assert!(made.diagnostics[0].message.starts_with("this file is "), "{:?}", made.diagnostics);
-    }
-
-    /// With the check switched off, text over the ceiling is parsed like any other: a machine one byte over
-    /// builds, and text that is not a machine hears about its parse, not its size. One comparison, so a failure
-    /// shows both halves.
-    #[cfg(feature = "probe-no-tm-scratch-ceiling")]
-    #[test]
-    fn the_probe_build_parses_text_over_the_ceiling() {
-        let over = tm_scratch(&padded_to(MAX_SCRATCH_TM_BYTES + 1));
-        let garbage = tm_scratch(&format!("this is not a machine\n;{}\n", "x".repeat(MAX_SCRATCH_TM_BYTES)));
-        let sizes = |ds: &[Diagnostic]| ds.iter().filter(|d| d.message.starts_with("this file is ")).count();
-        assert_eq!(
-            (
-                (over.scratch.is_some(), over.diagnostics.len()),
-                (garbage.scratch.is_some(), garbage.diagnostics.is_empty(), sizes(&garbage.diagnostics))
-            ),
-            ((true, 0), (false, false, 0)),
-            "{:?} {:?}",
-            over.diagnostics,
-            garbage.diagnostics
-        );
-    }
-
-    // --- the value run ----------------------------------------------------------------------------
-
-    /// `src` lowered, run, reduced through `stages` and printed: the text `redextape emit --reduce` writes,
-    /// built here through the same core calls so no checked-in file can go stale under this test.
-    fn reduced_text(src: &str, stages: &[tm::StageKind]) -> String {
-        let (program, ds) = parser::parse(src);
-        assert!(ds.is_empty(), "{ds:?}");
-        let program = program.expect("the fixture parses");
-        let ty = typeck::result_type(&program).expect("the fixture types");
-        let kind = EncodingKind::Unary;
-        let enc = kind.at(tm::MIN_FIELD_WIDTH);
-        let (core, _map) = SourceMap::build_from_program(&program, &*enc);
-        let described =
-            tm::run_tm_described(&core, kind, ty, tm::TM_DEFAULT_CAPS).expect("the fixture lowers and runs");
-        let (machine, header) = tm::reduce(&described, stages).expect("the fixture reduces");
-        tm::print_tm_with(&machine, &header)
-    }
-
-    /// The steps a reduced text's header records.
-    fn recorded_steps(text: &str) -> u64 {
-        tm::parse_tm_full(text).header.and_then(|h| h.reduction).expect("a reduced text").steps
-    }
-
-    /// Run `value` out in one call and answer its end.
-    fn run_out(value: &mut TmValueRun) -> (ValueRun, Decoded) {
-        (value.run(u64::MAX), value.value())
-    }
-
-    /// `5 - 3` is 2 and not 0, so a decode that read the reduced tapes as lowered ones cannot pass
-    /// by coincidence.
-    #[test]
-    fn every_stage_reads_the_programs_value() {
-        for stage in tm::StageKind::ALL {
-            let text = reduced_text("5 - 3", &[stage]);
-            let mut value = tm_scratch(&text).value.expect("a reduced file has a header");
-            let (end, got) = run_out(&mut value);
-            assert_eq!(end.run, RunStatus::Ended, "{stage:?}");
-            assert_eq!(end.steps, recorded_steps(&text), "{stage:?}: it ran exactly the steps its header records");
-            assert_eq!(got, Decoded::Value { text: "2".into() }, "{stage:?}");
-        }
-    }
-
-    /// Decision 2 at construction: no header, no result type, no value run — and still a scratch.
-    #[test]
-    fn a_headerless_file_builds_a_scratch_and_no_value_run() {
-        let made = tm_scratch(HEADERLESS_TM);
-        assert!(made.scratch.is_some());
-        assert!(made.value.is_none());
-    }
-
-    /// A lowered file's value run agrees with the value `Session` decodes from its compile-time run.
-    #[test]
-    fn a_lowered_files_value_run_agrees_with_the_session() {
-        let src = "let x = 40; x + 2";
-        let s = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
-        let text = s.tm_text().expect("an available TM leg has text");
-        let mut value = tm_scratch(&text).value.expect("an emitted file has a header");
-        let (end, got) = run_out(&mut value);
-        assert_eq!(end.run, RunStatus::Ended);
-        assert_eq!(end.cap, tm::TM_DEFAULT_CAPS.steps, "a lowered file runs under the defaults");
-        assert_eq!(got, s.tm_value().expect("TM available"));
-        assert_eq!(got, Decoded::Value { text: "42".into() });
-    }
-
-    /// A TM copy of a program whose type has a free variable builds, and reads the program's value: the header
-    /// writes the variable as `Nat`, since the copy's own parser refuses `result List<t1>`.
-    #[test]
-    fn a_tm_copy_of_a_polymorphic_program_builds_and_reads_its_value() {
-        for (src, header) in [("[]", "result List<Nat>\n"), ("[[]]", "result List<List<Nat>>\n")] {
-            let s = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
-            assert_ne!(redextape_core::ty::ground(s.ty.clone()), s.ty, "{src}: the premise, a free variable");
-            let text = s.tm_text().expect("an available TM leg has text");
-            let made = tm_scratch(&text);
-            assert_eq!(made.diagnostics, Vec::new(), "{src}");
-            assert!(made.scratch.is_some(), "{src}: the copy builds");
-            assert!(text.contains(header), "{src}: the variable is written as `Nat`:\n{text}");
-            let (end, got) = run_out(&mut made.value.expect("an emitted file has a header"));
-            assert_eq!(end.run, RunStatus::Ended, "{src}");
-            assert_eq!(got, s.tm_value().expect("TM available"), "{src}");
-            assert_eq!(got, Decoded::Value { text: src.into() }, "{src}");
-        }
-    }
-
-    /// The recorded count is exact: at it the run accepts, and one fewer is the file's fault.
-    #[test]
-    fn a_reduced_run_is_held_to_exactly_its_recorded_steps() {
-        let text = reduced_text("5 - 3", &[tm::StageKind::Fold]);
-        let n = recorded_steps(&text);
-        let short = text.replace(&format!("steps {n}\n"), &format!("steps {}\n", n - 1));
-        assert_ne!(short, text, "the fixture must carry a `steps` line to shorten");
-
-        let (end, got) = run_out(&mut tm_scratch(&text).value.expect("header"));
-        assert_eq!((end.run, got), (RunStatus::Ended, Decoded::Value { text: "2".into() }));
-
-        let (end, got) = run_out(&mut tm_scratch(&short).value.expect("header"));
-        assert_eq!(end.run, RunStatus::Capped);
-        assert_eq!(end.cap, n - 1);
-        assert_eq!(
-            got,
-            Decoded::Fault {
-                message: format!(
-                    "did not halt within the {} steps its header records, or 5,000,000 tape cells",
-                    grouped(n - 1)
-                )
-            }
-        );
-    }
-
-    /// The same hand-written stuck machine `redextape run`'s own test refuses.
-    #[test]
-    fn a_reduced_run_that_stops_outside_an_accept_state_is_a_fault() {
-        let text = "tapes 1\nstart stuck\nversion 2\nencoding unary\nwidth 4\nslots 0\nresult Nat\n\
-                    reduced single-tape 5\nsteps 1\n\nstate stuck:\n";
-        let (_end, got) = run_out(&mut tm_scratch(text).value.expect("header"));
-        assert_eq!(got, Decoded::Fault { message: "halted in `stuck`, which is not an accept state".into() });
-    }
-
-    /// A lowered file built at a width too narrow for its value halts in `overflow`, and its truncated
-    /// tapes are a `Fault` rather than the value they would decode to.
-    #[test]
-    fn a_lowered_run_that_overflows_its_field_is_a_fault() {
-        let program = parser::parse("40 + 2").0.expect("the fixture parses");
-        let core = redextape_core::desugar::desugar(&program);
-        let nat = redextape_core::ty::Ty::Nat;
-        let d = tm::run_tm_described_at(&core, EncodingKind::Unary, nat, tm::TM_DEFAULT_CAPS, tm::MIN_FIELD_WIDTH)
-            .expect("the fixture lays out");
-        assert!(matches!(d.run, tm::TmRun::Overflow), "the premise: {:?}", d.run);
-        let (_end, got) = run_out(&mut tm_scratch(&tm::print_tm_with(&d.machine, &d.header)).value.expect("header"));
-        let message = "a number the machine stores (a value, an address or a call's return tag) outgrew the 4-cell \
-                       tape field its header records; it needs a field wider than 4 cells";
-        assert_eq!(got, Decoded::Fault { message: message.into() });
-    }
-
-    /// A decode that runs out of budget is a `Fault`, the tool's limit, where tapes that do not decode are
-    /// `Undecodable`. Through `failure_value`, whose doc says why no run here reaches the budget.
-    #[test]
-    fn a_decode_out_of_budget_is_a_fault_and_a_mismatch_is_undecodable() {
-        let value = tm_scratch(&reduced_text("5 - 3", &[tm::StageKind::Fold])).value.expect("header");
-        assert_eq!(
-            (
-                value.failure_value(tm::RunFailure::Decode(tm::DecodeFailure::BudgetExhausted)),
-                value.failure_value(tm::RunFailure::Decode(tm::DecodeFailure::Mismatch)),
-            ),
-            (
-                Decoded::Fault {
-                    message: "ran out of decode budget; the value may be fine, and this is the tool's limit".into()
-                },
-                Decoded::Undecodable,
-            )
-        );
-    }
-
-    /// Tapes that do not hold the header's result type are `Undecodable`, the same answer `Session` gives.
-    #[test]
-    fn tapes_that_do_not_hold_the_result_type_are_undecodable() {
-        let text = reduced_text("5 - 3", &[tm::StageKind::Fold]).replace("result Nat\n", "result List<Nat>\n");
-        let (end, got) = run_out(&mut tm_scratch(&text).value.expect("header"));
-        assert_eq!(end.run, RunStatus::Ended);
-        assert_eq!(got, Decoded::Undecodable);
-    }
-
-    #[test]
-    fn a_value_run_is_unfinished_until_it_ends() {
-        let text = reduced_text("5 - 3", &[tm::StageKind::Fold]);
-        let mut value = tm_scratch(&text).value.expect("header");
-        assert_eq!(value.value(), Decoded::Unfinished);
-        assert_eq!(value.run(1).run, RunStatus::Running);
-        assert_eq!(value.value(), Decoded::Unfinished);
-    }
-
-    /// How the worker slices the run does not change where it ends or what it reads.
-    #[test]
-    fn the_value_run_answers_the_same_in_any_chunking() {
-        let text = reduced_text("5 - 3", &[tm::StageKind::SingleTape]);
-        let mut answers = Vec::new();
-        for budget in [1, 7, 1_000, u64::MAX] {
-            let mut value = tm_scratch(&text).value.expect("header");
-            let mut end = value.run(budget);
-            while end.run == RunStatus::Running {
-                end = value.run(budget);
-            }
-            answers.push((budget, end.steps, value.value()));
-        }
-        let want = (recorded_steps(&text), Decoded::Value { text: "2".into() });
-        for (budget, steps, got) in answers {
-            assert_eq!((steps, got), want.clone(), "in chunks of {budget}");
-        }
-    }
-
-    /// The value run is a second cursor: running it out moves nothing the pane is watching.
-    #[test]
-    fn running_the_value_run_out_leaves_the_scratch_at_step_zero() {
-        let text = reduced_text("5 - 3", &[tm::StageKind::Fold]);
-        let made = tm_scratch(&text);
-        let (sc, mut value) = (made.scratch.expect("parses"), made.value.expect("header"));
-        let before = sc.tm_state(3);
-        let (end, _) = run_out(&mut value);
-        assert_eq!(end.run, RunStatus::Ended);
-        assert_eq!(sc.tm_state(3), before);
-        assert_eq!(sc.tm_state(3).step, 0);
-    }
-
-    #[test]
-    fn a_reduced_scratch_reports_its_stages_and_recorded_steps() {
-        let stages = [tm::StageKind::Fold, tm::StageKind::TwoSymbol];
-        let text = reduced_text("5 - 3", &stages);
-        let sc = tm_scratch(&text).scratch.expect("parses");
-        assert_eq!(
-            sc.tm_status().reduction,
-            Some(ReductionStatus { stages: vec!["fold".into(), "two-symbol".into()], steps: recorded_steps(&text) })
-        );
-        let lowered =
-            Session::compile("5 - 3", EncodingKind::Unary).session.expect("compiles").tm_text().expect("text");
-        assert_eq!(tm_scratch(&lowered).scratch.expect("parses").tm_status().reduction, None);
-    }
-
-    /// Only a single-tape stage changes what a tape is; the bank names stay true through the fold and the bits.
-    #[test]
-    fn only_a_single_tape_stage_relabels_the_tapes() {
-        let banks: Vec<String> = tm::TAPE_NAMES.iter().map(|&n| n.to_owned()).collect();
-        let names =
-            |stages: &[tm::StageKind]| tm_scratch(&reduced_text("5 - 3", stages)).scratch.expect("parses").tape_names();
-        assert_eq!(names(&[tm::StageKind::Fold, tm::StageKind::TwoSymbol]), banks);
-        assert_eq!(names(&[tm::StageKind::SingleTape]), vec!["5 tapes, interleaved".to_owned()]);
-        assert_eq!(names(&[tm::StageKind::Fold, tm::StageKind::SingleTape]), vec!["5 tapes, interleaved".to_owned()]);
-        // A STAGE AFTER THE SINGLE-TAPE ONE, so a label read off the last stage alone cannot pass: `5 - 3` through both
-        // is 1,516,707 bytes, under `MAX_SCRATCH_TM_BYTES`.
-        assert_eq!(
-            names(&[tm::StageKind::SingleTape, tm::StageKind::TwoSymbol]),
-            vec!["5 tapes, interleaved".to_owned()]
-        );
-        assert_eq!(
-            tm_scratch(HEADERLESS_TM).scratch.expect("parses").tape_names(),
-            banks,
-            "a headerless file names no stages"
-        );
-    }
-
-    /// `tapeSlice` speaks the same coordinates `tmState` reports, and names an absent tape rather than
-    /// indexing out of bounds — the one error a scratch CAN produce, which is why it is the one method
-    /// here that keeps a `Result`.
-    #[test]
-    fn a_scratch_tape_slice_agrees_with_its_window_and_refuses_an_absent_tape() {
-        let mut sc = tm_scratch(HEADERLESS_TM).scratch.expect("parses");
-        assert!(sc.step_tm());
-
-        let st = sc.tm_state(3);
-        let from = st.window_start[0];
-        let got = sc.tape_slice(0, from, from + st.window[0].len()).expect("tape 0 exists");
-        assert_eq!(got, st.window[0], "slice and window must agree in the same space");
-
-        assert_eq!(
-            sc.tape_slice(9, 0, 4),
-            Err(SessionError::NoSuchTape { tape: 9, tapes: 1 }),
-            "an absent tape must not index out of bounds"
-        );
-    }
-
-    /// `Capped` and `raise_tm_cap` on a scratch, reached through `tm_scratch_with_caps` rather than by
-    /// spending `TM_DEFAULT_CAPS`' five million δ-steps — the same affordance `compile_with_caps`
-    /// exists to give the `Session` tests.
-    ///
-    /// THE FIXTURE NEVER HALTS: `scan` on a tape of marks moves right forever once it is seeded, and
-    /// the seeding rule fires on the first blank. Two steps in, the three-step budget is spent.
-    #[test]
-    fn a_capped_scratch_machine_can_be_raised_and_continued() {
-        let spin = "tapes 1\nstart go\n\nstate go:\n  [*] -> write [*], move [R], goto go\n";
-        let caps = tm::TmCaps { steps: 3, cells: tm::TM_DEFAULT_CAPS.cells };
-        let mut sc = tm_scratch_with_caps(spin, caps).scratch.expect("parses");
-
-        let mut driven = 0;
-        while sc.step_tm() {
-            driven += 1;
-        }
-        assert_eq!(driven, 3, "the cursor spends exactly its budget");
-        assert_eq!(sc.tm_status().run, RunStatus::Capped, "a spent budget is Capped, not Ended");
-
-        sc.raise_tm_cap(2, 0);
-        assert_eq!(sc.tm_status().run, RunStatus::Running, "continuing is honest here");
-        assert!(sc.step_tm(), "and the raise really does let it proceed");
     }
 
     /// THE NUMBERS `tests/browser.rs` PINS, PINNED HERE TOO. That file asserts the values coming back

@@ -306,14 +306,13 @@ fn tm_state_resolves_its_source_node_through_the_map() {
     assert_eq!(TmState::window(&c2, Some(&empty_map()), 2).source_node, None);
 }
 
-/// **`window` TAKES `Option<&SourceMap>`, AND `None` MUST DECIDE `source_node` AND NOTHING ELSE.** 5d-i
-/// §3.1: a `TmScratch` is a machine typed straight into a pane, never lowered from a Core, so it has no
-/// map to pass — but it renders from this same function every frame, and everything else the frame
-/// carries (the window, the heads, the rule about to fire) is a fact about the machine that a missing
-/// map has no business touching.
+/// **`window` TAKES `Option<&SourceMap>`, AND `None` MUST DECIDE `source_node` AND NOTHING ELSE.** A
+/// machine read from `.tm` text was never lowered from a Core, so it has no map to pass — but its frame
+/// comes from this same function, and everything else the frame carries (the window, the heads, the rule
+/// about to fire) is a fact about the machine that a missing map has no business touching.
 ///
 /// **THE WHOLE STRUCT IS ASSERTED, NOT JUST `source_node`.** That is what makes this discriminating
-/// rather than a smoke test: the alternative §3.1 rejected — a second `window_unmapped` constructor —
+/// rather than a smoke test: the alternative 5d-i §3.1 rejected — a second `window_unmapped` constructor —
 /// would duplicate the window/heads/rule computation, and the failure mode of a duplicate is the two
 /// copies drifting on one of those fields while `source_node` still looks right. Struct-update syntax
 /// is used so the equality covers fields this test does not know the names of; a field added to

@@ -52,10 +52,10 @@ fn round_trip(src: &str, stages: &[StageKind]) {
 /// reads 0 anyway.
 const FIVE_MINUS_THREE: &str = "5 - 3";
 
-/// The web app's browser tier pastes this file into a TM buffer, so it must be the file `reduce` writes today: a stale
-/// copy would pin the web app to a format nothing produces any more.
+/// A reduced file checked in exactly as `reduce` writes it. The round trips below hold the text only to what it parses
+/// back to; a change to the text itself fails this test, and the regenerated fixture shows that change in review.
 #[test]
-fn the_web_fixture_is_the_file_reduce_writes() {
+fn the_single_tape_fixture_is_exactly_the_text_reduce_writes() {
     let (core, ty) = core_and_ty(FIVE_MINUS_THREE);
     let d = run_tm_described(&core, EncodingKind::Unary, ty, TM_DEFAULT_CAPS).unwrap();
     let (m, h) = reduce(&d, &[SingleTape]).unwrap();

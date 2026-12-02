@@ -463,9 +463,9 @@ PR 1, as built, differs from this design where the plan's rulings (*Global Const
   controller's ruling T2-1).
 - **The builder's calls under *Left to the builder***: `MachineViewChrome` kept, shrunk to the header, the step strip
   and the menu, since `ClifPane` extends it too (ruling 5); a hand-written machine put in by a component fixture,
-  `tm-fixture.ts`, whose every state carries an instruction (ruling 9); `isGuard` tests the name alone (ruling 7); the
-  start-up removal is `program-store.ts`'s `forgetCopies` (ruling 3); and `check-attributions.sh` fails a possessive
-  citation of a file git does not track (*Verified facts*).
+  `tm-fixture.ts`, whose every state is billed to a line of its listing or, as a runtime routine's, to none (ruling
+  9); `isGuard` tests the name alone (ruling 7); the start-up removal is `program-store.ts`'s `forgetCopies` (ruling
+  3); and `check-attributions.sh` fails a possessive citation of a file git does not track (*Verified facts*).
 - **The colour registry's key is a type parameter** that defaults to the app's `LanguageId`, so the tests that load the
   four grammars name their own ids and sources (ruling 13), which the compiler requires whenever the keys are not the
   app's.
@@ -479,3 +479,37 @@ PR 1, as built, differs from this design where the plan's rulings (*Global Const
   callers of `SessionRegistry.remove` and `SessionPool.unbind`.
 - **A change made and taken back**: `0fa0e0d`, a fix of a Firefox caret bug older than this work, which `8c6cc4b`
   reverts, to come in a pull request of its own (the controller's ruling on Task 5).
+
+PR 2, as built, goes past *PR 2* above in the places below. The first five are code or comment whose only reader was
+the code that section lists; the last two are not.
+
+- **`FieldFrom::Header` went** with `TmValueRun`, the only code that built it; `FieldFrom` keeps `Fit` and `Pinned`.
+- **Four parameters are no longer an `Option`**: the map and the result type of `RxmLeg::state`, the result type of
+  `RxmLeg::value` and the map of `build_tm_leg`. `Session` is the caller that is left and it always passed `Some`, so
+  the `None` arms went: `RxmLeg::value`'s raw word for a run with no result type, and `RxmLeg::state`'s test of whether
+  it had a type.
+- **`tm_leg_at` is folded into `build_tm_leg`**, its one caller, which takes the `Machine` by value and makes the `Rc`.
+- **`redextape-wire`'s `pub use redextape_core::grouped;` went**: nothing used `grouped` through the wire once the
+  code *PR 2* lists was gone. Core keeps the function, which its λ lowering calls.
+- **Comments changed in files *PR 2* does not name**, comment only. Re-said: in `redextape-core`, `src/ty.rs`,
+  `src/tm/rxm.rs`, `src/tm/rxm_syntax.rs`, `src/tm/reduced_file.rs`, `tests/rxm_roundtrip.rs` and
+  `tests/viewmodel_contract.rs`; `crates/redextape-cli/src/emit.rs` and `src/run.rs`; and
+  `crates/redextape-lsp/src/language.rs`. Two of them, `value_of_run`'s doc in core's `src/tm/reduced_file.rs` and
+  `run_artifact_text`'s in the CLI's `src/run.rs`, named the web app's TM buffers, the TM scratch's value run, as a
+  second reader of a value. Removed: the comment in `crates/redextape-core/examples/tm_emit.rs` that set the example's
+  refusal of a headerless machine beside `tm_scratch`'s run of one. One test was renamed with its doc, to
+  `every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked`.
+- **Comments PR 1 left are changed**, comment only but for one test's name. In `web/src`: `KeymapSetting.follow`'s doc
+  in `editor-keymap.ts` says the source editor joins in the task that built it, `colour.ts` no longer counts three other
+  grammars, `tm-seed.ts`'s doc is re-flowed to the width, and `calleeOf`'s doc in `rxm-view.ts` no longer says a
+  hand-written program could reach its `null` arm. Two sentences that said every state of `tm-fixture.ts` carries an
+  instruction, PR 1's above in this section and the one in PR 1's roadmap entry, are corrected in place: each state is
+  billed to a line of its listing or, as a runtime routine's, to none. In core, the doc of the test in
+  `crates/redextape-core/tests/reduced_tm_file.rs` that holds the reduced single-tape fixture to what `reduce` writes
+  said a browser test pastes the file into a TM buffer, which none has done since PR 1; it now says the test pins the
+  text itself, and the test, named `the_web_fixture_is_the_file_reduce_writes`, is now
+  `the_single_tape_fixture_is_exactly_the_text_reduce_writes`.
+- **Four comment budgets moved, where *PR 2* names two**: `crates/redextape-cli` and `scripts` beside
+  `crates/redextape-wasm` and `crates/redextape-wire`. The comment guard asks a branch that removes comment lines
+  from an area to write the area's share down when the share is more than 0.0050 under the budget, as the CLI's and
+  `scripts`' were; this one removes comment lines in `emit.rs` and over the probe legs of `scripts/check-all.sh`.
