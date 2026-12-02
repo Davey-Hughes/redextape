@@ -3,7 +3,7 @@
 //! the function.
 //!
 //! **CONSTANTS ARE DATA, NOT CODE.** Cranelift places a function's constants after its code and reads them
-//! rip-relative (`cmovoq 0xb8, %rax`). Every offset such an operand reads is where data starts: from the first
+//! rip-relative (`cmovoq 0x00b8(%rip), %rax`). Every offset such an operand reads is where data starts: from the first
 //! of them to the end the bytes are `.quad` rows, and an instruction that would run into one stops short of
 //! it as `.byte` rows. The zeros that align the constants are one `.zero` row.
 //!
@@ -14,18 +14,66 @@
 //! reads as data; or a rip-relative operand that reads back into the code. A forward read is taken as where data
 //! starts, so one that reads code after it is not refused: in a jump table's code, the indirect jump is.
 
-use iced_x86::{Decoder, DecoderOptions, Formatter, GasFormatter, Instruction, IntelFormatter, Mnemonic, OpKind};
+use std::rc::Rc;
+
+use iced_x86::{
+    Decoder, DecoderOptions, Formatter, GasFormatter, Instruction, IntelFormatter, Mnemonic, OpKind, SymbolResolver,
+    SymbolResult,
+};
+use redextape_native::CodeReloc;
 
 use crate::{Decoded, Unplaced, data_text};
 
-pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(u32, Decoded)>, Unplaced> {
+/// Resolves direct-call relocation sites to their callee symbols, and formats internal branch and
+/// rip-relative targets as 4-digit hex function offsets matching the listing's offset column.
+struct McSymbols {
+    calls: Rc<[(u32, String)]>,
+}
+
+impl SymbolResolver for McSymbols {
+    fn symbol(
+        &mut self,
+        instruction: &Instruction,
+        _operand: u32,
+        instruction_operand: Option<u32>,
+        address: u64,
+        _address_size: u32,
+    ) -> Option<SymbolResult<'_>> {
+        let op_kind = instruction_operand.map(|idx| instruction.op_kind(idx));
+        if matches!(op_kind, Some(OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64)) {
+            if instruction.mnemonic() == Mnemonic::Call
+                && let Ok(start) = u32::try_from(instruction.ip())
+                && let Ok(end) = u32::try_from(instruction.next_ip())
+                && let Some((_, sym)) = self.calls.iter().find(|(at, _)| *at >= start && *at < end)
+            {
+                return Some(SymbolResult::with_str(address, sym));
+            }
+            return Some(SymbolResult::with_string(address, format!("0x{address:04x}")));
+        }
+        if matches!(op_kind, Some(OpKind::Memory)) && instruction.is_ip_rel_memory_operand() {
+            return Some(SymbolResult::with_string(address, format!("0x{address:04x}")));
+        }
+        None
+    }
+}
+
+pub(crate) fn decode<'a>(
+    bytes: &[u8],
+    relocs: &[CodeReloc],
+    symbol_name: impl Fn(u32) -> Option<&'a str>,
+) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     let data_from = data_start(bytes);
     if let Some(unplaced) = unplaced(bytes, data_from) {
         return Err(unplaced);
     }
-    let mut gas = GasFormatter::new();
+    let calls: Rc<[(u32, String)]> = relocs
+        .iter()
+        .filter(|r| !r.absolute)
+        .filter_map(|r| symbol_name(r.callee).map(|name| (r.offset, name.to_owned())))
+        .collect();
+    let mut gas = GasFormatter::with_options(Some(Box::new(McSymbols { calls: Rc::clone(&calls) })), None);
     gas.options_mut().set_gas_show_mnemonic_size_suffix(true);
-    let mut intel = IntelFormatter::new();
+    let mut intel = IntelFormatter::with_options(Some(Box::new(McSymbols { calls })), None);
     for options in [gas.options_mut(), intel.options_mut()] {
         options.set_space_after_operand_separator(true);
         options.set_hex_prefix("0x");
@@ -33,6 +81,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(u32, Decoded)>, Unplaced> {
         options.set_uppercase_hex(false);
         options.set_branch_leading_zeros(false);
         options.set_leading_zeros(false);
+        options.set_show_branch_size(false);
+        options.set_small_hex_numbers_in_decimal(false);
+        options.set_rip_relative_addresses(true);
     }
     let code = &bytes[..data_from];
     let mut decoder = Decoder::with_ip(64, code, 0, DecoderOptions::NONE);
@@ -144,12 +195,16 @@ fn unplaced(bytes: &[u8], data_from: usize) -> Option<Unplaced> {
 
 #[cfg(test)]
 mod tests {
+    use redextape_native::CodeReloc;
+
     use super::decode;
     use crate::{Target, compiled};
 
     /// `bytes` decoded, as each row's offset and AT&T text, or the offset and reason of its refusal.
     fn read(bytes: &[u8]) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
-        decode(bytes).map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect()).map_err(|u| (u.offset, u.why))
+        decode(bytes, &[], |_| None)
+            .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
+            .map_err(|u| (u.offset, u.why))
     }
 
     /// A jump through a table placed in the code, as Cranelift emits a `br_table`: the `leaq` names the table as
@@ -202,11 +257,82 @@ mod tests {
         assert_eq!(
             read(&bytes),
             Ok(vec![
-                (0, "movq 8, %rax".to_string()),
+                (0, "movq 0x0008(%rip), %rax".to_string()),
                 (7, "retq".to_string()),
                 (8, ".quad 0x3ff0000000000000".to_string())
             ])
         );
+    }
+
+    #[test]
+    fn formats_att_and_intel_branches_calls_displacements_and_rip_relative() {
+        let bytes = [
+            0x48, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 0x00: movabsq $0x0, %rcx
+            0xff, 0xd1, // 0x0a: callq *%rcx
+            0xe8, 0x00, 0x00, 0x00, 0x00, // 0x0c: callq rel32 (reloc at 0x0d)
+            0x75, 0x07, // 0x11: jne 0x001a
+            0xeb, 0x05, // 0x13: jmp 0x001a
+            0x48, 0x89, 0x44, 0x24, 0x08, // 0x15: movq %rax, 0x8(%rsp)
+            0x48, 0x0f, 0x42, 0x05, 0x01, 0x00, 0x00, 0x00, // 0x1a: cmovbq 0x0023(%rip), %rax
+            0xc3, // 0x22: retq
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x3f, // 0x23: 1.0
+        ];
+        let relocs = [
+            CodeReloc { offset: 2, callee: 8, absolute: true },
+            CodeReloc { offset: 0x0d, callee: 12, absolute: false },
+        ];
+        let rows = decode(&bytes, &relocs, |id| match id {
+            8 => Some("rt_enter"),
+            12 => Some("sum_to.0"),
+            _ => None,
+        })
+        .unwrap();
+        let att: Vec<(u32, &str)> = rows.iter().map(|(at, d)| (*at, d.text.as_str())).collect();
+        let intel: Vec<(u32, &str)> = rows.iter().map(|(at, d)| (*at, d.intel.as_deref().unwrap())).collect();
+        assert_eq!(
+            att,
+            [
+                (0x00, "movabsq $0x0, %rcx"),
+                (0x0a, "callq *%rcx"),
+                (0x0c, "callq sum_to.0"),
+                (0x11, "jne 0x001a"),
+                (0x13, "jmp 0x001a"),
+                (0x15, "movq %rax, 0x8(%rsp)"),
+                (0x1a, "cmovbq 0x0023(%rip), %rax"),
+                (0x22, "retq"),
+                (0x23, ".quad 0x3ff0000000000000"),
+            ]
+        );
+        assert_eq!(
+            intel,
+            [
+                (0x00, "mov rcx, 0x0"),
+                (0x0a, "call rcx"),
+                (0x0c, "call sum_to.0"),
+                (0x11, "jne 0x001a"),
+                (0x13, "jmp 0x001a"),
+                (0x15, "mov [rsp+0x8], rax"),
+                (0x1a, "cmovb rax, [rip+0x0023]"),
+                (0x22, "ret"),
+                (0x23, "dq 0x3ff0000000000000"),
+            ]
+        );
+    }
+
+    #[test]
+    fn direct_call_without_matching_reloc_falls_back_to_target_address() {
+        let bytes = [0xe8, 0x00, 0x00, 0x00, 0x00];
+        let cases: &[(&[CodeReloc], Option<&str>, &str)] = &[
+            (&[], Some("sum_to.0"), "no relocation"),
+            (&[CodeReloc { offset: 1, callee: 0, absolute: true }], Some("sum_to.0"), "absolute relocation"),
+            (&[CodeReloc { offset: 1, callee: 99, absolute: false }], None, "unknown callee id"),
+        ];
+        for &(relocs, resolved, label) in cases {
+            let rows = decode(&bytes, relocs, |_| resolved).unwrap();
+            assert_eq!(rows.len(), 1, "{label}");
+            assert_eq!(rows[0].1.text, "callq 0x0005", "{label} AT&T");
+            assert_eq!(rows[0].1.intel.as_deref(), Some("call 0x0005"), "{label} Intel");
+        }
     }
 
     /// Cranelift's own jump table and constant, compiled here.

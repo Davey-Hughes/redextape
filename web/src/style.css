@@ -3084,23 +3084,68 @@ main {
 .asm-cell.is-function {
   font-weight: 600;
 }
-/* EMITTED MACHINE-CODE ROWS (`asm-pane.ts`): an offset and the bytes, dimmed as the pc column is, before the
-   instruction, and the function a relocation fills in after it. */
+/* EMITTED MACHINE-CODE ROWS (`asm-pane.ts`): an offset, dynamic pc/bytes columns, an aligned mnemonic and
+   instruction span, and the function a relocation fills in after it. */
 .mc-offset {
   display: inline-block;
   min-width: 6ch;
   color: var(--fg-dim);
 }
+.asm-pane {
+  container: asm-listing / inline-size;
+}
+.asm-listing .rxm-pc {
+  min-width: var(--mc-pc, 5ch);
+  margin-inline-end: 2ch;
+}
+/* Separate the (offset, pc) gutter from instructions when the pane has room, collapsing to the minimum 1ch gap on
+   compact panes so narrow splits keep horizontal room for operands and comments. */
+@container asm-listing (width < 34rem) {
+  .asm-listing .rxm-pc {
+    margin-inline-end: 1ch;
+  }
+}
+@container asm-listing (width < 26rem) {
+  .asm-listing .rxm-pc {
+    margin-inline-end: 0;
+  }
+}
 /* `--mc-bytes` IS THE WIDEST ROW'S BYTES IN THE LISTING SHOWN, which `asm-pane.ts` sets on the panel's box. */
 .mc-bytes {
   display: inline-block;
   min-width: var(--mc-bytes, 0);
-  margin-inline-end: 1ch;
+  margin-inline-end: 2ch;
   color: var(--fg-dim);
+}
+.mc-instr {
+  display: inline-block;
+  min-width: var(--mc-instr, 0);
+}
+.mc-mnemonic {
+  display: inline-block;
+  min-width: var(--mc-mnemonic, 8ch);
+  font-weight: 600;
 }
 .mc-callee {
   margin-inline-start: 2ch;
   color: var(--fg-dim);
+}
+/* Asm listing syntax colouring (palette tokens only; drop this block to revert to monochrome). */
+.mc-mnemonic {
+  color: var(--tok-keyword);
+}
+.mc-tok-reg {
+  color: var(--tok-operator);
+}
+.mc-tok-imm {
+  color: var(--tok-nat);
+}
+.mc-tok-punct {
+  color: var(--tok-punct);
+}
+.mc-tok-sym {
+  color: var(--tok-ident);
+  font-weight: 500;
 }
 /* WHAT A CLIF OR ASM VIEW'S LISTING SAYS WHILE IT HAS NONE, at the top of its body: words, so in the page's face. */
 .clif-notice,

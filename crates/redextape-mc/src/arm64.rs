@@ -17,7 +17,11 @@ use redextape_native::CodeReloc;
 
 use crate::{Decoded, Unplaced, data_text, is_data};
 
-pub(crate) fn decode(bytes: &[u8], relocs: &[CodeReloc]) -> Result<Vec<(u32, Decoded)>, Unplaced> {
+pub(crate) fn decode<'a>(
+    bytes: &[u8],
+    relocs: &[CodeReloc],
+    symbol_name: impl Fn(u32) -> Option<&'a str>,
+) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     let decoder = InstDecoder::default();
     let mut out = Vec::new();
     let mut at = 0usize;
@@ -40,7 +44,15 @@ pub(crate) fn decode(bytes: &[u8], relocs: &[CodeReloc]) -> Result<Vec<(u32, Dec
                 if let Some(why) = unplaced(&inst, offset, relocs) {
                     return Err(Unplaced { offset, why });
                 }
-                absolute_branches(&inst.to_string(), offset)
+                if inst.opcode == Opcode::BL
+                    && let Some(reloc) =
+                        relocs.iter().find(|r| !is_data(r) && r.offset >= offset && r.offset < offset + 4)
+                    && let Some(sym) = symbol_name(reloc.callee)
+                {
+                    format!("bl {sym}")
+                } else {
+                    absolute_branches(&inst.to_string(), offset)
+                }
             }
             (Err(_), Ok(whole)) => format!(".inst 0x{:08x}", u32::from_le_bytes(whole)),
             (_, Err(_)) => data_text(".byte", word),
@@ -86,7 +98,7 @@ fn absolute_branches(text: &str, offset: u32) -> String {
         });
         if let (Some(s @ ('+' | '-')), Some((Ok(delta), n))) = (sign, parsed) {
             let target = if s == '+' { i64::from(offset) + delta } else { i64::from(offset) - delta };
-            let _ = write!(out, "0x{target:x}");
+            let _ = write!(out, "0x{target:04x}");
             rest = &tail[1 + 2 + n..];
         } else {
             out.push('$');
@@ -108,7 +120,7 @@ mod tests {
     /// and reason of its refusal.
     fn read(words: &[u32], relocs: &[CodeReloc]) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        decode(&bytes, relocs)
+        decode(&bytes, relocs, |_| None)
             .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
             .map_err(|u| (u.offset, u.why))
     }
@@ -124,7 +136,28 @@ mod tests {
         let relocs = [CodeReloc { offset: 8, callee: 3, absolute: true }];
         let rows = read(&[0x5800_0050, B_OVER, 0, 0, 0xd63f_0200], &relocs).unwrap();
         let texts: Vec<&str> = rows.iter().map(|(_, t)| t.as_str()).collect();
-        assert_eq!(texts, ["ldr x16, 0x8", "b 0x10", ".8byte 0x0", "blr x16"]);
+        assert_eq!(texts, ["ldr x16, 0x0008", "b 0x0010", ".8byte 0x0", "blr x16"]);
+    }
+
+    #[test]
+    fn direct_bl_resolves_symbol_and_branches_pad_to_four_hex_digits() {
+        let words = [
+            0x9400_0000, // 0x00: bl (reloc -> sum_to.0)
+            0x9400_0000, // 0x04: bl (no reloc -> 0x0004)
+            0x5400_0041, // 0x08: b.ne $+0x8 -> 0x0010
+            0x9400_0000, // 0x0c: bl (data reloc in span ignored -> 0x000c)
+            0x9400_0000, // 0x10: bl (unknown symbol -> 0x0010)
+            RET,         // 0x14: ret
+        ];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let relocs = [
+            CodeReloc { offset: 0, callee: 12, absolute: false },
+            CodeReloc { offset: 0x0d, callee: 12, absolute: true },
+            CodeReloc { offset: 0x10, callee: 99, absolute: false },
+        ];
+        let rows = decode(&bytes, &relocs, |id| (id == 12).then_some("sum_to.0")).unwrap();
+        let texts: Vec<&str> = rows.iter().map(|(_, d)| d.text.as_str()).collect();
+        assert_eq!(texts, ["bl sum_to.0", "bl 0x0004", "b.ne 0x0010", "bl 0x000c", "bl 0x0010", "ret"]);
     }
 
     /// A float constant read with a literal load from beside the code, which no relocation marks: its two words of
@@ -166,14 +199,17 @@ mod tests {
     /// The refused word's four bytes differ, so a word read in the wrong byte order reads as another word.
     #[test]
     fn a_word_no_decoder_reads_is_one_inst_and_a_short_tail_is_bytes() {
-        let texts: Vec<String> =
-            decode(&[0xef, 0xbe, 0xad, 0xde, 0x1f, 0x20], &[]).unwrap().into_iter().map(|(_, d)| d.text).collect();
+        let texts: Vec<String> = decode(&[0xef, 0xbe, 0xad, 0xde, 0x1f, 0x20], &[], |_| None)
+            .unwrap()
+            .into_iter()
+            .map(|(_, d)| d.text)
+            .collect();
         assert_eq!(texts, [".inst 0xdeadbeef", ".byte 0x1f, 0x20"]);
     }
 
     /// A compiled function's code read with its own relocations, as `read` gives it.
     fn read_compiled(func: &MachineFunction) -> Result<Vec<(u32, String)>, (u32, &'static str)> {
-        decode(&func.bytes, &func.relocs)
+        decode(&func.bytes, &func.relocs, |_| None)
             .map(|rows| rows.into_iter().map(|(at, d)| (at, d.text)).collect())
             .map_err(|u| (u.offset, u.why))
     }

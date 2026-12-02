@@ -223,10 +223,12 @@ describe('asm view end-to-end in the app', () => {
       const idx = Number(before?.getAttribute('aria-rowindex')) - 1
 
       const mark = ear.heard.length
-      await userEvent.click(moreOf(asm()))
-      const menu = menuOf(moreOf(asm()))
-      const intel = menu.querySelector<HTMLButtonElement>('[role="radio"][data-value="intel"]') as HTMLButtonElement
-      const bytes = menu.querySelector<HTMLButtonElement>('button.asm-bytes') as HTMLButtonElement
+      const intel = asm().querySelector<HTMLButtonElement>(
+        '.asm-syntax-switch [role="radio"][data-value="intel"]',
+      ) as HTMLButtonElement
+      const att = asm().querySelector<HTMLButtonElement>(
+        '.asm-syntax-switch [role="radio"][data-value="att"]',
+      ) as HTMLButtonElement
 
       await userEvent.click(intel)
       await until(
@@ -234,12 +236,15 @@ describe('asm view end-to-end in the app', () => {
         'Intel syntax removes % register sigils in place',
       )
 
+      await userEvent.click(moreOf(asm()))
+      const menu = menuOf(moreOf(asm()))
+      const bytes = menu.querySelector<HTMLButtonElement>('button.asm-bytes') as HTMLButtonElement
       await userEvent.click(bytes)
       await until(() => asm().querySelector('.asm-row .mc-bytes') !== null, 'machine code bytes shown in rows')
       await userEvent.click(bytes)
       await until(() => asm().querySelector('.asm-row .mc-bytes') === null, 'machine code bytes hidden')
+      moreOf(asm()).click()
 
-      const att = menu.querySelector<HTMLButtonElement>('[role="radio"][data-value="att"]') as HTMLButtonElement
       await userEvent.click(att)
       await frames()
 

@@ -31,7 +31,7 @@ import {
 } from './machine-panels'
 import { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
-import { type McRows, mcFunctionLine, mcLine, mcOffset, mcRows } from './mc-view'
+import { asmTokens, type McRows, mcFunctionLine, mcLine, mcListingMetrics, mcOffset, mcRows } from './mc-view'
 import type { PaneEvents } from './pane-chrome'
 import { PanelStack, type Shares } from './panel-stack'
 import { type ClifLoad, knownListing, knownTarget, MC_TARGETS } from './protocol'
@@ -79,7 +79,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   #emitterGroup: ReturnType<typeof radioGroup>
   #targetGroup: ReturnType<typeof radioGroup>
   #listingGroup: ReturnType<typeof radioGroup>
-  #syntaxGroup: { readonly sync: () => void }
+  #syntaxGroup: ReturnType<typeof radioGroup>
   #notice: HTMLElement
   #said: string | null = null
 
@@ -162,18 +162,6 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     pickers.append(this.#emitterGroup.el, this.#targetGroup.el, this.#listingGroup.el)
     this.header.actions.prepend(pickers)
 
-    this.#syntaxGroup = this.menu.addGroup(
-      {
-        label: 'syntax',
-        choices: [
-          { value: 'att', label: 'AT&T', hint: () => 'as Cranelift prints its own code' },
-          { value: 'intel', label: 'Intel', hint: () => 'destination first, no sigils' },
-        ],
-        current: () => asmDisplay(this.#display).syntax,
-        pick: (v) => this.#setDisplay({ syntax: v === 'intel' ? 'intel' : 'att' }),
-      },
-      () => this.#config.target === 'x86-64',
-    )
     this.menu.addCheck('asm-bytes', 'machine code bytes', {
       on: () => asmDisplay(this.#display).bytes,
       set: (show) => this.#setDisplay({ bytes: show }),
@@ -208,6 +196,24 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
       },
       onDrawn: () => this.#syncNoticeHidden(),
     })
+
+    // Syntax choice sits on the listing panel header (matching TM's diagram panel header switches) and disables on
+    // arm64 with a reason rather than jumping layout.
+    this.#syntaxGroup = radioGroup(
+      {
+        label: 'syntax',
+        choices: [
+          { value: 'att', label: 'AT&T', hint: () => 'as Cranelift prints its own code' },
+          { value: 'intel', label: 'Intel', hint: () => 'destination first, no sigils' },
+        ],
+        current: () => asmDisplay(this.#display).syntax,
+        pick: (v) => this.#setDisplay({ syntax: v === 'intel' ? 'intel' : 'att' }),
+        disabled: () => (this.#config.target !== 'x86-64' ? 'arm64 has one syntax' : null),
+      },
+      'clif-listing-choice',
+    )
+    this.#syntaxGroup.el.className = 'clif-switch asm-syntax-switch'
+    this.#listing.panel.actions.append(this.#syntaxGroup.el)
 
     this.#values = valuesPanel(
       {
@@ -294,7 +300,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
             return { listing: program.listing, rows, ordinalOfRow }
           })()
         : null
-    this.#updateBytesRoom()
+    this.#updateListingMetrics()
     this.#stack.panel.body.style.setProperty('--ret-room', this.#shown === null ? '0' : '4ch')
     this.#listing.setSource(this.#shown?.rows.source ?? null)
     this.#heap.forget()
@@ -348,7 +354,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
 
   #setDisplay(change: Partial<AsmDisplay>): void {
     this.#display = { ...this.#display, ...change }
-    this.#updateBytesRoom()
+    this.#updateListingMetrics()
     this.#syncFocus()
     this.#syntaxGroup.sync()
     this.#on.asmDisplay?.(this.#display)
@@ -359,11 +365,23 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     this.#listing.setFocus(asmDisplay(this.#display).focus ? this.#ordinalsOf(this.#focusPcs) : [])
   }
 
-  #updateBytesRoom(): void {
-    const showBytes = asmDisplay(this.#display).bytes
-    const widest = showBytes ? Math.max(0, ...(this.#shown?.listing.rows.map((r) => r.bytes.length / 2) ?? [])) : 0
-    if (widest > 0) this.#listing.panel.body.style.setProperty('--mc-bytes', `${3 * widest - 1}ch`)
-    else this.#listing.panel.body.style.removeProperty('--mc-bytes')
+  #updateListingMetrics(): void {
+    const style = this.#listing.panel.body.style
+    const shown = this.#shown
+    if (shown === null) {
+      style.removeProperty('--mc-pc')
+      style.removeProperty('--mc-bytes')
+      style.removeProperty('--mc-mnemonic')
+      style.removeProperty('--mc-instr')
+      return
+    }
+    const { syntax, bytes } = asmDisplay(this.#display)
+    const metrics = mcListingMetrics(shown.listing, syntax)
+    style.setProperty('--mc-pc', `${metrics.pcCh}ch`)
+    if (bytes && metrics.bytesCh > 0) style.setProperty('--mc-bytes', `${metrics.bytesCh}ch`)
+    else style.removeProperty('--mc-bytes')
+    style.setProperty('--mc-mnemonic', `${metrics.mnemonicCh}ch`)
+    style.setProperty('--mc-instr', `${metrics.instrCh}ch`)
   }
 
   #draw(): void {
@@ -508,8 +526,9 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   }
 
   #fillInstr(ordinal: number, cell: HTMLElement, row: HTMLElement): void {
+    const shown = this.#shown
     const r = this.#instRow(ordinal)
-    if (r === undefined) return
+    if (shown === null || r === undefined) return
     const { syntax, bytes } = asmDisplay(this.#display)
     const line = mcLine(r, syntax, bytes)
     const part = (className: string, text: string): HTMLElement => {
@@ -520,7 +539,23 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     }
     cell.append(part('mc-offset', line.offset), part('rxm-pc', line.pc))
     if (bytes) cell.append(part('mc-bytes', line.bytes))
-    cell.append(line.text)
+
+    const instr = document.createElement('span')
+    instr.className = 'mc-instr'
+    const mnemonic = document.createElement('b')
+    mnemonic.className = 'mc-mnemonic'
+    mnemonic.textContent = line.mnemonic
+    instr.append(mnemonic)
+    if (line.operands !== '') {
+      const operands = document.createElement('span')
+      operands.className = 'mc-operands'
+      for (const tok of asmTokens(line.operands, shown.listing.target, syntax)) {
+        operands.append(tok.kind === 'plain' ? tok.text : part(`mc-tok-${tok.kind}`, tok.text))
+      }
+      instr.append(' ', operands)
+    }
+    cell.append(instr)
+
     if (line.callee !== '') cell.append(part('mc-callee', line.callee))
     if (r.pc === null) row.dataset.unmapped = ''
   }

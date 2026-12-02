@@ -109,6 +109,8 @@ fn every_byte_of_the_corpus_decodes_and_no_zeros_read_as_code() {
 
 #[test]
 fn every_relocation_is_named_on_its_row_and_every_direct_call_has_one() {
+    let mut indirect_calls = std::collections::BTreeMap::new();
+    let mut direct_calls = std::collections::BTreeMap::new();
     each(|key, prog, target, listing, rows| {
         let funcs = machine_code(prog, listing, target.triple()).unwrap();
         for (k, func) in funcs.iter().enumerate() {
@@ -132,8 +134,15 @@ fn every_relocation_is_named_on_its_row_and_every_direct_call_has_one() {
         for row in &rows.rows {
             let call = row.text.starts_with("callq ") || row.text.starts_with("bl ") || row.text.starts_with("blr ");
             assert!(!call || row.callee.is_some(), "{key} {target:?}: {} names nothing", row.text);
+            if row.text.starts_with("callq *%") || row.text.starts_with("blr ") {
+                *indirect_calls.entry(target.name()).or_insert(0usize) += 1;
+            } else if call {
+                *direct_calls.entry(target.name()).or_insert(0usize) += 1;
+            }
         }
     });
+    assert_eq!(indirect_calls.len(), TARGETS.len(), "missing indirect calls for a target: {indirect_calls:?}");
+    assert_eq!(direct_calls.len(), TARGETS.len(), "missing direct calls for a target: {direct_calls:?}");
 }
 
 #[test]
@@ -245,4 +254,54 @@ fn machine_executable_matches_machine_listing_and_exposes_raw_bytes_and_relocs()
     assert_eq!(main_callees, [(8, true), (12, false), (9, true)]);
     let sum_callees: Vec<(u32, bool)> = exec.functions[1].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
     assert_eq!(sum_callees, [(7, true)]);
+}
+
+#[cfg(feature = "x86")]
+#[test]
+fn sum_to_x86_disassembly_uses_clean_symbols_hex_and_rip_relative() {
+    let src = include_str!("../../../web/src/examples/sum-to.rxt");
+    let ast = redextape_core::parser::parse(src).0.unwrap();
+    let prog = redextape_core::tm::lower_program(&redextape_core::desugar::desugar(&ast)).unwrap();
+    let listed = machine_listing(&prog, Listing::AsBuilt, Target::X86_64).unwrap();
+    let insts: Vec<(&str, &str, Option<&str>)> = listed
+        .rows
+        .iter()
+        .filter(|r| r.kind == McRowKind::Inst)
+        .map(|r| (r.text.as_str(), r.intel.as_deref().unwrap(), r.callee.as_deref()))
+        .collect();
+    for expected in [
+        ("movabsq $0x0, %rcx", "mov rcx, 0x0", Some("u0:8 rt_enter")),
+        ("callq *%rcx", "call rcx", Some("u0:8 rt_enter")),
+        ("jne 0x006e", "jne 0x006e", None),
+        ("callq sum_to.0", "call sum_to.0", Some("u0:12 sum_to.0")),
+        ("movq %r13, 0x8(%rsp)", "mov [rsp+0x8], r13", None),
+        ("cmovbq 0x00a8(%rip), %rax", "cmovb rax, [rip+0x00a8]", None),
+    ] {
+        assert!(insts.contains(&expected), "missing expected row {expected:?}");
+    }
+    assert!(insts.iter().all(|(_, intel, _)| !intel.contains("short ")));
+}
+
+#[cfg(feature = "arm64")]
+#[test]
+fn sum_to_arm64_disassembly_uses_clean_symbols_and_padded_targets() {
+    let src = include_str!("../../../web/src/examples/sum-to.rxt");
+    let ast = redextape_core::parser::parse(src).0.unwrap();
+    let prog = redextape_core::tm::lower_program(&redextape_core::desugar::desugar(&ast)).unwrap();
+    let listed = machine_listing(&prog, Listing::AsBuilt, Target::Arm64).unwrap();
+    let insts: Vec<(&str, Option<&str>)> = listed
+        .rows
+        .iter()
+        .filter(|r| r.kind == McRowKind::Inst)
+        .map(|r| (r.text.as_str(), r.callee.as_deref()))
+        .collect();
+    for expected in [
+        ("ldr x11, 0x001c", None),
+        (".8byte 0x0", Some("u0:8 rt_enter")),
+        ("blr x11", Some("u0:8 rt_enter")),
+        ("bl sum_to.0", Some("u0:12 sum_to.0")),
+        ("cbnz x0, 0x0068", None),
+    ] {
+        assert!(insts.contains(&expected), "missing expected row {expected:?}");
+    }
 }

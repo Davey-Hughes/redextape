@@ -23,18 +23,29 @@ import { controlState, frames, hearLoops, menuOf, moreOf, paneEvents } from './h
 const CONTROLS = controlState(true, 'step 2 of 10')
 
 const listings = {} as Record<McTarget, McListing>
+let sumToX86: McListing
+let sumToArm64: McListing
 
 beforeAll(async () => {
   await page.viewport(1280, 1000)
   await init()
   await initX86()
   await initArm64()
-  const fact = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-  const { session } = compile(fact, EXAMPLE_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
-  if (session === null) throw new Error('fact.rxt compiled to no session')
-  listings['x86-64'] = x86Code(session.clifInput(), 'as-built') as McListing
-  listings.arm64 = arm64Code(session.clifInput(), 'as-built') as McListing
-  session.free()
+  const compileMc = (id: string) => {
+    const text = EXAMPLES.find((e) => e.id === id)?.text ?? ''
+    const { session } = compile(text, EXAMPLE_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
+    if (session === null) throw new Error(`${id}.rxt compiled to no session`)
+    const x86 = x86Code(session.clifInput(), 'as-built') as McListing
+    const arm64 = arm64Code(session.clifInput(), 'as-built') as McListing
+    session.free()
+    return { x86, arm64 }
+  }
+  const fact = compileMc('fact')
+  listings['x86-64'] = fact.x86
+  listings.arm64 = fact.arm64
+  const sumTo = compileMc('sum-to')
+  sumToX86 = sumTo.x86
+  sumToArm64 = sumTo.arm64
 })
 
 hearLoops(() => {
@@ -189,7 +200,7 @@ describe('AsmPane header pickers and menu', () => {
     expect(onAsmConfig).not.toHaveBeenCalled()
   })
 
-  it('shows AT&T / Intel syntax and machine code bytes in the ⋯ menu, hides syntax on arm64, and updates rows in place', async () => {
+  it('shows AT&T / Intel syntax on the listing header, disables it on arm64, and toggles ⋯ checks in place', async () => {
     const { host, pane, onAsmConfig, onAsmDisplay } = mount()
     const instWithIntel = listings['x86-64'].rows.find(
       (r, idx) => r.kind === 'Inst' && r.intel !== null && r.intel !== r.text && idx < 15,
@@ -201,15 +212,31 @@ describe('AsmPane header pickers and menu', () => {
     expect(rowText()).toContain(instWithIntel?.text)
     expect(host.querySelector('.mc-bytes')).toBeNull()
 
+    const listingHeader = host.querySelector<HTMLElement>('.panel[data-panel="listing"] > .panel-header') as HTMLElement
+    const intel = listingHeader.querySelector<HTMLButtonElement>(
+      '.asm-syntax-switch [role="radio"][data-value="intel"]',
+    ) as HTMLButtonElement
+    const att = listingHeader.querySelector<HTMLButtonElement>(
+      '.asm-syntax-switch [role="radio"][data-value="att"]',
+    ) as HTMLButtonElement
+
+    expect(att.getAttribute('aria-checked')).toBe('true')
+    expect(att.disabled).toBe(false)
+    expect(intel.disabled).toBe(false)
+
+    await userEvent.click(intel)
+    expect(intel.getAttribute('aria-checked')).toBe('true')
+    expect(rowText()).toContain(instWithIntel?.intel)
+    expect(onAsmDisplay).toHaveBeenCalledWith({ syntax: 'intel' })
+    expect(onAsmConfig).not.toHaveBeenCalled()
+
     await userEvent.click(moreOf(host))
     const menu = menuOf(moreOf(host))
-    const intel = menu.querySelector<HTMLButtonElement>('[role="radio"][data-value="intel"]') as HTMLButtonElement
-    const att = menu.querySelector<HTMLButtonElement>('[role="radio"][data-value="att"]') as HTMLButtonElement
+    expect(menu.querySelector('[role="radio"][data-value="intel"]')).toBeNull()
     const bytes = menu.querySelector<HTMLButtonElement>('button.asm-bytes') as HTMLButtonElement
     const focus = menu.querySelector<HTMLButtonElement>('button.asm-focus') as HTMLButtonElement
     const ripChange = menu.querySelector<HTMLButtonElement>('button.asm-rip-change') as HTMLButtonElement
 
-    expect(att.getAttribute('aria-checked')).toBe('true')
     expect(bytes.getAttribute('aria-checked')).toBe('false')
     expect(focus.getAttribute('aria-checked')).toBe('false')
     expect(ripChange.getAttribute('aria-checked')).toBe('false')
@@ -224,12 +251,6 @@ describe('AsmPane header pickers and menu', () => {
       expect(shadow).toBe('none')
       offWeights.set(toggle, weight)
     }
-
-    await userEvent.click(intel)
-    expect(intel.getAttribute('aria-checked')).toBe('true')
-    expect(rowText()).toContain(instWithIntel?.intel)
-    expect(onAsmDisplay).toHaveBeenCalledWith({ syntax: 'intel' })
-    expect(onAsmConfig).not.toHaveBeenCalled()
 
     await userEvent.click(bytes)
     expect(bytes.getAttribute('aria-checked')).toBe('true')
@@ -254,7 +275,10 @@ describe('AsmPane header pickers and menu', () => {
     expect(onAsmConfig).not.toHaveBeenCalled()
 
     pane.setConfig({ emitter: 'clif', target: 'arm64', listing: 'as-built' })
-    expect(menu.querySelector('[role="radio"][data-value="intel"]')).toBeNull()
+    expect(att.disabled).toBe(true)
+    expect(intel.disabled).toBe(true)
+    expect(att.title).toBe('arm64 has one syntax')
+    expect(intel.title).toBe('arm64 has one syntax')
     expect(menu.querySelector('button.asm-bytes')).not.toBeNull()
     expect(menu.querySelector('button.asm-focus')).not.toBeNull()
     expect(menu.querySelector('button.asm-rip-change')).not.toBeNull()
@@ -576,5 +600,207 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(listingPanel(host).dataset.open).toBe('true')
     expect(errNotice.hidden).toBe(false)
     expect(getComputedStyle(errNotice).display).not.toBe('none')
+  })
+})
+
+describe('AsmPane column alignment and syntax colouring', () => {
+  const instRows = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.asm-row:not(.is-label)')]
+
+  const operandLeftOf = (rows: readonly HTMLElement[], mnemonic: string): number => {
+    const row = rows.find((r) => r.querySelector('.mc-mnemonic')?.textContent === mnemonic)
+    expect(row, `drawn row for mnemonic ${mnemonic}`).toBeDefined()
+    const ops = row?.querySelector<HTMLElement>('.mc-operands')
+    expect(ops, `operands element for ${mnemonic}`).not.toBeNull()
+    return (ops as HTMLElement).getBoundingClientRect().left
+  }
+
+  const calleeLeftOf = (rows: readonly HTMLElement[], instrText: string): number => {
+    const row = rows.find((r) => r.querySelector('.mc-instr')?.textContent === instrText)
+    expect(row, `drawn row for ${instrText}`).toBeDefined()
+    const callee = row?.querySelector<HTMLElement>('.mc-callee')
+    expect(callee, `callee comment for ${instrText}`).not.toBeNull()
+    return (callee as HTMLElement).getBoundingClientRect().left
+  }
+
+  it('aligns .mc-operands and .mc-callee columns vertically on sum-to.rxt across AT&T, Intel, and bytes toggle', async () => {
+    const { host } = mount({
+      program: { kind: 'listing', listing: sumToX86, config: DEFAULT_ASM_CONFIG, executable: true },
+    })
+    await frames()
+
+    const attRows = instRows(host)
+    const attOperandLefts = ['movl', 'movabsq', 'movq', 'callq'].map((m) => operandLeftOf(attRows, m))
+    for (const left of attOperandLefts) expect(Math.abs(left - (attOperandLefts[0] as number))).toBeLessThanOrEqual(0.5)
+
+    const attCalleeLefts = ['movabsq $0x0, %rcx', 'callq *%rcx', 'callq sum_to.0'].map((t) => calleeLeftOf(attRows, t))
+    for (const left of attCalleeLefts) expect(Math.abs(left - (attCalleeLefts[0] as number))).toBeLessThanOrEqual(0.5)
+
+    // Widest instruction in sum-to.rxt (`cmovbq 0x00a8(%rip), %rax`, 27ch including `' '` separator) shares the exact
+    // `.mc-instr` right edge as shorter instructions (`movabsq $0x0, %rcx`).
+    const movabsInstr = attRows
+      .find((r) => r.querySelector('.mc-instr')?.textContent === 'movabsq $0x0, %rcx')
+      ?.querySelector<HTMLElement>('.mc-instr')
+    expect(movabsInstr).toBeDefined()
+    const movabsRight = (movabsInstr as HTMLElement).getBoundingClientRect().right
+    const cmovRowIdx = sumToX86.rows.findIndex(
+      (r) => r.kind === 'Inst' && /^cmovbq 0x[0-9a-f]{4}\(%rip\), %rax$/.test(r.text),
+    )
+    expect(cmovRowIdx).toBeGreaterThanOrEqual(0)
+    listingBox(host).scrollTop = cmovRowIdx * 24
+    listingBox(host).dispatchEvent(new Event('scroll'))
+    await frames()
+    const cmovInstr = host.querySelector<HTMLElement>(`.asm-row[aria-rowindex="${cmovRowIdx + 1}"] .mc-instr`)
+    expect(cmovInstr).not.toBeNull()
+    expect(Math.abs((cmovInstr as HTMLElement).getBoundingClientRect().right - movabsRight)).toBeLessThanOrEqual(0.5)
+    listingBox(host).scrollTop = 0
+    listingBox(host).dispatchEvent(new Event('scroll'))
+    await frames()
+
+    await userEvent.click(
+      host.querySelector<HTMLButtonElement>(
+        '.asm-syntax-switch [role="radio"][data-value="intel"]',
+      ) as HTMLButtonElement,
+    )
+    await userEvent.click(moreOf(host))
+    const menu = menuOf(moreOf(host))
+    await userEvent.click(menu.querySelector<HTMLButtonElement>('button.asm-bytes') as HTMLButtonElement)
+    await frames()
+
+    const intelRows = instRows(host)
+    const intelOperandLefts = ['mov', 'sub', 'test', 'call'].map((m) => operandLeftOf(intelRows, m))
+    for (const left of intelOperandLefts) {
+      expect(Math.abs(left - (intelOperandLefts[0] as number))).toBeLessThanOrEqual(0.5)
+    }
+
+    const intelCalleeLefts = ['mov rcx, 0x0', 'call rcx', 'call sum_to.0'].map((t) => calleeLeftOf(intelRows, t))
+    for (const left of intelCalleeLefts) {
+      expect(Math.abs(left - (intelCalleeLefts[0] as number))).toBeLessThanOrEqual(0.5)
+    }
+  })
+
+  it('colours syntax tokens with palette variables and preserves clean instruction textContent', async () => {
+    const { host, pane } = mount({
+      program: { kind: 'listing', listing: sumToX86, config: DEFAULT_ASM_CONFIG, executable: true },
+    })
+    await frames()
+
+    const box = listingBox(host)
+    const movlRow = instRows(host).find((r) => r.querySelector('.mc-instr')?.textContent === 'movl $0x5, %r12d')
+    expect(movlRow).toBeDefined()
+    expect(movlRow?.querySelector('.asm-cell')?.textContent).toContain('movl $0x5, %r12d')
+
+    const callSymRow = instRows(host).find((r) => r.querySelector('.mc-instr')?.textContent === 'callq sum_to.0')
+    expect(callSymRow).toBeDefined()
+    expect(callSymRow?.querySelector('.asm-cell')?.textContent).toContain('callq sum_to.0')
+
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--tok-ident)'
+    box.append(probe)
+    const tokIdent = getComputedStyle(probe).color
+    probe.remove()
+
+    const cellEl = movlRow?.querySelector<HTMLElement>('.asm-cell') as HTMLElement
+    const plainFg = getComputedStyle(cellEl).color
+
+    const mnem = movlRow?.querySelector<HTMLElement>('.mc-mnemonic') as HTMLElement
+    const reg = movlRow?.querySelector<HTMLElement>('.mc-tok-reg') as HTMLElement
+    const imm = movlRow?.querySelector<HTMLElement>('.mc-tok-imm') as HTMLElement
+    const punct = movlRow?.querySelector<HTMLElement>('.mc-tok-punct') as HTMLElement
+    const sym = callSymRow?.querySelector<HTMLElement>('.mc-tok-sym') as HTMLElement
+
+    expect(mnem).not.toBeNull()
+    expect(reg).not.toBeNull()
+    expect(imm).not.toBeNull()
+    expect(punct).not.toBeNull()
+    expect(sym).not.toBeNull()
+
+    expect(getComputedStyle(mnem).color).not.toBe(plainFg)
+    expect(Number(getComputedStyle(mnem).fontWeight)).toBeGreaterThanOrEqual(600)
+    expect(getComputedStyle(reg).color).not.toBe(plainFg)
+    expect(getComputedStyle(imm).color).not.toBe(plainFg)
+    expect(getComputedStyle(punct).color).not.toBe(plainFg)
+    expect(getComputedStyle(sym).color).toBe(tokIdent)
+    expect(getComputedStyle(sym).fontWeight).toBe('500')
+    expect(new Set([mnem, reg, imm].map((el) => getComputedStyle(el).color)).size).toBe(3)
+
+    // Verify arm64 renders aligned operands and syntax token classes too.
+    pane.setConfig({ ...DEFAULT_ASM_CONFIG, target: 'arm64' })
+    pane.setProgram({
+      kind: 'listing',
+      listing: sumToArm64,
+      config: { ...DEFAULT_ASM_CONFIG, target: 'arm64' },
+      executable: false,
+    })
+    await frames()
+
+    const armRows = instRows(host)
+    const armOperandLefts = ['stp', 'mov', 'bl'].map((m) => operandLeftOf(armRows, m))
+    for (const left of armOperandLefts) expect(Math.abs(left - (armOperandLefts[0] as number))).toBeLessThanOrEqual(0.5)
+    expect(host.querySelector('.asm-row .mc-tok-reg')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-tok-imm')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-tok-punct')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-tok-sym')?.textContent).toBe('sum_to.0')
+  })
+
+  it('keeps a trailing gap after .rxm-pc when pc >= 100 with bytes off and on', async () => {
+    const listingForPc = (pc: number): McListing => ({
+      target: 'x86-64',
+      functions: [{ name: 'u0:0', label: '$main', size: 1, first_row: 0 }],
+      rows: [
+        { kind: 'Function', function: 0, offset: 0, bytes: '', pc: null, text: '', intel: null, callee: null },
+        { kind: 'Inst', function: 0, offset: 0, bytes: 'c3', pc, text: 'retq', intel: 'ret', callee: null },
+      ],
+    })
+    const assertPcGap = (host: HTMLElement, nextSelector: '.mc-instr' | '.mc-bytes', expectedPc: string) => {
+      const row = instRows(host)[0] as HTMLElement
+      const pcEl = row.querySelector<HTMLElement>('.rxm-pc') as HTMLElement
+      const nextEl = row.querySelector<HTMLElement>(nextSelector) as HTMLElement
+      expect(pcEl.textContent).toBe(expectedPc)
+      const textRange = document.createRange()
+      textRange.selectNodeContents(pcEl)
+      const textEnd = textRange.getBoundingClientRect().right
+      const pcRect = pcEl.getBoundingClientRect()
+      const nextRect = nextEl.getBoundingClientRect()
+      expect(pcRect.right).toBeGreaterThan(textEnd + 1)
+      expect(nextRect.left).toBeGreaterThanOrEqual(pcRect.right - 0.5)
+      expect(nextRect.left).toBeGreaterThan(textEnd + 1)
+    }
+
+    const { host, pane } = mount({
+      program: { kind: 'listing', listing: listingForPc(100), config: DEFAULT_ASM_CONFIG, executable: true },
+    })
+    await frames()
+    assertPcGap(host, '.mc-instr', 'pc100')
+
+    await userEvent.click(moreOf(host))
+    await userEvent.click(
+      menuOf(moreOf(host)).querySelector<HTMLButtonElement>('button.asm-bytes') as HTMLButtonElement,
+    )
+    await frames()
+    assertPcGap(host, '.mc-bytes', 'pc100')
+
+    pane.setProgram({ kind: 'listing', listing: listingForPc(1000), config: DEFAULT_ASM_CONFIG, executable: true })
+    await frames()
+    assertPcGap(host, '.mc-bytes', 'pc1000')
+  })
+
+  it('adds extra gutter spacing after .rxm-pc on wide panes and collapses it on compact panes', async () => {
+    const { host } = mount({
+      program: { kind: 'listing', listing: sumToX86, config: DEFAULT_ASM_CONFIG, executable: true },
+    })
+    const gapAt = async (widthPx: number): Promise<number> => {
+      host.style.width = `${widthPx}px`
+      await frames()
+      const pcEl = instRows(host)[0]?.querySelector<HTMLElement>('.rxm-pc') as HTMLElement
+      return Number.parseFloat(getComputedStyle(pcEl).marginRight)
+    }
+
+    const wideGap = await gapAt(640)
+    const midGap = await gapAt(480)
+    const compactGap = await gapAt(360)
+
+    expect(wideGap).toBeGreaterThan(midGap)
+    expect(midGap).toBeGreaterThan(0)
+    expect(compactGap).toBe(0)
   })
 })

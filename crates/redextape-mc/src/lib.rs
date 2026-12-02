@@ -198,13 +198,8 @@ pub fn machine_listing(prog: &Program, listing: Listing, target: Target) -> Resu
 /// place: the first such function declines the whole listing, the functions before it included.
 pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) -> Result<McListing, LowerError> {
     let callee = |index: u32| -> String {
-        let index_us = index as usize;
-        if let Some(rt) = RtFn::ALL.get(index_us) {
-            format!("u0:{index} {}", rt.symbol())
-        } else {
-            let label = names.get(index_us - RtFn::ALL.len()).map_or("", String::as_str);
-            format!("u0:{index} {label}")
-        }
+        let name = symbol_name(names, index).unwrap_or("");
+        format!("u0:{index} {name}")
     };
     let mut out = McListing { target: target.into(), functions: Vec::new(), rows: Vec::new() };
     for (k, func) in funcs.iter().enumerate() {
@@ -220,7 +215,7 @@ pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) 
         });
         out.rows.push(label_row(McRowKind::Function, function));
         let mut loads = CalleeLoads::default();
-        let pieces = decode(target, func).map_err(|unplaced| decline(k, target, &unplaced))?;
+        let pieces = decode(target, func, names).map_err(|unplaced| decline(k, target, &unplaced))?;
         for (offset, piece) in pieces {
             let start = offset as usize;
             let end = (start + piece.len as usize).min(func.bytes.len());
@@ -246,7 +241,7 @@ pub(crate) fn list(funcs: &[MachineFunction], names: &[String], target: Target) 
     Ok(out)
 }
 
-/// A runtime call's address is a relocation the call does not hold: x86-64 loads it with `movabsq $0, %reg`
+/// A runtime call's address is a relocation the call does not hold: x86-64 loads it with `movabsq $0x0, %reg`
 /// and arm64 with `ldr xN` from an `.8byte` beside the code, and each then calls through the register. This
 /// follows the name from the load to the register's indirect call, so the call row names what it calls too.
 #[derive(Default)]
@@ -304,15 +299,25 @@ fn pc_at(func: &MachineFunction, offset: u32) -> Option<u32> {
     func.ranges.iter().find(|r| r.start <= offset && offset < r.end).map(|r| r.pc)
 }
 
+/// The short symbol name of module function `index`, or `None` when out of bounds or empty.
+fn symbol_name(names: &[String], index: u32) -> Option<&str> {
+    let i = index as usize;
+    let name = match RtFn::ALL.get(i) {
+        Some(rt) => rt.symbol(),
+        None => names.get(i - RtFn::ALL.len()).map_or("", String::as_str),
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// `func`'s code decoded from its first byte to its last, each piece with its offset, or where the target's reader
 /// cannot place its data.
 #[cfg_attr(not(any(feature = "x86", feature = "arm64")), allow(unused_variables))]
-fn decode(target: Target, func: &MachineFunction) -> Result<Vec<(u32, Decoded)>, Unplaced> {
+fn decode(target: Target, func: &MachineFunction, names: &[String]) -> Result<Vec<(u32, Decoded)>, Unplaced> {
     match target {
         #[cfg(feature = "x86")]
-        Target::X86_64 => x86::decode(&func.bytes),
+        Target::X86_64 => x86::decode(&func.bytes, &func.relocs, |index| symbol_name(names, index)),
         #[cfg(feature = "arm64")]
-        Target::Arm64 => arm64::decode(&func.bytes, &func.relocs),
+        Target::Arm64 => arm64::decode(&func.bytes, &func.relocs, |index| symbol_name(names, index)),
     }
 }
 
@@ -387,6 +392,92 @@ mod tests {
             decline_reason(&decline(1, Target::X86_64, &unplaced)),
             "u0:12's x86-64 code holds data the listing cannot place: at byte 0x2c, an indirect jump, as through a \
              jump table placed in the code"
+        );
+    }
+
+    #[cfg(feature = "x86")]
+    #[test]
+    fn callee_loads_attaches_callee_on_x86_indirect_and_direct_calls() {
+        use redextape_native::{CodeReloc, MachineFunction, RtFn};
+
+        let rt_enter = u32::try_from(RtFn::ALL.iter().position(|r| r.symbol() == "rt_enter").unwrap()).unwrap();
+        let sub_idx = u32::try_from(RtFn::ALL.len() + 1).unwrap();
+        let func = MachineFunction {
+            bytes: vec![
+                0x48, 0xb9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // movabsq $0x0, %rcx
+                0xff, 0xd1, // callq *%rcx
+                0xe8, 0x00, 0x00, 0x00, 0x00, // callq sum_to.0
+                0xc3, // retq
+            ],
+            ranges: Vec::new(),
+            relocs: vec![
+                CodeReloc { offset: 2, callee: rt_enter, absolute: true },
+                CodeReloc { offset: 13, callee: sub_idx, absolute: false },
+            ],
+        };
+        let listed = list(&[func], &["$main".into(), "sum_to.0".into()], Target::X86_64).unwrap();
+        let insts: Vec<(&str, Option<&str>)> = listed
+            .rows
+            .iter()
+            .filter(|r| r.kind == super::McRowKind::Inst)
+            .map(|r| (r.text.as_str(), r.callee.as_deref()))
+            .collect();
+        let rt_callee = format!("u0:{rt_enter} rt_enter");
+        let sub_callee = format!("u0:{sub_idx} sum_to.0");
+        assert_eq!(
+            insts,
+            [
+                ("movabsq $0x0, %rcx", Some(rt_callee.as_str())),
+                ("callq *%rcx", Some(rt_callee.as_str())),
+                ("callq sum_to.0", Some(sub_callee.as_str())),
+                ("retq", None),
+            ]
+        );
+    }
+
+    #[cfg(feature = "arm64")]
+    #[test]
+    fn callee_loads_attaches_callee_on_arm64_indirect_and_direct_calls() {
+        use redextape_native::{CodeReloc, MachineFunction, RtFn};
+
+        let rt_enter = u32::try_from(RtFn::ALL.iter().position(|r| r.symbol() == "rt_enter").unwrap()).unwrap();
+        let sub_idx = u32::try_from(RtFn::ALL.len() + 1).unwrap();
+        let words: [u32; 7] = [
+            0x5800_0050, // 0x00: ldr x16, 0x0008
+            0x1400_0003, // 0x04: b 0x0010
+            0,
+            0,           // 0x08: .8byte 0x0
+            0xd63f_0200, // 0x10: blr x16
+            0x9400_0000, // 0x14: bl sum_to.0
+            0xd65f_03c0, // 0x18: ret
+        ];
+        let func = MachineFunction {
+            bytes: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+            ranges: Vec::new(),
+            relocs: vec![
+                CodeReloc { offset: 8, callee: rt_enter, absolute: true },
+                CodeReloc { offset: 20, callee: sub_idx, absolute: false },
+            ],
+        };
+        let listed = list(&[func], &["$main".into(), "sum_to.0".into()], Target::Arm64).unwrap();
+        let insts: Vec<(&str, Option<&str>)> = listed
+            .rows
+            .iter()
+            .filter(|r| r.kind == super::McRowKind::Inst)
+            .map(|r| (r.text.as_str(), r.callee.as_deref()))
+            .collect();
+        let rt_callee = format!("u0:{rt_enter} rt_enter");
+        let sub_callee = format!("u0:{sub_idx} sum_to.0");
+        assert_eq!(
+            insts,
+            [
+                ("ldr x16, 0x0008", None),
+                ("b 0x0010", None),
+                (".8byte 0x0", Some(rt_callee.as_str())),
+                ("blr x16", Some(rt_callee.as_str())),
+                ("bl sum_to.0", Some(sub_callee.as_str())),
+                ("ret", None),
+            ]
         );
     }
 }

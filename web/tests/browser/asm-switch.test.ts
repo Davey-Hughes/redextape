@@ -281,7 +281,12 @@ describe('asm header pickers and target/listing switches', () => {
       expect(asm().querySelector<HTMLElement>('.rxm-machine')?.hidden).toBe(true)
       await until(() => !resultsText().includes('asm'), 'readout omits asm on arm64')
 
-      // ⋯ menu hides x86 AT&T | Intel syntax group while retaining bytes check.
+      // Listing header disables x86 AT&T | Intel syntax switch on arm64 while ⋯ menu retains bytes check.
+      const syntaxIntel = asm().querySelector<HTMLButtonElement>(
+        '.asm-syntax-switch [role="radio"][data-value="intel"]',
+      )
+      expect(syntaxIntel?.disabled).toBe(true)
+      expect(syntaxIntel?.title).toBe('arm64 has one syntax')
       await userEvent.click(moreOf(asm()))
       const menu = menuOf(moreOf(asm()))
       expect(menu.querySelector('[role="radio"][data-value="intel"]')).toBeNull()
@@ -313,6 +318,9 @@ describe('asm header pickers and target/listing switches', () => {
         'x86-64 restored cleanly',
       )
       expect(asm().querySelector('.asm-pane')?.hasAttribute('data-non-exec')).toBe(false)
+      expect(
+        asm().querySelector<HTMLButtonElement>('.asm-syntax-switch [role="radio"][data-value="intel"]')?.disabled,
+      ).toBe(false)
     },
     CASE_MS,
   )
