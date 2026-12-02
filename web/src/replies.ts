@@ -30,6 +30,7 @@ import {
   type LegState,
   type PaneView,
   resetLegs,
+  type SessionEntry,
   type SessionRegistry,
   startRun,
 } from './sessions'
@@ -108,6 +109,7 @@ export function createReplies(deps: {
     settled(): void
     absent(): void
     target(): McTarget
+    wanted?: () => boolean
   }
   /**
    * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
@@ -189,12 +191,14 @@ export function createReplies(deps: {
   /** `TELL`'s keys, so every leg `LegProgram` names; the cast restates them, for `LEGS`' reason (`legs.ts`). */
   const PROGRAM_LEGS = Object.keys(TELL) as (keyof LegProgram)[]
 
-  /** `setLegProgram` for every program leg, each given its program from `programs`, or `null` for none. */
+  /** `setLegProgram` for every program leg, each given its program from `programs`, or `null` for none, skipping `skip`. */
   const setLegPrograms = (
     session: SessionId,
     programs: { readonly [K in keyof LegProgram]: LegProgram[K] | null } | null,
+    skip?: ReadonlySet<keyof LegProgram>,
   ): void => {
     PROGRAM_LEGS.forEach(<K extends keyof LegProgram>(leg: K) => {
+      if (skip?.has(leg)) return
       setLegProgram(session, leg, programs === null ? null : programs[leg])
     })
   }
@@ -316,6 +320,7 @@ export function createReplies(deps: {
     const landing = hold?.landing
     if (landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
     const leg = sessions.legOf({ session, leg: legKey })
+    if (leg.gen !== gen) leg.playing = false
     leg.hist.clear()
     leg.done = null
     clear()
@@ -403,8 +408,14 @@ export function createReplies(deps: {
         clif?.settled()
         asm?.settled()
         return
-      case 'compiled':
-        resetLegs(legs, reply.statuses)
+      case 'compiled': {
+        const hold = recompileHoldLegs(
+          sessions.entryOf(session),
+          reply.statuses,
+          asm?.target(),
+          asm?.wanted === undefined || asm.wanted(),
+        )
+        resetLegs(legs, reply.statuses, '', hold)
         // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
         for (const leg of ['tm', 'rxm'] as const) {
           const l = legs[leg]
@@ -417,7 +428,7 @@ export function createReplies(deps: {
         for (const leg of LEGS) seedFirst(session, leg, reply.first[leg], reply.gen)
         if (reply.lambdaTree !== null) trees.seed(session, reply.gen, reply.lambdaTree)
         // THE ONE REPLY THAT CARRIES A MACHINE, RETAINED AS IT IS FANNED OUT.
-        setLegPrograms(session, reply.programs)
+        setLegPrograms(session, reply.programs, hold)
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration on
         // `docChanged`, which covers the ordinary typing path — but the `#encoding` picker's `change`
@@ -433,6 +444,7 @@ export function createReplies(deps: {
         clif?.settled()
         asm?.settled()
         return
+      }
       // RESOLVED THROUGH `legOf`, NOT READ OFF `legs` DIRECTLY, because a session's legs are optional and a reply
       // naming a leg its session does not have is a wiring bug rather than a state to render. `legOf`'s throw is the
       // one policy for that whole class — see its doc — and reusing it here is what keeps this file from inventing a
@@ -565,4 +577,39 @@ export function createReplies(deps: {
     }
   }
   return { onReply }
+}
+
+function recompileHoldLegs(
+  entry: SessionEntry,
+  statuses: Extract<RunReply, { kind: 'compiled' }>['statuses'],
+  asmTarget: McTarget | undefined,
+  asmWanted = true,
+): Set<'clif' | 'asm'> {
+  const hold = new Set<'clif' | 'asm'>()
+  const clifProg = entry.programs.clif
+  if (
+    entry.legs.clif !== undefined &&
+    statuses.clif.available &&
+    clifProg !== null &&
+    'listing' in clifProg &&
+    entry.legs.clif.hist.length > 0
+  ) {
+    hold.add('clif')
+  }
+  const asmProg = entry.programs.asm
+  if (entry.legs.asm !== undefined && asmProg !== null && asmProg.kind === 'listing') {
+    const holdExec =
+      asmProg.executable &&
+      statuses.asm.available &&
+      entry.legs.asm.hist.length > 0 &&
+      (asmTarget === undefined || asmTarget === asmProg.config.target)
+    const holdArm64 =
+      asmWanted &&
+      !asmProg.executable &&
+      asmProg.config.target === 'arm64' &&
+      statuses.rxm.available &&
+      asmTarget === asmProg.config.target
+    if (holdExec || holdArm64) hold.add('asm')
+  }
+  return hold
 }

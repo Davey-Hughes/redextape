@@ -15,7 +15,7 @@ import { type Lines, type ProgramResult, programRows, programSegments } from './
 import type { UnseenViews } from './replies'
 import { BINARY, lambdaEnded, RUN_ENDED, resultMarked } from './result-mark'
 import type { SessionId } from './session-client'
-import type { SessionRegistry } from './sessions'
+import { isLegHeld, type SessionRegistry } from './sessions'
 
 /**
  * ONE FRAME, PAINTED ONCE — the per-frame pass that runs on every recorded frame during playback.
@@ -148,14 +148,20 @@ export function createDraw(deps: {
     // editor's focus mark stays λ's, as Plan 5c's dual-focus design settled.
     const running: Record<LinkedLeg, { focus: Focus | null; link: Link | null }> = perLinkedLeg(
       <K extends LinkedLeg>(leg: K) => {
-        const active = panes.active(leg, watched)?.slot.resolve(sessions)
+        const slot = panes.active(leg, watched)?.slot
         const index = linkWiring.index
-        const frame = active?.hist.current
-        const focus =
-          linkWiring.linkable && index !== null && active !== undefined
-            ? runningFocus(index, sourceNodeOwner(frame === undefined ? null : LINKED[leg].focusNode(frame, index)))
-            : null
-        const link = focus !== null && index !== null ? index.linkFor(focus.node) : null
+        if (!linkWiring.linkable || index === null || slot === undefined) return { focus: null, link: null }
+        const active = slot.resolve(sessions)
+        // Held cross-generation frames still carry old-generation pcs that must not resolve in the new LinkIndex.
+        if (isLegHeld(active) && active.gen !== sessions.entryOf(slot.binding.session).client.gen) {
+          return { focus: null, link: null }
+        }
+        const frame = active.hist.current
+        const focus = runningFocus(
+          index,
+          sourceNodeOwner(frame === undefined ? null : LINKED[leg].focusNode(frame, index)),
+        )
+        const link = focus === null ? null : index.linkFor(focus.node)
         return { focus, link }
       },
     )

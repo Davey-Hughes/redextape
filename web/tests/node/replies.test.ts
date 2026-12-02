@@ -1,9 +1,11 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it, vi } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
+import { createDraw } from '../../src/draw'
 import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LEGS } from '../../src/legs'
+import { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
@@ -16,10 +18,10 @@ import {
   tmFrameBytes,
 } from '../../src/protocol'
 import { type ProgramResult, programRows } from '../../src/readout'
-import { createReplies } from '../../src/replies'
+import { createReplies, type UnseenViews } from '../../src/replies'
 import { SessionClient, type SessionId } from '../../src/session-client'
 import type { ClifHold, LegState, SessionEntry, SessionLegs } from '../../src/sessions'
-import { holdAsmLeg, holdClifLeg, PaneSlot, rewindLeg, SessionRegistry } from '../../src/sessions'
+import { holdAsmLeg, holdClifLeg, legControlState, PaneSlot, rewindLeg, SessionRegistry } from '../../src/sessions'
 import { LinkPositions } from '../../src/share-positions'
 import type {
   ClifListing,
@@ -129,6 +131,7 @@ function driver(
     asm?: NonNullable<Parameters<typeof createReplies>[0]['asm']>
     heads?: NonNullable<Parameters<typeof createReplies>[0]['heads']>
     panes?: PaneCollection
+    unseen?: UnseenViews
     /** For the `result` arm alone, which writes `results` and stores what `setProgram` takes. */
     results?: { readonly results: HTMLElement; readonly setProgram: (r: ProgramResult) => void }
   } = {},
@@ -153,11 +156,12 @@ function driver(
       opts.onDraw?.()
     },
     frame: opts.frame ?? ((cb: () => void) => cb()),
+    ...(opts.unseen === undefined ? {} : { unseen: opts.unseen }),
     ...(opts.clif === undefined ? {} : { clif: opts.clif }),
     ...(opts.asm === undefined ? {} : { asm: opts.asm }),
     ...(opts.heads === undefined ? {} : { heads: opts.heads }),
   })
-  return { replies, dispatched, indexed, drawn: () => drawn }
+  return { reg, replies, dispatched, indexed, drawn: () => drawn }
 }
 
 describe('a session retains its last compiled machine', () => {
@@ -353,10 +357,12 @@ describe('a CLIF leg held for a listing chosen', () => {
     expect(clif.hist.length, 'the frames the hold keeps').toBe(2)
     expect(clif.done, 'the end the hold keeps').toBe('ended')
     expect(drawn, 'no draw for the listing alone').toBe(0)
+    clif.playing = true
     replies.onReply(SOURCE, chunk(clif.epoch))
     expect(shown(entry), 'the listing chosen, with its chunk').toBe(CHOSEN)
     expect(clif.hist.length, "the chunk's frame alone").toBe(1)
     expect(clif.clifHold).toBeUndefined()
+    expect(clif.playing, 'same-generation listing switch keeps playing').toBe(true)
     expect(drawn).toBe(1)
   })
 
@@ -1137,5 +1143,605 @@ describe('asm replies and hold wiring', () => {
       ['program', null],
       ['load', 'failed', 'retry failed'],
     ])
+  })
+})
+
+describe('recompile hold for clif and asm', () => {
+  const X86_CFG = { emitter: 'clif', target: 'x86-64', listing: 'as-built' } as const
+  const ARM64_CFG = { emitter: 'clif', target: 'arm64', listing: 'as-built' } as const
+  const OLD_MC = { target: 'x86-64', functions: [], rows: [] } as never
+  const NEW_MC = { target: 'x86-64', functions: [], rows: [] } as never
+  const OLD_ARM64 = { target: 'arm64', functions: [], rows: [] } as never
+  const NEW_ARM64 = { target: 'arm64', functions: [], rows: [] } as never
+  const OLD_CLIF: ClifListing = { functions: [], rows: [] }
+  const NEW_CLIF: ClifListing = { functions: [], rows: [] }
+  const SAMPLE_ASM_FRAME = {
+    step: 0,
+    func: 0,
+    offset: 0,
+    next: 1,
+    followRow: 1,
+    pc: 0,
+    regs: {} as never,
+    flags: 0,
+    changedRegs: [],
+    depth: 0,
+    stack: [],
+    heap: { heap_len: 0, cells: [], box_len: 0, boxes: [], result: null },
+    rtNote: null,
+    returned: null,
+    fault: null,
+    error: null,
+  }
+
+  const fakePane = (setProgramCalls: unknown[]) => ({
+    render: () => {},
+    setBindings: () => {},
+    setLayoutControls: () => {},
+    setStepsShown: () => {},
+    setLink: () => {},
+    setFocus: () => {},
+    setResult: () => {},
+    setProgram: (p: unknown) => setProgramCalls.push(p),
+    setLoad: () => {},
+  })
+
+  it('holds clif listing and frames across compiled and swaps atomically on first frames(clif)', () => {
+    const entry = sourceEntry()
+    const clif = entry.legs.clif as LegState<ClifState>
+    clif.status = { available: true, reason: '' }
+    clif.gen = 1
+    clif.epoch = 2
+    clif.playing = true
+    clif.running = true
+    clif.runAfterHold = true
+    clif.done = 'ended'
+    clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
+    clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
+    entry.programs.clif = { listing: OLD_CLIF, level: 'as-built' }
+
+    const paneCalls: unknown[] = []
+    const panes = new PaneCollection()
+    const clifPane = fakePane(paneCalls)
+    panes.add({
+      id: 'clif-0',
+      kind: 'clif',
+      slot: new PaneSlot('clif', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: clifPane as never,
+    })
+    const unseen: UnseenViews = new WeakSet()
+    const stored: ProgramResult[] = []
+    const { replies, drawn } = driver(entry, {
+      panes,
+      unseen,
+      results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
+    })
+
+    const base = compiled(null, [])
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        clif: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+
+    expect(entry.programs.clif).toEqual({ listing: OLD_CLIF, level: 'as-built' })
+    expect(paneCalls).toEqual([])
+    expect(clif.hist.length).toBe(2)
+    expect(clif.done).toBe('ended')
+    expect(clif.status).toEqual({ available: true, reason: '' })
+    expect(clif.epoch).toBe(0)
+    expect(clif.playing).toBe(false)
+    expect(clif.running).toBe(false)
+    expect(clif.runAfterHold).toBeUndefined()
+    expect(clif.gen).toBe(1)
+    expect(clif.clifHold).toEqual({ rewinding: false })
+    expect(drawn()).toBe(1)
+
+    // New-generation result while held must not leak previous generation's clif part.
+    replies.onReply(SOURCE, {
+      kind: 'result',
+      gen: 2,
+      legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
+      pinned: false,
+    } as never)
+    expect(stored[0]?.kind === 'result' && stored[0].legs.clif).toBe(CLIF_ABSENT)
+
+    replies.onReply(SOURCE, {
+      kind: 'clif-listing',
+      gen: 2,
+      epoch: 0,
+      listing: NEW_CLIF,
+      level: 'as-built',
+      error: null,
+    })
+    expect(entry.programs.clif).toEqual({ listing: OLD_CLIF, level: 'as-built' })
+    expect(clif.clifHold?.landing).toEqual({
+      gen: 2,
+      epoch: 0,
+      compiled: { listing: NEW_CLIF, level: 'as-built' },
+    })
+    expect(drawn()).toBe(2)
+
+    clif.playing = true
+    const replacement = { ...FACT_95, step: 1 }
+    replies.onReply(SOURCE, {
+      kind: 'frames',
+      leg: 'clif',
+      gen: 2,
+      epoch: 0,
+      frames: [replacement],
+      done: null,
+    })
+    expect(clif.clifHold).toBeUndefined()
+    expect(clif.playing).toBe(false)
+    expect(clif.gen).toBe(2)
+    expect(clif.hist.length).toBe(1)
+    expect(clif.hist.current).toEqual(replacement)
+    expect((entry.programs.clif as { listing: ClifListing }).listing).toBe(NEW_CLIF)
+    expect(unseen.has(clifPane as never)).toBe(true)
+    expect(paneCalls).toEqual([])
+    expect(drawn()).toBe(3)
+  })
+
+  it('holds executable x86-64 asm listing and frames across compiled and swaps atomically on first frames(asm)', () => {
+    const entry = sourceEntry()
+    const asm = entry.legs.asm as LegState<AsmState>
+    asm.status = { available: true, reason: '' }
+    asm.gen = 1
+    asm.epoch = 3
+    asm.done = 'ended'
+    asm.hist.push(SAMPLE_ASM_FRAME as never, 256)
+    asm.hist.push(SAMPLE_ASM_FRAME as never, 256)
+    entry.programs.asm = { kind: 'listing', listing: OLD_MC, config: X86_CFG, executable: true }
+
+    const paneCalls: unknown[] = []
+    const panes = new PaneCollection()
+    const asmPane = fakePane(paneCalls)
+    panes.add({
+      id: 'asm-0',
+      kind: 'asm',
+      slot: new PaneSlot('asm', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: asmPane as never,
+    })
+    const unseen: UnseenViews = new WeakSet()
+    const { replies, drawn } = driver(entry, {
+      panes,
+      unseen,
+      asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'x86-64' },
+    })
+
+    const base = compiled(null, [])
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        asm: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+
+    expect(entry.programs.asm).toEqual({ kind: 'listing', listing: OLD_MC, config: X86_CFG, executable: true })
+    expect(paneCalls).toEqual([])
+    expect(asm.hist.length).toBe(2)
+    expect(asm.epoch).toBe(0)
+    expect(asm.gen).toBe(1)
+    expect(asm.asmHold).toEqual({ rewinding: false })
+    expect(drawn()).toBe(1)
+
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 2,
+      epoch: 0,
+      listing: NEW_MC,
+      config: X86_CFG,
+      executable: true,
+      error: null,
+    })
+    expect(asm.asmHold?.landing).toEqual({
+      gen: 2,
+      epoch: 0,
+      compiled: { kind: 'listing', listing: NEW_MC, config: X86_CFG, executable: true },
+    })
+    expect(drawn()).toBe(1)
+
+    const nextFrame = { ...SAMPLE_ASM_FRAME, step: 1 }
+    replies.onReply(SOURCE, {
+      kind: 'frames',
+      leg: 'asm',
+      gen: 2,
+      epoch: 0,
+      frames: [nextFrame as never],
+      done: null,
+    })
+    expect(asm.asmHold).toBeUndefined()
+    expect(asm.gen).toBe(2)
+    expect(asm.hist.length).toBe(1)
+    expect(asm.hist.current).toEqual(nextFrame)
+    expect(entry.programs.asm).toEqual({ kind: 'listing', listing: NEW_MC, config: X86_CFG, executable: true })
+    expect(unseen.has(asmPane as never)).toBe(true)
+    expect(paneCalls).toEqual([])
+    expect(drawn()).toBe(2)
+  })
+
+  it('holds non-executable arm64 asm listing across compiled and swaps directly on asm-listing(executable: false)', () => {
+    const entry = sourceEntry()
+    const asm = entry.legs.asm as LegState<AsmState>
+    asm.status = { available: false, reason: '' }
+    entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
+
+    const paneCalls: unknown[] = []
+    const panes = new PaneCollection()
+    const asmPane = fakePane(paneCalls)
+    panes.add({
+      id: 'asm-0',
+      kind: 'asm',
+      slot: new PaneSlot('asm', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: asmPane as never,
+    })
+    const unseen: UnseenViews = new WeakSet()
+    let absentCalls = 0
+    let settledCalls = 0
+    let target: 'x86-64' | 'arm64' = 'arm64'
+    const { replies, drawn } = driver(entry, {
+      panes,
+      unseen,
+      asm: {
+        loaded: () => {},
+        settled: () => {
+          settledCalls += 1
+        },
+        absent: () => {
+          absentCalls += 1
+        },
+        target: () => target,
+      },
+    })
+
+    const base = compiled(null, [])
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+
+    expect(entry.programs.asm).toEqual({ kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false })
+    expect(paneCalls).toEqual([])
+    expect(asm.epoch).toBe(0)
+    expect(asm.asmHold).toEqual({ rewinding: false })
+    expect(settledCalls).toBe(1)
+    expect(drawn()).toBe(1)
+
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 2,
+      epoch: 0,
+      listing: NEW_ARM64,
+      config: ARM64_CFG,
+      executable: false,
+      error: null,
+    })
+
+    expect(asm.asmHold).toBeUndefined()
+    expect(entry.programs.asm).toEqual({ kind: 'listing', listing: NEW_ARM64, config: ARM64_CFG, executable: false })
+    expect((entry.programs.asm as { listing: unknown }).listing).toBe(NEW_ARM64)
+    expect(unseen.has(asmPane as never)).toBe(true)
+    expect(paneCalls).toEqual([])
+    expect(absentCalls).toBe(1)
+    expect(drawn()).toBe(2)
+
+    // If the active target changed away from arm64 before compiled, compiled clears rather than holding arm64.
+    target = 'x86-64'
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: 3,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        asm: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+    expect(entry.programs.asm).toBeNull()
+    expect(asm.asmHold).toBeUndefined()
+    expect(paneCalls).toEqual([null])
+    expect(settledCalls).toBe(2)
+  })
+
+  it('clears arm64 asm instead of holding when asm.wanted() is false at compiled', () => {
+    const entry = sourceEntry()
+    const asm = entry.legs.asm as LegState<AsmState>
+    asm.status = { available: false, reason: '' }
+    entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
+
+    const paneCalls: unknown[] = []
+    const panes = new PaneCollection()
+    panes.add({
+      id: 'asm-0',
+      kind: 'asm',
+      slot: new PaneSlot('asm', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: fakePane(paneCalls) as never,
+    })
+
+    const { replies } = driver(entry, {
+      panes,
+      asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'arm64', wanted: () => false },
+    })
+
+    const base = compiled(null, [])
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        asm: { available: false, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+
+    expect(entry.programs.asm).toBeNull()
+    expect(asm.asmHold).toBeUndefined()
+    expect(paneCalls).toEqual([null])
+  })
+
+  it('clears held clif and asm programs and rings on unavailable compile statuses, no-session, and worker-error', () => {
+    const setupHeld = () => {
+      const entry = sourceEntry()
+      const clif = entry.legs.clif as LegState<ClifState>
+      clif.status = { available: true, reason: '' }
+      clif.gen = 1
+      clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
+      entry.programs.clif = { listing: OLD_CLIF, level: 'as-built' }
+
+      const asm = entry.legs.asm as LegState<AsmState>
+      asm.status = { available: true, reason: '' }
+      asm.gen = 1
+      asm.hist.push(SAMPLE_ASM_FRAME as never, 256)
+      entry.programs.asm = { kind: 'listing', listing: OLD_MC, config: X86_CFG, executable: true }
+
+      const clifCalls: unknown[] = []
+      const asmCalls: unknown[] = []
+      const panes = new PaneCollection()
+      panes.add({
+        id: 'clif-0',
+        kind: 'clif',
+        slot: new PaneSlot('clif', SOURCE),
+        host: { isConnected: true } as unknown as HTMLElement,
+        pane: fakePane(clifCalls) as never,
+      })
+      panes.add({
+        id: 'asm-0',
+        kind: 'asm',
+        slot: new PaneSlot('asm', SOURCE),
+        host: { isConnected: true } as unknown as HTMLElement,
+        pane: fakePane(asmCalls) as never,
+      })
+      const { replies } = driver(entry, {
+        panes,
+        asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'x86-64' },
+        results: { results: { dataset: {} } as HTMLElement, setProgram: () => {} },
+      })
+      return { entry, clif, asm, clifCalls, asmCalls, replies }
+    }
+
+    // Declined statuses clear held listings and frames.
+    {
+      const { entry, clif, asm, clifCalls, asmCalls, replies } = setupHeld()
+      replies.onReply(SOURCE, compiled(null, []))
+      expect(entry.programs.clif).toBeNull()
+      expect(entry.programs.asm).toBeNull()
+      expect(clif.hist.length).toBe(0)
+      expect(asm.hist.length).toBe(0)
+      expect(clif.clifHold).toBeUndefined()
+      expect(asm.asmHold).toBeUndefined()
+      expect(clifCalls).toEqual([null])
+      expect(asmCalls).toEqual([null])
+    }
+
+    // Declined arm64 compile also clears held arm64 listing.
+    {
+      const entry = sourceEntry()
+      const asm = entry.legs.asm as LegState<AsmState>
+      entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
+      const asmCalls: unknown[] = []
+      const panes = new PaneCollection()
+      panes.add({
+        id: 'asm-0',
+        kind: 'asm',
+        slot: new PaneSlot('asm', SOURCE),
+        host: { isConnected: true } as unknown as HTMLElement,
+        pane: fakePane(asmCalls) as never,
+      })
+      const { replies } = driver(entry, {
+        panes,
+        asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'arm64' },
+      })
+      replies.onReply(SOURCE, compiled(null, []))
+      expect(entry.programs.asm).toBeNull()
+      expect(asm.asmHold).toBeUndefined()
+      expect(asmCalls).toEqual([null])
+    }
+
+    // no-session and worker-error drop active holds and clear programs/rings.
+    for (const errReply of [
+      { kind: 'no-session', gen: 2, diagnostics: [] } as RunReply,
+      { kind: 'worker-error', gen: 2, message: 'boom' } as RunReply,
+    ]) {
+      const { entry, clif, asm, clifCalls, asmCalls, replies } = setupHeld()
+      const base = compiled(null, [])
+      replies.onReply(SOURCE, {
+        ...base,
+        gen: 2,
+        statuses: {
+          ...base.statuses,
+          rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+          clif: { available: true, reason: '', run: null, cap: null, total_steps: null },
+          asm: { available: true, reason: '', run: null, cap: null, total_steps: null },
+        },
+      })
+      expect(clif.clifHold).toBeDefined()
+      expect(asm.asmHold).toBeDefined()
+
+      replies.onReply(SOURCE, errReply)
+      expect(entry.programs.clif).toBeNull()
+      expect(entry.programs.asm).toBeNull()
+      expect(clif.hist.length).toBe(0)
+      expect(asm.hist.length).toBe(0)
+      expect(clif.clifHold).toBeUndefined()
+      expect(asm.asmHold).toBeUndefined()
+      expect(clifCalls).toEqual([null])
+      expect(asmCalls).toEqual([null])
+    }
+  })
+
+  it('keeps — recompiling in legControlState across generations without surfacing not run or stale pending', () => {
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    const entry = sourceEntry()
+    const clif = entry.legs.clif as LegState<ClifState>
+    clif.status = { available: true, reason: '' }
+    const gen1 = client.supersede()
+    port.deliver({ ...compiled(null, []), gen: gen1 })
+    clif.gen = gen1
+    clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
+    clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
+    clif.pending = 42
+    entry.programs.clif = { listing: OLD_CLIF, level: 'as-built' }
+    const withClient: SessionEntry = { ...entry, client }
+    const { reg, replies } = driver(withClient)
+
+    const gen2 = client.supersede()
+    expect(client.awaitingRun).toBe(true)
+    const base = compiled(null, [])
+    port.deliver({
+      ...base,
+      gen: gen2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        clif: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+    replies.onReply(SOURCE, {
+      ...base,
+      gen: gen2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        clif: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+    expect(client.awaitingRun, 'precondition: compiled cleared awaitingRun').toBe(false)
+
+    const controls = legControlState(reg, { session: SOURCE, leg: 'clif' }, clif)
+    expect(controls.recompiling).toBe(true)
+    expect(controls.stepText).toContain('— recompiling')
+    expect(controls.stepText).not.toContain('not run')
+    expect(controls.stepText).not.toContain('42')
+    expect(controls.stepText).not.toContain('from the link')
+  })
+
+  it('suppresses cross-generation runningFocus in draw() while clif/asm are held across generations', () => {
+    const port = fakePort()
+    const client = new SessionClient(port, () => undefined)
+    const entry = sourceEntry()
+    const clif = entry.legs.clif as LegState<ClifState>
+    clif.status = { available: true, reason: '' }
+    const gen1 = client.supersede()
+    port.deliver({ ...compiled(null, []), gen: gen1 })
+    clif.gen = gen1
+    clif.hist.push({ ...FACT_95, pc: 0 }, clifFrameBytes(FACT_95))
+    clif.clifHold = { rewinding: false }
+    entry.programs.clif = { listing: OLD_CLIF, level: 'as-built' }
+
+    const gen2 = client.supersede()
+    port.deliver({ ...compiled(null, []), gen: gen2 })
+
+    const reg = new SessionRegistry()
+    reg.add({ ...entry, client })
+
+    const index = new LinkIndex({
+      lambdaText: 'x',
+      lambdaCut: null,
+      lambdaSpanStart: new Uint32Array(),
+      lambdaSpanEnd: new Uint32Array(),
+      lambdaSpanClass: new Uint8Array(),
+      lambdaNodeStart: new Uint32Array(),
+      lambdaNodeEnd: new Uint32Array(),
+      lambdaNodeId: new Uint32Array(),
+      sourceNodeStart: Uint32Array.of(0),
+      sourceNodeEnd: Uint32Array.of(1),
+      sourceNodeId: Uint32Array.of(99),
+      tmOwner: new Int32Array(),
+      rxmOwner: Int32Array.of(99),
+    })
+
+    const focusCalls: number[][] = []
+    const hereCalls: Record<string, boolean>[] = []
+    const panes = new PaneCollection()
+    panes.add({
+      id: 'clif-0',
+      kind: 'clif',
+      slot: new PaneSlot('clif', SOURCE),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: {
+        render: () => {},
+        setBindings: () => {},
+        setLayoutControls: () => {},
+        setStepsShown: () => {},
+        setLink: () => {},
+        setFocus: (rows: number[]) => focusCalls.push(rows),
+        setResult: () => {},
+      } as never,
+    })
+
+    const links = {
+      index,
+      linkable: true,
+      link: { node: 99, origin: 'source' as const },
+      drawLink: (_l: unknown, here: Record<string, boolean>) => hereCalls.push(here),
+    } as unknown as LinkWiring
+
+    const draw = createDraw({
+      view: () => ({ dispatch: () => {} }) as unknown as EditorView,
+      sessions: reg,
+      panes,
+      links,
+      trees: new LambdaTrees(() => ({ gen: gen2, awaitingRun: false, tree: () => undefined })),
+      unseen: new WeakSet(),
+      seedPane: () => {},
+      leaves: () => 1,
+      sourceAvailable: () => true,
+      arranged: () => true,
+      sourceSession: SOURCE,
+      readout: { show: () => {} },
+      program: () => null,
+      stepsInView: () => true,
+      stage: () => false,
+      stepBar: { update: () => {} },
+      heads: { report: () => {} },
+    })
+
+    draw()
+    expect(focusCalls).toEqual([[]])
+    expect(hereCalls.at(-1)?.clif).toBe(false)
+
+    // Once the replacement frames land (hold cleared, leg.gen === client.gen), focus resolves against the new LinkIndex.
+    delete clif.clifHold
+    clif.gen = gen2
+    draw()
+    expect(focusCalls).toEqual([[], [0]])
+    expect(hereCalls.at(-1)?.clif).toBe(true)
   })
 })

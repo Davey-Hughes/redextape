@@ -222,17 +222,15 @@ async function open(link: SharePayload): Promise<void> {
   await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'the open')
 }
 
-/** What a CLIF view shows from a compile's reply until its CLIF listing comes, as every compile draws it. */
-const COMPILE_FRAME = "the compile's frame"
-const compileFrame = (s: Record<string, string>) =>
-  s.rows === 'none' && s.notice === 'Loading clif…' && s.line === 'not run' ? COMPILE_FRAME : JSON.stringify(s)
+/** Whether `s` shows an empty listing, `Loading clif…`, or `not run`. */
+const isLoadingFrame = (s: Record<string, string>) =>
+  s.rows === 'none' || s.notice === 'Loading clif…' || s.line === 'not run'
 
 /**
  * Open `link` with the worker's replies kept from the page, choose `to` while its run is `in flight` (no reply yet)
  * or `after compiled` (its `compiled` handed on, nothing after it), hand the rest on, and read the CLIF view in
  * every frame from just before the press until the chosen listing's recording has stopped. Gives what each frame
- * showed, in order, a run of the same once, the compile's frame named as such. **WHERE THE VIEW STANDS IS NOT READ**:
- * the run's result adds the readout's rows for the link's program, as after any compile.
+ * showed, in order, a run of the same once, asserting zero empty/`Loading clif…`/`not run` frames throughout.
  */
 async function chooseInCompile(to: Listing, link: SharePayload, press: 'in flight' | 'after compiled') {
   const pane = clif()
@@ -250,7 +248,8 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
   await frames()
   const before = seen(pane, false, true)
   if (press === 'after compiled') {
-    expect(compileFrame(before), "precondition: the press is made on the compile's frame").toBe(COMPILE_FRAME)
+    expect(isLoadingFrame(before), 'precondition: the old listing stays held after compiled').toBe(false)
+    expect(before.line, 'precondition: the held step line says recompiling').toContain('— recompiling')
   }
   const pressed = ear.heard.length
   await userEvent.click(choice(to) as HTMLButtonElement)
@@ -272,7 +271,16 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
   const after = seen(pane, false, true)
   expect(after.next, "precondition: the chosen listing's step 0 is drawn").not.toBe('none')
   expect(watch.seen.length, 'precondition: frames were read through the switch').toBeGreaterThan(4)
-  return runsOf(watch.seen, before, after).map((s) => (s.startsWith('{') ? compileFrame(JSON.parse(s)) : s))
+  expect(watch.seen.filter(isLoadingFrame), 'no empty, loading, or not-run frames').toEqual([])
+  const swapAt = watch.seen.findIndex(
+    (s) => s.rows === after.rows && s.next === after.next && s.panels === after.panels && s.notice === 'none',
+  )
+  expect(swapAt, 'precondition: the chosen listing landed during watch').toBeGreaterThan(0)
+  expect(
+    watch.seen.slice(0, swapAt).every((s) => s.line?.includes('— recompiling')),
+    'every pre-swap frame keeps — recompiling',
+  ).toBe(true)
+  return runsOf(watch.seen, before, after, true)
 }
 
 describe('a listing switch', () => {
@@ -346,26 +354,23 @@ describe('a listing switch from a link', () => {
   }, 60_000)
 
   /**
-   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT** is asked for once the run's `compiled` comes, since the run
-   * carried the other listing (`ClifSync.settled`), and is held over the ring the compile emptied: the view goes from
-   * the rows it showed, through the frame every compile draws until its CLIF listing comes, to the chosen listing at
-   * its step 0, with no frame of its own between.
+   * **A LISTING CHOSEN WHILE A LINK'S RUN IS IN FLIGHT** is asked for once the run's `compiled` comes (`ClifSync.settled`),
+   * while the compile holds the old listing across `compiled` until the chosen listing's first frames land, with no
+   * loading or `not run` frame between them.
    */
-  it("goes through the compile's own frame alone for a choice made while a link's run is in flight", async () => {
+  it("goes straight from the held listing to the listing chosen while a link's run is in flight", async () => {
     const runs = await chooseInCompile('optimised', linkTo(FACT, { clif: 95 }), 'in flight')
     expect(runs, 'what each frame showed, in order, a run of the same once').toEqual([
       'the listing left',
-      COMPILE_FRAME,
       'the listing chosen',
     ])
   }, 60_000)
 
   /**
-   * **A LISTING CHOSEN AFTER THE LINK'S `compiled` AND BEFORE ITS CLIF LISTING** is asked for at once, over the ring
-   * the compile emptied: the view goes from the compile's frame to the chosen listing at its step 0 in one change, its
-   * step line saying what it said until then.
+   * **A LISTING CHOSEN AFTER THE LINK'S `compiled` AND BEFORE ITS CLIF LISTING** is asked for at once over the held
+   * old listing: the view goes straight from that held listing to the chosen listing at step 0 in one change.
    */
-  it("goes from the compile's frame to the listing chosen in one frame after the link's compiled", async () => {
+  it("goes straight from the held listing to the listing chosen after the link's compiled", async () => {
     const runs = await chooseInCompile('as-built', linkTo(LOOP, {}, 'optimised'), 'after compiled')
     expect(runs, 'what each frame showed, in order, a run of the same once').toEqual([
       'the listing left',

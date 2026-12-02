@@ -2327,6 +2327,7 @@ async function main(): Promise<EditorView> {
       settled: () => asmSync.settled(),
       absent: forgetAsmPart,
       target: () => asmConfig.target,
+      wanted: () => asmWanted() !== null,
     },
     heads: { session: SOURCE_SESSION, now: heads.now },
   })

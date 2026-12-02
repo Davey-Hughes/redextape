@@ -230,19 +230,27 @@ export function resetLegs(
   legs: SessionLegs,
   statuses: { readonly [L in Leg]?: LegAvailability | null },
   reason = '',
+  hold?: ReadonlySet<Leg>,
 ): void {
   for (const l of LEGS) {
     const leg = legs[l]
     if (leg === undefined) continue
-    leg.hist.clear()
-    leg.done = null
-    clearLegHold(leg)
     leg.playing = false
     leg.running = false
     delete leg.runAfterHold
     leg.epoch = 0
     leg.total = null
     leg.totalCapped = false
+    clearLegHold(leg)
+    if ((l === 'clif' || l === 'asm') && hold?.has(l)) {
+      // Keep old frames, end, and status until the replacement listing and frames land.
+      leg.hist.follow(false)
+      if (l === 'clif') leg.clifHold = { rewinding: false }
+      else leg.asmHold = { rewinding: false }
+      continue
+    }
+    leg.hist.clear()
+    leg.done = null
     const status = statuses[l]
     leg.status = { available: status?.available ?? false, reason: status?.reason ?? reason }
   }
@@ -591,6 +599,8 @@ export function legControlState<K extends Leg>(
   binding: Binding<K>,
   leg: LegState<LegFrame[K]>,
 ): ControlState {
+  const client = reg.entryOf(binding.session).client
+  const awaitingRun = client.awaitingRun || (isLegHeld(leg) && leg.gen !== client.gen)
   return controlState({
     available: leg.status.available,
     reason: leg.status.reason,
@@ -601,9 +611,9 @@ export function legControlState<K extends Leg>(
     newestStep: leg.hist.newestStep,
     evicted: leg.hist.evicted,
     done: leg.done,
-    awaitingRun: reg.entryOf(binding.session).client.awaitingRun,
+    awaitingRun,
     playing: leg.playing,
-    pending: leg.pending ?? leg.clifHold?.linkStep ?? leg.asmHold?.linkStep ?? null,
+    pending: awaitingRun ? null : (leg.pending ?? leg.clifHold?.linkStep ?? leg.asmHold?.linkStep ?? null),
     rewinding: legRewinding(leg),
     stepOwed: leg.hist.stepOwed,
     running: leg.running || leg.runAfterHold === true,

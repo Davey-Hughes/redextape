@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AsmState } from '../../src/asm-view'
 import type { ControlState } from '../../src/controls'
 import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
@@ -7,6 +8,7 @@ import { SessionClient, type SessionId } from '../../src/session-client'
 import type { Binding, LegState, PaneOption, PaneView, SessionEntry } from '../../src/sessions'
 import {
   freshLeg,
+  holdAsmLeg,
   holdClifLeg,
   legControlState,
   PaneSlot,
@@ -389,6 +391,48 @@ describe('resetLegs', () => {
     expect(tmLeg.status).toEqual({ available: true, reason: 'ok' })
     expect(tmLeg.hist.length).toBe(0)
   })
+
+  it('holds clif and asm legs across recompile when named in hold', () => {
+    const clif = legState<ClifState>(true, 1_000_000)
+    clif.hist.push(FACT_95, 1)
+    clif.done = 'ended'
+    clif.playing = true
+    clif.running = true
+    clif.runAfterHold = true
+    clif.epoch = 2
+    clif.total = 40
+    clif.totalCapped = true
+    clif.clifHold = { rewinding: true, linkStep: 5 }
+
+    const asm = legState<never>(false, 1_000_000)
+    asm.done = null
+    asm.epoch = 1
+
+    resetLegs(
+      { clif, asm },
+      {
+        clif: { available: true, reason: '' },
+        asm: { available: false, reason: 'rxm failed' },
+      },
+      '',
+      new Set(['clif', 'asm']),
+    )
+
+    expect(clif.hist.length).toBe(1)
+    expect(clif.done).toBe('ended')
+    expect(clif.status).toEqual({ available: true, reason: '' })
+    expect(clif.epoch).toBe(0)
+    expect(clif.playing).toBe(false)
+    expect(clif.running).toBe(false)
+    expect(clif.runAfterHold).toBeUndefined()
+    expect(clif.total).toBeNull()
+    expect(clif.totalCapped).toBe(false)
+    expect(clif.clifHold).toEqual({ rewinding: false })
+
+    expect(asm.status).toEqual({ available: false, reason: '' })
+    expect(asm.epoch).toBe(0)
+    expect(asm.asmHold).toEqual({ rewinding: false })
+  })
 })
 
 describe('SessionRegistry.pairs', () => {
@@ -641,7 +685,7 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
     holdClifLeg(clif, undefined)
     const on = stepTransport(reg).events(new PaneSlot('clif', 'source'))
     const state = () => legControlState(reg, { session: 'source', leg: 'clif' }, clif)
-    return { port, clif, on, state }
+    return { port, client, clif, on, state }
   }
 
   it('⏭ posts nothing and waits, and a second press drops the wait', () => {
@@ -659,6 +703,38 @@ describe('⏭ and ▶ on a held CLIF leg', () => {
       running: false,
     })
   })
+
+  it.each(['awaiting', 'after-compiled'] as const)(
+    '⏭ during a cross-generation hold (%s) seeks locally without setting runAfterHold',
+    (phase) => {
+      const { port, client, clif, on, state } = setup()
+      clif.hist.seek(0)
+      if (phase === 'awaiting') clif.runAfterHold = true
+      const nextGen = client.supersede()
+      if (phase === 'after-compiled') {
+        port.deliver({ kind: 'frames', leg: 'clif', gen: nextGen, epoch: 0, frames: [], done: null })
+        expect(client.awaitingRun, 'precondition: compiled cleared awaitingRun').toBe(false)
+      }
+      expect({ recompiling: state().recompiling, canToNewest: state().canToNewest }).toEqual({
+        recompiling: true,
+        canToNewest: true,
+      })
+      on.toNewest()
+      expect({
+        sent: port.sent,
+        head: clif.hist.head,
+        after: clif.runAfterHold,
+        running: state().running,
+        canToNewest: state().canToNewest,
+      }).toEqual({
+        sent: [],
+        head: 2,
+        after: undefined,
+        running: false,
+        canToNewest: false,
+      })
+    },
+  )
 
   it('▶ at the newest step of a recording not ended owes the step and posts nothing', () => {
     const { port, clif, on, state } = setup()
@@ -919,6 +995,26 @@ describe('holdClifLeg', () => {
     holdClifLeg(clif, undefined)
     expect(line(), 'held again').toBe('not run')
   })
+
+  it('keeps — recompiling across generations when held with gen !== client.gen, and suppresses pending', () => {
+    const { client, clif, line, answered } = setup()
+    clif.gen = answered()
+    clif.hist.push(FACT_95, 1)
+    clif.hist.push(FACT_95, 1)
+    clif.pending = 19
+
+    // Same-generation hold shows link pending rather than recompiling.
+    holdClifLeg(clif, undefined)
+    expect(line()).toContain('going to step 19 from the link')
+    expect(line()).not.toContain('— recompiling')
+
+    // Advancing client generation (after compiled cleared awaitingRun) shows recompiling instead.
+    answered()
+    expect(client.awaitingRun).toBe(false)
+    expect(line()).toContain('— recompiling')
+    expect(line()).not.toContain('from the link')
+    expect(line()).not.toContain('not run')
+  })
 })
 
 /**
@@ -992,4 +1088,75 @@ describe('↺ on a leg', () => {
     })
     expect({ sent: port.sent, epoch: tm.epoch, done: tm.done }).toEqual({ sent: [], epoch: 0, done: 'ended' })
   })
+})
+
+describe('linkedRowClick during switch holds', () => {
+  it.each(['clif', 'asm'] as const)(
+    'ignores linkInstr from a held cross-generation %s pane, while same-generation holds and unheld panes still call linkWiring.linkInstr',
+    (legKey) => {
+      const port = fakePort()
+      const client = new SessionClient(port, () => undefined)
+      const gen1 = client.supersede()
+      port.deliver({ kind: 'frames', leg: legKey, gen: gen1, epoch: 0, frames: [], done: null })
+
+      const leg = legState<ClifState | AsmState>(true, 1_000_000)
+      leg.gen = gen1
+      const reg = new SessionRegistry()
+      reg.add({ ...entry('source'), client, legs: { [legKey]: leg } })
+
+      const linkInstrCalls: Array<[number | null, string]> = []
+      const linkWiring = {
+        linkInstr: (pc: number | null, origin: string) => {
+          linkInstrCalls.push([pc, origin])
+        },
+      } as unknown as LinkWiring
+
+      const transport = createTransport({
+        sessions: reg,
+        draw: () => undefined,
+        speed: () => 8,
+        setSpeed: () => undefined,
+        linkWiring: () => linkWiring,
+        heads: () => undefined,
+      })
+
+      const events = transport.events(new PaneSlot(legKey, 'source'))
+      const holdLeg = () => {
+        if (legKey === 'clif') holdClifLeg(leg as LegState<ClifState>, undefined)
+        else holdAsmLeg(leg as LegState<AsmState>, undefined)
+      }
+
+      // Unheld pane calls linkWiring.linkInstr.
+      events.linkInstr?.(3)
+      expect(linkInstrCalls).toEqual([[3, legKey]])
+
+      // Same-generation switch hold still calls linkWiring.linkInstr.
+      holdLeg()
+      events.linkInstr?.(4)
+      expect(linkInstrCalls).toEqual([
+        [3, legKey],
+        [4, legKey],
+      ])
+
+      // Cross-generation hold (client moved to gen2 while held frames stay at gen1) ignores the click.
+      const gen2 = client.supersede()
+      port.deliver({ kind: 'frames', leg: legKey, gen: gen2, epoch: 0, frames: [], done: null })
+      events.linkInstr?.(5)
+      expect(linkInstrCalls).toEqual([
+        [3, legKey],
+        [4, legKey],
+      ])
+
+      // Once hold clears and leg advances to client.gen, clicks work again.
+      delete leg.clifHold
+      delete leg.asmHold
+      leg.gen = gen2
+      events.linkInstr?.(6)
+      expect(linkInstrCalls).toEqual([
+        [3, legKey],
+        [4, legKey],
+        [6, legKey],
+      ])
+    },
+  )
 })

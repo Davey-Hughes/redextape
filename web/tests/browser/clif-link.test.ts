@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import init, { compile as compileInPage } from '../../../pkg/redextape_wasm.js'
 import { EXAMPLES } from '../../src/examples'
@@ -61,7 +61,8 @@ function holdListings(): void {
       if (String(args[0]).includes('session-worker')) {
         worker.addEventListener('message', (e) => {
           const data = (e as MessageEvent<RunReply>).data
-          if (!holding || data.kind !== 'clif-listing') return
+          if (!holding) return
+          if (data.kind !== 'clif-listing' && held.length === 0) return
           e.stopImmediatePropagation()
           held.push({ worker, data })
         })
@@ -227,6 +228,10 @@ beforeAll(async () => {
   bare = without
 }, 30_000)
 
+afterEach(() => {
+  release()
+})
+
 afterAll(() => {
   globalThis.Worker = PageWorker
 })
@@ -365,7 +370,10 @@ describe('linking through the CLIF view', () => {
       holding = true
       await compile(view, FACT)
       await until(() => held.length > 0, 'the CLIF listing of fact.rxt, held')
-      expect(listingOf(clif(), 'clif').getAttribute('aria-rowcount'), 'precondition: no listing drawn').toBeNull()
+      expect(
+        listingOf(clif(), 'clif').getAttribute('aria-rowcount'),
+        'precondition: previous listing held until new listing lands',
+      ).toBe('70')
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       release()

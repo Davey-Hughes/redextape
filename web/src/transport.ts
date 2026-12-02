@@ -123,7 +123,11 @@ export function createTransport(deps: {
     if (!isLinkedLeg(leg)) return {}
     const { click } = LINKED[leg]
     return {
-      [click.event]: (row: number | null) => click.link(linkWiring(), row),
+      [click.event]: (row: number | null) => {
+        const state = slot.resolve(sessions)
+        if (isLegHeld(state) && state.gen !== sessions.entryOf(slot.binding.session).client.gen) return
+        click.link(linkWiring(), row)
+      },
     }
   }
 
@@ -183,17 +187,21 @@ export function createTransport(deps: {
       draw()
     },
     // **`⏭`, IN ORDER** (hidden-recording spec §4.1): pressed again, it stops its run where it got to, or drops its
-    // wait on a held ring; on a held ring, which is posted nothing, it waits to run when the hold ends (`runAfterHold`);
-    // on a recording not ended, which the worker still holds, it runs it to its end or its step cap, the ring
-    // following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
+    // wait on a held ring; on a same-generation held ring, which is posted nothing, it waits to run when the hold ends
+    // (`runAfterHold`); on a recording not ended, which the worker still holds, it runs it to its end or its step cap,
+    // the ring following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
     toNewest: () => {
       const leg = taken(slot)
       const { client } = sessions.entryOf(slot.binding.session)
       pause(leg)
-      if (leg.running || leg.runAfterHold) endRun(leg, slot.binding.leg, client)
-      else if (isLegHeld(leg)) leg.runAfterHold = true
-      else if (!(leg.done === null && startRun(leg, slot.binding.leg, client, null, deps.heads)))
-        leg.hist.seek(leg.hist.length - 1)
+      const sameGen = !client.awaitingRun && leg.gen === client.gen
+      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.binding.leg, client)
+      else if (sameGen && isLegHeld(leg)) leg.runAfterHold = true
+      else {
+        endRun(leg, slot.binding.leg, client)
+        if (!(leg.done === null && startRun(leg, slot.binding.leg, client, null, deps.heads)))
+          leg.hist.seek(leg.hist.length - 1)
+      }
       draw()
     },
     // RESOLVED AT THE CLICK LIKE EVERY OTHER HANDLER HERE, AND THE PLAYER THEN HOLDS THE LEG IT
