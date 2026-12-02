@@ -209,6 +209,9 @@ export function stepControls(
       const want = String(on.speed())
       if (speed.value !== want) speed.value = want
       step.textContent = c.stepText
+      // Only `.controls .step` ellipsises; a TM view moves `step` onto its unwrapped status line.
+      if (step.parentElement === el && c.stepText !== '') step.title = c.stepText
+      else step.removeAttribute('title')
       if (c.continueLabel === null) {
         // A CONTROL THAT GOES AWAY UNDER THE KEYBOARD MUST NOT TAKE THE FOCUS WITH IT (umbrella rule 5,
         // Plan 7 part 2 spec §11). `focus-handoff.ts` is that rule; the CANDIDATE ORDER stays this

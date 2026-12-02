@@ -867,6 +867,12 @@ select option {
 .view-steps {
   flex: 1 1 auto;
 }
+/* A strip holding `.step` takes a fixed flex basis so `.step`'s text length never changes its
+   intrinsic size and never shifts `.view-header`'s line breaks or `.view-actions`. */
+.view-steps:has(.step) {
+  flex: 1 1 22.5rem;
+  min-width: 0;
+}
 /* THE ACTIONS WRAP, ON THE RIGHT, WHERE THEY DO NOT FIT ONE ROW. The TM view's width box with `⋯` and `✕` is wider
    than a view in Explorer's two columns on a phone, and unwrapped would run past the view's edge; wrapped, the box
    keeps a row of its own above `⋯ ✕`, the rows `var(--space-1)` apart as the strip's are, all on the right where the
@@ -1298,7 +1304,16 @@ button.view-title[aria-expanded="true"] {
 .controls button[hidden] {
   display: none;
 }
+/* One ellipsised line whose full text is in its `title` (`step-controls.ts`). The fixed minimum
+   keeps line breaks independent of text length and stops `.step` squeezing to a sliver beside the
+   speed select, while `max-width: max-content` keeps `continue` beside short text. */
 .controls .step {
+  flex: 1 1 0;
+  min-width: min(8ch, 100%);
+  max-width: max-content;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: var(--step--2);
   color: var(--fg-dim);
@@ -1352,9 +1367,11 @@ button.view-title[aria-expanded="true"] {
    keep the width and squeeze the step text into a column a few characters wide. Its controls have no box of their
    own here (`.step-bar .controls` below), so each is an item of this row beside the title, and the title costs
    the bar no row of its own: `λ · program ↺ ◀ ▶ ⏭ ⏵` on a 320px page, then the speed and the step text. A step text
-   longer than the bar takes a row of its own and wraps inside it. The row's gap is `.controls`' own
+   longer than the row ellipsises on a single line. The row's gap is `.controls`' own
    `var(--space-2)`, which the controls keep between each other and the title keeps before them. */
 .step-bar-inner {
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1492,6 +1509,29 @@ button.view-title[aria-expanded="true"] {
 .view-menu button[role="checkbox"][aria-checked="true"] {
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent);
+}
+/* Reserve the weight-600 inline size of toggleable items in zero-height hidden generated content so
+   toggling bold never widens a `fit-content` popover or shifts its `span-inline-start` left edge. */
+.view-menu .view-menu-label[data-reserve]::after {
+  content: attr(data-reserve);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+}
+.view-menu-choice[data-reserve]::after {
+  content: attr(data-reserve);
+  grid-column: 2;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+}
+.view-menu-sep {
+  border: 0;
+  border-top: 1px solid var(--rule);
+  margin: var(--space-1) 0;
 }
 
 .banner {

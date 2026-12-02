@@ -47,6 +47,34 @@ describe('the step controls', () => {
     expect(s.el.querySelector('.step')?.textContent).toBe('step 3 of 12')
   })
 
+  it('titles the step readout in place, clears when empty, and leaves a moved readout untitled', () => {
+    const { s } = build()
+    s.update(STATE)
+    expect(s.step.title).toBe('step 3 of 12')
+    s.update({ ...STATE, stepText: 'step 1,000 of 1,000 — stopped at the step cap' })
+    expect(s.step.title).toBe('step 1,000 of 1,000 — stopped at the step cap')
+    s.update({ ...STATE, stepText: '' })
+    expect(s.step.title).toBe('')
+    expect(s.step.hasAttribute('title')).toBe(false)
+
+    // A TM view moves `step` out of `.controls` onto its status line, where it never ellipsises.
+    s.update(STATE)
+    expect(s.step.title, 'precondition: titled while in .controls').toBe('step 3 of 12')
+    const elsewhere = document.createElement('div')
+    elsewhere.append(s.step)
+    document.body.append(elsewhere)
+    s.update({ ...STATE, stepText: 'step 4 of 12' })
+    expect(s.step.textContent).toBe('step 4 of 12')
+    expect(s.step.hasAttribute('title')).toBe(false)
+
+    // Detached before any update stays untitled too.
+    const { s: detached } = build()
+    detached.step.remove()
+    detached.update(STATE)
+    expect(detached.step.textContent).toBe('step 3 of 12')
+    expect(detached.step.hasAttribute('title')).toBe(false)
+  })
+
   /** Hidden-recording spec Q-b: its tooltip and its name, together. */
   it('names ⏭ stop here while its run goes on, and to the end otherwise', () => {
     const { s } = build()

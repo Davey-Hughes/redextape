@@ -1,6 +1,19 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { buttonOf, isShown, menuOfId, presetOf, SHELL, stateIdle, stepBar, until } from './harness'
+import { createStepBar } from '../../src/step-bar'
+import {
+  buttonOf,
+  controlState,
+  isShown,
+  linesOf,
+  menuOfId,
+  presetOf,
+  SHELL,
+  space,
+  stateIdle,
+  stepBar,
+  until,
+} from './harness'
 import { barAt, barInsidePage, barOneRow, barStepOf } from './step-boxes'
 
 /**
@@ -81,6 +94,80 @@ describe.each(LINES)('the step bar, under $name', (line) => {
       barOneRow(stepBar())
     } finally {
       scrollTo(0, 0)
+    }
+  })
+})
+
+describe('the step bar’s layout stays fixed as its step text grows', () => {
+  const TEXTS = ['step 0 of 1', 'step 1,000 of 1,000', 'step 1,000 of 1,000 — stopped at the step cap'] as const
+
+  it('keeps bar height fixed and step text on one ellipsised line across 320..1280 px', async () => {
+    await page.viewport(1280, 800)
+    await document.fonts.ready
+    let current = controlState(true, TEXTS[0])
+    const bar = createStepBar({
+      target: () => ({ id: 'rxm-0', title: 'rxm · program', controls: current }),
+      events: () => ({
+        back: () => {},
+        forward: () => {},
+        toNewest: () => {},
+        play: () => {},
+        restart: () => {},
+        extend: () => {},
+      }),
+      speed: () => 8,
+      setSpeed: () => {},
+    })
+    const host = document.createElement('div')
+    host.className = 'step-bar'
+    host.style.position = 'fixed'
+    host.style.inset = '0 auto auto 0'
+    host.append(bar.el)
+    document.body.append(host)
+
+    try {
+      let sawEllipsis = false
+      for (const withContinue of [false, true]) {
+        for (let w = 320; w <= 1280; w += 15) {
+          host.style.width = `${w}px`
+          const measure = (text: string) => {
+            current = { ...controlState(true, text), continueLabel: withContinue ? 'continue' : null }
+            bar.update()
+            const step = barStepOf(host)
+            return {
+              barHeight: host.getBoundingClientRect().height,
+              lines: linesOf(step),
+              title: step.title,
+              ellipsised: step.scrollWidth > step.clientWidth,
+              clientWidth: step.clientWidth,
+              textOverflow: getComputedStyle(step).textOverflow,
+            }
+          }
+          const base = measure(TEXTS[0])
+          for (const text of TEXTS) {
+            const m = measure(text)
+            const tag = `width=${w}px continue=${withContinue} text="${text}"`
+            expect.soft(m.barHeight, `${tag}: bar height`).toBe(base.barHeight)
+            expect.soft(m.lines, `${tag}: step lines`).toBe(1)
+            expect.soft(m.title, `${tag}: step title`).toBe(text)
+            expect.soft(m.textOverflow, `${tag}: text-overflow`).toBe('ellipsis')
+            expect.soft(m.clientWidth, `${tag}: step stays readable`).toBeGreaterThanOrEqual(40)
+            if (text === TEXTS[2] && m.ellipsised) sawEllipsis = true
+          }
+        }
+      }
+      expect(sawEllipsis, 'long step text ellipsises at tight widths').toBe(true)
+
+      host.style.width = '1280px'
+      current = { ...controlState(true, TEXTS[0]), continueLabel: 'continue' }
+      bar.update()
+      const step = barStepOf(host)
+      const extend = host.querySelector<HTMLButtonElement>('button.extend') as HTMLButtonElement
+      const gap = extend.getBoundingClientRect().left - step.getBoundingClientRect().right
+      expect(Math.abs(gap - space('--space-2')), `gap before continue: ${gap}px`).toBeLessThanOrEqual(0.5)
+      expect(step.getBoundingClientRect().width, 'short step fits its text, not the whole bar').toBeLessThan(200)
+    } finally {
+      host.remove()
     }
   })
 })

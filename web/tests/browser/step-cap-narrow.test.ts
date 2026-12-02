@@ -119,9 +119,8 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
   }
 
   /**
-   * At a phone's width the bar lies inside the page (`barInsidePage`), and what the long line adds: `continue` is
-   * what a click at its centre reaches, and at 320 px the step text wraps, so that `barInsidePage`'s width check
-   * of a wrapped step text has one to measure.
+   * At a phone's width the bar lies inside the page (`barInsidePage`), `continue` is clickable at its centre, and the
+   * long step text stays on one ellipsised line with its full text in `title`.
    */
   it.each(CASES)(
     'on the step bar in %s at %i px, lies inside the page with continue clickable',
@@ -130,7 +129,10 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
         await barLongAt(preset, width, height)
         barInsidePage(stepBar())
         expect(hit(barExtend()), 'what lies at continue’s centre').toBe(barExtend())
-        if (width === 320) expect(linesOf(barStepOf(stepBar())), 'the long step text’s lines').toBeGreaterThan(1)
+        const step = barStepOf(stepBar())
+        expect(linesOf(step), 'the long step text’s lines').toBe(1)
+        expect(step.scrollWidth, 'the long step text ellipsises when tight').toBeGreaterThan(step.clientWidth)
+        expect(step.title, 'the long step text’s title').toBe(LONG.line)
       } finally {
         scrollTo(0, 0)
       }
@@ -149,10 +151,9 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
   })
 
   /**
-   * At a phone's width the rxm strip and every box it draws lie inside the view; the long step text is on more than one
-   * line, as wide as the header's room (`roomOf`); `continue` is one line at 390 px and two at most at 320 px; the rows
-   * are `var(--space-1)` apart; and `continue` is what a click at its centre reaches once the view and the page are
-   * scrolled to it VERTICALLY ONLY, since `elementFromPoint` sees only what is in the viewport.
+   * At a phone's width the rxm strip and every box it draws lie inside the view; the long step text stays on one
+   * ellipsised line with its full text in `title`; `continue` is one line at 390 px and two at most at 320 px; the rows
+   * are `var(--space-1)` apart; and `continue` is hit-testable once scrolled vertically into view.
    */
   it.each(PHONES)(
     'in Explorer’s rxm strip at %i px, lies inside the view with continue clickable without a sideways scroll',
@@ -163,7 +164,10 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
         const view = leafEl(RXM)
         expect.soft(document.documentElement.scrollWidth, 'the page’s scroll width').toBeLessThanOrEqual(innerWidth)
         stripInsideView(view, 'the rxm view', boxNameOf, stripStep())
-        expect.soft(linesOf(stripStep()), 'the long step text’s lines').toBeGreaterThan(1)
+        const step = stripStep()
+        expect.soft(linesOf(step), 'the long step text’s lines').toBe(1)
+        expect.soft(step.scrollWidth, 'the long step text ellipsises when tight').toBeGreaterThan(step.clientWidth)
+        expect.soft(step.title, 'the long step text’s title').toBe(LONG.line)
         expect.soft(linesOf(stripExtend()), 'continue’s lines').toBeOneOf(width === 320 ? [1, 2] : [1])
         const b = stripExtend()
         const below = b.getBoundingClientRect().bottom - (view.getBoundingClientRect().top + view.clientTop)
@@ -180,18 +184,22 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
     },
   )
 
-  /** At a desktop's width the rxm strip is two rows, the transport, the speed and the step text, then `continue`. */
+  /** At a desktop's width the rxm strip is two rows, the transport, the speed and ellipsised step text, then `continue`. */
   it('in Explorer’s rxm strip at 1280 px, is two rows of one line each, continue on the second', async () => {
     await stripAt(1280, 800)
     const view = leafEl(RXM)
+    const step = stripStep()
     expect
       .soft(
         rowsOf(view).map((r) => r.boxes.map(boxNameOf)),
         'the rxm strip’s rows',
       )
       .toEqual([[...TRANSPORT, 'the step text'], ['continue']])
-    expect.soft(linesOf(stripStep()), 'the long step text’s lines').toBe(1)
+    expect.soft(linesOf(step), 'the long step text’s lines').toBe(1)
+    expect.soft(step.scrollWidth, 'the long step text ellipsises when tight').toBeGreaterThan(step.clientWidth)
+    expect.soft(step.title, 'the long step text’s title').toBe(LONG.line)
     expect.soft(linesOf(stripExtend()), 'continue’s lines').toBe(1)
+    expect.soft(hit(stripExtend()), 'what lies at continue’s centre').toBe(stripExtend())
     rowGapsHold(view, 'the rxm view')
     expect
       .soft(stripOf(view).getBoundingClientRect().right, 'the strip’s right')

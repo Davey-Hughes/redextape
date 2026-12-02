@@ -290,6 +290,38 @@ describe('AsmPane header pickers and menu', () => {
       expect(cueOf(toggle).shadow).toBe('none')
     }
   })
+
+  it('keeps the ⋯ menu width and left edge steady when toggling "highlight current construct"', async () => {
+    const prevStyle = document.documentElement.getAttribute('data-style')
+    try {
+      for (const style of ['instrument', 'paper'] as const) {
+        document.documentElement.setAttribute('data-style', style)
+        document.body.innerHTML = ''
+        const { host } = mount()
+        await userEvent.click(moreOf(host))
+        const menu = menuOf(moreOf(host))
+        const focus = menu.querySelector<HTMLButtonElement>('button.asm-focus') as HTMLButtonElement
+        expect(focus.textContent).toBe('highlight current construct')
+        expect(focus.getAttribute('aria-checked')).toBe('false')
+
+        const before = menu.getBoundingClientRect()
+        await userEvent.click(focus)
+        expect(focus.getAttribute('aria-checked')).toBe('true')
+        const afterOn = menu.getBoundingClientRect()
+        expect(afterOn.width, `${style}: menu width shifted when checked`).toBeCloseTo(before.width, 2)
+        expect(afterOn.left, `${style}: menu left shifted when checked`).toBeCloseTo(before.left, 2)
+
+        await userEvent.click(focus)
+        expect(focus.getAttribute('aria-checked')).toBe('false')
+        const afterOff = menu.getBoundingClientRect()
+        expect(afterOff.width, `${style}: menu width shifted when unchecked`).toBeCloseTo(before.width, 2)
+        expect(afterOff.left, `${style}: menu left shifted when unchecked`).toBeCloseTo(before.left, 2)
+      }
+    } finally {
+      if (prevStyle === null) document.documentElement.removeAttribute('data-style')
+      else document.documentElement.setAttribute('data-style', prevStyle)
+    }
+  })
 })
 
 describe('AsmPane listing, panels, linking, and marks', () => {

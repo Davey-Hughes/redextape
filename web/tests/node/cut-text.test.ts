@@ -35,6 +35,7 @@ const TITLED: Record<string, string> = {
   '.program-count-word': 'only the unit word is cut, by design',
   '.local-node': "the node's, `state-diagram.ts`",
   '.machine-panel .panel-note': "the count's, `machine-panels.ts`",
+  '.controls .step': "the step readout's, `step-controls.ts`",
 }
 
 const cut = ellipsisSelectors(css)

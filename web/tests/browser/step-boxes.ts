@@ -53,16 +53,8 @@ export async function barAt(
 }
 
 /**
- * **THE PAGE DOES NOT SCROLL SIDEWAYS, AND EVERY BOX `bar` DRAWS IS ON IT.** The page's width first, since that is what
- * a phone shows; then each box, since a box can run past the edge of a bar that clips or scrolls rather than widening
- * the page.
- *
- * **A STEP TEXT SET ON MORE THAN ONE LINE IS AS WIDE AS THE BAR**, so a bar that keeps the page's width by squeezing the
- * step text into a column a few characters wide fails here. The step text may wrap, but only on a row of its own, where
- * it has the bar's whole width.
- *
- * **THE TITLE SHARES ITS ROW WITH `↺`**: the title and every control flow as one wrapping line, so the title costs the bar
- * no row of its own.
+ * **THE PAGE DOES NOT SCROLL SIDEWAYS, AND EVERY BOX `bar` DRAWS IS ON IT.** The step text stays on one line
+ * (ellipsised with its full text in `title` when tight), and the title shares its row with `↺`.
  */
 export function barInsidePage(bar: HTMLElement): void {
   expect(document.documentElement.scrollWidth, 'the page’s scroll width').toBeLessThanOrEqual(innerWidth)
@@ -71,14 +63,7 @@ export function barInsidePage(bar: HTMLElement): void {
     expect(box.left, `${barNameOf(bar, el)}’s left`).toBeGreaterThanOrEqual(0)
     expect(box.right, `${barNameOf(bar, el)}’s right`).toBeLessThanOrEqual(innerWidth)
   }
-  const padding = getComputedStyle(bar)
-  const room =
-    bar.getBoundingClientRect().width - Number.parseFloat(padding.paddingLeft) - Number.parseFloat(padding.paddingRight)
-  if (linesOf(barStepOf(bar)) > 1) {
-    expect(barStepOf(bar).getBoundingClientRect().width, 'a wrapped step text’s width').toBeGreaterThanOrEqual(
-      room - 0.5,
-    )
-  }
+  expect(linesOf(barStepOf(bar)), 'the step text’s lines').toBe(1)
   expect(Math.abs(centreOf(barRestartOf(bar)) - centreOf(barTitleOf(bar))), '↺ on the title’s row').toBeLessThan(1)
 }
 
@@ -124,16 +109,6 @@ export const stripDrawn = (view: HTMLElement): HTMLElement[] =>
 export const boxNameOf = (el: HTMLElement): string =>
   el.matches('.step') ? 'the step text' : (el.getAttribute('aria-label') ?? el.textContent ?? '')
 
-/**
- * The width `view`'s header gives a row of its own: its content box. **MEASURED FROM THE HEADER, NOT FROM THE STRIP**:
- * a strip that gave up some of that row (a margin, a narrower box) would measure its own step text against its own
- * narrower width and pass.
- */
-export const roomOf = (view: HTMLElement): number => {
-  const style = getComputedStyle(headerOf(view))
-  return headerOf(view).clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-}
-
 export type Row = { centre: number; top: number; bottom: number; readonly boxes: HTMLElement[] }
 
 /**
@@ -167,9 +142,8 @@ export function rowGapsHold(view: HTMLElement, label: string): void {
 }
 
 /**
- * At a phone's width: `view`'s strip and every box it draws lie inside the view's padding box (`innerOf`), since a view
- * scrolls rather than widening the page; `step`, where it is set on more than one line, is as wide as the header's
- * room (`roomOf`); and the rows are one gap apart (`rowGapsHold`). Soft, each named from `label` or by `nameOf`.
+ * At a phone's width: `view`'s strip and every box it draws lie inside the view's padding box (`innerOf`); `step`, when
+ * inside the strip, keeps one line; and the rows are one gap apart (`rowGapsHold`). Soft, named from `label`/`nameOf`.
  */
 export function stripInsideView(
   view: HTMLElement,
@@ -186,9 +160,6 @@ export function stripInsideView(
     expect.soft(box.left, `${name}’s left`).toBeGreaterThanOrEqual(inner.left)
     expect.soft(box.right, `${name}’s right`).toBeLessThanOrEqual(inner.right)
   }
-  if (step !== null && linesOf(step) > 1)
-    expect
-      .soft(step.getBoundingClientRect().width, `${label}’s wrapped step text’s width`)
-      .toBeGreaterThanOrEqual(roomOf(view) - 0.5)
+  if (step !== null) expect.soft(linesOf(step), `${label}’s step text’s lines`).toBe(1)
   rowGapsHold(view, label)
 }

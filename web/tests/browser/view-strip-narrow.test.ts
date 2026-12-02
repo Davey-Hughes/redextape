@@ -1,6 +1,21 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { buttonOf, centreOf, isShown, leafEl, menuOfId, presetOf, SHELL, space, stateIdle, until } from './harness'
+import { stepControls } from '../../src/step-controls'
+import { viewHeader, viewMenu } from '../../src/view-header'
+import {
+  buttonOf,
+  centreOf,
+  controlState,
+  isShown,
+  leafEl,
+  linesOf,
+  menuOfId,
+  presetOf,
+  SHELL,
+  space,
+  stateIdle,
+  until,
+} from './harness'
 import { boxNameOf, headerOf, stripControlsOf, stripDrawn, stripInsideView, stripOf } from './step-boxes'
 
 /**
@@ -44,15 +59,13 @@ const boxesFor = (leaf: Leaf): string[] => [
   ...(leaf === 'tm-0' ? [] : ['the step text']),
 ]
 /**
- * **NOTHING IN A VIEW'S HEADER HIDES TEXT: NO BOX OVERFLOWS, ACROSS OR DOWN** — the header, the strip, its controls,
- * and each box they draw. Whatever its `overflow`, a box can cut only what runs past it, and that shows as a
- * `scrollWidth` or `scrollHeight` over its `clientWidth` or `clientHeight`; so a step text cut to one line with an
- * ellipsis fails here, as does a strip or its controls clipping a row, where every box's position can still pass.
- *
- * **THE SPEED SELECT IS LEFT OUT.** Chrome draws a select's chosen option itself, and reads its `scrollHeight` past
- * its `clientHeight` with nothing of it cut, so its overflow says nothing of what the user reads.
+ * **NOTHING IN A VIEW'S HEADER HIDES TEXT EXCEPT `.step`, WHICH ELLIPSISES ON ONE LINE WITH ITS FULL TEXT IN `title`.**
+ * Every other box in the header, strip, and controls must not overflow horizontally or vertically (`scrollWidth <=
+ * clientWidth`, `scrollHeight <= clientHeight`); `.step` keeps one line, never overflows vertically, and carries its
+ * full text in `title`. Chrome's native `<select>` reads `scrollHeight` past `clientHeight` unclipped, so it is skipped.
  */
 const hidesNothing = (leaf: Leaf): void => {
+  const step = stepOf(leaf)
   const holders: [string, HTMLElement][] = [
     [`${leaf}’s header`, headerOf(leafEl(leaf))],
     [`${leaf}’s strip`, stripOf(leafEl(leaf))],
@@ -62,7 +75,12 @@ const hidesNothing = (leaf: Leaf): void => {
       .map((el): [string, HTMLElement] => [nameOf(leaf, el), el]),
   ]
   for (const [name, el] of holders) {
-    expect.soft(el.scrollWidth, `${name}’s scroll width`).toBeLessThanOrEqual(el.clientWidth)
+    if (el === step) {
+      expect.soft(linesOf(el), `${name}’s lines`).toBe(1)
+      expect.soft(el.title, `${name}’s title`).toBe(el.textContent)
+    } else {
+      expect.soft(el.scrollWidth, `${name}’s scroll width`).toBeLessThanOrEqual(el.clientWidth)
+    }
     expect.soft(el.scrollHeight, `${name}’s scroll height`).toBeLessThanOrEqual(el.clientHeight)
   }
 }
@@ -142,19 +160,9 @@ describe.each(LINES)('Explorer’s step strips, under $name', (line) => {
   })
 
   /**
-   * **NO STRIP RUNS PAST ITS VIEW, AND EVERY BOX IT DRAWS IS INSIDE THE VIEW.** The header first, since a header
-   * wider than its view is what made the view scroll; then the strip, then each of its boxes, against the view's
-   * padding box (`left + clientWidth`), since a view scrolls rather than widening the page.
-   *
-   * **A STEP TEXT SET ON MORE THAN ONE LINE IS AS WIDE AS ITS VIEW'S HEADER.** The step text may wrap, but only on a row
-   * of its own, where it has the header's whole width (`roomOf`, which says why the strip's own width will not do).
-   * **THE ROWS OF A WRAPPED STRIP ARE `var(--space-1)` APART**, the step bar's own row gap (`.step-bar-inner`), where
-   * `.controls`' own `gap` would set them `var(--space-2)` apart. **EVERY CONTROL IS DRAWN AND NONE HIDES TEXT**
-   * (`boxesFor`, `hidesNothing`).
-   *
-   * **EVERY GEOMETRY ASSERTION IS SOFT, EVERY PRECONDITION HARD**, here and at 1280px: a red run names each property
-   * that fails rather than stopping at the first, so the header and each box are each shown able to fail, while a case
-   * whose state is not the one it means to measure stops before it measures anything.
+   * **NO STRIP RUNS PAST ITS VIEW, AND EVERY BOX IT DRAWS IS INSIDE THE VIEW.** The step text keeps one line (ellipsised
+   * with its full text in `title` when tight), the rows of a wrapped strip are `var(--space-1)` apart, and every other
+   * box hides nothing (`boxesFor`, `hidesNothing`, `stripInsideView`).
    */
   it.each(PHONES)('at %i px, every strip lies inside its view', async (width, height) => {
     try {
@@ -206,6 +214,106 @@ describe.each(LINES)('Explorer’s step strips, under $name', (line) => {
           .toBeLessThanOrEqual(0.5)
         before = el
       }
+    }
+  })
+})
+
+describe('a view header’s layout stays fixed as its step text grows', () => {
+  const TEXTS = ['step 0 of 1', 'step 1,000 of 1,000', 'step 1,000 of 1,000 — stopped at the step cap'] as const
+
+  it('keeps header height, content top, and actions fixed across pane widths 200..1280 px', async () => {
+    await page.viewport(1280, 800)
+    await document.fonts.ready
+    const pane = document.createElement('section')
+    pane.className = 'pane'
+    pane.style.position = 'fixed'
+    pane.style.inset = '0 auto auto 0'
+    const header = viewHeader(() => {})
+    header.setBindings(
+      [
+        { leg: 'rxm', id: 'main', label: 'program' },
+        { leg: 'lambda', id: 'main', label: 'program' },
+      ],
+      { leg: 'rxm', session: 'main' },
+    )
+    const menu = viewMenu(header.actions, {
+      close: () => {},
+      split: () => {},
+      choices: () => ({ options: [], sourceAvailable: false, current: null }),
+    })
+    menu.setLayout(true, true)
+    const controls = stepControls({
+      back: () => {},
+      forward: () => {},
+      toNewest: () => {},
+      play: () => {},
+      restart: () => {},
+      extend: () => {},
+      speed: () => 8,
+      setSpeed: () => {},
+    })
+    header.steps.append(controls.el)
+    const body = document.createElement('div')
+    body.className = 'panel'
+    body.textContent = 'body'
+    pane.append(header.el, body)
+    document.body.append(pane)
+
+    try {
+      let sawEllipsis = false
+      for (const withContinue of [false, true]) {
+        for (let w = 200; w <= 1280; w += 15) {
+          pane.style.width = `${w}px`
+          const measure = (text: string) => {
+            controls.update({
+              ...controlState(true, text),
+              continueLabel: withContinue ? 'continue' : null,
+            })
+            const hdr = header.el.getBoundingClientRect()
+            const act = header.actions.getBoundingClientRect()
+            const bdy = body.getBoundingClientRect()
+            const step = controls.step
+            return {
+              headerHeight: hdr.height,
+              bodyTop: bdy.top,
+              actionsLeft: act.left,
+              actionsTop: act.top,
+              lines: linesOf(step),
+              title: step.title,
+              ellipsised: step.scrollWidth > step.clientWidth,
+              clientWidth: step.clientWidth,
+              textOverflow: getComputedStyle(step).textOverflow,
+            }
+          }
+          const base = measure(TEXTS[0])
+          for (const text of TEXTS) {
+            const m = measure(text)
+            const tag = `width=${w}px continue=${withContinue} text="${text}"`
+            expect.soft(m.headerHeight, `${tag}: header height`).toBe(base.headerHeight)
+            expect.soft(m.bodyTop, `${tag}: body top`).toBe(base.bodyTop)
+            expect.soft(m.actionsLeft, `${tag}: actions left`).toBe(base.actionsLeft)
+            expect.soft(m.actionsTop, `${tag}: actions top`).toBe(base.actionsTop)
+            expect.soft(m.lines, `${tag}: step lines`).toBe(1)
+            expect.soft(m.title, `${tag}: step title`).toBe(text)
+            expect.soft(m.textOverflow, `${tag}: text-overflow`).toBe('ellipsis')
+            expect.soft(m.clientWidth, `${tag}: step stays readable`).toBeGreaterThanOrEqual(40)
+            if (text === TEXTS[2] && m.ellipsised) sawEllipsis = true
+          }
+        }
+      }
+      expect(sawEllipsis, 'long step text ellipsises at tight widths').toBe(true)
+
+      // At wide widths with spare room, `continue` stays right beside `.step`, not shoved to the right edge.
+      pane.style.width = '1280px'
+      controls.update({ ...controlState(true, TEXTS[0]), continueLabel: 'continue' })
+      const extend = controls.el.querySelector<HTMLButtonElement>('button.extend') as HTMLButtonElement
+      const gap = extend.getBoundingClientRect().left - controls.step.getBoundingClientRect().right
+      expect(Math.abs(gap - space('--space-2')), `gap before continue: ${gap}px`).toBeLessThanOrEqual(0.5)
+      expect(controls.step.getBoundingClientRect().width, 'short step fits its text, not the whole row').toBeLessThan(
+        200,
+      )
+    } finally {
+      pane.remove()
     }
   })
 })

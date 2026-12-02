@@ -405,6 +405,10 @@ function checkItem(
   check: DisplayCheck,
 ): { readonly el: HTMLButtonElement; readonly sync: () => void } {
   const el = item(className, label)
+  // Reserve weight-600 width on the label without doubling the button's accessible name.
+  const text = el.querySelector<HTMLElement>('.view-menu-label')
+  if (text !== null) text.dataset.reserve = label
+  el.setAttribute('aria-label', label)
   el.setAttribute('role', 'checkbox')
   const sync = (): void => el.setAttribute('aria-checked', String(check.on()))
   sync()
@@ -579,6 +583,11 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   const addGroupItem = (g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } => {
     const group = radioGroup(g, 'view-menu-choice')
     group.el.className = 'view-menu-group'
+    for (const b of group.el.querySelectorAll<HTMLButtonElement>('.view-menu-choice')) {
+      const label = b.textContent ?? ''
+      b.dataset.reserve = label
+      b.setAttribute('aria-label', label)
+    }
     const title = document.createElement('span')
     title.className = 'view-menu-group-label'
     title.setAttribute('aria-hidden', 'true')
@@ -622,16 +631,21 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
     main.hidden = false
   })
 
+  const sep = document.createElement('hr')
+  sep.className = 'view-menu-sep'
+
   let canClose = false
   let tiled = false
 
   const sync = (): void => {
-    const wanted: HTMLElement[] = []
-    if (tiled) wanted.push(...splitItems, ...moveItems)
-    if (fmt !== null) wanted.push(fmt)
+    const layout: HTMLElement[] = tiled ? [...splitItems, ...moveItems] : []
+    const other: HTMLElement[] = []
+    if (fmt !== null) other.push(fmt)
     for (const d of displayItems) {
-      if (d.visible === undefined || d.visible()) wanted.push(d.el)
+      if (d.visible === undefined || d.visible()) other.push(d.el)
     }
+    const wanted: HTMLElement[] =
+      layout.length > 0 && other.length > 0 ? [...layout, sep, ...other] : [...layout, ...other]
     // RECONCILED, NOT REPLACED, FOR `paint`'s REASON ONE LEVEL OUT: `replaceChildren` takes every item
     // out of the document, and an item holding the focus does not get it back. Reachable while the menu
     // is open and a frame changes what applies — a recording ending.
@@ -641,11 +655,12 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       // A CONTROL REMOVED BY A STATE CHANGE MUST NOT TAKE THE FOCUS WITH IT — spec §11's fourth rule, at
       // the instance the spec names by hand: the split items when Stage is chosen. It is reachable with
       // the menu OPEN, which is the only way a user can be standing on one of these when the state
-      // changes. `main` is "the same menu"; the candidates are filtered against `going` because `nearest`
-      // walks the menu as it stands BEFORE the removal, so a departing sibling is still connected and
-      // would otherwise be handed the focus a moment before it leaves too.
+      // changes. `main` is "the same menu"; the candidates are filtered against `going` (including
+      // descendants of departing groups) because `nearest` walks the menu as it stands BEFORE the
+      // removal, so a departing sibling or choice inside a departing group would otherwise be handed the
+      // focus a moment before it leaves too.
       if (going.length > 0) {
-        const candidates = nearest(main, going[0] as Element).filter((el) => !going.includes(el))
+        const candidates = nearest(main, going[0] as Element).filter((el) => !going.some((g) => g.contains(el)))
         handOff(going, candidates)
       }
       for (const child of going) child.remove()

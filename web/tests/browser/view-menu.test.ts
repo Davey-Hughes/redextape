@@ -192,6 +192,85 @@ describe('the view menu’s move items', () => {
   })
 })
 
+describe('the view menu’s separator', () => {
+  const layoutGroup = {
+    label: 'mode',
+    choices: [
+      { value: 'a', label: 'a' },
+      { value: 'b', label: 'b' },
+    ],
+    current: () => 'a',
+    pick: () => {},
+  }
+
+  it('places an hr.view-menu-sep between layout items and format when tiled, and removes it on Stage', () => {
+    const { actions, menu } = build({ move: { go: () => {}, refusal: () => null } })
+    expect(actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+
+    menu.setLayout(true, true)
+    const seps = [...actions.querySelectorAll('.view-menu-main hr.view-menu-sep')]
+    expect(seps).toHaveLength(1)
+    const sep = seps[0] as HTMLElement
+    expect(sep.previousElementSibling?.matches('button.view-move[data-direction="down"]')).toBe(true)
+    expect(sep.nextElementSibling?.matches('button.format-doc')).toBe(true)
+
+    menu.setLayout(true, false)
+    expect(actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+  })
+
+  it('omits the separator when only layout items or only other items are present', () => {
+    const onlyLayout = build({}, { formats: false })
+    onlyLayout.menu.setLayout(true, true)
+    expect(onlyLayout.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+
+    let shown = false
+    const group = onlyLayout.menu.addGroup(layoutGroup, () => shown)
+    expect(onlyLayout.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+
+    shown = true
+    group.sync()
+    const sep = onlyLayout.actions.querySelector('.view-menu-main hr.view-menu-sep')
+    expect(sep).not.toBeNull()
+    expect(sep?.previousElementSibling?.matches('button.view-split[data-dir="column"]')).toBe(true)
+    expect(sep?.nextElementSibling?.matches('.view-menu-group')).toBe(true)
+
+    shown = false
+    group.sync()
+    expect(onlyLayout.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+
+    const onlyOther = build({}, { splits: false })
+    onlyOther.menu.setLayout(true, true)
+    expect(onlyOther.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+  })
+
+  it('hands focus to a remaining item when focused items leave alongside the separator', () => {
+    const fromLayout = build()
+    fromLayout.menu.setLayout(true, true)
+    moreOf(fromLayout.actions)?.click()
+    expect(fromLayout.actions.querySelector('.view-menu-main hr.view-menu-sep')).not.toBeNull()
+    const splitDown = fromLayout.actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="column"]')
+    splitDown?.focus()
+    expect(document.activeElement).toBe(splitDown)
+    fromLayout.menu.setLayout(true, false)
+    expect(fromLayout.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+    expect(document.activeElement).toBe(fromLayout.actions.querySelector('button.format-doc'))
+
+    const fromDisplay = build({}, { formats: false })
+    let shown = true
+    const group = fromDisplay.menu.addGroup(layoutGroup, () => shown)
+    fromDisplay.menu.setLayout(true, true)
+    moreOf(fromDisplay.actions)?.click()
+    expect(fromDisplay.actions.querySelector('.view-menu-main hr.view-menu-sep')).not.toBeNull()
+    const radio = fromDisplay.actions.querySelector<HTMLButtonElement>('.view-menu-choice[data-value="a"]')
+    radio?.focus()
+    expect(document.activeElement).toBe(radio)
+    shown = false
+    group.sync()
+    expect(fromDisplay.actions.querySelector('.view-menu-main .view-menu-sep')).toBeNull()
+    expect(document.activeElement).toBe(fromDisplay.actions.querySelector('button.view-split[data-dir="column"]'))
+  })
+})
+
 /**
  * **ONE COLUMN OF LABELS IN EVERY VIEW'S MENU**: an item with no glyph keeps the glyph's place, so its label starts where
  * *format*'s does after its `≡`, whatever builds the item. Measured on the stylesheet the app ships, as below.
@@ -357,5 +436,106 @@ describe('where the view menu opens', () => {
     // an unanchored menu would already be ABOVE a button sitting near the bottom of the window — it would
     // be above everything, at the origin — so only the shared edge tells the two apart.
     expect(Math.abs(menu.right - rect(b).right)).toBeLessThan(2)
+  })
+})
+
+describe('the view menu’s width under bold checked items', () => {
+  const LONG_LABEL = 'highlight current construct in assembly'
+
+  it('keeps width, left edge, and button height steady when toggling a long checkbox', () => {
+    let on = false
+    const { actions, menu } = build()
+    actions.style.position = 'absolute'
+    actions.style.left = '370px'
+    actions.style.top = '150px'
+    menu.setLayout(true, true)
+    menu.addCheck('long-check', LONG_LABEL, {
+      on: () => on,
+      set: (v) => {
+        on = v
+      },
+    })
+    moreOf(actions)?.click()
+
+    const menuEl = actions.querySelector<HTMLElement>('.view-menu') as HTMLElement
+    const check = actions.querySelector<HTMLButtonElement>('button.long-check') as HTMLButtonElement
+    const plain = actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]') as HTMLButtonElement
+
+    const before = rect(menuEl)
+    const minWidth = parseFloat(getComputedStyle(menuEl).minWidth)
+    expect(
+      before.width,
+      'precondition: label exceeds min-width so bolding would widen an unreserved menu',
+    ).toBeGreaterThan(minWidth)
+    expect(before.left, 'precondition: menu opens leftward with room to shift').toBeGreaterThan(0)
+    expect(check.getAttribute('aria-checked')).toBe('false')
+    expect(rect(check).height).toBeCloseTo(rect(plain).height, 1)
+
+    check.click()
+    expect(check.getAttribute('aria-checked')).toBe('true')
+    const afterOn = rect(menuEl)
+    expect(afterOn.width).toBeCloseTo(before.width, 2)
+    expect(afterOn.left).toBeCloseTo(before.left, 2)
+    expect(rect(check).height).toBeCloseTo(rect(plain).height, 1)
+
+    check.click()
+    expect(check.getAttribute('aria-checked')).toBe('false')
+    const afterOff = rect(menuEl)
+    expect(afterOff.width).toBeCloseTo(before.width, 2)
+    expect(afterOff.left).toBeCloseTo(before.left, 2)
+  })
+
+  it('keeps width, left edge, and button height steady when toggling a long radio choice', () => {
+    let current = 'short'
+    const { actions, menu } = build()
+    actions.style.position = 'absolute'
+    actions.style.left = '370px'
+    actions.style.top = '150px'
+    menu.setLayout(true, true)
+    menu.addGroup({
+      label: 'mode',
+      choices: [
+        { value: 'short', label: 'short' },
+        { value: 'long', label: LONG_LABEL },
+      ],
+      current: () => current,
+      pick: (v) => {
+        current = v
+      },
+    })
+    moreOf(actions)?.click()
+
+    const menuEl = actions.querySelector<HTMLElement>('.view-menu') as HTMLElement
+    const shortChoice = actions.querySelector<HTMLButtonElement>(
+      '.view-menu-choice[data-value="short"]',
+    ) as HTMLButtonElement
+    const longChoice = actions.querySelector<HTMLButtonElement>(
+      '.view-menu-choice[data-value="long"]',
+    ) as HTMLButtonElement
+    const plain = actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]') as HTMLButtonElement
+
+    const before = rect(menuEl)
+    const minWidth = parseFloat(getComputedStyle(menuEl).minWidth)
+    expect(
+      before.width,
+      'precondition: label exceeds min-width so bolding would widen an unreserved menu',
+    ).toBeGreaterThan(minWidth)
+    expect(before.left, 'precondition: menu opens leftward with room to shift').toBeGreaterThan(0)
+    expect(longChoice.getAttribute('aria-checked')).toBe('false')
+    expect(rect(longChoice).height).toBeCloseTo(rect(plain).height, 1)
+    expect(rect(shortChoice).height).toBeCloseTo(rect(plain).height, 1)
+
+    longChoice.click()
+    expect(longChoice.getAttribute('aria-checked')).toBe('true')
+    const afterOn = rect(menuEl)
+    expect(afterOn.width).toBeCloseTo(before.width, 2)
+    expect(afterOn.left).toBeCloseTo(before.left, 2)
+    expect(rect(longChoice).height).toBeCloseTo(rect(plain).height, 1)
+
+    shortChoice.click()
+    expect(longChoice.getAttribute('aria-checked')).toBe('false')
+    const afterOff = rect(menuEl)
+    expect(afterOff.width).toBeCloseTo(before.width, 2)
+    expect(afterOff.left).toBeCloseTo(before.left, 2)
   })
 })
