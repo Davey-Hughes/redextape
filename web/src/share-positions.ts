@@ -1,6 +1,6 @@
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
-import type { Leg, RunReply } from './protocol'
+import type { Leg, RecordEnd, RunReply } from './protocol'
 import { isLegHeld, type LegState } from './sessions'
 import type { Positions } from './share-link'
 
@@ -21,18 +21,25 @@ import type { Positions } from './share-link'
  */
 
 /**
- * Why a leg stopped short of its link's step: its run ended there, met its step cap, which a link's run never raises,
- * so that the cap bounds what a hand-edited link can cost, or its term grew past the λ memory limit, which the notice
- * names as the leg's step line does.
+ * A leg stopped short of its link's step: the step the link named, the step it shows instead, and why — **THE LEG'S
+ * OWN `RecordEnd`**, so that the notice names the stop the leg's step line names (`controls.ts`'s `doneText`).
  */
-export type ShortOf = 'ended' | 'capped' | 'memory-limit'
+export type Short = { readonly leg: Leg; readonly wanted: number; readonly shown: number; readonly why: RecordEnd }
 
-/** A leg stopped short of its link's step: the step the link named, the step it shows instead, and why. */
-export type Short = { readonly leg: Leg; readonly wanted: number; readonly shown: number; readonly why: ShortOf }
-
-const WHY: Readonly<Record<ShortOf, string>> = {
+/**
+ * Where a link's step lies, by the end of the leg's run: **A PHRASE PER END, AS THE STEP LINE HAS A SENTENCE PER END**
+ * (6a spec §5.4). A depth refusal and a full stack, heap or frames cap are stops a step cap cannot lift, so "past the
+ * end of this run" would hide the stop the step line names. A fault is `ended`, since the run did end there, and its
+ * text is the leg's value. **KEYED BY EVERY `RecordEnd`**, so an end added there is a type error here until it has
+ * words, rather than reading as the run's end.
+ */
+const WHY: Readonly<Record<RecordEnd, string>> = {
   ended: 'past the end of this run',
   capped: 'past the step cap',
+  'depth-refused': "past the reducer's depth limit",
+  'stack-full': "past the call stack's cap",
+  'heap-full': "past the heap's cap",
+  'memory-full': "past the saved call frames' cap",
   'memory-limit': 'past the memory limit',
 }
 
@@ -44,7 +51,7 @@ const listed = (items: readonly string[]): string =>
  * What the open's notice says about the legs stopped short of the link's steps — spec §5.4's note of 2026-10-01: each
  * leg, why it stopped, and the step it shows. **ONE LEG IN THE WORDS IT HAD BEFORE THE NOTE**; several stopped for the
  * same reason in one clause, naming the leg of each step shown; and a clause for each reason, the one with the first
- * leg first. The legs go λ, rxm, TM, CLIF, whatever order they stopped in.
+ * leg first. The legs go in `LEGS`' order, whatever order they stopped in.
  */
 export function shortNotice(shorts: readonly Short[]): string {
   const clauses: Short[][] = []
@@ -216,8 +223,8 @@ export class LinkPositions {
    * **A RUN TO IT ENDS THERE**: the worker's run stopped at `to`, so `running` goes as a `stop` would take it, and the
    * seek stops the ring following (hidden-recording plan call P1).
    *
-   * **A RECORDING THAT ENDED SHORT OF IT, OR MET ITS STEP CAP, CLAMPS IT**: the leg stays on its last step, and the
-   * open's notice says so. A link's run stops at the cap and never raises it.
+   * **A RECORDING THAT STOPPED SHORT OF IT, AT ANY END, CLAMPS IT**: the leg stays on its last step, and the open's
+   * notice says so, naming the leg's end as its step line does. A link's run stops at the cap and never raises it.
    */
   #frames(leg: Leg): void {
     const state = this.#deps.legOf(leg)
@@ -231,12 +238,11 @@ export class LinkPositions {
       this.#deps.draw()
       return
     }
-    if (state.done === 'capped' || state.done === 'memory-limit') this.#stop(leg, wanted, state.done)
-    else if (state.done !== null) this.#stop(leg, wanted, 'ended')
+    if (state.done !== null) this.#stop(leg, wanted, state.done)
   }
 
   /**
-   * Run the first leg in `LEGS`' order still short of its position, λ, rxm, TM, then CLIF once it can run (`onReply`).
+   * Run the first leg in `LEGS`' order still short of its position, clif and asm each once it can run (`onReply`).
    * **NOT BEFORE THE RUN'S FIRST `result`**, which ends the other legs' first fills (`onReply`). **AND ONE AT A TIME:
    * NONE WHILE ANY LEG OF THE SESSION RUNS**, by `LegState.running`, the page's own flag, so that two runs do not
    * interleave, and a leg a gesture or ↺ took from its run, which posts no `done`, does not hold up the rest.
@@ -261,7 +267,7 @@ export class LinkPositions {
    * stayed there, on the oldest step kept, or on the newest the link's run followed, since what else could move it —
    * this position, reached, or a gesture on the leg's step controls — would have spent it or taken it away.
    */
-  #stop(leg: Leg, wanted: number, why: ShortOf): void {
+  #stop(leg: Leg, wanted: number, why: RecordEnd): void {
     const state = this.#deps.legOf(leg)
     state.hist.seek(state.hist.length - 1)
     delete state.pending

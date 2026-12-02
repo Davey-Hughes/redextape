@@ -511,6 +511,23 @@ as its last frame.*
 clamp, and the tenth continue's stop, redraws that notice to name every leg stopped short so far, why it stopped, and
 the step shown for each, and it carries the open's `undo` as each one did (§5.5). Before, each made its own notice and
 the next replaced it, so when two legs stopped short the first was never seen or heard.*
+*Amended 2026-11-30, the user's decision: the notice names the stop where a step cap cannot lift it, as the leg's step
+line does, where the list above calls `depth-refused`, `stack-full`, `heap-full` and `memory-full` the run ending short
+of `P`. The link's step is past the reducer's depth limit, past the call stack's cap, past the heap's cap or past the
+saved call frames' cap; `ended`, which is a λ term in normal form, a halt or a fault on rxm or clif, a clif trap or
+break, and a TM halt, keeps "past the end of this run", `capped` "past the step cap" and `memory-limit` "past the
+memory limit". A clamp's reason is the leg's own `RecordEnd`, and the words are a table keyed by every one
+(`share-positions.ts`'s `WHY`), so an end added to `RecordEnd` is a type error there until it has words. Two legs
+stopped for different reasons read, for example: the link's λ step 500 is past the reducer's depth limit — showing
+step N; its rxm step 2,000,000 is past the call stack's cap — showing step M.*
+
+*Amended 2026-12-02, in branch `link-notice-wording`, on the asm leg `main` gained after the 2026-11-30 decision
+(#224, #227): it reads through the same table. A halt, a fault or an emulator error on asm is `ended`, and
+`asm-session.ts`'s `asmRecordEnd` makes its stack and heap caps `stack-full` and `heap-full`, so its notice names them
+as rxm's does and as its own step line does; the words were chosen for rxm and clif. `asmRecordEnd` maps a `Mem` cap to
+`memory-full` too, but asm's runtime trips only its `Steps`, `Stack` and `Heap` caps (`redextape-mc`'s `runtime.rs`),
+so an asm notice never says past the saved call frames' cap. The asm that this spec's text before the 2026-11-30
+decision names is another leg, the one #159 renamed rxm.*
 
 ### §5.5 Undo
 

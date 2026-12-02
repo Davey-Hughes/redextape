@@ -16,6 +16,7 @@
 mod session;
 
 use redextape_core::tm::EncodingKind;
+use redextape_core::tm::rxm::Caps;
 use redextape_wire::to_value;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -53,16 +54,32 @@ pub fn compile(src: &str, encoding: &str, width: Option<u32>) -> Result<JsValue,
     compiled(encoding, width, |kind, width| session::Session::compile_at(src, kind, width))
 }
 
-/// `compileWithCaps(src, encoding, width, steps)`: `compile` with the TM run's and the rxm run's step caps at `steps`,
-/// and so the clif stepper's, which takes the rxm caps. No product module calls it: tests do, to reach a cap stop in a
-/// few thousand steps.
+/// `compileWithCaps(src, encoding, width, steps, stack?, heap?, mem?)`: `compile` with the TM run's and the rxm run's
+/// step caps at `steps`, and the rxm run's stack, heap and saved-frame memory caps at `stack`, `heap` and `mem`, each
+/// at its default when absent; the clif stepper takes the rxm caps, so it stops where they say too. No product module
+/// calls it: tests do, to reach a cap stop in a few thousand steps, or a full stack, heap or frames cap in a few calls
+/// where the defaults take a hundred thousand frames or millions of cells.
 ///
 /// # Errors
 ///
 /// As `compile`'s.
 #[wasm_bindgen(js_name = compileWithCaps)]
-pub fn compile_with_caps(src: &str, encoding: &str, width: Option<u32>, steps: u32) -> Result<JsValue, JsValue> {
-    let (caps, rxm_caps) = session::Session::step_caps(u64::from(steps));
+pub fn compile_with_caps(
+    src: &str,
+    encoding: &str,
+    width: Option<u32>,
+    steps: u32,
+    stack: Option<u32>,
+    heap: Option<u32>,
+    mem: Option<u32>,
+) -> Result<JsValue, JsValue> {
+    let (caps, stepped) = session::Session::step_caps(u64::from(steps));
+    let rxm_caps = Caps {
+        stack: stack.map_or(stepped.stack, u64::from),
+        heap: heap.map_or(stepped.heap, u64::from),
+        mem: mem.map_or(stepped.mem, u64::from),
+        ..stepped
+    };
     compiled(encoding, width, |kind, width| session::Session::compile_with_caps(src, kind, width, caps, rxm_caps))
 }
 

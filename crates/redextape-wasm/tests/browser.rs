@@ -1249,9 +1249,33 @@ fn forget_lambda_before_crosses_on_a_session() {
 /// legs under the default caps, stops at a step cap of three on each.
 #[wasm_bindgen_test]
 fn compile_with_caps_stops_both_legs_at_its_step_cap() {
-    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3).expect("compile must not throw");
+    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3, None, None, None)
+        .expect("compile must not throw");
     let session = get(&out, "session");
     for method in ["tmCompileCapped", "rxmCompileCapped"] {
         assert_eq!(call(&session, method, &[]), JsValue::TRUE, "{method}");
+    }
+}
+
+/// `compileWithCaps`'s stack, heap and saved-frame memory caps through the glue: each at a few, a program that recurses
+/// or allocates stops its rxm leg at that cap, where under the defaults it halts.
+#[wasm_bindgen_test]
+fn compile_with_caps_stops_the_rxm_leg_at_each_full_cap() {
+    const DIVE: &str = "fn dive(n) { if n == 0 { 0 } else { dive(n - 1) } }\ndive(10)";
+    for (src, stack, heap, mem, cap) in [
+        (DIVE, Some(3), None, None, "Stack"),
+        ("[1, 2, 3]", None, Some(2), None, "Heap"),
+        (DIVE, None, None, Some(4), "Mem"),
+    ] {
+        let out = redextape_wasm::compile_with_caps(src, "binary", None, 2_000, stack, heap, mem)
+            .expect("compile must not throw");
+        let session = get(&out, "session");
+        let mut steps = 0;
+        while call(&session, "stepRxm", &[]) == JsValue::TRUE {
+            steps += 1;
+            assert!(steps <= 2_000, "{cap}: the step cap ends the run by here");
+        }
+        let status = call(&session, "rxmStatus", &[]);
+        assert_eq!(get(&status, "cap").as_string().as_deref(), Some(cap), "{cap}");
     }
 }

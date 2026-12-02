@@ -1823,8 +1823,9 @@ async function main(): Promise<EditorView> {
 
   /**
    * A LINK'S POSITIONS — `share-positions.ts`'s `LinkPositions`, held from a whole open until the frames reach them
-   * (spec §5.4). **A LEG THAT STOPS SHORT IS SAID ABOUT THE OPEN**, with its `undo`: its run ended before the step or
-   * met its step cap. Each redraws the one notice, naming every leg stopped short so far (§5.4's note of 2026-10-01).
+   * (spec §5.4). **A LEG THAT STOPS SHORT IS SAID ABOUT THE OPEN**, with its `undo`: its run stopped short of the step,
+   * at whatever end its step line names. Each redraws the one notice, naming every leg stopped short so far (§5.4's
+   * note of 2026-10-01).
    *
    * **ONLY OF A LEG THE TREE HAS A VIEW OF.** A link carries a step for every leg with frames, whichever views its page
    * showed, and the notice ends *showing step …*. The leg still goes to its last step, and its view shows that step if

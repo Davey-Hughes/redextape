@@ -1,16 +1,32 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { commands, page, userEvent } from 'vitest/browser'
+import { n } from '../../src/format'
 import { EXTEND_STEPS } from '../../src/protocol'
+import { encodeLink } from '../../src/share-link'
+import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
 import { CASE_MS, MC_X86_WATCH } from './asm-fixture'
 import { capSessionWorkers, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
-import { compile, host, picker, resultsText, SHELL, stateIdle, stepOfLine, stepTextOf, until } from './harness'
+import {
+  compile,
+  host,
+  noticeText,
+  picker,
+  resultsText,
+  SHELL,
+  sourceBeside,
+  stateIdle,
+  stepOfLine,
+  stepTextOf,
+  until,
+} from './harness'
 import { viewKey } from './user-event-fixture'
 
 /**
  * End-to-end cap behavior for `asm`: recoverable `Steps` cap pauses at the tripping `rt_tick` `callq` row with
  * `continue` (`button.extend`) visible and resumes cleanly via `raiseStepCapBy(EXTEND_STEPS)`; terminal `Stack` and
- * `Heap` caps stop cleanly without offering `continue`.
+ * `Heap` caps stop cleanly without offering `continue`; and a share link's asm step past a `Stack` cap clamps there,
+ * its notice naming the cap as the step line does (6a spec §5.4).
  */
 
 const CAPPED_LOOP = 'let mut n = 2200; while n > 0 { n = n - 1; } n'
@@ -155,6 +171,31 @@ describe('asm step cap and terminal stack/heap caps', () => {
       expect(extend().hidden).toBe(true)
       expect(nextRow()).toBeNull()
       expect(resultsText()).toContain('the heap is full')
+    },
+    CASE_MS,
+  )
+
+  it(
+    "clamps a link's asm step past a Stack cap, and the notice names the cap as the step line does",
+    async () => {
+      // A mount of its own reads the link as it starts: a `hashchange` would reach the earlier mounts too.
+      await commands.stubRequest(MC_X86_WATCH, TERMINAL_CAPS_STUB)
+      const fragment = await encodeLink({
+        program: DEEP_RECURSION,
+        encoding: 'binary',
+        workspace: serializeWorkspace({
+          ...defaultWorkspace('wide'),
+          tree: sourceBeside('asm-0', 'asm'),
+          focused: 'source',
+        }),
+        positions: { asm: 100000 },
+      })
+      history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`)
+      view = await mount()
+      await until(() => noticeText().startsWith("the link's asm step"), 'the clamp')
+      const last = stepOfLine(stepTextOf('asm-0'))
+      expect(stepTextOf('asm-0')).toBe(`step ${n(last)} of ${n(last)} — the call stack is full`)
+      expect(noticeText()).toBe(`the link's asm step 100,000 is past the call stack's cap — showing step ${n(last)}`)
     },
     CASE_MS,
   )

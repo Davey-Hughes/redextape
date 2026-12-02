@@ -555,8 +555,15 @@ link can cost, where today's bound is the tenth continue (6a spec row 16). `MAX_
 (`share-positions.ts:25`) and `ShortOf`'s `'continues'` (`:28`, worded in `WHY`, `:33-36`) go; `ShortOf` gains
 `'capped'`, and the notice says the link's step lies past the step cap. *As built, 2026-11-27:* it gains
 `'memory-limit'` too, whose notice says the step lies past the memory limit, as the λ step line names that stop; a depth
-refusal and an rxm or clif full cap still say past the end of this run, as on `main`. A gesture still drops the pending
-position (`transport.ts`'s `taken`, `:69-73`). What the cap costs on the example is in §8.
+refusal and an rxm or clif full cap still say past the end of this run, as on `main`. *Amended 2026-11-30, the user's
+decision:* `ShortOf` is gone, and a clamp's reason is the leg's own `RecordEnd`, so a depth refusal and an rxm or clif
+full cap name their stop too, where they said past the end of this run (6a spec §5.4's amendment of 2026-11-30). A
+gesture still drops the pending position (`transport.ts`'s `taken`, `:69-73`). What the cap costs on the example is in
+§8.
+
+*Amended 2026-12-02, in branch `link-notice-wording`, on the asm leg `main` gained after the 2026-11-30 decision
+(#224, #227):* an asm full cap names its stop through the same table, as an rxm or clif one does (6a spec §5.4's
+amendment of 2026-12-02).
 
 ### §5.7 The page's play-head reporting
 
@@ -1156,7 +1163,7 @@ was not chosen.
 - **Q-e.** The design adds no setting, so 5d-i's conclusion stands and only its premise changes (§10, item 4).
 - **Q-f.** The compile request is renamed `compile` (§5.2, §11 call 1).
 
-## §13 Amendments, 2026-11-24, 2026-11-25, 2026-11-27 and 2026-11-29
+## §13 Amendments, 2026-11-24, 2026-11-25, 2026-11-27, 2026-11-29 and 2026-11-30
 
 **Why.** PR B was never planned or built, and is planned from this spec. Since its code facts were read, `main` gained
 a fourth leg, clif (#189, #190), and lost copies (#196), and PR A merged (#165). The record's
@@ -1273,3 +1280,11 @@ are `002403b`'s. Each change, and why:
 compile, so the example's λ leg is declined, where §3's base figures, §8.1 and §8.2 measured it refused for depth at
 step 0; each now says both. The branch's SHAs this spec gives from before that rebase, `0853233`, `3f29e98` and
 `240c0e8`, map through the record's `rebase-map-pr-b-final.txt`.
+
+**2026-11-30, the user's decision.** A link's notice names a depth refusal and an rxm or clif full cap as the leg's
+step line does, where the 2026-11-27 bullet on §5.6 above says they still read past the end of this run: `ShortOf` is
+gone, and a clamp's reason is the leg's own `RecordEnd` (§5.6, and the 6a spec's §5.4 amendment of 2026-11-30).
+
+**2026-12-02, in branch `link-notice-wording`, on the asm leg `main` gained after the 2026-11-30 decision
+(#224, #227).** An asm full cap names its stop through the same table (§5.6, and the 6a spec's §5.4 amendment of
+2026-12-02).

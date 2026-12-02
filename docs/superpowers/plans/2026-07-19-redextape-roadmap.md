@@ -50086,3 +50086,141 @@ matching 51 figures; `node --test scripts/forge-commit-message.test.mjs`, 29 tes
 | 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
 | 28; 35; 2108, 35, 95.76% | the wasm browser tests; the slow tier's tests; llvm-cov's tests passed and skipped, and its lines | `scripts/check-all.sh --browser-only`: its `test result` line; `scripts/check-slow.sh`: its lines ending `... ok`, counted; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: its `Summary` and `TOTAL` lines |
 | 1.100.1; 26.13.1; 23.1.5; 158 | rustc; Node; LLVM; Chrome | `rustc --version; node --version; llvm-config --version; google-chrome-stable --version` |
+
+#### A LINK'S NOTICE NAMES THE STOP ITS LEG'S STEP LINE NAMES: A λ STEP PAST THE REDUCER'S DEPTH LIMIT, AN RXM OR CLIF STEP PAST THE CALL STACK'S, THE HEAP'S OR THE SAVED CALL FRAMES' CAP, AND AN ASM STEP PAST THE CALL STACK'S OR THE HEAP'S, WHERE EACH SAID PAST THE END OF THIS RUN (2026-12-02, #239, branch `link-notice-wording`, `1b72622..934b8b2`, 9 commits, plus this entry and the reviews' fixes after it, then `371644b` and `ba7df39`, which hold rxm's and clif's full caps in a browser, and this entry's updates for them and for the rebases onto `4212c68` and `1b72622`)
+
+A share link carries a step for each leg, and where a leg's run stops short of that step, `LinkPositions` keeps the leg
+on its last step and the open's notice says why. On `main` `1b72622` (#243) the notice had three reasons: "past the step
+cap", "past the memory limit", and "past the end of this run" for every other end. So a λ run the reducer's depth limit
+refused, an rxm or clif run that filled its call stack, its heap or its saved call frames, and an asm run that filled
+its call stack or its heap, read in the notice as a run that had ended, while the leg's step line named the stop: "the
+term is deeper than the reducer allows", "the call stack is full", "the heap is full" or "its saved call frames are
+full" (`controls.ts`'s `doneText`). Now the notice names the stop its step line names. This closes the bullet "A link's
+notice past a depth refusal or a full cap" under the hidden-recording PR B entry's WHAT THIS DID NOT CLOSE, a follow-up
+from that branch's whole-branch review, item 13(b). The branch changes 7 files under `web/`, 2 specs and
+`docs/development.md`, and 2 files under `crates`: the test export `compileWithCaps` and its wasm test. It changes none
+under `scripts` or `grammars`.
+
+##### WHAT THE BRANCH DOES
+
+- **`WHY` is keyed by every `RecordEnd`** (`share-positions.ts`). `ended` keeps "past the end of this run", `capped`
+  "past the step cap" and `memory-limit` "past the memory limit"; `depth-refused` says "past the reducer's depth limit",
+  `stack-full` "past the call stack's cap", `heap-full` "past the heap's cap" and `memory-full` "past the saved call
+  frames' cap". An end added to `RecordEnd` is a type error in `WHY` until it has words, as it already was in
+  `doneText`.
+- **`#frames` passes the leg's own end through.** Where it clamped with `capped` or `memory-limit` and called every
+  other end `ended`, it now clamps the leg with whatever end its run recorded, so a halt or a fault still reads as the
+  run's end. The type `ShortOf` is gone; `Short.why` is a `RecordEnd`.
+- **The asm leg reads through the same table.** `asm-session.ts`'s `asmRecordEnd` makes an asm `Stack`, `Heap` or `Mem`
+  cap `stack-full`, `heap-full` or `memory-full`, as `rxmRecordEnd` does for rxm and clif, so an asm position past one
+  of them names it too. asm's runtime trips only its `Steps`, `Stack` and `Heap` caps (`redextape-mc`'s `runtime.rs`),
+  so an asm notice can name the call stack's cap or the heap's, never the saved call frames'.
+- **The specs.** The 6a design's §5.4 gains an amendment dated 2026-11-30 that gives the words and lists what `ended`
+  covers on each leg the decision named, and a later amendment, set apart from it, that says the asm leg reads through
+  the same table and that its halt, fault and emulator error are `ended`. The hidden-recording design's §5.6 keeps its
+  *As built, 2026-11-27* sentence and follows it with an amendment dated 2026-11-30, and its §13 gains an entry for it;
+  in both, an asm full cap follows in an amendment dated 2026-12-02, set apart from the decision.
+  `main.ts`'s note on a link's positions says a leg stops short at whatever end its step line names, and
+  `share-positions.ts`'s docs give the notice's leg order and the link's run order as `LEGS`' order.
+- **A test export reaches rxm's and clif's full caps.** `compileWithCaps`, which no product module calls, takes the rxm
+  run's stack, heap and saved-frame memory caps beside its step cap, each at its default when absent, and the clif
+  stepper takes the rxm caps. At the defaults an rxm stack fills after 100,000 frames and the heap and frames caps after
+  millions of cells or words, so no small program reaches them. `docs/development.md`'s count of wasm browser tests is
+  29.
+
+##### THE TESTS
+
+- **Node, `share-positions.test.ts`:** a table of 6 cases clamps a λ position its depth limit stopped, an rxm position
+  at a full stack, heap and frames cap, and a clif and an asm position at a full stack, each asserting the clamp to the
+  leg's last step, the reason handed to the notice and the notice's words; and a `shortNotice` case words a depth
+  refusal and a full stack in a clause each.
+- **Browser, `share-positions.test.ts`:** a describe opens `let x = 1500; x + 1501` under `unary`, where the λ leg stops
+  at the reducer's depth limit. One case asserts the λ step line's sentence and the notice's; the other adds an rxm
+  position past the end of its run, asserts the notice's two clauses, and checks the notice fits at 1280 px and at 375
+  px, each after asserting the window is that wide: inside the window less its gutter, nothing wider than its box, its
+  undo inside it and the element at the undo's centre. It puts the window back to 1280 px however the case ends.
+- **Browser, `asm-cap.test.ts`:** a third case opens a link with an asm position of 100,000 on the file's caps stub and
+  asserts the step line's "the call stack is full" and the notice's "past the call stack's cap".
+- **Browser, `share-open-full-caps.test.ts`:** for rxm and for clif, a case for each full cap opens a link with that
+  leg's position at 100,000 on a session worker (`full-caps-session-worker.ts`) compiled with a stack cap of 3, a heap
+  cap of 2 or a saved-frame memory cap of 4, under which `dive(10)` or `[1, 2, 3]` fills it, and asserts the step
+  line's "the call stack is full", "the heap is full" or "its saved call frames are full" and the notice's words for
+  the same cap: 6 cases.
+- **wasm, `tests/browser.rs`:** `compile_with_caps_stops_the_rxm_leg_at_each_full_cap` compiles under each of the
+  three caps and asserts the rxm leg stops at it.
+
+##### THE SABOTAGES
+
+Each at `c2b80e9`, whose code is `ba7df39`'s, on a saved copy of the file it broke, restored from the copy and compared
+with `cmp`. The node runs are `share-positions.test.ts`'s 42 cases; the browser files ran in Chromium. A case stops at its
+first failed check, so the checks after it are not shown by that sabotage.
+
+| Sabotage | What failed |
+|---|---|
+| `#frames` back to `main`'s, clamping with `capped` or `memory-limit` and `ended` for every other end | node: the 6 rows of the table; browser, `share-positions.test.ts`: the λ case on the notice's words, and the mixed case, timed out waiting for both clamps |
+| `#frames` reading an asm clamp as `ended` | node: the asm row |
+| `memory-full`'s words back to "past the end of this run" | node: the rxm `memory-full` row; browser, `share-open-full-caps.test.ts`: the rxm and clif frames cases, on the notice's words |
+| `heap-full`'s words back to "past the end of this run" | node: the rxm `heap-full` row; browser, `share-open-full-caps.test.ts`: the rxm and clif heap cases, on the notice's words |
+| `stack-full`'s words back to "past the end of this run" | node: the rxm, clif and asm stack rows and the `shortNotice` case; browser, `asm-cap.test.ts`: the link case, and `share-open-full-caps.test.ts`: the rxm and clif stack cases, each on the notice's words |
+| `depth-refused`'s words back to "past the end of this run" | node: the λ row and the `shortNotice` case |
+| an eighth `RecordEnd` with no words | `pnpm run typecheck`: TS2366 at `controls.ts`'s `doneText` and TS2741 at `WHY`, and nothing else |
+| `.notice-text` with `white-space: nowrap` | browser, `share-positions.test.ts`: the mixed case at 375 px, "nothing runs past the notice's box" |
+| the resize to 375 px deleted | browser, `share-positions.test.ts`: the mixed case, at its precondition that the window is 375 px wide |
+| `compileWithCaps` ignoring the `mem` it is given | wasm, `tests/browser.rs`: the full caps case, at its `Mem` stop |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A long notice in a narrow window.** The fit case holds a notice of two clauses. No case builds one of three or more,
+  as several legs each at a different stop make.
+- **Not run:** Firefox; the docker image; and CI.
+
+##### VERIFICATION
+
+**On the branch at `c2b80e9`, whose code is `ba7df39`'s, rebased on `main` `1b72622`**, with every wasm package rebuilt
+from this tree's crates, under Node 26 and Chrome 158, the browser runs under the shared browser lock and
+`test:coverage` under a 16G memory cap with `VITEST_MAX_WORKERS=10`, as CI's `web` job sets it, and `CI` unset, so no
+test is retried: `scripts/check-all.sh --no-browser`, exit 0, `cargo nextest run --workspace` 2098 passed and 35 skipped
+and the LLVM legs 133, 53 and 63 passed; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64
+--fail-under-lines 90`, CI's `rust` job's gate, exit 0, 95.72% of lines; `scripts/check-all.sh --browser-only`, exit 0,
+29 passed; `scripts/check-slow.sh`, exit 0, 35 passed; `pnpm run test:coverage`, exit 0, 348 files, 4294 tests passed
+and 2 expected to fail, statements 98.21%, branches 92.96%, functions 98.51% and lines 99.45%; the node project, 99
+files, 2159 tests passed; `share-open-full-caps.test.ts` in Chromium alone, 6 of 6 in each of three runs,
+`share-positions.test.ts`, 9 of 9, and `asm-cap.test.ts`, 3 of 3; `pnpm run typecheck` and `pnpm run build:app`, exit 0;
+`biome ci --error-on-warnings`, 529 files; `check-comments.mjs`, its self-test's 225 cases, and `--base 1b72622`, 22
+areas within budget and no history and no grown block in 9 changed files; and every hygiene scan and licence check
+`ci.yml` runs, each with its self-test, `forge-commit-message.test.mjs` and `ci-docs-only.sh --self-test`, each exit 0.
+The pre-commit hook passed on this entry. The reviews' fixes after this entry's first commit change the two specs, this
+entry and one doc comment in `web/tests/node/share-positions.test.ts`, and no code; `371644b` and `ba7df39` come after
+them, then `569d351` and `c2b80e9`, this entry's updates for those two and for the rebase onto `4212c68`, and the commit
+after `c2b80e9`, its update for the rebase onto `1b72622`; all three change this entry alone. A first `test:coverage`
+run, beside the heavy gates, failed one case in a file this branch does not change, `link-clear.test.ts`'s text
+selection dragged across the tapes, at its precondition that the drag's release sent a click; that file then passed
+alone, 35 of 35, and the run quoted above came after the heavy gates and passed whole.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, at `c2b80e9`,
+`P` the node file `web/tests/node/share-positions.test.ts`, `B` the browser file
+`web/tests/browser/share-positions.test.ts`, the test runs under the shared locks and `test:coverage` under a 16G cap.
+
+| Value | What | Produced by |
+|---|---|---|
+| `1b72622`, #243; `934b8b2`, 9 | `main` the branch is on, and its PR; the last code commit, and the commits from that `main` to it | `git rev-parse --short 1b72622; git log -1 --format=%s 1b72622 \| grep -o '(#[0-9]*)$'; git rev-parse --short 934b8b2; git rev-list --count 1b72622..934b8b2` |
+| `ba7df39`, `371644b` | the commits that hold rxm's and clif's full caps in a browser | `git log --format=%h -2 ba7df39` |
+| 7; 3; 2; 0 | the files the branch changes under `web/`; under `docs/`, the roadmap aside (2 specs and `development.md`); under `crates`; under `scripts` and `grammars` | `git diff --name-only 1b72622 ba7df39 -- web \| wc -l; git diff --name-only 1b72622 ba7df39 -- docs ':!docs/superpowers/plans/2026-07-19-redextape-roadmap.md' \| wc -l; git diff --name-only 1b72622 ba7df39 -- crates \| wc -l; git diff --name-only 1b72622 ba7df39 -- scripts grammars \| wc -l` |
+| three | the reasons `main`'s notice had | `git show 1b72622:web/src/share-positions.ts \| sed -n '/^const WHY/,/^}/p' \| grep -c 'past the'` |
+| 2026-11-30; 2026-11-27 | the amendments' date; the dated *As built* sentence §5.6 keeps | `grep -n 'Amended 2026-11-30' docs/superpowers/specs/2026-09-29-plan7-part6a-examples-and-links-design.md docs/superpowers/specs/2026-11-03-hidden-recording-design.md; grep -n '^\*\*2026-11-30, ' docs/superpowers/specs/2026-11-03-hidden-recording-design.md; grep -n 'As built, 2026-11-27:\* it gains' docs/superpowers/specs/2026-11-03-hidden-recording-design.md` |
+| 6; 42 | the node table's rows; `P`'s cases | `sed -n '/it.each<\[Leg, RecordEnd, string\]>(\[/,/\])(/p' web/tests/node/share-positions.test.ts \| grep -c "^    \['"; (cd web && pnpm exec vitest run --project node tests/node/share-positions.test.ts) 2>&1 \| grep 'Tests  '` |
+| `let x = 1500; x + 1501`; 1280 px and 375 px | the program `B`'s depth stop opens; the fit case's widths | `grep -n "^const DEEP = " web/tests/browser/share-positions.test.ts; grep -n "toBe(1280)\\|toBe(375)" web/tests/browser/share-positions.test.ts` |
+| 100,000 | the asm position `asm-cap.test.ts`'s third case opens | `grep -n 'positions: { asm: 100000 }' web/tests/browser/asm-cap.test.ts` |
+| 100,000; 3, 2 and 4; 6 | the rxm and clif positions `share-open-full-caps.test.ts` opens; its stack, heap and frames caps; its cases in Chromium, in each of three runs | `grep -n 'rxm: 100000\\|stack: 3\\|heap: 2\\|mem: 4' web/tests/browser/share-open-full-caps.test.ts; (cd web && pnpm exec vitest run --project browser tests/browser/share-open-full-caps.test.ts) 2>&1 \| grep 'Tests  '` |
+| 29 | the wasm browser tests `docs/development.md` counts | `grep -n 'has \*\*29\*\* browser tests' docs/development.md` |
+| 2098 and 35; 133, 53 and 63 | `cargo nextest run --workspace`'s tests passed and skipped; the three LLVM legs' | `scripts/check-all.sh --no-browser 2>&1 \| grep 'Summary \['`, the first line and the last three |
+| 29 | the wasm browser tests | `scripts/check-all.sh --browser-only 2>&1 \| grep '^test result:'` |
+| 95.72% | the lines `cargo llvm-cov` covers | `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90 2>&1 \| grep '^TOTAL' \| awk '{print $10}'` |
+| 35 | the slow tier's tests passed | `scripts/check-slow.sh 2>&1 \| awk '/^test result:/{p+=$4} END{print p}'` |
+| 348 files; 4294 and 2; 98.21%, 92.96%, 98.51%, 99.45% | the Chromium and node tiers; tests passed and expected to fail; statements, branches, functions and lines | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'` |
+| 10 | the `VITEST_MAX_WORKERS` CI's `web` job sets for `test:coverage` | `grep -n 'VITEST_MAX_WORKERS: "10"' .forgejo/workflows/ci.yml` |
+| 99 files; 2159 | the node project; its tests passed | `(cd web && pnpm exec vitest run --project node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 9; 3 | `B`'s cases in Chromium; `asm-cap.test.ts`'s | `(cd web && pnpm exec vitest run --project browser tests/browser/share-positions.test.ts) 2>&1 \| grep 'Tests  '; (cd web && pnpm exec vitest run --project browser tests/browser/asm-cap.test.ts) 2>&1 \| grep 'Tests  '` |
+| 529 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 225; 22; 9 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base 1b72622 2>&1 \| tail -2` |
+| 26; 158 | Node's major version here; Chrome's | `node --version; google-chrome-stable --version` |

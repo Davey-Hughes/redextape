@@ -179,6 +179,27 @@ describe('LinkPositions', () => {
     )
   })
 
+  /**
+   * **THE NOTICE SAYS WHAT THE STEP LINE SAYS, AT EVERY STOP A STEP CAP CANNOT LIFT**: a λ run its depth limit stopped,
+   * an rxm or clif run a full stack, heap or saved-frames cap stopped, and an asm run a full stack or heap cap stopped,
+   * each name the stop rather than the end.
+   */
+  it.each<[Leg, RecordEnd, string]>([
+    ['lambda', 'depth-refused', "λ step 9 is past the reducer's depth limit"],
+    ['rxm', 'stack-full', "rxm step 9 is past the call stack's cap"],
+    ['rxm', 'heap-full', "rxm step 9 is past the heap's cap"],
+    ['rxm', 'memory-full', "rxm step 9 is past the saved call frames' cap"],
+    ['clif', 'stack-full', "clif step 9 is past the call stack's cap"],
+    ['asm', 'stack-full', "asm step 9 is past the call stack's cap"],
+  ])('clamps a %s position where its run stopped at %s, and names that stop', (leg, done, said) => {
+    positions.hold(GEN, { [leg]: 9 })
+    positions.onReply(compiled())
+    record(leg, 0, 2, done)
+    expect(legs[leg].hist.currentStep).toBe(2)
+    expect(short).toHaveBeenCalledWith([{ leg, wanted: 9, shown: 2, why: done }])
+    expect(shortNotice(short.mock.lastCall?.[0] ?? [])).toBe(`the link's ${said} — showing step 2`)
+  })
+
   it("is reached by a run to it, not before the run's result", () => {
     positions.hold(GEN, { lambda: 7 })
     positions.onReply(compiled())
@@ -550,7 +571,7 @@ describe('LinkPositions', () => {
 /**
  * **WHAT THE OPEN'S NOTICE SAYS ABOUT THE LEGS STOPPED SHORT** (spec §5.4's note of 2026-10-01): one leg in the words
  * it had before the note; several with the same reason in one clause; mixed reasons in a clause each, the first leg's
- * first. Legs go λ, rxm, TM, whatever order they stopped in.
+ * first. Legs go in `LEGS`' order, whatever order they stopped in.
  */
 describe('shortNotice', () => {
   const ended = (leg: Short['leg'], wanted: number, shown: number): Short => ({ leg, wanted, shown, why: 'ended' })
@@ -585,6 +606,18 @@ describe('shortNotice', () => {
     expect(shortNotice([capped('tm', 9000000, 5000000), ended('rxm', 500, 84)])).toBe(
       "the link's rxm step 500 is past the end of this run — showing step 84; " +
         'its TM step 9,000,000 is past the step cap — showing step 5,000,000',
+    )
+  })
+
+  it('says a depth refusal and a full cap each by its stop, in a clause each', () => {
+    expect(
+      shortNotice([
+        { leg: 'rxm', wanted: 2000000, shown: 99812, why: 'stack-full' },
+        { leg: 'lambda', wanted: 500, shown: 84, why: 'depth-refused' },
+      ]),
+    ).toBe(
+      "the link's λ step 500 is past the reducer's depth limit — showing step 84; " +
+        "its rxm step 2,000,000 is past the call stack's cap — showing step 99,812",
     )
   })
 

@@ -1,5 +1,5 @@
 import type { EditorView } from '@codemirror/view'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import { n } from '../../src/format'
@@ -7,9 +7,12 @@ import { encodeLink, type Positions } from '../../src/share-link'
 import { serializeWorkspace } from '../../src/workspace'
 import {
   fourViewWorkspace,
+  frames,
+  noticeEl,
   noticeText,
   pressable,
   SHELL,
+  space,
   stateIdle,
   stepOfLine,
   stepTextOf,
@@ -22,10 +25,10 @@ import { userSplit } from './user-event-fixture'
  * **A LINK'S POSITIONS, IN THE APP** — Plan 7 part 6a spec §5.4 and §8's positions row, hidden-recording spec §5.6, on
  * the real session worker: `fact(4)`'s λ at 3,000 reached by one run to it; `sum_to(5)`'s λ at 5,000 clamped to 951,
  * where its first fill ends; `fact(4)`'s λ at 9,000 run to its end and clamped there, with the open's `undo` on the
- * notice that says so though another gesture's notice took the open's off the line; and a step gesture taking a leg
- * from its link before its run. Each link is pasted into the open page, a `hashchange`, **UNDER `binary`**: λ records
- * the same steps under both encodings, a link's run waits for the run's `result`, which comes after TM's first fill,
- * and `fact(4)`'s TM records fewer steps under `binary` (spec §2.7).
+ * notice that says so though another gesture's notice took the open's off the line; a step gesture; a depth stop.
+ * Each link is pasted into the open page, a `hashchange`, **UNDER `binary`**, but the depth stop's under `unary`: λ
+ * records the same steps under both encodings, a link's run waits for the run's `result`, which comes after TM's first
+ * fill, and `fact(4)`'s TM records fewer steps under `binary` (spec §2.7).
  *
  * **EVERY REQUEST AND EVERY REPLY IS COUNTED**, by wrapping `Worker`'s own `postMessage` and `addEventListener` before
  * the app mounts: a link's run is a `run` posted with `to`, and a reply is counted after the app's listener has taken
@@ -98,10 +101,10 @@ let view: EditorView
 type Before = { results: number; runs: number; extends: number }
 
 /**
- * Paste a link to `program` under `binary` in Explorer, with `positions`, and wait until the open is said. Answers the
- * `result`s, λ runs and λ extends counted before it.
+ * Paste a link to `program` under `encoding`, `binary` unless named, in Explorer, with `positions`, and wait until the
+ * open is said. Answers the `result`s, λ runs and λ extends counted before it.
  */
-async function open(program: string, positions: Positions): Promise<Before> {
+async function open(program: string, positions: Positions, encoding = 'binary'): Promise<Before> {
   const before = {
     results: results(),
     runs: posted.filter((m) => m.kind === 'run' && m.leg === 'lambda').length,
@@ -109,7 +112,7 @@ async function open(program: string, positions: Positions): Promise<Before> {
   }
   const fragment = await encodeLink({
     program,
-    encoding: 'binary',
+    encoding,
     workspace: serializeWorkspace(fourViewWorkspace()),
     positions,
   })
@@ -218,5 +221,69 @@ describe("a step gesture before the link's run", () => {
     letResultsGo()
     await resultsReach(before.results + 1, 'the run')
     expect(lambdaRuns(before)).toEqual([])
+  })
+})
+
+/** Two Church numerals that each lower inside the reducer's depth limit and sum to a term past it (`session.rs`). */
+const DEEP = 'let x = 1500; x + 1501'
+
+/**
+ * Hold the notice inside the window less its gutter at the window's width now, and its words inside the notice: **A
+ * LONG NOTICE WRAPS DOWN AND NEVER RUNS PAST THE WINDOW OR ITS OWN BOX**, and its `undo` stays clickable where drawn.
+ */
+function fits(at: string): void {
+  const box = noticeEl().getBoundingClientRect()
+  const words = noticeEl().querySelector<HTMLElement>('.notice-text') as HTMLElement
+  const gutter = space('--space-3')
+  const html = document.documentElement
+  expect(box.left, `${at}: inside the window less the gutter`).toBeGreaterThanOrEqual(gutter - 0.01)
+  expect(box.right, `${at}: inside the window less the gutter`).toBeLessThanOrEqual(html.clientWidth - gutter + 0.01)
+  expect(box.top, `${at}: inside the window`).toBeGreaterThanOrEqual(0)
+  expect(box.bottom, `${at}: inside the window`).toBeLessThanOrEqual(html.clientHeight)
+  expect(noticeEl().scrollWidth, `${at}: nothing runs past the notice's box`).toBeLessThanOrEqual(
+    noticeEl().clientWidth,
+  )
+  expect(words.scrollWidth, `${at}: no word runs past the words' box`).toBeLessThanOrEqual(words.clientWidth)
+  const action = undoButton() as HTMLButtonElement
+  const a = action.getBoundingClientRect()
+  expect(a.right, `${at}: the undo inside the notice`).toBeLessThanOrEqual(box.right + 0.01)
+  expect(document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2), `${at}: what lies at the undo`).toBe(
+    action,
+  )
+}
+
+/**
+ * **A λ RUN ITS DEPTH LIMIT STOPPED** (6a spec §5.4): the link's step past it clamps to the leg's last step, which is
+ * read off the step line, and the notice names the depth limit as the step line does. **THE MIXED NOTICE FITS**: with
+ * the rxm leg past the end of its run beside it, the notice has a clause per reason and the open's `undo`, and wraps
+ * inside the window at 1280 px and at 375 px.
+ */
+describe('a λ run its depth limit stopped, under unary', () => {
+  it('clamps λ to its last step, and the notice names the depth limit as the step line does', async () => {
+    await open(DEEP, { lambda: 100000 }, 'unary')
+    await until(() => noticeText().startsWith("the link's λ step"), 'the clamp')
+    const last = stepOfLine(stepTextOf('lambda-0'))
+    expect(stepTextOf('lambda-0')).toBe(`step ${n(last)} of ${n(last)} — the term is deeper than the reducer allows`)
+    expect(noticeText()).toBe(`the link's λ step 100,000 is past the reducer's depth limit — showing step ${n(last)}`)
+  })
+
+  it('says it beside an rxm leg past the end of its run, and the notice fits at 1280 px and at 375 px', async () => {
+    await open(DEEP, { lambda: 100000, rxm: 100000000 }, 'unary')
+    await until(() => noticeText().includes(' — showing ') && noticeText().includes('; its '), 'both clamps')
+    const lambda = stepOfLine(stepTextOf('lambda-0'))
+    const rxm = stepOfLine(stepTextOf('rxm-0'))
+    const said =
+      `the link's λ step 100,000 is past the reducer's depth limit — showing step ${n(lambda)}; ` +
+      `its rxm step 100,000,000 is past the end of this run — showing step ${n(rxm)}`
+    expect(noticeText()).toBe(said)
+    await frames()
+    expect(document.documentElement.clientWidth, 'precondition: the window is 1280 px wide').toBe(1280)
+    fits('1280 px')
+    onTestFinished(() => page.viewport(1280, 896))
+    await page.viewport(375, 896)
+    await frames()
+    expect(document.documentElement.clientWidth, 'precondition: the window is 375 px wide').toBe(375)
+    expect(noticeText(), 'precondition: the clamps’ notice is still up at 375 px').toBe(said)
+    fits('375 px')
   })
 })
