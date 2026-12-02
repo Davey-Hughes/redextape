@@ -31,7 +31,7 @@ tarball="$(mktemp -t nextest-XXXXXX.tar.gz)"
 # ${tarball:?} so a set-but-empty expansion can never widen the rm — set -u does not catch that case.
 trap 'rm -f "${tarball:?}"' EXIT
 
-curl -fsSL -o "$tarball" \
+curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$tarball" \
   "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 
 # Explicit failure rather than relying on the caller's shell being `bash -e`: a checksum check that

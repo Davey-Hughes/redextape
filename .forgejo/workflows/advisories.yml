@@ -80,7 +80,7 @@ jobs:
           set -eu
           channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
           : "${channel:?no channel line in rust-toolchain.toml}"
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install "$channel" --profile minimal
@@ -94,7 +94,7 @@ jobs:
       - name: Install cargo-deny (pinned + checksummed)
         run: |
           set -eu
-          curl -fsSL -o /tmp/cargo-deny.tar.gz \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o /tmp/cargo-deny.tar.gz \
             https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
           echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  /tmp/cargo-deny.tar.gz" | sha256sum -c -
           tar -xzf /tmp/cargo-deny.tar.gz -C "$HOME/.cargo/bin" --strip-components=1 \

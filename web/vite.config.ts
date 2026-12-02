@@ -93,6 +93,12 @@ export const CAPTURE_FILES = [
   'tests/firefox/two-browsers.test.ts',
 ]
 
+/** True under CI, where shared-runner load justifies per-test retries and wider node timeouts. */
+const CI = process.env.CI !== undefined && process.env.CI !== '' && process.env.CI !== 'false'
+
+/** Per-test retry count for Chromium projects in CI; local runs stay strict at 0. */
+const CI_BROWSER_RETRY = CI ? 2 : 0
+
 /**
  * The files that need classic scroll bars, which take their width out of the box they scroll: they run in
  * `browser-scrollbars`, a Chromium launched without Playwright's `--hide-scrollbars`. Every other browser file runs
@@ -103,6 +109,17 @@ export const SCROLLBAR_FILES = [
   'tests/browser/machine-room-scrollbars.test.ts',
   'tests/browser/machine-row-scrollbars.test.ts',
   'tests/browser/state-diagram-local-scrollbars.test.ts',
+]
+
+/**
+ * Browser files sensitive to wall-clock timing or concurrent heap noise: they run in `browser-timing`, one file at a
+ * time after the parallel projects finish, so sibling tabs and Node workers cannot skew their readings.
+ */
+export const TIMING_FILES = [
+  'tests/browser/colour-slices.test.ts',
+  'tests/browser/frame-cost.test.ts',
+  'tests/browser/lsp-hover.test.ts',
+  'tests/browser/session-memory.test.ts',
 ]
 
 /** Every Chromium project's flags: the `browser` project below says what each is for. */
@@ -335,6 +352,8 @@ interface ProjectOptions {
   exclude?: string[]
   fileParallelism?: boolean
   pointerCaptureRefused?: boolean
+  retry?: number
+  groupOrder?: number
 }
 
 /**
@@ -380,6 +399,8 @@ function browserProject(
       setupFiles: ['tests/browser/collect.ts', 'tests/browser/firefox-input.ts', 'tests/browser/setup.ts'],
       // Whether coverage is on, for `collect.ts`, which cannot read the run's settings itself.
       globalSetup: ['tests/browser/global-setup.ts'],
+      ...(options.retry === undefined ? {} : { retry: options.retry }),
+      ...(options.groupOrder === undefined ? {} : { sequence: { groupOrder: options.groupOrder } }),
       browser: {
         enabled: true,
         provider,
@@ -493,6 +514,10 @@ export default defineConfig({
           name: 'node',
           environment: 'node',
           include: ['tests/node/**/*.test.ts'],
+          // Run before browser projects so Chromium tabs never starve Node workers, and widen CI's timeout floor
+          // while keeping deterministic Node assertions at zero retries.
+          ...(CI ? { testTimeout: 15_000 } : {}),
+          sequence: { groupOrder: 0 },
         },
       },
       browserProject(
@@ -521,7 +546,7 @@ export default defineConfig({
           launchOptions: { args: CHROMIUM_ARGS },
         }),
         COMMANDS,
-        { exclude: SCROLLBAR_FILES },
+        { exclude: [...SCROLLBAR_FILES, ...TIMING_FILES], retry: CI_BROWSER_RETRY, groupOrder: 1 },
       ),
       // THE SAME CHROMIUM WITH CLASSIC SCROLL BARS, for `SCROLLBAR_FILES` alone.
       browserProject(
@@ -529,8 +554,15 @@ export default defineConfig({
         'chromium',
         playwright({ launchOptions: { args: CHROMIUM_ARGS, ignoreDefaultArgs: ['--hide-scrollbars'] } }),
         COMMANDS,
-        { include: SCROLLBAR_FILES },
+        { include: SCROLLBAR_FILES, retry: CI_BROWSER_RETRY, groupOrder: 1 },
       ),
+      // TIMING- AND HEAP-SENSITIVE BROWSER FILES, one at a time in their own group after the parallel projects.
+      browserProject('browser-timing', 'chromium', playwright({ launchOptions: { args: CHROMIUM_ARGS } }), COMMANDS, {
+        include: TIMING_FILES,
+        fileParallelism: false,
+        retry: CI_BROWSER_RETRY,
+        groupOrder: 2,
+      }),
       ...(FIREFOX
         ? [
             // Its tab count is `test:firefox`'s `VITEST_MAX_WORKERS`: 6 unless the caller sets one (README, Checks).

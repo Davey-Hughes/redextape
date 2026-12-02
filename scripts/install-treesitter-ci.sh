@@ -106,7 +106,7 @@ workdir="$(mktemp -d -t tree-sitter-install-XXXXXX)"
 trap 'rm -rf "${workdir:?}"' EXIT
 
 archive="$workdir/tree-sitter.gz"
-curl -fsSL -o "$archive" \
+curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$archive" \
   "https://github.com/tree-sitter/tree-sitter/releases/download/v${TREESITTER_VERSION}/${asset}"
 
 # Explicit failure rather than relying on the caller's shell being `bash -e`: a checksum check that

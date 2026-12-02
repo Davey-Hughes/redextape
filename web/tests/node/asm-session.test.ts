@@ -303,7 +303,7 @@ describe('AsmSession', () => {
     } finally {
       heapSession.free()
     }
-  })
+  }, 30_000)
 
   it('captures runtime fault on head([]) and isolates CPU-signal error with monotonic steps', async () => {
     const collect = (session: AsmSession) => {

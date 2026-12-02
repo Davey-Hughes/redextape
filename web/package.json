@@ -19,7 +19,7 @@
     "typecheck": "pnpm run build:bindings && tsc --noEmit",
     "test": "pnpm run build:bindings && vitest run",
     "test:node": "vitest run --project node",
-    "test:browser": "vitest run --project browser --project browser-scrollbars",
+    "test:browser": "vitest run --project browser --project browser-scrollbars --project browser-timing",
     "test:firefox": "REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=${VITEST_MAX_WORKERS:-6} vitest run --project firefox --project firefox-capture",
     "test:probe:floor": "REDEXTAPE_PROBE=1 vitest run --project browser tests/browser/pane-floor.test.ts",
     "test:probe:lambda-tree": "REDEXTAPE_PROBE=1 vitest run --project browser --reporter=verbose tests/browser/lambda-tree-cost.test.ts",

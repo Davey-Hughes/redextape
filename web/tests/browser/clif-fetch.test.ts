@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { commands } from 'vitest/browser'
 import { INTENT_MS } from '../../src/clif-intent'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
@@ -40,22 +40,25 @@ describe('the CLIF package', () => {
   })
 
   /**
-   * **TWO MOVES OF PLAYWRIGHT'S OWN MOUSE, NOT TWO `userEvent.hover`s**: a hover waits for its element to be stable
-   * first, and two of them took longer than `INTENT_MS`, so the pointer would have rested rather than passed.
+   * Fake timers keep two Playwright mouse round-trips from looking like a rest on a loaded host, so a pass stays a pass
+   * regardless of IPC latency.
    */
   it('fetches nothing for a pointer passing over it', async () => {
     expect(await clifRequests(), 'precondition: nothing fetched before the pointer came').toEqual([])
-    const [over, past] = [pageCentreOf(toggle('clif')), pageCentreOf(toggle('lambda'))]
-    let entered = false
-    toggle('clif').addEventListener('pointerenter', () => {
-      entered = true
-    })
-    const started = performance.now()
-    await commands.mouse('move', over.x, over.y)
-    await commands.mouse('move', past.x, past.y)
-    const passed = performance.now() - started
-    expect(entered, 'precondition: the pointer entered the CLIF toggle').toBe(true)
-    expect(passed, 'precondition: the pointer left the CLIF toggle inside INTENT_MS').toBeLessThan(INTENT_MS)
+    const clifToggle = toggle('clif')
+    const [over, past] = [pageCentreOf(clifToggle), pageCentreOf(toggle('lambda'))]
+    const heard: string[] = []
+    for (const type of ['pointermove', 'pointerleave']) clifToggle.addEventListener(type, () => heard.push(type))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await commands.mouse('move', over.x, over.y)
+      await commands.mouse('move', past.x, past.y)
+      vi.advanceTimersByTime(2 * INTENT_MS)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(heard.slice(0, 1), 'precondition: the pointer moved on the CLIF toggle').toEqual(['pointermove'])
+    expect(heard.at(-1), 'precondition: and left it').toBe('pointerleave')
     await sleep(400)
     expect(await clifRequests()).toEqual([])
   })

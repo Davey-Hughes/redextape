@@ -562,7 +562,7 @@ ensure_chromedriver() {
     # ONE ENDPOINT, KEYED BY MILESTONE, so this asks the question it actually has ("a driver for Chrome
     # $major") rather than "the newest driver", which need not match it. `latest-patch` within the
     # milestone is fine: the major version is what must match (above).
-    url="$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json 2>/dev/null \
+    url="$(curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json 2>/dev/null \
       | tr ',' '\n' | grep -F "/$major." | grep -F 'chromedriver-linux64.zip' | grep -oE 'https://[^"]+' | head -1 || true)"
     if [ -z "$url" ]; then
       echo "error: no chromedriver published for Chrome $major." >&2
@@ -572,7 +572,7 @@ ensure_chromedriver() {
     fi
     echo "==> fetching chromedriver for Chrome $major"
     mkdir -p "$cache"
-    curl -fsSL -o "$cache/cd.zip" "$url"
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$cache/cd.zip" "$url"
     unzip -qo "$cache/cd.zip" -d "$cache"
     # The archive nests the binary one directory down; move it up so `$PATH` needs one entry.
     find "$cache" -name chromedriver -type f -exec mv -f {} "$cache/chromedriver" \; 2>/dev/null || true

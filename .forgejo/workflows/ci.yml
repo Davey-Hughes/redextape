@@ -408,7 +408,7 @@ jobs:
           fetch-depth: 0     # check-scoped.sh needs merge-base for its fallback
       - name: Install Rust (respects rust-toolchain.toml)
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
@@ -476,13 +476,13 @@ jobs:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Rust (respects rust-toolchain.toml) + coverage tooling
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show                        # installs the toolchain + rustfmt/clippy from rust-toolchain.toml
           rustup target add wasm32-unknown-unknown   # scripts/check-all.sh's wasm leg checks against it
           rustup component add llvm-tools-preview
-          curl -fsSL https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.8.7/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz \
             | tar xzf - -C "$HOME/.cargo/bin"
       # cargo-nextest is the runner scripts/check-all.sh requires. Prebuilt binary, same pattern as
       # cargo-llvm-cov above — building it from source would cost more than it saves. The pin and
@@ -567,7 +567,7 @@ jobs:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Rust (respects rust-toolchain.toml)
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
@@ -616,7 +616,7 @@ jobs:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Rust (respects rust-toolchain.toml)
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
@@ -741,7 +741,7 @@ jobs:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install Rust (respects rust-toolchain.toml) + the wasm32 target
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
@@ -751,7 +751,7 @@ jobs:
       # both install it because their tiers do have `test` rows.
       - name: Install wasm-pack (the browser leg drives the boundary through it)
         run: |
-          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
             | tar xzf - --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack'
           wasm-pack --version
       - name: Cache the Chrome apt archive (avoids re-downloading the .deb every run)
@@ -924,12 +924,12 @@ jobs:
       - name: Install Rust + wasm-pack (the web build compiles the core crate to WASM)
         working-directory: ${{ github.workspace }}
         run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           . "$HOME/.cargo/env"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup show
           rustup target add wasm32-unknown-unknown
-          curl -fsSL https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz \
             | tar xzf - --strip-components=1 -C /usr/local/bin --wildcards '*/wasm-pack'
       - name: Install pnpm
         run: npm install -g pnpm@11.20.0
@@ -976,6 +976,9 @@ jobs:
       # check. A separate coverage job would re-install Rust, wasm-pack and Chromium for a signal this
       # job already carries, and would add a `require` line to `gate` that could be forgotten.
       - name: Unit tests + coverage gate
+        # Cap browser/node worker fan-out on the shared runner so parallel Rust jobs do not starve Chromium tabs.
+        env:
+          VITEST_MAX_WORKERS: "10"
         run: pnpm run test:coverage
       - name: Build the app
         run: pnpm run build:app
@@ -997,9 +1000,9 @@ jobs:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
       - name: Install the docker CLI + buildx plugin
         run: |
-          curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz | tar xz -C /usr/local/bin --strip-components=1 docker/docker
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz | tar xz -C /usr/local/bin --strip-components=1 docker/docker
           mkdir -p "$HOME/.docker/cli-plugins"
-          curl -fsSL https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-amd64 -o "$HOME/.docker/cli-plugins/docker-buildx"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-amd64 -o "$HOME/.docker/cli-plugins/docker-buildx"
           chmod +x "$HOME/.docker/cli-plugins/docker-buildx"
       - name: Log in to the Forgejo registry
         run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login forge.daveynet.xyz -u "${{ secrets.REGISTRY_USER }}" --password-stdin

@@ -31,6 +31,31 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "error: too many arguments" >&2; usage; }
 
+# `tm_parse_scaling` is the sole wall-clock timing target in this tier, so it runs separately from the
+# deterministic sweeps and retries under `CI` instead of forcing a full sweep rerun on a load spike.
+run_timing_slow() {
+  local default_attempts=1
+  if [ -n "${CI:-}" ]; then default_attempts=3; fi
+  local max_attempts="${SLOW_TIMING_ATTEMPTS:-$default_attempts}"
+  case "$max_attempts" in
+    ''|*[!0-9]*|0) echo "error: SLOW_TIMING_ATTEMPTS must be a positive integer, got '$max_attempts'" >&2; exit 2 ;;
+  esac
+  local attempt=1
+  while :; do
+    echo
+    echo "==> cargo test --release -p redextape-core --test tm_parse_scaling -- --ignored --nocapture (attempt ${attempt}/${max_attempts})"
+    if cargo test --release -p redextape-core --test tm_parse_scaling -- --ignored --nocapture; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      return 1
+    fi
+    echo "warning: tm_parse_scaling failed (attempt ${attempt}/${max_attempts}); retrying after 2s..." >&2
+    attempt=$((attempt + 1))
+    sleep 2
+  done
+}
+
 # `--release` is not optional here: the sweeps simulate millions of TM steps, and a debug build makes
 # the tier take hours rather than minutes. Correctness is identical — the simulator has no
 # debug-only behaviour — so this trades nothing away.
@@ -43,10 +68,11 @@ esac
 # measured. Converting this tier starts with that measurement.
 if [ "$mode" = ignored ]; then
   echo "==> slow tier only (use --all to include the fast tier)"
-  run cargo test --release --workspace -- --ignored --nocapture
+  run cargo test --release --workspace -- --ignored --nocapture --skip parse_time_grows_linearly_
 else
   echo "==> fast tier + slow tier"
-  run cargo test --release --workspace -- --include-ignored --nocapture
+  run cargo test --release --workspace -- --include-ignored --nocapture --skip parse_time_grows_linearly_
 fi
+run_timing_slow
 
 echo; echo "slow tier green"
