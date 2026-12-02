@@ -31,7 +31,8 @@ jobs:
     steps:
       - uses: https://code.forgejo.org/actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          fetch-depth: 0               # `before` must be in the history to list before..after
+          # `before` must be in the history to list before..after; the script fails a shallow clone.
+          fetch-depth: 0
       - name: Commit messages match their PRs
         env:
           FORGEJO_TOKEN: ${{ github.token }}

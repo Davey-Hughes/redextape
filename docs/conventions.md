@@ -117,7 +117,8 @@ Two workflows guard the message path, and neither runs the gate:
 - `merge-message.yml` runs after every push to `main`. It rebuilds each new commit's message from
   its PR's title and description with the served wrapper and fails on any difference, and on a
   commit with no `(#N)`. It cannot block a merge: a red mark on `main` is the signal. It skips a
-  forced push, whose range is not a set of new merges.
+  forced push, whose range is not a set of new merges, and fails as a check that could not run in
+  a shallow clone, where an ordinary push can look forced.
 
 Three layers keep this true, none of which trusts the other two:
 
