@@ -186,6 +186,12 @@ list_position() {
   grep -n "^$1\$" | cut -d: -f1 | head -1
 }
 
+# The count at which the rxm `TooDeep` test first refuses the shape `$1`, from its `(what, refused)` table.
+too_deep_refused() {
+  awk -v shape="(\"$1\", " '{ i = index($0, shape); if (i) { s = substr($0, i + length(shape)); sub(/[^0-9].*/, "", s); print s } }' \
+    crates/redextape-core/src/tm.rs
+}
+
 # derive <grammar-dir> <key> -> the true value, as a bare integer.
 derive() {
   local dir="$1" key="$2" n
@@ -220,6 +226,14 @@ derive() {
     # than passing as "no position". `list_position` is the same logic `--self-test` runs over a
     # synthetic list below, so a position derivation that quietly became a count fails there too.
     wasm_tapenames_ordinal) n=$(wasm_export_names | list_position tapeNames) ;;
+    # The CLI README's depth figures. Its limits are the constants `LowerError`'s sentences print; its examples are
+    # read from the table `too_deep_names_the_limit_the_guard_holds` lowers, so an example the lowering stops bearing
+    # out fails that test, and one that stops matching the table fails here.
+    rxm_lower_depth)    n=$(sed -nE 's/^pub\(crate\) const MAX_LOWER_DEPTH: u32 = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/lower_rxm.rs) ;;
+    lambda_lower_depth) n=$(sed -nE 's/^const MAX_LAMBDA_LOWER_DEPTH: u32 = ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) ;;
+    rxm_refused_zeros)  n=$(too_deep_refused '[0, …]') ;;
+    rxm_lowered_zeros)  n=$(( $(too_deep_refused '[0, …]') - 1 )) ;;
+    rxm_refused_lists)  n=$(too_deep_refused '[[0], …]') ;;
     *) echo "check-doc-figures: unknown key '$key'" >&2; return 1 ;;
   esac
   echo "$((n))"
@@ -248,6 +262,10 @@ derive_cmd() {
     wasm_browser_tests) echo "grep -c '#\[wasm_bindgen_test\]' crates/redextape-wasm/tests/browser.rs" ;;
     wasm_exports)       echo "scripts/check-doc-figures.sh's wasm_export_names | wc -l  # over $WASM_LIB" ;;
     wasm_tapenames_ordinal) echo "scripts/check-doc-figures.sh's wasm_export_names | grep -n '^tapeNames\$'  # over $WASM_LIB" ;;
+    rxm_lower_depth)    echo "grep -n 'const MAX_LOWER_DEPTH' crates/redextape-core/src/tm/lower_rxm.rs" ;;
+    lambda_lower_depth) echo "grep -n 'const MAX_LAMBDA_LOWER_DEPTH' crates/redextape-core/src/lambda/lower.rs" ;;
+    rxm_refused_zeros|rxm_refused_lists) echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs" ;;
+    rxm_lowered_zeros)  echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs  # the [0, …] row's count, less one" ;;
   esac
 }
 
@@ -351,6 +369,12 @@ grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (1 of 3: "One of N grammars in this repository")|One of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in this repository
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (2 of 3: "All N install from the same clone")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} install from the same clone
 grammars/tree-sitter-redextape-rxm/README.md|.|grammar_count|grammar count (3 of 3: "the shape this repository is in: N grammars in one clone")|shape this repository is in: \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in one clone
+crates/redextape-cli/README.md|.|rxm_lower_depth|the rxm lowering's limit (1 of 2: "takes N levels of nesting")|takes \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} levels of nesting \(`MAX_LOWER_DEPTH`\)
+crates/redextape-cli/README.md|.|lambda_lower_depth|the λ lowering's limit|the λ lowering \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} \(`MAX_LAMBDA_LOWER_DEPTH`\)
+crates/redextape-cli/README.md|.|rxm_lower_depth|the rxm lowering's limit (2 of 2: the transcript's sentence)|nests deeper than the rxm lowering's \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} levels
+crates/redextape-cli/README.md|.|rxm_refused_zeros|the transcript's list literal of 0s, refused|p\.rxt is a list literal of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `0`s
+crates/redextape-cli/README.md|.|rxm_lowered_zeros|a list literal of 0s that lowers to rxm|a list literal of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `0`s lowers to rxm
+crates/redextape-cli/README.md|.|rxm_refused_lists|a list literal of [0]s that does not lower|one of \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `\[0\]`s does not
 ROWS
 }
 
@@ -476,7 +500,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

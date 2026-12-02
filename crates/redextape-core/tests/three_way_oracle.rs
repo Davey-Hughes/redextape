@@ -336,8 +336,8 @@ const FIRST_ORDER_DEMOS: &[&str] = &[
 /// machines to a tag the compiler numbers on its own), so the oracle compares each as the opaque
 /// `Value::Function`: what it shows is that every leg halted with a function where the type says one
 /// is. A bare builtin (`head` alone) is left out, because only the reference runs one as a value.
-/// `redextape-native/tests/native_oracle.rs` copies this list; see
-/// `function_result_demos_stay_synced_with_the_native_copy`.
+/// `redextape-native/tests/native_oracle.rs` and `redextape-clif/tests/leg.rs` copy this list; see
+/// `function_result_demos_stay_synced_with_every_copy`.
 const FUNCTION_RESULT_DEMOS: &[&str] = &[
     "|x| x + 1",
     "fn f(x) { x + 1 } f",
@@ -485,23 +485,28 @@ fn first_order_demos_stay_synced_across_every_copy() {
     assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
 }
 
-/// `redextape-native/tests/native_oracle.rs` copies `FUNCTION_RESULT_DEMOS`, for the reason
-/// `first_order_demos_stay_synced_across_every_copy` gives: one test crate cannot `use` another's
-/// module. Read as text, the same way.
+/// `redextape-native/tests/native_oracle.rs` and `redextape-clif/tests/leg.rs` copy `FUNCTION_RESULT_DEMOS`, for
+/// the reason `first_order_demos_stay_synced_across_every_copy` gives: one test crate cannot `use` another's
+/// module. Read as text, the same way. `git grep -l 'const FUNCTION_RESULT_DEMOS' -- crates` finds every copy, and
+/// the count is asserted for the reason that test gives.
 #[test]
-fn function_result_demos_stay_synced_with_the_native_copy() {
+fn function_result_demos_stay_synced_with_every_copy() {
     let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-clif/tests/leg.rs"];
     let own =
         std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
     let canonical = extract_str_array(&own, "FUNCTION_RESULT_DEMOS");
     assert_eq!(canonical.len(), FUNCTION_RESULT_DEMOS.len(), "this file's own extraction lost or gained entries");
-    let native = std::fs::read_to_string(format!("{manifest}/../redextape-native/tests/native_oracle.rs"))
-        .expect("read redextape-native/tests/native_oracle.rs");
-    assert_eq!(
-        extract_str_array(&native, "FUNCTION_RESULT_DEMOS"),
-        canonical,
-        "redextape-native/tests/native_oracle.rs's FUNCTION_RESULT_DEMOS has drifted from this file's"
-    );
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "FUNCTION_RESULT_DEMOS"),
+            canonical,
+            "{path}'s FUNCTION_RESULT_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
 
 /// The instructions the TM runs, in order, read off the states it enters. `lower_tm` builds one entry

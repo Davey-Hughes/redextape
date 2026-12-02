@@ -49600,3 +49600,261 @@ the test runs under the shared locks.
 | 0 | `ci.yml`'s lines that name Firefox | `grep -ci firefox .forgejo/workflows/ci.yml` |
 | 0 | the crate files the branch changes | `git diff --name-only 9c4da7e e85f8d0 -- crates \| wc -l` |
 | 26 | Node's major version here | `node --version` |
+
+#### THE CLIF LEG READS A FUNCTION RESULT AS `<fn>` AND THE CLIF VIEW MARKS IT WITH NO HEAP CELL LIT, BY ONE RULE IN CORE; AN AOT BINARY PRINTS ONE AS `<fn>`; AND A PROGRAM TOO DEEP TO LOWER NAMES THE LOWERING AND ITS LIMIT (2026-12-02, #242, branch `function-results-rust`, on `614c106`: 8 commits to `e68c08c`, then `9df6c69`, `3caacb9`, `a0f262d`, `d2dbec9`, `e721d71`, `9b0d00e`, `584ecd7`, `a017107`, `b295ef5` and `7116985`, plus this entry)
+
+#219 (`38c7d82`) left, under *What this did not close*: the clif leg refusing a function; headers, `emit` and AOT taking
+no function result; and `TooDeep`'s sentence speaking of nesting for a flat list literal, which its writer did not nest.
+This branch takes up the clif leg, AOT and the sentence: the clif leg reads a function result as `<fn>`, which the
+results line shows and the clif view marks, an AOT binary prints one, and the sentence names the lowering and its limit.
+Headers and `emit` are left as they are. The branch changes no file under `web/src`; the λ, TM, rxm and asm views show a
+function result as on `main`. It is based on `main` `614c106` (#240); it was rebased there from `eba91ce` (#235), by way
+of `100cf6b` (#236) and `9c4da7e` (#238), with one conflict, at the last step, in this file, where #240's entry and this
+one both append.
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+- **A program too deep to lower** is refused, exit 2, with a sentence that names the lowering and its limit. `run
+  --backend tm` and `emit --lang tm` say *this program has no TM lowering: the program nests deeper than the rxm
+  lowering's 580 levels*, `emit --lang rxm` the same after *has no rxm lowering:*, and `run --backend lambda` says *this
+  program has no lambda lowering: the program nests deeper than the λ lowering's 700 levels*. On `main` the sentence
+  ended *nests deeper than the lowering guard allows*, and *the λ lowering guard allows* for λ.
+- **In the app** the λ, rxm, clif and asm views' step lines, the clif and asm views' notices and the results line's λ
+  and rxm segments give the same sentences, since the wasm session's `rxm_decline_reason` and `redextape-native`'s
+  `decline_reason` now print core's sentence, where on `main` each kept a copy of its own. Since #237 a step line is one
+  line, cut with an ellipsis where it runs past its room and with its whole text in its title; in Explorer with the clif
+  and asm views open in a 1280 px window, each of the four step lines cuts the sentence.
+- **`crates/redextape-cli/README.md`** says what a level is, with examples, and that they are not the whole list: a list
+  literal of 579 `0`s lowers to rxm, and one of 579 `[0]`s does not. `scripts/check-doc-figures.sh` holds these figures
+  and the README's limits, 580 and 700 (*The tests*).
+- **An AOT binary** whose program's result is a function prints `<fn>`, or `[<fn>]` for a list of one, exit 0, as `run
+  --backend reference` prints them. On `main` `emit_object` refused such a program, with *cannot emit a program of
+  non-value type* and the type's `Debug`. The one result type it still refuses is one with a type variable in it, now as
+  *cannot emit a result type with a type variable in it, `t0`*. No file of `redextape-cli` calls `emit_object`, so this
+  is seen through `redextape-native`'s AOT oracle, whose `function` and `function_list` cases link a binary with `cc`
+  and hold what it prints, and its exit 0, to the reference's print.
+- **The clif leg reads a function result as `<fn>`**, bare or in a list, and the results line says `clif <fn>` or `clif
+  [<fn>, <fn>]`. At the run's end the clif view marks the value main returns as it marks a number: its first row, which
+  holds the word main returns for any result, here the pointer to the closure or to the list. It lights none of the heap
+  cells the result reaches. On `main` the results line said *no encoding for this type* and the view marked nothing. The
+  λ, TM, rxm and asm legs still read one as undecodable, and their views mark nothing for it (*What this did not
+  close*). `web/help.html` says what the results line and the views show.
+
+##### DECISIONS
+
+1. **`ClifLeg::value` itself reads a function as `<fn>`, through `decode_rxm_ty_opaque`; there is no second entry
+   point.** The user's choice on 2026-12-02, over the `value_opaque` this branch first added beside an unchanged
+   `value`.
+2. **AOT writes a function type whole**: tag 4, the parameter count as a `u64` LE, each parameter, then the result. The
+   runtime reads back the type that was written, and prints any function, bare or in a list, as `<fn>` through
+   `decode_rxm_ty_opaque`, so no reader of the blob has to know what the printer skips.
+3. **One sentence per guard, and it is core's.** `LowerError`'s `Display`, in `tm::lower_rxm` and in `lambda::lower`,
+   names the program, the lowering and its limit, read from `MAX_LOWER_DEPTH` and `MAX_LAMBDA_LOWER_DEPTH`, and the wasm
+   session and `redextape-native` print it rather than words of their own. It says no more, so that it stands alone
+   where a view shows it with nothing before it, and so that a view's step line, which cuts it, shows as much of it as
+   it can; what a level is, is in the CLI README.
+4. **The rxm lowering's two guards share the limit the sentence names**: `defunc`'s `MAX_DEFUNC_DEPTH` is asserted equal
+   to `MAX_LOWER_DEPTH` at compile time.
+5. **The node fixtures for a declined rxm leg hold a stand-in, `'too deep'`**, since the code they test,
+   `clifCompileStatus` and `resultRows`, hands the reason on without reading it. `too-deep-line.test.ts` holds the real
+   sentence where the page shows it.
+6. **One rule in core says which results light their heap cells: `redextape-core`'s `viewmodel::cells_light`.** A type
+   that holds a function, bare or as a list's element at any depth, lights none, since `<fn>` shows none of the cells
+   the walk reaches from a closure, its environment's included. `ClifLeg::state` keeps a result's cells only where
+   `value` is a value and `cells_light` allows, so a closure's cells and a list of functions' spine stay unlit; the
+   user chose one rule in core over each leg's own copy, so the other legs can ask the same one.
+
+##### THE TESTS
+
+- **clif**: `a_function_result_reads_as_the_reference_prints_it` runs the nine programs of clif's copy of
+  `FUNCTION_RESULT_DEMOS` in both listings. From the scout's end and from the cursor's, `value` is the reference's
+  print; at the cursor's, `state` gives no result and no cell. `a_function_value_reads_as_fn` reads `|x| x + 1` as
+  `<fn>`, and `a_list_of_functions_result_carries_no_result_cells` reads `[<fn>]` and gives no result cell, where the
+  same run typed as a list of numbers reaches five.
+- **The cell rule**: `cells_light_refuses_a_type_that_holds_a_function_anywhere`, in `viewmodel.rs`, holds that a
+  function bare, in a list, in a list of lists, or returning a list lights no cell, and that `Nat`, `Bool`, `Unit`, a
+  type variable and lists of them do.
+  `three_way_oracle.rs`'s sync test, now `function_result_demos_stay_synced_with_every_copy`, holds clif's copy and
+  `native_oracle.rs`'s equal to core's.
+- **AOT**: `a_function_type_is_written_whole`, in `redextape-native`, and `config_reads_a_function_type_back_whole`, in
+  `redextape-native-rt`, pin the same bytes from each side, and the reader refuses a count past the blob's end and a
+  function with no result. `rejects_a_result_type_with_a_type_variable` takes one at the top of the type and one inside
+  a function's; `print_outcome_prints_a_function_as_fn` prints `<fn>` and `[<fn>]`; and the AOT oracle's
+  `aot_binary_matches_reference` runs the linked binaries of its `function` and `function_list` cases.
+- **`TooDeep`**: `too_deep_names_the_limit_the_guard_holds`, in `tm.rs` and in `lambda/lower.rs`, lowers a list literal
+  of `0`s and a block of `let`s one short of the limit and refuses them at it, 580 (λ 700), and a list of `[0]`s and a
+  block of `1 + 1;`s, each a level deeper, at 579 (λ 699), each refusal with the whole sentence. The four transcripts
+  `emit_no_rxm_lowering_deep`, `emit_no_tm_lowering_deep`, `run_lambda_deep` and `run_no_tm_lowering_deep`, which
+  `cli_transcripts` runs, hold the command line's text; the wasm session's
+  `a_program_that_does_not_lower_declines_the_rxm_leg_and_refuses_its_methods` its reason; and clif's
+  `a_build_failure_is_a_sentence` `decline_reason`'s.
+- **The CLI README's figures**: `scripts/check-doc-figures.sh` holds the README's 580s and its 700 to `MAX_LOWER_DEPTH`
+  and `MAX_LAMBDA_LOWER_DEPTH`, and its list literals of 580 `0`s, 579 `0`s and 579 `[0]`s to `tm.rs`'s
+  `too_deep_names_the_limit_the_guard_holds` table: the count at which `[0, …]` is refused, one less, and the count at
+  which `[[0], …]` is refused. A change to how the lowering counts levels fails that test, and a README left behind the
+  test's table fails the scan.
+- **Browser**: `result-stopped.test.ts`'s function case, now *marks a function result in clif alone, its value as
+  `<fn>`, and lights none of clif's heap cells*, finds `clif <fn>` in the results line, clif's returned value marked and
+  its heap lines present and none lit, then the same for `[|x| x, |y| y + 1]`, `clif [<fn>, <fn>]`; the λ, TM and rxm
+  segments still say *no encoding*, and those views mark nothing. `too-deep-line.test.ts`, new, 4 cases, compiles the
+  2,048-element list `asm-fixture.ts` calls `LIST_DECLINED` in Explorer with the clif and asm views open, and holds the
+  sentence in each of the four step lines, the two notices and the two segments; each step line on one line, with the
+  whole sentence in its title, in a 1280 px window and at 390 px; and each declined segment uncut at 1280 px.
+
+##### THE SABOTAGES
+
+Each on `4610971`'s tree, on `eba91ce` before the rebase, whose `crates/` are `e68c08c`'s: a saved copy of the file, one
+edit, then `cargo nextest run --no-fail-fast` over `redextape-core`, `-cli`, `-clif`, `-wasm`, `-native` and
+`-native-rt`, filtered by name to 14 tests, those *The tests* names in Rust and the clif leg's and the wasm session's
+`a_list_of_functions_result_carries_no_result_cells`; then the copy put back and compared with `cmp`. The second column
+names every one of the 14 that failed. All 14 passed before the first sabotage and after the last.
+
+| Sabotage | What failed |
+|---|---|
+| `value_opaque` decodes with `decode_rxm_ty` | `a_function_result_reads_as_the_reference_prints_it` |
+| clif's copy of the demos drops one | `function_result_demos_stay_synced_with_every_copy` |
+| `state` keyed on `value_opaque` | `a_function_result_reads_as_the_reference_prints_it`, and the clif leg's `a_list_of_functions_result_carries_no_result_cells` |
+| the runtime prints through `decode_rxm_ty` | `print_outcome_prints_a_function_as_fn`, `aot_binary_matches_reference` |
+| `serialize_ty` writes no parameters | `a_function_type_is_written_whole`, `rejects_a_result_type_with_a_type_variable`, `aot_binary_matches_reference` |
+| the runtime reads no parameters | `config_reads_a_function_type_back_whole` |
+| the rxm sentence's *levels* made *steps* | `tm.rs`'s `too_deep_names_the_limit_the_guard_holds`, `cli_transcripts`, `a_build_failure_is_a_sentence`, the wasm session's decline test |
+| the wasm session's `TooDeep` arm a copy of `main`'s words | the wasm session's decline test |
+| `decline_reason`'s `TooDeep` arm a copy of `main`'s words | `a_build_failure_is_a_sentence` |
+| the λ sentence's *levels* made *steps* | `lambda/lower.rs`'s `too_deep_names_the_limit_the_guard_holds`, `cli_transcripts` |
+| `lower_into`'s guard `>=` | `tm.rs`'s `too_deep_names_the_limit_the_guard_holds` |
+| the λ lowering's `too_deep_node` guard `>=` | `lambda/lower.rs`'s `too_deep_names_the_limit_the_guard_holds` |
+| `MAX_DEFUNC_DEPTH` 579 | `cargo check -p redextape-core`, at the compile-time assert |
+
+At `75cfefd`, before the rebase, whose `crates/` and `scripts/check-doc-figures.sh` are `3caacb9`'s, the rows of
+`scripts/check-doc-figures.sh` the same way, with the scan run in place of the tests: each of the six README figures it
+holds changed by one, and each of the four values its rows read (`MAX_LOWER_DEPTH`, `MAX_LAMBDA_LOWER_DEPTH`, and the
+`[0, …]` and `[[0], …]` counts of `tm.rs`'s `too_deep_names_the_limit_the_guard_holds` table) changed by one. Each of
+the 10 failed the scan on the rows that figure or value feeds and on no other; the scan passed before the first and
+after the last.
+
+On `9c4da7e`, `too-deep-line.test.ts`'s step-line case the same way, with that file run in place of the tests. As it
+stood before `a0f262d` (one line at 1280 px, three at most at 390 px), it still passed with `.controls .step {
+font-size: 2em; }` appended to `web/src/style.css`, since #237's step line no longer wraps; `a0f262d` makes it ask for
+exactly one line and for the sentence in the title at both widths. It then failed, 2 of the file's 4 cases, with
+`white-space: nowrap;` deleted from `.controls .step`, and again with `stepControls.update` in
+`web/src/step-controls.ts` setting no `title`; it passed before the first and after the last.
+
+The table's first and third rows name `value_opaque`, which `9b0d00e` removes. On `9c4da7e`, on the trees `88407e9` and
+`69bf41f` committed (now `e721d71` and `9b0d00e`), the same way: `cells_light` with `List(_) => true`, and with `Fun(..)
+=> true`, each failed `cells_light_refuses_a_type_that_holds_a_function_anywhere`; `ClifLeg::value` decoding with
+`decode_rxm_ty` failed `a_function_result_reads_as_the_reference_prints_it`, `a_function_value_reads_as_fn` and
+`a_list_of_functions_result_carries_no_result_cells`, 3 of the clif leg's 17; `ClifLeg::state` asking
+`cells_light(&Ty::Nat)` failed the first and the third, 2 of 17. That last edit, with `pnpm run build:clif-wasm` run
+after it, failed `result-stopped.test.ts`'s function case at *a lit clif heap cell*, 1 of the file's 10. Each passed
+before and after. Before `69bf41f`, on packages built from `7853c39`'s crates, that case failed at *clif in the readout*
+(*no encoding for this type*), and with `value` changed and `state` not, the clif leg's two cell assertions failed.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The λ, TM, rxm and asm legs still read a function result as undecodable**, and their views mark nothing for it. They
+  are function-results-web's change. The asm leg's `NativeRuntime::decode_result`, in `redextape-mc`, decodes with
+  `decode_rxm_ty`, which has no value for a function, and in the same method chooses the result cells to mark. The wasm
+  session's rxm and TM legs and that method keep no rule of their own for a function's cells on this branch, since they
+  never decode one; once they read `<fn>`, they are to ask `cells_light`, as the user chose. `result-stopped.test.ts`'s
+  function case runs over the λ, TM, rxm and clif views, not asm.
+- **Headers and `emit` still refuse a function type.** `emit --lang rxm` and `--lang tm` on `|x| x + 1` exit 2 with
+  *cannot emit a result of type `(Nat) -> Nat`*, since the header's type reader reads no function type. On 2026-12-02
+  the user chose to have `emit` write such programs, in a pull request of its own: `parse_ty`, both tree-sitter
+  grammars and their rebuilt `.wasm`, and `run`'s opaque decode.
+- **The TM view's decline** still prints `LowerError`'s `Debug` after *the program could not be lowered:*, from
+  `crates/redextape-wasm/src/session.rs`'s two `TmDecline::Lower(format!("{e:?}"))` sites, so a program too deep to
+  lower reads `TooDeep { node: … }` there. It is left to the change to the views, which can print the `Display`.
+- **The sentence names the limit, not what counts towards it**, as the user kept it on 2026-12-02. A reader's count of
+  a program's elements is not its levels; the CLI README gives examples, and says they are not the whole list.
+- **`run --backend lambda`** says *no lambda lowering* before the sentence's *λ lowering*.
+- **`function_result_demos_stay_synced_with_every_copy`'s count of copies**, 3, counts its own list of two and the file
+  itself, as `first_order_demos_stay_synced_across_every_copy` does with 4.
+- **Not run:** Firefox, which CI does not run, and the docker image, which CI does not build for a pull request.
+
+##### VERIFICATION
+
+On this machine, at `7116985` on `main` `614c106`: rustc 1.100.1, cargo-nextest 0.9.152, cargo-llvm-cov 0.9.2, LLVM
+23.1.5, Node v26.13.1, wasm-pack 0.15.1 and Chrome 158.0.8127.88. Every cargo and pnpm command ran with the branch's own
+`CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS=8`, and with `TREE_SITTER` naming a tree-sitter CLI that `check-all.sh`
+accepts; the six wasm packages and the bindings were built at `7116985` before the web runs, and the web tier ran with
+`VITEST_MAX_WORKERS=10`, as CI's `web` job sets it. `check-all.sh`, `check-slow.sh` and `cargo llvm-cov` held the
+machine's heavy-build lock, and every browser run its browser lock.
+
+| Run, at `7116985` | Result |
+|---|---|
+| `scripts/check-all.sh --no-browser` | exit 0, *green, but PARTIAL*, the browser tier skipped; the workspace's nextest 2150 passed and 35 skipped; the LLVM tier at `/usr`, 133, 53 and 63 passed |
+| `scripts/check-all.sh --browser-only` | exit 0; `wasm-pack test --headless --chrome crates/redextape-wasm`, 40 passed |
+| `scripts/check-slow.sh` | exit 0, *slow tier green* |
+| `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` | exit 0; 2160 passed and 35 skipped; lines 95.51% |
+| `pnpm run test:coverage`, in a scope with `MemoryMax=16G` | exit 0: 347 files, 4278 tests passed and 2 expected to fail, statements 98.21%, branches 92.96%, functions 98.51% and lines 99.45% |
+| `pnpm exec vitest run --project browser tests/browser/result-stopped.test.ts tests/browser/too-deep-line.test.ts` | exit 0; 14 passed, the files' 10 and 4 |
+| `pnpm exec vitest run --project node` | exit 0; 99 files, 2152 tests passed |
+| the six `pnpm run build:*wasm` and `pnpm run build:bindings`, the two licence checks with their self-tests, `biome ci --error-on-warnings`, `pnpm run typecheck`, `pnpm run build:app` | exit 0; Biome checked 527 files |
+| the 8 scans of CI's `linear-history` job, each with its self-test; `node --test scripts/forge-commit-message.test.mjs`; `check-comments.mjs --self-test`, then `--base 614c106` | exit 0; `check-doc-figures.sh` checked 51 figures; 225 self-test cases; 22 areas within budget, and no history and no grown block in 22 changed files; no merge commit in `614c106..7116985` |
+| the 13 sabotages, at `4610971` | each failed as *The sabotages* gives; 14 of 14 passed before the first and after the last |
+| the 5 sabotages on the trees `88407e9` and `69bf41f` committed, on `9c4da7e` | each failed as *The sabotages* gives |
+| `target/debug/redextape`, built at `7116985` | `emit --lang rxm` on a list literal of 580 `0`s, exit 2 with the README's sentence; on 579 `0`s, exit 0; on 579 `[0]`s, exit 2; on 578 `[0]`s, exit 0. `emit --lang rxm` and `--lang tm` on `\|x\| x + 1`, exit 2, *cannot emit a result of type `(Nat) -> Nat`*. `run --backend reference` prints `<fn>` for `\|x\| x + 1` and `[<fn>]` for `[\|x\| x]` |
+
+The branch was first gated at `4610971` and `75cfefd` on `eba91ce`, and at `296d436` on `100cf6b` (#236), then rebased
+onto `9c4da7e` (#237 and #238, which change `web/`, `scripts/` and CI, and no file under `crates/`) with no conflict: at
+those two rebases `git range-diff` gives every commit as `=`. #237 sets a step line on one line cut with an ellipsis, so
+`a0f262d` repairs the step-line case and `d2dbec9` rewords `LowerError`'s doc, whose reason for a short sentence was
+that it fit one row. It was gated whole at `7853c39` on `9c4da7e`, and again at `8da8f66` after the user's answers of
+2026-12-02, which are `e721d71`, `9b0d00e` and `584ecd7` here. Then it was rebased onto `614c106` (#240, which changes
+`web/` and this file, and no file under `crates/`). Six of the commits that change this entry stopped on this file,
+where #240's entry and this one both append; at each the file was rebuilt as `614c106`'s followed by this entry as that
+commit had it, so `git range-diff` gives those six as `!`, each with the same added and removed lines as before, and the
+other 19 as `=`. At every rebase each commit's message is byte-equal to its own before it. Every run in the table but
+the sabotages is at `7116985`. Of their counts, the web tier's tests (4230 at `4610971`, 4278 here), the node tier's
+(2124, 2152), and Biome's files (525, 527) moved, by #236's, #237's, #238's and #240's own tests and files; the
+workspace's nextest (2149 at `7853c39`, 2150 here) and `llvm-cov`'s run (2159, 2160) by `cells_light`'s unit test. The
+branch changes no file under `web/src`.
+
+After narrow check 2, `a017107` makes `cells_light`'s doc name the clif leg as the one leg that asks it, and `b295ef5`
+makes `web/help.html` say what the results line and the clif view show for a function result, as two probes in Chromium
+at `52e342c` on `9c4da7e` read them off the page: at each run's last step the clif view's marked first row holds the
+word main returns, `42` for `let x = 40; x + 2`, `1` for `true`, `#2` for `[1, 2]`, `#1` for `|x| x + 1` and `#4` for
+`[|x| x, |y| y + 1]`, while the results line gives `clif 42`, `clif true`, `clif [1, 2]`, `clif <fn>` and `clif [<fn>,
+<fn>]`, and *no encoding for this type* for the λ, TM, rxm and asm legs of the last two. `7116985` rewraps
+`cells_light`'s doc and a line of this entry within 120 columns.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh at `7116985`,
+or at `4610971` or `75cfefd` on `eba91ce`, or at `c268013` or `52e342c` on `9c4da7e`, where the row says so, the test
+runs under the locks and caps above; `B` is `target/debug/redextape` after `cargo build -p redextape-cli --bin
+redextape`, and `p.rxt` the program named.
+
+| Value | What | Produced by |
+|---|---|---|
+| `38c7d82`, #219; `614c106`, #240; `9c4da7e`, #238; `100cf6b`, #236; `eba91ce`, #235; #237 | the commit whose entry this one follows up, and its PR; the `main` this branch is based on, and its PR; the `main`s it was based on before, and their PRs; the PR that set a step line on one cut line | `git log -1 --format='%h %s' 38c7d82; for c in 614c106 9c4da7e 100cf6b eba91ce 2236b30; do git log -1 --format='%h %s' $c; done` |
+| `7116985`, 25; `e68c08c`, 8 | the commit the runs above are at, and the commits from `614c106` to it; the last commit before this entry's first, and the commits from `614c106` to it | `git rev-list --count 614c106..7116985; git rev-list --count 614c106..e68c08c` |
+| `9df6c69`, `3caacb9`; `a0f262d`, `d2dbec9`; `e721d71`, `9b0d00e`, `584ecd7` | the commits after `bee2663`, this entry's second; those after `695e374`, its fourth; those after `88b6739`, its fifth | `git log --reverse --format=%h bee2663..3caacb9; git log --reverse --format=%h 695e374..d2dbec9; git log --reverse --format=%h 88b6739..584ecd7` |
+| 0 | files the branch changes under `web/src` | `git diff --name-only 614c106 7116985 -- web/src \| wc -l` |
+| 580; 700 | the rxm lowering's limit, `MAX_LOWER_DEPTH` and `MAX_DEFUNC_DEPTH`; the λ lowering's | `grep -n 'const MAX_LOWER_DEPTH\\|const MAX_DEFUNC_DEPTH\\|const MAX_LAMBDA_LOWER_DEPTH' crates/redextape-core/src/tm/lower_rxm.rs crates/redextape-core/src/tm/defunc.rs crates/redextape-core/src/lambda/lower.rs` |
+| 580 and 579 (λ 700 and 699) | where the `TooDeep` tests' four shapes are first refused | `grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs crates/redextape-core/src/lambda/lower.rs` |
+| 580, 579; 579, 578 | the CLI on a list literal of `0`s, refused and lowered; on one of `[0]`s, refused and lowered | `B emit p.rxt --lang rxm -o p.rxm; echo $?`, for each |
+| four | the transcripts the branch changes | `git diff --name-only 614c106 7116985 -- 'crates/redextape-cli/tests/cmd/*.stderr'` |
+| nine; both listings | the programs of clif's copy of `FUNCTION_RESULT_DEMOS`; `LISTINGS` | `sed -n '/^const FUNCTION_RESULT_DEMOS/,/^];/p' crates/redextape-clif/tests/leg.rs \| grep -c '^    "'; grep -n 'const LISTINGS' crates/redextape-clif/tests/leg.rs` |
+| 3; 4 | the counts the function-result and first-order sync tests assert | `grep -n 'copies.len() + 1' crates/redextape-core/tests/three_way_oracle.rs; git grep -l 'const FUNCTION_RESULT_DEMOS' -- crates \| wc -l` |
+| 4, `u64` | a function type's tag; its parameter count's width | `grep -n 'out.push(4)\\|params.len() as u64' crates/redextape-native/src/aot.rs` |
+| 0 | files of `redextape-cli` that call `emit_object` | `grep -rl emit_object crates/redextape-cli \| wc -l` |
+| two | the session's sites that print a TM lowering error's `Debug` | `grep -c 'TmDecline::Lower(format!("{e:?}"))' crates/redextape-wasm/src/session.rs` |
+| 2,048 | `LIST_DECLINED`'s elements | `grep -n 'length: 2048' web/tests/browser/asm-fixture.ts` |
+| four, two, two; 1280 px and 390 px, one line | the step lines, notices and segments `too-deep-line.test.ts` holds; its two widths, and the lines it allows at each | `grep -n "^  \['\\|expect.soft(noticeOf\\|expect.soft(segments()).toContain\\|\[1280, 1400\]\\|\[390, 844\]\\|toBe(1)" web/tests/browser/too-deep-line.test.ts` |
+| 4 | `too-deep-line.test.ts`'s cases | `(cd web && pnpm exec vitest run --project browser tests/browser/too-deep-line.test.ts) 2>&1 \| grep 'Tests  '` |
+| 2; 2 | the cases of `too-deep-line.test.ts`'s 4 that each of the two step-line sabotages failed | the table's `too-deep-line.test.ts` run with `white-space: nowrap;` deleted from `.controls .step` in `web/src/style.css`, then with `stepControls.update` in `web/src/step-controls.ts` setting no `title` |
+| four; 1280 px | the step lines that cut the sentence, each with its `scrollWidth` above its `clientWidth`; the window's width | at `c268013` on `9c4da7e`, a probe with `too-deep-line.test.ts`'s mount that prints each step line's `scrollWidth` and `clientWidth` |
+| 13; 14; 12 | at `4610971`: the sabotages; the tests their runs select; the names that select them | *The sabotages*; `cargo nextest run --no-fail-fast -p redextape-core -p redextape-cli -p redextape-clif -p redextape-wasm -p redextape-native -p redextape-native-rt -E '<the 12 names, each as test(…), joined by \|>' 2>&1 \| grep Summary` |
+| 2150, 35; 133, 53, 63 | the workspace's nextest, passed and skipped; the three LLVM configs | `scripts/check-all.sh --no-browser 2>&1 \| grep -E 'Summary \[\|green'` |
+| 40 | the wasm session's tests in Chrome | `scripts/check-all.sh --browser-only 2>&1 \| grep 'test result'` |
+| 2160, 35; 95.51% | `llvm-cov`'s run, passed and skipped; its lines | `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90 2>&1 \| grep -E 'Summary \[\|^TOTAL'` |
+| 347; 4278, 2; 98.21%, 92.96%, 98.51%, 99.45% | the Chromium and node tiers' files; tests passed and expected to fail; statements, branches, functions and lines | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'` |
+| 99; 2152 | the node tier's files and tests | `(cd web && pnpm exec vitest run --project node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 527 | Biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 8 | the `scripts/check-*.sh` scans CI's `linear-history` job runs, each with a self-test | `grep -c 'run: scripts/check-[a-z-]*\.sh --self-test' .forgejo/workflows/ci.yml` |
+| 225; 22; 22 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base 614c106 2>&1 \| tail -2` |
+| 1.100.1; 0.9.152; 0.9.2; 23.1.5; v26.13.1; 0.15.1; 158.0.8127.88 | the tools' versions | `rustc --version; cargo nextest --version; cargo llvm-cov --version; llvm-config --version; node --version; wasm-pack --version; google-chrome-stable --version` |
+| 16G | the test tier's memory cap | `systemd-run --user --scope -q -p MemoryMax=16G -p MemorySwapMax=0 pnpm run test:coverage` |
+| 17; 3; 2; 10; 1; 5 | the clif leg's tests; of them, those the `value` sabotage failed and those the `state` sabotage failed; `result-stopped.test.ts`'s cases, and those the `state` sabotage failed with the clif package rebuilt; the sabotages on the trees `88407e9` and `69bf41f` committed | `cargo nextest run -p redextape-clif --test leg --no-fail-fast 2>&1 \| grep Summary`, under each sabotage; `(cd web && pnpm exec vitest run --project browser tests/browser/result-stopped.test.ts) 2>&1 \| grep 'Tests  '`; *The sabotages* |
+| 51; six; four; 10 | the figures `check-doc-figures.sh` checks; its rows for the CLI README; the values those rows read; at `75cfefd`, their sabotages | `scripts/check-doc-figures.sh`; `grep -c '^crates/redextape-cli/README' scripts/check-doc-figures.sh`; *The sabotages* |
+| `a017107`, `b295ef5`; `7116985` | the commits after `006b08b`, this entry's sixth; the commit after `f2bc1aa`, its seventh | `git log --reverse --format=%h 006b08b..b295ef5; git log --format=%h f2bc1aa..7116985` |
+| `42`, `1`, `#2`, `#1`, `#4`; `clif 42`, `clif true`, `clif [1, 2]`, `clif <fn>`, `clif [<fn>, <fn>]` | at `52e342c` on `9c4da7e`, the clif view's marked first row and the results line's clif segment at the last step of `let x = 40; x + 2`, `true`, `[1, 2]`, `\|x\| x + 1` and `[\|x\| x, \|y\| y + 1]` | two probes that mount the app as the browser tests do, with the clif view open and, in the second, the asm view, take each view to its last step with ⏭ and print `#results .segment` and each view's `.is-result` rows |

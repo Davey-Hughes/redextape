@@ -27,10 +27,13 @@ use crate::codegen::{self, DefineError};
 use crate::shared::{native_depth_cap, reg_over_cap};
 use crate::{AotError, OptLevel};
 
-/// Append `ty`, tag-encoded, to `out`. The layout is matched byte-for-byte by
-/// `redextape_native_rt::config::deserialize`: `0=Nat 1=Bool 2=Unit 3=List<elem follows>`.
-/// A non-value type (`Fun`/`Var`) has no runtime representation to print, so it is rejected as
-/// `Unsupported` here — before any object is built — keeping `emit_object` total.
+/// Append `ty`, tag-encoded, to `out`, as `redextape_native_rt::config::deserialize` reads it back:
+/// `0=Nat 1=Bool 2=Unit 3=List<elem follows>`, and `4=Fun`, its parameter count as a `u64` LE, each
+/// parameter, then its result. A function is written whole, though the runtime prints any as `<fn>`,
+/// so `deserialize` gives back the type that was written and no reader need know what the printer skips.
+///
+/// A type variable has no tag: refused as `Unsupported` here, before any object is built, keeping
+/// `emit_object` total. `ty::ground` writes each as `Nat`, for the reason its own doc gives.
 fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
     match ty {
         Ty::Nat => out.push(0),
@@ -40,8 +43,20 @@ fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
             out.push(3);
             serialize_ty(elem, out)?;
         }
-        Ty::Fun(..) | Ty::Var(_) => {
-            return Err(AotError::Unsupported(format!("cannot emit a program of non-value type {ty:?}")));
+        Ty::Fun(params, result) => {
+            out.push(4);
+            // No target's `usize` is wider than 64 bits, so the count always fits and there is no failure to word.
+            out.extend_from_slice(&(params.len() as u64).to_le_bytes());
+            for param in params {
+                serialize_ty(param, out)?;
+            }
+            serialize_ty(result, out)?;
+        }
+        Ty::Var(_) => {
+            return Err(AotError::Unsupported(format!(
+                "cannot emit a result type with a type variable in it, `{}`",
+                redextape_core::ty::show(ty)
+            )));
         }
     }
     Ok(())
@@ -75,11 +90,11 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty) -> Result<Vec<u8>, AotE
 ///
 /// The object exports `main` (a shim calling `rt_run`), keeps every subroutine symbol (for
 /// debuggability), defines a local `redextape_config` data object, and imports `rt_run` plus the
-/// `rt_*` runtime helpers — all resolved at link time. A non-value `ty`, an over-cap register
+/// `rt_*` runtime helpers — all resolved at link time. A `ty` with a type variable, an over-cap register
 /// index, or a partition failure is returned as the corresponding `AotError`, not a panic.
 ///
 /// # Errors
-/// - `AotError::Unsupported` — `ty` is `Fun`/`Var` (no runtime representation to print), or `prog`
+/// - `AotError::Unsupported` — `ty` has a type variable in it (`serialize_ty` says why), or `prog`
 ///   has a register index at or past `MAX_REGISTERS`. Caller: reject the program before emission;
 ///   this is a property of `prog`/`ty`, not a transient failure.
 /// - `AotError::Lower` — `analysis::partition` could not partition `prog` into disjoint
@@ -91,7 +106,7 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty) -> Result<Vec<u8>, AotE
 ///   declaration, or final `emit()` failed. Caller: usually an environment problem (unsupported
 ///   host ISA); retrying with the same inputs will not help.
 pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result<Vec<u8>, AotError> {
-    // Reject a non-value result type up front (before building any IR) so a `Fun`/`Var` program
+    // Reject a result type with a type variable up front (before building any IR) so such a program
     // fails cleanly rather than doing codegen work it would only discard.
     serialize_ty(ty, &mut Vec::new())?;
 
@@ -128,10 +143,11 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
     // CONFIG data object: `caps` + the frame-size-aware `depth_cap` + the result `ty`.
     let depth_cap = native_depth_cap(prog, &subs, caps);
     let config = serialize_config(caps, depth_cap, ty)?;
-    // `config` is `serialize_config`'s own output: 32 bytes of `Caps`/`depth_cap` plus a handful of
-    // `Ty` tag bytes (`serialize_ty`, one byte per nesting level of a hand-written program's result
-    // type) — nowhere near `i64::MAX`. This is the compile-time immediate `rt_run`'s ABI reads back
-    // as `config_len: u64` (ambient widening on the read side, not a Rust-side check on this one).
+    // `config` is `serialize_config`'s own output: 32 bytes of `Caps`/`depth_cap` plus the result
+    // type's tags (`serialize_ty`, one byte per node of the type and eight more per function, a type the
+    // typechecker inferred from the program's source) — nowhere near `i64::MAX`. This is the
+    // compile-time immediate `rt_run`'s ABI reads back as `config_len: u64` (ambient widening on the
+    // read side, not a Rust-side check on this one).
     #[allow(clippy::cast_possible_wrap)]
     let config_len = config.len() as i64;
     let config_id = module
@@ -385,13 +401,27 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_non_value_result_type() {
-        // A function-typed result has no runtime representation to print: `Unsupported`, not a panic.
-        let ty = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
-        assert!(matches!(
-            emit_object(&prog("1 + 1"), DEFAULT_CAPS, &ty, OptLevel::default()),
-            Err(AotError::Unsupported(_))
-        ));
+    fn rejects_a_result_type_with_a_type_variable() {
+        // A type variable names no shape for the runtime to decode by: `Unsupported`, not a panic, at the top of
+        // the type and inside a function's.
+        for ty in [Ty::Var(0), Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Nat))] {
+            let Err(AotError::Unsupported(why)) = emit_object(&prog("1 + 1"), DEFAULT_CAPS, &ty, OptLevel::default())
+            else {
+                panic!("{ty:?} emitted");
+            };
+            assert_eq!(why, "cannot emit a result type with a type variable in it, `t0`");
+        }
+    }
+
+    /// The bytes `redextape-native-rt`'s `config_reads_a_function_type_back_whole` reads back.
+    #[test]
+    fn a_function_type_is_written_whole() {
+        let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let mut want = vec![3u8, 4];
+        want.extend_from_slice(&2u64.to_le_bytes());
+        want.extend_from_slice(&[0, 1, 3, 2]);
+        assert_eq!(&b[32..], &want[..]);
     }
 
     #[test]

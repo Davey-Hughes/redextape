@@ -368,12 +368,11 @@ pub struct RxmBox {
 
 /// The cons cells of a run's result, at the halt that produced it: every cell `reached` finds from its list word,
 /// following a cell's head and its tail wherever that word is tagged `List` (the list results design). A heap panel
-/// lights them. For a result whose type decodes, those are each cell's tail and, for a list of lists, its head. A
-/// closure is a list-tagged cons too, of its tag and its environment, so from a list of functions the walk would also
-/// take in each closure's cell, its environment's and the lists it captures. A view marks only a result its leg decodes
-/// to a value and prints, so not a list of functions, which does not decode, nor a list too large to print, and cells
-/// carried for a result no view marks would sit in the heap panel unlit, with nothing on screen to say why. So a leg
-/// sends `ResultCells`, and carries the cells, only for a result it decodes and prints.
+/// lights them: each cell's tail and, for a list of lists, its head. A closure is a list-tagged cons too, of its tag
+/// and its environment, so from a function the walk also takes in its closure's cell, its environment's and the lists
+/// it captures, none of which the opaque `<fn>` shows. A view marks only a result its leg decodes and prints, so not
+/// a list too large to print, and cells for a result no view marks would sit unlit with nothing to say why. So a leg
+/// carries the cells only for a result it decodes and prints, whose type holds no function (`cells_light`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -848,6 +847,20 @@ pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize
     out
 }
 
+/// Whether a result of type `ty` may light the heap cells it reaches: a type that holds a function nowhere, bare or as
+/// a list's element at any depth. A function reads as one `<fn>`, which names no cell, while the walk from it reaches
+/// its closure's cell, its environment's and every list the environment holds (`ResultCells`): lit, they would point at
+/// what the readout does not show. So such a result's word is marked and no cell of it lit, a list of functions' spine
+/// included. The clif leg asks it; the rxm, TM and asm legs light none, as their decoders refuse a function.
+#[must_use]
+pub fn cells_light(ty: &Ty) -> bool {
+    match ty {
+        Ty::Fun(..) => false,
+        Ty::List(elem) => cells_light(elem),
+        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) => true,
+    }
+}
+
 /// The cells a heap panel shows: the newest `newest` of `cells`, plus each cell a list word in `named`
 /// points at, plus the newest `carry` of `result`'s slots, each once, newest first, each word with its tag
 /// in `tags`. `RxmState::cells` says why the named cells are added, `RxmState::result` why the result's are.
@@ -1239,5 +1252,21 @@ mod tests {
         assert!(reached_by_ty(4, &Ty::Nat, &cells).is_empty());
         let cycle = vec![(7, 1)];
         assert_eq!(reached_by_ty(1, &flat, &cycle), [0].into_iter().collect());
+    }
+
+    /// `cells_light` refuses a type that holds a function anywhere: bare, a list's element at any depth, or one that
+    /// returns a list; every type without one lights its cells.
+    #[test]
+    fn cells_light_refuses_a_type_that_holds_a_function_anywhere() {
+        use crate::ty::Ty;
+        let list = |t| Ty::List(Box::new(t));
+        let fun = || Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let holding = [fun(), list(fun()), list(list(fun())), Ty::Fun(vec![], Box::new(list(Ty::Nat)))];
+        for ty in holding {
+            assert!(!cells_light(&ty), "{ty:?}");
+        }
+        for ty in [Ty::Nat, Ty::Bool, Ty::Unit, Ty::Var(0), list(Ty::Nat), list(list(Ty::Bool)), list(Ty::Var(0))] {
+            assert!(cells_light(&ty), "{ty:?}");
+        }
     }
 }

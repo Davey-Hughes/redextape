@@ -274,8 +274,8 @@ describe('clifFrameBytes', () => {
 
 describe('clifCompileStatus', () => {
   const AVAILABLE: RxmStatus = { available: true, reason: '', run: 'Ended', cap: null, total_steps: 4 }
-  // The rxm leg's TooDeep sentence (`session.rs`).
-  const REASON = 'the program nests deeper than the rxm lowering guard allows'
+  // A stand-in for the rxm leg's reason, whose words `clifCompileStatus` hands on unread.
+  const REASON = 'too deep'
   const DECLINED: RxmStatus = { available: false, reason: REASON, run: null, cap: null, total_steps: null }
   const NOTHING_RUN = { run: null, cap: null, total_steps: null }
 

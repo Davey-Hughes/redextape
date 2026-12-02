@@ -26,7 +26,7 @@ At the end of a run the user wants to see the answer in each view without huntin
 
 - **Values cut mid-run** while their panel has room (squeezed-values TODO): its own PR, next. The user kept it out of this one (2026-11-23, "just a then").
 - **A list result's heap cells, and a list-result example:** PR 3. Here a list result marks only its pointer word (rxm `rr`, the clif value, TM field 0). A λ list result is a multi-row term and gets no mark until PR 3 (the λ bar strip has no free lane).
-- **Function results:** every leg answers `Undecodable` ("no encoding for this type"); no mark. A later feature (λ prints the normal form) may change that.
+- **Function results:** every leg answers `Undecodable` ("no encoding for this type"); no mark. A later feature (λ prints the normal form) may change that. *2026-12-02 (function-results-rust), the user's choice:* the clif leg reads a function result as `<fn>`, bare or in a list, and marks the value main returns as any value's, lighting no heap cell of it (`cells_light` in `redextape-core`'s `viewmodel`); the λ, rxm, TM and asm legs keep `Undecodable` and no mark.
 - **Copies:** no mark. The copies feature was being removed (remove-copies lane), and is gone: #196 (`47dab04`) removed it from the web app, and this branch merged it as `66ab998`.
 - **The final `halt`/`return` row in the rxm and clif listings: never marked; a later branch scrolls it into view.** As this PR built it, at the end no listing row was marked and the listing did not scroll there, noted as a later follow-up. The branch `listing-follows-end` (2026-11-27) brings the row the run stopped on into view at the end, in the rxm and clif listings, the machine code panel and the TM state diagram's program level. The user ruled that it only scrolls there, so the row it scrolls to stays unmarked.
 - **A TM field wider than the frame's window:** mark the part on screen; widening the window is not this PR.
@@ -95,7 +95,7 @@ The root node takes the tint, the edge and the word: for a Nat, its numeral chip
 - How each view learns that it is at a finished run's end with a decoded value, and of what generation (the readout's result reply already carries it; readout.ts's generation guard is the model).
 - The token names, the word's colour mechanism, and the values for the palettes other than the default.
 - How clif's returned value crosses from Rust, and how the values window keeps it.
-- Tests: a browser test per view at the last step and at the step before; the layout rules (first row, wrap fallback) at a narrow and a wide panel; both themes; a run stopped at the step cap and a function result unmarked; that nothing outside the view moves.
+- Tests: a browser test per view at the last step and at the step before; the layout rules (first row, wrap fallback) at a narrow and a wide panel; both themes; a run stopped at the step cap and a function result unmarked (since 2026-12-02, clif's word marked and no heap cell lit); that nothing outside the view moves.
 - help.html's words for the mark, the roadmap entry, and the doc that lists the λ marks.
 - Merge order with the remove-copies lane, which touches the same panes: whichever lands second rebases. Remove-copies landed first (#196, `47dab04`), and this branch took it by a merge, `66ab998`, rather than a rebase.
 

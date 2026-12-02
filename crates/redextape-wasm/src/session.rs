@@ -433,11 +433,12 @@ impl RxmLeg {
 }
 
 /// What `rxm_status().reason` says for each way `tm::lower_program` refuses a program. One arm per variant,
-/// so a third refusal is a compile error here rather than a blank reason.
+/// so a third refusal is a compile error here rather than a blank reason. `TooDeep`'s is the error's own
+/// sentence, which names the rxm lowering and its limit, so the page and the command line give the same one.
 fn rxm_decline_reason(e: &tm::LowerError) -> String {
     match e {
         tm::LowerError::Unsupported { what, .. } => format!("the rxm backend does not support {what}"),
-        tm::LowerError::TooDeep { .. } => "the program nests deeper than the rxm lowering guard allows".to_string(),
+        tm::LowerError::TooDeep { .. } => e.to_string(),
     }
 }
 
@@ -3781,7 +3782,7 @@ mod tests {
     fn a_program_that_does_not_lower_declines_the_rxm_leg_and_refuses_its_methods() {
         let src = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
         let mut s = Session::compile(&src, EncodingKind::Unary).session.expect("a declined leg is still a session");
-        let reason = "the program nests deeper than the rxm lowering guard allows".to_string();
+        let reason = "the program nests deeper than the rxm lowering's 580 levels".to_string();
         assert_eq!(s.rxm_status(), RxmStatus { available: false, reason, run: None, cap: None, total_steps: None });
         assert_eq!(s.rxm_program(), Err(SessionError::RxmAbsent));
         assert_eq!(s.rxm_state(RXM_WHOLE), Err(SessionError::RxmAbsent));

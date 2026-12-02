@@ -98,7 +98,7 @@ pub use shared::safe_depth_for_stack;
 /// `Unsupported`/`Lower`/`Codegen`/`Object`.
 #[derive(Debug)]
 pub enum AotError {
-    /// The program is out of scope for AOT emission (higher-order/non-value result type, or an
+    /// The program is out of scope for AOT emission (a result type with a type variable in it, or an
     /// over-cap register index) — rejected before emitting, never a panic.
     Unsupported(String),
     /// Partitioning the rxm `Program` into subroutines failed (`analysis::partition`).

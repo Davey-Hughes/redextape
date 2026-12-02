@@ -44,9 +44,13 @@
           there are; the TM view boxes them on the HEAP tape where its window shows them. The λ view marks the term the
           same way: round it on one line, with the word after it when the line has room for it, or as one tinted block
           when it runs over several, the word after its first row, which has room for it wherever the view shows eleven
-          columns. A run that ends with (), with a function, with a list of functions or with a value too large to
-          print has no mark. Under the binary encoding the TM view's status line adds little-endian when it has room: a
-          field's leftmost cell is its least significant digit.
+          columns. The results line at the foot of the page gives clif's value for a function as &lt;fn&gt;, or
+          [&lt;fn&gt;, &lt;fn&gt;] for a list of two, and says no encoding for this type for each other leg. At the end
+          of such a run the clif view alone marks the value main returns, the pointer to the function's closure or to
+          the list, as it marks a number, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of
+          them; the other views mark nothing for it. A run that ends with () or with a value too large to print has no
+          mark. Under the binary encoding the TM view's status line adds little-endian when it has room: a field's
+          leftmost cell is its least significant digit.
         </li>
         <li>
           Click a token in the source, a λ token, an rxm, clif or asm instruction or a machine rule, and the other views

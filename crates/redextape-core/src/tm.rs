@@ -763,6 +763,28 @@ mod run_tm_tests {
             .unwrap();
     }
 
+    /// **`TOODEEP`'S SENTENCE NAMES THE LIMIT THE GUARD HOLDS**: each element of a list literal or statement of a block
+    /// is a level, as are the list's or block's end and each level nested inside them, so a list of `0`s or a block of
+    /// `let`s is refused first at 580 of them, and a list of `[0]`s or a block of `1 + 1;`s, each nesting one level
+    /// more, at 579. On an 8 MiB thread, for the reason `run_tm_deep_list_literal_does_not_overflow` gives.
+    #[test]
+    fn too_deep_names_the_limit_the_guard_holds() {
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                for (what, refused) in [("[0, …]", 580), ("let …; 0", 580), ("[[0], …]", 579), ("1 + 1; … 0", 579)]
+                {
+                    let core = |n: usize| core_of(&crate::tm::test_fixtures::too_deep_shape(what, n));
+                    assert!(lower_program(&core(refused - 1)).is_ok(), "{what} of {}", refused - 1);
+                    let Err(e) = lower_program(&core(refused)) else { panic!("{what} of {refused} lowered") };
+                    assert_eq!(e.to_string(), "the program nests deeper than the rxm lowering's 580 levels", "{what}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// `attempt` initializes WORK from the encoding, and for unary that must be the EMPTY tape the
     /// unary gadgets start from: a non-empty unary WORK would shift every step count in the goldens.
     #[test]

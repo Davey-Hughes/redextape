@@ -212,14 +212,14 @@ pub(crate) fn llvm_function_name(label: &str) -> Cow<'_, str> {
 }
 
 /// Why `build_clif`, a build from it, or `llvm_text` refused a program, as a sentence a page can show:
-/// `Unsupported`'s own words, and for `TooDeep` the guard it passed, since its node means nothing to a reader of the
-/// CLIF or the LLVM IR.
+/// `Unsupported`'s own words, and for `TooDeep` the error's own sentence, which names the lowering and its limit,
+/// since its node means nothing to a reader of the CLIF or the LLVM IR.
 #[cfg(any(feature = "clif", feature = "ll"))]
 #[must_use]
 pub fn decline_reason(e: &LowerError) -> String {
     match e {
         LowerError::Unsupported { what, .. } => what.clone(),
-        LowerError::TooDeep { .. } => "the program nests deeper than the rxm lowering guard allows".to_string(),
+        LowerError::TooDeep { .. } => e.to_string(),
     }
 }
 

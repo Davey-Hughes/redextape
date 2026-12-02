@@ -129,7 +129,7 @@ describe('resultRows — refusals', () => {
     const declined: RxmLeg = {
       status: {
         available: false,
-        reason: 'the program nests deeper than the rxm lowering allows',
+        reason: 'too deep',
         run: null,
         cap: null,
         total_steps: null,
@@ -139,9 +139,7 @@ describe('resultRows — refusals', () => {
     const rows = resultRows({ lambda: lambdaOk, rxm: declined, tm: tmOk, clif: CLIF_ABSENT, asm: ASM_ABSENT }).filter(
       (r) => r.leg === 'rxm',
     )
-    expect(rows).toEqual([
-      { leg: 'rxm', label: 'declined', value: 'the program nests deeper than the rxm lowering allows' },
-    ])
+    expect(rows).toEqual([{ leg: 'rxm', label: 'declined', value: 'too deep' }])
   })
 
   it('shows the TM reason and no width when that backend declines', () => {

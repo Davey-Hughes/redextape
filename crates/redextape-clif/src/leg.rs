@@ -5,6 +5,7 @@ use cranelift_codegen::ir::Function;
 use redextape_core::tm::{self, Caps, LowerError, Program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
+use redextape_core::viewmodel::cells_light;
 use redextape_native::analysis::partition;
 use redextape_native::{Listing, build_listing};
 use redextape_wire::{Decoded, RunStatus, decoded_or_undecodable, rxm_fault};
@@ -167,13 +168,14 @@ impl ClifLeg {
     }
 
     /// The cursor's frame cut to `window`, with the returned list's cells only where the leg's type decodes it to a
-    /// value `value` prints, the one result a view marks: `ResultCells` says why.
+    /// value `value` prints and holds no function, the one result a view lights cells for: `ResultCells` and
+    /// `cells_light` say why.
     #[must_use]
     pub fn state(&self, window: ClifWindow) -> ClifState {
         let cursor = &self.runs.borrow_dependent().cursor;
         let state = cursor.state(window);
         // Only a `Ran` end's frame names result cells, so only it pays for `value`'s decode and capped print.
-        if state.result.is_none() || matches!(self.value(), Decoded::Value { .. }) {
+        if state.result.is_none() || (cells_light(&self.ty) && matches!(self.value(), Decoded::Value { .. })) {
             return state;
         }
         let mut state = cursor.state(ClifWindow { result: 0, ..window });
@@ -183,6 +185,7 @@ impl ClifLeg {
 
     /// The run's answer: from the scout's end, else from the cursor's once it has ended, else `Unfinished`.
     /// A scout that paused has no answer, and the cursor may since have gone past it under a raised cap.
+    /// A function, bare or in a list, reads as `<fn>`, as the reference prints it.
     #[must_use]
     pub fn value(&self) -> Decoded {
         let runs = self.runs.borrow_dependent();
@@ -191,7 +194,7 @@ impl ClifLeg {
             Scout::Running(_) | Scout::Ended { .. } => runs.cursor.status(),
         };
         match end {
-            Some(ClifEnd::Ran(outcome)) => decoded_or_undecodable(tm::decode_rxm_ty(outcome, &self.ty)),
+            Some(ClifEnd::Ran(outcome)) => decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, &self.ty)),
             Some(ClifEnd::Fault { pc: Some(pc), why }) => rxm_fault(*pc as usize, why),
             Some(ClifEnd::Fault { pc: None, why }) => Decoded::Fault { message: why.clone() },
             Some(ClifEnd::Trap(text) | ClifEnd::Broken(text)) => Decoded::Fault { message: text.clone() },

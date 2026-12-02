@@ -326,6 +326,21 @@ another has a literal above 2,998, whose Church numeral is deeper than the λ re
     error: this program has no lambda lowering: the λ backend does not support a literal above 2,998 (this one is 2999)
     # exit 2
 
+**A program that nests too deep has no lowering**, at exit `2`, for `run --backend tm`,
+`run --backend lambda` and each `emit --lang`. The rxm lowering, which the TM is built through, takes
+580 levels of nesting (`MAX_LOWER_DEPTH`) and the λ lowering 700 (`MAX_LAMBDA_LOWER_DEPTH`):
+
+    $ redextape emit p.rxt --lang rxm    # p.rxt is a list literal of 580 `0`s
+    error: this program has no rxm lowering: the program nests deeper than the rxm lowering's 580 levels
+    # exit 2
+
+The levels are counted in the program once its sugar is taken out, so source that reads flat can nest.
+Each element of a list literal and each statement of a block sits one level inside the one before it,
+the list's or block's end is one level more, and whatever an element or a statement nests comes on top:
+a list literal of 579 `0`s lowers to rxm, and one of 579 `[0]`s does not. Each operand of a chain of
+`+`, each call in a chain of method calls and each top-level `fn` is a level too. These are examples,
+not the whole list.
+
 **`--lang tm` refuses a program whose values do not fit the tape**, and refusing is the whole point:
 
     $ redextape emit p.rxt --lang tm -o p.tm    # p.rxt counts to 300

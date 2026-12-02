@@ -75,7 +75,9 @@ impl std::fmt::Display for LowerError {
                 f.write_str("a closure assigns a variable captured from an outer scope")
             }
             LowerError::Unsupported { what, .. } => write!(f, "the λ backend does not support {what}"),
-            LowerError::TooDeep { .. } => f.write_str("the program nests deeper than the λ lowering guard allows"),
+            LowerError::TooDeep { .. } => {
+                write!(f, "the program nests deeper than the λ lowering's {MAX_LAMBDA_LOWER_DEPTH} levels")
+            }
         }
     }
 }
@@ -1308,6 +1310,19 @@ mod tests {
         assert!(lower(&at_bound).is_ok(), "a Core exactly at the bound must lower");
         let past_bound = deep_list(MAX_LAMBDA_LOWER_DEPTH as usize); // depth == MAX + 1
         assert!(matches!(lower(&past_bound), Err(LowerError::TooDeep { .. })), "one level past must refuse");
+    }
+
+    /// **`TOODEEP`'S SENTENCE NAMES THE LIMIT THE GUARD HOLDS**, as `tm::run_tm_tests` holds the rxm lowering's: a list
+    /// of `0`s or a block of `let`s is refused first at 700 of them, and a list of `[0]`s or a block of `1 + 1;`s at
+    /// 699.
+    #[test]
+    fn too_deep_names_the_limit_the_guard_holds() {
+        for (what, refused) in [("[0, …]", 700), ("let …; 0", 700), ("[[0], …]", 699), ("1 + 1; … 0", 699)] {
+            let core = |n: usize| core_of(&crate::tm::test_fixtures::too_deep_shape(what, n));
+            assert!(lower(&core(refused - 1)).is_ok(), "{what} of {}", refused - 1);
+            let Err(e) = lower(&core(refused)) else { panic!("{what} of {refused} lowered") };
+            assert_eq!(e.to_string(), "the program nests deeper than the λ lowering's 700 levels", "{what}");
+        }
     }
 
     // --- Shared-subterm measurements ------------------------

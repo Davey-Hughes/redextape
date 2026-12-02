@@ -12,9 +12,13 @@ mod common;
 use common::{TIGHT, program_of};
 use redextape_clif::{ClifInput, ClifLeg, ClifStatus, ClifWindow, decline_reason};
 use redextape_core::core::NodeId;
+use redextape_core::parser::parse;
+use redextape_core::run;
 use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, LowerError, Program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
+use redextape_core::typeck::result_type;
+use redextape_core::value::format_value;
 use redextape_native::Listing;
 use redextape_native::measure::CORPUS;
 use redextape_wire::{Decoded, RunStatus};
@@ -143,7 +147,7 @@ fn a_build_failure_is_a_sentence() {
     assert_eq!(decline_reason(&e), "call to undefined label `missing`");
     assert_eq!(
         decline_reason(&LowerError::TooDeep { node: NodeId::default() }),
-        "the program nests deeper than the rxm lowering guard allows"
+        "the program nests deeper than the rxm lowering's 580 levels"
     );
 }
 
@@ -191,11 +195,45 @@ fn a_word_past_two_to_the_53_decodes() {
 }
 
 #[test]
-fn a_function_value_is_undecodable() {
+fn a_function_value_reads_as_fn() {
     let ty = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
     let mut leg = leg("|x| x + 1", ty, DEFAULT_CAPS, Listing::AsBuilt);
     assert!(leg.find_end(u64::MAX));
-    assert_eq!(leg.value(), Decoded::Undecodable);
+    assert_eq!(leg.value(), Decoded::Value { text: "<fn>".into() });
+}
+
+/// Programs whose result is a function, bare or in a list. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `FUNCTION_RESULT_DEMOS`, kept equal to it by that file's `function_result_demos_stay_synced_with_every_copy`.
+const FUNCTION_RESULT_DEMOS: &[&str] = &[
+    "|x| x + 1",
+    "fn f(x) { x + 1 } f",
+    "let g = |x| x; g",
+    "[|x| x]",
+    "let xs = [1, 2]; |y| head(xs) + y",
+    "[|x| x, |y| y + 1]",
+    "let add = |y| |z| y + z; add(4)",
+    "fn f(x) { x + 1 } fn g(x) { x * 2 } if true { g } else { f }",
+    "[[|x| x], [], [|y| y + 1, |z| z]]",
+];
+
+/// **A FUNCTION RESULT READS AS THE REFERENCE PRINTS IT**: `value`, from the scout's end and the cursor's, in both
+/// listings, and the last frame names no result cell, since `cells_light` lights none for a type that holds a function.
+#[test]
+fn a_function_result_reads_as_the_reference_prints_it() {
+    for src in FUNCTION_RESULT_DEMOS {
+        let want = Decoded::Value { text: format_value(&run(src).unwrap()) };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+            let st = stepped.state(ClifWindow { result: 64, ..WINDOW });
+            assert_eq!((st.result, st.cells.len()), (None, 0), "{}: {src}", listing.name());
+        }
+    }
 }
 
 #[test]
@@ -243,9 +281,9 @@ fn a_stack_cap_is_final_for_the_leg() {
     assert!(!leg.step(), "the stack pause holds");
 }
 
-/// **A RESULT NO VIEW CAN MARK CARRIES NO CELLS**: typed as the list of functions it is, the leg's last frame names no
-/// result cell and carries none, where typed as a list of numbers the same run names the cells the walk reaches, the
-/// closure's and those of the list it captures.
+/// **A LIST OF FUNCTIONS LIGHTS NO CELLS**: typed as the list of functions it is, the leg reads it as `[<fn>]` and its
+/// last frame names no result cell and carries none, where typed as a list of numbers the same run names the cells the
+/// walk reaches, the closure's and those of the list it captures.
 #[test]
 fn a_list_of_functions_result_carries_no_result_cells() {
     let src = "let xs = [1, 2]; [|x| xs]";
@@ -254,15 +292,16 @@ fn a_list_of_functions_result_carries_no_result_cells() {
         let ended = |ty| {
             let mut leg = leg(src, ty, DEFAULT_CAPS, listing);
             step_to_stop(&mut leg);
-            leg.state(ClifWindow { result: 64, ..WINDOW })
+            (leg.value(), leg.state(ClifWindow { result: 64, ..WINDOW }))
         };
-        let walked = ended(Ty::List(Box::new(Ty::Nat)));
+        let (_, walked) = ended(Ty::List(Box::new(Ty::Nat)));
         assert!(
             walked.result.is_some_and(|r| r.len == 5),
             "{}: the premise, the walk reaches five cells",
             listing.name()
         );
-        let st = ended(funs.clone());
+        let (value, st) = ended(funs.clone());
+        assert_eq!(value, Decoded::Value { text: "[<fn>]".into() }, "{}: the premise, a value", listing.name());
         assert_eq!((st.result, st.cells.len()), (None, 0), "{}", listing.name());
     }
 }

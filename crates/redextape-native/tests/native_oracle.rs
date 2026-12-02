@@ -94,7 +94,7 @@ use corpus::{BEYOND_FIELD_WIDTH_DEMOS, FAULT_DEMOS, FIRST_ORDER_DEMOS, LAMBDA_LI
 
 /// Programs whose result is a function, bare or in a list, compared on every leg as the opaque
 /// `Value::Function`. A copy of `redextape-core`'s `three_way_oracle.rs` `FUNCTION_RESULT_DEMOS`, kept
-/// equal to it by that file's `function_result_demos_stay_synced_with_the_native_copy`. Here and not
+/// equal to it by that file's `function_result_demos_stay_synced_with_every_copy`. Here and not
 /// in `common/corpus.rs`, because the codegen snapshots take every list there and these have none.
 const FUNCTION_RESULT_DEMOS: &[&str] = &[
     "|x| x + 1",

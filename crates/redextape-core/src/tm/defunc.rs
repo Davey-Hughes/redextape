@@ -76,6 +76,9 @@ use crate::tm::lower_rxm::LowerError;
 /// measured ~2x-margin bound is conservative rather than a guess. See `lower_rxm`'s doc comment for why
 /// this must NOT be tuned against a smaller test thread.
 const MAX_DEFUNC_DEPTH: u32 = 580;
+// `LowerError::TooDeep`'s sentence names one limit, `MAX_LOWER_DEPTH`'s, for both guards. It counts the program's
+// nesting, which is what `too_deep_node` measures; `visit`'s and `collect_calls`' counters stand behind that check.
+const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH);
 
 /// Prelude functions that are always applied directly (never used as a bare value). The `$box*`
 /// trio joins them so `is_builtin_fn` keeps them as static direct-call callees — the

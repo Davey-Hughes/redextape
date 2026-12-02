@@ -373,6 +373,7 @@ pub unsafe extern "C" fn rt_faulted(rt: *mut Runtime) -> u64 {
 /// [16..24) caps.heap   u64 LE
 /// [24..32) depth_cap   u64 LE
 /// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
+///          4=Fun<parameter count u64 LE, each parameter, then the result>
 /// ```
 pub(crate) mod config {
     use redextape_core::tm::Caps;
@@ -390,6 +391,14 @@ pub(crate) mod config {
             1 => Ty::Bool,
             2 => Ty::Unit,
             3 => Ty::List(Box::new(read_ty(b, at)?)),
+            4 => {
+                let count = read_u64(b, *at)?;
+                *at += 8;
+                // Collected one at a time, never reserved by `count`: a count past the blob's end fails at the
+                // first parameter the blob does not hold, having allocated no more than the blob holds.
+                let params = (0..count).map(|_| read_ty(b, at)).collect::<Option<Vec<Ty>>>()?;
+                Ty::Fun(params, Box::new(read_ty(b, at)?))
+            }
             _ => return None,
         })
     }
@@ -412,9 +421,9 @@ pub(crate) mod config {
 
 /// A decoded `Value` in hand, printed through the CAPPED printer rather than the uncapped
 /// `format_value` — the same cap `redextape-cli/src/run.rs`'s five capped print sites and
-/// `redextape-wire`'s `decoded_value` apply, here on this crate's own decode (`decode_rxm_ty`,
+/// `redextape-wire`'s `decoded_value` apply, here on this crate's own decode (`decode_rxm_ty_opaque`,
 /// bounded by `MAX_DECODE_NODES` on DISTINCT nodes) whose answer can still be logically enormous once
-/// the memo shares Rc nodes across the output. `decode_rxm_ty` succeeding is no guarantee
+/// the memo shares Rc nodes across the output. `decode_rxm_ty_opaque` succeeding is no guarantee
 /// `format_value` would ever return.
 ///
 /// Separate from `print_outcome` so a test can drive the too-large-to-print refusal directly from a
@@ -463,7 +472,8 @@ pub(crate) fn print_outcome(
     // before ever calling `print_outcome`, and only ever passes `Some(outcome)` here) — kept as a
     // defensive exit-4 so `print_outcome` is total for any caller.
     let Some(o) = outcome else { return 4 };
-    if let Some(v) = redextape_core::tm::decode_rxm_ty(&o, ty) {
+    // A function, bare or in a list, prints as `<fn>`, as `run --backend reference` prints it.
+    if let Some(v) = redextape_core::tm::decode_rxm_ty_opaque(&o, ty) {
         print_value_or_refuse(&v, out, err)
     } else {
         // Decode failure is a diagnostic → `err` (stderr), NOT `out`, so it can't be mistaken
@@ -501,7 +511,7 @@ pub unsafe extern "C" fn rt_run(
     // No producer IN THIS TREE supplies `config_len` from anywhere but `aot::emit_object`'s own
     // `config.len() as i64` (see that function), baked into the emitted object as a compile-time
     // constant and widened back to u64 for this `extern "C"` signature — that blob is 32 bytes of
-    // `Caps`/`depth_cap` plus a handful of `Ty` tag bytes (`aot::serialize_ty`), so it can never
+    // `Caps`/`depth_cap` plus the result type's tags (`aot::serialize_ty`), so it can never
     // approach `usize::MAX` from that path. This symbol is `#[unsafe(no_mangle)]` in the `staticlib`
     // built for foreign linking, though, so nothing stops an external caller from passing something
     // else: a `config_len` this cast does not represent losslessly still only reaches
@@ -745,6 +755,46 @@ mod tests {
         assert_eq!(ty, redextape_core::ty::Ty::List(Box::new(redextape_core::ty::Ty::Nat)));
     }
 
+    /// The bytes `redextape-native`'s `a_function_type_is_written_whole` pins, read back as the type they were
+    /// written from; and a count past the blob's end, or a function with no result, is malformed.
+    #[test]
+    fn config_reads_a_function_type_back_whole() {
+        use redextape_core::ty::Ty;
+        let mut bytes = vec![0u8; 32];
+        bytes.extend_from_slice(&[3, 4]);
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        bytes.extend_from_slice(&[0, 1, 3, 2]);
+        let (_, _, ty) = super::config::deserialize(&bytes).unwrap();
+        let want = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
+        assert_eq!(ty, want);
+        let mut past = vec![0u8; 32];
+        past.push(4);
+        past.extend_from_slice(&u64::MAX.to_le_bytes());
+        past.push(0);
+        assert!(super::config::deserialize(&past).is_none(), "a count past the blob's end");
+        bytes.pop();
+        assert!(super::config::deserialize(&bytes).is_none(), "a function with no result");
+    }
+
+    /// A function, bare or in a list, prints as `<fn>`, exit 0: its word points at the heap cell holding its
+    /// closure, which is not read.
+    #[test]
+    fn print_outcome_prints_a_function_as_fn() {
+        use redextape_core::ty::Ty;
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        for (word, heap, ty, want) in [
+            (1, vec![(0, 0)], fun.clone(), "<fn>\n"),
+            // `[f]`: the cons cell at 2 holds the closure at 1 and nil.
+            (2, vec![(0, 0), (1, 0)], Ty::List(Box::new(fun)), "[<fn>]\n"),
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
+            assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
+        }
+    }
+
     #[test]
     fn print_outcome_formats_and_exit_codes() {
         use redextape_core::ty::Ty;
@@ -783,7 +833,7 @@ mod tests {
     /// levels of self-sharing, 65 allocations, 2^64 logical nodes — small enough to build here, but far
     /// too large for `format_value_capped` to walk within `MAX_PRINT_NODES`. Drives
     /// `print_value_or_refuse` directly rather than through a run that could build one:
-    /// `print_outcome`'s only path to a `Value` is `decode_rxm_ty`, which this fixture was never built to
+    /// `print_outcome`'s only path to a `Value` is `decode_rxm_ty_opaque`, which this fixture was never built to
     /// survive as a heap.
     fn tiny_but_logically_enormous_dag() -> redextape_core::value::Value {
         use redextape_core::value::Value;

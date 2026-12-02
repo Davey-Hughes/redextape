@@ -68,6 +68,9 @@ fn aot_binary_matches_reference() {
             "higher_order",
             "fn map(xs,f){ if is_empty(xs){nil}else{cons(f(head(xs)),map(tail(xs),f))} } fn add1(x){x+1} [5,6].map(add1)",
         ),
+        // A function result, bare and in a list, prints as the reference prints it, `<fn>`.
+        ("function", "|x| x + 1"),
+        ("function_list", "[|x| x]"),
     ];
     for (name, src) in value_cases {
         let expected = format_value(&run(src).unwrap());

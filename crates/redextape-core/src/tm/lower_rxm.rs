@@ -14,13 +14,20 @@ pub enum LowerError {
     TooDeep { node: NodeId },
 }
 
-/// Names the construct only: each caller's message already says which lowering it asked for ("has no
-/// TM lowering", "has no rxm lowering"), and this one lowering serves the rxm, TM and native legs.
+/// `Unsupported` names the construct only: each caller's message already says which lowering it asked for
+/// ("has no TM lowering", "has no rxm lowering"), and this one lowering serves the rxm, TM and native legs.
+/// `TooDeep` names the program, since nothing shown before it does: a view's step line shows the sentence alone, and
+/// the results readout after the leg's name and "declined". It names the rxm lowering, which the TM and native legs
+/// lower through, and its limit; `defunc`'s guard has the same limit, which that module asserts. It says no more, so
+/// that a view's step line, which cuts what runs past its room, shows as much of it as it can: what a level is, is in
+/// `crates/redextape-cli/README.md`, under "A program that nests too deep has no lowering".
 impl std::fmt::Display for LowerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LowerError::Unsupported { what, .. } => f.write_str(what),
-            LowerError::TooDeep { .. } => f.write_str("the program nests deeper than the lowering guard allows"),
+            LowerError::TooDeep { .. } => {
+                write!(f, "the program nests deeper than the rxm lowering's {MAX_LOWER_DEPTH} levels")
+            }
         }
     }
 }
@@ -33,7 +40,7 @@ impl std::fmt::Display for LowerError {
 /// realistic first-order program — a 580-deep nesting / 580-element list literal is far beyond
 /// anything real. Do NOT tune this against a smaller test thread: 580 native frames need a few MiB.
 /// The deep-Core safety test runs on an explicit 8 MiB thread for exactly this reason.
-const MAX_LOWER_DEPTH: u32 = 580;
+pub(crate) const MAX_LOWER_DEPTH: u32 = 580;
 
 /// A bound function's calling info: its entry label and the number of arguments it takes.
 struct FnInfo {

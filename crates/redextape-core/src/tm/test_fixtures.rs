@@ -108,3 +108,15 @@ pub(crate) fn core_of(src: &str) -> Core {
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     desugar(&prog.unwrap())
 }
+
+/// `n` of the shape `what` names, the shapes the two lowerings' `TooDeep` tests hold their sentence to: a list
+/// literal of `0`s or of `[0]`s, or a block of `let`s or of `1 + 1;` statements ending in `0`.
+pub(crate) fn too_deep_shape(what: &str, n: usize) -> String {
+    match what {
+        "[0, …]" => format!("[{}]", vec!["0"; n].join(", ")),
+        "[[0], …]" => format!("[{}]", vec!["[0]"; n].join(", ")),
+        "let …; 0" => format!("{}0", (0..n).map(|i| format!("let a{i} = 0; ")).collect::<String>()),
+        "1 + 1; … 0" => format!("{}0", "1 + 1; ".repeat(n)),
+        _ => panic!("no shape named {what}"),
+    }
+}
