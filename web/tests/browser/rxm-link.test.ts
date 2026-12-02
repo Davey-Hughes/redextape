@@ -164,7 +164,10 @@ describe('a following listing', () => {
     control('↺')?.click()
     await until(() => stepOf().startsWith('step 0 of'), 'the rxm view to restart')
     // The case above scrolled the listing by hand, which stopped following.
-    rxmPane().querySelector<HTMLButtonElement>('.table-reattach')?.click()
+    const reattach = rxmPane().querySelector<HTMLButtonElement>('.table-reattach')
+    if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') {
+      reattach.click()
+    }
     await until(() => listing().scrollTop === 0, 'the listing to follow pc0')
     const echo = new Promise<void>((r) => listing().addEventListener('scroll', () => r(), { once: true }))
     const late = new Promise<never>((_, reject) =>

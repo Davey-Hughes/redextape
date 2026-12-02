@@ -145,10 +145,14 @@ const where = (rows: ReadonlyMap<number, Row>, keep: (r: Row) => boolean): numbe
 /** Scroll `pane`'s listing to `row`, two rows below its top, and return the row once it is drawn. */
 async function scrollTo(pane: HTMLElement, kind: Kind, row: number): Promise<HTMLElement> {
   const box = listingOf(pane, kind)
-  await until(
-    () => scrollHeldAt(box, Math.max(0, (row - 2) * ROW)) && rowAt(pane, kind, row) !== null,
-    `the ${kind} listing to draw row ${row}`,
-  )
+  await until(() => {
+    // Unfollow whenever active (including after an async listing reset) so targets within `ECHO_TOLERANCE` hold.
+    const reattach = pane.querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .table-reattach')
+    if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'true') {
+      reattach.click()
+    }
+    return scrollHeldAt(box, Math.max(0, (row - 2) * ROW)) && rowAt(pane, kind, row) !== null
+  }, `the ${kind} listing to draw row ${row}`)
   return rowAt(pane, kind, row) as HTMLElement
 }
 
@@ -167,7 +171,9 @@ async function rxmRow(pc: number): Promise<number> {
 /** Put the CLIF listing back on the instruction about to run, where a case before scrolled it away. */
 async function follow(): Promise<void> {
   const reattach = clif().querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .table-reattach')
-  if (reattach !== null && !reattach.hidden) await userEvent.click(reattach)
+  if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') {
+    await userEvent.click(reattach)
+  }
 }
 
 /** Show a CLIF view of `program` listed as `listing`, its run at step 0 and its listing drawn. */

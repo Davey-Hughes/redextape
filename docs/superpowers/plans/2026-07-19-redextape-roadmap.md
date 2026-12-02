@@ -2013,13 +2013,17 @@ the highlighting work no plan claimed, and a CLI dump is its natural consumer.
   **2026-09-17:** the TM state diagram and the assembly pane move into Plan 7 (parts 4 and 5);
   `redextape-lsp` shipped in #78–#83, and Plan 7's part 3 brings it to the browser.
 - **Research track:** bidirectional editing feasibility — report + prototype, not a feature (§7.3).
-- **`rxm` listing syntax highlighting (raised 2026-12-01):** Bring `--tok-*` palette syntax colouring (mnemonics,
+- **~~`rxm` listing syntax highlighting (raised 2026-12-01):~~ CLOSED 2026-12-01 (`ui-polish-followups`),** `rxmTokens`
+  in `web/src/rxm-view.ts` and `.rxm-tok-*` spans in `web/src/rxm-pane.ts` colour mnemonics, registers, immediates,
+  labels, and punctuation using `--tok-*` tokens. Original filing: Bring `--tok-*` palette syntax colouring (mnemonics,
   registers, immediates, labels, punctuation) to the `rxm` listing — matching `asm`'s palette-token highlighting
   (`docs/superpowers/specs/2026-12-01-asm-listing-format-design.md`) rather than monochrome bold mnemonics alone.
-- **Permanent `follow` toggle across all followed views (raised 2026-12-01):** Replace the pop-in
-  `follow current instruction` / `follow current rule` / `follow current state` buttons across `rxm`, `clif`, `asm`,
-  and `TM` (rules table and state diagram) with a permanently shown `follow` button whose active highlight indicates
-  whether following is engaged.
+- **~~Permanent `follow` toggle across all followed views (raised 2026-12-01):~~ CLOSED 2026-12-01 (`ui-polish-followups`),**
+  `createFollowToggle` in `web/src/follow-toggle.ts` and `detach()` across `VirtualGrid`, `StateDiagram`, and
+  `LambdaBody` provide a permanent two-way `follow` toggle across `rxm`, `clif`, `asm`, `TM` (rules and state diagram),
+  and `λ`. Original filing: Replace the pop-in `follow current instruction` / `follow current rule` /
+  `follow current state` buttons across `rxm`, `clif`, `asm`, and `TM` (rules table and state diagram) with a
+  permanently shown `follow` button whose active highlight indicates whether following is engaged.
 - **~~Say what "asm" is, in the UI (raised 2026-10-27).~~ CLOSED 2026-11-02 (`rxm`),** by the entry below
   that renames asm to rxm: the label is `rxm`, the rxm toggle's tooltip says on a second line what it is, and
   the help page defines it. Original filing: The asm view shows redextape's own

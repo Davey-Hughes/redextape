@@ -76,16 +76,18 @@ describe('a following rule table that grows', () => {
     await frame()
     await frame()
     const table = host.querySelector('.state-table') as HTMLElement
-    const reattach = host.querySelector('.table-reattach') as HTMLElement
+    const reattach = host.querySelector('.table-reattach') as HTMLButtonElement
     // Following, and at the end: the scroll is as far down as the table goes.
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     expect(table.scrollTop + table.clientHeight).toBeGreaterThanOrEqual(table.scrollHeight - 1)
     const before = table.clientHeight
     host.querySelector<HTMLButtonElement>('[data-panel="diagram"] .panel-toggle')?.click()
     await frame()
     await frame()
     expect(table.clientHeight).toBeGreaterThan(before)
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
   })
 })
 
@@ -119,8 +121,9 @@ describe('a following state diagram, in arcs, under the whole app', () => {
   })
 
   it('stays following crossing from pc20 into the halt runtime box', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
-    expect(reattach.hidden).toBe(true)
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     // Somewhere to scroll to, without closing the rules panel: the reproduction, not the other suite's shortcut.
     await until(() => programScroll().scrollHeight > programScroll().clientHeight, 'the diagram to need scrolling')
     // `⏭` PUT THE PAGE ON THE LAST STEP, already inside `halt` — too slow to reach by stepping forward from 0.
@@ -137,7 +140,8 @@ describe('a following state diagram, in arcs, under the whole app', () => {
     await frame()
     // The listing shrank under the scroll position, so the browser clamped it — that was not the user scrolling.
     expect(programScroll().scrollTop).toBeLessThan(before)
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
   })
 
   /**
@@ -151,17 +155,18 @@ describe('a following state diagram, in arcs, under the whole app', () => {
    * answer here, because the browser clamps 2 px past where the listing's rows reach, so the draw after it writes.
    */
   it('stays following when the window grows and its scroll is clamped', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
     // FOLLOWING FROM HERE, WHATEVER THE CASE BEFORE LEFT: a sabotage that detaches that one must not fail this one's
     // precondition and be read as failing its claim.
-    if (!reattach.hidden) reattach.click()
+    if (!reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') reattach.click()
     control('◀')?.click()
     await until(() => currentRowName() === 'pc20', 'the machine to step back onto pc20')
     await frame()
     await frame()
     // Following, and at the end: `pc20` and its sub-steps row are the listing's last two rows, so following scrolled
     // as far as the listing's rows reach.
-    expect(reattach.hidden, 'following before the window grows').toBe(true)
+    expect(reattach.disabled, 'following before the window grows').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'following before the window grows').toBe('true')
     expect(programScroll().scrollTop).toBe(
       Number(programScroll().getAttribute('aria-rowcount')) * ROW_HEIGHT - programScroll().clientHeight,
     )
@@ -174,7 +179,8 @@ describe('a following state diagram, in arcs, under the whole app', () => {
     await clamp
     await frame()
     await frame()
-    expect(reattach.hidden, 'the clamp was not the user scrolling').toBe(true)
+    expect(reattach.disabled, 'the clamp was not the user scrolling').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'the clamp was not the user scrolling').toBe('true')
     const row = diagram().querySelector('.program-row[aria-current="step"]') as HTMLElement
     const box = programScroll().getBoundingClientRect()
     expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(box.top)
@@ -189,10 +195,13 @@ describe('a following state diagram, in arcs, under the whole app', () => {
    * both gone.
    */
   it('comes back following when the local level hides it before its scroll is reported', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
     expect(currentRowName(), 'a row to follow').toBe('pc20')
     // Detached by a scroll of the user's, so the re-attach below writes a new position.
-    await until(() => scrollHeldAt(programScroll(), 0) && !reattach.hidden, 'following to detach')
+    await until(
+      () => scrollHeldAt(programScroll(), 0) && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false',
+      'following to detach',
+    )
     const echo = new Promise<void>((r) => programScroll().addEventListener('scroll', () => r(), { once: true }))
     reattach.click()
     diagramChoice('local')?.click()
@@ -200,7 +209,8 @@ describe('a following state diagram, in arcs, under the whole app', () => {
     diagramChoice('program')?.click()
     await frame()
     await frame()
-    expect(reattach.hidden, 'the scroll was not the user scrolling').toBe(true)
+    expect(reattach.disabled, 'the scroll was not the user scrolling').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'the scroll was not the user scrolling').toBe('true')
     const row = diagram().querySelector('.program-row[aria-current="step"]') as HTMLElement
     const box = programScroll().getBoundingClientRect()
     expect(row.getBoundingClientRect().top).toBeGreaterThanOrEqual(box.top)
@@ -208,18 +218,20 @@ describe('a following state diagram, in arcs, under the whole app', () => {
   })
 
   /**
-   * **A KEY THAT SCROLLS TELLS THE PANE AT ONCE**, so *follow current state* is offered with the key rather than with
+   * **A KEY THAT SCROLLS TELLS THE PANE AT ONCE**, so *follow current state* is detached with the key rather than with
    * the key's `scroll`, a frame later. A synthetic key, since the claim is about what has happened when its handler
    * returns: an awaited `userEvent` resolves after that `scroll` too, and could not tell the two apart.
    */
-  it('offers follow current state as soon as a key scrolls the diagram', () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
-    if (!reattach.hidden) reattach.click()
-    expect(reattach.hidden, 'following before the key').toBe(true)
+  it('detaches follow current state as soon as a key scrolls the diagram', () => {
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
+    if (!reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') reattach.click()
+    expect(reattach.disabled, 'following before the key').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'following before the key').toBe('true')
     expect(programScroll().scrollTop, 'somewhere for Home to scroll from').toBeGreaterThan(0)
     programScroll().dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
     expect(programScroll().scrollTop).toBe(0)
-    expect(reattach.hidden, 'offered with the key').toBe(false)
+    expect(reattach.disabled, 'detached with the key').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'detached with the key').toBe('false')
     reattach.click()
   })
 })

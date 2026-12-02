@@ -42,6 +42,98 @@ export function instrParts(line: string): { readonly mnemonic: string; readonly 
   return tab < 0 ? { mnemonic: line, operands: '' } : { mnemonic: line.slice(0, tab), operands: line.slice(tab + 1) }
 }
 
+/** Syntax-token role for an rxm operand span; `'plain'` preserves separators verbatim without a wrapper span. */
+export type RxmTokenKind = 'reg' | 'imm' | 'punct' | 'sym' | 'plain'
+
+/** One lossless slice of an rxm instruction's operand string. */
+export type RxmToken = { readonly kind: RxmTokenKind; readonly text: string }
+
+type OperandSlot = 'reg' | 'imm' | 'sym'
+
+const R: readonly OperandSlot[] = ['reg']
+const RR: readonly OperandSlot[] = ['reg', 'reg']
+const RRR: readonly OperandSlot[] = ['reg', 'reg', 'reg']
+const RI: readonly OperandSlot[] = ['reg', 'imm']
+const RL: readonly OperandSlot[] = ['reg', 'sym']
+const L: readonly OperandSlot[] = ['sym']
+const NULLARY: readonly OperandSlot[] = []
+
+// Positional operand shapes keep labels named like registers or mnemonics classified as `'sym'` rather than `'reg'`.
+const OPERAND_SHAPES: ReadonlyMap<string, readonly OperandSlot[]> = new Map([
+  ['ret', NULLARY],
+  ['halt', NULLARY],
+  ['nil', R],
+  ['mov', RR],
+  ['head', RR],
+  ['tail', RR],
+  ['isempty', RR],
+  ['box', RR],
+  ['box_get', RR],
+  ['box_set', RR],
+  ['add', RRR],
+  ['sub', RRR],
+  ['mul', RRR],
+  ['cmpeq', RRR],
+  ['cmpne', RRR],
+  ['cmplt', RRR],
+  ['cmple', RRR],
+  ['cmpgt', RRR],
+  ['cmpge', RRR],
+  ['cons', RRR],
+  ['li', RI],
+  ['jz', RL],
+  ['jmp', L],
+  ['call', L],
+])
+
+const REG_RE = /^(?:rr|[ra]\d+)$/
+const IMM_RE = /^#\d+$/
+
+function pushToken(out: RxmToken[], kind: RxmTokenKind, text: string): void {
+  if (text === '') return
+  const last = out.at(-1)
+  if (kind === 'plain' && last?.kind === 'plain') {
+    out[out.length - 1] = { kind: 'plain', text: last.text + text }
+  } else {
+    out.push({ kind, text })
+  }
+}
+
+function pushOperand(out: RxmToken[], core: string, slot: OperandSlot | undefined): void {
+  if (slot === 'reg' || slot === 'sym') {
+    pushToken(out, slot, core)
+    return
+  }
+  if (slot === undefined && REG_RE.test(core)) {
+    pushToken(out, 'reg', core)
+    return
+  }
+  if (IMM_RE.test(core)) {
+    pushToken(out, 'punct', '#')
+    pushToken(out, 'imm', core.slice(1))
+    return
+  }
+  pushToken(out, 'plain', core)
+}
+
+/** Losslessly split `operands` into syntax-highlighting tokens using `mnemonic`'s positional operand shape. */
+export function rxmTokens(mnemonic: string, operands: string): readonly RxmToken[] {
+  if (operands === '') return []
+  const shape = OPERAND_SHAPES.get(mnemonic)
+  const out: RxmToken[] = []
+  for (const [index, part] of operands.split(',').entries()) {
+    if (index > 0) pushToken(out, 'punct', ',')
+    const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(part)
+    const lead = match?.[1] ?? ''
+    const core = match?.[2] ?? ''
+    const trail = match?.[3] ?? ''
+    pushToken(out, 'plain', lead)
+    if (core !== '') pushOperand(out, core, shape?.[index])
+    pushToken(out, 'plain', trail)
+  }
+  return out
+}
+
 /**
  * A word as the view reads it, by its tag (spec §6.3): a value in decimal; a list pointer as `#3`, the cell it names,
  * or `nil` for the empty list; a box handle as `box #2`.

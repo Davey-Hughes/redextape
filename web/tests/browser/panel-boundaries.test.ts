@@ -1,10 +1,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cdp, commands, page, userEvent } from 'vitest/browser'
+import { AsmPane } from '../../src/asm-pane'
+import { LambdaPane } from '../../src/lambda-pane'
 import type { PaneEvents } from '../../src/pane-chrome'
+import { createPanel } from '../../src/panel'
 import { BOUNDARY_KEY_STEP, type Shares } from '../../src/panel-stack'
 import type { RxmPanels } from '../../src/rxm-pane'
 import { RxmPane } from '../../src/rxm-pane'
 import { DRAG_THRESHOLD } from '../../src/separator'
+import { TmPane } from '../../src/tm-pane'
+import { sourceViewHeader } from '../../src/view-header'
 import { FACT3, frameOf } from '../node/rxm-fixtures'
 import { chromiumOnly, mousePointerId } from './engine'
 import {
@@ -1070,5 +1075,55 @@ describe('a view built with shares', () => {
     expect(h.machine / h.listing, 'the row is not twice the listing').toBeCloseTo(2, 1)
     expect(h.heap, 'the heap, with no share stored, is not the one it is built with').toBeCloseTo(h.listing, 0)
     expect(boundary(host, 'listing', 'machine').getAttribute('aria-valuenow')).toBe('33')
+  })
+})
+
+describe('vertical space under .view-header', () => {
+  const paneHost = (kind: string): HTMLElement => {
+    const host = document.createElement('section')
+    host.className = 'pane'
+    host.dataset.kind = kind
+    host.style.height = '900px'
+    host.style.width = '800px'
+    document.body.append(host)
+    return host
+  }
+
+  const gapUnderHeader = (host: HTMLElement, selector: string): number => {
+    const viewHeader = host.querySelector('.view-header') as HTMLElement
+    const first = host.querySelector(selector) as HTMLElement
+    return first.getBoundingClientRect().top - viewHeader.getBoundingClientRect().bottom
+  }
+
+  it('keeps an 8px gap above the first panel in source, rxm, clif, and asm, and above tm and lambda bodies', async () => {
+    const sourceHost = paneHost('source')
+    const sourceHeader = sourceViewHeader()
+    const outlineBody = document.createElement('div')
+    outlineBody.className = 'outline'
+    const outline = createPanel({ name: 'outline', label: 'outline', body: outlineBody, open: true })
+    const editor = document.createElement('div')
+    editor.id = 'editor'
+    sourceHost.append(sourceHeader.el, outline.el, editor)
+
+    const { host: rxmHost } = mount()
+    const { host: clifHost } = mountView(VIEWS[1], 800)
+
+    const asmHost = paneHost('asm')
+    new AsmPane(asmHost, inertEvents())
+
+    const tmHost = paneHost('tm')
+    new TmPane(tmHost, inertEvents())
+
+    const lambdaHost = paneHost('lambda')
+    new LambdaPane(lambdaHost, inertEvents())
+
+    await frame()
+
+    expect(gapUnderHeader(sourceHost, '.panel'), 'source first panel').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(rxmHost, '.panel'), 'rxm first panel').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(clifHost, '.panel'), 'clif first panel').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(asmHost, '.panel'), 'asm first panel').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(tmHost, '.tm-status'), 'tm status').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(lambdaHost, '.term'), 'lambda term').toBeCloseTo(8, 0)
   })
 })

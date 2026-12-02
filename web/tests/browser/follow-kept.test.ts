@@ -41,8 +41,11 @@ const BOXES: readonly Box[] = [
 
 const box = (b: Box): HTMLElement => host(b.leaf)?.querySelector(b.box) as HTMLElement
 /** `b`'s control to follow again, which is offered exactly while the box does not follow. */
-const again = (b: Box): HTMLElement => host(b.leaf)?.querySelector(b.again) as HTMLElement
-const offered = (b: Box): boolean => !again(b).hidden
+const again = (b: Box): HTMLButtonElement => host(b.leaf)?.querySelector(b.again) as HTMLButtonElement
+const offered = (b: Box): boolean => {
+  const el = again(b)
+  return !el.disabled && el.getAttribute('aria-pressed') === 'false'
+}
 const control = (leaf: string, label: string): HTMLButtonElement | undefined =>
   [...(host(leaf)?.querySelectorAll<HTMLButtonElement>('.controls button') ?? [])].find((b) => b.textContent === label)
 /**

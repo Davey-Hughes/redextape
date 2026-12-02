@@ -346,6 +346,11 @@ export class StateDiagram {
     return this.shown === 'local' || this.#grid.following
   }
 
+  /** Whether a machine is loaded; with none, following has nothing to track. */
+  get hasContent(): boolean {
+    return this.#program !== null
+  }
+
   /**
    * The level on screen: the one chosen. **NO MACHINE AT ALL KEEPS IT TOO**: a compile that produced nothing shows
    * whichever level was already stored, empty, rather than forcing `local` on a reader who chose `program`.
@@ -442,6 +447,11 @@ export class StateDiagram {
   /** Follow the running state again, and scroll to it now. */
   attach(): void {
     this.#grid.attach()
+  }
+
+  /** Stop following the running state at the program level. */
+  detach(): void {
+    this.#grid.detach()
   }
 
   /**

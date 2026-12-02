@@ -278,23 +278,25 @@ async function pick(id: string, marks: readonly number[]): Promise<void> {
 }
 
 /**
- * Detach or re-attach both of the TM view's grids: a scroll of each detaches its following and draws its panel's
- * *follow current …* action, and that action's own click re-attaches it and takes the action away.
+ * Detach or re-attach both of the TM view's grids: a scroll of each detaches its following and sets its permanent
+ * `follow` toggle to unpressed, and that toggle's own click re-attaches it (`aria-pressed="true"`).
  */
 async function following(detached: boolean): Promise<void> {
+  const isDetached = (b: HTMLButtonElement) => !b.disabled && b.getAttribute('aria-pressed') === 'false'
+  const isAttached = (b: HTMLButtonElement) => !b.disabled && b.getAttribute('aria-pressed') === 'true'
   if (detached) {
     const ends = [programScroll(), table()].map((box) => ({ box, top: box.scrollTop === 0 ? box.scrollHeight : 0 }))
     await until(
       () =>
         ends.filter(({ box, top }) => !scrollHeldAt(box, top)).length === 0 &&
-        isShown(diagramReattach()) &&
-        isShown(tableReattach()),
+        isDetached(diagramReattach()) &&
+        isDetached(tableReattach()),
       'both grids to detach',
     )
   } else {
-    if (isShown(diagramReattach())) diagramReattach().click()
-    if (isShown(tableReattach())) tableReattach().click()
-    await until(() => !isShown(diagramReattach()) && !isShown(tableReattach()), 'both grids to follow again')
+    if (isDetached(diagramReattach())) diagramReattach().click()
+    if (isDetached(tableReattach())) tableReattach().click()
+    await until(() => isAttached(diagramReattach()) && isAttached(tableReattach()), 'both grids to follow again')
   }
 }
 
@@ -371,8 +373,18 @@ async function at(width: number, height: number, detached: boolean): Promise<voi
   expect(level().scrollLeft, 'precondition: the program level not scrolled sideways').toBe(0)
   expect(isShown(side()), 'precondition: the runtime column is drawn').toBe(true)
   expect(side().querySelectorAll('.program-box').length, 'precondition: the runtime column’s boxes').toBe(5)
-  expect(isShown(diagramReattach()), `precondition: follow current state ${detached ? '' : 'not '}drawn`).toBe(detached)
-  expect(isShown(tableReattach()), `precondition: follow current rule ${detached ? '' : 'not '}drawn`).toBe(detached)
+  expect(isShown(diagramReattach()), 'precondition: diagram follow toggle drawn').toBe(true)
+  expect(isShown(tableReattach()), 'precondition: rules follow toggle drawn').toBe(true)
+  expect(diagramReattach().disabled, 'precondition: diagram follow toggle enabled').toBe(false)
+  expect(tableReattach().disabled, 'precondition: rules follow toggle enabled').toBe(false)
+  expect(
+    diagramReattach().getAttribute('aria-pressed'),
+    `precondition: diagram ${detached ? 'detached' : 'following'}`,
+  ).toBe(String(!detached))
+  expect(
+    tableReattach().getAttribute('aria-pressed'),
+    `precondition: rules ${detached ? 'detached' : 'following'}`,
+  ).toBe(String(!detached))
 }
 
 const PHONES = [
@@ -392,8 +404,7 @@ describe('the TM view, on sum_to(5)', () => {
    * **EVERY PANEL HEADER IN EXPLORER LIES INSIDE ITS VIEW AND SQUEEZES NOTHING.** Each box in it inside the view and
    * hiding no text but a machine panel's count (`hidesNothing`); the panel's name on one line; each radio group's
    * choices on one row; and an action set on more than one line only on a row of its own, as wide as the header's
-   * content box (`roomOf`), where at 320px `follow current state` and `follow current rule` are wider than the 138px
-   * a row has and wrap. **EVERY CONTROL IN A PANEL HEADER CAN BE CLICKED WITHOUT A SIDEWAYS SCROLL**:
+   * content box (`roomOf`). **EVERY CONTROL IN A PANEL HEADER CAN BE CLICKED WITHOUT A SIDEWAYS SCROLL**:
    * `elementFromPoint` at its centre is the control, once its view and then the page are scrolled vertically to it.
    *
    * **THE PROGRAM LEVEL'S ROWS TAKE ITS WHOLE WIDTH**, 154px and 189px; **EACH CONNECTOR SVG'S DRAWING LIES INSIDE ITS
@@ -486,8 +497,8 @@ describe('the TM view, on sum_to(5)', () => {
 
   /**
    * **AT A DESKTOP'S WIDTH EVERY PANEL HEADER IN EXPLORER IS ONE ROW**: at 1280px, with every box in it on the toggle's
-   * vertical centre, to 1px, and hiding no text; with both grids detached too, where the *follow current …* actions
-   * join their rows.
+   * vertical centre, to 1px, and hiding no text; with both grids detached too, where the `follow` toggles become
+   * unpressed without changing row height.
    */
   it.each([false, true])('at 1280 px, with the grids detached: %s, every panel header is one row', async (detached) => {
     await at(1280, 800, detached)
@@ -512,11 +523,11 @@ describe('the TM view, on sum_to(5)', () => {
    * view's top-left corner, to 0.5px. The view is 634px wide at x = 646. The figures are the web fonts', which the
    * browser tier loads.
    *
-   * **THEY INCLUDE THE MAXIMISE BUTTON** at the right end of each header's actions (the view layouts spec §11.3),
-   * 24.78px wide with the 8px gap before it; the rules' header holds no other action while the table follows, the
-   * program's width box being on the view's bar (the TM width design, decision 24).
+   * **THEY INCLUDE THE PERMANENT `follow` AND MAXIMISE BUTTONS** in each header's actions (the view layouts spec
+   * §11.3): `follow` (54.78px wide with an 8px gap after it) and `maximise` (24.78px wide with the 8px gap before it),
+   * the program's width box being on the view's bar (the TM width design, decision 24).
    */
-  it('at 1280 px, the TM view’s panels are where the figures put them, each header with its maximise button', async () => {
+  it('at 1280 px, the TM view’s panels are where the figures put them, each header with its follow and maximise buttons', async () => {
     await at(1280, 800, false)
     expect(tm().scrollTop, 'precondition: the TM view is not scrolled').toBe(0)
     const origin = tm().getBoundingClientRect()
@@ -529,14 +540,16 @@ describe('the TM view, on sum_to(5)', () => {
       ['its header', rules.querySelector('.panel-header'), [0, 230, 634, 33]],
       ['its toggle', rules.querySelector('.panel-toggle'), [8, 233.5, 57.41, 26]],
       ['its name', rules.querySelector('.panel-name'), [24, 237.5, 41.41, 18]],
-      ['the rules’ actions', rules.querySelector('.panel-actions'), [601.22, 235.3, 24.78, 22.39]],
+      ['the rules’ actions', rules.querySelector('.panel-actions'), [538.44, 235.3, 87.56, 22.39]],
+      ['the rules’ follow', rules.querySelector('.table-reattach'), [538.44, 235.3, 54.78, 22.39]],
       ['the rules’ maximise', rules.querySelector('.panel-maximise'), [601.22, 235.3, 24.78, 22.39]],
       ['the rule table', table(), [0, 263, 634, 120]],
       ['the diagram panel', d, [0, 391, 634, 153]],
       ['its header', d.querySelector('.panel-header'), [0, 391, 634, 33]],
       ['its toggle', d.querySelector('.panel-toggle'), [8, 394.5, 118.25, 26]],
       ['its name', d.querySelector('.panel-name'), [24, 398.5, 102.25, 18]],
-      ['its actions', d.querySelector('.panel-actions'), [387.09, 396.3, 238.91, 22.38]],
+      ['its actions', d.querySelector('.panel-actions'), [324.31, 396.3, 301.69, 22.38]],
+      ['the diagram’s follow', d.querySelector('.diagram-reattach'), [324.31, 396.3, 54.78, 22.38]],
       ['program | local', d.querySelector('[role="radiogroup"][aria-label="level"]'), [387.09, 396.3, 109.56, 22.38]],
       ['program', choice('program'), [387.09, 396.3, 61.78, 22.38]],
       ['local', choice('local'), [448.88, 396.3, 47.78, 22.38]],
@@ -740,7 +753,7 @@ describe('the TM view, on sum_to(5)', () => {
       const current = () =>
         programScroll().querySelector('.program-row[aria-current="step"] .program-name')?.textContent
       expect(current(), 'precondition: the current row').toBe('pc23')
-      expect(isShown(diagramReattach()), 'precondition: the grid follows').toBe(false)
+      expect(diagramReattach().getAttribute('aria-pressed'), 'precondition: the grid follows').toBe('true')
       const wide = { links: linksOf(), scroll: programScroll().scrollTop, height: programScroll().clientHeight }
       expect(wide.links, 'precondition: the connectors at 1280px').toEqual([
         'pc23 → a routine',
@@ -1235,7 +1248,9 @@ describe.each(COUNTED)('the program level’s counts, on $title', ({ id, marks, 
         programScroll().scrollTop = 0
         choice('arcs').click()
         await until(() => choice('arcs').getAttribute('aria-checked') === 'true', 'the diagram drawn as arcs again')
-        if (isShown(diagramReattach())) diagramReattach().click()
+        if (!diagramReattach().disabled && diagramReattach().getAttribute('aria-pressed') === 'false') {
+          diagramReattach().click()
+        }
         if (layout.split) {
           await resetPreset()
           await until(() => tmViews().length === 1, 'one TM view again')

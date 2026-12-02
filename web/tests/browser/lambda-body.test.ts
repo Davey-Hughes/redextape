@@ -1011,4 +1011,30 @@ describe('LambdaBody marks', () => {
     expect(ticks).toEqual(drawn.map((_, i) => [false, i === drawn.length - 1]))
     expect(edged()).toEqual([])
   })
+
+  it('stops following on detach, notifies onFollowChange across tree/flat transitions, and resumes on attach', () => {
+    const { body } = mount()
+    const changes: { available: boolean; following: boolean }[] = []
+    body.onFollowChange = (state) => changes.push(state)
+    const t = new Tree(wireOf(long(400)))
+    const lines = codeLines(t, opts(20))
+    body.showTree(t, lines, false, [], false)
+    expect(body.following).toBe(true)
+
+    body.detach()
+    expect(body.following).toBe(false)
+
+    body.showFlat([])
+    body.showTree(t, lines, false, [], false)
+    body.attach()
+    expect(body.following).toBe(true)
+
+    expect(changes).toEqual([
+      { available: true, following: true },
+      { available: true, following: false },
+      { available: false, following: false },
+      { available: true, following: false },
+      { available: true, following: true },
+    ])
+  })
 })

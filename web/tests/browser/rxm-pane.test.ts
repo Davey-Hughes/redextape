@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { watchCutText } from '../../src/cut-text'
 import type { PaneEvents } from '../../src/pane-chrome'
 import type { RxmPanels } from '../../src/rxm-pane'
 import { RxmPane } from '../../src/rxm-pane'
 import { TmPane } from '../../src/tm-pane'
 import type { RxmProgram, TmProgram } from '../../src/types'
 import { boxWord, FACT3, frameOf, listWord, valueWord } from '../node/rxm-fixtures'
-import { controlState, inertEvents, panelOf, until } from './harness'
+import { controlState, frames, inertEvents, panelOf, until } from './harness'
 
 /**
  * The rxm view on its own (Plan 7 part 5 spec §6), built as `tm-follow-clamp.test.ts` builds a TM view: a host sized by
@@ -83,6 +84,7 @@ const ONE_STATE: TmProgram = {
 // middle of a row that runs past the page's edge lands on nothing.
 beforeAll(async () => {
   await page.viewport(1280, 1000)
+  watchCutText(document)
 })
 
 afterEach(() => {
@@ -98,6 +100,88 @@ describe('the rxm listing', () => {
     expect(drawn.slice(0, 3)).toEqual(['pc0jmp skip1', 'fact.0:', 'pc1mov r0, a0'])
     expect(rows(host)[1]?.classList.contains('is-label')).toBe(true)
     expect(rowOfPc(host, 5)?.querySelector('.rxm-mnemonic')?.textContent).toBe('jz')
+  })
+
+  it('colours syntax tokens with palette variables and keeps row text lossless', () => {
+    const { host } = mount({
+      listing: ['li\tr0, #40', 'mov\tr0, a0', 'jmp\tskip1'],
+      labels: [
+        ['fact.0', 1],
+        ['skip1', 2],
+      ],
+    })
+    const box = listing(host)
+    const tokenColor = (varName: string) => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${varName})`
+      box.append(probe)
+      const colour = getComputedStyle(probe).color
+      probe.remove()
+      return colour
+    }
+
+    expect(rows(host).map(rowText)).toEqual(['pc0li r0, #40', 'fact.0:', 'pc1mov r0, a0', 'skip1:', 'pc2jmp skip1'])
+
+    const liRow = rowOfPc(host, 0) as HTMLElement
+    const mnem = liRow.querySelector<HTMLElement>('.rxm-mnemonic') as HTMLElement
+    const reg = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-reg') as HTMLElement
+    const punct = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-punct') as HTMLElement
+    const imm = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-imm') as HTMLElement
+
+    expect(mnem).not.toBeNull()
+    expect(reg).not.toBeNull()
+    expect(punct).not.toBeNull()
+    expect(imm).not.toBeNull()
+
+    expect(getComputedStyle(mnem).color).toBe(tokenColor('--tok-keyword'))
+    expect(Number(getComputedStyle(mnem).fontWeight)).toBeGreaterThanOrEqual(600)
+    expect(getComputedStyle(reg).color).toBe(tokenColor('--tok-operator'))
+    expect(getComputedStyle(imm).color).toBe(tokenColor('--tok-nat'))
+    expect(getComputedStyle(punct).color).toBe(tokenColor('--tok-punct'))
+
+    const jmpRow = rowOfPc(host, 2) as HTMLElement
+    const opSym = jmpRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-sym') as HTMLElement
+    expect(opSym).not.toBeNull()
+    expect(opSym.textContent).toBe('skip1')
+    expect(getComputedStyle(opSym).color).toBe(tokenColor('--tok-ident'))
+    expect(getComputedStyle(opSym).fontWeight).toBe('500')
+
+    const labelRow = rows(host).find((r) => rowText(r) === 'fact.0:') as HTMLElement
+    const labelSym = labelRow.querySelector<HTMLElement>('.rxm-label .rxm-tok-sym') as HTMLElement
+    const labelPunct = labelRow.querySelector<HTMLElement>('.rxm-label .rxm-tok-punct') as HTMLElement
+    expect(labelSym).not.toBeNull()
+    expect(labelPunct).not.toBeNull()
+    expect(labelSym.textContent).toBe('fact.0')
+    expect(labelPunct.textContent).toBe(':')
+    expect(getComputedStyle(labelSym).color).toBe(tokenColor('--tok-ident'))
+    expect(getComputedStyle(labelSym).fontWeight).toBe('600')
+    expect(getComputedStyle(labelPunct).color).toBe(tokenColor('--tok-punct'))
+  })
+
+  it('produces no stray spaces around punctuation in cut-text tooltips', async () => {
+    const { host } = mount(
+      {
+        listing: ['li\tr0, #40', 'mov\tr0, a0', 'jmp\tskip1'],
+        labels: [
+          ['fact.0', 1],
+          ['skip1', 2],
+        ],
+      },
+      inertEvents(),
+      900,
+      55,
+    )
+    await frames()
+    const cellAt = (i: number) => rows(host)[i]?.querySelector('.rxm-cell') as HTMLElement
+    const hoverTitle = async (i: number) => {
+      const cell = cellAt(i)
+      await userEvent.hover(cell, { position: { x: 4, y: cell.getBoundingClientRect().height / 2 } })
+      return cell.title
+    }
+    expect(await hoverTitle(0)).toBe('pc0 li r0, #40')
+    expect(await hoverTitle(1)).toBe('fact.0:')
+    expect(await hoverTitle(2)).toBe('pc1 mov r0, a0')
+    expect(await hoverTitle(4)).toBe('pc2 jmp skip1')
   })
 
   it('marks the instruction about to run, and says "runs next" in words, not colour alone', () => {
@@ -134,14 +218,20 @@ describe('the rxm listing', () => {
     const reattach = () => panelOf(host, 'listing').querySelector('.table-reattach') as HTMLButtonElement
     pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
     listing(host).scrollTop = 2400
-    await until(() => !reattach().hidden, 'a user scroll to stop following')
+    await until(
+      () => !reattach().disabled && reattach().getAttribute('aria-pressed') === 'false',
+      'a user scroll to stop following',
+    )
     const left = listing(host).scrollTop
     pane.render(frameOf({ step: 401, pc: 400, next: null }), CONTROLS)
     expect(listing(host).scrollTop, 'the box where the user left it').toBe(left)
     expect(inView(host, 400), 'the halt out of view while detached').toBe(false)
-    expect(reattach().hidden, 'follow current instruction still offered').toBe(false)
+    expect(reattach().disabled, 'follow current instruction enabled while detached').toBe(false)
+    expect(reattach().getAttribute('aria-pressed'), 'follow current instruction unpressed while detached').toBe('false')
+    expect(reattach().title).toBe('follow current instruction')
     await userEvent.click(reattach())
-    expect(reattach().hidden).toBe(true)
+    expect(reattach().disabled).toBe(false)
+    expect(reattach().getAttribute('aria-pressed')).toBe('true')
     expect(inView(host, 400), 'the halt in view once following again').toBe(true)
   })
 
@@ -150,27 +240,90 @@ describe('the rxm listing', () => {
     const reattach = () => panelOf(host, 'listing').querySelector('.table-reattach') as HTMLButtonElement
     pane.render(frameOf({ pc: 300, next: 300 }), CONTROLS)
     expect(rowOfPc(host, 300)).toBeDefined()
-    expect(reattach().hidden).toBe(true)
+    expect(reattach().hidden).toBe(false)
+    expect(reattach().disabled).toBe(false)
+    expect(reattach().getAttribute('aria-pressed')).toBe('true')
     listing(host).scrollTop = 0
-    await until(() => !reattach().hidden, 'a user scroll to stop following')
+    await until(
+      () => !reattach().disabled && reattach().getAttribute('aria-pressed') === 'false',
+      'a user scroll to stop following',
+    )
     pane.render(frameOf({ pc: 301, next: 301 }), CONTROLS)
     expect(rowOfPc(host, 301)).toBeUndefined()
     await userEvent.click(reattach())
-    expect(reattach().hidden).toBe(true)
+    expect(reattach().disabled).toBe(false)
+    expect(reattach().getAttribute('aria-pressed')).toBe('true')
     expect(rowOfPc(host, 301)).toBeDefined()
   })
 
-  it('hands the focus to the listing panel’s toggle when follow current instruction hides itself', async () => {
+  it('keeps focus on the permanent follow toggle when clicked to re-attach', async () => {
     const { host, pane } = mount(LONG)
     const reattach = panelOf(host, 'listing').querySelector('.table-reattach') as HTMLButtonElement
     pane.render(frameOf({ pc: 300, next: 300 }), CONTROLS)
     listing(host).scrollTop = 0
-    await until(() => !reattach.hidden, 'a user scroll to stop following')
+    await until(
+      () => !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false',
+      'a user scroll to stop following',
+    )
     reattach.focus()
     expect(document.activeElement).toBe(reattach)
     await userEvent.keyboard('{Enter}')
-    expect(reattach.hidden).toBe(true)
-    expect(document.activeElement).toBe(panelOf(host, 'listing').querySelector('.panel-toggle'))
+    expect(reattach.hidden).toBe(false)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
+    expect(document.activeElement).toBe(reattach)
+  })
+
+  it('unfollows when active follow is clicked, holds position across steps, and re-attaches when clicked again', async () => {
+    const { host, pane } = mount(LONG)
+    const reattach = panelOf(host, 'listing').querySelector('.table-reattach') as HTMLButtonElement
+    pane.render(frameOf({ step: 0, pc: 300, next: 300 }), CONTROLS)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
+    expect(reattach.title).toBe('follow current instruction')
+    const followedTop = listing(host).scrollTop
+    expect(followedTop).toBeGreaterThan(0)
+
+    await userEvent.click(reattach)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('false')
+    expect(document.activeElement).toBe(reattach)
+
+    // Stepping far away does not snap the scroll position back while unfollowed.
+    pane.render(frameOf({ step: 1, pc: 10, next: 10 }), CONTROLS)
+    expect(listing(host).scrollTop).toBe(followedTop)
+    expect(rowOfPc(host, 10)).toBeUndefined()
+
+    // Clicking again re-attaches and scrolls immediately to the current instruction.
+    await userEvent.click(reattach)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
+    expect(inView(host, 10)).toBe(true)
+  })
+
+  it('disables the follow toggle when the listing panel closes or has no program', async () => {
+    const { host, pane } = mount(LONG)
+    const reattach = panelOf(host, 'listing').querySelector('.table-reattach') as HTMLButtonElement
+    const toggle = panelOf(host, 'listing').querySelector('.panel-toggle') as HTMLButtonElement
+    pane.render(frameOf({ step: 0, pc: 10, next: 10 }), CONTROLS)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
+    expect(reattach.title).toBe('follow current instruction')
+
+    await userEvent.click(toggle)
+    expect(reattach.disabled).toBe(true)
+    expect(reattach.getAttribute('aria-pressed')).toBe('false')
+    expect(reattach.title).toBe('open the panel to follow')
+
+    await userEvent.click(toggle)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
+    expect(reattach.title).toBe('follow current instruction')
+
+    pane.setProgram(null)
+    expect(reattach.disabled).toBe(true)
+    expect(reattach.getAttribute('aria-pressed')).toBe('false')
+    expect(reattach.title).toBe('nothing to follow')
   })
 
   it('gives two rxm views and two TM views on one page distinct grid cell ids', () => {

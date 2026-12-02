@@ -87,13 +87,15 @@ describe('the rule table as a grid', () => {
     expect(paged).toBeGreaterThan(2)
     await userEvent.keyboard('{PageUp}')
     expect(activeIndex()).toBe(1)
-    // Keys that scrolled took the table off the machine: following is detached, and its control offered.
-    const reattach = tmPane().querySelector('.table-reattach') as HTMLElement
-    expect(reattach.hidden).toBe(false)
+    // Keys that scrolled took the table off the machine: following is detached, and its toggle is unpressed.
+    const reattach = tmPane().querySelector('.table-reattach') as HTMLButtonElement
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('false')
     // Following again scrolls the view back to the current state, near the table's top, and an active row left
     // at the far end comes with it: still named, so still a row the table has drawn.
     await userEvent.keyboard('{End}')
     reattach.click()
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     const now = activeIndex()
     expect(now).not.toBeNull()
     expect(now).toBeLessThan(last)
@@ -153,8 +155,8 @@ describe("the rule table's height is its view's (spec §9.1)", () => {
 
   it('gives the state diagram one share as it opens, and redraws the rows when its share changes', async () => {
     // Following, to begin with: the keys above took the table off the machine.
-    const reattach = tmPane().querySelector('.table-reattach') as HTMLElement
-    if (!reattach.hidden) reattach.click()
+    const reattach = tmPane().querySelector('.table-reattach') as HTMLButtonElement
+    if (!reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') reattach.click()
     // **AT A STEP WHOSE ROW IS PAST THE TABLE'S TOP, CHOSEN RATHER THAN CAUGHT.** The check below needs the table
     // scrolled at least `OVERSCAN` rows, or the window's first row is clamped at the top and its last runs further
     // past the edge; following puts the table wherever the current state is. So the recording finishes, which the
@@ -207,6 +209,7 @@ describe("the rule table's height is its view's (spec §9.1)", () => {
     // write's own `scroll` event is not the user taking control. Nothing clamps here, the rows running far past
     // the table's end; `tm-follow-clamp.test.ts` holds a clamp.
     await frame()
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
   })
 })

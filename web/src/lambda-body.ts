@@ -335,13 +335,10 @@ function measurer(): CanvasRenderingContext2D | null {
  */
 export class LambdaBody {
   readonly el: HTMLElement
-  /**
-   * Told when a re-attach starts or stops having anything to do: while a tree is shown and following it has
-   * stopped. The view's `follow redex` action exists exactly then. Set by the view once it has built that action.
-   */
-  onDetached: ((detached: boolean) => void) | null = null
-  /** What `onDetached` was last told, so it hears of a change and only of a change. */
-  #told = false
+  /** Told whenever tree availability or following changes. */
+  onFollowChange?: (state: { readonly available: boolean; readonly following: boolean }) => void
+  /** Last `(available, following)` reported to `onFollowChange`. */
+  #toldFollow: { readonly available: boolean; readonly following: boolean } | null = null
   #spacer: HTMLElement
   #rows: HTMLElement
   #flat: HTMLElement
@@ -472,6 +469,12 @@ export class LambdaBody {
     this.#paint()
   }
 
+  /** Stop following the next redex and repaint so follow state notifies listeners. */
+  detach(): void {
+    this.#follow.detach()
+    this.#paint()
+  }
+
   /**
    * Scroll so `line` is centred, as a user would — which detaches following, here and not on the scroll's own
    * event: that comes a frame later, and a tree drawn before it, still following, would put the view straight back
@@ -580,16 +583,17 @@ export class LambdaBody {
   }
 
   /**
-   * Tell the view whether a re-attach has anything to do. Every change to that ends in a paint — a user's
+   * Tell the view when tree availability or following changes. Every change ends in a paint — a user's
    * scroll, `attach`, a key that scrolls, a tree shown — or in a flat render, where there is no tree to
-   * follow; the TM view's rule table keeps its own re-attach in step from the one place its changes reach, the grid's
-   * `beforeDraw`, the same way.
+   * follow.
    */
   #tell(): void {
-    const detached = this.#tree !== null && !this.#follow.following
-    if (detached === this.#told) return
-    this.#told = detached
-    this.onDetached?.(detached)
+    const available = this.#tree !== null
+    const following = this.#follow.following
+    if (available !== this.#toldFollow?.available || following !== this.#toldFollow?.following) {
+      this.#toldFollow = { available, following }
+      this.onFollowChange?.({ available, following })
+    }
   }
 
   #paint(): void {

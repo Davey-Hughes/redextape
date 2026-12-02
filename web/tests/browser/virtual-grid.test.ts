@@ -35,7 +35,7 @@ type Made = {
 }
 
 /** What a case can add to `make`'s grid: the options only some views give, and a fill of its own. */
-type Extra = Pick<GridOptions, 'enter' | 'afterDraw' | 'shrinks'> & { readonly fill?: GridRows['fill'] }
+type Extra = Pick<GridOptions, 'enter' | 'beforeDraw' | 'afterDraw' | 'shrinks'> & { readonly fill?: GridRows['fill'] }
 
 /**
  * A grid of `count` rows, each reading `row N`, in a box `height` pixels tall, attached to the page and drawn
@@ -534,5 +534,27 @@ describe('a virtual grid', () => {
     await clamp
     await frame()
     expect(made.grid.following, 'and that was not the user scrolling').toBe(true)
+  })
+
+  it('stops following on detach, calls beforeDraw, ignores new follow rows until attach', () => {
+    const beforeDraw = vi.fn()
+    const made = make(1000, 240, { beforeDraw })
+    made.set({ follow: 500 })
+    made.grid.draw()
+    expect(made.grid.following).toBe(true)
+    expect(made.grid.el.scrollTop).toBe(centred(500, 240, 1000))
+
+    beforeDraw.mockClear()
+    made.grid.detach()
+    expect(made.grid.following).toBe(false)
+    expect(beforeDraw).toHaveBeenCalledTimes(1)
+
+    made.set({ follow: 100 })
+    made.grid.draw()
+    expect(made.grid.el.scrollTop).toBe(centred(500, 240, 1000))
+
+    made.grid.attach()
+    expect(made.grid.following).toBe(true)
+    expect(made.grid.el.scrollTop).toBe(centred(100, 240, 1000))
   })
 })

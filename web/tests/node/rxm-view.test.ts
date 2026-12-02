@@ -10,6 +10,7 @@ import {
   rowsOfPcs,
   rxmHeap,
   rxmStack,
+  rxmTokens,
   rxmValues,
   unwrittenLegend,
   unwrittenMeaning,
@@ -254,6 +255,112 @@ describe('what the panels are handed', () => {
       ['rr', false],
       ['a0', false],
       ['r0', false],
+    ])
+  })
+})
+
+describe('rxmTokens', () => {
+  const expectLossless = (mnemonic: string, operands: string) => {
+    const tokens = rxmTokens(mnemonic, operands)
+    expect(tokens.map((t) => t.text).join('')).toBe(operands)
+    return tokens
+  }
+
+  it('returns no tokens for nullary mnemonics', () => {
+    expect(expectLossless('halt', '')).toEqual([])
+    expect(expectLossless('ret', '')).toEqual([])
+  })
+
+  it('classifies R operands', () => {
+    expect(expectLossless('nil', 'r0')).toEqual([{ kind: 'reg', text: 'r0' }])
+  })
+
+  it('classifies RR operands', () => {
+    expect(expectLossless('mov', 'r1, a0')).toEqual([
+      { kind: 'reg', text: 'r1' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'reg', text: 'a0' },
+    ])
+    for (const m of ['head', 'tail', 'isempty', 'box', 'box_get', 'box_set']) {
+      expect(expectLossless(m, 'r0, r1')).toEqual([
+        { kind: 'reg', text: 'r0' },
+        { kind: 'punct', text: ',' },
+        { kind: 'plain', text: ' ' },
+        { kind: 'reg', text: 'r1' },
+      ])
+    }
+  })
+
+  it('classifies RRR operands', () => {
+    expect(expectLossless('add', 'rr, r1, r2')).toEqual([
+      { kind: 'reg', text: 'rr' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'reg', text: 'r1' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'reg', text: 'r2' },
+    ])
+    for (const m of ['sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons']) {
+      expect(expectLossless(m, 'r0, a0, rr')).toEqual([
+        { kind: 'reg', text: 'r0' },
+        { kind: 'punct', text: ',' },
+        { kind: 'plain', text: ' ' },
+        { kind: 'reg', text: 'a0' },
+        { kind: 'punct', text: ',' },
+        { kind: 'plain', text: ' ' },
+        { kind: 'reg', text: 'rr' },
+      ])
+    }
+  })
+
+  it('classifies RI operands with # as punct and digits as imm', () => {
+    expect(expectLossless('li', 'r0, #40')).toEqual([
+      { kind: 'reg', text: 'r0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'punct', text: '#' },
+      { kind: 'imm', text: '40' },
+    ])
+  })
+
+  it('classifies RL operands with label as sym', () => {
+    expect(expectLossless('jz', 'r0, else2')).toEqual([
+      { kind: 'reg', text: 'r0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'sym', text: 'else2' },
+    ])
+  })
+
+  it('classifies L operands as sym', () => {
+    expect(expectLossless('jmp', 'skip1')).toEqual([{ kind: 'sym', text: 'skip1' }])
+    expect(expectLossless('call', 'fact.0')).toEqual([{ kind: 'sym', text: 'fact.0' }])
+  })
+
+  it('classifies labels named like a register or mnemonic positionally as sym', () => {
+    expect(expectLossless('jmp', 'r0')).toEqual([{ kind: 'sym', text: 'r0' }])
+    expect(expectLossless('jz', 'a0, halt')).toEqual([
+      { kind: 'reg', text: 'a0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'sym', text: 'halt' },
+    ])
+  })
+
+  it('falls back to spelling for unknown mnemonics', () => {
+    expect(expectLossless('future_op', 'r0, #7')).toEqual([
+      { kind: 'reg', text: 'r0' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' ' },
+      { kind: 'punct', text: '#' },
+      { kind: 'imm', text: '7' },
+    ])
+    expect(expectLossless('future_op', 'rr, label1')).toEqual([
+      { kind: 'reg', text: 'rr' },
+      { kind: 'punct', text: ',' },
+      { kind: 'plain', text: ' label1' },
     ])
   })
 })

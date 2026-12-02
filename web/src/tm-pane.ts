@@ -1,5 +1,6 @@
 import type { ControlState } from './controls'
 import { fieldWidthControl } from './field-width'
+import { createFollowToggle, type FollowToggle } from './follow-toggle'
 import { followedGridPanel } from './followed-grid-panel'
 import { n } from './format'
 import { MachineViewChrome } from './machine-view-chrome'
@@ -102,17 +103,17 @@ export class TmPane extends MachineViewChrome {
   #grid: VirtualGrid
   /**
    * The rule table as a panel (Plan 7 part 1, spec §8): the body is the grid's box, the header action is
-   * its re-attach. The panel hides and shows the box and holds whether the table is open (`isOpen`);
+   * its permanent `follow` toggle. The panel hides and shows the box and holds whether the table is open (`isOpen`);
    * this class keeps no copy, so a `setOpen` cannot leave one stale. Its `onToggle` redraws.
    */
   #rulesPanel: Panel
   /**
-   * The state diagram (Plan 7 part 4 spec §8) and its panel, whose header carries *program | local* and
-   * *arcs | chips*, and its own re-attach.
+   * The state diagram (Plan 7 part 4 spec §8) and its panel, whose header carries *program | local*,
+   * *arcs | chips*, and its own permanent `follow` toggle.
    */
   #diagram: StateDiagram
   #diagramPanel: Panel
-  #diagramReattach: HTMLButtonElement
+  #diagramFollow: FollowToggle
   #edgesChoice: ReturnType<typeof radioGroup>
   #levelChoice: ReturnType<typeof radioGroup>
   /** This view's display settings, and where a change to them is recorded — `LambdaPane`'s pair. */
@@ -190,8 +191,8 @@ export class TmPane extends MachineViewChrome {
 
     // THE STATE DIAGRAM (Plan 7 part 4 spec §8): a panel beside the rules, open by default since it is the view's
     // map of the machine, with *program | local* and *arcs | chips* (Plan 7 part 4 spec amendment 11) among its
-    // header actions and a re-attach of its own: following is per surface, and a scroll in one must not detach
-    // the other.
+    // header actions and a permanent `follow` toggle of its own: following is per surface, and a scroll in one must
+    // not detach the other.
     this.#diagram = new StateDiagram({
       link: (state) => on.linkState?.(state),
       moved: () => this.#syncDiagramReattach(),
@@ -199,16 +200,14 @@ export class TmPane extends MachineViewChrome {
     })
     this.#diagram.setEdges(display.edges)
     this.#diagram.setLevel(display.level)
-    this.#diagramReattach = document.createElement('button')
-    this.#diagramReattach.type = 'button'
-    this.#diagramReattach.className = 'diagram-reattach'
-    this.#diagramReattach.textContent = 'follow current state'
-    this.#diagramReattach.hidden = true
-    this.#diagramReattach.addEventListener('click', () => {
-      const had = document.activeElement === this.#diagramReattach
-      this.#diagram.attach()
-      this.#syncDiagramReattach()
-      if (had && this.#diagramReattach.hidden) this.#diagramPanel.toggle.focus()
+    this.#diagramFollow = createFollowToggle({
+      className: 'diagram-reattach',
+      description: 'follow current state',
+      onToggle: () => {
+        if (this.#diagram.following) this.#diagram.detach()
+        else this.#diagram.attach()
+        this.#syncDiagramReattach()
+      },
     })
     this.#levelChoice = radioGroup(
       {
@@ -262,7 +261,8 @@ export class TmPane extends MachineViewChrome {
         this.#syncDiagramReattach()
       },
     })
-    this.#diagramPanel.actions.append(this.#diagramReattach, this.#levelChoice.el, this.#edgesChoice.el)
+    this.#diagramPanel.actions.append(this.#diagramFollow.el, this.#levelChoice.el, this.#edgesChoice.el)
+    this.#syncDiagramReattach()
 
     // `#body` CARRIES EVERYTHING BELOW THE HEADING: the status line, the tapes, the rules and the state diagram. The
     // line comes first because it holds the step count the bar's step buttons move (the TM width design, decision 26).
@@ -332,11 +332,18 @@ export class TmPane extends MachineViewChrome {
   }
 
   /**
-   * The diagram's re-attach exists only while it does something, as the rules panel's does: hidden while the
-   * diagram follows, and while its panel is closed.
+   * Keep the diagram's permanent `follow` toggle in sync with `following`, the panel's open state, the level
+   * (`local` always centres the current state), and whether a machine is loaded.
    */
   #syncDiagramReattach(): void {
-    this.#diagramReattach.hidden = this.#diagram.following || !this.#diagramPanel.isOpen()
+    const disabledReason = !this.#diagramPanel.isOpen()
+      ? 'open the panel to follow'
+      : this.#diagram.shown === 'local'
+        ? 'local view centres the current state'
+        : !this.#diagram.hasContent
+          ? 'nothing to follow'
+          : null
+    this.#diagramFollow.sync({ following: this.#diagram.following, disabledReason })
   }
 
   /**

@@ -271,8 +271,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
 
   /**
    * Put `clifNotice`'s words at the top of the listing's body, or take them away. **A RETRY WITH THE FOCUS HANDS IT TO
-   * THE LISTING'S TOGGLE** as it goes, as the listing's *follow* button does: removed, it would leave the focus
-   * nowhere.
+   * THE LISTING'S TOGGLE** when removed, so clearing a notice never leaves focus nowhere.
    */
   #drawNotice(): void {
     const notice = clifNotice(this.#on.clifLoad?.state() ?? 'idle', this.#program, this.#on.legReason?.() ?? '')

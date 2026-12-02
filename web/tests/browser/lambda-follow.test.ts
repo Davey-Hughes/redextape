@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cdp, page } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { LINE_HEIGHT } from '../../src/lambda-body'
 import { LambdaPane } from '../../src/lambda-pane'
 import type { LambdaState } from '../../src/types'
@@ -9,7 +9,7 @@ import { chromiumOnly } from './engine'
 import { controlState, fixtureHost, frames, inertEvents, scrolled, until } from './harness'
 
 /**
- * The λ view's `follow redex` header action (Plan 7 part 4 spec §5.3). The pane is built directly, as
+ * The λ view's permanent `follow` toggle (Plan 7 part 4 spec §5.3). The pane is built directly, as
  * `lambda-display`'s are — nothing here needs `main()`.
  */
 const host = (): HTMLElement => fixtureHost('lambda-follow-fixture')
@@ -19,63 +19,123 @@ const CONTROLS = controlState(false, '0')
 
 /** `f a0 … a399`, then a redex last: a spine of one argument per line, far taller than the view. */
 const TALL = `f ${Array.from({ length: 400 }, (_, i) => `a${i}`).join(' ')} ((\\y. y) z)`
+/** `f`, a redex first, then `a0 … a399`: same spine shape, with its next redex near the top. */
+const HEAD_REDEX = `f ((\\y. y) z) ${Array.from({ length: 400 }, (_, i) => `a${i}`).join(' ')}`
+
+const followButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('.term-reattach')
+
+const expectFollowing = (follow: HTMLButtonElement, because?: string) => {
+  expect(follow.hidden, because).toBe(false)
+  expect(follow.disabled, because).toBe(false)
+  expect(follow.getAttribute('aria-pressed'), because).toBe('true')
+}
+
+const expectDetached = (follow: HTMLButtonElement, because?: string) => {
+  expect(follow.hidden, because).toBe(false)
+  expect(follow.disabled, because).toBe(false)
+  expect(follow.getAttribute('aria-pressed'), because).toBe('false')
+}
 
 afterEach(() => {
   for (const el of document.querySelectorAll('.lambda-follow-fixture')) el.remove()
 })
 
-describe('a λ view’s follow redex action', () => {
+describe('a λ view’s follow toggle', () => {
   /**
-   * THE ACTION EXISTS ONLY WHILE THE VIEW IS DETACHED, added and removed as the TM view's `follow current
-   * rule` is. A user scroll detaches it; the click re-attaches, redraws on the redex, and leaves the focus
-   * on the term it acts on rather than on a button that has just hidden itself.
+   * The permanent `follow` toggle stays visible in the header: `aria-pressed="true"` while following,
+   * `aria-pressed="false"` once a user scroll detaches it, and clicking re-attaches while keeping focus
+   * on the toggle.
    */
-  it('appears once a user scroll detaches the view, and re-attaches it', async () => {
+  it('is permanently visible, detaches on user scroll, and re-attaches while keeping focus', async () => {
     const el = host()
     const pane = new LambdaPane(el, inertEvents())
     pane.render(frame, CONTROLS)
     pane.renderTree({ kind: 'tree', tree: wireOf(TALL) })
     await frames()
     const term = el.querySelector('.term') as HTMLElement
-    const follow = [...el.querySelectorAll('button')].find((b) => b.textContent === 'follow redex')
-    expect(follow, 'the action is built').toBeDefined()
-    expect(follow?.hidden, 'while following').toBe(true)
+    const follow = followButton(el) as HTMLButtonElement
+    expect(follow, 'the action is built').not.toBeNull()
+    expect(follow.textContent).toBe('follow')
+    expect(follow.title).toBe('follow redex')
+    expectFollowing(follow, 'while following')
     const followed = term.scrollTop
     expect(followed).toBeGreaterThan(0)
 
     term.scrollTop = 0
     await frames()
-    expect(follow?.hidden, 'once the user scrolled away').toBe(false)
-    expect(follow?.closest('.view-header'), 'a header action').not.toBeNull()
+    expectDetached(follow, 'once the user scrolled away')
+    expect(follow.title).toBe('follow redex')
+    expect(follow.closest('.view-header'), 'a header action').not.toBeNull()
 
-    follow?.focus()
-    follow?.click()
+    follow.focus()
+    follow.click()
     expect(term.scrollTop).toBe(followed)
     expect(el.querySelector('.term .term-mark.is-next-redex')).not.toBeNull()
-    expect(follow?.hidden, 'following again').toBe(true)
-    expect(document.activeElement).toBe(term)
+    expectFollowing(follow, 'following again')
+    expect(document.activeElement).toBe(follow)
+  })
+
+  it('unfollows when active follow is clicked, holds position across steps, and re-attaches when clicked again', async () => {
+    const el = host()
+    const pane = new LambdaPane(el, inertEvents())
+    pane.render(frame, CONTROLS)
+    pane.renderTree({ kind: 'tree', tree: wireOf(HEAD_REDEX, { step: 0 }) })
+    await frames()
+    const term = el.querySelector('.term') as HTMLElement
+    const follow = followButton(el) as HTMLButtonElement
+    expect(term.scrollHeight).toBeGreaterThan(term.clientHeight)
+    expect(term.scrollTop).toBe(0)
+    expect(el.querySelector('.term .term-mark.is-next-redex')).not.toBeNull()
+    expectFollowing(follow)
+    expect(follow.title).toBe('follow redex')
+
+    await userEvent.click(follow)
+    expectDetached(follow, 'clicked while active')
+    expect(follow.title).toBe('follow redex')
+    expect(document.activeElement).toBe(follow)
+
+    pane.renderTree({ kind: 'tree', tree: wireOf(TALL, { step: 1 }) })
+    await frames()
+    expect(term.scrollTop, 'holds position on next step while unfollowed').toBe(0)
+    expect(el.querySelector('.term .term-mark.is-next-redex')).toBeNull()
+    expectDetached(follow)
+
+    await userEvent.click(follow)
+    expectFollowing(follow, 'clicked again to re-attach')
+    expect(term.scrollTop).toBeGreaterThan(0)
+    expect(el.querySelector('.term .term-mark.is-next-redex')).not.toBeNull()
+    expect(document.activeElement).toBe(follow)
   })
 
   /**
    * NO TREE, NOTHING TO FOLLOW. A user who scrolls a long flat text detaches the view by design, so the next
-   * tree is not pulled away from where they are; the action comes with that tree, not before it.
+   * tree is not pulled away from where they are; while flat text shows, the toggle stays visible but disabled.
    */
-  it('is not offered while the view shows flat text', async () => {
+  it('is disabled with a reason while the view shows flat text', async () => {
     const el = host()
     const pane = new LambdaPane(el, inertEvents())
     const long: LambdaState = { ...frame, text: `λx. ${'x '.repeat(6000)}` }
     pane.render(long, CONTROLS)
     pane.renderTree({ kind: 'none' })
     const term = el.querySelector('.term') as HTMLElement
-    const follow = [...el.querySelectorAll('button')].find((b) => b.textContent === 'follow redex')
+    const follow = followButton(el) as HTMLButtonElement
+    expect(follow.hidden, 'visible over flat text').toBe(false)
+    expect(follow.disabled, 'disabled over flat text').toBe(true)
+    expect(follow.getAttribute('aria-pressed')).toBe('false')
+    expect(follow.title).toBe('follow applies to the tree view')
     expect(term.scrollHeight, 'the flat text scrolls').toBeGreaterThan(term.clientHeight)
     term.scrollTop = 200
     await frames()
-    expect(follow?.hidden, 'detached, over flat text').toBe(true)
+    expect(follow.disabled, 'detached, over flat text').toBe(true)
+    expect(follow.getAttribute('aria-pressed')).toBe('false')
+    expect(follow.title).toBe('follow applies to the tree view')
     pane.renderTree({ kind: 'tree', tree: wireOf(TALL) })
-    expect(follow?.hidden, 'detached, over a tree').toBe(false)
+    expectDetached(follow, 'detached, over a tree')
+    expect(follow.title).toBe('follow redex')
     pane.renderTree({ kind: 'none' })
-    expect(follow?.hidden, 'over flat text again').toBe(true)
+    expect(follow.disabled, 'over flat text again').toBe(true)
+    expect(follow.getAttribute('aria-pressed')).toBe('false')
+    expect(follow.title).toBe('follow applies to the tree view')
   })
 
   /** The umbrella's header order: a view's own actions, then `⋯`, then `✕` — however often those two come and go. */
@@ -85,7 +145,7 @@ describe('a λ view’s follow redex action', () => {
     const choices = { options: [], sourceAvailable: false, current: null }
     const order = () =>
       [...(el.querySelector('.view-actions')?.children ?? [])]
-        .map((c) => (c.textContent === 'follow redex' ? 'follow' : c.className))
+        .map((c) => (c.classList.contains('term-reattach') ? 'follow' : c.className))
         .filter((c) => c !== 'view-menu')
     pane.setLayoutControls(true, true, choices)
     expect(order()).toEqual(['follow', 'view-more', 'view-close'])
@@ -122,7 +182,7 @@ describe('a λ view whose box changes size under it', () => {
     pane.render(frame, CONTROLS)
     pane.renderTree({ kind: 'tree', tree: wireOf(term) })
     const body = el.querySelector('.term') as HTMLElement
-    const follow = [...el.querySelectorAll('button')].find((b) => b.textContent === 'follow redex') as HTMLButtonElement
+    const follow = followButton(el) as HTMLButtonElement
     return { body, follow }
   }
   /** Whether the redex's run, one row here, lies wholly inside the body's box, as it is drawn. */
@@ -212,7 +272,7 @@ describe('a λ view whose box changes size under it', () => {
       const { body, follow } = mount(TALL)
       await frames()
       // Following, and at the end: the redex is the term's last line, so the scroll is as far down as it goes.
-      expect(follow.hidden).toBe(true)
+      expectFollowing(follow)
       expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight)
       const before = { top: body.scrollTop, height: body.clientHeight }
       // THE ORDER THIS CASE IS ABOUT, OBSERVED RATHER THAN ASSUMED: the clamp's `scroll`, then the resize report.
@@ -233,7 +293,7 @@ describe('a λ view whose box changes size under it', () => {
       expect(body.clientHeight, 'the body grew with the window').toBeGreaterThan(before.height)
       expect(body.scrollTop, 'and its scroll was clamped').toBeLessThan(before.top)
       expect(order, 'the clamp reported before the resize').toEqual(['scroll', 'resize'])
-      expect(follow.hidden, 'the clamp was not the user scrolling').toBe(true)
+      expectFollowing(follow, 'the clamp was not the user scrolling')
       expect(redexShown(body)).toBe(true)
     })
   })
@@ -242,7 +302,7 @@ describe('a λ view whose box changes size under it', () => {
     const { body, follow } = mount(TALL)
     await frames()
     // Following, and at the end: the redex is the term's last line, so the scroll is as far down as it goes.
-    expect(follow.hidden).toBe(true)
+    expectFollowing(follow)
     expect(body.scrollTop + body.clientHeight).toBe(body.scrollHeight)
     const before = { top: body.scrollTop, height: body.clientHeight }
     const clamp = scrolled(body)
@@ -252,7 +312,7 @@ describe('a λ view whose box changes size under it', () => {
     expect(body.scrollTop).toBeLessThan(before.top)
     await clamp
     await frames()
-    expect(follow.hidden, 'the clamp was not the user scrolling').toBe(true)
+    expectFollowing(follow, 'the clamp was not the user scrolling')
     expect(redexShown(body)).toBe(true)
   })
 
@@ -274,9 +334,7 @@ describe('a λ view whose box changes size under it', () => {
       pane.renderTree({ kind: 'tree', tree: wireOf(TALL) })
       if (term !== TALL) pane.renderTree({ kind: 'tree', tree: wireOf(term) })
       const body = el.querySelector('.term') as HTMLElement
-      const follow = [...el.querySelectorAll('button')].find(
-        (b) => b.textContent === 'follow redex',
-      ) as HTMLButtonElement
+      const follow = followButton(el) as HTMLButtonElement
       return { pane, body, follow }
     }
 
@@ -290,7 +348,7 @@ describe('a λ view whose box changes size under it', () => {
       body.scrollTop = 200
       await frames()
       pane.renderTree({ kind: 'tree', tree: wireOf(TALL) })
-      expect(follow.hidden, 'the scroll took control').toBe(false)
+      expectDetached(follow, 'the scroll took control')
     })
 
     it('takes a scroll of flat text as the user’s after the window grows it', async () => {
@@ -305,14 +363,14 @@ describe('a λ view whose box changes size under it', () => {
       body.scrollTop = 200
       await frames()
       pane.renderTree({ kind: 'tree', tree: wireOf(TALL) })
-      expect(follow.hidden, 'the scroll took control').toBe(false)
+      expectDetached(follow, 'the scroll took control')
     })
   })
 
   it('draws the rows the grown box shows, and keeps the redex centred', async () => {
     const { body, follow } = mount(MIDDLE)
     await frames()
-    expect(follow.hidden).toBe(true)
+    expectFollowing(follow)
     const before = body.clientHeight
     await page.viewport(1280, 900)
     await until(() => body.clientHeight > before, 'the body to grow with the window')
@@ -324,7 +382,7 @@ describe('a λ view whose box changes size under it', () => {
     expect(Math.max(...lines.map((l) => l.bottom))).toBeGreaterThanOrEqual(box.bottom)
     const redex = (body.querySelector('.term-mark.is-next-redex') as HTMLElement).getBoundingClientRect()
     expect(Math.abs((redex.top + redex.bottom) / 2 - (box.top + box.bottom) / 2)).toBeLessThanOrEqual(LINE_HEIGHT)
-    expect(follow.hidden).toBe(true)
+    expectFollowing(follow)
   })
 
   it('comes back following, on its redex, when it is taken off the page before its scroll is reported', async () => {
@@ -333,7 +391,7 @@ describe('a λ view whose box changes size under it', () => {
     pane.render(frame, CONTROLS)
     await frames()
     const body = el.querySelector('.term') as HTMLElement
-    const follow = [...el.querySelectorAll('button')].find((b) => b.textContent === 'follow redex') as HTMLButtonElement
+    const follow = followButton(el) as HTMLButtonElement
     // The draw scrolls to the redex, and in the same task the view leaves the page, as a Stage tab chosen between two
     // frames of a run takes it: the draw's `scroll` is reported to a box that is no longer there.
     const echo = scrolled(body)
@@ -343,7 +401,7 @@ describe('a λ view whose box changes size under it', () => {
     await echo
     document.body.append(el)
     await frames()
-    expect(follow.hidden, 'the echo was not the user scrolling').toBe(true)
+    expectFollowing(follow, 'the echo was not the user scrolling')
     expect(redexShown(body)).toBe(true)
   })
 })

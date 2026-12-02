@@ -74,7 +74,9 @@ const indicesWhere = (rows: ReadonlyMap<number, RowSnap>, keep: (r: RowSnap) => 
 
 async function followListing(pane: HTMLElement): Promise<void> {
   const reattach = pane.querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .table-reattach')
-  if (reattach !== null && !reattach.hidden) await userEvent.click(reattach)
+  if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') {
+    await userEvent.click(reattach)
+  }
 }
 
 function linkable(index: LinkIndex, node: number, src: string): { readonly at: number; readonly text: string } | null {

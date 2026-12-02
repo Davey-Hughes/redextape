@@ -255,6 +255,12 @@ export class VirtualGrid {
     this.draw()
   }
 
+  /** Stop following, and draw so the owner can sync via `beforeDraw`. */
+  detach(): void {
+    this.#follow.detach()
+    this.draw()
+  }
+
   /**
    * New content: the first row active, following on, and the box back at the top. **DOES NOT DRAW** — the view
    * draws once it has put its own state for the new content in place.

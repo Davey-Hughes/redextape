@@ -68,6 +68,10 @@ function inView(leaf: Grid, sel: string): boolean {
   return b !== null && [...b.querySelectorAll<HTMLElement>(sel)].some((el) => within(b, el))
 }
 const reattach = (leaf: Grid) => paneByLeaf(leaf)?.querySelector<HTMLButtonElement>('.table-reattach') ?? null
+const isFollowing = (leaf: Grid): boolean => {
+  const b = reattach(leaf)
+  return b !== null && !b.disabled && b.getAttribute('aria-pressed') === 'true'
+}
 /** The toggle of the panel each grid sits in: the TM view's rules, the rxm view's listing. */
 const toggle = (leaf: Grid) =>
   paneByLeaf(leaf)?.querySelector<HTMLButtonElement>(
@@ -262,7 +266,7 @@ describe('a view the stage shows after a link made in another', () => {
     stageTab('tm-0')?.click()
     await settle(box('tm-0'))
     expect(inView('tm-0', LINKED['tm-0']), "the pin's states are on screen").toBe(true)
-    expect(reattach('tm-0')?.hidden, 'following is still on').toBe(true)
+    expect(isFollowing('tm-0'), 'following is still on').toBe(true)
     expect(inView('tm-0', CURRENT['tm-0']), 'the precondition: the current state is off screen').toBe(false)
 
     const at = stepOf('tm-0')
@@ -275,7 +279,7 @@ describe('a view the stage shows after a link made in another', () => {
     stageTab('rxm-0')?.click()
     await settle(box('rxm-0'))
     expect(inView('rxm-0', LINKED['rxm-0']), "the pin's instructions are on screen").toBe(true)
-    expect(reattach('rxm-0')?.hidden, 'following is still on').toBe(true)
+    expect(isFollowing('rxm-0'), 'following is still on').toBe(true)
     expect(inView('rxm-0', CURRENT['rxm-0']), 'the precondition: the instruction about to run is off screen').toBe(
       false,
     )
@@ -315,8 +319,8 @@ describe('a pin cleared from another view', () => {
     await until(() => sourceLinked() === null, 'the pin to clear')
     await until(() => inView('tm-0', CURRENT['tm-0']), 'the rule table to follow the machine again')
     await until(() => inView('rxm-0', CURRENT['rxm-0']), 'the listing to follow the run again')
-    expect(reattach('tm-0')?.hidden).toBe(true)
-    expect(reattach('rxm-0')?.hidden).toBe(true)
+    expect(isFollowing('tm-0')).toBe(true)
+    expect(isFollowing('rxm-0')).toBe(true)
   })
 })
 
@@ -350,7 +354,7 @@ describe('a pin made while the panel is closed', () => {
     await rxmShown
     for (const leaf of ['tm-0', 'rxm-0'] as const) {
       expect(inView(leaf, LINKED[leaf]), `${leaf}: the new pin's rows are on screen`).toBe(true)
-      expect(reattach(leaf)?.hidden, `${leaf}: following is still on`).toBe(true)
+      expect(isFollowing(leaf), `${leaf}: following is still on`).toBe(true)
       expect(inView(leaf, CURRENT[leaf]), `${leaf}: the precondition: the row it follows is off screen`).toBe(false)
     }
   })
@@ -375,8 +379,8 @@ describe('a pin made while the panel is closed', () => {
     toggle('rxm-0')?.click()
     await until(() => inView('tm-0', CURRENT['tm-0']), 'the rule table to follow the machine again')
     await until(() => inView('rxm-0', CURRENT['rxm-0']), 'the listing to follow the run again')
-    expect(reattach('tm-0')?.hidden).toBe(true)
-    expect(reattach('rxm-0')?.hidden).toBe(true)
+    expect(isFollowing('tm-0')).toBe(true)
+    expect(isFollowing('rxm-0')).toBe(true)
   })
 })
 
@@ -440,7 +444,7 @@ describe('a view that missed the last compile', () => {
     stageTab('tm-0')?.click()
     await settle(box('tm-0'))
     expect(inView('tm-0', LINKED['tm-0']), "the pin's states are on screen").toBe(true)
-    expect(reattach('tm-0')?.hidden, 'following is still on').toBe(true)
+    expect(isFollowing('tm-0'), 'following is still on').toBe(true)
     expect(inView('tm-0', CURRENT['tm-0']), 'the precondition: the current state is off screen').toBe(false)
 
     // A STEP FORWARD: the recompiled run opens on step 0 (`History`), and `▶` walks the history it recorded.
@@ -454,7 +458,7 @@ describe('a view that missed the last compile', () => {
     stageTab('rxm-0')?.click()
     await settle(box('rxm-0'))
     expect(inView('rxm-0', LINKED['rxm-0']), "the pin's instructions are on screen").toBe(true)
-    expect(reattach('rxm-0')?.hidden, 'following is still on').toBe(true)
+    expect(isFollowing('rxm-0'), 'following is still on').toBe(true)
     expect(inView('rxm-0', CURRENT['rxm-0']), 'the precondition: the instruction about to run is off screen').toBe(
       false,
     )

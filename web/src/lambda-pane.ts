@@ -1,4 +1,5 @@
 import type { ControlState } from './controls'
+import { createFollowToggle } from './follow-toggle'
 import { LambdaBody } from './lambda-body'
 import { Folds } from './lambda-folds'
 import { codeLines, type Line, lineOf, outlineLines } from './lambda-layout'
@@ -34,8 +35,6 @@ export type { PaneEvents }
 export class LambdaPane {
   /** The body — a laid-out tree, or a frame's flat text (`lambda-body.ts`). */
   #body: LambdaBody
-  /** The `follow redex` header action (spec §5.3), present only while the body shows a tree it is not following. */
-  #reattach: HTMLButtonElement
   /** What `draw()` last said about the tree for the displayed step. */
   #treeFor: TreeFor = { kind: 'none' }
   /** One `Tree` per wire, so a redraw of the same step derives nothing twice. */
@@ -210,33 +209,21 @@ export class LambdaPane {
       },
       choices: () => this.#choices,
     })
-    // FOLLOW REDEX (Plan 7 part 4 spec §5.3), ADDED AND REMOVED, NEVER DISABLED — the TM view's
-    // `follow current rule`, and the umbrella's rule for a control that cannot apply: a re-attach does
-    // something only while the body shows a tree it is not following, so the action exists only then, and
-    // the body says when that changes.
-    // A HEADER ACTION: the body sits under the view's header as the TM table sits under its panel's, where
-    // that view's action rides.
-    this.#reattach = document.createElement('button')
-    this.#reattach.type = 'button'
-    this.#reattach.className = 'term-reattach'
-    this.#reattach.textContent = 'follow redex'
-    this.#reattach.hidden = true
-    this.#reattach.addEventListener('click', () => {
-      const had = document.activeElement === this.#reattach
-      // Follows again and repaints now, on the redex, rather than at the next step.
-      this.#body.attach()
-      // THE BUTTON HIDES ITSELF — the paint above tells `onDetached` — AND MUST NOT TAKE THE FOCUS WITH IT.
-      // A control its own click removes is the gesture case `focus-handoff.ts`'s doc sets apart from its
-      // rule, so the gesture says where the focus goes: the term it acts on takes it, one tab stop with its
-      // own keys.
-      if (had && this.#reattach.hidden) this.#body.el.focus()
+    const follow = createFollowToggle({
+      className: 'term-reattach',
+      description: 'follow redex',
+      onToggle: () => {
+        if (this.#body.following) this.#body.detach()
+        else this.#body.attach()
+      },
     })
+    const syncFollow = ({ available, following }: { readonly available: boolean; readonly following: boolean }) =>
+      follow.sync({ following, disabledReason: available ? null : 'follow applies to the tree view' })
     // PREPENDED, BECAUSE `⋯` IS ALREADY THERE: the menu's display settings mount it at construction, and the
     // umbrella's header order puts a view's own actions before `⋯`.
-    this.#header.actions.prepend(this.#reattach)
-    this.#body.onDetached = (detached) => {
-      this.#reattach.hidden = !detached
-    }
+    this.#header.actions.prepend(follow.el)
+    syncFollow({ available: false, following: false })
+    this.#body.onFollowChange = syncFollow
     this.#header.steps.append(this.#steps.el)
     host.replaceChildren(this.#header.el, this.#body.el, this.#mapPanel.el)
     // THE REGIONS THAT SHARE THE VIEW'S HEIGHT (the view layouts spec §11.1), top to bottom. The term takes what the

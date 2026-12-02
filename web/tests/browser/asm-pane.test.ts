@@ -428,6 +428,12 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(host.querySelector('.view-steps')).toBeNull()
     expect((host.querySelector('.rxm-machine') as HTMLElement).hidden).toBe(true)
     expect(host.querySelectorAll('.asm-row').length).toBeGreaterThan(0)
+    const follow = host.querySelector<HTMLButtonElement>('.table-reattach') as HTMLButtonElement
+    expect(follow).not.toBeNull()
+    expect(follow.hidden).toBe(false)
+    expect(follow.disabled).toBe(true)
+    expect(follow.getAttribute('aria-pressed')).toBe('false')
+    expect(follow.title).toBe('arm64 disassembly does not step')
 
     // Calling `setStepsShown(true)` per frame while arm64 stays active does not bring step controls back.
     pane.setStepsShown(true)
@@ -439,6 +445,10 @@ describe('AsmPane non-executable arm64 mode and notices', () => {
     expect(notice(host)).toBeNull()
     expect(host.querySelector('.view-steps')).not.toBeNull()
     expect((host.querySelector('.rxm-machine') as HTMLElement).hidden).toBe(false)
+    expect(follow.hidden).toBe(false)
+    expect(follow.disabled).toBe(false)
+    expect(follow.getAttribute('aria-pressed')).toBe('true')
+    expect(follow.title).toBe('follow current instruction')
   })
 
   it('keeps 0 .panel-boundary elements when resizing arm64 across MachineRow breakpoints and restores x86-64 boundaries', async () => {

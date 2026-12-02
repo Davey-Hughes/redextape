@@ -608,6 +608,7 @@ select option {
 .view-more,
 .view-close,
 .clif-listing-choice,
+.follow-toggle,
 .panel-actions button {
   font: inherit;
   font-family: var(--font-mono);
@@ -617,6 +618,27 @@ select option {
   background: transparent;
   color: inherit;
   cursor: pointer;
+}
+.follow-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.follow-toggle[aria-pressed="false"] {
+  border-color: var(--rule);
+  color: var(--fg-dim);
+}
+.follow-toggle[aria-pressed="true"]:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--fg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+@media (forced-colors: active) {
+  .follow-toggle[aria-pressed="false"] {
+    border-style: dashed;
+  }
+  .follow-toggle[aria-pressed="true"]:not(:disabled) {
+    border-color: Highlight;
+  }
 }
 
 .pane {
@@ -1495,6 +1517,13 @@ button.view-title[aria-expanded="true"] {
    they share with the name. */
 .panel {
   margin-block-start: var(--space-2);
+}
+/* `.view-header` already carries `--space-2` below itself, and flex columns do not collapse margins. */
+.view-header + .panel,
+.rxm-pane > .panel:first-child,
+.clif-pane > .panel:first-child,
+.asm-pane > .panel:first-child {
+  margin-block-start: 0;
 }
 /* THE TOGGLE SETS A PANEL HEADER'S HEIGHT, AND A BORDERED ACTION IS SHORTER THAN IT, so an action centred beside it
    sits nearer the header's rules than the toggle's text does and, against them, reads as clipped. The block padding
@@ -3068,9 +3097,27 @@ main {
 .rxm-mnemonic {
   display: inline-block;
   min-width: 7ch;
+  color: var(--tok-keyword);
+  font-weight: 600;
+}
+.rxm-tok-reg {
+  color: var(--tok-operator);
+}
+.rxm-tok-imm {
+  color: var(--tok-nat);
+}
+.rxm-tok-punct {
+  color: var(--tok-punct);
+}
+.rxm-tok-sym {
+  color: var(--tok-ident);
+  font-weight: 500;
 }
 .rxm-row.is-label {
   color: var(--fg-dim);
+  font-weight: 600;
+}
+.rxm-row.is-label .rxm-tok-sym {
   font-weight: 600;
 }
 /* A CLIF ROW THAT SHOWS NO INSTRUCTION, as Cranelift prints it, dimmed as the rxm view's labels are; the two that head

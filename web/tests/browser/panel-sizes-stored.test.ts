@@ -247,12 +247,12 @@ describe('a view’s shares, in the stored workspace', () => {
   })
 
   /**
-   * **A PANEL A MAXIMISE DRAWS CLOSED WITHDRAWS WHAT IT OFFERED FOR A BODY NOBODY CAN SEE** (`panel.ts`'s `onDrawn`).
-   * The state diagram's *follow current state* is offered while its rows do not follow, and only the TM view writes
-   * its `hidden`.
+   * **A PANEL A MAXIMISE DRAWS CLOSED DISABLES ITS `follow` TOGGLE FOR A BODY NOBODY CAN SEE** (`panel.ts`'s `onDrawn`).
+   * The state diagram's permanent `follow` toggle tracks following while its panel is open and disables with a reason
+   * while drawn closed.
    */
-  it('withdraw a hidden panel’s offer to follow again under a maximise, and bring it back with the panel', async () => {
-    const again = (): HTMLElement => tmViewHost().querySelector('.diagram-reattach') as HTMLElement
+  it('disables a hidden panel’s follow toggle under a maximise, and restores it with the panel', async () => {
+    const again = (): HTMLButtonElement => tmViewHost().querySelector('.diagram-reattach') as HTMLButtonElement
     const rows = (): HTMLElement => tmViewHost().querySelector('.program-scroll') as HTMLElement
     const button = (): HTMLElement => tmViewHost().querySelector('[data-panel="rules"] .panel-maximise') as HTMLElement
     await program(SUM)
@@ -260,23 +260,30 @@ describe('a view’s shares, in the stored workspace', () => {
       () => tmViewHost().querySelectorAll('.program-row').length > 6,
       'the diagram to draw the program’s rows',
     )
-    if (!again().hidden) again().click()
+    if (!again().disabled && again().getAttribute('aria-pressed') === 'false') again().click()
     await frame()
-    expect(again().hidden, 'precondition: the diagram follows the run').toBe(true)
+    expect(again().disabled, 'precondition: the diagram follow toggle is enabled').toBe(false)
+    expect(again().getAttribute('aria-pressed'), 'precondition: the diagram follows the run').toBe('true')
     expect(rows().scrollHeight - rows().clientHeight, 'precondition: the diagram’s rows scroll').toBeGreaterThan(60)
     rows().scrollTop = 60
     rows().dispatchEvent(new Event('scroll'))
-    await until(() => !again().hidden, 'the diagram to stop following')
+    await until(
+      () => !again().disabled && again().getAttribute('aria-pressed') === 'false',
+      'the diagram to stop following',
+    )
     await userEvent.click(button())
     await frame()
     expect(
       tmViewHost().querySelector('[data-panel="diagram"] .panel-toggle')?.getAttribute('aria-expanded'),
       'precondition: the maximise drew the diagram closed',
     ).toBe('false')
-    expect(again().hidden, 'a diagram drawn closed still offers to follow').toBe(true)
+    expect(again().disabled, 'a diagram drawn closed disables its follow toggle').toBe(true)
+    expect(again().title).toBe('open the panel to follow')
+    expect(again().getAttribute('aria-pressed')).toBe('false')
     await userEvent.click(button())
     await frame()
-    expect(again().hidden, 'the offer did not come back with the diagram').toBe(false)
+    expect(again().disabled, 'the follow toggle did not re-enable with the diagram').toBe(false)
+    expect(again().getAttribute('aria-pressed'), 'the detached state did not return with the diagram').toBe('false')
     again().click()
   })
 

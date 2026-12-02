@@ -141,7 +141,9 @@ describe('the term map', () => {
     pane.renderTree({ kind: 'tree', tree: wire })
     await frames()
     expect(body.scrollTop, 'still where the pick put it').toBe(picked)
-    expect(el.querySelector<HTMLButtonElement>('.term-reattach')?.hidden, 'follow redex offered').toBe(false)
+    const follow = el.querySelector<HTMLButtonElement>('.term-reattach')
+    expect(follow?.disabled, 'follow redex enabled').toBe(false)
+    expect(follow?.getAttribute('aria-pressed'), 'follow redex unpressed').toBe('false')
   })
 
   /**

@@ -47,6 +47,7 @@ export class ListingPanel {
     activate(pc: number): void
     onToggle(open: boolean): void
     onDrawn?(): void
+    followDisabled?(): string | null
   }) {
     this.#cellClass = o.cellClass
     this.#fillInstr = (pc, cell, row) => o.fillInstr(pc, cell, row)
@@ -59,6 +60,7 @@ export class ListingPanel {
       classes: o.classes,
       idPrefix: o.idPrefix,
       hasContent: () => this.#source !== null,
+      followDisabled: () => o.followDisabled?.() ?? null,
       rows: () => this.#listingRows(),
       activate: (i) => {
         const row = this.#rows[i]

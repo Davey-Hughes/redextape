@@ -169,10 +169,11 @@ describe('the program level, drawn as arcs', () => {
   })
 
   it('detaches following on a scroll, and its header action re-attaches it', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
     // Still following after everything above — the rules closing, which grew the diagram and clamped its scroll,
     // and every step back: none of it was the user scrolling.
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     // The rules open again, so the listing is taller than the diagram and there is somewhere to scroll to. Two
     // frames on, the resize has been drawn — a user's scroll cannot land sooner — and was not read as a scroll.
     rulesToggle().click()
@@ -182,7 +183,8 @@ describe('the program level, drawn as arcs', () => {
     )
     await frame()
     await frame()
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     // TO THE END FARTHER FROM WHERE FOLLOWING LEFT THE GRID: `Follow` reads a move within `state-table.ts`'s
     // `ECHO_TOLERANCE`, half a row, as the echo of its own write.
     const grid = programScroll()
@@ -196,9 +198,10 @@ describe('the program level, drawn as arcs', () => {
     // back on its row and read the event as that draw's echo, so the one scroll this case makes would never reach it.
     grid.scrollTop = to
     grid.dispatchEvent(new Event('scroll'))
-    await until(() => !reattach.hidden, 'following to detach')
+    await until(() => !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false', 'following to detach')
     reattach.click()
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
   })
 })
 
@@ -308,21 +311,23 @@ describe('the program level through a moving run', () => {
   })
 
   it('stays following when a panel beside it closes and its scroll is clamped', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
-    expect(reattach.hidden).toBe(true)
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
     const before = programScroll().scrollTop
     rulesToggle().click()
     await frame()
     await frame()
     // The diagram grew past its listing, so the browser clamped its scroll; that was not the user scrolling.
     expect(programScroll().scrollTop).toBeLessThan(before)
-    expect(reattach.hidden).toBe(true)
+    expect(reattach.disabled).toBe(false)
+    expect(reattach.getAttribute('aria-pressed')).toBe('true')
   })
 
   describe('at the end of the run', () => {
     /** `fact(3)`'s `halt` instruction, the last of its 21, which enters the machine's `halt` state. */
     const HALT = 'pc20'
-    const reattach = () => diagram().querySelector('.diagram-reattach') as HTMLElement
+    const reattach = () => diagram().querySelector('.diagram-reattach') as HTMLButtonElement
     /**
      * Whether `name`'s row is drawn inside the program level's box, where the user sees it. **WITHIN 2 PX**: Firefox
      * lays the box out at a fractional place and gives it a whole-pixel scroll range, so its furthest scroll can leave
@@ -379,14 +384,19 @@ describe('the program level through a moving run', () => {
       // ITS `scroll` AT ONCE, as the case on detaching above says why.
       grid.scrollTop += 2 * ROW_HEIGHT
       grid.dispatchEvent(new Event('scroll'))
-      await until(() => !reattach().hidden, 'following to detach')
+      await until(
+        () => !reattach().disabled && reattach().getAttribute('aria-pressed') === 'false',
+        'following to detach',
+      )
       const left = grid.scrollTop
       await toEnd()
       expect(grid.scrollTop, 'the box where the user left it').toBe(left)
       expect(inView(HALT), 'the halt instruction out of view while detached').toBe(false)
-      expect(reattach().hidden, 'follow current state still offered').toBe(false)
+      expect(reattach().disabled, 'follow current state still enabled').toBe(false)
+      expect(reattach().getAttribute('aria-pressed'), 'follow current state still unpressed').toBe('false')
       reattach().click()
-      expect(reattach().hidden).toBe(true)
+      expect(reattach().disabled).toBe(false)
+      expect(reattach().getAttribute('aria-pressed')).toBe('true')
       await frame()
       expect(inView(HALT), 'the halt instruction in view once following again').toBe(true)
     })
@@ -419,7 +429,10 @@ describe('the program level through a moving run', () => {
         const grid = programScroll()
         grid.scrollTop = 0
         grid.dispatchEvent(new Event('scroll'))
-        await until(() => !reattach().hidden, 'following to detach')
+        await until(
+          () => !reattach().disabled && reattach().getAttribute('aria-pressed') === 'false',
+          'following to detach',
+        )
         expect(inView(ENTERED_FROM), 'precondition: the instruction out of view').toBe(false)
         reattach().click()
         await frame()
@@ -474,16 +487,85 @@ describe('the program level through a moving run', () => {
         const grid = programScroll()
         grid.scrollTop += 2 * ROW_HEIGHT
         grid.dispatchEvent(new Event('scroll'))
-        await until(() => !reattach().hidden, 'following to detach')
+        await until(
+          () => !reattach().disabled && reattach().getAttribute('aria-pressed') === 'false',
+          'following to detach',
+        )
         const left = grid.scrollTop
         await toGuard()
         expect(grid.scrollTop, 'the box where the user left it').toBe(left)
         expect(inView(STOPPED), 'the instruction out of view while detached').toBe(false)
-        expect(reattach().hidden, 'follow current state still offered').toBe(false)
+        expect(reattach().disabled, 'follow current state still enabled').toBe(false)
+        expect(reattach().getAttribute('aria-pressed'), 'follow current state still unpressed').toBe('false')
         reattach().click()
-        expect(reattach().hidden).toBe(true)
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
         await frame()
         expect(inView(STOPPED), 'the instruction in view once following again').toBe(true)
+      })
+    })
+
+    describe('the diagram follow toggle', () => {
+      it('unfollows when active follow is clicked, holds position across steps, and re-follows when clicked again', async () => {
+        await tallAtStepZero()
+        await toEnd()
+        control('◀')?.click()
+        await until(() => currentRowName() === HALT, 'the machine to step onto pc20')
+        await frame()
+        const left = programScroll().scrollTop
+        expect(left).toBeGreaterThan(0)
+        expect(inView(HALT), 'precondition: pc20 in view while following').toBe(true)
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
+        expect(reattach().title).toBe('follow current state')
+
+        await userEvent.click(reattach())
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('false')
+        expect(document.activeElement).toBe(reattach())
+
+        // Stepping back to step 0 (pc0 at the top) does not snap scroll back while unfollowed.
+        control('↺')?.click()
+        await until(() => tmStepText().startsWith('step 0 of '), 'the run back on step 0')
+        await frame()
+        expect(programScroll().scrollTop).toBe(left)
+        expect(inView('pc0')).toBe(false)
+
+        // Clicking again re-follows and scrolls immediately to pc0.
+        await userEvent.click(reattach())
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
+        expect(inView('pc0')).toBe(true)
+      })
+
+      it('disables in local view and when closed, and re-enables on returning to program view', async () => {
+        await tallAtStepZero()
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
+        expect(reattach().title).toBe('follow current state')
+
+        diagramChoice('local')?.click()
+        await until(() => diagram().querySelectorAll('.local-node').length > 0, 'the local level to draw')
+        expect(reattach().disabled).toBe(true)
+        expect(reattach().getAttribute('aria-pressed')).toBe('false')
+        expect(reattach().title).toBe('local view centres the current state')
+
+        diagramChoice('program')?.click()
+        await until(() => programRows().length > 0, 'the program level to draw')
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
+        expect(reattach().title).toBe('follow current state')
+
+        const toggle = diagram().querySelector<HTMLButtonElement>('.panel-toggle') as HTMLButtonElement
+        toggle.click()
+        expect(reattach().disabled).toBe(true)
+        expect(reattach().getAttribute('aria-pressed')).toBe('false')
+        expect(reattach().title).toBe('open the panel to follow')
+
+        toggle.click()
+        expect(reattach().disabled).toBe(false)
+        expect(reattach().getAttribute('aria-pressed')).toBe('true')
+        expect(reattach().title).toBe('follow current state')
       })
     })
   })

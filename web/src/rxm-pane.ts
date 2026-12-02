@@ -14,7 +14,7 @@ import { MachineRow } from './machine-row'
 import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
 import { PanelStack, type Shares } from './panel-stack'
-import { instrParts, rxmHeap, rxmStack, rxmValues } from './rxm-view'
+import { instrParts, rxmHeap, rxmStack, rxmTokens, rxmValues } from './rxm-view'
 import type { RxmProgram, RxmState } from './types'
 
 /** Mints each view's listing a prefix for its cells' ids, which `aria-activedescendant` names. */
@@ -75,6 +75,7 @@ export class RxmPane extends MachineViewChrome {
       cellClass: 'rxm-cell',
       idPrefix: `rxm-grid-${listingsMinted++}`,
       fillInstr: (pc, cell) => this.#fillInstr(pc, cell),
+      fillLabel: (name, cell) => this.#fillLabel(name, cell),
       activate: (pc) => on.linkInstr?.(pc),
       onToggle: (open) => on.panel?.('listing', open),
     })
@@ -189,13 +190,32 @@ export class RxmPane extends MachineViewChrome {
   /** An instruction's row in the listing, which reads `pc5  jz  r1, else2`. */
   #fillInstr(at: number, cell: HTMLElement): void {
     const { mnemonic, operands } = instrParts(this.#program?.listing[at] ?? '')
-    const pc = document.createElement('span')
-    pc.className = 'rxm-pc'
-    pc.textContent = `pc${at}`
+    const pc = this.#span('rxm-pc', `pc${at}`)
     const m = document.createElement('b')
     m.className = 'rxm-mnemonic'
     m.textContent = mnemonic
     cell.append(pc, m)
-    if (operands !== '') cell.append(` ${operands}`)
+    if (operands !== '') {
+      const ops = document.createElement('span')
+      ops.className = 'rxm-operands'
+      for (const tok of rxmTokens(mnemonic, operands)) {
+        ops.append(tok.kind === 'plain' ? tok.text : this.#span(`rxm-tok-${tok.kind}`, tok.text))
+      }
+      cell.append(' ', ops)
+    }
+  }
+
+  #fillLabel(name: string, cell: HTMLElement): void {
+    const label = document.createElement('span')
+    label.className = 'rxm-label'
+    label.append(this.#span('rxm-tok-sym', name), this.#span('rxm-tok-punct', ':'))
+    cell.append(label)
+  }
+
+  #span(className: string, text: string): HTMLSpanElement {
+    const el = document.createElement('span')
+    el.className = className
+    el.textContent = text
+    return el
   }
 }

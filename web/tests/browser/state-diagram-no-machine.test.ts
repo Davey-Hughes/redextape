@@ -77,14 +77,22 @@ describe('the state diagram with no machine to draw', () => {
   it('keeps the stored level shown, and arcs | chips enabled, with no machine to disable them for', async () => {
     // Still on `HALF_TYPED` from the case above: no machine, so no groups to draw, and the level is still the one
     // chosen. Only `local` disables *arcs | chips*, so with `program` chosen they stay enabled.
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
+    expect(reattach.disabled).toBe(true)
+    expect(reattach.getAttribute('aria-pressed')).toBe('false')
+    expect(reattach.title).toBe('nothing to follow')
     expect(diagramChoice('program')?.getAttribute('aria-checked')).toBe('true')
     expect(diagramChoice('program')?.disabled).toBe(false)
     expect(diagramChoice('arcs')?.disabled).toBe(false)
     diagramChoice('local')?.click()
     expect(diagramChoice('local')?.getAttribute('aria-checked')).toBe('true')
+    expect(reattach.disabled).toBe(true)
+    expect(reattach.title).toBe('local view centres the current state')
     diagramChoice('program')?.click()
     expect(diagramChoice('program')?.getAttribute('aria-checked')).toBe('true')
     expect(diagramShows('.program-level')).toBe(true)
+    expect(reattach.disabled).toBe(true)
+    expect(reattach.title).toBe('nothing to follow')
   })
 
   it('hands the focus to the local level itself when a compile empties it while a node held it', async () => {
@@ -133,13 +141,18 @@ describe('the state diagram with no machine to draw', () => {
   })
 
   it('follows the new machine after a recompile, though the old one was scrolled away from', async () => {
-    const reattach = diagram().querySelector('.diagram-reattach') as HTMLElement
+    const reattach = diagram().querySelector('.diagram-reattach') as HTMLButtonElement
     await until(() => programScroll().scrollHeight > programScroll().clientHeight, 'the listing to outgrow the diagram')
     const to = programScroll().scrollTop === 0 ? programScroll().scrollHeight : 0
-    await until(() => scrollHeldAt(programScroll(), to) && !reattach.hidden, 'following to detach')
+    await until(
+      () =>
+        scrollHeldAt(programScroll(), to) && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false',
+      'following to detach',
+    )
     await compile(view, FACT3)
     await until(() => programRows().length > 0, 'the diagram to draw fact(3) again')
-    expect(reattach.hidden, 'following the new machine').toBe(true)
+    expect(reattach.disabled, 'following the new machine').toBe(false)
+    expect(reattach.getAttribute('aria-pressed'), 'following the new machine').toBe('true')
   })
 
   /**

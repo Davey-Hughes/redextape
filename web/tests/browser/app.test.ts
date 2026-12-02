@@ -1000,7 +1000,8 @@ describe('the app, end to end', () => {
       expect(followedTop).toBeGreaterThan(0)
       const reattach = document.querySelector('[data-leaf="tm-0"] .table-reattach') as HTMLButtonElement
       // Nothing has scrolled manually yet, so `Follow` is still attached.
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // `f(head(xs))` — `map`'s higher-order `f` parameter, called through a closure rather than a
       // statically-resolved callee — is the one construct in `BIG` that owns machine states at all.
@@ -1022,7 +1023,8 @@ describe('the app, end to end', () => {
       // FOLLOWING ITSELF WAS NOT DISTURBED — the other half of 5b design §5.1 and `setLink`'s own doc: a
       // link's scroll holds until the machine moves and is not a reattach/detach decision, so `Follow`'s own
       // flag must read exactly as it did before the link ran.
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // Leave the buffer settled, in case a test added after this one assumes it is.
       await settled(view, 'let x = 40; x + 2')
@@ -1043,7 +1045,8 @@ describe('the app, end to end', () => {
     it("a step that loops in its own state still releases a source-originated link's hold on the table", async () => {
       await settled(view, BIG)
       const reattach = document.querySelector('[data-leaf="tm-0"] .table-reattach') as HTMLButtonElement
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // `↺` TO STEP 0, then walk forward until one step leaves the current state's name unchanged from the
       // step before it. The 500 synchronous `▶` clicks rely on `↺` being a seek, with nothing evicted: a
@@ -1067,7 +1070,8 @@ describe('the app, end to end', () => {
       click('tm', '◀')
       const stateBefore = currentStateName()
       // Still following: nothing above was a user scroll, so `Follow` was never detached.
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
       const followedTop = table().scrollTop
       expect(followedTop).toBeGreaterThan(0)
 
@@ -1093,7 +1097,8 @@ describe('the app, end to end', () => {
       expect(document.querySelector('[data-leaf="tm-0"] .state-row.is-current')).not.toBeNull()
       expect(table().scrollTop).not.toBe(linkedTop)
       expect(table().scrollTop, 'following recomputes the very same target it had before the link').toBe(followedTop)
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // Leave the buffer settled, in case a test added after this one assumes it is.
       await settled(view, 'let x = 40; x + 2')
@@ -1193,33 +1198,32 @@ describe('the app, end to end', () => {
       expect(table().scrollTop).toBe(0)
     })
 
-    // THE REATTACH CONTROL ITSELF (design §3.7/§4). `stops following once the user scrolls` above proves
-    // detach happens but never proves there is any way back short of a recompile. ADDED AND REMOVED,
-    // NEVER DISABLED: present only while detached, and clicking it must redraw immediately rather than
-    // wait for a step.
-    it('reattaches through its own control, which exists only while detached', async () => {
+    // Permanent follow toggle (design §3.7/§4): stays visible in the header, reflects detached state with
+    // aria-pressed="false", and clicking it redraws immediately while keeping focus on the button.
+    it('reattaches through its permanent follow toggle, keeping focus on the button', async () => {
       await settled(view, BIG)
       await toNewest('tm')
       const reattach = document.querySelector('[data-leaf="tm-0"] .table-reattach') as HTMLButtonElement
       expect(reattach).not.toBeNull()
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
       const followedTop = table().scrollTop
 
       table().scrollTop = 0
       table().dispatchEvent(new Event('scroll'))
-      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('false')
 
       reattach.focus()
       reattach.click()
       // No step happened, so a working reattach recomputes the same target it had before detaching —
       // this asserts the redraw is synchronous with the click, not merely that following resumed.
       expect(table().scrollTop).toBe(followedTop)
-      expect(reattach.hidden).toBe(true)
-      // AND THE BUTTON THAT HID ITSELF DID NOT TAKE THE FOCUS WITH IT (Plan 7 part 2 spec §11): the rules
-      // panel's toggle, beside it, holds it.
-      expect(document.activeElement).toBe(
-        document.querySelector('[data-leaf="tm-0"] [data-panel="rules"] .panel-toggle'),
-      )
+      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
+      expect(document.activeElement).toBe(reattach)
     })
 
     // A SCROLL EVENT ARRIVING WHILE THE TABLE IS HIDDEN MUST NOT DETACH IT.
@@ -1241,19 +1245,20 @@ describe('the app, end to end', () => {
         '[data-leaf="tm-0"] [data-panel="rules"] .panel-toggle',
       ) as HTMLButtonElement
       const reattach = document.querySelector('[data-leaf="tm-0"] .table-reattach') as HTMLButtonElement
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       toggle.click()
       table().dispatchEvent(new Event('scroll'))
       toggle.click()
 
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
       expect(document.querySelector('[data-leaf="tm-0"] .state-row.is-current')).not.toBeNull()
     })
 
-    // THE CONTROL GOES AWAY WITH THE THING IT CONTROLS: a control is present only when it does something,
-    // and a "follow" button over a hidden table would offer to reposition something not on screen.
-    it('takes the reattach control away with the table it belongs to', async () => {
+    // Disabling the toggle when the table is hidden makes clear following does not apply while collapsed.
+    it('disables the follow toggle while the table it belongs to is closed, and restores it on reopen', async () => {
       await settled(view, BIG)
       await toNewest('tm')
       const toggle = document.querySelector(
@@ -1263,13 +1268,20 @@ describe('the app, end to end', () => {
 
       table().scrollTop = 0
       table().dispatchEvent(new Event('scroll'))
-      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('false')
+      expect(reattach.title).toBe('follow current rule')
 
       toggle.click()
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(true)
+      expect(reattach.getAttribute('aria-pressed')).toBe('false')
+      expect(reattach.title).toBe('open the panel to follow')
       toggle.click()
       // Reopening restores it, because hiding the table is not a decision to start following again.
-      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('false')
+      expect(reattach.title).toBe('follow current rule')
     })
 
     // A HIDE MUST NOT POISON THE ECHO EXPECTATION. A draw while hidden would read `clientHeight` 0, so
@@ -1287,7 +1299,8 @@ describe('the app, end to end', () => {
         '[data-leaf="tm-0"] [data-panel="rules"] .panel-toggle',
       ) as HTMLButtonElement
       const reattach = document.querySelector('[data-leaf="tm-0"] .table-reattach') as HTMLButtonElement
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
 
       // The poisoned value, computed the way a draw while hidden would compute it rather than hardcoded.
       const poisoned = table().scrollTop + Math.floor(table().clientHeight / 2)
@@ -1296,7 +1309,8 @@ describe('the app, end to end', () => {
 
       table().scrollTop = poisoned
       table().dispatchEvent(new Event('scroll'))
-      expect(reattach.hidden).toBe(false)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('false')
     })
 
     // THE SCROLL RANGE MUST SURVIVE A COMPILE THAT HAPPENS WHILE THE TABLE IS CLOSED, and this is a
@@ -1320,7 +1334,8 @@ describe('the app, end to end', () => {
       // The echo lands a frame or two after the reopen write, so give it time to do its damage.
       await new Promise((r) => setTimeout(r, 150))
       expect(document.querySelector('[data-leaf="tm-0"] .state-row.is-current')).not.toBeNull()
-      expect(reattach.hidden).toBe(true)
+      expect(reattach.disabled).toBe(false)
+      expect(reattach.getAttribute('aria-pressed')).toBe('true')
     })
 
     it('hides and shows the table without losing the play head', async () => {
@@ -1348,6 +1363,12 @@ describe('the app, end to end', () => {
       // fails for a missing table rather than for a missing app.
       expect(document.querySelector('[data-leaf="tm-0"] .state-table')).not.toBeNull()
       expect(paneText('lambda')).not.toBe('')
+      for (const sel of ['.table-reattach', '.diagram-reattach']) {
+        const follow = document.querySelector(`[data-leaf="tm-0"] ${sel}`) as HTMLButtonElement
+        expect(follow.disabled).toBe(true)
+        expect(follow.getAttribute('aria-pressed')).toBe('false')
+        expect(follow.title).toBe('nothing to follow')
+      }
     })
 
     // The toggle must not disturb the table's own state either — a reopen that lost the highlight

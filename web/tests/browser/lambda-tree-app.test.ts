@@ -130,7 +130,10 @@ describe('the λ view draws the tree for the step it shows', () => {
    * round every word, the two would box the whole term. Its scrolls stop the view following, so it follows again.
    */
   it('marks a linked root at step 0 with a bar piece on each drawn row, every fold open, and boxes no word', async () => {
-    onTestFinished(() => document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .term-reattach')?.click())
+    onTestFinished(() => {
+      const btn = document.querySelector<HTMLButtonElement>('[data-leaf="lambda-0"] .term-reattach')
+      if (btn !== null && !btn.disabled && btn.getAttribute('aria-pressed') === 'false') btn.click()
+    })
     await settled(sumTo)
     await until(() => lambdaTerm()?.dataset.step === '0' && lambdaTerm()?.dataset.stale === undefined, 'step 0')
     const term = lambdaTerm() as HTMLElement

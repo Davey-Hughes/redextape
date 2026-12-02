@@ -63,7 +63,9 @@ async function rowsShowing(pc: string): Promise<Map<number, number>> {
 /** Put the CLIF listing back on the instruction about to run, where a case before scrolled it away. */
 async function follow(): Promise<void> {
   const reattach = clif().querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .table-reattach')
-  if (reattach !== null && !reattach.hidden) await userEvent.click(reattach)
+  if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') {
+    await userEvent.click(reattach)
+  }
 }
 
 beforeAll(async () => {

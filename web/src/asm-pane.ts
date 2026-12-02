@@ -195,6 +195,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         on.panel?.('listing', open)
       },
       onDrawn: () => this.#syncNoticeHidden(),
+      followDisabled: () => (this.#nonExecutable() ? 'arm64 disassembly does not step' : null),
     })
 
     // Syntax choice sits on the listing panel header (matching TM's diagram panel header switches) and disables on

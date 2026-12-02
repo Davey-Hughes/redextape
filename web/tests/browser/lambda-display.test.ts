@@ -75,7 +75,7 @@ describe('a λ view’s display settings', () => {
     expect(el.querySelector('.view-menu-group[aria-label="variables"]')).not.toBeNull()
     expect(el.querySelector('button.reset-folds')).not.toBeNull()
     const actions = [...(el.querySelector('.view-actions')?.children ?? [])].map((c) => c.className)
-    expect(actions).toEqual(['term-reattach', 'view-more', 'view-menu'])
+    expect(actions).toEqual(['follow-toggle term-reattach', 'view-more', 'view-menu'])
   })
 
   /**
