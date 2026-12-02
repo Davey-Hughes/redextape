@@ -1,6 +1,6 @@
 /**
  * The LLVM view as data (LLVM IR view design §5): the module's lines as the view's listing takes them, the lines of an
- * rxm pc and the block following keeps in view, and what the view says while it has no lines. Pure, as `mc-view.ts`
+ * rxm pc and the block following keeps in view, and what the view says while it has no lines. Pure, as `clif-view.ts`
  * is, so a node test reads every row the view marks and every word it draws, over every example's module.
  */
 import type { Labels } from './label-rows'

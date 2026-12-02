@@ -1,17 +1,14 @@
 /**
- * The clif view's machine code panel as data (machine code panel design §4): its rows as the panel's listing takes
- * them, what each row says, and what the panel says while it has no rows. Pure, as `clif-view.ts` is, so a node test
- * reads every word the panel draws.
+ * The `asm` view's emitted machine-code listing as data: its rows as the view's listing panel takes them and what each
+ * instruction row and function header says. Pure, as `clif-view.ts` is, so a node test reads every row the panel
+ * draws.
  */
 import { pcColumn } from './clif-view'
 import type { Labels } from './label-rows'
-import type { McAnswer } from './machine-code'
-import type { ClifCompiled, ClifLoad, Listing, McTarget } from './protocol'
 import type { McListing, McRow } from './types'
-import type { ClifDisplay } from './workspace'
 
 /** An x86-64 syntax: the one Cranelift prints, or Intel's. */
-export type McSyntax = NonNullable<ClifDisplay['syntax']>
+export type McSyntax = 'att' | 'intel'
 
 /** The rows of an `McListing` as `ListingPanel` takes them, and the maps between its rows and the rxm pcs. */
 export type McRows = {
@@ -78,56 +75,4 @@ export function mcLine(r: McRow, syntax: McSyntax, bytes: boolean): McLine {
 export function mcFunctionLine(code: McListing, function_: number): string {
   const f = code.functions[function_]
   return f === undefined ? '' : `${f.name} ${f.label}  ${f.size} ${f.size === 1 ? 'byte' : 'bytes'}`
-}
-
-/**
- * What the panel's header says beside its name: the target, and the listing the code is compiled from in the words of
- * the view's own choice, so the header and the choice name one level one way.
- */
-export function mcTitle(target: McTarget, listing: Listing): string {
-  return `${target} · ${listing === 'optimised' ? 'optimised' : 'as built'}`
-}
-
-/** The panel's own copy: what it says while it has no rows. */
-export const MC_COPY = {
-  loading: 'Loading machine code…',
-  building: 'Building machine code…',
-  failed: 'machine code could not be loaded.',
-  retry: 'Retry',
-  /** The Retry's name and tooltip, apart from the clif notice's Retry beside it (`CLIF_COPY.retryName`'s reasons). */
-  retryName: 'Retry loading machine code',
-  declined: (why: string): string => `No machine code for this program: ${why}`,
-  trapped: 'machine code could not be built: the package stopped with an error.',
-} as const
-
-export type McNotice =
-  | { readonly kind: 'loading' }
-  | { readonly kind: 'building' }
-  | { readonly kind: 'failed' }
-  | { readonly kind: 'declined'; readonly text: string }
-  | { readonly kind: 'trapped' }
-
-/**
- * What the panel says instead of its rows, or `null` when it shows them or says nothing.
- *
- * **WHERE THE VIEW HAS NO LISTING, THE PANEL SAYS WHAT THE LISTING SAYS** (design §4, *When there is none*), from the
- * `program` and `reason` `clifNotice` reads: a decline in the decline's words, and nothing where the leg cannot run,
- * whose reason the step bar gives; while the listing is still to come, its own load. **WITH A LISTING, THE ANSWER
- * COMES FIRST**, as the listing's does; while there is none, a failed load says so, a package not yet in says it loads,
- * and one in says the code is being built.
- */
-export function mcNotice(
-  load: ClifLoad,
-  answer: McAnswer | null,
-  program: ClifCompiled | null,
-  reason: string,
-): McNotice | null {
-  if (program !== null && 'error' in program) return { kind: 'declined', text: program.error }
-  if (program === null && reason !== '') return null
-  if (program !== null && answer !== null) {
-    if ('code' in answer) return null
-    return 'declined' in answer ? { kind: 'declined', text: answer.declined } : { kind: 'trapped' }
-  }
-  if (load === 'failed') return { kind: 'failed' }
-  return load === 'ready' ? { kind: 'building' } : { kind: 'loading' }
 }

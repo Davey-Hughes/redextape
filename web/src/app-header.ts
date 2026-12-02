@@ -333,9 +333,7 @@ export const KIND_GLOSS: Readonly<Record<PaneKind, string | null>> = {
   rxm: "redextape's register machine: the IR between the source and the Turing machine",
   lambda: null,
   tm: null,
-  clif:
-    "Cranelift's IR: what the native backends build from the rxm program. Its machine code panel shows the x86-64 or" +
-    ' arm64 code Cranelift makes from it',
+  clif: "Cranelift's IR: what the native backends build from the rxm program",
   asm: 'the emitted machine code, stepped one CPU instruction at a time',
 }
 

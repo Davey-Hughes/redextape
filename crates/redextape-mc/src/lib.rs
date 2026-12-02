@@ -1,5 +1,5 @@
-//! The clif view's machine code: the code Cranelift makes from a program on one target, as
-//! `redextape_native::machine_code` compiles it, turned into rows for a view to list. Each instruction row
+//! The `asm` view's machine code: the code Cranelift makes from a program on one target, as
+//! `redextape_native::machine_code` compiles it, turned into rows for the view to list. Each instruction row
 //! carries its offset, its bytes, the rxm pc its source range names and, where a relocation falls in
 //! it, the function the call or address is filled in with when the code is linked.
 //!

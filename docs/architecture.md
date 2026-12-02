@@ -136,8 +136,9 @@ and arm64 by `yaxpeax-arm`. Each target is a feature.
 
 **`redextape-mc-wasm`** is the fourteenth: that crate's `#[wasm_bindgen]` surface, built twice, into `pkg-mc-x86-64/`
 and `pkg-mc-arm64/`, so that each target is a download of its own. Both export `machineCode` (taking what
-`Session::clifInput` writes and a listing's name to return the rows) and `target`; `pkg-mc-x86-64/` also
-exports `machineCodeExecutable` and `NativeRuntime` for the `asm` view's Blink-backed x86-64 stepper.
+`Session::clifInput` writes and a listing's name to return the rows, which the `asm` view uses for `arm64` linked
+disassembly) and `target`; `pkg-mc-x86-64/` also exports `machineCodeExecutable` and `NativeRuntime` for the `asm`
+view's Blink-backed x86-64 stepper.
 
 **`redextape-llvm`** is the fifteenth: a program's LLVM IR as lines, with no `#[wasm_bindgen]` of its own. The lines are
 what `redextape-native`'s `llvm_text` writes under its `ll` feature: the module the LLVM backend builds before any pass,
