@@ -176,9 +176,9 @@ export class RxmPane extends MachineViewChrome {
   #draw(): void {
     const frame = this.#frame
     const program = this.#program
-    // ONCE THE RUN HAS ENDED `next` IS NULL, and the listing follows `pc`, unmarked, so the end shows where the run
-    // stopped and calls nothing next. A fetch past the end of the program leaves `pc` on a row the listing does not
-    // have (`RxmCursor::pc`), so that end follows nothing.
+    // ONCE THE RUN HAS ENDED `next` IS NULL, a fault's end too (`RecordLeg.endFrame`), and the listing follows `pc`,
+    // unmarked, so the end shows where the run stopped and calls nothing next. A fetch past the end of the program
+    // leaves `pc` on a row the listing does not have (`RxmCursor::pc`), so that end follows nothing.
     this.#listing.show(frame?.next ?? null, frame?.step ?? null, {
       follow: frame === null ? null : (frame.next ?? frame.pc),
     })

@@ -41,7 +41,7 @@ export class History<T> {
   #stepOwed = false
   /** How far the worker records past a head it was told of before it pauses: its high mark (`#movedOn`). */
   readonly #ahead: number
-  /** The largest frame pushed since the ring was last emptied. */
+  /** The largest frame pushed, or put in the newest frame's place, since the ring was last emptied. */
   #largest = 0
 
   constructor(budgetBytes: number, aheadBytes = 0) {
@@ -106,6 +106,21 @@ export class History<T> {
     else if (this.#stepOwed && onNewest) this.#head += 1
     this.#stepOwed = false
     this.#evict(0)
+  }
+
+  /**
+   * Put `frame`, a `frames` reply's `endFrame` (`FramesReply`), in the newest frame's place: **NO STEP, SO THE HEAD,
+   * THE STEPS AND A STEP OWED ARE AS THEY WERE**, and a head on the newest frame now stands on `frame`. An empty ring
+   * has no newest frame, and takes none. **IT EVICTS NOTHING**: a push evicts to the bytes before the newest frame,
+   * which this keeps, and the ring's bytes count `frame`'s, so the next push evicts against what the ring holds.
+   */
+  replaceNewest(frame: T, bytes: number): void {
+    if (this.length === 0) return
+    const last = this.#frames.length - 1
+    this.#frames[last] = frame
+    this.#bytes += bytes - (this.#sizes[last] ?? 0)
+    this.#sizes[last] = bytes
+    this.#largest = Math.max(this.#largest, bytes)
   }
 
   /**

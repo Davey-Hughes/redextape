@@ -49467,3 +49467,136 @@ name where each comes from. THE FINAL REBASE's rows, the last of them, read its 
 | three; two files in `web/tests` | the fixes after `ff9d896`; what they change | `git rev-list --count ff9d896..76809d1`; `git diff --name-only ff9d896 76809d1` |
 | 1.100.1, 1.100.0 | the Rust CI takes, and the gate's | `grep -o "CI takes stable 1.100.1; local 1.100.0" $R/sdd-pr-b/progress.md` |
 | 36 | the step-cap diagnosis's group runs, in which main's `mc-panel-layout` case failed once | `grep -o "it failed once in these 36 group runs" $R/sdd-pr-b/diag-step-cap-firefox.md` |
+
+#### A RUN THAT ENDS IN AN RXM FAULT, OR IN A CLIF TRAP OR BROKEN RUN, ENDS ON A FRAME THAT MARKS NOTHING "RUNS NEXT", AND THE HELP PAGE SAYS NOTHING RUNS NEXT AT THE END OF A RUN THAT HALTS OR FAULTS (2026-12-02, #240, branch `rxm-fault-end-mark` on `9c4da7e`, `9c4da7e..e85f8d0`, 14 commits, two of them this entry's, plus two updates of this entry)
+
+The first item of #214's *What this did not close*: a run whose rxm leg faults ended with its faulting row marked "runs
+next", though nothing runs after a fault. In the faulting program of `rxm-fault-end.test.ts` and `rxm-app.test.ts`,
+`bad(cons(1, nil))` takes the `tail` of an empty list at pc52, and at step 437 of 437 the rxm view marked pc52's row.
+rxm counts no step for an instruction that faults and leaves `pc` on it, so the leg's newest frame was the one read
+after the step before, which still names pc52 as the next to run; the status the failed step sets reached no frame. A
+clif run that traps or breaks ends the same way.
+
+##### WHAT THE BRANCH DOES
+
+- **The worker reads the end's own frame** (`streams.ts`, `session-worker.ts`). `RecordLeg` gains an optional
+  `endFrame`, which the rxm and clif legs give, each reading its machine's state at its view's window. When a chunk ends
+  its leg as `ended`, the engine reads that frame and posts it on the chunk's `frames` reply as `endFrame`. No other end
+  reads one, so a run stopped at a cap posts none. The λ, TM and asm legs leave `endFrame` out and post as before: the
+  asm adapter counts a fault as a step of its own (`AsmSession.step`), so its last frame already has nothing next.
+- **The page puts it in the newest frame's place** (`replies.ts`, `history.ts`). `History.replaceNewest` takes no step:
+  the head, the steps and a step owed stay as they were, the ring's bytes count the new frame's, it evicts nothing, and
+  an empty ring takes none. So the run's last step reaches the page once. The faulting program's rxm leg records 437
+  steps in 438 frames, and at step 437 of 437 no row is marked next and pc52's row is in view.
+- **The help page** says: "At the end of a run that halts or faults, where nothing runs next, the rxm, clif and asm
+  listings and the state diagram's program level show the row the run stopped on."
+- **`result-stopped.test.ts`'s cut-short fixture** leaves the real chunk's `endFrame` out of the message it cuts. The
+  worker sends an end frame only on the chunk that ends the run, and the cut's frames stop mid-run, so a cut that kept
+  it would put the end's frame, with nothing next, at a mid-run step.
+- **Doc comments** on `FramesReply`, `RecordLeg.endFrame` and `History.replaceNewest`, and the rxm and clif panes'
+  end-of-run comments, say what the end frame is and where it lands.
+
+##### DECISIONS
+
+- **The end frame replaces the newest frame and adds no step**, so no step reaches the page twice and the end draws no
+  mark of its own. A step back from the end reaches step 436, whose frame has pc51 next: ◀ from the end marks pc51, and
+  pc52 is marked "runs next" at no step.
+- **The end frame is the machine as the fault left it, so its `wrote` is empty**: an instruction a fault refused wrote
+  nothing (`RxmCursor::wrote`'s doc). At a faulted rxm run's end no register is marked changed, and r2, which pc51 wrote
+  in step 437, is marked changed at no step, as the end frame takes step 437's frame's place. No test pins this; a node
+  probe of the faulting program read step 437's frame with `wrote` r2 and the end frame with none, the two differing
+  there and in `next` alone.
+- **Opt-in per leg**, rxm and clif: a leg whose every end completes a step needs no end frame.
+- **The help sentence names only runs that halt or fault.** At a stack, heap or memory cap's end, which no raise
+  resumes, the rxm and clif views still mark the instruction the cap refused "runs next": `RxmState::next`'s doc in
+  `viewmodel.rs` says it answers `Some` there, and why, and clif's `state.rs` answers `Some` for every capped run. The
+  asm view hides its mark at a terminal stop (`asm-pane.ts`). The branch changes none of that.
+
+##### THE TESTS
+
+- **`rxm-fault-end.test.ts`**, new, in node on the real `pkg/` with the faulting program. Its first case pins the
+  premise: the frame read after the failed step has the step and `pc` of the one before it, and only it has nothing
+  next. Its second records the rxm leg through `Streams`, with the worker's leg written out again, and pushes each post
+  into a `History` as the page's `frames` arm does: 438 frames, the newest at step 437 with nothing next at pc52, and
+  pc51 next one step back.
+- **`streams.test.ts`**: *Streams, the end's own frame*, 7 cases on a fake cursor that can fault: the end frame where
+  the end closes the chunk that took the step before it, after a first fill closed at its window, after chunks closed at
+  the high mark and at `RECORD_CHUNK` steps, right after step 0 and after a rewind, and none for a step cap or a leg
+  with no end frame.
+- **`history.test.ts`**: 6 cases of `replaceNewest`, among them an empty ring that takes no frame and none of its bytes,
+  and a frame put in the newest's place counting toward the ring's largest frame.
+- **`replies.test.ts`**: the page's replace for rxm, in the chunk that took its step and in a later chunk with no
+  frames, and for a clif leg held for its listing, with a stand-in frame.
+- **`app-header.test.ts`**: the help's sentence.
+- **`rxm-app.test.ts`**, in Chromium: *an rxm run that faults* goes to the end with ⏭, step 437 of 437, finds no row
+  marked next and pc52's row in view, then ◀ to step 436 and finds pc51 marked. That last check reads step 436's frame,
+  which the end frame does not replace: it holds the pc51 decision, not the replace.
+
+##### THE SABOTAGES
+
+Each at `e85f8d0`, on a saved copy of the file it breaks, put back from the copy and compared with `cmp`, with
+`git status --short` empty after each. The first five ran against the five node test files above, whose 157 tests pass
+unbroken; the sixth ran `rxm-app.test.ts` in Chromium, and leaves the rxm leg posting as `main`'s does.
+
+| Sabotage | What failed |
+|---|---|
+| the engine reads no end frame (`streams.ts`) | 7: the six end-frame cases of *Streams, the end's own frame*, and `rxm-fault-end.test.ts`'s recorded leg |
+| the page drops the replace (`replies.ts`) | 3: `replies.test.ts`'s two rxm cases and its held clif case |
+| `replaceNewest` without its empty-ring guard | 1: *takes no frame into an empty ring, and none of its bytes* |
+| `replaceNewest` without its `#largest` update | 1: *counts the frame put in toward the largest frame, which a forward move's slack keeps* |
+| the help sentence as `main` has it | 1: `app-header.test.ts`'s *says what the rxm, CLIF and asm views are where it names the views* |
+| the worker's rxm leg without `endFrame` | 1 of 13: *an rxm run that faults*, at its first check: at step 437 of 437, pc52's row, `tail r1, r2`, has the class `is-next` and the mark "runs next" |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Cap ends.** Whether the rxm and clif views should hide the "runs next" mark at a stack, heap or memory cap's end, as
+  the asm view does, is open; meanwhile the help sentence names only runs that halt or fault.
+- **rxm and asm count a fault's end apart.** The asm adapter counts the fault as a step of its own; rxm counts none, so
+  its end frame takes the place of the frame of the step before, ◀ from the end marks pc51, and pc52 is marked "runs
+  next" at no step in the rxm view.
+- **No compiled program reaches a clif trap**, by the code: the lowering (`translate_subroutine`) emits none of the
+  instructions that trap in Cranelift's interpreter (division, memory access, the `trap` forms, float-to-integer
+  conversion), the optimiser adds a trap only where there was one, and a call takes its callee's own count of words
+  (`param_count`). Whether a compiled program can break the stepper was not established. So no test drives a clif trap
+  or broken end through the worker, none was driven in the app, and the page's replace for a clif leg is tested with a
+  stand-in frame.
+- **Not tried in the app:** a share link that lands on a faulting run's end, and ↺ after a fault.
+- **Not run:** the Firefox tier, which CI does not run; `cargo llvm-cov`, as the branch changes no crate file; the
+  docker image; CI.
+
+##### VERIFICATION
+
+**At `e85f8d0`, on `main` `9c4da7e`**, under Node 26, the browser and heavy runs under the shared locks:
+`pnpm run test:coverage` under a 16G cap, with `VITEST_MAX_WORKERS=10` as `ci.yml`'s `web` job sets it and `CI` unset,
+so no browser test is retried, exit 0, 346 files, 4274 tests passed and 2 expected to fail, statements 98.21%, branches
+92.95%, functions 98.51% and lines 99.45%; `pnpm exec vitest run --project node`, 99 files, 2152 tests passed;
+`pnpm run typecheck` and `pnpm run build:app`, exit 0; `biome ci --error-on-warnings`, 526 files;
+`scripts/check-all.sh --no-browser`, exit 0, 76 `==>` lines with the LLVM tier on, its 15 nextest runs 5650 passed and
+101 skipped; `scripts/check-all.sh --browser-only`, exit 0, `wasm-pack test` 40 passed; `scripts/check-slow.sh`, exit 0;
+`check-comments.mjs`, its self-test's 225 cases, and `--base 9c4da7e`, 22 areas within budget and no history and no
+grown block in 15 changed files; every hygiene scan and licence check `ci.yml` runs, each with its self-test, and
+`ci-docs-only.sh --self-test`, exit 0; `node --test scripts/forge-commit-message.test.mjs`, 29 of 29; and the six
+sabotages above. The Firefox tier did not run. The pre-commit hook passed on this entry's commit.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, at `e85f8d0`,
+the test runs under the shared locks.
+
+| Value | What | Produced by |
+|---|---|---|
+| `9c4da7e`, #238; `e85f8d0`, 14, 2; #240 | `main` the branch is on, and its PR; the last code commit, the commits from that `main` to it, and those of them on this entry; the branch's own PR | `git rev-parse --short 9c4da7e; git log -1 --format=%s 9c4da7e \| grep -o '(#[0-9]*)$'; git rev-parse --short e85f8d0; git rev-list --count 9c4da7e..e85f8d0; git rev-list --count 9c4da7e..e85f8d0 -- docs/`; the forge's open pull request whose head branch is `rxm-fault-end-mark` |
+| #214; 437 of 437, pc52 | the PR whose entry left the faulted run's mark open; the step and row that entry names | `git log -1 --format=%s e77cd3a \| grep -o '(#[0-9]*)$'; grep -n 'A faulted rxm run still marks its faulting row "runs next" at its end' docs/superpowers/plans/2026-07-19-redextape-roadmap.md; grep -n "437 of 437, pc52's row" docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 437; 438; pc52; pc51 | the faulting run's rxm steps; the frames the page's ring holds for them; the row that faults; the row before it | `(cd web && pnpm exec vitest run --project node --reporter=verbose tests/node/rxm-fault-end.test.ts) 2>&1 \| grep 'rxm leg:'; grep -n 'const FAULT_PC = \|FAULT_PC - 1' web/tests/node/rxm-fault-end.test.ts` |
+| r2; `next`, `wrote` | the register step 437 wrote; the fields in which step 437's frame and the end frame differ | in node on `pkg/`: `compile` the faulting program under `unary`, call `stepRxm()` until it returns false, and compare `rxmState` read before and after its last call |
+| step 437 of 437, step 436 | the browser case's end and its step back | `grep -n "startsWith('step 43[67] of 437')" web/tests/browser/rxm-app.test.ts` |
+| 7; 6 | the cases the branch adds to `streams.test.ts`, and to `history.test.ts` | `for f in streams history; do git diff 9c4da7e e85f8d0 -- web/tests/node/$f.test.ts \| grep -cE '^\+ *it\('; done` |
+| 157; 7, 3, 1, 1, 1 | the five node files' tests, unbroken; the tests each sabotage failed | `(cd web && pnpm exec vitest run --project node tests/node/{streams,history,replies,rxm-fault-end,app-header}.test.ts) 2>&1 \| grep 'Tests  '`, unbroken and with each sabotage in place |
+| 13 | `rxm-app.test.ts`'s cases in Chromium | `(cd web && pnpm exec vitest run --project browser tests/browser/rxm-app.test.ts) 2>&1 \| grep 'Tests  '`, with the sabotage in place |
+| 346; 4274 and 2; 98.21%, 92.95%, 98.51%, 99.45% | the Chromium and node tiers' files; tests passed and expected to fail; statements, branches, functions and lines | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'` |
+| 99; 2152 | the node tier's files; its tests passed | `(cd web && pnpm exec vitest run --project node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 526 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 76; 15, 5650, 101; 40 | `check-all.sh --no-browser`'s `==>` lines; its nextest runs, tests passed and skipped; `--browser-only`'s `wasm-pack test` tests passed | `scripts/check-all.sh --no-browser >\| L 2>&1; grep -c '^==> ' L; grep -E '^ +Summary' L \| sed -E 's/.* ([0-9]+) passed.* ([0-9]+) skipped.*/\1 \2/' \| awk '{r++; p+=$1; s+=$2} END {print r, p, s}'; scripts/check-all.sh --browser-only 2>&1 \| grep 'test result: ok. [1-9]'` |
+| 225; 22; 15 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base 9c4da7e 2>&1 \| tail -2` |
+| 29 | the commit-message script's tests | `node --test scripts/forge-commit-message.test.mjs 2>&1 \| grep '^ℹ pass'` |
+| 0 | `ci.yml`'s lines that name Firefox | `grep -ci firefox .forgejo/workflows/ci.yml` |
+| 0 | the crate files the branch changes | `git diff --name-only 9c4da7e e85f8d0 -- crates \| wc -l` |
+| 26 | Node's major version here | `node --version` |

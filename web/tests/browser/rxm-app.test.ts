@@ -23,6 +23,14 @@ const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
  * first fill ends first, so the rxm leg is the one this waits on.
  */
 const UPTO = 'fn upto(n) { if n == 0 { nil } else { cons(n, upto(n - 1)) } } upto(600)'
+/** 437 instructions, then pc52's `tail r1, r2` in `bad`, which faults on an empty list after pc51's and is no step. */
+const FAULTING = [
+  'fn upto(n) { if n == 0 { nil } else { cons(n, upto(n - 1)) } }',
+  'fn len(xs) { if is_empty(xs) { 0 } else { 1 + len(tail(xs)) } }',
+  'fn sum(xs) { if is_empty(xs) { 0 } else { head(xs) + sum(tail(xs)) } }',
+  'fn bad(xs) { head(tail(tail(xs))) }',
+  'let a = upto(10); sum(a) + len(a) + bad(cons(1, nil))',
+].join('\n')
 
 let view: EditorView
 
@@ -193,5 +201,32 @@ describe('an rxm run past its first fill', () => {
       () => toEnd.getAttribute('aria-label') === 'to the end' && !stepOf('rxm-0').includes('…'),
       'the rxm run to end',
     )
+  })
+})
+
+/**
+ * **A RUN THAT FAULTS ENDS WITH NOTHING MARKED TO RUN NEXT.** The faulting instruction never completes, so the end
+ * stands on the step before it with the machine as the fault left it: its row in view and unmarked, as a halt's is,
+ * and the step before the end marks pc51, the instruction that ran last.
+ */
+describe('an rxm run that faults', () => {
+  const inView = (pc: number): boolean => {
+    const row = rows().find((r) => rowText(r).startsWith(`pc${pc}`))
+    if (row === undefined) return false
+    const r = row.getBoundingClientRect()
+    const box = listing().getBoundingClientRect()
+    return r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5
+  }
+
+  it('marks no row at its end, with the faulting row in view, and ◀ marks the row before it', async () => {
+    await compile(view, FAULTING)
+    await until(() => stepOf('rxm-0').startsWith('step 0 of 437'), 'the rxm leg to record its 437 instructions')
+    await pressToEnd(paneByLeaf('rxm-0'))
+    await until(() => stepOf('rxm-0').startsWith('step 437 of 437'), 'the rxm view to reach its end')
+    expect(listing().querySelector('.rxm-row.is-next')).toBeNull()
+    expect(inView(52), 'the faulting row in view').toBe(true)
+    control('◀')?.click()
+    await until(() => stepOf('rxm-0').startsWith('step 436 of 437'), 'one step back')
+    expect(listing().querySelector('.rxm-row.is-next')?.textContent).toContain('pc51')
   })
 })

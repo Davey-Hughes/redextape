@@ -553,6 +553,110 @@ describe('History', () => {
     expect(h.current).toBe('y')
   })
 
+  /**
+   * **AN END'S OWN FRAME TAKES THE NEWEST FRAME'S PLACE AND IS NO STEP** (`FramesReply`'s `endFrame`): the steps, the
+   * length and a head behind it are as they were, and a head on the newest frame now shows it.
+   */
+  it('puts a frame in the newest frame’s place, at its step, leaving a head behind it where it was', () => {
+    h.push('a', 10)
+    h.push('b', 10)
+    h.push('c', 10)
+    h.replaceNewest('C', 10)
+    expect({ length: h.length, newest: h.newestStep, head: h.head, current: h.current }).toEqual({
+      length: 3,
+      newest: 2,
+      head: 0,
+      current: 'a',
+    })
+    h.seek(2)
+    expect({ current: h.current, previous: h.previous, step: h.currentStep }).toEqual({
+      current: 'C',
+      previous: 'b',
+      step: 2,
+    })
+  })
+
+  it('shows the frame put in the newest’s place to a head following there, which follows on from it', () => {
+    h.follow(true)
+    h.push('a', 10)
+    h.push('b', 10)
+    h.replaceNewest('B', 10)
+    expect({ head: h.head, current: h.current }).toEqual({ head: 1, current: 'B' })
+    h.push('c', 10)
+    expect(h.current).toBe('c')
+  })
+
+  it('keeps a step owed, which the next push still pays', () => {
+    h.push('a', 10)
+    h.push('b', 10)
+    h.seek(1)
+    h.awaitStep()
+    h.replaceNewest('B', 10)
+    expect({ owed: h.stepOwed, current: h.current }).toEqual({ owed: true, current: 'B' })
+    h.push('c', 10)
+    expect({ owed: h.stepOwed, current: h.current }).toEqual({ owed: false, current: 'c' })
+  })
+
+  /**
+   * The ring's bytes count the frame put in, not the one it replaced: four frames of 300 with the newest replaced by
+   * one of 10 hold 910 bytes before a fifth push, within the budget of 1,000, so that push evicts nothing, where the
+   * replaced frame's 300 would have made 1,200 and evicted the oldest.
+   */
+  it('charges the frame put in, not the one it replaced', () => {
+    h.follow(true)
+    for (let i = 0; i < 4; i++) h.push(`f${i}`, 300)
+    h.replaceNewest('end', 10)
+    h.push('g', 300)
+    expect({ length: h.length, oldest: h.oldestStep, evicted: h.evicted }).toEqual({
+      length: 5,
+      oldest: 0,
+      evicted: false,
+    })
+  })
+
+  /**
+   * **THE FRAME PUT IN COUNTS TOWARD THE LARGEST FRAME, AS A PUSHED ONE DOES**, so a forward move keeps the slack of
+   * every frame the ring has held (`#movedOn`). Fourteen frames of 100 behind a head at step 0, the newest replaced by
+   * one of 500, are 1,300 bytes before the newest: within the budget of 1,000 and a slack of 500, so a seek to the end
+   * evicts nothing, where a slack of the largest pushed frame, 100, would evict the two oldest.
+   */
+  it('counts the frame put in toward the largest frame, which a forward move’s slack keeps', () => {
+    for (let i = 0; i < 14; i++) h.push(`f${i}`, 100)
+    h.replaceNewest('end', 500)
+    h.seek(13)
+    expect({ length: h.length, oldest: h.oldestStep, evicted: h.evicted, current: h.current }).toEqual({
+      length: 14,
+      oldest: 0,
+      evicted: false,
+      current: 'end',
+    })
+  })
+
+  /**
+   * **AN EMPTY RING TAKES NEITHER THE FRAME NOR ITS BYTES**: after a frame of the whole budget offered to it, eleven
+   * frames of 100 followed by the head are 1,000 bytes before the newest, within the budget of 1,000, so the pushes
+   * evict nothing, where the frame's bytes counted would evict from the second push on.
+   */
+  it('takes no frame into an empty ring, and none of its bytes', () => {
+    h.replaceNewest('x', 1_000)
+    expect({ length: h.length, current: h.current }).toEqual({ length: 0, current: undefined })
+    h.follow(true)
+    for (let i = 0; i < 11; i++) h.push(`f${i}`, 100)
+    expect({
+      length: h.length,
+      oldest: h.oldestStep,
+      newest: h.newestStep,
+      evicted: h.evicted,
+      current: h.current,
+    }).toEqual({
+      length: 11,
+      oldest: 0,
+      newest: 10,
+      evicted: false,
+      current: 'f10',
+    })
+  })
+
   it('clear forgets that the head was following', () => {
     h.push('a', 10)
     h.push('b', 10)

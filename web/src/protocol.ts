@@ -705,9 +705,22 @@ export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly
 /**
  * One chunk of leg `L`'s recording. **ONE MEMBER PER LEG, EACH WITH ITS OWN LEG'S FRAMES**, so a reply narrowed by
  * `kind` passes to a function generic in its leg, which indexes `LEG_FRAME_BYTES` with `leg`, without a cast.
+ *
+ * **`endFrame` REPLACES THE LEG'S NEWEST FRAME, AFTER `frames` ARE PUSHED; IT IS NO STEP OF ITS OWN.** It comes only on
+ * an `ended` chunk of a leg whose cursor can end without a step (`RecordLeg.endFrame`): the machine as the end left it,
+ * at the newest frame's step, with nothing next. The frame it replaces may be this chunk's last, an earlier chunk's or
+ * the step-0 frame `compiled` carried, so a page that pushed it as a frame would show one step twice.
  */
 export type FramesReply<L extends Leg = Leg> = {
-  [K in L]: { kind: 'frames'; leg: K; gen: number; epoch: number; frames: LegFrame[K][]; done: RecordEnd | null }
+  [K in L]: {
+    kind: 'frames'
+    leg: K
+    gen: number
+    epoch: number
+    frames: LegFrame[K][]
+    done: RecordEnd | null
+    endFrame?: LegFrame[K]
+  }
 }[L]
 
 /**

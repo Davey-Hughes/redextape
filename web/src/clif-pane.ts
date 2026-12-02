@@ -260,8 +260,8 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     const shown = this.#shown
     const ordinal = (at: ClifAt | null) => (at === null || shown === null ? null : shown.rows.ordinalOf(at))
     const next = ordinal(frame?.next ?? null)
-    // ONCE THE RUN HAS ENDED `next` IS NULL AND `at` STANDS ON THE INSTRUCTION IT ENDED AT: the listing follows that,
-    // unmarked, so the end shows where the run stopped and calls nothing next.
+    // ONCE THE RUN HAS ENDED, A TRAP TOO (`RecordLeg.endFrame`), `next` IS NULL AND `at` STANDS ON THE INSTRUCTION IT
+    // ENDED AT: the listing follows that, unmarked, so the end shows where the run stopped and calls nothing next.
     const stood = frame === null ? null : ordinal(frame.next ?? frame.at)
     this.#listing.show(next, frame?.step ?? null, { follow: stood })
     this.#values.show(frame === null ? null : clifValues(frame, this.#result))

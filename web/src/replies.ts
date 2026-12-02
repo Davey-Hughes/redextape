@@ -251,10 +251,11 @@ export function createReplies(deps: {
   }
 
   /**
-   * One `frames` chunk applied to its session's leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`,
-   * its end and generation set, and a draw asked for as `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE
-   * LEG'S IS DROPPED WHOLE**: it is from a recording a rewind replaced, posted before the worker took the rewind, and
-   * the page emptied the ring for the rewound recording at the press.
+   * One `frames` chunk applied to its session's leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`, the
+   * newest replaced by its `endFrame` when it has one, its end and generation set, and a draw asked for as
+   * `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE LEG'S IS DROPPED WHOLE**: it is from a recording a
+   * rewind replaced, posted before the worker took the rewind, and the page emptied the ring for the rewound recording
+   * at the press.
    *
    * **AN END OF THE LEG ENDS `⏭`'S RUN AND ITS FOLLOWING** (`LegState.running`). A chunk of a run, its last
    * included, and a chunk that moves the ring's oldest step report the program's heads at once (`heads`): the worker
@@ -269,6 +270,7 @@ export function createReplies(deps: {
     const oldest = leg.hist.oldestStep
     const ran = leg.running
     for (const f of reply.frames) leg.hist.push(f, bytes(f))
+    if (reply.endFrame !== undefined) leg.hist.replaceNewest(reply.endFrame, bytes(reply.endFrame))
     leg.done = reply.done
     if (leg.running && reply.done !== null) {
       leg.running = false

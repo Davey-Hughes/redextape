@@ -66,8 +66,9 @@ describe('the help page', () => {
         " counts loop iterations, as the compiled program's does, not instructions. The asm view shows the emitted" +
         ' machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine' +
         ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At the end' +
-        " of a run, the rxm, clif and asm listings and the state diagram's program level" +
-        ' show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or a line cut' +
+        " of a run that halts or faults, where nothing runs next, the rxm, clif and asm listings and the state diagram's" +
+        ' program level show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or' +
+        ' a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
         ' has needed, so a register is cut only where its panel is narrower than the value with its name, and the' +
         " clif view gives its values the room of a 20-digit value from the run's first step, so a longer value" +

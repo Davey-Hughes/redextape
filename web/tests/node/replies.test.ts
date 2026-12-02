@@ -366,6 +366,26 @@ describe('a CLIF leg held for a listing chosen', () => {
     expect(drawn).toBe(1)
   })
 
+  /**
+   * **A HELD LEG'S FIRST CHUNK MAY END IT, WITH AN END FRAME** (`FramesReply`'s `endFrame`): the ring is emptied of the
+   * recording it replaces, the chunk's frame pushed, and the end frame put in its place, so the ring holds the end
+   * alone, at the chunk's step.
+   */
+  it('puts a first chunk’s end frame in the place of that chunk’s own frame', () => {
+    const { entry, clif } = held()
+    const { replies } = driver(entry)
+    const end: ClifState = { ...FACT_95, next: null }
+    replies.onReply(SOURCE, listing(clif.epoch))
+    replies.onReply(SOURCE, { ...chunk(clif.epoch), done: 'ended', endFrame: end } as RunReply)
+    expect({ length: clif.hist.length, newest: clif.hist.newestStep, done: clif.done }).toEqual({
+      length: 1,
+      newest: 0,
+      done: 'ended',
+    })
+    expect(clif.hist.current).toBe(end)
+    expect(clif.clifHold).toBeUndefined()
+  })
+
   it('drops a first chunk no listing came for, and stays held', () => {
     const { entry, clif } = held()
     const { replies } = driver(entry)
@@ -652,6 +672,31 @@ describe('a recording chunk redraws once per frame', () => {
     expect(h.leg().done).toBe('ended')
     expect(h.drawn()).toBe(1)
     expect(h.q.pending.length).toBe(0)
+  })
+
+  /**
+   * **AN END'S OWN FRAME TAKES THE NEWEST FRAME'S PLACE, AFTER THE CHUNK'S FRAMES** (`FramesReply`'s `endFrame`),
+   * whether that frame came in the same chunk or an earlier one, and adds no step: an rxm fault counts none.
+   */
+  it.each([
+    ['in the chunk that took its step', true],
+    ['in a later chunk with no frames', false],
+  ])('rxm: an end frame replaces the newest frame, %s', (_, inChunk) => {
+    const h = harness('rxm')
+    const before = chunk('rxm', 0, inChunk ? 'ended' : null)
+    const end = frameOf({ step: 1, pc: 7, next: null })
+    h.send({ ...before.reply, ...(inChunk ? { endFrame: end } : {}) } as FramesReply)
+    if (!inChunk) h.send({ kind: 'frames', leg: 'rxm', gen: 1, epoch: 0, frames: [], done: 'ended', endFrame: end })
+
+    const { hist } = h.leg()
+    expect({ length: hist.length, newest: hist.newestStep, done: h.leg().done }).toEqual({
+      length: 2,
+      newest: 1,
+      done: 'ended',
+    })
+    expect(hist.current).toBe(before.frames[0])
+    hist.seek(1)
+    expect(hist.current).toBe(end)
   })
 
   /**

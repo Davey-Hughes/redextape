@@ -43,6 +43,13 @@ type Cursor = {
   raises: number
   readonly throwAt: number | null
   readonly size: number
+  /**
+   * Whether the run ends as an rxm fault does: the step that fails at its end counts none and moves nothing, but the
+   * cursor's frame says from then on that nothing runs next, and the leg reads that frame at its end (`endFrame`).
+   */
+  readonly faults: boolean
+  /** Set by the step that fails at the run's end, as a cursor's status is. */
+  over: boolean
 }
 
 const cursor = (length: number, over: Partial<Cursor> = {}): Cursor => ({
@@ -54,6 +61,8 @@ const cursor = (length: number, over: Partial<Cursor> = {}): Cursor => ({
   raises: 0,
   throwAt: null,
   size: FRAME,
+  faults: false,
+  over: false,
   ...over,
 })
 
@@ -104,10 +113,11 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
       leg,
       handle: (gen) => (gen === live.gen ? c : null),
       available: () => cursors[leg] !== undefined,
-      frame: (x) => ({ step: x.at }) as unknown as LegFrame[K],
+      frame: (x) => ({ step: x.at, next: x.over ? null : x.at }) as unknown as LegFrame[K],
       bytes: () => c.size,
       step: (x) => {
         if (x.at === x.throwAt) throw new Error(`${leg} threw at step ${x.at}`)
+        if (x.at >= x.length) x.over = true
         if (x.at >= Math.min(x.length, x.cap)) return false
         x.at += 1
         return true
@@ -120,7 +130,11 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
       rewind: (x) => {
         events.push(`rewind ${leg} from ${x.at}`)
         x.at = 0
+        x.over = false
       },
+      ...(c.faults
+        ? { endFrame: (x: Cursor) => ({ step: x.at, next: x.over ? null : x.at }) as unknown as LegFrame[K] }
+        : {}),
       ...(leg === 'lambda'
         ? { forget: (_: Cursor, step: number) => forgets.push({ step, posted: posts.length }) }
         : {}),
@@ -165,6 +179,32 @@ function harness(cursors: Partial<Record<Leg, Cursor>>) {
       return (lasts.at(-1) ?? Number.NaN) - (lasts.find((s) => s >= step) ?? Number.NaN)
     },
     dones: (leg: Leg): (RecordEnd | null)[] => posts.filter((p) => p.leg === leg).map((p) => p.done),
+    /** Each post's end frame, as `[step, next]`, or `null` for a post with none. */
+    endFrames: (leg: Leg): ([number, number | null] | null)[] =>
+      posts
+        .filter((p) => p.leg === leg)
+        .map((p) => {
+          const f = p.endFrame as { step: number; next: number | null } | undefined
+          return f === undefined ? null : [f.step, f.next]
+        }),
+    /**
+     * Leg `leg`'s frames as the page's ring holds them, as `[step, next]`: the step-0 frame `compiled` carries, then
+     * each post's frames pushed and its end frame put in the newest's place, as the `frames` arm does.
+     */
+    ring: (leg: Leg): [number, number | null][] => {
+      const hist = new History<{ step: number; next: number | null }>(Number.POSITIVE_INFINITY)
+      hist.push({ step: 0, next: 0 }, FRAME)
+      for (const p of posts.filter((p) => p.leg === leg)) {
+        for (const f of p.frames as readonly { step: number; next: number | null }[]) hist.push(f, FRAME)
+        const end = p.endFrame as { step: number; next: number | null } | undefined
+        if (end !== undefined) hist.replaceNewest(end, FRAME)
+      }
+      return Array.from({ length: hist.length }, (_, i) => {
+        hist.seek(i)
+        const f = hist.current
+        return [f?.step ?? Number.NaN, f?.next ?? null]
+      })
+    },
     /** Let the oldest waiting yield go, and every microtask it queues run. */
     release: async (times = 1) => {
       for (let n = 0; n < times; n += 1) {
@@ -852,5 +892,81 @@ describe('Streams, forgetting below the oldest step', () => {
     expect(await settled(rewound)).toBe(true)
     expect(lambdaPosts(h, 1).length, 'precondition: the rewound fill recorded').toBeGreaterThan(0)
     expect(h.forgets.slice(mark).map((f) => f.step)).toEqual(lambdaPosts(h, 1).map(() => 0))
+  })
+})
+
+/**
+ * **AN END THAT COUNTS NO STEP POSTS THE CURSOR'S FRAME AS IT ENDED, IN THE NEWEST FRAME'S PLACE.** A fake rxm leg
+ * that `faults` ends the way an rxm fault does: its last step's frame still calls its own step next, the step that
+ * fails moves nothing, and only a frame read after it says nothing runs next. Wherever that newest frame was posted,
+ * in the ending chunk, an earlier one or as `compiled`'s step 0, the ring the page builds ends on the end's frame, at
+ * the run's last step, with no step twice.
+ */
+describe('Streams, the end’s own frame', () => {
+  /** Every step from 0 to `last`, each running itself next, the last running nothing. */
+  const ended = (last: number): [number, number | null][] =>
+    range(0, last).map((step) => [step, step === last ? null : step])
+
+  it('in the chunk that took the step before it', async () => {
+    const h = await filled({ rxm: cursor(10, { faults: true }) })
+    expect(h.events).toContain('rxm@0 1..10 ended')
+    expect(h.endFrames('rxm')).toEqual([[10, null]])
+    expect(h.ring('rxm')).toEqual(ended(10))
+  })
+
+  it('after a first fill that closed at its window', async () => {
+    const h = await filled({ rxm: cursor(WINDOW - 1, { faults: true }) })
+    expect(h.dones('rxm').at(-1)).toBeNull()
+    h.head('rxm', WINDOW - 1)
+    await h.drain()
+    expect(h.events.at(-2)).toBe('rxm@0 - ended')
+    expect(h.endFrames('rxm').at(-1)).toEqual([WINDOW - 1, null])
+    expect(h.ring('rxm')).toEqual(ended(WINDOW - 1))
+  })
+
+  it('after a chunk that closed at the high mark', async () => {
+    const h = await filled({ rxm: cursor(WINDOW - 1 + HIGH, { faults: true }) })
+    h.head('rxm', WINDOW - 1)
+    await h.drain()
+    expect(h.steps('rxm').at(-1)).toBe(WINDOW - 1 + HIGH)
+    expect(h.dones('rxm').at(-1), 'paused at the high mark, its end not yet met').toBeNull()
+    h.head('rxm', WINDOW - 1 + HIGH)
+    await h.drain()
+    expect(h.events.at(-2)).toBe('rxm@0 - ended')
+    expect(h.ring('rxm')).toEqual(ended(WINDOW - 1 + HIGH))
+  })
+
+  it('after a chunk that closed at `RECORD_CHUNK` steps', async () => {
+    const h = await filled({ rxm: cursor(WINDOW - 1 + RECORD_CHUNK, { faults: true }) })
+    h.head('rxm', WINDOW - 1)
+    await h.drain()
+    const last = WINDOW - 1 + RECORD_CHUNK
+    expect(h.events.slice(-3, -1)).toEqual([`rxm@0 ${WINDOW}..${last} null`, 'rxm@0 - ended'])
+    expect(h.ring('rxm')).toEqual(ended(last))
+  })
+
+  it('right after step 0, in `compiled`’s frame’s place', async () => {
+    const h = await filled({ rxm: cursor(0, { faults: true }) })
+    expect(h.events).toContain('rxm@0 - ended')
+    expect(h.endFrames('rxm')).toEqual([[0, null]])
+    expect(h.ring('rxm')).toEqual([[0, null]])
+  })
+
+  it('after a rewind, in the place of the frame its own chunk opened with', async () => {
+    const h = await filled({ rxm: cursor(0, { faults: true }) })
+    await h.streams.rewind(GEN, 'rxm', 1, () => undefined)
+    await h.drain()
+    expect(h.posts.filter((p) => p.epoch === 1).map((p) => [p.frames, p.endFrame])).toEqual([
+      [[{ step: 0, next: 0 }], { step: 0, next: null }],
+    ])
+  })
+
+  it('none for a step cap, which a raise resumes, nor for a leg that reads no end frame', async () => {
+    const h = await filled({ rxm: cursor(100, { cap: 5, faults: true }), tm: cursor(10) })
+    expect(h.dones('rxm')).toEqual(['capped'])
+    expect(h.endFrames('rxm')).toEqual([null])
+    expect(h.ring('rxm').at(-1)).toEqual([5, 5])
+    expect(h.dones('tm')).toEqual(['ended'])
+    expect(h.endFrames('tm')).toEqual([null])
   })
 })

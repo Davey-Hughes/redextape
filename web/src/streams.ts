@@ -44,6 +44,15 @@ export type RecordLeg<K extends Leg, H> = {
   /** Take the cursor back to step 0. */
   rewind(handle: H): void
   /**
+   * The frame the cursor stands on once its run has `ended`, which replaces the leg's newest frame (`FramesReply`'s
+   * `endFrame`). **A LEG WHOSE CURSOR CAN END WITHOUT A STEP SAYS SO HERE**: an rxm fault and a clif trap or broken run
+   * count no step and leave the frame the last step's read took, which still names the instruction that failed as the
+   * one about to run, so without this frame a view marks that row "runs next" at the end. A leg whose every end
+   * completes a step leaves it out and posts its end with no frame: the λ and TM legs, and the asm leg, whose adapter
+   * counts a fault as a step of its own (`AsmSession.step`).
+   */
+  endFrame?(handle: H): LegFrame[K]
+  /**
    * Drop what no step from `step` on needs, `step` being the oldest the page's ring keeps (spec §5.5, call 26). The λ
    * leg's alone: its checkpoints are what grows with its run.
    */
@@ -431,7 +440,10 @@ export class Streams {
     // Against the mark too: wasm memory never shrinks, so the limit alone would stop a rewound leg at its first chunk.
     const memory = leg.leg === 'lambda' && done === null ? this.#host.memory() : 0
     if (memory > LAMBDA_MEMORY_LIMIT && memory > b.mark) done = 'memory-limit'
-    this.#post[leg.leg]({ kind: 'frames', leg: leg.leg, gen: b.gen, epoch: b.epoch, frames, done })
+    // Uncharged: an `ended` leg records nothing more, and a rewind opens new books, so no charge is read after this.
+    const endFrame = done === 'ended' ? leg.endFrame?.(held) : undefined
+    const reply = { kind: 'frames', leg: leg.leg, gen: b.gen, epoch: b.epoch, frames, done } as const
+    this.#post[leg.leg](endFrame === undefined ? reply : { ...reply, endFrame })
     // `#open` clears the head, so an older epoch's `oldest` is never read; before this epoch's first, 0 drops nothing.
     leg.forget?.(held, b.head?.oldest ?? 0)
     if (frames.length > 0) b.replies.push({ step: b.newest, end: b.charge, size: b.charge - start })
