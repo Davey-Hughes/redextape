@@ -4,7 +4,7 @@ import init, { compile } from '../../../pkg/redextape_wasm.js'
 import initClif, { ClifSession } from '../../../pkg-clif/redextape_clif_wasm.js'
 import { ClifPane } from '../../src/clif-pane'
 import { PC_COLUMNS } from '../../src/clif-view'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import type { Listing } from '../../src/protocol'
 import { ROW_HEIGHT } from '../../src/state-table'
 import type { ClifListing, ClifRowKind } from '../../src/types'
@@ -27,7 +27,7 @@ beforeAll(async () => {
   await initClif()
   const fact = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
   for (const listing of ['as-built', 'optimised'] as const) {
-    const { session } = compile(fact, EXAMPLE_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
+    const { session } = compile(fact, DEFAULT_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
     if (session === null) throw new Error('fact.rxt compiled to no session')
     const clif = new ClifSession(session.clifInput(), listing)
     listings[listing] = clif.listing() as ClifListing

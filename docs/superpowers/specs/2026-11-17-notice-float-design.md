@@ -252,3 +252,43 @@ measurement, except the readout's strip: `notice-float.test.ts` first compared b
 Opened or toggled by the user, and left as they are: `#step-bar`, `#inspector` and `footer.strip` (presets and
 switches, and a link's open, which applies its workspace), a view's steps, a copy's text panel, panel bodies, stage
 tabs, and the copies count in the header.
+
+*Amended 2026-11-30, the user's decision (the 6a spec, §4.5's note of 2026-11-30): the header's encoding select is
+gone, and the program's encoding is chosen in a TM view's `⋯` menu. The left group now ends at `examples ▾`, so the
+run between it and `share` is wider by the select's width and its gap at every page width, and the figures above that
+name the select are of the header as it was.*
+
+## The places, measured again with the encoding select gone
+
+*The rule is as decided on 2026-11-17 and unchanged: in the run where it fits, less the gap the run gives back, and at
+the header's end over `share` and the controls after it where it does not. What changed is where each holds. At 1280 px
+the run is 305 px wide, the example's notice (`opened the example fact(4)` and its undo, 270 px) fits it, and so it
+floats before `share` and covers nothing; the fourth-round decision of 2026-11-17 was taken for 1280 px because it did
+not fit there then, and whether it should sit in the run at 1280 px was the user's to decide again (decided on
+2026-12-04, the note below).*
+
+*Amended 2026-12-04, the user's decision: at 1280 px the example's notice sits in the run, before `share`, where the
+rule now places it.*
+
+*Measured in Chromium, in Instrument, at window widths from 320 px (to 1660 px for the example's notice, 1924 px for the
+storage sentence), 800 px tall; to 1 px in Explorer and 2 px in Debugger and on the Stage for the example's notice, and
+to 4 px for the storage sentence (556 px):*
+
+| | Explorer | Debugger | Stage |
+|---|---|---|---|
+| The header is one row from | 975 px | 986 px | 956 px |
+| The example's notice fits the run from | 1258 px | 1270 px | 1240 px |
+| The storage sentence fits the run from | 1544 px | 1556 px | 1528 px |
+| `share` begins a row of its own (the bands) | 326–393 px, 641–678 px | 338–404 px, 642–688 px | 320–374 px, 642–658 px |
+
+*Between a band's end and the next, `share` is on the run's row and `settings` a row below it, up to the width where the
+header is one row. `notice-float.test.ts` now holds the example's notice in the run at 1280, 1600 and 1920 px; at the
+header's end at 1100 px (one row, the run 125 px wide) and 440 px; and in the bands at 375 and 660 px in Explorer and
+350 px on the Stage. Its press on the right end of `examples ▾` is at 990 px, where the run is 15 px wide, narrower than
+the undo, as it was at 1280 px when the decision was taken. The storage sentence is held at the header's end at 1440
+px.*
+
+*These widths were measured with the wordmark's logo hidden below 30rem (480 px). The app now shows it at every width,
+which moves the bands below 480 px to wider windows and puts 414 px, vitest's default window, inside Explorer's first
+band in Chromium and Firefox; the test holds the header's end at 440 px instead, past that band with the logo shown or
+hidden.*

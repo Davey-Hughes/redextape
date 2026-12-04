@@ -1,4 +1,3 @@
-import type { EditorView } from '@codemirror/view'
 import type { AsmConfig } from './asm-view'
 import type { ClifSync } from './clif-sync'
 import type { Listing } from './protocol'
@@ -12,14 +11,13 @@ import type { SessionRegistry } from './sessions'
 export const DEBOUNCE_MS = 300
 
 /**
- * `schedule`, its debounce timer, and the encoding picker's `change` listener. See `schedule`'s own doc
- * below for what it does; this one is only about the dependencies. A compile is a `supersede` and a
- * `request` against the source session's own client, each told to the CLIF sync, and nothing more.
+ * `schedule` and its debounce timer. See `schedule`'s own doc below for what it does; this one is only about the
+ * dependencies. A compile is a `supersede` and a `request` against the source session's own client, each told to the
+ * CLIF sync, and nothing more.
  *
- * `view` IS A THUNK, NOT A VALUE, SAME REASON AS `link-wiring.ts`, `draw.ts` AND `replies.ts`. The
- * picker's `change` listener is wired here, at construction, but `main.ts` does not assign `let view:
- * EditorView` until the `EditorView` itself is constructed — which happens AFTER this factory runs, so
- * a value parameter would capture `undefined` forever.
+ * **THE ENCODING, THE WIDTH AND THE LISTING ARE THUNKS, READ AT EACH POST**: each is the program's, which `main.ts`
+ * holds and a TM or CLIF view's gesture changes, and a choice made during the debounce must reach the post it delays.
+ * The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this factory listens to nothing.
  *
  * `sourceSession` is the literal source-session id `main.ts` names once at construction, and is not
  * derivable from anything else this factory already takes. Named `sourceSession` here rather than
@@ -28,7 +26,8 @@ export const DEBOUNCE_MS = 300
 export function createCompile(deps: {
   sessions: SessionRegistry
   results: HTMLElement
-  picker: HTMLSelectElement
+  /** The program's encoding, read at each post: what a TM view's `⋯` menu last chose (`main.ts`). */
+  encoding: () => string
   /** The program's field width, read at each post: `null` for auto (`field-width.ts`). */
   width: () => number | null
   /** The listing a CLIF view shows, read at each post as `width` is: `null` while none is shown. */
@@ -38,7 +37,6 @@ export function createCompile(deps: {
   /** Current leg-wide asm config (`null` when no asm view is shown) and its sync tracker. */
   asm?: () => AsmConfig | null
   asmSync?: Pick<ClifSync<AsmConfig>, 'scheduled' | 'ran'>
-  view: () => EditorView
   sourceSession: SessionId
   /**
    * Store the program as it is posted: its text, and the encoding and width the compile was given. **NOT THE LISTING**,
@@ -49,13 +47,12 @@ export function createCompile(deps: {
   const {
     sessions,
     results,
-    picker,
+    encoding: encodingNow,
     width: widthNow,
     clif: clifNow,
     clifSync,
     asm: asmNow,
     asmSync,
-    view,
     sourceSession,
     persist,
   } = deps
@@ -95,7 +92,7 @@ export function createCompile(deps: {
     clifSync.scheduled()
     asmSync?.scheduled()
     timer = setTimeout(() => {
-      const encoding = picker.value
+      const encoding = encodingNow()
       const width = widthNow()
       const clif = clifNow()
       const asm = asmNow?.() ?? null
@@ -108,10 +105,6 @@ export function createCompile(deps: {
       persist(src, encoding, width)
     }, DEBOUNCE_MS)
   }
-
-  // The picker is otherwise inert: `schedule` only reads `picker.value` when a keystroke's update
-  // listener calls it, so choosing a different encoding would sit unused until the user typed again.
-  picker.addEventListener('change', () => schedule(view().state.doc.toString()))
 
   return { schedule }
 }

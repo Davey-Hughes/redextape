@@ -216,7 +216,7 @@ describe('the header at 390px', () => {
   }
 
   it.each(['explorer', 'debugger', 'stage'])(
-    'keeps to three rows in %s, examples ▾ and share among them',
+    'keeps to two rows in %s, examples ▾ and share among them',
     async (preset) => {
       await page.viewport(390, 844)
       try {
@@ -224,7 +224,7 @@ describe('the header at 390px', () => {
         expect(document.documentElement.getAttribute('data-style') ?? 'instrument').toBe('instrument')
         expect(buttonOf('examples').getBoundingClientRect().width).toBeGreaterThan(0)
         expect(buttonOf('share').getBoundingClientRect().width).toBeGreaterThan(0)
-        expect(headerRows()).toBe(3)
+        expect(headerRows()).toBe(2)
       } finally {
         presetOf('explorer')
       }

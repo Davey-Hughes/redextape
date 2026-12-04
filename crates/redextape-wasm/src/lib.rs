@@ -128,11 +128,11 @@ pub fn analyze(src: &str) -> Result<JsValue, JsValue> {
 
 /// `encodings()` -> every encoding name `compile` accepts, in `EncodingKind::ALL`'s declaration order.
 ///
-/// EXPORTED RATHER THAN HARDCODED IN THE UI. A TypeScript array of names would be a second
-/// authoritative registry, which is precisely what `encoding_kinds!` exists to prevent — and worse
-/// than the Rust case it prevents, because not even the compiler is watching a list in another
-/// language. Generated from the same rows as `ALL`, `name` and `parse`, so a third encoding reaches
-/// the picker with no TypeScript edit.
+/// EXPORTED RATHER THAN HARDCODED IN THE UI. A TypeScript array of names would be a second authoritative
+/// registry, which is what `encoding_kinds!` exists to prevent, and one the Rust compiler could not check.
+/// Generated from the same rows as `ALL`, `name` and `parse`, so a third encoding reaches a TM view's encoding
+/// choices with no TypeScript edit; the examples' outcome manifest, `EXAMPLE_ENCODINGS` in `web/src/examples.ts`,
+/// must be edited for it, and the browser `examples.test.ts` fails until it is.
 ///
 /// # Errors
 ///

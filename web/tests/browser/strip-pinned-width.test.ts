@@ -1,9 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { page } from 'vitest/browser'
 import {
+  chooseEncoding,
   enterWidth,
-  picker,
   pressToggle,
   rect,
   results,
@@ -55,7 +55,7 @@ beforeAll(async () => {
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && segments().length > 0, 'the first compile')
-  await userEvent.selectOptions(picker(), 'binary')
+  await chooseEncoding('binary')
   await settled(view, SMALL)
 })
 

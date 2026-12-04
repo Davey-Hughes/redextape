@@ -1,17 +1,17 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { EXAMPLE_ENCODING } from '../../src/examples'
-import { SHELL, segments, stateIdle, until } from './harness'
+import { DEFAULT_ENCODING } from '../../src/examples'
+import { encodingShown, SHELL, segments, stateIdle, until } from './harness'
 
 /**
  * **A LINK AT START-UP THAT CANNOT BE READ** — Plan 7 part 6a spec §5.3 and §7: `#s=` and characters base64url does not
  * have. Nothing changes, the notice says so and offers nothing, and the fragment is cleared anyway, so a reload does not
  * say it again. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
- * **THE STORED PROGRAM IS UNDER `unary`, WHICH IS NOT THE DEFAULT ENCODING, SO A START-UP THAT TOOK THE DEFAULT IN PLACE
- * OF THE STORED ENCODING FAILS THE FIRST CASE.** That case cannot fail a start-up that left the picker on its first
- * option, which is `unary` too: with two encodings, one stored value differs from one wrong source and equals the
- * other. `program-restore.test.ts` is the other half. It stores a program under `binary` and holds the picker there,
+ * **THE STORED PROGRAM IS UNDER `unary`, WHICH IS NOT THE DEFAULT ENCODING, SO A START-UP THAT TOOK THE DEFAULT IN
+ * PLACE OF THE STORED ENCODING FAILS THE FIRST CASE.** That case cannot fail a start-up that left the encoding on its
+ * first option, which is `unary` too: with two encodings, one stored value differs from one wrong source and equals the
+ * other. `program-restore.test.ts` is the other half. It stores a program under `binary` and holds the encoding there,
  * which fails that one and cannot fail this one.
  */
 
@@ -28,8 +28,8 @@ describe('a link at start-up that cannot be read', () => {
   it('changes nothing: the stored program, under its encoding, in the stored workspace', () => {
     expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
     // WHAT THE STORED VALUE IS TOLD APART FROM: were `unary` the default encoding, this case would hold nothing.
-    expect(EXAMPLE_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
-    expect(document.querySelector<HTMLSelectElement>('#encoding')?.value).toBe('unary')
+    expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
+    expect(encodingShown()).toBe('unary')
     expect(document.querySelector('#workspace')?.textContent).toBe('Explorer ▾')
     expect(segments()[0]).toMatch(/^λ 42/)
   })

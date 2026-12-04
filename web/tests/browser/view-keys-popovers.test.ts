@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { armed, host, mounted, notice, PREFIX, SHELL, stateIdle, toggle, until } from './harness'
+import { armed, encodingShown, host, mounted, notice, PREFIX, SHELL, stateIdle, toggle, until } from './harness'
 import { viewKey } from './user-event-fixture'
 
 /**
@@ -13,10 +13,6 @@ import { viewKey } from './user-event-fixture'
  * **AND A VIEW'S SPLIT LIST DOES NOT OFFER `source` ONCE A VIEW SHOWS IT**, by a road that is not a view key: the
  * source toggle, pressed from the keyboard with the list still open. A view's `⋯` menu is closed, with its events,
  * before its view's host is detached (`pane-host.ts`'s `applyLayout`).
- *
- * **NO CASE FOR THE ENCODING SELECT'S LIST.** While it is open the browser gives the keys to the list, and the page is
- * sent no `keydown` for the prefix or for the key after it in this Chromium: the mode does not arm, nothing switches,
- * and the focus stays on the select. There is no code of the app's in that to hold.
  *
  * **EVERY CASE STARTS FROM ALL FOUR VIEWS WITH NOTHING OPEN**, which `start` puts back and asserts.
  */
@@ -171,6 +167,40 @@ describe('view keys under an open popover', () => {
       expect(mounted()).toEqual(['source', 'lambda-0', 'tm-0'])
       expect(open()).toEqual([])
       expect(button.getAttribute('aria-expanded'), 'the button says its menu is open').toBe('false')
+      expect(document.activeElement, 'the focus is not on the menu’s button').toBe(button)
+      expect(errors).toEqual([])
+    })
+
+    /**
+     * **THE CHOICE'S OWN `keydown` LISTENER IS WHAT IS ASKED, AND THE ENCODING.** The group chooses on an arrow key
+     * (`view-header.ts`'s `radioGroup`), so a key of the mode that reached a choice is one it could act on. The
+     * listener hears `Control`, which the mode lets through, so it is known to be listening.
+     */
+    it('gives an encoding choice in the TM view’s open ⋯ no key of the mode, and closes the menu', async () => {
+      await start()
+      const button = more('tm-0')
+      const menu = await press(button)
+      const shown = encodingShown()
+      const choice = menu.querySelector<HTMLButtonElement>(
+        '.view-menu-group[aria-label="encoding"] [role="radio"][aria-checked="true"]',
+      ) as HTMLButtonElement
+      choice.focus()
+      expect(document.activeElement, 'precondition: the focus is on the encoding in force').toBe(choice)
+      const heard: string[] = []
+      const hear = (e: KeyboardEvent): void => {
+        heard.push(e.key)
+      }
+      choice.addEventListener('keydown', hear)
+      try {
+        await viewKey('4', UNARMED)
+      } finally {
+        choice.removeEventListener('keydown', hear)
+      }
+      expect(mounted()).toEqual(['source', 'lambda-0', 'tm-0'])
+      expect(heard, 'precondition: the choice hears the keys the mode lets through').toContain('Control')
+      expect(heard, 'the 4 reached the choice').not.toContain('4')
+      expect(encodingShown()).toBe(shown)
+      expect(open()).toEqual([])
       expect(document.activeElement, 'the focus is not on the menu’s button').toBe(button)
       expect(errors).toEqual([])
     })

@@ -1,6 +1,6 @@
 import { commands } from 'vitest/browser'
 import type { AsmConfig } from '../../src/asm-view'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import type { FramesReply, Leg, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
 import { chargedOf, fillEndIn, paceRuns } from './harness'
 
@@ -49,7 +49,7 @@ export const compileReq = (src: string, asm: AsmConfig | null, gen = 1, clif: Li
   kind: 'compile',
   gen,
   src,
-  encoding: EXAMPLE_ENCODING,
+  encoding: DEFAULT_ENCODING,
   clif,
   asm,
 })

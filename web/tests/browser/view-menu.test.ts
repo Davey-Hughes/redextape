@@ -361,6 +361,9 @@ describe('the view menu’s labels', () => {
   })
 })
 
+/** Far enough from the page's left edge that a menu `14rem` wide and its gutter fit leftward of `⋯`. */
+const LEFT = 240
+
 /**
  * **WHERE THE VIEW MENU OPENS** — an unanchored popover would open at the viewport origin, far from the
  * control that opened it.
@@ -384,7 +387,7 @@ const menuAt = (x: number, y: number): HTMLElement => {
 
 describe('where the view menu opens', () => {
   it('opens against the button that opened it, not at the viewport origin', () => {
-    const actions = menuAt(200, 150)
+    const actions = menuAt(LEFT, 150)
     const b = moreOf(actions)
     b?.click()
     const menu = rect(actions.querySelector('.view-menu'))
@@ -402,7 +405,7 @@ describe('where the view menu opens', () => {
   it('gives each view menu its own place, since each anchors to its own button', () => {
     // INSIDE THE TESTER PAGE, which is 414px wide: a fixture past its right edge measures the page, not
     // the menu.
-    const left = menuAt(200, 150)
+    const left = menuAt(LEFT, 150)
     const right = menuAt(330, 150)
 
     moreOf(left)?.click()
@@ -424,7 +427,7 @@ describe('where the view menu opens', () => {
   })
 
   it('flips above the button rather than off-screen at the viewport bottom edge', () => {
-    const actions = menuAt(200, window.innerHeight - 30)
+    const actions = menuAt(LEFT, window.innerHeight - 30)
     const b = moreOf(actions)
     b?.click()
     const menu = rect(actions.querySelector('.view-menu'))

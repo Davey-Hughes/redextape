@@ -1,15 +1,19 @@
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_STYLE, STYLE_IDS } from '../../src/skin'
 import {
   buttonOf,
   chooseOption,
   clickWorkspaceItem,
+  controlledMenu,
   drawsEdge,
   frames,
   inspector,
   menuOfId,
+  moreOf,
   mountAt,
+  presetOf,
+  pressTab,
   rect,
   rem,
   space,
@@ -22,8 +26,8 @@ import {
  * tapes and the highlight bands run edge to edge; its rows — the header, the TM status line — carry the gap instead,
  * and a row added without it fails here. What lies outside the views is held to the window's edges alone. Each case
  * asserts first that it measures something: the four views, items in each, a header wrapped at 390 px, and the rows the
- * design names, the wordmark, its logo wider than a phone, and the strip among the items. ONE MOUNT FOR THE FILE, for
- * the reason `app.test.ts` gives.
+ * design names, the wordmark, its logo, and the strip among the items. ONE MOUNT FOR THE FILE, for the reason
+ * `app.test.ts` gives.
  */
 
 const THRESHOLD = 4
@@ -266,13 +270,11 @@ function assertMeasured(): Item[] {
   )
   const outside = outsideViews()
   expect(textMeasuredIn(outside, document.querySelector('.bar .wordmark')), 'precondition: the wordmark').toBe(true)
-  if (innerWidth > 30 * rem()) {
-    const logo = document.querySelector('.bar .wordmark img')
-    expect(
-      outside.some((i) => i.el === logo),
-      'precondition: the logo, the leftmost thing in the header wider than 30rem',
-    ).toBe(true)
-  }
+  const logo = document.querySelector('.bar .wordmark img')
+  expect(
+    outside.some((i) => i.el === logo),
+    'precondition: the logo, the leftmost thing in the header',
+  ).toBe(true)
   expect(
     outside.some((i) => i.el.closest('.strip') !== null),
     'precondition: the strip’s items',
@@ -465,23 +467,35 @@ async function holdMenu(
   pre: (menu: HTMLElement) => void | Promise<void> = () => {},
 ): Promise<void> {
   await at(width, height, style)
-  const menu = menuOfId(id)
-  await userEvent.click(buttonOf(id))
-  try {
-    await until(() => menu.matches(':popover-open'), `${id}’s menu open`)
-    await frames()
-    expect(menu.matches(':popover-open'), 'precondition: the menu is open').toBe(true)
-    const items = itemsIn(menu)
-    expect(items.length, 'precondition: items measured in the menu').toBeGreaterThan(0)
+  await holdOpen(`${style} · ${id}`, id, buttonOf(id), async (menu, items) => {
     if (id === 'settings') {
       const label = document.querySelector('#format-on-blur')?.closest('label') ?? null
       expect(textMeasuredIn(items, label), 'precondition: the format checkbox’s label is measured').toBe(true)
     }
     await pre(menu)
+  })
+}
+
+/** `holdMenu`'s open and measure, for the menu `button` controls, at the window and style the caller has put. */
+async function holdOpen(
+  where: string,
+  label: string,
+  button: HTMLElement,
+  pre: (menu: HTMLElement, items: readonly Item[]) => void | Promise<void>,
+): Promise<void> {
+  const menu = controlledMenu(button)
+  await userEvent.click(button)
+  try {
+    await until(() => menu.matches(':popover-open'), `${label}’s menu open`)
+    await frames()
+    expect(menu.matches(':popover-open'), 'precondition: the menu is open').toBe(true)
+    const items = itemsIn(menu)
+    expect(items.length, 'precondition: items measured in the menu').toBeGreaterThan(0)
+    await pre(menu, items)
     expect(menu.scrollWidth, 'nothing in the menu runs past its sides').toBeLessThanOrEqual(menu.clientWidth)
     const uncut = { left: false, right: false, top: false, bottom: false }
-    const whole: Item = { kind: 'control', el: menu, box: rect(menu), label: id, cut: uncut }
-    expect(near(`${style} · ${id}`, document.body, [whole, ...items], () => ['viewport'])).toEqual([])
+    const whole: Item = { kind: 'control', el: menu, box: rect(menu), label, cut: uncut }
+    expect(near(where, document.body, [whole, ...items], () => ['viewport'])).toEqual([])
   } finally {
     menu.hidePopover()
   }
@@ -591,61 +605,89 @@ describe('the settings menu, opened rightward', () => {
 })
 
 /**
- * How near the window's left or right edge the menu `id` opens at the window's present width with its own margins taken
- * away, where it then opens from an edge of its button: where it would stand there without its gutter, to 0.1 px as
- * `holdMenu` measures it, so that the two agree on which side of `THRESHOLD` it falls. `null` where it opens elsewhere,
- * by a fallback or the browser's shift. The margins are given back before this returns.
+ * Where about's menu opens at the window's present width with its own margins taken away: how near a side edge of the
+ * window it stands, to 0.1 px as `holdMenu` measures it, and whether it opens from an edge of its button. The margins
+ * are given back before this returns.
  */
-async function gapBesideButtonWithoutGutter(id: string): Promise<number | null> {
-  const menu = menuOfId(id)
+async function aboutWithoutGutter(): Promise<{ gap: number; beside: boolean }> {
+  const menu = menuOfId('about')
   menu.style.margin = '0'
-  buttonOf(id).click()
+  buttonOf('about').click()
   try {
-    await until(() => menu.matches(':popover-open'), `${id}’s menu open`)
+    await until(() => menu.matches(':popover-open'), 'about’s menu open')
     await frames()
     const box = rect(menu)
-    const button = rect(buttonOf(id))
-    if (Math.abs(box.left - button.left) > 0.05 && Math.abs(box.right - button.right) > 0.05) return null
+    const button = rect(buttonOf('about'))
     const uncut = { left: false, right: false, top: false, bottom: false }
-    const whole: Item = { kind: 'control', el: menu, box, label: id, cut: uncut }
-    return Math.min(gap(whole, 'viewport', 'left'), gap(whole, 'viewport', 'right'))
+    const whole: Item = { kind: 'control', el: menu, box, label: 'about', cut: uncut }
+    return {
+      gap: Math.min(gap(whole, 'viewport', 'left'), gap(whole, 'viewport', 'right')),
+      beside: Math.abs(box.left - button.left) <= 0.05 || Math.abs(box.right - button.right) <= 0.05,
+    }
   } finally {
     menu.hidePopover()
     menu.style.removeProperty('margin')
   }
 }
 
-/** Each menu that takes a gutter on the side it grows towards, and the window widths scanned for it, 1 px apart. */
-const GUTTER_SCANS = [['about', 200, 220]] as const
+/** A window narrower than `every header menu` measures, where about's menu fits neither way beside its button. */
+const ABOUT_FALLBACK_WIDTH = 250
 
 /**
- * A MENU THAT FITS BESIDE ITS BUTTON WITH LESS THAN `THRESHOLD` TO SPARE IS HELD CLEAR OF THE WINDOW'S EDGE BY ITS
- * GUTTER, which takes it off that placement. In Instrument, for the reason the settings case above gives: system faces
- * put the header's buttons elsewhere on each machine, so a case in another style finds such a width on some machines
- * and not on others. The width is found here: the middle of the first run of widths in the menu's scan where, its
- * margins taken away, it opens from an edge of its button within `THRESHOLD` of a side edge of the window. About's run
- * lies below 320 px, where it opens rightward from a button too near the left edge to open leftward.
+ * WHERE ABOUT'S MENU FITS NEITHER WAY BESIDE ITS BUTTON, A FALLBACK OPENS IT AGAINST THE WINDOW'S START EDGE, AND ITS
+ * GUTTER ALONE HOLDS IT CLEAR THERE. In Instrument, for the reason the settings case gives. The preconditions open the
+ * menu with its margins taken away first: off its button's edges, and within `THRESHOLD` of a side edge of the
+ * window. So if the header ever leaves it room beside its button at this width, where the gutter would hold nothing,
+ * the case fails rather than passing blind.
  */
-describe('a header menu with less than the threshold to spare beside its button', () => {
-  it.each(GUTTER_SCANS)(
-    '%s’s stands 4 px from the window’s edges in instrument, at a width where its gutter holds it',
-    async (id, from, to) => {
-      await at(from, 844, 'instrument')
-      const run: number[] = []
-      for (let w = from; w <= to; w += 1) {
-        await page.viewport(w, 844)
-        await until(() => innerWidth === w, `the window at ${w} px`)
-        const gap = await gapBesideButtonWithoutGutter(id)
-        if (gap !== null && gap < THRESHOLD) run.push(w)
-        else if (run.length > 0) break
-      }
+describe('the about menu, opened against the window’s start edge', () => {
+  it('stands 4 px from the window’s edges in instrument, where its gutter alone holds it', async () => {
+    await at(ABOUT_FALLBACK_WIDTH, 844, 'instrument')
+    const bare = await aboutWithoutGutter()
+    expect(bare.beside, 'precondition: without its gutter, about’s menu opens off its button’s edges').toBe(false)
+    expect(
+      bare.gap,
+      `precondition: without its gutter, about’s menu opens within ${THRESHOLD} px of a side edge`,
+    ).toBeLessThan(THRESHOLD)
+    await holdMenu('instrument', 'about', ABOUT_FALLBACK_WIDTH, 844)
+  })
+})
+
+/** The width `menu`, open, takes as `max-content`: what its content asks with nothing to hold it. */
+async function contentWidth(menu: HTMLElement): Promise<number> {
+  menu.style.width = 'max-content'
+  try {
+    await frames()
+    return rect(menu).width
+  } finally {
+    menu.style.removeProperty('width')
+    await frames()
+  }
+}
+
+/**
+ * WHERE SETTINGS' MENU FITS NEITHER WAY BESIDE ITS BUTTON, A FALLBACK OPENS IT ACROSS THE WINDOW BETWEEN TWO GUTTERS,
+ * as wide as its content asks up to the window less a gutter on each side. The browser's own shift would squeeze it to
+ * its narrowest instead, and in Firefox put it flush with the window's edge, which `every header menu` catches there
+ * alone. In Instrument, for the reason the settings case gives, in the narrowest of `MENU_WINDOWS`; the precondition
+ * is that the menu opens off its button's edges there, so if the header ever leaves it room beside its button, the
+ * case fails rather than passing blind.
+ */
+describe('the settings menu, opened across the window', () => {
+  it('takes its content’s width between the window’s gutters in instrument, where it fits beside its button neither way', () =>
+    holdMenu('instrument', 'settings', 320, 568, async (menu) => {
+      const box = rect(menu)
+      const button = rect(buttonOf('settings'))
       expect(
-        run,
-        `precondition: without its gutter, ${id}’s menu opens beside its button within ${THRESHOLD} px of an edge`,
-      ).not.toEqual([])
-      await holdMenu('instrument', id, run[Math.floor(run.length / 2)] as number, 844)
-    },
-  )
+        Math.abs(box.left - button.left) <= 0.05 || Math.abs(box.right - button.right) <= 0.05,
+        'precondition: settings’ menu opens off its button’s edges',
+      ).toBe(false)
+      const gutter = space('--space-2')
+      expect(box.width, 'as wide as its content, up to the window less a gutter on each side').toBeCloseTo(
+        Math.min(await contentWidth(menu), innerWidth - 2 * gutter),
+        0,
+      )
+    }))
 })
 
 describe('every text run, control and image stands 4 px from its pane’s edges and the window’s', () => {
@@ -666,4 +708,117 @@ describe('every text run, control and image stands 4 px from its pane’s edges 
       expect(contacts()).toEqual([])
     },
   )
+})
+
+/** The `⋯` of the view at `leaf` in Instrument, the workspace on `preset` and the window at `width` × `height`. */
+async function moreOn(
+  leaf: string,
+  preset: 'explorer' | 'debugger' | 'stage',
+  width: number,
+  height: number,
+): Promise<HTMLElement> {
+  await at(1280, height, 'instrument')
+  presetOf(preset)
+  await frames()
+  if (preset === 'stage') await pressTab(leaf)
+  await at(width, height, 'instrument')
+  const pane = document.querySelector<HTMLElement>(`.pane[data-leaf="${leaf}"]`)
+  expect(pane, `precondition: the view at ${leaf} is drawn on ${preset}`).not.toBeNull()
+  return moreOf(pane as HTMLElement)
+}
+
+/** The room on each side of `button`, and the open `menu`'s border box with nothing to cap it. */
+function roomFor(menu: HTMLElement, button: HTMLElement) {
+  const b = rect(button)
+  const s = getComputedStyle(menu)
+  return {
+    height: menu.scrollHeight + Number.parseFloat(s.borderTopWidth) + Number.parseFloat(s.borderBottomWidth),
+    width: rect(menu).width,
+    below: innerHeight - b.bottom,
+    above: b.top,
+    leftward: b.right,
+    rightward: innerWidth - b.left,
+  }
+}
+
+/** How far `menu`'s right edge stands from `button`'s: none where the menu opens leftward from it. */
+const offRight = (menu: HTMLElement, button: HTMLElement): number => Math.abs(rect(menu).right - rect(button).right)
+
+/**
+ * A VIEW'S `⋯` MENU STANDS CLEAR OF THE WINDOW'S EDGES AS A HEADER MENU DOES, where it cannot open below its button
+ * leftward with `THRESHOLD` to spare: it opens above where it has too little room below, below and scrolling where it
+ * fits neither below nor above, and between the window's gutters where it fits beside its button neither way, above
+ * its button, or below it where it fits above it not at all, scrolling there too where it fits below it not at all
+ * either. The TM view's, and the source and λ views' where their buttons put them in the last two, in Instrument for
+ * the reason the settings case gives. Each precondition reads the room the menu's content asks against the room its
+ * button leaves, with the gutter where only the gutter keeps the menu from fitting, so if the workspace ever leaves it
+ * room, the case fails rather than passing blind.
+ */
+describe('a view’s ⋯ menu', () => {
+  afterAll(async () => {
+    await at(1600, 1000, DEFAULT_STYLE)
+    presetOf('explorer')
+    await frames()
+  })
+
+  it('opens above its button in explorer at 760 × 844, with too little room below', async () => {
+    const more = await moreOn('tm-0', 'explorer', 760, 844)
+    await holdOpen('explorer · tm', 'tm', more, (menu) => {
+      const room = roomFor(menu, more)
+      expect(room.below, 'precondition: too little room below its button').toBeLessThan(room.height + THRESHOLD)
+      expect(rect(menu).bottom, 'it opens above its button').toBeLessThanOrEqual(rect(more).top + 0.5)
+    })
+  })
+
+  it('opens below its button, leftward from it, and scrolls in debugger at 330 × 568, where it fits neither below nor above', async () => {
+    const more = await moreOn('tm-0', 'debugger', 330, 568)
+    await holdOpen('debugger · tm', 'tm', more, (menu) => {
+      const room = roomFor(menu, more)
+      expect(room.below, 'precondition: too little room below its button').toBeLessThan(room.height + THRESHOLD)
+      expect(room.above, 'precondition: too little room above its button').toBeLessThan(room.height + THRESHOLD)
+      expect(rect(menu).top, 'it opens below its button').toBeGreaterThanOrEqual(rect(more).bottom - 0.5)
+      expect(offRight(menu, more), 'it opens leftward from its button').toBeLessThanOrEqual(0.5)
+      expect(menu.scrollHeight, 'it scrolls what does not fit').toBeGreaterThan(menu.clientHeight)
+    })
+  })
+
+  it('opens above its button between the window’s gutters on the stage at 262 × 844, where it fits beside its button neither way', async () => {
+    const more = await moreOn('tm-0', 'stage', 262, 844)
+    await holdOpen('stage · tm', 'tm', more, (menu) => {
+      const room = roomFor(menu, more)
+      expect(room.leftward, 'precondition: too little room leftward of its button').toBeLessThan(room.width + THRESHOLD)
+      expect(room.rightward, 'precondition: too little room rightward of its button').toBeLessThan(
+        room.width + THRESHOLD,
+      )
+      expect(rect(menu).bottom, 'it opens above its button').toBeLessThanOrEqual(rect(more).top + 0.5)
+      expect(rect(menu).left, 'from the window’s start gutter').toBeCloseTo(space('--space-2'), 0)
+    })
+  })
+
+  it('opens below its button between the window’s gutters for the source view in explorer at 310 × 844, where it fits beside its button neither way and above it not at all', async () => {
+    const more = await moreOn('source', 'explorer', 310, 844)
+    await holdOpen('explorer · source', 'source', more, (menu) => {
+      const room = roomFor(menu, more)
+      const gutter = space('--space-2')
+      expect(room.leftward, 'precondition: too little room leftward of its button').toBeLessThan(room.width + gutter)
+      expect(room.rightward, 'precondition: too little room rightward of its button').toBeLessThan(room.width + gutter)
+      expect(room.above, 'precondition: too little room above its button').toBeLessThan(room.height + gutter)
+      expect(rect(menu).top, 'it opens below its button').toBeGreaterThanOrEqual(rect(more).bottom - 0.5)
+      expect(rect(menu).left, 'from the window’s start gutter').toBeCloseTo(gutter, 0)
+    })
+  })
+
+  it('opens below its button between the window’s gutters and scrolls for the λ view in debugger at 510 × 568, where it fits beside its button only rightward, and neither below nor above', async () => {
+    const more = await moreOn('lambda-0', 'debugger', 510, 568)
+    await holdOpen('debugger · lambda', 'lambda', more, (menu) => {
+      const room = roomFor(menu, more)
+      const gutter = space('--space-2')
+      expect(room.leftward, 'precondition: too little room leftward of its button').toBeLessThan(room.width + gutter)
+      expect(room.below, 'precondition: too little room below its button').toBeLessThan(room.height + gutter)
+      expect(room.above, 'precondition: too little room above its button').toBeLessThan(room.height + gutter)
+      expect(rect(menu).top, 'it opens below its button').toBeGreaterThanOrEqual(rect(more).bottom - 0.5)
+      expect(rect(menu).left, 'from the window’s start gutter').toBeCloseTo(gutter, 0)
+      expect(menu.scrollHeight, 'it scrolls what does not fit').toBeGreaterThan(menu.clientHeight)
+    })
+  })
 })

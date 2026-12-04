@@ -50224,3 +50224,339 @@ alone, 35 of 35, and the run quoted above came after the heavy gates and passed 
 | 529 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
 | 225; 22; 9 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base 1b72622 2>&1 \| tail -2` |
 | 26; 158 | Node's major version here; Chrome's | `node --version; google-chrome-stable --version` |
+
+#### PICKING AN EXAMPLE KEEPS THE TM ENCODING IN FORCE; THE EXAMPLES DECLARE EACH LEG'S OUTCOME UNDER UNARY AND UNDER BINARY, AND `fact(12)` FOLLOWS `fact(4)`; AND THE ENCODING IS A TWO-CHOICE GROUP IN EACH TM VIEW'S `⋯` MENU IN PLACE OF THE HEADER'S SELECT; AND THE APP SHOWS ITS LOGO AT EVERY WIDTH (2026-12-02 to 12-04, branch `examples-encoding`, `0cd9144..7047a59`, 44 commits by `git rev-list --count`, six of them this entry's earlier writings, `f8944cb`, `f13b562`, `48d1ca7`, `5de8291`, `889e61a` and `770e4bb`, plus this update and `03de676`, the notice-float design's and the 6a spec's notes of the user's decisions of 2026-12-04; the others are `0cd9144..9e1674e`, 17 commits, the change; `f8944cb..c5a75d3`, 5 commits of comments and notes; `c340ba9`, the branch's comments in `web/src` in fewer lines; `0d05f3d`, edge-spacing's note on about's gutter, and `ff662bb`, a case that holds that gutter in the note's place; `c3dbd0c` and `d143617`, settings' menu between the window's gutters and its case; `733d57a`, `f6ce5b2`, `ef249ee` and `eb12e82`, every view's `⋯` menu clear of the window's edges and their cases; `98b3187`, `f4a36ae`, `810f74d`, `ac772f2` and `4293710`, the second whole-branch review's fixes; and `f8a5739` and `7047a59`, the app's logo at every width and `notice-float.test.ts`'s window at the header's end at 440 px)
+
+On 2026-11-21 the user asked for two follow-ups: "switching examples shouldn't change TM from unary to binary. and also
+we should put that toggle into the ... TM menu", and "fact(4) and fact(12) should be next to each other". **THIS
+REVERSES A DECISION OF THE 6a SPEC**, `docs/superpowers/specs/2026-09-29-plan7-part6a-examples-and-links-design.md`: its
+§4.5 had a pick set the encoding, `binary` since its notes of 2026-10-01 in §3 and §4.5, because the manifest's outcomes
+and descriptions were declared under that one encoding. The branch declares them under both, so a pick has no reason to
+change the encoding; the spec's notes of 2026-11-30 in §3, §4.1, §4.4 and §4.5 record the reversal. The branch sits on
+`main` `0cd9144` (#239).
+
+##### WHAT THE BRANCH DOES
+
+- **The manifest** (`web/src/examples.ts`): each example's `outcomes` holds every leg's outcome under each of
+  `EXAMPLE_ENCODINGS`, `unary` and `binary`. Seven of the eight examples end on every leg under both. `fact(12)`'s TM
+  leg is declined under `unary` and ends under `binary`; its λ leg keeps reducing under both, and its rxm, clif and asm
+  legs end. Its line is now `a value too wide for unary: rxm, clif and asm end, the TM under binary only, λ keeps
+  reducing`; the other seven lines are unchanged. `fact(12)` sits right after `fact(4)` in `examples ▾`, where it was
+  last.
+- **A pick** puts in `pickedProgram`'s program: the example's text under the encoding in force, the width at auto, the
+  clif listing as built, and the asm view on x86-64 and as built. Its `undo` puts back what it replaced.
+- **`DEFAULT_ENCODING`**, `binary`, which was `EXAMPLE_ENCODING`, is the encoding of a first visit and of a stored
+  program the app refuses, and no longer what a pick sets.
+- **The encoding in `⋯`** (`web/src/tm-pane.ts`): every TM view's `⋯` menu ends with a group labelled `encoding`, built
+  with `ViewMenu.addGroup`, whose choices are what `encodings()` returns, `unary` first. The group is the program's, as
+  the width is: every TM view's group shows the encoding in force, put in step as the view draws when it has changed,
+  and a TM view on the Stage, which had no `⋯`, now has one. A choice goes to `main.ts`'s `chooseEncoding`, which
+  recompiles the program, ends a pick's notice and withdraws a link's `undo`; the encoding in force, chosen again, does
+  nothing. An arrow key in the group chooses as it moves, and the menu stays open after a choice. `compile.ts` reads the
+  encoding through a thunk at each post, in place of the select.
+- **The header** loses the `<select id="encoding">` and its label, in `index.html`, the browser tier's `SHELL` and
+  `style.css`. At 390 px in Instrument it is two rows, not three, in Explorer, Debugger and on the Stage; in Paper it
+  is two rows there too, and in Terminal three, with the logo drawn or hidden.
+- **The wordmark's logo** shows in the app at every width (`f8a5739`). The rule that hid it at 30rem and below moves
+  from `style.css` to `pages.css`, as `.page .wordmark img`, so only the four pages beside the app, about, help,
+  licences and privacy, whose `<body>` has the class `page` and which load `pages.css`, still hide it there: showing it
+  wraps their header, the wordmark and the page links, onto a second row at some phone widths. In the app it adds a
+  header row at a few widths: from 320 to 480 px only on the Stage, and at 240 to 252 px in Explorer and Debugger
+  (*The decisions*).
+- **The menus at the window's edges** (`style.css`). Settings' menu, where it fits beside its button neither way, opens
+  below it between the window's gutters (`--menu-between-gutters`): with `.header-menu`'s flips alone the browser
+  shifted it back into the window, and Firefox's shift puts a menu flush with the window's edge. The header without the
+  select wrapped settings beside about at 296 to 320 px in Instrument, measured on `100cf6b` with the logo hidden at a
+  phone's width, which put the 320 px phone in that band. Every view's `⋯` menu (`.view-menu`) takes the header menus'
+  gutter, `var(--space-2)`, on the side it grows towards and the side away from its button, and five fallbacks: above
+  its button, rightward below it, between the window's gutters above it, then, capped to the room below its button less
+  the gutter and scrolling the rest, leftward and between the gutters. Chromium takes no sixth fallback, so rightward
+  above is not among them: between the gutters above stands in, over the same button. The encoding group makes the TM
+  view's menu 297.5 px tall in Explorer, where main's, its layout items alone, is 202 px; on `100cf6b` it was 288.5 px
+  where main's was 202, and brought the menu within 4 px of the window's bottom in windows where main's is not. The
+  title menus (`.view-title-menu`) are unchanged.
+- **The help page** says a TM view's `⋯` menu chooses the encoding, unary or binary, for the whole program.
+- **The docs**: notes of 2026-11-30 in the 6a spec and on the TM width design's decision 7, which still resets the width
+  at a pick, and two of 2026-12-04 in the 6a spec, where the user keeps `unary` first and the encoding in force chosen
+  again doing nothing, which its notes of 2026-11-30 credit to the branch author; and a section of the notice-float
+  design, `docs/superpowers/specs/2026-11-17-notice-float-design.md`, with the notice's places measured again without
+  the select, which left the placement at 1280 px to the user again, and its note of 2026-12-04 that the notice sits in
+  the run there, the user's decision (*The decisions*), and a note that its widths below 30rem were measured with the
+  logo hidden and that the test holds the header's end at 440 px. `encodings()`'s doc in `crates/redextape-wasm` says a
+  third encoding reaches a TM view's choices with no TypeScript edit, and fails the browser `examples.test.ts` until
+  `EXAMPLE_ENCODINGS` is edited for it.
+
+##### THE TESTS
+
+- **Node:** `examples.test.ts` holds an outcome for every leg under each encoding, the same outcome under both for every
+  leg but the TM, `fact(12)` right after `fact(4)`, and a pick that keeps either encoding and puts the width, the clif
+  listing and the asm view back. `harness.test.ts` holds that `SHELL` carries no encoding select, and `pages.test.ts`
+  that the help page's sentence names `EXAMPLE_ENCODINGS` in order.
+- **Browser, in Chromium:** `tm-encoding.test.ts`, new, 7 cases: the choices are `encodings()`'s with the program's
+  checked; a choice recompiles, is stored for a reload and is shown by every TM view; the menu stays open with the focus
+  on the choice; the encoding in force posts no `supersede`; the Stage's TM view has the group; an arrow key chooses and
+  recompiles; and a TM view behind another Stage tab shows a choice made while it was away. Each case starts in Explorer
+  under `unary`. `examples.test.ts` runs every example under each encoding through the real session worker, and holds
+  `EXAMPLE_ENCODINGS` equal to `encodings()`, in order, the order the help page names them in.
+  `view-keys-popovers.test.ts` holds that a view key pressed with the focus on an encoding choice in an open `⋯` does
+  not reach the choice. The harness's `picker()` gives way to `encodingShown`, `encodingChoices` and `chooseEncoding`,
+  which opens a TM view's `⋯` with the pointer; the link and restore cases take the build's encodings from the wasm
+  module, as `main.ts` does; and the cases whose figures came from a pick that set `binary` choose it first.
+- **Pinned to the header, measured again:** `inspector-phone.test.ts`'s boxes, `header-menus-narrow.test.ts`'s two rows,
+  `view-toggles-first-paint.test.ts`'s `examples ▾` after the views group, and `notice-float.test.ts`'s places: the
+  example's notice in the run at 1280, 1600 and 1920 px, at the header's end at 1100 and 440 px, in the bands at 375 and
+  660 px in Explorer and 350 px on the Stage, and its press on the right end of `examples ▾` at 990 px. The end window
+  was 414 px until `7047a59`: the app's logo, drawn at a phone's width, puts `share` on the header's second row there in
+  Explorer in Instrument, the style the test holds, as the notice-float design's last note says.
+  `edge-spacing.test.ts`'s case of about's menu held clear of the window's edge by its gutter is replaced. The old
+  case's precondition, a width in Instrument where the menu without its gutter opens beside its button within 4 px of
+  that edge, the header without the select did not meet on `100cf6b`, with the logo hidden at a phone's width: without
+  its gutter the menu stood 4 px or more from the window's edges at every width from 296 to 1300 px, and below 296 px it
+  did not open beside its button. From 208 to 295 px a fallback opened it against the window's start edge instead, 8 px
+  from it with its gutter and 0 px without, in each preset; so the new case opens it at 250 px in Instrument, after
+  preconditions that without its gutter it opens off its button's edges and within 4 px of a side edge of the window.
+- **The menus at the window's edges**, in `edge-spacing.test.ts`: *the settings menu, opened across the window* opens
+  settings' menu in Instrument at 320 × 568, where it opens off its button's edges, and holds its width to its
+  content's, at most the window less two gutters. *A view’s ⋯ menu*, five cases in Instrument, each after preconditions
+  on the room its button leaves against the room its menu asks, holds the menu and its content 4 px or more from the
+  window's edges: the TM view's above its button in Explorer at 760 × 844, below it and scrolling in Debugger at 330 ×
+  568, and between the window's gutters on the Stage at 262 × 844; the source view's between the gutters below its
+  button in Explorer at 310 × 844; and the λ view's there, scrolling, in Debugger at 510 × 568. All but the first also
+  hold where their fallback puts the menu: leftward from its button at 330 × 568, and from the window's start gutter in
+  the other three, above its button on the Stage. `view-menu.test.ts`'s fixture stands 240 px from the tester page's
+  left edge, not 200, where the menu and its gutter no longer fit leftward of `⋯`.
+- **The logo**, in `wordmark-logo.test.ts`, 23 cases: the app's logo drawn 22 × 22 left of the word and centred on it
+  within 1 px at 320, 390 and 480 px, each inside `(max-width: 30rem)`; and each page's, under that page's own header
+  and `<body>` class read from its file, hidden with no box at 320 and 390 px and at 30rem, and drawn 22 × 22 a pixel
+  wider. These replace a case that held the logo hidden at 30rem in both headers. `edge-spacing.test.ts`'s precondition
+  that the logo is measured now holds at every width, so its two 390 × 844 cases hold the logo 4 px or more from the
+  window's edge too.
+- **`step-to-end.test.ts`** waits until `⏵` is live and the TM view's line does not read `recompiling`: choosing the
+  encoding through `⋯` gives the page's own program time to reach the view, where its `⏵` is live too.
+
+##### THE SABOTAGES
+
+Each a break put into one file on a copy, run in Chromium, Firefox or the node tier, and the file put back from the copy
+and compared with `cmp`. A row's commit is named as it is after the rebase onto `0cd9144`; all but the rows marked
+`f4a36ae`, `4293710` and `f8a5739` ran before that rebase, without #237, #238, #240, #242, #243 and #239. Those marked
+`995ca93` or `d20a37d` ran before the earlier rebase onto `100cf6b` too, without #236's changes: those marked `995ca93`
+on a tree whose `web/` was that commit's then, whose `web/src` differs from `9e1674e`'s only in `fact(12)`'s line and
+the wording of a comment in `tm-pane.ts`; those marked `d20a37d` on one whose `web/` was that commit's then, which
+differs from `9e1674e`'s only in `step-to-end.test.ts`, the one marked with `8ac24e2`'s change with that change to that
+file put in. Those marked `ff662bb` ran on that commit as it stood on `100cf6b`, against `edge-spacing.test.ts` alone,
+in Chromium. Those marked `d143617`, `f6ce5b2` or `eb12e82` ran on that commit's tree as it stood on `100cf6b`, against
+the file the row names alone, in Chromium and in Firefox, but the `position-area` row, in Chromium. Those marked
+`f4a36ae` and `4293710` ran on `0cd9144`: `f4a36ae`'s against the browser `examples.test.ts`'s order case in Chromium
+and the node tier's pages and examples files; `4293710`'s against `edge-spacing.test.ts`'s view-menu cases alone, in
+Chromium and in Firefox. Those marked `f8a5739` ran on that commit, against `wordmark-logo.test.ts` alone and, for the
+first, `edge-spacing.test.ts`'s 390 px cases alone, in Chromium and in Firefox.
+
+| Break | At | What failed |
+|---|---|---|
+| `pickedProgram` sets `DEFAULT_ENCODING`, and `fact(12)`'s unary TM declared `ended`, in one run | `995ca93` | `examples-menu.test.ts`'s two pick cases; `fact(12)` under `unary` in `examples.test.ts`, both cases |
+| `pickedProgram` keeps the asm target and listing | `995ca93` | node *puts the asm view back on x86-64 and as built* |
+| `render` never puts the group in step | `995ca93` | two `tm-encoding.test.ts` cases and a `share-open-hashchange-encoding.test.ts` case |
+| `chooseEncoding` ends no notice, and has no return for the encoding in force, in one run | `995ca93` | the undo-withdrawal cases of `examples-menu.test.ts` and `share-open-hashchange.test.ts`, and *does nothing at the encoding already in force* |
+| `chooseEncoding` schedules no compile | `995ca93` | *recompiles at a choice, stores it for a reload, and every TM view shows it* |
+| the group left out of `⋯` on the Stage | `995ca93` | *is in the ⋯ of a TM view on the Stage*, and `controls-gate.test.ts`'s Stage and custom cases |
+| a choice shuts every open popover | `995ca93` | three `tm-encoding.test.ts` cases, *keeps the menu open with focus on the choice* among them, and `extend-focus-probe.test.ts` |
+| `compile.ts` reads the encoding once, when it is built | `995ca93` | three `program-restore.test.ts` cases and *recompiles at a choice* |
+| `DEFAULT_ENCODING` is `unary` | `995ca93` | `first-load.test.ts`, two cases, and `program-restore-invalid.test.ts` |
+| the notice always in the run | `d20a37d` | `notice-float.test.ts`'s cases at the header's end and in the bands, among others |
+| the notice always at the header's end | `d20a37d` | `notice-float.test.ts`'s run cases at 1280, 1600 and 1920 px, among others |
+| the inspector's stacking breakpoint moved wider | `d20a37d` | `inspector-phone.test.ts`'s 481 × 800 px cases in Debugger and on the Stage |
+| the wordmark wider below 30rem | `d20a37d` | `header-menus-narrow.test.ts`'s three two-row cases, and `inspector-phone.test.ts`'s 390 and 320 px pins |
+| a pressed view toggle wider | `d20a37d` | `view-toggles-first-paint.test.ts`, one case per style |
+| a link drops the clif step | `d20a37d` | `share-open-clif.test.ts`, four cases, and `clif-switch-hold.test.ts` |
+| a view key reaches the focused element | `d20a37d` | the new `view-keys-popovers.test.ts` case |
+| an arrow key moves without choosing | `d20a37d` | *chooses with an arrow key, which recompiles and keeps the menu open* |
+| `render` never puts the group in step, the Stage case alone | `d20a37d` | *shows a choice made on the Stage in the TM view that was behind another tab* |
+| ⏭ never named `stop here` | `d20a37d` with `8ac24e2`'s change | `step-to-end.test.ts`'s case |
+| about's selector out of `style.css`'s start-gutter rule | `ff662bb` | *stands 4 px from the window’s edges in instrument, where its gutter alone holds it*, about's menu at 0 px from the window's left edge, and no other case |
+| settings' selector out of that rule | `ff662bb` | settings' case in *every header menu* at 320 × 568 in each style, and *the settings menu, opened rightward* |
+| `margin-inline-end` out of the workspace, examples and share menus' rule | `ff662bb` | 19 cases: those menus' in *every header menu*, and *a header menu taller than its room* |
+| settings' between-gutters fallback out of `style.css` | `d143617` | `edge-spacing.test.ts`: in Chromium *takes its content’s width between the window’s gutters*, 217 px for 280; in Firefox that case and settings' in *every header menu* at 320 × 568 in Terminal and Instrument, 0 px from the window's left edge |
+| the view menus' gutter, cap and fallbacks out of `style.css` | `f6ce5b2` | `edge-spacing.test.ts`'s three TM cases of *a view’s ⋯ menu* |
+| `.view-menu`'s `position-area` out | `f6ce5b2` | `view-menu.test.ts`'s three *where the view menu opens* cases |
+| the view menus' fallbacks as `f6ce5b2` has them | `eb12e82` | `edge-spacing.test.ts`: in Firefox the source and λ cases of *a view’s ⋯ menu*, the source menu 0 px from the window's left edge and the λ menu shifted up over its button; in Chromium the λ case, its menu unscrolled |
+| `EXAMPLE_ENCODINGS` and the help page's sentence both `binary` first | `f4a36ae` | the browser `examples.test.ts`'s *declares outcomes under every encoding the build offers, in its order*; the node tier's pages and examples files pass |
+| `--view-menu-capped` out of the view menus' fallbacks | `4293710` | *opens below its button, leftward from it, and scrolls in debugger at 330 × 568*, in Chromium and in Firefox: the menu 90 px off its button's right edge |
+| between the gutters above as `flip-block flip-inline` | `4293710` | *opens above its button between the window’s gutters on the stage at 262 × 844*, in Chromium and in Firefox: the menu below its button |
+| `--view-menu-capped-between-gutters` out | `4293710` | in Chromium the λ case of *a view’s ⋯ menu*, its menu unscrolled; in Firefox the source case, its menu 0 px from the window's left edge, and the λ case |
+| `flip-block` out of the view menus' fallbacks | `4293710` | *opens above its button in explorer at 760 × 844*, in Chromium and in Firefox, at its precondition that the menu's items are measured |
+| the phone rule put back in `style.css`, the app's sheet, as `.wordmark img` | `f8a5739` | `wordmark-logo.test.ts`'s three cases of the app's logo at 320, 390 and 480 px, and `edge-spacing.test.ts`'s two 390 × 844 cases at their precondition that the logo is measured, in Chromium and in Firefox |
+| `pages.css`'s rule as `.wordmark img`, without `.page` | `f8a5739` | the same three cases of the app's logo, in Chromium and in Firefox: the test file loads `pages.css` under both headers, and `index.html` loads `style.css` and not `pages.css` |
+| `pages.css`'s rule and its comment out | `f8a5739` | `wordmark-logo.test.ts`'s four page cases, one per page, in Chromium and in Firefox |
+
+Two breaks failed nothing at `d20a37d`: the logo shown below 30rem, against `header-menus-narrow.test.ts` and
+`inspector-phone.test.ts`, a finding that led to the logo's measurement and `f8a5739` (*The decisions*); and about's
+menu without its gutter, against `edge-spacing.test.ts`, which fails the case `ff662bb` adds.
+
+##### THE DECISIONS
+
+**The user's.** On 2026-12-04 the user answered the questions the branch had left open; the answers are in the project's
+notes outside the tree, and the notice-float design's and the 6a spec's notes of 2026-12-04 record three of them: the
+notice in the run at 1280 px, `unary` first, and the encoding in force chosen again doing nothing.
+
+- The five recommendations the 6a spec's notes of 2026-11-30 record as the user's decision, confirmed: each leg's
+  outcome declared under each encoding, with each line true under both; the encoding chosen in a two-choice group in
+  every TM view's `⋯` in place of the header's select; `binary` for a first visit and a refused stored program, named
+  `DEFAULT_ENCODING`; a pick that still resets the width, the clif listing and the asm view, with its undo; and
+  `fact(12)` right after `fact(4)`.
+- The choices the branch made where the brief left room, accepted: the group last in `⋯` under the label `encoding`,
+  `unary` first, the menu open after a choice, the encoding in force chosen again doing nothing, and no class of the
+  group's own. The arrow keys choosing as they move, accepted.
+- #223's three rewritten example lines, those of `fact(4)`, map and fold and `fact(12)`, with `fact(12)`'s as the branch
+  has it, accepted as written.
+- The example's notice in the run at 1280 px, which the notice-float design's section *The places, measured again with
+  the encoding select gone* left to the user, accepted, as that section's note of 2026-12-04 says; so is the header at
+  390 px in two rows, as `header-menus-narrow.test.ts` holds it in Instrument (in Terminal it is three rows there).
+- The view menus as the branch places them, accepted: above the button between the window's gutters where they opened
+  rightward above it, 20 to 196 px further left (197 openings of the scan on `100cf6b` in each browser, at 330 to 760
+  px); between the gutters, above the button even where they would also fit below (103 openings of the scan, at 250 to
+  310 px); below 240 px, where the 224 px menu is wider than the window less its two gutters, shifted into the window by
+  the browser, as with main's rules; and in Explorer at 844 × 390 the TM view's menu 85.75 px tall below its button,
+  capped to the room there, and scrolling, with no floor.
+- The wordmark's logo at a phone's width: shown in the app only (`f8a5739`). A probe measured the app's header, in each
+  style and preset at 844 and 568 px tall, and each page's, in each style, with the phone rule taken out, on `770e4bb`,
+  whose app style differs from `f8a5739`'s only by that rule, at every width from 320 to 480 px 2 px apart, in Chromium
+  and Firefox. In the app the logo adds a header row only on the Stage: in Terminal at 398 and 400 px in both browsers,
+  and in Paper at 372 px in Firefox. On each page beside the app it adds one at 13 of those widths in each style,
+  between 350 and 420 px. The user accepted the app's rows from 320 to 480 px and kept the pages' rule. Below 320 px,
+  which that probe did not reach, the third whole-branch review's probe at `a51503e`, from 240 to 480 px 6 px apart with
+  the logo drawn and then hidden, in each style and preset at 844 and 568 px tall, in Chromium and Firefox, found that
+  the logo takes the header in Explorer and Debugger from four rows, 181 px tall, to five, 222.5 px: in Terminal at 240,
+  246 and 252 px, and in Debugger in Instrument and Paper at 240 px; the user's answer of 2026-12-04 did not cover
+  these.
+- The screen-reader hint and the README's screenshot: follow-ups after the merge (*What this did not close*).
+
+**The branch's own**, shown to the user as done and not put as a question: settings' menu, where it fits beside its
+button neither way, opens below it between the window's gutters, a fallback of its own rather than about's.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No screen-reader hint** says that a choice in the group is the whole program's, as the width box's
+  `aria-description` does: a follow-up after the merge.
+- **The README's screenshot** shows the header with the select: retake it after the merge.
+- **The Stage's tab strip** makes the page 295 to 300 px wide in Instrument and Terminal, so in a narrower window the
+  page is wider than the window, on `0cd9144` as on the branch: main's, a follow-up there.
+- **Settings' menu on a page scrolled sideways.** After a press on the Stage's TM tab scrolls that page sideways,
+  settings' menu opens past the window's left edge, by 2 to 44 px, at 240 to 276 px in Instrument and Terminal in both
+  browsers and at 282 px in Instrument in Chromium, where on `0cd9144`, after the same press, Chromium keeps it in the
+  window 8 px from that edge at 240 to 258 px in Instrument and 240 to 276 px in Terminal, and Firefox flush with that
+  edge at 240 to 252 and 240 to 276 px; in Instrument main's is past that edge too, at 264 to 282 px in Chromium and 258
+  to 276 px in Firefox (the third whole-branch review's probe at `a51503e`, 240 to 300 px 6 px apart, Paper not
+  measured).
+- **`controls-gate.test.ts` in Firefox:** *walks every toggle, each named by its own word*, a case the branch does not
+  change, failed in 2 of 5 runs at `a51503e` ("the walk skipped the source toggle") and in none of 4 on `0cd9144`; it
+  walks as soon as its `beforeAll` has widened the window to 1280 px, which can race the `matchMedia` listener that
+  moves the toggles back into the header: a follow-up on main.
+- **Not checked:** no node test of `ViewMenu.addGroup`; the time each `examples.test.ts` run takes under `unary`,
+  against its `RUN_MS`; the group with a screen reader, or the page by eye at any width.
+- **Not run:** the Firefox tier, but for `edge-spacing.test.ts`, `view-menu.test.ts`, `notice-float.test.ts`,
+  `header-menus-narrow.test.ts`, `inspector-phone.test.ts` and `wordmark-logo.test.ts` (*Verification*); the docker
+  image; and CI.
+
+##### VERIFICATION
+
+**At `7047a59`, the last code commit, on `main` `0cd9144`**, with every wasm artefact and the bindings built from these
+crates, every browser run under the shared lock: `pnpm run test:coverage` with `VITEST_MAX_WORKERS=10`, as CI's web job
+sets it, under a 16G memory cap, exit 0, 349 files, 4338 tests passed and 2 expected to fail, statements 98.22%,
+branches 92.97%, functions 98.52% and lines 99.45%, against floors of 95, 89, 97 and 97, and in that run
+`tm-encoding.test.ts` 7 of 7, the browser `examples.test.ts` 33 of 33, `notice-float.test.ts` 25 of 25 and
+`wordmark-logo.test.ts` 23 of 23; the node tier alone, 99 files, 2167 tests passed; `pnpm run typecheck` and `pnpm run
+build:app`, exit 0; `biome ci --error-on-warnings`, 530 files; `check-comments.mjs`, its self-test's 225 cases, and
+`--base 0cd9144`, 22 areas within budget and no history and no grown block in 77 changed files; and every other hygiene
+scan and licence check `ci.yml` runs, each with its self-test, `forge-commit-message.test.mjs` and `ci-docs-only.sh
+--self-test`, each exit 0. In Firefox, each file alone, at `7047a59` against `0cd9144`: `edge-spacing.test.ts` 60 of 60
+against 54 of 54; `view-menu.test.ts` 21 of 21 against 21 of 21; `notice-float.test.ts` 25 of 25 against 24 of 24;
+`header-menus-narrow.test.ts` 28 of 29 against 28 of 29, the same case failing on both; `inspector-phone.test.ts` 39 of
+45 against 36 of 45, each case failing here failing there too; and `wordmark-logo.test.ts` 23 of 23.
+
+**Run before, on this branch on `0cd9144`**, with no Rust, script, toolchain, workflow, lockfile or budget file changed
+after `889e61a`: `scripts/check-all.sh --no-browser`, exit 0, its workspace nextest run 2098 passed and 35 skipped;
+`scripts/check-slow.sh`, exit 0, 35 passed; and `cargo llvm-cov nextest --workspace --features redextape-mc/arm64
+--fail-under-lines 90`, exit 0, 2108 passed and 35 skipped, lines 95.72% against its floor of 90, between `889e61a` and
+`ac772f2`; and `scripts/check-all.sh --browser-only`, exit 0, `wasm-pack test` 29 passed, at `4293710`. Not run: the
+rest of the Firefox tier, the docker image, `opt_report` of CI's LLVM job, and CI itself.
+
+**The rebase onto `0cd9144`** (#237, #238, #240, #242, #243 and #239) stopped at three files. `asm-cap.test.ts` at
+`995ca93`: #242's import of `noticeText` and `sourceBeside` kept, with `chooseEncoding` where `picker` was.
+`web/help.html` at `86fdb68`:
+#242's rewrite of the paragraph kept, and the branch's sentence on the encoding put before its last. And this file,
+rebuilt at each of its five commits as main's file plus that commit's entry. The raw messages of all 36 commits are as
+they were, and `check-comments.mjs --base 0cd9144` passes with the budget file untouched. #237 puts a rule in a view's
+`⋯` menu between its split and move items and the rest, so the TM view's menu, with the encoding group, is 297.5 px tall
+in Explorer at 1280 × 800 in every style and both browsers, where it was 288.5 on `100cf6b`; each of
+`edge-spacing.test.ts`'s five view-menu windows still gives the placement its case is named for, and
+`edge-spacing.test.ts`, `view-menu.test.ts`, `notice-float.test.ts`, `header-menus-narrow.test.ts` and
+`inspector-phone.test.ts` pass in Chromium on the rebased branch unchanged. #237 changed no rule of the page's header.
+
+**The menus scanned on `100cf6b`**, before the rebase onto `0cd9144`, by probes kept outside the tree, in Chromium and
+Firefox. Settings' menu, opened at every width from 150 to 1300 px in each style at the commit now `d143617`: none
+within 4 px of the window's edge from 228, 250 and 230 px up in Chromium and 230, 250 and 232 in Firefox (Paper,
+Terminal, Instrument); on `100cf6b` Firefox has it flush with the edge at 216 to 254 px in Instrument, and the header
+without the select added 296 to 320. Every view's `⋯`, opened in each style and preset at 150 to 690 px wide by 20 and
+at 760, 880, 1000 and 1300, at 844 and 568 px tall, 3456 openings per browser, with the view-menu rules of the commits
+now `d143617` (main's), `f6ce5b2` and `ef249ee`: of those with the `⋯` in the window, within 4 px of a window edge at
+240 px wide and up, 353, 9 and 0 in Chromium and 347, 21 and 0 in Firefox; under 8 px from one there with `ef249ee`'s,
+none; 176 openings scroll in each browser, the shortest 174.09 px; under 240 px all 327 openings are within 4 px of an
+edge, with each.
+
+**The rebase onto `100cf6b`** applied every commit without a conflict. #236 lowered `web/src`'s comment budget to
+0.3680, and the branch's comments put that area at 0.3684 on it, so `c340ba9` says them in 23 fewer lines and leaves the
+budget as it is. #236's spacing is inside the views, and the header was measured again on `100cf6b` with probes, in
+Instrument at every width from 320 to 1924 px and in each preset: its rows, its run, the widths where `share` begins a
+row of its own, and where the page places the example's notice and the storage sentence are the notice-float design's
+figures at the precision it gives them, and at 390 px the header is two rows. `inspector-phone.test.ts`,
+`header-menus-narrow.test.ts`, `notice-float.test.ts` and `edge-spacing.test.ts` pass on it unchanged.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh at `7047a59`,
+but where a row names another commit, `D` the 6a spec's path, `J` a file for the coverage run's JSON report, the
+coverage run under a 16G cap and every browser run under the shared lock.
+
+| Value | What | Produced by |
+|---|---|---|
+| `0cd9144`, #239; `9e1674e`, 17 | `main` the branch sits on, and its PR; the last code commit before this entry's first version, and the commits from that `main` to it | `git log -1 --format=%h 0cd9144; git log -1 --format=%s 0cd9144 \| grep -o '(#[0-9]*)$'; git rev-parse --short 9e1674e; git rev-list --count 0cd9144..9e1674e` |
+| `0cd9144..7047a59`, 44; `f8944cb`, `f13b562`, `48d1ca7`, `5de8291`, `889e61a`, `770e4bb` | the branch's commits before this update; those of them that change this file | `git rev-list --count 0cd9144..7047a59; git log --reverse --format=%h 0cd9144..7047a59 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| `c340ba9`, `0d05f3d`, `ff662bb`, `c3dbd0c`, `d143617`, `733d57a`, `f6ce5b2`, `ef249ee`, `eb12e82`, `98b3187`, `f4a36ae`, `ac772f2`, `4293710`, `f8a5739`, `7047a59` | the commits after `f13b562` that change a file outside `docs/`, the last the last code commit | `git log --reverse --format=%h f13b562..HEAD -- . ':!docs'`, and at the branch's head `git diff --stat 7047a59 HEAD -- . ':!docs'` (empty) |
+| `03de676`; the notice-float design, the 6a spec | the commit after `7047a59` that changes a file other than this one; the files it changes | at the branch's head `git log --reverse --format=%h 7047a59..HEAD -- . ':!docs/superpowers/plans/2026-07-19-redextape-roadmap.md'`; `git show --stat --format= 03de676` |
+| 2026-11-21 | the day of the user's request, and its words | the request as the project's notes outside the tree record it; no file in the tree holds it |
+| 2026-10-01; §3, §4.1, §4.4, §4.5 | the 6a spec's notes that had a pick set `binary`; the sections whose notes of 2026-11-30 reverse them (§5.4's note of that day, #239's, aside) | `grep -c '^\*Amended 2026-10-01, the user.s decision: rows 11 and 12 are amended' $D; grep -c '^\*Amended 2026-10-01, the user.s decision: a pick sets the picker to .binary.' $D; awk '/^#+ §/{s=$2} /^\*Amended 2026-11-30/ && !/the notice names/{print s}' $D \| paste -sd' '` |
+| 8; 7 | the examples; those whose every leg ends under both encodings | `grep -cE '^\s+id: ' web/src/examples.ts; grep -c 'underEveryEncoding(EVERY_LEG_ENDS)' web/src/examples.ts` |
+| 2 | the description lines the branch changes in the manifest, `fact(12)`'s removed and added | `git diff 0cd9144 7047a59 -- web/src/examples.ts \| grep -c '^[-+] *description:'` |
+| 390 px; two; three | the width of `header-menus-narrow.test.ts`'s row cases; their rows, and on `0cd9144` | `grep -n 'page.viewport(390, 844)' web/tests/browser/header-menus-narrow.test.ts; grep -n 'expect(headerRows()).toBe(2)' web/tests/browser/header-menus-narrow.test.ts; git show 0cd9144:web/tests/browser/header-menus-narrow.test.ts \| grep -n 'expect(headerRows()).toBe(3)'` |
+| 7 | `tm-encoding.test.ts`'s cases | `grep -cE '^\s+it\(' web/tests/browser/tm-encoding.test.ts` |
+| 1280, 1600 and 1920; 1100 and 440; 375, 660 and 350; 990 | `notice-float.test.ts`'s widths in px: in the run, at the header's end, in the bands; its press | `grep -nE "\{ width: [0-9]+, height: [0-9]+, preset: '(explorer\|stage)', where: '(run\|end\|band)' \}" web/tests/browser/notice-float.test.ts \| sed -n '1,8p'; grep -n 'page.viewport(990, 800)' web/tests/browser/notice-float.test.ts` |
+| 4 px | `edge-spacing.test.ts`'s `THRESHOLD` | `grep -n '^const THRESHOLD' web/tests/browser/edge-spacing.test.ts` |
+| 250 px; 1, 4, 19 | the about case's width; the cases each `ff662bb` break failed, on `100cf6b` | `grep -n '^const ABOUT_FALLBACK_WIDTH' web/tests/browser/edge-spacing.test.ts`; the breaks as the lane's record gives them |
+| 30rem; 390 and 320 px | the width at and below which the four pages beside the app hide the logo, by the class `page` on their `<body>` and a rule in `pages.css`, which `index.html` does not load; the phone widths `inspector-phone.test.ts` holds | `grep -n "A PAGE HIDES ITS LOGO AT A PHONE'S WIDTH" -A4 web/src/pages.css; grep -c '<body class="page">' web/about.html web/help.html web/licences.html web/privacy.html; grep -c 'pages.css' web/index.html; grep -nE '^\s+\[(390, 844\|320, 568)\],' web/tests/browser/inspector-phone.test.ts` |
+| 414 | `notice-float.test.ts`'s end window in Explorer before `7047a59` | `git show 7047a59 -- web/tests/browser/notice-float.test.ts \| grep -E '^[-+] .*width: (414\|440), height: 896'` |
+| 23; 320, 390 and 480; 22 × 22; 1 | `wordmark-logo.test.ts`'s cases passed in the coverage run; the widths of its cases of the app's logo; the logo's box drawn, in px; how far the logo's middle may stand from the word's, in px | the coverage row's `jq`, below; `grep -n 'it.each(\[320, 390, 480\])' web/tests/browser/wordmark-logo.test.ts; grep -c "{ display: 'block', width: 22, height: 22 }" web/tests/browser/wordmark-logo.test.ts; grep -n 'toBeLessThanOrEqual(1)' web/tests/browser/wordmark-logo.test.ts` |
+| 398, 400; 372; 13, 350 to 420; 320 to 480, 2 | the widths where the app's logo adds a header row on the Stage, in Terminal in Chromium and Firefox, then in Paper in Firefox; the widths where it adds one on each page beside the app, per style and browser, and their span; the widths measured, and their step, in px | probes kept outside the tree, on `770e4bb` with the phone rule taken out of the page, as the lane's record says; `git diff 770e4bb f8a5739 -- web/src/style.css web/index.html` takes out that rule and its comment and nothing else |
+| two, three; 222.5, 181; 240, 246 and 252 (240 to 252); 240; 240 to 480, 6 | at 390 px, Paper's and Terminal's header rows, in each preset, with the logo drawn and hidden; the header's height in px with the logo drawn and hidden, where the logo adds a fifth row below 320 px; those widths in Terminal in Explorer and Debugger, then in Debugger in Instrument and Paper; the widths measured, and their step, in px | the third whole-branch review's probe at `a51503e`, whose code is `7047a59`'s, in each style and preset at 844 and 568 px tall, in Chromium and Firefox, kept outside the tree: its `"kind":"rows"` lines in the lane's logs `rb3-probe-cr.log` and `rb3-probe-ff.log`; `git diff --stat 7047a59 a51503e -- . ':!docs'` (empty) |
+| 295 to 300; 2 to 44; 240 to 276, 282; 8, 240 to 258, 240 to 276; 240 to 252, 240 to 276; 264 to 282, 258 to 276; 240 to 300, 6 | the page's width on the Stage, in Instrument and Terminal, in Chromium and Firefox, at `a51503e` and on `0cd9144`; at `a51503e`, after a press on the TM tab, how far settings' menu stands past the window's left edge, and at which widths, in both styles and browsers, then in Instrument in Chromium; on `0cd9144`, after that press, Chromium's distance of the menu from that edge, and its widths in Instrument, then Terminal; Firefox's widths with the menu flush with that edge, Instrument, then Terminal; on `0cd9144`, the widths where the menu stands past that edge in Instrument, in Chromium, then Firefox; the widths measured, and their step, in px | the review's third probe, kept outside the tree: `sw`, and the first of `settings`, on the `"leaf":"tm-0"` lines, in the lane's logs `rb3-probe3-head-cr.log`, `rb3-probe3-head-ff.log`, `rb3-probe3-base-cr.log` and `rb3-probe3-base-ff.log` |
+| 2 of 5, 4; 1280 | `controls-gate.test.ts`'s *walks every toggle* in Firefox: its failing runs at `a51503e`, and its passing runs on `0cd9144`; the window width its `beforeAll` sets | the review's runs as the lane's record gives them: a run of 26 files, then the file alone four times, at `a51503e` (the lane's logs `rb3-head-all-ff.log`, `rb3-head-controls-gate-ff.json`, `rb3-cg-head1-ff.json` to `rb3-cg-head3-ff.json`), and the file alone four times on `0cd9144` (`rb3-base-controls-gate-ff.json`, `rb3-cg-base1-ff.json` to `rb3-cg-base3-ff.json`); `grep -n 'page.viewport(1280, 896)' web/tests/browser/controls-gate.test.ts` |
+| 3, 2; 3; 4 | the cases each `f8a5739` break failed: in `wordmark-logo.test.ts`, then `edge-spacing.test.ts`, under the first; in `wordmark-logo.test.ts` under the second and the third | `wordmark-logo.test.ts` alone, and for the first `edge-spacing.test.ts -t '390'`, with each break put into the file it names, as the lane's record gives them |
+| `995ca93`, `d20a37d`, `8ac24e2` | the commits whose trees, before the rebase onto `100cf6b`, the sabotages ran on, and what each differs from `9e1674e` in | `git diff --stat 995ca93 9e1674e -- web/src web/index.html; git diff --stat d20a37d 9e1674e -- web; git show --stat --format=%s 8ac24e2` |
+| 349; 4338 and 2; 98.22, 92.97, 98.52, 99.45; 95, 89, 97, 97 | at `7047a59`, the coverage run's files; its tests passed and expected to fail; statements, branches, functions and lines; the floors | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage --reporter=default --reporter=json --outputFile.json=$J) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'; grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts` |
+| 7, 33, 25, 23 | in that run, `tm-encoding.test.ts`'s, the browser `examples.test.ts`'s, `notice-float.test.ts`'s and `wordmark-logo.test.ts`'s cases passed | `jq -r '.testResults[] \| select(.name \| endswith("browser/tm-encoding.test.ts") or endswith("browser/examples.test.ts") or endswith("browser/notice-float.test.ts") or endswith("browser/wordmark-logo.test.ts")) \| "\(.name) \([.assertionResults[] \| select(.status == "passed")] \| length)"' $J` |
+| 99; 2167 | the node tier's files; its tests passed | `(cd web && pnpm exec vitest run --project node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 530 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 2098, 35; 29 | `check-all.sh`'s workspace nextest run, passed and skipped, between `889e61a` and `ac772f2`; `wasm-pack test`'s, at `4293710` | `scripts/check-all.sh --no-browser 2>&1 \| grep -m1 -E 'Summary \['; scripts/check-all.sh --browser-only 2>&1 \| grep -E '^test result: ok\. [1-9]'`; and `git diff --stat 889e61a 7047a59 -- crates scripts Cargo.toml Cargo.lock rust-toolchain.toml .forgejo web/package.json web/pnpm-lock.yaml`, empty |
+| 35 | the slow tier's tests passed, between `889e61a` and `ac772f2` | `scripts/check-slow.sh 2>&1 \| grep -oE 'test result: ok\. [0-9]+ passed' \| awk '{s+=$4} END {print s}'` |
+| 2108, 35; 95.72%; 90 | llvm-cov's nextest run, passed and skipped, at `ac772f2`; its lines; its floor | `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90 2>&1 \| grep -E 'Summary \|^TOTAL'` (lines is the `TOTAL` row's third percentage) |
+| 225; 22; 77 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test 2>&1 \| tail -1; node scripts/check-comments.mjs --base 0cd9144 2>&1 \| tail -2` |
+| `f8944cb..c5a75d3`, 5 | the commits after this entry's first version, to the last before the rebase onto `100cf6b` that changes a file other than this one; the files they change | `git rev-list --count f8944cb..c5a75d3; git diff --stat 9e1674e c5a75d3 -- . ':!docs/superpowers/plans'` |
+| 0.3680; 0.3684; 23 | `web/src`'s comment budget; the area's share on `100cf6b` before `c340ba9`, as the lane's record gives it; the lines `c340ba9` takes out of `web/src` | `grep '"web/src"' scripts/comment-budget.json; git diff --numstat f13b562 c340ba9 -- web/src \| awk '{d += $2 - $1} END {print d}'` |
+| 320 to 1924 px; 975, 986, 956; 2; 296 to 1300, 4; 208 to 295, 8, 0 | the widths a probe measured the header at on `100cf6b`, 1 px apart, in Instrument at 800 px tall; where it is one row from, in Explorer, Debugger and on the Stage; its rows at 390 px; the widths where about's menu without its gutter, opened afresh at each, stands at least that far from the window's edges; where a fallback opens it against the window's start edge, and its distance from that edge with its gutter and without | probes kept outside the tree, as the lane's record says; no file in the tree holds them |
+| 296 to 320 px; 216 to 254; 228, 250, 230; 230, 250, 232 | with the branch on `100cf6b`, where the header without the select put settings' menu off its button, flush with the window's edge in Firefox without its fallback (Instrument); where it is so on `100cf6b`; the widths from which settings' menu is nowhere within 4 px of the window's edge at the commit now `d143617`, in Chromium, then Firefox, Paper, Terminal and Instrument | probes kept outside the tree, as the lane's record says; no file in the tree holds them |
+| 297.5, 202; 288.5, 202; 85.75 | the TM view's menu's height in Explorer at 1280 × 800, every style, on the branch and on `0cd9144`, then on the branch and on `100cf6b`; its height at 844 × 390 on the branch | probes kept outside the tree, as the lane's record says; no file in the tree holds them |
+| 217, 280 | settings' menu's width at 320 × 568 in Instrument in Chromium, without its fallback and with it | `edge-spacing.test.ts` alone, with the fallback taken out of `style.css` and with it, as the lane's record gives it |
+| 760 × 844, 330 × 568, 262 × 844, 310 × 844, 510 × 568; 320 × 568 | *a view’s ⋯ menu*'s windows; the settings case's | `grep -n "await moreOn(" web/tests/browser/edge-spacing.test.ts; grep -n "holdMenu('instrument', 'settings', 320, 568" web/tests/browser/edge-spacing.test.ts` |
+| 240; 200 | `view-menu.test.ts`'s fixture's left edge; at `d143617` | `grep -n '^const LEFT' web/tests/browser/view-menu.test.ts; git show d143617:web/tests/browser/view-menu.test.ts \| grep -c 'menuAt(200'` |
+| five | the view menus' fallbacks | `awk '/^  \.view-menu \{/,/^  \}/' web/src/style.css \| tail -8` |
+| 224 px | a view's menu's width, its minimum | `grep -n 'min-width: 14rem' web/src/style.css`, at the root's 16 px |
+| 3456; 353, 9, 0; 347, 21, 0; 176, 174.09; 327; 103, 250 to 310; 197, 20 to 196, 330 to 760 | on `100cf6b`, the view-menu scans' openings per browser; those with the `⋯` in the window within 4 px of a window edge at 240 px and up with the rules of the commits now `d143617`, `f6ce5b2` and `ef249ee`, Chromium, then Firefox; those that scroll with `ef249ee`'s, and the shortest; those under 240 px; those between the gutters above where the menu fits below, and their widths; those moved from rightward above to between the gutters above, how far, and their widths | probes kept outside the tree, as the lane's record says; no file in the tree holds them |
+| 90; 385.28, 266.28 | under `4293710`'s first break, how far the 330 × 568 menu stands off its button's right edge; under its second, the 262 × 844 menu's bottom, and its button's top with the half pixel the case allows, in Chromium | `edge-spacing.test.ts` alone with each break put into `style.css`, as the lane's record gives them |
+| 60, 54; 21, 21; 25, 24; 28 of 29; 39, 36 of 45; 23 | at `7047a59` against `0cd9144`, in Firefox, `edge-spacing.test.ts`'s, `view-menu.test.ts`'s, `notice-float.test.ts`'s, `header-menus-narrow.test.ts`'s and `inspector-phone.test.ts`'s cases passed, and at `7047a59` `wordmark-logo.test.ts`'s | `(cd web && REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox tests/browser/<file>.test.ts) 2>&1 \| grep -E 'Tests  '`, at each commit |

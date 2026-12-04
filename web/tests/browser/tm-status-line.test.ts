@@ -7,13 +7,14 @@ import type { TmProgram } from '../../src/types'
 import {
   buttonOf,
   centreOf,
+  chooseEncoding,
   chooseStyle,
   controlState,
+  encodingShown,
   isShown,
   leafEl,
   legView,
   menuOfId,
-  picker,
   presetOf,
   pressed,
   SHELL,
@@ -187,7 +188,7 @@ describe('the TM view’s status line while a run plays, in Explorer’s two col
   beforeAll(async () => {
     await page.viewport(1280, 800)
     presetOf('explorer')
-    if (picker().value !== 'binary') await userEvent.selectOptions(picker(), 'binary')
+    if (encodingShown() !== 'binary') await chooseEncoding('binary')
     await settled(view, SUM_TO)
   })
   afterAll(async () => {

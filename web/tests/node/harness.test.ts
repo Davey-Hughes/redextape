@@ -13,7 +13,6 @@ describe('SHELL', () => {
       '#reset-preset',
       '#examples',
       '#examples-menu',
-      '#encoding',
       '#share',
       '#share-menu',
       '#settings',
@@ -39,6 +38,17 @@ describe('SHELL', () => {
     // (spec §9). `renderLayout` opens with `root.replaceChildren()`, so the tree needs a root of its
     // own while anything else lives in `<main>`.
     expect(SHELL).toContain('<div id="views"></div>')
+  })
+})
+
+describe('the header', () => {
+  /**
+   * **THE ENCODING IS CHOSEN IN A TM VIEW'S `⋯` MENU, NOT IN THE HEADER** (the 6a spec's §4.5 note of 2026-11-30):
+   * the page holds no element a second place to choose it could hang from, and `SHELL` is the page's markup.
+   */
+  it('carries no encoding select', () => {
+    expect(SHELL).not.toContain('id="encoding"')
+    expect(SHELL).not.toContain('class="encoding"')
   })
 })
 

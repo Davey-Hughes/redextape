@@ -175,33 +175,6 @@ describe('the focus after a view key', () => {
       expect(mounted()).toEqual(['source', 'lambda-0', 'tm-0'])
       await holdsFocus(share, 'the key took the focus from share')
     })
-
-    /**
-     * **THE SELECT'S OWN `keydown` LISTENER IS WHAT IS ASKED, AND NOT ITS VALUE.** Its options are `unary` and
-     * `binary`, and a `2` that did reach it would choose neither, so a value that stayed the same said nothing. The
-     * listener hears `Control`, which the mode lets through, so it is known to be listening.
-     */
-    it('stays on the encoding select, which is not given the key', async () => {
-      await start()
-      const encoding = document.querySelector('#encoding') as HTMLSelectElement
-      const chosen = encoding.value
-      encoding.focus()
-      const heard: string[] = []
-      const hear = (e: KeyboardEvent): void => {
-        heard.push(e.key)
-      }
-      encoding.addEventListener('keydown', hear)
-      try {
-        await viewKey('2')
-      } finally {
-        encoding.removeEventListener('keydown', hear)
-      }
-      expect(mounted()).toEqual(['source', 'rxm-0', 'tm-0'])
-      expect(heard, 'precondition: the select hears the keys the mode lets through').toContain('Control')
-      expect(heard, 'the 2 reached the select').not.toContain('2')
-      expect(encoding.value).toBe(chosen)
-      await holdsFocus(encoding, 'the key took the focus from the select')
-    })
   })
 
   /**

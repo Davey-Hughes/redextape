@@ -60,10 +60,6 @@ export const SHELL = `
     </div>
     <button type="button" id="examples" aria-controls="examples-menu" aria-expanded="false">examples <span aria-hidden="true">▾</span></button>
     <div id="examples-menu" class="header-menu" popover></div>
-    <label class="encoding">
-      encoding
-      <select id="encoding"></select>
-    </label>
     <span class="bar-spacer"></span>
     <div id="notice" class="notice" hidden></div>
     <button type="button" id="share" aria-controls="share-menu" aria-expanded="false">share</button>
@@ -912,8 +908,59 @@ export const noticeText = () => document.querySelector('#notice .notice-text')?.
 /** The notice line's action button, or `null` where the notice offers none. */
 export const undoButton = () => document.querySelector<HTMLButtonElement>('#notice button.notice-action')
 
-/** The encoding picker, `#encoding`. */
-export const picker = () => document.querySelector<HTMLSelectElement>('#encoding') as HTMLSelectElement
+/**
+ * Every TM view's encoding group in its `⋯` menu (`tm-pane.ts`), in the page's order. The groups stay in the page
+ * while their menus are shut (`viewMenu`'s doc), so they can be read without opening one.
+ */
+export const encodingGroups = (): HTMLElement[] => [
+  ...document.querySelectorAll<HTMLElement>('.view-menu-group[aria-label="encoding"]'),
+]
+
+/**
+ * The program's encoding, as the TM views' `⋯` menus show it: the checked choice, **THE SAME IN EVERY TM VIEW**, or
+ * this throws, naming what each shows. It throws too where no TM view is on the page, which then shows no encoding.
+ */
+export const encodingShown = (): string => {
+  const shown = encodingGroups().map(
+    (g) => g.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]')?.dataset.value ?? '(none)',
+  )
+  if (shown.length === 0) throw new Error('no TM view on the page shows an encoding')
+  if (new Set(shown).size !== 1) throw new Error(`the TM views show different encodings: ${shown.join(' | ')}`)
+  return shown[0] as string
+}
+
+/**
+ * The encodings a TM view's `⋯` menu offers, in its order: `encodings()`'s, `unary` first. **FOR A CASE ABOUT THE
+ * GROUP.** It throws on a page with no TM view, so a case that wants the build's list, as `decodeLink` and
+ * `parseProgram` take it, reads `encodings()` from the wasm module, as `main.ts` does.
+ */
+export const encodingChoices = (): string[] => {
+  const group = encodingGroups()[0]
+  if (group === undefined) throw new Error('no TM view on the page offers an encoding')
+  return [...group.querySelectorAll<HTMLButtonElement>('[role="radio"]')].map((b) => b.dataset.value ?? '')
+}
+
+/**
+ * Choose `name` as the program's encoding as a user does: open the first TM view's `⋯` with the pointer, press the
+ * choice, and shut the menu with Escape, which a choice leaves open (`viewMenu`'s doc). **CHOOSING THE ENCODING IN
+ * FORCE CHANGES NOTHING**, so a case that needs a compile chooses the other.
+ * `vitest/browser` is imported when it is called, as `chooseSetting` says why.
+ */
+export async function chooseEncoding(name: string): Promise<void> {
+  const { userEvent } = await import('vitest/browser')
+  const group = encodingGroups()[0]
+  const pane = group?.closest<HTMLElement>('[data-leaf]')
+  if (group === undefined || pane === null || pane === undefined) throw new Error('no TM view to choose an encoding in')
+  const menu = viewMenu(pane)
+  await userEvent.click(moreOf(pane))
+  await until(() => menu.matches(':popover-open'), 'the TM view’s menu to open')
+  const choice = group.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${name}"]`)
+  if (choice === null)
+    throw new Error(`the TM view offers no encoding ${name}: it offers ${encodingChoices().join(' | ')}`)
+  await userEvent.click(choice)
+  await userEvent.keyboard('{Escape}')
+  await until(() => !menu.matches(':popover-open'), 'the TM view’s menu to shut')
+}
 
 /** The width box on `leaf`'s TM view's header bar (`field-width.ts`). */
 export const widthBox = (leaf = 'tm-0'): HTMLInputElement =>

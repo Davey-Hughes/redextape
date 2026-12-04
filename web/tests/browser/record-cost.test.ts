@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { COPY_LEGS, LEGS } from '../../src/legs'
@@ -24,7 +24,7 @@ import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
 import { hearSessionWorkers, type Heard as Message } from './clif-fixture'
 import {
-  chooseOption,
+  chooseEncoding,
   clickWorkspaceItem,
   compile,
   controlIn,
@@ -169,7 +169,7 @@ function record(name: string, request: RunRequest, last: Leg | 'result', kept?: 
       const what = e instanceof ErrorEvent && e.message !== '' ? e.message : 'the worker did not load'
       end(() => reject(new Error(`${name}: ${what}`)))
     })
-    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: EXAMPLE_ENCODING, clif: null, asm: null })
+    worker.postMessage({ kind: 'compile', gen: 1, src: '40 + 2', encoding: DEFAULT_ENCODING, clif: null, asm: null })
   })
 }
 
@@ -234,7 +234,7 @@ const compileRequest = (src: string) => async (): Promise<RunRequest> => ({
   kind: 'compile',
   gen: 2,
   src,
-  encoding: EXAMPLE_ENCODING,
+  encoding: DEFAULT_ENCODING,
   clif: null,
   asm: null,
 })
@@ -434,7 +434,7 @@ describe('stepping in the mounted app', () => {
     await mountAt(1280, 896)
     view = await (await import('../../src/main')).ready
     await showWideDefault()
-    chooseOption('#encoding', EXAMPLE_ENCODING)
+    await chooseEncoding(DEFAULT_ENCODING)
   }, CASE_MS)
 
   const fresh = async (): Promise<void> => {

@@ -3,7 +3,7 @@ import { page } from 'vitest/browser'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
 import initClif, { ClifSession } from '../../../pkg-clif/redextape_clif_wasm.js'
 import { ClifPane, type ClifPanels } from '../../src/clif-pane'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import type { Shares } from '../../src/panel-stack'
 import { RxmPane, type RxmPanels } from '../../src/rxm-pane'
 import type { ClifAt, ClifListing, ClifState } from '../../src/types'
@@ -34,7 +34,7 @@ export function loadViews(): void {
     await init()
     await initClif()
     const fact = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-    const { session } = compile(fact, EXAMPLE_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
+    const { session } = compile(fact, DEFAULT_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
     if (session === null) throw new Error('fact.rxt compiled to no session')
     const clif = new ClifSession(session.clifInput(), 'as-built')
     clifListing = clif.listing() as ClifListing

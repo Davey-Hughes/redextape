@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { FIRST_LOAD } from '../../src/examples'
 import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
-import { SHELL, stateIdle, until } from './harness'
+import { encodingShown, SHELL, stateIdle, until } from './harness'
 
 /**
  * **A STORED PROGRAM THE APP REFUSES OPENS THE FIRST-LOAD EXAMPLE, AND SAYS NOTHING** — Plan 7 part 6a spec §4.3 and
@@ -21,7 +21,7 @@ describe('a stored program under an encoding the build does not offer', () => {
     document.body.innerHTML = SHELL
     const view: EditorView = await (await import('../../src/main')).ready
     expect(view.state.doc.toString()).toBe(FIRST_LOAD.text)
-    expect(document.querySelector<HTMLSelectElement>('#encoding')?.value).toBe('binary')
+    expect(encodingShown()).toBe('binary')
     await until(stateIdle, 'the first compile')
     expect(document.querySelector<HTMLElement>('#notice')?.hidden).toBe(true)
   })

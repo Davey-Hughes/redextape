@@ -11,6 +11,7 @@ import type { TmProgram, TmState } from '../../src/types'
 import { wireOf } from '../node/tree-fixture'
 import { chromiumOnly } from './engine'
 import {
+  chooseEncoding,
   compile,
   controlState,
   expectStacked,
@@ -19,7 +20,6 @@ import {
   lambdaTerm,
   outside,
   PREFIX,
-  picker,
   rowWordEnd,
   SHELL,
   segments,
@@ -227,7 +227,7 @@ beforeAll(async () => {
   await page.viewport(1400, 1000)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
-  await userEvent.selectOptions(picker(), 'binary')
+  await chooseEncoding('binary')
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a clif view')

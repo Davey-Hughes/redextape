@@ -5,6 +5,7 @@ import type { KeyBinding } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
 import { CYCLE } from '../../src/arrangements'
 import { switchKey, tabKeymap } from '../../src/editor-tab'
+import { EXAMPLE_ENCODINGS } from '../../src/examples'
 import { KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
@@ -151,6 +152,20 @@ describe('the help page', () => {
     const page = words(html('help'))
     expect(page).toContain(words(label as string))
     expect(page).not.toMatch(/blur/i)
+  })
+
+  /**
+   * **THE PAGE SAYS WHERE THE ENCODING IS CHOSEN**: the group is in no header, so a reader who is not told finds it only
+   * by opening a TM view's `⋯`. The encodings it names are `EXAMPLE_ENCODINGS`, in the menu's order, which the browser
+   * tier's `examples.test.ts` holds to the build's and `tm-encoding.test.ts` to the group's.
+   */
+  it('says a TM view’s ⋯ menu chooses the encoding, and names each one', () => {
+    const page = html('help')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+    const said = /A TM view's ⋯ menu chooses the encoding, ([^.]+), for the whole program\./.exec(page)?.[1]
+    expect(said, 'the sentence').toBeDefined()
+    expect(said?.split(/, | or /)).toEqual([...EXAMPLE_ENCODINGS])
   })
 })
 

@@ -2,7 +2,19 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
-import { compile, frames, hearLoops, host, outside, picker, SHELL, segments, stateIdle, token, until } from './harness'
+import {
+  chooseEncoding,
+  compile,
+  frames,
+  hearLoops,
+  host,
+  outside,
+  SHELL,
+  segments,
+  stateIdle,
+  token,
+  until,
+} from './harness'
 
 /**
  * THE RESULT IN THE TM VIEW THE APP BUILDS (the return-value highlight design, goals 1, 2 and 4): at the last step of
@@ -88,7 +100,7 @@ beforeAll(async () => {
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')
-  await userEvent.selectOptions(picker(), 'binary')
+  await chooseEncoding('binary')
   await compile(view, SUM_TO)
   await until(() => segments().some((s) => s.startsWith('TM 15 ')), "the readout's TM value")
   await until(() => /^step 0 of 12,976$/.test(stepOf(tm())), 'the TM view to record its run')
@@ -189,7 +201,7 @@ describe('the result in the TM view', () => {
   it(
     'says nothing of bit order under unary, and boxes the part on screen',
     async () => {
-      await userEvent.selectOptions(picker(), 'unary')
+      await chooseEncoding('unary')
       await compile(view, PAST)
       await until(() => segments().some((s) => s.startsWith('TM 42 ')), "the readout's TM value")
       await until(() => /^step 0 of 2,870$/.test(stepOf(tm())), 'the TM view to record its run')

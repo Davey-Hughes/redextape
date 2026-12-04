@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { EXAMPLES, FIRST_LOAD } from '../../src/examples'
+import { EXAMPLE_ENCODINGS, EXAMPLES, FIRST_LOAD, pickedProgram } from '../../src/examples'
 import { LEGS } from '../../src/legs'
 
 /**
@@ -35,11 +35,32 @@ describe('the examples manifest', () => {
     expect(FIRST_LOAD.id).toBe('sum-to')
   })
 
-  it('declares how every leg of every example stops', () => {
+  it('declares how every leg of every example stops, under each encoding', () => {
     for (const e of EXAMPLES) {
-      expect(Object.keys(e.outcomes).sort(), e.id).toEqual([...LEGS].sort())
-      for (const leg of LEGS) expect(['ended', 'unfinished', 'declined'], `${e.id} ${leg}`).toContain(e.outcomes[leg])
+      expect(Object.keys(e.outcomes).sort(), e.id).toEqual([...EXAMPLE_ENCODINGS].sort())
+      for (const encoding of EXAMPLE_ENCODINGS) {
+        const outcomes = e.outcomes[encoding]
+        expect(Object.keys(outcomes).sort(), `${e.id} ${encoding}`).toEqual([...LEGS].sort())
+        for (const leg of LEGS)
+          expect(['ended', 'unfinished', 'declined'], `${e.id} ${encoding} ${leg}`).toContain(outcomes[leg])
+      }
     }
+  })
+
+  /**
+   * **ONLY THE TM LEG TAKES AN ENCODING**: λ and rxm compile without one, and clif from rxm's program, so a manifest
+   * that gave either of them a different outcome under another encoding would declare what no run can show.
+   */
+  it('gives every leg but the TM the same outcome under each encoding', () => {
+    for (const e of EXAMPLES)
+      for (const leg of LEGS.filter((l) => l !== 'tm'))
+        expect(new Set(EXAMPLE_ENCODINGS.map((encoding) => e.outcomes[encoding][leg])).size, `${e.id} ${leg}`).toBe(1)
+  })
+
+  /** The two factorials stand together, the smaller first (spec §4.1's note of 2026-11-30). */
+  it('lists fact(12) right after fact(4)', () => {
+    const ids = EXAMPLES.map((e) => e.id)
+    expect(ids.indexOf('fact-12'), ids.join(' ')).toBe(ids.indexOf('fact') + 1)
   })
 
   it('describes each example in one line', () => {
@@ -48,5 +69,41 @@ describe('the examples manifest', () => {
       expect(e.description, e.id).not.toBe('')
       expect(e.description, e.id).not.toContain('\n')
     }
+  })
+})
+
+describe('a pick', () => {
+  const fact12 = EXAMPLES.find((e) => e.id === 'fact-12')
+  if (fact12 === undefined) throw new Error('no fact(12) in the manifest')
+  /** The asm view's target and listing a pick puts back, which the manifest's outcomes hold on. */
+  const ASM_DEFAULTS = { asmTarget: 'x86-64', asmListing: 'as-built' } as const
+
+  /** A pick keeps the encoding in force (spec §4.5's note of 2026-11-30). */
+  it.each(EXAMPLE_ENCODINGS)('keeps the program’s encoding, %s', (encoding) => {
+    const now = { text: 'let x = 40; x + 2', encoding, width: null, listing: 'as-built', ...ASM_DEFAULTS } as const
+    expect(pickedProgram(fact12, now)).toEqual({ ...now, text: fact12.text })
+  })
+
+  it('puts the width back to auto and the listing back as built', () => {
+    const picked = pickedProgram(fact12, {
+      text: '1',
+      encoding: 'unary',
+      width: 32,
+      listing: 'optimised',
+      ...ASM_DEFAULTS,
+    })
+    expect({ width: picked.width, listing: picked.listing }).toEqual({ width: null, listing: 'as-built' })
+  })
+
+  it('puts the asm view back on x86-64 and as built', () => {
+    const picked = pickedProgram(fact12, {
+      text: '1',
+      encoding: 'unary',
+      width: null,
+      listing: 'as-built',
+      asmTarget: 'arm64',
+      asmListing: 'optimised',
+    })
+    expect({ asmTarget: picked.asmTarget, asmListing: picked.asmListing }).toEqual(ASM_DEFAULTS)
   })
 })

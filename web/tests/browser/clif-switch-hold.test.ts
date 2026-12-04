@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { CLIF_ABSENT, type Listing } from '../../src/protocol'
 import { decodeLink } from '../../src/share-link'
 import { clifFilled, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
@@ -9,7 +9,6 @@ import {
   frames,
   host,
   PREFIX,
-  picker,
   resultsText,
   SHELL,
   shareButton,
@@ -93,11 +92,7 @@ async function shared(previous: string): Promise<{ readonly value: string; reado
   await userEvent.click(shareButton())
   await until(() => shareLinkField().value !== '' && shareLinkField().value !== previous, 'the link')
   const value = shareLinkField().value
-  const opened = await decodeLink(
-    value.slice(value.indexOf('#')),
-    [...picker().options].map((o) => o.value),
-    fieldWidths() as number[],
-  )
+  const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
   shareMenu().hidePopover()
   if (opened.kind !== 'whole') throw new Error(`the share made a ${opened.kind} link`)
   return { value, clif: opened.positions.clif }

@@ -8,6 +8,7 @@ import { REMOVED_STEP_WORDS } from '../removed-wording'
 import { clifFilled, clifLoads, hearSessionWorkers, LOOP, repliesOf, requestsOf } from './clif-fixture'
 import {
   alphaOf,
+  chooseEncoding,
   compileGen,
   controlName,
   filled,
@@ -150,7 +151,7 @@ describe('the hidden recording, in the app', () => {
     view = await (await import('../../src/main')).ready
     await showWideDefault()
     // THE FIRST LOAD'S EXAMPLE IS UNARY, WHICH EXAMPLE'S TM LEG DECLINES.
-    await userEvent.selectOptions(document.querySelector('#encoding') as HTMLSelectElement, 'binary')
+    await chooseEncoding('binary')
     await until(stateIdle, 'the first load’s example run under binary')
     // `caughtUp` IS A ROUND TRIP ONLY ONCE pkg-clif IS IN: before, it is answered by the load's `loading`, before the
     // load is done. The pointer's rest on the clif toggle is the gesture that fetches it.

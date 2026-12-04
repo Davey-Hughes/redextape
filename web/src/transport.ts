@@ -2,7 +2,7 @@ import { canRecordFurther } from './controls'
 import type { FieldWidth } from './field-width'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED } from './linked-legs'
-import type { PaneEvents } from './pane-chrome'
+import type { PaneEvents, ProgramEncoding } from './pane-chrome'
 import { createPlayer } from './player'
 import type { Leg, LegFrame } from './protocol'
 import type { SessionClient } from './session-client'
@@ -40,6 +40,8 @@ export function createTransport(deps: {
   speed: () => Speed
   /** Set the workspace's one speed — `main.ts` writes the workspace and draws. */
   setSpeed: (s: Speed) => void
+  /** The program's one encoding, handed to every view as `speed` is, for a TM view's `⋯` menu to show and choose. */
+  encoding?: ProgramEncoding
   /** The program's one field width, handed to every view as `speed` is; a caller without it builds no width box. */
   fieldWidth?: FieldWidth
   /** The page's `pkg-clif` load, handed to every view as `fieldWidth` is, for a CLIF view to say. */
@@ -151,6 +153,7 @@ export function createTransport(deps: {
     // ONE SPEED FOR THE WORKSPACE, NOT PER VIEW — every view's step controls read and set the same value.
     speed: deps.speed,
     setSpeed: deps.setSpeed,
+    ...(deps.encoding !== undefined ? { encoding: deps.encoding } : {}),
     ...(deps.fieldWidth !== undefined ? { fieldWidth: deps.fieldWidth } : {}),
     ...(deps.clifLoad !== undefined ? { clifLoad: deps.clifLoad } : {}),
     ...(deps.clifListing !== undefined ? { clifListing: deps.clifListing } : {}),

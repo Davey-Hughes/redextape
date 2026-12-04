@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
 import { capSessionWorkers, hearSessionWorkers } from './clif-fixture'
 import {
+  chooseEncoding,
   firstFills,
   innerOf,
   isShown,
@@ -90,7 +91,7 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
     document.body.innerHTML = SHELL
     const view: EditorView = await (await import('../../src/main')).ready
     // THE FIRST LOAD'S EXAMPLE IS UNARY, WHICH EXAMPLE'S TM LEG DECLINES.
-    await userEvent.selectOptions(document.querySelector('#encoding') as HTMLSelectElement, 'binary')
+    await chooseEncoding('binary')
     await until(stateIdle, 'the first load’s example run under binary')
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: EXAMPLE } })
     await firstFills(hearing.heard, RXM)

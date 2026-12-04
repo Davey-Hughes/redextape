@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import init, { compile } from '../../../pkg/redextape_wasm.js'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { LambdaPane } from '../../src/lambda-pane'
 import { Tree } from '../../src/lambda-tree'
 import {
@@ -45,7 +45,7 @@ type Found = { step: number; nodes: number; steps: number; over: number; wire: L
  * shown as text — with the wires for it and the step before, and the largest of any size as `over`.
  */
 function largest(src: string): Found {
-  const { session } = compile(src, EXAMPLE_ENCODING) as { session: Session | null }
+  const { session } = compile(src, DEFAULT_ENCODING) as { session: Session | null }
   if (session === null || !session.lambdaStatus().available) throw new Error('no λ leg')
   let charged = 0
   let step = 0

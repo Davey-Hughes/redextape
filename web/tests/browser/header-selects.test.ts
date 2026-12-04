@@ -4,16 +4,15 @@ import { STYLE_IDS, type StyleId } from '../../src/skin'
 import { rect, SHELL, until } from './harness'
 
 /**
- * THE HEADER'S SELECTS WEAR THE HEADER BUTTONS' CHROME, AND EVERY SELECT'S OPEN LIST IS IN THE PALETTE.
+ * THE SETTINGS MENU'S SELECTS WEAR THE HEADER BUTTONS' CHROME, AND EVERY SELECT'S OPEN LIST IS IN THE PALETTE.
  *
- * There are five: `#encoding` in the header and the settings menu's four. With no rule reaching them, each would draw
- * in the browser's Arial at 13.33px on its own grey field, the same in every style and palette. They take the header
- * buttons' font, padding, radius, border and height, and the palette's text colour, not the dim colour of the label
- * wrapping them.
+ * There are four, all in the settings menu; the header itself holds none, the encoding being a group in the TM view's
+ * `⋯` menu (the 6a spec's §4.5 note of 2026-11-30). With no rule reaching them, each would draw in the browser's Arial
+ * at 13.33px on its own grey field, the same in every style and palette. They take the header buttons' font, padding,
+ * radius, border and height, and the palette's text colour, not the dim colour of the label wrapping them.
  *
- * **`#examples` IS THE REFERENCE**: it stands next to `#encoding`, and every header button shares its one rule, so
- * any of them would read the same. The expected text and option colours are read off `<body>`, whose own rule is
- * `var(--bg)` and `var(--fg)`.
+ * **`#examples` IS THE REFERENCE**: every header button shares its one rule, so any of them would read the same. The
+ * expected text and option colours are read off `<body>`, whose own rule is `var(--bg)` and `var(--fg)`.
  *
  * **THE HEIGHT IS SET, NOT LEFT TO THE FONT.** Chrome holds a select's `line-height` at `normal`, the font's own, so
  * without a height of its own a select would stand short of the buttons, by an amount that differs with the font.
@@ -29,7 +28,7 @@ import { rect, SHELL, until } from './harness'
  * ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const SELECTS = ['encoding', 'style', 'palette', 'appearance-choice', 'keymap'] as const
+const SELECTS = ['style', 'palette', 'appearance-choice', 'keymap'] as const
 /** What a select shares with the header's buttons. */
 const CHROME = [
   'font-family',
@@ -76,7 +75,7 @@ beforeAll(async () => {
 describe.each(STYLE_IDS.flatMap((s) => (['light', 'dark'] as const).map((t) => [s, t] as const)))(
   'in %s, %s',
   (style, theme) => {
-    it('the header’s five selects wear the header buttons’ chrome, in the palette’s text colour', async () => {
+    it('the settings menu’s four selects wear the header buttons’ chrome, in the palette’s text colour', async () => {
       await wear(style, theme)
       // THE PRECONDITION: the settings menu is open, so its four selects are laid out and what they compute is
       // what they paint.
@@ -99,9 +98,8 @@ describe.each(STYLE_IDS.flatMap((s) => (['light', 'dark'] as const).map((t) => [
         expect.soft(computed.color, `#${id}: color`).toBe(fg)
         expect.soft(rect(select).height, `#${id}: height`).toBe(rect(examples).height)
       }
-      // `#encoding` STANDS ON THE BUTTONS' LINE.
-      const centre = (el: Element) => (rect(el).top + rect(el).bottom) / 2
-      expect(Math.abs(centre(byId('encoding')) - centre(examples))).toBeLessThan(1)
+      // NO SELECT IS LEFT IN THE HEADER'S OWN LINE: the encoding is chosen in a TM view's `⋯` menu.
+      expect(document.querySelector('header.bar > label select, header.bar > select')).toBeNull()
     })
 
     it('every select’s options take the palette’s background and text colour, the speed select’s too', async () => {
@@ -109,7 +107,7 @@ describe.each(STYLE_IDS.flatMap((s) => (['light', 'dark'] as const).map((t) => [
       const body = getComputedStyle(document.body)
       const selects = [...document.querySelectorAll('select')]
       const found = selects.map((s) => (s.id === '' ? `.${s.className}` : `#${s.id}`))
-      // THE PRECONDITION: the walk found the header's five and at least one view's speed select, laid out, and
+      // THE PRECONDITION: the walk found the settings menu's four and at least one view's speed select, laid out, and
       // every select it found has options to open. A walk over nothing would pass.
       for (const id of SELECTS) expect(found, `selects found: ${found.join(', ')}`).toContain(`#${id}`)
       expect(found.length, `selects found: ${found.join(', ')}`).toBeGreaterThan(SELECTS.length)

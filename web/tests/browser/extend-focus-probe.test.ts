@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { hearSessionWorkers } from './clif-fixture'
-import { firstFills, SHELL, tmStepText, until } from './harness'
+import { encodingShown, firstFills, moreOf, SHELL, tmStepText, until, viewMenu } from './harness'
 
 /** A program whose legs all record, so that a recompile of it withdraws each view's step controls for its window. */
 const SRC =
@@ -65,23 +65,29 @@ describe('focus when a frontier control is withdrawn', () => {
     expect(document.activeElement).toBe(view.contentDOM)
     await firstFills(hearing.heard)
 
-    const picker = mustFind<HTMLSelectElement>('#encoding')
-    picker.focus()
-    // `#encoding` lists two options (`unary`, `binary`), so a different one is always available —
-    // select it before dispatching, so the gesture below is a user actually picking a different
-    // encoding rather than a bare event standing in for one.
-    const originalEncoding = picker.value
-    const other = mustFind<HTMLOptionElement>(`#encoding option:not([value="${picker.value}"])`)
-    picker.value = other.value
-    picker.dispatchEvent(new Event('change'))
+    // AN ENCODING CHOSEN IN THE TM VIEW'S `⋯` MENU: the choice keeps the menu open and the focus on itself
+    // (`viewMenu`'s doc), so the focus is on the control the user touched as the window opens.
+    const pane = mustFind<HTMLElement>('[data-leaf="tm-0"]')
+    moreOf(pane).click()
+    await until(() => viewMenu(pane).matches(':popover-open'), 'the TM view’s menu to open')
+    // Two encodings (`unary`, `binary`), so a different one is always offered — pressed, so the gesture below is a
+    // user actually choosing a different encoding rather than a bare event standing in for one.
+    const originalEncoding = encodingShown()
+    const other = mustFind<HTMLButtonElement>(
+      `[data-leaf="tm-0"] .view-menu-group[aria-label="encoding"] [role="radio"]:not([data-value="${originalEncoding}"])`,
+    )
+    other.focus()
+    other.click()
     // Defends the focus assertion below: it is only evidence about the hazard if this gesture
     // genuinely opened the withdrawal window, same as the typing sub-case's check above.
     expect(tmStepText()).toContain('— recompiling')
-    expect(document.activeElement).toBe(picker)
-    // `compile.ts`'s `schedule` reads `picker.value` only when its debounce timer fires, well after
-    // this synchronous block, so restoring here — before the next test runs — keeps the encoding
-    // switch a genuine gesture for this sub-case without leaking a different encoding into the test
-    // that runs after it.
-    picker.value = originalEncoding
+    expect(document.activeElement).toBe(other)
+    // `compile.ts`'s `schedule` reads the encoding only when its debounce timer fires, well after this synchronous
+    // block, so choosing the first one back here — before the next test runs — supersedes the compile the gesture
+    // scheduled, and leaks no different encoding into the test that runs after it.
+    mustFind<HTMLButtonElement>(
+      `[data-leaf="tm-0"] .view-menu-group[aria-label="encoding"] [role="radio"][data-value="${originalEncoding}"]`,
+    ).click()
+    viewMenu(pane).hidePopover()
   }, 90_000)
 })

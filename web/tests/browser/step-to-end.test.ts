@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { controlName, frame, pressable, SHELL, tmStepText, until, watch } from './harness'
+import { chooseEncoding, controlName, frame, pressable, SHELL, tmStepText, until, watch } from './harness'
 
 /** The hidden-recording spec's example: under `binary` its TM run stops at the 5,000,000-step cap, far past this case. */
 const EXAMPLE = 'let mut n = 100000; while n > 0 { n = n - 1; } n'
@@ -35,11 +35,13 @@ describe('⏭ to the end, and pressed again', () => {
   })
 
   it('runs the TM leg past its first fill, named stop here with the focus, and Enter stops it where it got to', async () => {
-    await userEvent.selectOptions(document.querySelector('#encoding') as HTMLSelectElement, 'binary')
+    await chooseEncoding('binary')
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: EXAMPLE } })
     // THE PLAY BUTTON, LIVE ONCE THE RING HOLDS A SECOND STEP: the line reads the same from the build on.
     const play = document.querySelector('[data-leaf="tm-0"] .controls button[aria-label="play"]') as HTMLButtonElement
-    await until(() => pressable(play), 'the TM leg’s first chunk')
+    // THIS PROGRAM'S FIRST CHUNK, NOT THE RUN SHOWN WHILE IT COMPILES: `play` is live on a leg holding two steps,
+    // recompiling or not, and the page's own program can reach the TM view while the encoding is chosen above.
+    await until(() => pressable(play) && !tmStepText().includes('recompiling'), 'the TM leg’s first chunk')
     const b = newest()
     expect({ name: controlName(b), live: pressable(b) }, 'precondition: ⏭ before the click').toEqual({
       name: TO_END,

@@ -5,6 +5,7 @@ import { EXAMPLES } from '../../src/examples'
 import {
   atNewestKept,
   barTitle,
+  chooseEncoding,
   enterWidth,
   expectStacked,
   host,
@@ -12,7 +13,6 @@ import {
   lambdaTerm,
   outside,
   PREFIX,
-  picker,
   rgb,
   rowWordEnd,
   SHELL,
@@ -256,7 +256,7 @@ beforeAll(async () => {
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && segments().length > 0, 'the first compile')
-  await userEvent.selectOptions(picker(), 'binary')
+  await chooseEncoding('binary')
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')
   await until(() => host('clif-0') !== null, 'the view keys and 5 to show a clif view')

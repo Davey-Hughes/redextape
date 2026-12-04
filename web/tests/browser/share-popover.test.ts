@@ -8,6 +8,7 @@ import { decodeLink } from '../../src/share-link'
 import { PRESETS, parseWorkspace } from '../../src/workspace'
 import { chromiumOnly } from './engine'
 import {
+  chooseEncoding,
   hear,
   noticeText,
   SHELL,
@@ -361,7 +362,7 @@ describe('share', () => {
    * both moved.
    */
   it('links to the encoding and the workspace the user chose, not the ones the page opened on', async () => {
-    await userEvent.selectOptions(document.querySelector('#encoding') as HTMLSelectElement, 'binary')
+    await chooseEncoding('binary')
     await userEvent.click(document.querySelector('#workspace') as HTMLButtonElement)
     await userEvent.click(document.querySelector('#workspace-menu [data-preset="debugger"]') as HTMLButtonElement)
     if (document.querySelector('#workspace-menu')?.matches(':popover-open'))

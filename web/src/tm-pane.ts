@@ -121,6 +121,8 @@ export class TmPane extends MachineViewChrome {
   #onDisplay: ((d: TmDisplay) => void) | undefined
   /** The program's width box, in the view's header; absent where the view was built without a width. */
   #width: ReturnType<typeof fieldWidthControl> | null
+  /** For `⋯`'s encoding group: the program's encoding now, the group's sync, the one last synced; `null` without. */
+  #encoding: { readonly current: () => string; readonly sync: () => void; shown: string } | null = null
   #index: StateIndex | null = null
   #linked: Set<number> = new Set()
   /**
@@ -188,6 +190,22 @@ export class TmPane extends MachineViewChrome {
     // Prepended, so it is first whether or not `viewMenu` has mounted `⋯` yet, which it puts after the view's own.
     this.#width = on.fieldWidth === undefined ? null : fieldWidthControl(on.fieldWidth)
     if (this.#width !== null) this.header.actions.prepend(this.#width.el)
+    // THE PROGRAM'S ENCODING, IN `⋯` (spec §4.5's note of 2026-11-30): chosen once for how the TM shows a program,
+    // unlike the width and clif listing a run is tried at, which stay on their bars. ONE FOR THE PROGRAM, AS THE WIDTH
+    // IS: every TM view's group shows the encoding in force, and a view on the Stage gains `⋯` for it.
+    if (on.encoding !== undefined) {
+      const encoding = on.encoding
+      this.#encoding = {
+        current: () => encoding.current(),
+        sync: this.menu.addGroup({
+          label: 'encoding',
+          choices: encoding.names.map((name) => ({ value: name, label: name })),
+          current: () => encoding.current(),
+          pick: (name) => encoding.choose(name),
+        }).sync,
+        shown: encoding.current(),
+      }
+    }
 
     // THE STATE DIAGRAM (Plan 7 part 4 spec §8): a panel beside the rules, open by default since it is the view's
     // map of the machine, with *program | local* and *arcs | chips* (Plan 7 part 4 spec amendment 11) among its
@@ -418,6 +436,16 @@ export class TmPane extends MachineViewChrome {
     this.#littleEndian = littleEndian
   }
 
+  /** Syncs `⋯`'s group **ONLY ON A CHANGE**: `render` runs every frame of a run, and a sync writes every choice. */
+  #syncEncoding(): void {
+    const encoding = this.#encoding
+    if (encoding === null) return
+    const now = encoding.current()
+    if (now === encoding.shown) return
+    encoding.shown = now
+    encoding.sync()
+  }
+
   /** Spec §8's `steps` switch, per `PaneView.setStepsShown` — the view's header owns the slot. */
   override setStepsShown(shown: boolean): void {
     super.setStepsShown(shown)
@@ -431,6 +459,7 @@ export class TmPane extends MachineViewChrome {
     this.steps.update(controls)
     this.#stepWidest = controls.stepTextWidest
     this.#width?.sync()
+    this.#syncEncoding()
     this.#diagram.render(this.#program === null ? null : frame, before)
     this.#syncDiagramReattach()
     if (frame === null || this.#program === null) {

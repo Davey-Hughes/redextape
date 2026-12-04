@@ -8,15 +8,15 @@ import { chooseStyle, frames, pressed, queryEl, SHELL, until } from './harness'
  * THE `views` TOGGLES HOLD THEIR PLACE FROM THE FIRST PAINT — the view layouts spec §6. `view-toggle-markup.ts` writes
  * them into the page as it is built, and `app-header.ts`'s `viewToggles` adopts them.
  *
- * Were they built after the wasm loads, in a header already on the page, `examples` and `encoding` would
- * each move right by the group's width as it arrived.
+ * Were they built after the wasm loads, in a header already on the page, `examples` would move right by the group's
+ * width as it arrived.
  *
- * **WHAT IS HELD IS THE GROUP AND THE TWO CONTROLS AFTER IT, THE `encoding` SELECT THE LAST**: where each starts,
+ * **WHAT IS HELD IS THE GROUP AND THE CONTROL AFTER IT, `examples`, THE LAST BEFORE THE RUN**: where each starts,
  * and how wide the group and each button in it is, in the page's markup alone and again once the app is up. The app
  * presses the toggles of the views it shows, so this also holds a pressed toggle to the size of one that is not.
  *
- * **NOT HELD: THE REST OF THE HEADER, WHICH `main.ts` FILLS LATE.** The `encoding` select has no options until the wasm
- * lists them, and `#appearance` no label, so `share`, `about` and `settings` move when those arrive. In Terminal at
+ * **NOT HELD: THE REST OF THE HEADER, WHICH `main.ts` FILLS LATE.** `#appearance` has no label until then, so the
+ * controls after the run are not yet where they will be. In Terminal at
  * 1280 px the filled header keeps to one row because `style.css` narrows Terminal's column gap over 30rem up to
  * 85rem (`terminal-header-gap.test.ts` holds the gap, `clif-header.test.ts` the row).
  *
@@ -24,8 +24,8 @@ import { chooseStyle, frames, pressed, queryEl, SHELL, until } from './harness'
  * `main.ts` moves it into the workspace menu there, which it does not do until it runs; `style.css` has a media rule
  * for the paint before that, without which the header at 390 px would shrink when the group left it. **WHAT IS HELD
  * THERE IS WHAT KEEPS THE GROUP OFF THE HEADER**: its computed `display` there before the app is up, and its place in
- * the workspace menu after. **NOT THE HEADER'S HEIGHT AT 390 px**: `main.ts` fills `encoding` and `#appearance` there
- * as at any width, and with the app up Terminal's header is taller than in the markup alone.
+ * the workspace menu after. **NOT THE HEADER'S HEIGHT AT 390 px**: `main.ts` fills `#appearance` there as at any
+ * width, so the markup alone does not say how tall the filled header is.
  *
  * The page's markup is `SHELL`, which `tests/node/harness.test.ts` holds to `index.html`. **ONE MOUNT, SO EVERY READING
  * OF THE MARKUP ALONE IS TAKEN BEFORE IT, IN A HOOK OF ITS OWN**, and the cases that assert on one read what the hook
@@ -34,7 +34,7 @@ import { chooseStyle, frames, pressed, queryEl, SHELL, until } from './harness'
  */
 
 const tenth = (n: number): number => Math.round(n * 10) / 10
-/** Where the group and the two controls after it start, and how wide the group and each of its buttons is. */
+/** Where the group and the control after it start, and how wide the group and each of its buttons is. */
 const places = (): Record<string, number | number[]> => ({
   group: tenth(queryEl('#views-shown').getBoundingClientRect().left),
   groupWidth: tenth(queryEl('#views-shown').getBoundingClientRect().width),
@@ -42,7 +42,6 @@ const places = (): Record<string, number | number[]> => ({
     tenth(b.getBoundingClientRect().width),
   ),
   examples: tenth(queryEl('#examples').getBoundingClientRect().left),
-  encoding: tenth(queryEl('label.encoding').getBoundingClientRect().left),
 })
 
 /**

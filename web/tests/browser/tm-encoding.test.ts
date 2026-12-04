@@ -1,0 +1,193 @@
+import type { EditorView } from '@codemirror/view'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
+import { SessionClient } from '../../src/session-client'
+import {
+  chooseEncoding,
+  encodingChoices,
+  encodingGroups,
+  encodingShown,
+  moreOf,
+  paneOrThrow,
+  pickPreset,
+  pressTab,
+  SHELL,
+  segments,
+  settled,
+  splitSame,
+  stateIdle,
+  tmLeaves,
+  until,
+  viewMenu,
+} from './harness'
+
+/**
+ * **THE PROGRAM'S ENCODING, IN EVERY TM VIEW'S `⋯`** (Plan 7 part 6a spec §4.5's note of 2026-11-30). Each TM view's
+ * `⋯` menu carries a two-choice group, the program's one encoding, which a choice recompiles, stores for a reload, and
+ * shows in every TM view at once. Driven by real gestures, because a synthetic event is not one. The page opens on the
+ * program `setup.ts` stores, under `unary`. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ */
+
+/** `9 + 9`: a TM run whose length differs between the two encodings. */
+const SUM = 'let a = 9; let b = 9; a + b'
+
+/** The TM leg's segment of the results strip. */
+const tmSegment = () => segments()[2] ?? ''
+/** The encoding a reload would restore. */
+const storedEncoding = (): string | undefined => {
+  const stored = localStorage.getItem(PROGRAM_STORAGE_KEY)
+  return parseProgram(stored, encodings() as string[], fieldWidths() as number[])?.encoding
+}
+
+let view: EditorView
+
+beforeAll(async () => {
+  await page.viewport(1280, 800)
+  document.body.innerHTML = SHELL
+  view = await (await import('../../src/main')).ready
+  await until(() => stateIdle() && segments().length > 0, 'the first compile')
+  await settled(view, SUM)
+})
+
+/**
+ * **EVERY CASE STARTS IN EXPLORER, UNDER `unary`**, so one that failed before it chose back fails alone, and the case
+ * after it does not fail for the encoding it was left on.
+ */
+beforeEach(async () => {
+  if (document.querySelector('#views [role="tab"]') !== null) pickPreset('explorer')
+  await until(() => encodingGroups().length > 0, 'a TM view on the page')
+  if (encodingShown() !== 'unary') {
+    await chooseEncoding('unary')
+    await until(() => stateIdle() && encodingShown() === 'unary', 'the compile under unary')
+  }
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+/** The choice `name` of the encoding group in `pane`'s `⋯` menu. */
+const choiceIn = (pane: HTMLElement, name: string): HTMLButtonElement => {
+  const choice = viewMenu(pane).querySelector<HTMLButtonElement>(
+    `.view-menu-group[aria-label="encoding"] [role="radio"][data-value="${name}"]`,
+  )
+  if (choice === null) throw new Error(`no ${name} choice in ${pane.dataset.leaf}'s ⋯`)
+  return choice
+}
+
+describe('the TM view’s encoding group', () => {
+  it('offers the encodings the wasm module lists, with the program’s checked', () => {
+    expect(encodingChoices()).toEqual(encodings())
+    expect(encodingShown()).toBe('unary')
+  })
+
+  it('recompiles at a choice, stores it for a reload, and every TM view shows it', async () => {
+    const before = tmSegment()
+    await chooseEncoding('binary')
+    await until(stateIdle, 'the compile under binary')
+    expect(encodingShown()).toBe('binary')
+    expect(tmSegment(), 'the TM ran again, under binary').not.toBe(before)
+    expect(storedEncoding()).toBe('binary')
+    splitSame(tmLeaves()[0] as string, 'row')
+    await until(() => tmLeaves().length === 2, 'a second TM view')
+    expect(encodingGroups()).toHaveLength(2)
+    expect(encodingShown(), 'the new view shows the program’s encoding').toBe('binary')
+    await chooseEncoding('unary')
+    await until(stateIdle, 'the compile under unary')
+    expect(encodingShown(), 'both views moved to unary').toBe('unary')
+    expect(tmSegment()).toBe(before)
+    expect(storedEncoding()).toBe('unary')
+  })
+
+  it('keeps the menu open with focus on the choice', async () => {
+    const pane = paneOrThrow(tmLeaves()[0] as string)
+    const menu = viewMenu(pane)
+    await userEvent.click(moreOf(pane))
+    await until(() => menu.matches(':popover-open'), 'the menu to open')
+    const binary = menu.querySelector<HTMLButtonElement>(
+      '.view-menu-group[aria-label="encoding"] [role="radio"][data-value="binary"]',
+    )
+    if (binary === null) throw new Error('no binary choice')
+    await userEvent.click(binary)
+    expect(menu.matches(':popover-open'), 'the menu stays open').toBe(true)
+    expect(document.activeElement).toBe(binary)
+    expect(binary.getAttribute('aria-checked')).toBe('true')
+    await userEvent.keyboard('{Escape}')
+    await until(stateIdle, 'the compile under binary')
+    await chooseEncoding('unary')
+    await until(stateIdle, 'the compile under unary')
+  })
+
+  it('does nothing at the encoding already in force', async () => {
+    const supersede = vi.spyOn(SessionClient.prototype, 'supersede')
+    await chooseEncoding(encodingShown())
+    expect(supersede).not.toHaveBeenCalled()
+    expect(stateIdle()).toBe(true)
+  })
+
+  it('is in the ⋯ of a TM view on the Stage', async () => {
+    pickPreset('stage')
+    await pressTab('tm-0')
+    await until(() => document.querySelector('.pane[data-leaf="tm-0"]') !== null, 'the TM view on the Stage')
+    // THE VIEW'S OWN PANE, NOT ITS TAB: on the Stage the tab strip, which carries the leaf too, comes first.
+    const pane = document.querySelector<HTMLElement>('.pane[data-leaf="tm-0"]') as HTMLElement
+    expect(moreOf(pane), 'the Stage view has ⋯').not.toBeNull()
+    expect(viewMenu(pane).querySelector('.view-menu-group[aria-label="encoding"]')).not.toBeNull()
+    expect(encodingShown()).toBe('unary')
+    pickPreset('explorer')
+  })
+
+  /**
+   * **AN ARROW KEY CHOOSES AS IT MOVES**, the radio pattern (`view-header.ts`'s `radioGroup`): the choice the focus
+   * lands on is the program's encoding at once, compiled and stored, and the menu stays open.
+   */
+  it('chooses with an arrow key, which recompiles and keeps the menu open', async () => {
+    const before = tmSegment()
+    const pane = paneOrThrow(tmLeaves()[0] as string)
+    const menu = viewMenu(pane)
+    await userEvent.click(moreOf(pane))
+    await until(() => menu.matches(':popover-open'), 'the menu to open')
+    choiceIn(pane, 'unary').focus()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(document.activeElement, 'the focus moved to the next choice').toBe(choiceIn(pane, 'binary'))
+    expect(choiceIn(pane, 'binary').getAttribute('aria-checked')).toBe('true')
+    expect(menu.matches(':popover-open'), 'the menu stays open').toBe(true)
+    await until(() => stateIdle() && tmSegment() !== before, 'the compile under binary')
+    expect(storedEncoding()).toBe('binary')
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement, 'the focus moved back').toBe(choiceIn(pane, 'unary'))
+    await until(() => stateIdle() && tmSegment() === before, 'the compile under unary')
+    expect(storedEncoding()).toBe('unary')
+    await userEvent.keyboard('{Escape}')
+    await until(() => !menu.matches(':popover-open'), 'the menu to shut')
+  })
+
+  /**
+   * **A TM VIEW THAT WAS OFF THE PAGE AT THE CHOICE SHOWS IT WHEN IT COMES BACK**: the Stage draws one view at a time,
+   * so a choice in one TM view's `⋯` is made while the other's is not drawn.
+   */
+  it('shows a choice made on the Stage in the TM view that was behind another tab', async () => {
+    if (tmLeaves().length < 2) splitSame(tmLeaves()[0] as string, 'row')
+    await until(() => tmLeaves().length === 2, 'two TM views')
+    const [first, second] = tmLeaves() as [string, string]
+    const drawn = (leaf: string) => document.querySelector<HTMLElement>(`.pane[data-leaf="${leaf}"]`)
+    pickPreset('stage')
+    await pressTab(second)
+    await until(() => drawn(second) !== null, 'the second TM view on the Stage')
+    expect(drawn(first)?.getClientRects().length ?? 0, 'precondition: the first TM view is not drawn').toBe(0)
+    const pane = drawn(second) as HTMLElement
+    await userEvent.click(moreOf(pane))
+    await until(() => viewMenu(pane).matches(':popover-open'), 'the menu to open')
+    await userEvent.click(choiceIn(pane, 'binary'))
+    await userEvent.keyboard('{Escape}')
+    await until(() => stateIdle() && storedEncoding() === 'binary', 'the compile under binary')
+    await pressTab(first)
+    await until(() => (drawn(first)?.getClientRects().length ?? 0) > 0, 'the first TM view on the Stage')
+    expect(choiceIn(drawn(first) as HTMLElement, 'binary').getAttribute('aria-checked'), 'the view that was away').toBe(
+      'true',
+    )
+    expect(choiceIn(drawn(first) as HTMLElement, 'unary').getAttribute('aria-checked')).toBe('false')
+  })
+})

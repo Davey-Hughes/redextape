@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { COPY_LEGS } from '../../src/legs'
 import type { FramesReply, Leg, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
 import { CLIF_ABSENT } from '../../src/protocol'
@@ -43,7 +43,7 @@ const compile = (src: string, clif: Listing | null, gen = 1): RunRequest => ({
   kind: 'compile',
   gen,
   src,
-  encoding: EXAMPLE_ENCODING,
+  encoding: DEFAULT_ENCODING,
   clif,
   asm: null,
 })

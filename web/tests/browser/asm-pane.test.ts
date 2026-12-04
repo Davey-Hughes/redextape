@@ -8,7 +8,7 @@ import { REG_NAMES, type RegName } from '../../src/asm-exec'
 import { AsmPane, type AsmPanels } from '../../src/asm-pane'
 import { ASM_COPY, type AsmCompiled, type AsmConfig, type AsmState, DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { INTENT_MS } from '../../src/clif-intent'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import type { ClifLoad } from '../../src/protocol'
 import type { McListing, McTarget } from '../../src/types'
 import { type AsmDisplay, DEFAULT_ASM_DISPLAY } from '../../src/workspace'
@@ -33,7 +33,7 @@ beforeAll(async () => {
   await initArm64()
   const compileMc = (id: string) => {
     const text = EXAMPLES.find((e) => e.id === id)?.text ?? ''
-    const { session } = compile(text, EXAMPLE_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
+    const { session } = compile(text, DEFAULT_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
     if (session === null) throw new Error(`${id}.rxt compiled to no session`)
     const x86 = x86Code(session.clifInput(), 'as-built') as McListing
     const arm64 = arm64Code(session.clifInput(), 'as-built') as McListing

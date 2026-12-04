@@ -4,7 +4,6 @@ import { page, userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import { SECOND_CLICK_MS } from '../../src/notice'
 import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
-import { CHROMIUM } from './engine'
 import {
   examplesButton,
   frames,
@@ -251,18 +250,20 @@ describe('a notice floats over the page', () => {
    * **IN THE HEADER'S EMPTY RUN, BEFORE `share`, WHEN IT FITS; OVER THE CONTROLS AFTER IT WHEN IT DOES NOT** — the
    * user's decisions of 2026-11-17: at the top, as an overlay, in an empty spot to the left of `share` or the controls
    * with it; and, where it does not fit there, over `share` and the controls after it, its action over `settings`.
-   * That end is on `settings`'s row, the controller's call: at 414 px `share` ends its row and `settings` is a row
+   * That end is on `settings`'s row, the controller's call: at 440 px `share` ends its row and `settings` is a row
    * below, and where `share` begins a row of its own (two bands of widths) the run ends the row above. At each place
-   * the example's notice shows over the page as it was, and moves nothing.
+   * the example's notice shows over the page as it was, and moves nothing. Each width lies inside the range its place
+   * holds over, which the notice-float design's last section gives.
    */
   it.for([
-    { width: 1280, height: 800, preset: 'explorer', where: 'end' },
-    { width: 414, height: 896, preset: 'explorer', where: 'end' },
+    { width: 1100, height: 800, preset: 'explorer', where: 'end' },
+    { width: 440, height: 896, preset: 'explorer', where: 'end' },
+    { width: 1280, height: 800, preset: 'explorer', where: 'run' },
     { width: 1600, height: 900, preset: 'explorer', where: 'run' },
     { width: 1920, height: 1080, preset: 'explorer', where: 'run' },
-    { width: 375, height: 800, preset: 'explorer', where: 'end' },
-    { width: 795, height: 800, preset: 'explorer', where: 'band' },
-    { width: 525, height: 800, preset: 'stage', where: 'band' },
+    { width: 375, height: 800, preset: 'explorer', where: 'band' },
+    { width: 660, height: 800, preset: 'explorer', where: 'band' },
+    { width: 350, height: 800, preset: 'stage', where: 'band' },
   ] as const)(
     'floats at the place it fits at $width×$height in $preset ($where), and moves nothing',
     { timeout: 30_000 },
@@ -282,7 +283,7 @@ describe('a notice floats over the page', () => {
       if (p.width === 1920) {
         expect(n.width, `precondition, ${at}: the example’s notice on one line`).toBeGreaterThan(200)
       }
-      if (p.width === 1280) {
+      if (p.width === 1100) {
         const under = controls().filter((c) => overlaps(n, c.getBoundingClientRect()))
         expect(under.length, `precondition, ${at}: it covers a control`).toBeGreaterThan(0)
         for (const c of under) {
@@ -294,7 +295,7 @@ describe('a notice floats over the page', () => {
           `${at}: undo over settings`,
         ).toBe(true)
       }
-      if (p.width === 414) {
+      if (p.width === 440) {
         expect(
           centreY(settingsButton().getBoundingClientRect()),
           `precondition, ${at}: settings is a row below share`,
@@ -318,12 +319,12 @@ describe('a notice floats over the page', () => {
     await write('QuotaExceededError')
     await until(() => noticeElText().includes('not being saved'), 'the resting sentence')
     for (const p of [
-      { width: 1600, height: 900, preset: 'explorer', where: 'end' },
+      { width: 1440, height: 900, preset: 'explorer', where: 'end' },
       { width: 1920, height: 1080, preset: 'explorer', where: 'run' },
       { width: 1920, height: 1080, preset: 'debugger', where: 'run' },
-      { width: 807, height: 800, preset: 'debugger', where: 'band' },
-      { width: 375, height: 800, preset: 'explorer', where: 'end' },
-      { width: 525, height: 800, preset: 'stage', where: 'band' },
+      { width: 660, height: 800, preset: 'debugger', where: 'band' },
+      { width: 440, height: 800, preset: 'explorer', where: 'end' },
+      { width: 350, height: 800, preset: 'stage', where: 'band' },
       { width: 1280, height: 800, preset: 'debugger', where: 'end' },
     ] as const) {
       await page.viewport(p.width, p.height)
@@ -407,7 +408,7 @@ describe('a notice floats over the page', () => {
    */
   it.for([
     { width: 1920, height: 1080, where: 'run' },
-    { width: 1280, height: 800, where: 'end' },
+    { width: 1100, height: 800, where: 'end' },
   ] as const)('centres a notice with no action on the row at $width×$height ($where)', async (p) => {
     await page.viewport(p.width, p.height)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
@@ -421,18 +422,26 @@ describe('a notice floats over the page', () => {
   })
 
   /**
-   * **AT 1280 PX THE EXAMPLE'S NOTICE COVERS NO CONTROL BEFORE `share`** — the user's decision of 2026-11-17: it does
-   * not fit the run there, and an undo over the encoding select's arrow would take a press meant for the select. A real
-   * press at the arrow opens the select and leaves the example as it is.
+   * **A NOTICE TOO WIDE FOR THE RUN COVERS NO CONTROL BEFORE `share`** — the user's decision of 2026-11-17: ended at
+   * the run's end it would lie over the control before the run, `examples ▾`, and its undo would take a press meant
+   * for that control. **AT 990 PX**, where the header is still one row and the run is narrower than the undo: a real
+   * press at the right end of `examples ▾` opens its menu and leaves the example as it is.
    */
-  it('lets a real click on the encoding select’s arrow reach the select at 1280 px', async () => {
-    await page.viewport(1280, 800)
+  it('lets a real click at the right end of examples ▾ reach it at 990 px, where the run is narrower than the undo', async () => {
+    await page.viewport(990, 800)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     await pick('fact')
     await until(stateIdle, 'the pick’s run to end')
+    expect(run().getBoundingClientRect().width, 'precondition: the run is narrower than the undo').toBeLessThan(
+      action().getBoundingClientRect().width,
+    )
+    expect(
+      centreY(settingsButton().getBoundingClientRect()),
+      'precondition: the header is one row, settings on the run’s',
+    ).toBeCloseTo(centreY(run().getBoundingClientRect()), 0)
     const text = view.state.doc.toString()
-    const select = document.querySelector<HTMLSelectElement>('#encoding') as HTMLSelectElement
-    const box = select.getBoundingClientRect()
+    const examples = document.querySelector<HTMLButtonElement>('#examples') as HTMLButtonElement
+    const box = examples.getBoundingClientRect()
     const x = box.right - 8
     const y = centreY(box)
     const hit: (Element | null)[] = []
@@ -444,24 +453,31 @@ describe('a notice floats over the page', () => {
     } finally {
       document.removeEventListener('mousedown', record, { capture: true })
     }
-    expect(hit, 'what the press at the arrow reached').toEqual([select])
-    expect(document.activeElement, 'the select took the press').toBe(select)
-    // FIREFOX, UNDER THE TEST DRIVER, REPORTS NO OPEN LIST THROUGH `:open` AFTER THE SAME PRESS, so there the press
-    // reaching the select and its focus are what is held.
-    if (CHROMIUM) expect(select.matches(':open'), 'the select’s list is open').toBe(true)
+    // THE BUTTON OR ITS OWN `▾`, which is inside it: a press on either is a press on `examples ▾`.
+    expect(hit.length, 'one press reached the page').toBe(1)
+    expect(examples.contains(hit[0] ?? null), 'what the press at its right end reached').toBe(true)
+    // THE MENU TAKES THE FOCUS AS IT OPENS, on its first item, so the press is seen in the menu and not on the button.
+    expect(
+      (document.querySelector('#examples-menu') as HTMLElement).contains(document.activeElement),
+      'examples ▾ took the press',
+    ).toBe(true)
+    expect(
+      (document.querySelector('#examples-menu') as HTMLElement).matches(':popover-open'),
+      'the examples menu is open',
+    ).toBe(true)
     await userEvent.keyboard('{Escape}')
     expect(noticeElText(), 'the example’s notice, not its undo’s').toBe(`opened the example ${title('fact')}`)
     expect(view.state.doc.toString(), 'the example’s program').toBe(text)
   }, 30_000)
 
   /**
-   * **TAB REACHES THE ACTION WHERE IT IS DRAWN**: in the run, after the encoding select and before `share`; over the
-   * controls after the run, its action over `settings`, after `settings`, where a palette removed from the settings
-   * menu leaves the focus, and not between the select and `share`.
+   * **TAB REACHES THE ACTION WHERE IT IS DRAWN**: in the run, after `examples ▾` and before `share`; over the controls
+   * after the run, its action over `settings`, after `settings`, where a palette removed from the settings menu leaves
+   * the focus, and not between `examples ▾` and `share`.
    */
   it.for([
     { width: 1920, height: 1080, where: 'run' },
-    { width: 1280, height: 800, where: 'end' },
+    { width: 1100, height: 800, where: 'end' },
   ] as const)(
     'reaches its action by Tab where it is drawn at $width×$height ($where)',
     { timeout: 30_000 },
@@ -470,20 +486,20 @@ describe('a notice floats over the page', () => {
       await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
       await pick('fact')
       placed(`the example’s notice at ${p.width}×${p.height}`, p.where)
-      const encoding = document.querySelector('#encoding') as HTMLElement
+      const examples = document.querySelector('#examples') as HTMLElement
       if (p.where === 'run') {
-        encoding.focus()
+        examples.focus()
         await userEvent.tab()
-        expect(document.activeElement, 'Tab from the encoding select').toBe(action())
+        expect(document.activeElement, 'Tab from examples ▾').toBe(action())
         await userEvent.tab()
         expect(document.activeElement, 'Tab from the action').toBe(shareButton())
       } else {
         ;(document.querySelector('#settings') as HTMLElement).focus()
         await userEvent.tab()
         expect(document.activeElement, 'Tab from settings').toBe(action())
-        encoding.focus()
+        examples.focus()
         await userEvent.tab()
-        expect(document.activeElement, 'Tab from the encoding select').toBe(shareButton())
+        expect(document.activeElement, 'Tab from examples ▾').toBe(shareButton())
       }
     },
   )
@@ -492,10 +508,10 @@ describe('a notice floats over the page', () => {
    * **A DOUBLE-CLICK ON UNDO RUNS IT, AND ITS SECOND CLICK GOES NOWHERE** — the controller's call: the undo's own notice
    * takes its place, its words over `settings`, and takes clicks on them for `SECOND_CLICK_MS`, so the second click
    * opens no menu and leaves the focus where the undo put it; after that a click there reaches `settings` again. **AT
-   * 1200 PX** the run is narrower than the undo's own notice, so that notice ends over `settings` as the pick's does.
+   * 1100 PX** the run is narrower than the undo's own notice, so that notice ends over `settings` as the pick's does.
    */
-  it('swallows a double-click’s second click on the undo’s own notice at 1200 px, then lets clicks through', async () => {
-    await page.viewport(1200, 800)
+  it('swallows a double-click’s second click on the undo’s own notice at 1100 px, then lets clicks through', async () => {
+    await page.viewport(1100, 800)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     const text = view.state.doc.toString()
     await pick('fact')
@@ -538,7 +554,7 @@ describe('a notice floats over the page', () => {
    * the words reaches the header control under them, so the notice draws over the controls without blocking them.
    */
   describe.each([
-    [1280, 800],
+    [1100, 800],
     [375, 800],
   ] as const)('at %i×%i px', (width, height) => {
     it('runs its undo with a real click', async () => {

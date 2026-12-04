@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { ASM_COPY } from '../../src/asm-view'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { ASM_ABSENT, type Listing, type McTarget } from '../../src/protocol'
@@ -17,7 +17,6 @@ import {
   menuOf,
   moreOf,
   noticeText,
-  picker,
   resultsText,
   SHELL,
   shareButton,
@@ -73,11 +72,7 @@ async function shareDecoded(previous: string) {
   await userEvent.click(shareButton())
   await until(() => shareLinkField().value !== '' && shareLinkField().value !== previous, 'share link generated')
   const value = shareLinkField().value
-  const decoded = await decodeLink(
-    value.slice(value.indexOf('#')),
-    [...picker().options].map((o) => o.value),
-    fieldWidths() as number[],
-  )
+  const decoded = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
   shareMenu().hidePopover()
   if (decoded.kind !== 'whole') throw new Error(`expected whole share link, got ${decoded.kind}`)
   return { value, fragment: value.slice(value.indexOf('#')), decoded }

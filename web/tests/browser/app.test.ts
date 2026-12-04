@@ -7,6 +7,9 @@ import { columnsAt, LANES, LINE_HEIGHT } from '../../src/lambda-body'
 import { OVERSCAN, ROW_HEIGHT } from '../../src/tm-pane'
 import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
+  encodingChoices,
+  encodingGroups,
+  encodingShown,
   frames,
   idle,
   LONG_SRC,
@@ -190,8 +193,8 @@ describe('the app, end to end', () => {
     expect(first?.textContent).toBe('λ')
   })
 
-  it('populates the encoding picker from the registry', () => {
-    const names = [...document.querySelectorAll('#encoding option')].map((o) => o.textContent)
+  it('offers the registry’s encodings in a TM view’s menu', () => {
+    const names = encodingChoices()
     expect(names).toContain('unary')
     expect(names).toContain('binary')
   })
@@ -280,24 +283,19 @@ describe('the app, end to end', () => {
 
   // A `worker-error` must not kill the app.
   //
-  // TRIGGERED VIA THE PICKER, the one reachable path to `compile()` throwing without a second bug to
-  // manufacture: `compile` throws for any name `EncodingKind::parse` does not recognise, which is any
-  // name outside the registry, and its doc expects no other throw (`redextape-wasm`'s `compile` doc).
-  // The picker itself only ever offers registered names — this test appends one it does not, and
-  // selects it exactly the way a user's own click would, so the `change` event `main.ts` listens for
-  // is the real one, not a synthesized substitute for it.
+  // TRIGGERED VIA A TM VIEW'S ENCODING CHOICE, the one reachable path to `compile()` throwing without a second bug
+  // to manufacture: `compile` throws for any name `EncodingKind::parse` does not recognise, which is any name outside
+  // the registry, and its doc expects no other throw (`redextape-wasm`'s `compile` doc). The group itself only ever
+  // offers registered names — this test renames one of its choices to a name it does not, and presses it as a user's
+  // own click would, so the choice reaches `main.ts` by the group's real handler, not a synthesized substitute for it.
   it('recovers from a worker-error without killing the editor', async () => {
     await settled(view, 'let x = 40; x + 2')
 
-    const picker = document.querySelector<HTMLSelectElement>('#encoding')
-    expect(picker).not.toBeNull()
-    if (!picker) return
-    const bogus = document.createElement('option')
-    bogus.value = 'not-a-real-encoding'
-    bogus.textContent = 'not-a-real-encoding'
-    picker.append(bogus)
-    picker.value = 'not-a-real-encoding'
-    picker.dispatchEvent(new Event('change'))
+    const choice = encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="binary"]')
+    expect(choice).toBeDefined()
+    if (!choice) return
+    choice.dataset.value = 'not-a-real-encoding'
+    choice.click()
 
     await until(() => resultsText().includes('recovered'))
     // THE PAGE MUST STILL BE THE PAGE. A `showBanner(root, ...)` call here would have torn `#editor`
@@ -307,21 +305,21 @@ describe('the app, end to end', () => {
     expect(document.querySelector('[data-leaf="tm-0"]')).not.toBeNull()
 
     // And the editor must still be LIVE, not merely present: typing after the crash must still reach
-    // a compile. Restore a real encoding first — the picker itself is not what this branch is about.
-    picker.value = 'unary'
-    bogus.remove()
+    // a compile. Restore a real encoding first — the choice itself is not what this branch is about.
+    choice.dataset.value = 'binary'
+    encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
     retype(view, 'let x = 40; x + 2')
     await until(() => resultsText().includes('reductions'))
     expect(resultsText()).toContain('7 reductions')
   })
 
   // `onReply`'s `compiled` arm dispatches `setLink.of(null)` alongside `setDecline.of(...)` — without it,
-  // a link painted before a recompile survives one that comes with NO document edit, which is exactly what
-  // the `#encoding` picker's `change` listener causes: it calls `schedule` directly against the unchanged
+  // a link painted before a recompile survives one that comes with NO document edit, which is exactly what an
+  // encoding chosen in a TM view causes: `main.ts`'s `chooseEncoding` calls `schedule` directly against the unchanged
   // buffer, so `docChanged` never fires and `linkMark` never gets its own chance to clear the mark. The
   // stale `.linked` would then be naming a construct resolved against the PREVIOUS compile's index, against
   // a pane pair now showing a different one.
-  it('clears the link mark when the encoding picker recompiles with no document change', async () => {
+  it('clears the link mark when an encoding chosen recompiles with no document change', async () => {
     await settled(view, 'let x = 40; x + 2')
 
     linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))
@@ -329,15 +327,13 @@ describe('the app, end to end', () => {
     expect(linked).not.toBeNull()
     expect(linked?.textContent).not.toBe('')
 
-    const picker = document.querySelector<HTMLSelectElement>('#encoding')
-    expect(picker).not.toBeNull()
-    if (!picker) return
-    // Read off the picker rather than hardcoding a name — `encodings()` is what actually populates it.
-    const other = [...picker.options].map((o) => o.value).find((v) => v !== picker.value)
+    // Read off the TM view's choices rather than hardcoding a name — `encodings()` is what actually fills them. PRESSED
+    // WITHOUT OPENING `⋯`: a pointer on the view's header is not what this case is about.
+    const now = encodingShown()
+    const other = encodingChoices().find((v) => v !== now)
     expect(other).toBeDefined()
     if (!other) return
-    picker.value = other
-    picker.dispatchEvent(new Event('change'))
+    encodingGroups()[0]?.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${other}"]`)?.click()
 
     // The recompile itself, NOT a document edit — `settled` dispatches a change to the buffer, which
     // would trigger the very `docChanged` clear this test exists to bypass and prove nothing. Wait on
@@ -346,8 +342,8 @@ describe('the app, end to end', () => {
 
     expect(document.querySelector('.cm-editor .linked')).toBeNull()
 
-    // Leave the picker and buffer as the other tests found them.
-    picker.value = 'unary'
+    // Leave the encoding and buffer as the other tests found them.
+    encodingGroups()[0]?.querySelector<HTMLButtonElement>('[role="radio"][data-value="unary"]')?.click()
     await settled(view, 'let x = 40; x + 2')
   })
 

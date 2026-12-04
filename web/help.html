@@ -49,8 +49,9 @@
           of such a run the clif view alone marks the value main returns, the pointer to the function's closure or to
           the list, as it marks a number, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of
           them; the other views mark nothing for it. A run that ends with () or with a value too large to print has no
-          mark. Under the binary encoding the TM view's status line adds little-endian when it has room: a field's
-          leftmost cell is its least significant digit.
+          mark. A TM view's ⋯ menu chooses the encoding, unary or binary, for the whole program. Under the binary
+          encoding the TM view's status line adds little-endian when it has room: a field's leftmost cell is its
+          least significant digit.
         </li>
         <li>
           Click a token in the source, a λ token, an rxm, clif or asm instruction or a machine rule, and the other views

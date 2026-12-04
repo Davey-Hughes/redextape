@@ -63,6 +63,12 @@ The controller's calls, kept:
 6. Width is stored and shared the way encoding is; a payload without it reads as auto.
 7. Picking an example resets the width to auto, as it resets the encoding: the example manifest's per-leg outcomes
    hold under auto only. (Picking an example does reset the encoding today, to `EXAMPLE_ENCODING`.)
+   *Amended 2026-11-30: a pick no longer resets the encoding. The example manifest declares each leg's outcome under
+   every encoding (Plan 7 part 6a spec §4.1's note of 2026-11-30), so a pick keeps the encoding in force and still
+   resets the width to auto, which this decision's reason still holds for. `EXAMPLE_ENCODING` is now
+   `DEFAULT_ENCODING`, the encoding of a first visit. The header's encoding select, which decision 9 and *How the pinned
+   path threads through* name, is gone with it: the encoding is chosen in a TM view's `⋯`, `createCompile` reads it
+   beside the width, and a choice recompiles, ends a pick's notice and withdraws a link's offer, as a width chosen does.*
 8. TM copies (`.tm` buffers) keep their own header width and are unaffected.
 
 The controller's calls on the rules-panel placement (2026-11-16):

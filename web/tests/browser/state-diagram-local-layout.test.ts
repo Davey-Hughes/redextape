@@ -6,6 +6,7 @@ import IS_EVEN from '../../src/examples/is-even.rxt?raw'
 import { CAP_CHARS } from '../../src/local-layout'
 import type { TmProgram } from '../../src/types'
 import {
+  chooseEncoding,
   controlState,
   diagram,
   diagramChoice,
@@ -114,7 +115,11 @@ beforeAll(async () => {
   // THE TM VIEW ALONE IN ITS ROW, as `state-diagram-local.test.ts` has it: closed through the rxm view's own `✕`.
   document.querySelector<HTMLButtonElement>('[data-leaf="rxm-0"] button.view-close')?.click()
   await until(() => document.querySelector('[data-leaf="rxm-0"]') === null, 'the rxm view to close')
-  // PICKED FROM THE MENU, AS THE USER DID: a pick also sets the binary encoding, whose names the screenshot shows.
+  // UNDER BINARY, WHOSE NAMES THE SCREENSHOT SHOWS: chosen first, since a pick keeps the encoding in force (the 6a
+  // spec, §4.5's note of 2026-11-30), and the page opens under `unary`, as `setup.ts` stores its program.
+  await chooseEncoding('binary')
+  await until(stateIdle, 'the compile under binary')
+  // PICKED FROM THE MENU, AS THE USER DID.
   await userEvent.click(document.querySelector('#examples') as HTMLElement)
   await userEvent.click(document.querySelector('#examples-menu [data-example="is-even"]') as HTMLElement)
   await until(() => view.state.doc.toString() === IS_EVEN && stateIdle() && tmStatus() !== '', 'is_even(6) to compile')

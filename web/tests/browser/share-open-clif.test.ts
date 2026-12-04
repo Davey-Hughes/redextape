@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { DEBOUNCE_MS } from '../../src/compile'
 import { EXAMPLES } from '../../src/examples'
 import type { LayoutNode } from '../../src/layout'
@@ -15,7 +15,6 @@ import {
   host,
   newestIn,
   noticeText,
-  picker,
   resultsText,
   SHELL,
   shareButton,
@@ -275,11 +274,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     expect(shareMenuOpen()).toBe(true)
     await until(() => shareLinkField().value !== '', 'the link')
     const value = shareLinkField().value
-    const opened = await decodeLink(
-      value.slice(value.indexOf('#')),
-      [...picker().options].map((o) => o.value),
-      fieldWidths() as number[],
-    )
+    const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
     shareMenu().hidePopover()
     expect(opened.kind === 'whole' && opened.positions.clif).toBe(40)
     expect(opened.kind === 'whole' && opened.listing).toBe('optimised')

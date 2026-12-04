@@ -73,6 +73,11 @@ export type PaneEvents = {
   /** User clicked Retry on a failed `AsmPane` package load for `target`. */
   asmRetry?: (target: McTarget) => void
   /**
+   * The program's one encoding, for a TM view's `⋯` to show and choose. **ONE FOR THE PROGRAM, AS THE WIDTH IS**, so a
+   * choice in one TM view is every TM view's. OPTIONAL for `panel`'s reason: a TM view built without it offers none.
+   */
+  encoding?: ProgramEncoding
+  /**
    * The program's one field width, which a TM view shows and sets in its header (`field-width.ts`).
    * OPTIONAL for `panel`'s reason: a TM view built without it has no width box.
    */
@@ -172,3 +177,6 @@ export type SplitChoices = {
   readonly sourceAvailable: boolean
   readonly current: Binding<Leg> | null
 }
+
+/** `PaneEvents.encoding`: the names in Rust's order, the one in force, and `choose`, which `main.ts` recompiles for. */
+export type ProgramEncoding = { readonly names: readonly string[]; current(): string; choose(name: string): void }

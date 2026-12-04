@@ -1,12 +1,12 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { fieldWidths } from '../../../pkg/redextape_wasm.js'
+import { encodings, fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { decodeLink, encodeLink, type SharePayload } from '../../src/share-link'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
 import {
+  encodingShown,
   fourViewWorkspace,
-  picker,
   SHELL,
   shareButton,
   shareLinkField,
@@ -54,7 +54,7 @@ describe('a link carrying a width', () => {
   it('opens its program at that width, with its workspace', () => {
     expect(location.hash).toBe('')
     expect(view.state.doc.toString()).toBe(LINKED)
-    expect(picker().value).toBe('binary')
+    expect(encodingShown()).toBe('binary')
     expect(workspaceNameText()).toBe('Debugger ▾')
     expect(widthShown()).toBe('4')
     expect(tmWidth()).toBe('4')
@@ -66,11 +66,7 @@ describe('a link carrying a width', () => {
     expect(shareMenuOpen()).toBe(true)
     await until(() => shareLinkField().value !== '', 'the link')
     const value = shareLinkField().value
-    const opened = await decodeLink(
-      value.slice(value.indexOf('#')),
-      [...picker().options].map((o) => o.value),
-      fieldWidths() as number[],
-    )
+    const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
     shareMenu().hidePopover()
     expect(opened).toMatchObject({ kind: 'whole', program: LINKED, encoding: 'binary', width: 4 })
   })

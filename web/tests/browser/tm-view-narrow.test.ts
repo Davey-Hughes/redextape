@@ -6,6 +6,7 @@ import { hearSessionWorkers } from './clif-fixture'
 import {
   buttonOf,
   centreOf,
+  chooseEncoding,
   frame,
   innerOf,
   isShown,
@@ -319,6 +320,10 @@ beforeAll(async () => {
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')
+  // UNDER BINARY, WHICH `COUNTED`'S FIGURES WERE MEASURED UNDER: a pick keeps the encoding in force (the 6a spec,
+  // §4.5's note of 2026-11-30), and the page opens under `unary`, as `setup.ts` stores its program.
+  await chooseEncoding('binary')
+  await until(stateIdle, 'the compile under binary')
   const before = { lambda: stepOf('lambda-0'), tm: stepOf('tm-0') }
   await userEvent.click(buttonOf('examples'))
   await userEvent.click(menuOfId('examples').querySelector('button[data-example="sum-to"]') as HTMLElement)

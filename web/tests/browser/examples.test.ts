@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import init, { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { EXAMPLE_ENCODING, EXAMPLES, type Example, type Outcome } from '../../src/examples'
+import { EXAMPLE_ENCODINGS, EXAMPLES, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
 import { COPY_LEGS, LEGS } from '../../src/legs'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
 import { filled, paceRuns } from './harness'
@@ -12,8 +13,8 @@ import { filled, paceRuns } from './harness'
  * **WHAT IS HELD IS EACH LEG'S OUTCOME AND THE VALUE, NOT THE DESCRIPTION'S WORDS**, which nothing here reads: one
  * that no longer said what its outcomes are would pass. It is kept in step with them by hand.
  *
- * **THE REAL WORKER, ONE `compile` PER EXAMPLE**, as `worker.test.ts` asks it: a new `session-worker.ts`, the example's
- * text under the default encoding with a CLIF view shown, every reply until the CLIF pass's own `result`, and then
+ * **THE REAL WORKER, ONE `compile` PER EXAMPLE AND ENCODING**, as `worker.test.ts` asks it: a new `session-worker.ts`,
+ * the example's text under each encoding with a CLIF view shown, every reply until the CLIF pass's own `result`, then
  * each leg not ended taken on by a `run`, as `⏭` takes it, λ's no further than `LAMBDA_STEPS`. A declined leg is one
  * `compiled` calls unavailable; another leg's outcome is its last `done`, or a λ run at that step with none.
  *
@@ -45,7 +46,7 @@ const RUN_MS = 20_000
  */
 const LAMBDA_STEPS = 10_000
 
-function compileAndRun(example: Example): Promise<Heard> {
+function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Heard> {
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   paceRuns(worker)
   const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null, asm: null }
@@ -128,7 +129,7 @@ function compileAndRun(example: Example): Promise<Heard> {
       kind: 'compile',
       gen: 1,
       src: example.text,
-      encoding: EXAMPLE_ENCODING,
+      encoding,
       clif: 'as-built',
       asm: DEFAULT_ASM_CONFIG,
     })
@@ -144,27 +145,41 @@ function stopOf(heard: Heard, leg: Leg): Outcome | string {
   return `stopped on ${done} at step ${heard.newest[leg]}`
 }
 
-describe.each(EXAMPLES)('$title', (example) => {
-  let heard: Heard
-
-  beforeAll(async () => {
-    heard = await compileAndRun(example)
-  })
-
-  it('ends each leg as the manifest says', () => {
-    expect(Object.fromEntries(LEGS.map((leg) => [leg, stopOf(heard, leg)]))).toEqual(
-      Object.fromEntries(LEGS.map((leg) => [leg, example.outcomes[leg]])),
-    )
-  })
-
-  it("carries the manifest's value on every leg with a value to carry", () => {
-    for (const leg of LEGS) {
-      const value = heard.result.legs[leg].value
-      if (example.outcomes[leg] === 'declined') expect(value, leg).toBeNull()
-      // AN UNFINISHED λ LEG HAS NOTHING TO HOLD: it has not reached its normal form.
-      else if (example.outcomes[leg] === 'unfinished') expect(value, leg).toBe('Unfinished')
-      // THE LEGS THAT END AGREE ON THE RUN'S VALUE.
-      else expect(value, leg).toEqual({ Value: { text: example.value } })
-    }
-  })
+/**
+ * **THE MANIFEST DECLARES EVERY ENCODING THE BUILD HAS, IN THE BUILD'S ORDER**: one `encodings()` lists that it did not
+ * would be one a pick can keep, with no outcome to hold; and the help page names them in the manifest's order, which
+ * must be the order a TM view's group lists them in, `encodings()`'s.
+ */
+it('declares outcomes under every encoding the build offers, in its order', async () => {
+  await init()
+  expect(encodings()).toEqual([...EXAMPLE_ENCODINGS])
 })
+
+describe.each(EXAMPLES.flatMap((example) => EXAMPLE_ENCODINGS.map((encoding) => ({ ...example, encoding }))))(
+  '$title under $encoding',
+  ({ encoding, ...example }) => {
+    let heard: Heard
+    const outcomes = example.outcomes[encoding]
+
+    beforeAll(async () => {
+      heard = await compileAndRun(example, encoding)
+    })
+
+    it('ends each leg as the manifest says', () => {
+      expect(Object.fromEntries(LEGS.map((leg) => [leg, stopOf(heard, leg)]))).toEqual(
+        Object.fromEntries(LEGS.map((leg) => [leg, outcomes[leg]])),
+      )
+    })
+
+    it("carries the manifest's value on every leg with a value to carry", () => {
+      for (const leg of LEGS) {
+        const value = heard.result.legs[leg].value
+        if (outcomes[leg] === 'declined') expect(value, leg).toBeNull()
+        // AN UNFINISHED λ LEG HAS NOTHING TO HOLD: it has not reached its normal form.
+        else if (outcomes[leg] === 'unfinished') expect(value, leg).toBe('Unfinished')
+        // THE LEGS THAT END AGREE ON THE RUN'S VALUE.
+        else expect(value, leg).toEqual({ Value: { text: example.value } })
+      }
+    })
+  },
+)

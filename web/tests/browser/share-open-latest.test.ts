@@ -1,10 +1,9 @@
 import type { EditorView } from '@codemirror/view'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { userEvent } from 'vitest/browser'
 import { EXAMPLES } from '../../src/examples'
 import { encodeLink, LINK_PREFIX } from '../../src/share-link'
 import { defaultWorkspace, PRESETS, serializeWorkspace } from '../../src/workspace'
-import { noticeText, picker, readout, SHELL, stateIdle, undoButton, until } from './harness'
+import { chooseEncoding, encodingShown, noticeText, readout, SHELL, stateIdle, undoButton, until } from './harness'
 import { workspaceName } from './share-open-hashchange-fixture'
 
 /**
@@ -118,7 +117,7 @@ async function holds(check: () => void, ms = 300): Promise<void> {
 /** What an open changes: the program and its encoding, the notice and the action it offers, the workspace. */
 const page = () => ({
   program: view.state.doc.toString(),
-  encoding: picker().value,
+  encoding: encodingShown(),
   notice: noticeText(),
   action: undoButton()?.textContent ?? null,
   workspace: workspaceName(),
@@ -148,7 +147,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   if (view.state.doc.toString() !== BEFORE)
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: BEFORE } })
-  if (picker().value !== 'unary') await userEvent.selectOptions(picker(), 'unary')
+  if (encodingShown() !== 'unary') await chooseEncoding('unary')
   if (workspaceName() !== 'Explorer ▾') {
     document.querySelector<HTMLButtonElement>('#workspace')?.click()
     document.querySelector<HTMLButtonElement>('#workspace-menu [data-preset="explorer"]')?.click()

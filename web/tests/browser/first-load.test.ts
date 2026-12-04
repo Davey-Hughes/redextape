@@ -4,7 +4,7 @@ import { fieldWidths } from '../../../pkg/redextape_wasm.js'
 import { FIRST_LOAD } from '../../src/examples'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { PROGRAM_STORAGE_KEY, parseProgram } from '../../src/program-store'
-import { SHELL, segments, stateIdle, until } from './harness'
+import { encodingShown, SHELL, segments, stateIdle, until } from './harness'
 
 /**
  * **A FIRST VISIT OPENS ON `sum_to(5)`, UNDER THE DEFAULT ENCODING, IN EXPLORER** — Plan 7 part 6a spec §4.4 and
@@ -30,7 +30,7 @@ describe('a first visit', () => {
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
     expect(view.state.doc.toString()).toBe(FIRST_LOAD.text)
-    expect(document.querySelector<HTMLSelectElement>('#encoding')?.value).toBe('binary')
+    expect(encodingShown()).toBe('binary')
     expect(document.querySelector('#workspace')?.textContent?.trim()).toBe('Explorer ▾')
     expect([...document.querySelectorAll<HTMLElement>('main [data-leaf]')].map((el) => el.dataset.leaf)).toEqual([
       'source',

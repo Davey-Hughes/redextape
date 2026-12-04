@@ -1,7 +1,20 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
-import { compile, diagram, diagramChoice, frames, host, PREFIX, panelOf, SHELL, stateTable, until } from './harness'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
+import {
+  chooseEncoding,
+  compile,
+  diagram,
+  diagramChoice,
+  encodingShown,
+  frames,
+  host,
+  PREFIX,
+  panelOf,
+  SHELL,
+  stateTable,
+  until,
+} from './harness'
 import { whole } from './machine-views'
 
 /**
@@ -30,7 +43,6 @@ const CLIF_WIDTH = 520
 /** How far in from a text's left edge a hover lands. */
 const HOVER_X = 4
 
-const picker = () => document.querySelector('#encoding') as HTMLSelectElement
 const clif = () => host('clif-0') as HTMLElement
 const stepOf = (pane: HTMLElement) => pane.querySelector('.step')?.textContent ?? ''
 
@@ -70,8 +82,8 @@ beforeAll(async () => {
   await page.viewport(WIDTH, 1600)
   document.body.innerHTML = SHELL
   const view = await (await import('../../src/main')).ready
-  // FACT(12)'S TM LEG IS DECLINED UNDER UNARY: its result does not fit. Its outcomes are declared under this encoding.
-  if (picker().value !== EXAMPLE_ENCODING) await userEvent.selectOptions(picker(), EXAMPLE_ENCODING)
+  // FACT(12)'S TM LEG IS DECLINED UNDER UNARY: its result does not fit. Under this encoding its TM leg runs.
+  if (encodingShown() !== DEFAULT_ENCODING) await chooseEncoding(DEFAULT_ENCODING)
   await compile(view, FACT_12?.text ?? '')
   await userEvent.keyboard(PREFIX)
   await userEvent.keyboard('5')

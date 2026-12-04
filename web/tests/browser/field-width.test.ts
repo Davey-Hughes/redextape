@@ -8,13 +8,14 @@ import { SessionClient } from '../../src/session-client'
 import { STYLE_IDS } from '../../src/skin'
 import { chromiumOnly } from './engine'
 import {
+  chooseEncoding,
+  encodingShown,
   enterWidth,
   examplesButton,
   isShown,
   linkAt,
   noticeText,
   paneOrThrow,
-  picker,
   rect,
   results,
   SHELL,
@@ -35,8 +36,8 @@ import {
 /**
  * **THE WIDTH BOX: EMPTY FOR AUTO, OR A FIELD WIDTH PINNED FROM `fieldWidths()`** (the TM width design, decisions 1 to
  * 3, 17, 19, 24, 27 and 29). It sits at the end of a TM view's header bar, before `⋯`, each TM view of the program has
- * one, and every one shows and sets the program's one width, recompiling as the encoding select does. A pinned run
- * that overflows keeps its TM, which halts in `overflow`, and its value says so at that width. Driven by real
+ * one, and every one shows and sets the program's one width, recompiling as an encoding chosen in `⋯` does. A pinned
+ * run that overflows keeps its TM, which halts in `overflow`, and its value says so at that width. Driven by real
  * gestures, because a synthetic event is not one. The page opens on the program `setup.ts` stores, under `unary`. ONE
  * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
@@ -67,7 +68,7 @@ afterEach(() => {
 
 /** `src` in the editor under `encoding`, both put there by the gestures a user makes, compiled. */
 async function under(encoding: string, src: string): Promise<void> {
-  if (picker().value !== encoding) await userEvent.selectOptions(picker(), encoding)
+  if (encodingShown() !== encoding) await chooseEncoding(encoding)
   await settled(view, src)
 }
 
@@ -316,7 +317,7 @@ describe('the width box', () => {
     expect(tmStatus()).toContain('width 4')
   })
 
-  /** The encoding select's case in `app.test.ts`, for the width box: a recompile with no edit to clear the mark. */
+  /** The encoding choice's case in `app.test.ts`, for the width box: a recompile with no edit to clear the mark. */
   it('recompiles with no document change, and clears the source’s link mark', async () => {
     await under('binary', 'let x = 40; x + 2')
     linkAt(view, 'let x = 40; x + 2'.indexOf('x + 2'))

@@ -872,7 +872,7 @@ fn all_three_legs_agree_across_the_boundary() {
     );
 }
 
-/// The picker's list comes from the registry rather than from a hand-written TypeScript array.
+/// TM views offer `encodings()`; a new name fails the browser `examples.test.ts` until `EXAMPLE_ENCODINGS` lists it.
 ///
 /// THREE ASSERTIONS, NOT ONE: that the list is non-empty and names both shipped kinds, that every
 /// name it advertises is one `compile` actually accepts, and that the list is exactly

@@ -176,6 +176,11 @@ histories, asm ends`: under `binary` its TM leg runs, and its history fills at s
 `unary` declines it. Row 3 holds under `binary`: every leg of `sum_to(5)` ends, its TM at step 12,976. The picker still
 lists `unary` first, and a stored program keeps its own encoding (§4.4's note). Measured by §A.6, run as §11's row of
 2026-10-01 says.*
+*Amended 2026-11-30, the user's decision, reversing the note above where they differ: the manifest declares each leg's
+outcome under every encoding, not under the default only, and a pick keeps the encoding in force (§4.5's note). Each
+description is one line true under both encodings: only `fact(12)`'s changes, to `a value too wide for unary: rxm,
+clif and asm end, the TM under binary only, λ keeps reducing`. `binary` stays the default, under the name
+`DEFAULT_ENCODING`, for a first visit and for a stored program the app refuses, and is no longer what a pick sets.*
 
 ## §4 6a-i — examples and the stored program
 
@@ -211,6 +216,11 @@ declined it, and its description is `a value too wide for unary: λ and the TM f
 five rows are unchanged, `map` and `fold`'s TM still filling its history, at step 69,008 of 91,785. Measured by §A.6,
 run as §11's row of 2026-10-01 says, whose steps and stops under both encodings are §2.7's, and held by §4.6's test
 under `binary`.*
+*Amended 2026-11-30, the user's decision: the outcomes are declared per encoding, `unary` and `binary` each, and the
+examples test holds every example under each. Only the TM leg's outcome may differ between the two, and only
+`fact(12)`'s does: `unary` declines it, since its value does not fit the encoding at any width up to the ceiling, and
+`binary` ends it. The other seven end under both. The menu lists `fact(12)` right after `fact(4)`, as the same program
+at a larger argument, where it was last. The browser tier's `examples.test.ts` holds each outcome under each encoding.*
 
 ### §4.2 The menu
 
@@ -271,6 +281,16 @@ own encoding, so a returning visitor whose program was stored under `unary` keep
 program stays under `unary`, which is no longer the default, so a file that keeps it starts where it did, and a file
 that removes it before it mounts starts on `sum_to(5)` under `binary`. `first-load.test.ts` and
 `program-restore-invalid.test.ts` hold the picker at `binary`.*
+*Amended 2026-11-30, the user's decision: the header's encoding select is gone, and the program's encoding is a
+two-choice group in each TM view's `⋯` menu (§4.5's note). The start-up order is unchanged: the encoding is the stored
+program's, or `DEFAULT_ENCODING`, `binary`, before the first `compile.schedule`, and the group shows it.
+`first-load.test.ts` and `program-restore-invalid.test.ts` hold the group at `binary`.*
+*Added 2026-11-30, the branch author's choice and not the user's decision: the group lists what `encodings()` returns,
+`unary` first.*
+*Amended 2026-12-02: where §4.3 and §5 say the picker or `picker.value`, read the program's encoding, `programEncoding`
+in `main.ts`, which every TM view's group shows and chooses.*
+*Amended 2026-12-04, the user's decision: `unary` stays first in the group, the choice the added note of 2026-11-30
+credits to the branch author.*
 
 ### §4.5 Picking an example
 
@@ -292,6 +312,20 @@ The pick sets the encoding because the manifest's outcomes and descriptions are 
 it is under `unary` that `fact(12)` would contradict its own description, `unary` declining its TM leg. The `undo` puts
 back whichever encoding the pick replaced, as before; `examples-menu.test.ts` picks from `unary`, the encoding the
 browser tier's shim stores (§4.4), and holds the pick at `binary` and the `undo` at `unary`.*
+*Amended 2026-11-30, the user's decision, reversing the two notes above: **A PICK KEEPS THE ENCODING IN FORCE.** The
+manifest's outcomes and descriptions now hold under every encoding (§4.1's note), so no encoding contradicts a
+description, and the reason a pick set one is gone. A pick still resets the width to auto, for the TM width design's
+decision 7, and the clif listing and the asm view's target and listing to as built for x86-64, which the outcomes were
+measured on; its `undo` puts back the text and each of those as it was.
+The encoding is chosen in a TM view's `⋯`, as a group of two, in place of the header's select. Every TM view's group
+shows the program's one encoding, and a view on the Stage gains `⋯` for it. An encoding chosen still withdraws the
+pick's `undo` and a link's, as the select did. `examples-menu.test.ts` picks from `unary` and holds the pick at
+`unary`.*
+*Added 2026-11-30, the branch author's choices and not the user's decision: choosing the encoding already in force does
+nothing; and the reason given for the group's place, that an encoding is chosen once for how the TM shows a program and
+the header had no room to give.*
+*Amended 2026-12-04, the user's decision: choosing the encoding already in force still does nothing, the choice the
+added note above credits to the branch author. The reason it gives for the group's place is still the author's.*
 
 ### §4.6 The examples test — amending umbrella §5
 

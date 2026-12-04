@@ -39,9 +39,9 @@ function nameOf(el: HTMLElement): string {
  * label too, `expect([visible, title]).toContain(name)` would compare a value with itself, and an
  * `aria-label` disagreeing with the words printed next to the control could not fail.
  *
- * **EVERY SELECT BUT SPEED IS WRAPPED IN A LABEL.** `encoding`, `style`, `palette`, `appearance` and
- * `keymap` are wrapped, and the label is where each one's name comes from when nothing overrides it, so
- * for those five the comparison is between two different sources again. `step-controls.ts`'s SPEED
+ * **EVERY SELECT BUT SPEED IS WRAPPED IN A LABEL.** `style`, `palette`, `appearance` and `keymap` are
+ * wrapped, and the label is where each one's name comes from when nothing overrides it, so for those four
+ * the comparison is between two different sources again. `step-controls.ts`'s SPEED
  * select carries an `aria-label` and no wrapping label at all; it falls through to the `el.title` branch
  * below, so its name (`aria-label`) and the text it is checked against (`title`) are still two different
  * sources and the check is still honest for it too.
@@ -315,7 +315,8 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
       // when nothing applies, so `more?.click()` on a null would open nothing and the `toBeNull()` below
       // would pass having proved only that a menu nobody opened contains no split items — the vacuous
       // negative this case's own doc claims to prevent. **BUT ON THE STAGE A VIEW WHOSE MENU HOLDS NOTHING HAS NONE**,
-      // as no split or close applies there: the TM and rxm views', which are named after the walk, not skipped.
+      // as no split or close applies there: the rxm view's, which is named after the walk, not skipped. The TM view's
+      // holds the program's encoding (the 6a spec, §4.5's note of 2026-11-30), so it is walked.
       if (!tiled && more === null) {
         bare.push(leaf)
         return
@@ -341,8 +342,8 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
       const menu = document.getElementById(more?.getAttribute('aria-controls') ?? '')
       if (menu?.matches(':popover-open')) menu.hidePopover()
     })
-    // ONLY THESE HAD NO `⋯` ON THE STAGE, so every other view walked went through the stage branch above.
-    if (!tiled) expect(bare, `${name}: the views with no ⋯ on the stage`).toEqual(['rxm-0', 'tm-0'])
+    // ONLY THIS ONE HAD NO `⋯` ON THE STAGE, so every other view walked went through the stage branch above.
+    if (!tiled) expect(bare, `${name}: the views with no ⋯ on the stage`).toEqual(['rxm-0'])
   })
 })
 

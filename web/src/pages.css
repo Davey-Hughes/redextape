@@ -22,6 +22,14 @@
 .page .bar .wordmark {
   text-decoration: none;
 }
+/* A PAGE HIDES ITS LOGO AT A PHONE'S WIDTH: its header is the wordmark and the page links, which the logo's width can
+   wrap onto a second row above the prose. Here, not in `style.css`, because the app shows its logo at every width,
+   its mark kept beside its controls at the cost of the header row it adds at some widths. */
+@media (max-width: 30rem) {
+  .page .wordmark img {
+    display: none;
+  }
+}
 .page-nav {
   display: flex;
   flex-wrap: wrap;

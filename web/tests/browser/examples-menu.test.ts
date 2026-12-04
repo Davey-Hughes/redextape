@@ -2,13 +2,14 @@ import type { EditorView } from '@codemirror/view'
 import { computeAccessibleName } from 'dom-accessibility-api'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { example } from './examples-fixture'
 import {
+  chooseEncoding,
+  encodingShown,
   enterWidth,
   examplesButton,
   noticeText,
-  picker,
   SHELL,
   segments,
   settled,
@@ -86,23 +87,26 @@ describe('examples ▾', () => {
     expect(getComputedStyle(description).color).not.toBe(getComputedStyle(title).color)
   })
 
-  it('opens a picked example under binary, and says so with an undo', async () => {
+  /**
+   * **A PICK KEEPS THE ENCODING IN FORCE** (spec §4.5's note of 2026-11-30). The page opens under `unary`, the encoding
+   * `setup.ts` stores its program under, which is not the default: a pick that set the default would fail this.
+   */
+  it('opens a picked example under the encoding in force, and says so with an undo', async () => {
     if (open()) menu().hidePopover()
-    // ANOTHER ENCODING FIRST, so the pick has one to replace and the undo one to put back: the page opens under
-    // `unary`, the encoding `setup.ts` stores its program under.
-    expect(picker().value, 'precondition: the page is on another encoding').toBe('unary')
+    expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
+    expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
 
     await userEvent.click(examplesButton())
     await userEvent.click(item('fact'))
     expect(open()).toBe(false)
     expect(view.state.doc.toString()).toBe(example('fact').text)
-    expect(picker().value).toBe('binary')
+    expect(encodingShown()).toBe('unary')
     expect(noticeText()).toBe('opened the example fact(4)')
     expect(undoButton()?.textContent).toBe('undo')
     await until(() => stateIdle() && (segments()[1] ?? '').startsWith('rxm 24'), 'the example’s compile')
   })
 
-  it('puts back the text and the encoding it replaced on undo, with the focus in the editor, and says so', async () => {
+  it('puts back the text it replaced on undo, with the focus in the editor, and says so', async () => {
     // EVERY SENTENCE THE LIVE REGION CARRIES DURING THE UNDO, AND WHERE THE FOCUS WAS AS IT WAS WRITTEN. A mutation
     // observer runs after the whole undo, focus and all, so it cannot tell a sentence said before the focus moved
     // from one said after; the region's own `textContent` setter, wrapped for the click, is where it is written.
@@ -123,7 +127,7 @@ describe('examples ▾', () => {
       delete (live as { textContent?: unknown }).textContent
     }
     expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
-    expect(picker().value).toBe('unary')
+    expect(encodingShown()).toBe('unary')
     expect(document.activeElement).toBe(view.contentDOM)
     expect(said.map((s) => s.text)).toEqual(['put back the program'])
     expect(said[0]?.focus, 'said once the focus is in the editor').toBe(view.contentDOM)
@@ -148,15 +152,16 @@ describe('examples ▾', () => {
   })
 
   /**
-   * **AND AT THE NEXT ENCODING CHOSEN IN THE PICKER.** The undo puts back the encoding the pick replaced as well as the
-   * text, so offered past a choice of encoding it would take that choice back.
+   * **AND AT THE NEXT ENCODING CHOSEN IN A TM VIEW'S `⋯` MENU.** The undo puts back the encoding the program had as
+   * well as the text, so offered past a choice of encoding it would take that choice back.
    */
   it('withdraws its undo when an encoding is chosen, which the undo would take back', async () => {
+    expect(encodingShown(), 'precondition: the page is on unary').toBe('unary')
     await userEvent.click(examplesButton())
     await userEvent.click(item('map-fold'))
     expect(undoButton()?.textContent).toBe('undo')
-    await userEvent.selectOptions(picker(), 'unary')
-    expect(picker().value).toBe('unary')
+    await chooseEncoding('binary')
+    expect(encodingShown()).toBe('binary')
     expect(view.state.doc.toString()).toBe(example('map-fold').text)
     expect(undoButton()).toBeNull()
     expect(noticeText()).toBe('')
@@ -164,12 +169,12 @@ describe('examples ▾', () => {
 
   /**
    * **A PICK RESETS THE WIDTH TO AUTO, AND ITS UNDO PUTS BACK THE WIDTH IT REPLACED** (the TM width design, decision
-   * 7): the manifest's outcomes and descriptions hold under auto, as they do under binary. `fact(4)` is 24, which
-   * outgrows a 4-cell field and which auto fits at 8, so the TM's own line tells a pick that reset the width from one
-   * that kept it. The width is chosen with the pointer on the TM view's header bar, as a user chooses it.
+   * 7): the manifest's outcomes and descriptions hold under auto, and under the encoding in force. `fact(4)` is 24,
+   * which outgrows a 4-cell field and which auto fits at 8, so the TM's own line tells a pick that reset the width from
+   * one that kept it. The width is chosen with the pointer on the TM view's header bar, as a user chooses it.
    */
   it('resets the width to auto, and its undo puts back the width it replaced', async () => {
-    await userEvent.selectOptions(picker(), 'binary')
+    await chooseEncoding('binary')
     await settled(view, 'let x = 40; x + 2')
     await enterWidth('4')
     await until(stateIdle, 'the compile at width 4')
@@ -178,6 +183,7 @@ describe('examples ▾', () => {
     await userEvent.click(examplesButton())
     await userEvent.click(item('fact'))
     expect(widthShown()).toBe('auto')
+    expect(encodingShown(), 'a pick keeps binary as it keeps unary').toBe('binary')
     await until(() => stateIdle() && (segments()[1] ?? '').startsWith('rxm 24'), 'the example’s compile')
     expect(tmSegment()).toMatch(/^TM 24 · [\d,]+ transitions · width 8$/)
 

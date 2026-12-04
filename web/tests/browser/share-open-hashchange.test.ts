@@ -1,17 +1,18 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { EXAMPLE_ENCODING } from '../../src/examples'
+import { DEFAULT_ENCODING } from '../../src/examples'
 import { splitLeaf } from '../../src/layout'
 import { encodeLink, type SharePayload } from '../../src/share-link'
 import { bindingKey } from '../../src/view-header'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
 import {
+  chooseEncoding,
+  encodingShown,
   fourViews,
   fourViewWorkspace,
   lambdaLayout,
   noticeText,
-  picker,
   readout,
   SHELL,
   shows,
@@ -91,7 +92,7 @@ describe('a whole link pasted into an open page', () => {
     expect(lambdaLayout()).toBe('code')
     await paste(await encodeLink(LINK), () => noticeText() === 'opened a shared link', 'the open')
     expect(view.state.doc.toString()).toBe(LINKED)
-    expect(picker().value).toBe('binary')
+    expect(encodingShown()).toBe('binary')
     expect(location.hash).toBe('')
     expect(undoButton()?.textContent).toBe('undo')
   })
@@ -113,7 +114,7 @@ describe('a whole link pasted into an open page', () => {
   it('puts back the program, the workspace and the view the split added, on undo', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
-    expect(picker().value).toBe('unary')
+    expect(encodingShown()).toBe('unary')
     expect(workspaceName()).toBe('Explorer ▾')
     expect(leaves(), 'the undo put back no view the split added').toContain(added)
     expect(shows(added)).toBe(bindingKey('lambda', 'source'))
@@ -135,7 +136,7 @@ describe('a whole link pasted into an open page', () => {
 
   it('withdraws the undo at the next encoding chosen', async () => {
     await paste(await encodeLink({ ...LINK, program: OTHER }), () => undoButton() !== null, 'the open')
-    await userEvent.selectOptions(picker(), 'unary')
+    await chooseEncoding('unary')
     expect(undoButton()).toBeNull()
     await until(() => stateIdle() && readout() > 0, 'the compile under unary')
   })
@@ -174,18 +175,18 @@ describe('a whole link pasted into an open page', () => {
    * which the cases below start from.
    */
   it('takes a whole link’s encoding where that is not the default', async () => {
-    expect(EXAMPLE_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
-    expect(picker().value, 'precondition: the page is on binary').toBe('binary')
+    expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
+    expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(view.state.doc.toString()).toBe(LINKED)
     await paste(
       await encodeLink({ ...LINK, program: OTHER, encoding: 'unary' }),
       () => noticeText() === 'opened a shared link' && view.state.doc.toString() === OTHER,
       'the open',
     )
-    expect(picker().value).toBe('unary')
+    expect(encodingShown()).toBe('unary')
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(LINKED)
-    expect(picker().value, 'the page is back where the case above left it').toBe('binary')
+    expect(encodingShown(), 'the page is back where the case above left it').toBe('binary')
   })
 })
 
@@ -195,8 +196,8 @@ describe('any other link pasted into an open page', () => {
     const before = view.state.doc.toString()
     const workspace = workspaceName()
     // **THE PAGE IS ON `binary` AND THE LINK IS ON `unary`**, so the encoding on the page after the open is the link's
-    // and not the picker's own.
-    expect(picker().value).toBe('binary')
+    // and not the encoding group's own.
+    expect(encodingShown()).toBe('binary')
     await paste(
       await encodeLink({ ...LINK, program: OTHER, encoding: 'unary', workspace: 'not a workspace' }),
       () => noticeText().startsWith("opened a shared link's program"),
@@ -204,11 +205,11 @@ describe('any other link pasted into an open page', () => {
     )
     expect(noticeText()).toBe("opened a shared link's program — its workspace and step positions were left out")
     expect(view.state.doc.toString()).toBe(OTHER)
-    expect(picker().value).toBe('unary')
+    expect(encodingShown()).toBe('unary')
     expect(workspaceName()).toBe(workspace)
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(before)
-    expect(picker().value).toBe('binary')
+    expect(encodingShown()).toBe('binary')
     expect(noticeText()).toBe('put back the program')
   })
 

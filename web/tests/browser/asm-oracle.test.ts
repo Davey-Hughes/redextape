@@ -4,7 +4,7 @@ import initMc, { machineCodeExecutable, NativeRuntime } from '../../../pkg-mc-x8
 import type { Decoded } from '../../bindings/Decoded'
 import type { McExecutable } from '../../bindings/McExecutable'
 import { AsmStepper, type AsmWindow, type BlinkRawModule } from '../../src/asm-exec'
-import { EXAMPLE_ENCODING, EXAMPLES } from '../../src/examples'
+import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
 const LISTINGS = ['as-built', 'optimised'] as const
@@ -28,7 +28,7 @@ beforeAll(async () => {
 })
 
 function compileProgram(src: string): { readonly input: ClifInputShape; readonly rxmValue: Decoded } {
-  const { diagnostics, session } = compile(src, EXAMPLE_ENCODING) as {
+  const { diagnostics, session } = compile(src, DEFAULT_ENCODING) as {
     diagnostics: unknown[]
     session: Session | null
   }

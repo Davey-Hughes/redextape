@@ -56,7 +56,7 @@ import { createDraw } from './draw'
 import { KeymapSetting, keymapSlot } from './editor-keymap'
 import { KEYMAP_LABEL, KEYMAP_MODES, parseKeymapMode, readFormatOnBlur, writeFormatOnBlur } from './editor-prefs'
 import { editorTab } from './editor-tab'
-import { EXAMPLE_ENCODING, EXAMPLES, type Example, FIRST_LOAD } from './examples'
+import { DEFAULT_ENCODING, EXAMPLES, type Example, FIRST_LOAD, pickedProgram } from './examples'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
 import { declineMark, focusMark, linkMark } from './highlight'
@@ -240,7 +240,6 @@ async function main(): Promise<EditorView> {
   const editorHost = document.querySelector<HTMLElement>('#editor')
   const stepBarHost = document.querySelector<HTMLElement>('#step-bar')
   const linkStatusHost = document.querySelector<HTMLElement>('#link-status')
-  const picker = document.querySelector<HTMLSelectElement>('#encoding')
   const appearanceButton = document.querySelector<HTMLButtonElement>('#appearance')
   const workspaceButton = document.querySelector<HTMLButtonElement>('#workspace')
   const workspaceMenu = document.querySelector<HTMLElement>('#workspace-menu')
@@ -275,7 +274,6 @@ async function main(): Promise<EditorView> {
     !results ||
     !editorHost ||
     !linkStatusHost ||
-    !picker ||
     !appearanceButton ||
     !workspaceButton ||
     !workspaceMenu ||
@@ -655,12 +653,8 @@ async function main(): Promise<EditorView> {
         notices.notify(`${LANGUAGE_LABEL[id]} is showing uncoloured: this document is too large to colour`),
     })
 
-  for (const name of encodings() as string[]) {
-    const opt = document.createElement('option')
-    opt.value = name
-    opt.textContent = name
-    picker.append(opt)
-  }
+  /** The build's encodings, read once, in Rust's order: a TM view's choices, and all a stored or linked one may be. */
+  const encodingNames = encodings() as string[]
   /** The widths a run can be pinned to, read once: what the width boxes take, and what a stored or linked width may be. */
   const widths = fieldWidths() as number[]
 
@@ -678,9 +672,9 @@ async function main(): Promise<EditorView> {
    * first-load example under the default encoding. A refusal is silent, since it cannot be told from a first visit
    * (`program-store.ts`'s own doc).
    */
-  const storedProgram: StoredProgram = parseProgram(readProgramStorage(), encodings() as string[], widths) ?? {
+  const storedProgram: StoredProgram = parseProgram(readProgramStorage(), encodingNames, widths) ?? {
     text: FIRST_LOAD.text,
-    encoding: EXAMPLE_ENCODING,
+    encoding: DEFAULT_ENCODING,
     width: null,
     listing: 'as-built',
     asmTarget: 'x86-64',
@@ -690,7 +684,7 @@ async function main(): Promise<EditorView> {
    * A LINK IN THE PAGE'S FRAGMENT — Plan 7 part 6a spec §5.3, read before either store is taken from, since a link
    * takes precedence over both: what it opens, or `null` on a page with no link.
    */
-  const startLink = isLink(location.hash) ? await decodeLink(location.hash, encodings() as string[], widths) : null
+  const startLink = isLink(location.hash) ? await decodeLink(location.hash, encodingNames, widths) : null
   /**
    * THE PROGRAM THE PAGE OPENS ON: a link's, whole or alone, under its own encoding or, where the link's is not one this
    * build has, the one storage opens on (spec §5.3); otherwise `storedProgram`. **A LINK'S WIDTH IS ALWAYS ITS OWN**,
@@ -699,8 +693,8 @@ async function main(): Promise<EditorView> {
    *
    * **CHOSEN HERE, AFTER `init()`, BECAUSE AN ENCODING IS VALID ONLY IF `encodings()` LISTS IT**, and before anything
    * reads it: the editor's document, the language server's first text and the start-up compile are its three uses.
-   * The picker is set from it, since a compile reads `picker.value` when it posts, and the encoding is kept
-   * across reloads.
+   * `programEncoding` is set from it, since a compile reads that when it posts, and the encoding is kept across
+   * reloads.
    */
   const loaded: StoredProgram =
     startLink === null || startLink.kind === 'unreadable'
@@ -713,10 +707,14 @@ async function main(): Promise<EditorView> {
           asmTarget: startLink.asmTarget,
           asmListing: startLink.asmListing,
         }
-  picker.value = loaded.encoding
+  /**
+   * THE PROGRAM'S ENCODING, what its TM leg is compiled under: a TM view's `⋯` chooses it, a link or an undo replaces
+   * it with their program's, and a compile reads it as it posts. **A PICK KEEPS IT** (`openExample`).
+   */
+  let programEncoding: string = loaded.encoding
   /**
    * THE PROGRAM'S FIELD WIDTH (`field-width.ts`): `null` for auto. A TM view's width box sets it, a pick, a link or
-   * an undo replaces it with the program they put in, and a compile reads it when it posts, as it reads the picker.
+   * an undo replaces it with the program they put in, and a compile reads it when it posts, as it reads the encoding.
    */
   let fieldWidth: number | null = loaded.width
   /**
@@ -971,8 +969,13 @@ async function main(): Promise<EditorView> {
       persistWorkspace()
       draw()
     },
-    // `choose` IS A THUNK over `chooseFieldWidth`, declared below with the notices it ends, and called only at a
-    // gesture, long after `main()` has run.
+    // Each `choose` IS A THUNK over `chooseEncoding` or `chooseFieldWidth`, declared below with the notices they end,
+    // and called only at a gesture, long after `main()` has run.
+    encoding: {
+      names: encodingNames,
+      current: () => programEncoding,
+      choose: (name) => chooseEncoding(name),
+    },
     fieldWidth: {
       widths,
       current: () => fieldWidth,
@@ -1782,14 +1785,14 @@ async function main(): Promise<EditorView> {
   })
 
   /**
-   * Put `program` in the source editor: its encoding into the picker, its width into `fieldWidth`, its listing into
-   * `clifListing`, and its text in one dispatch, whose update listener clears the link state and schedules the compile
-   * as it does for any edit. The compile reads the picker, the width and the listing when it posts, `DEBOUNCE_MS`
-   * later, so it posts them together, and the `supersede` that schedule claims draws every view, which brings each
-   * width box and each listing switch to the program's.
+   * Put `program` in the source editor: its encoding into `programEncoding`, its width into `fieldWidth`, its listing
+   * into `clifListing`, and its text in one dispatch, whose update listener clears the link state and schedules the
+   * compile as it does for any edit. The compile reads the encoding, the width and the listing when it posts,
+   * `DEBOUNCE_MS` later, so it posts them together, and the `supersede` that schedule claims draws every view, which
+   * brings each TM view's encoding choice and width box and each listing switch to the program's.
    */
   const replaceProgram = (program: StoredProgram): void => {
-    picker.value = program.encoding
+    programEncoding = program.encoding
     fieldWidth = program.width
     clifListing = program.listing
     asmConfig = { emitter: 'clif', target: program.asmTarget, listing: program.asmListing }
@@ -1799,7 +1802,7 @@ async function main(): Promise<EditorView> {
 
   /**
    * The last pick's notice, offering its `undo`. The source editor's update listener ends it at every edit that changes
-   * the program, and the picker at every encoding chosen in it, which does nothing once it is off the line.
+   * the program, and `chooseEncoding` at every encoding chosen, which does nothing once it is off the line.
    */
   let pick: Notice | null = null
 
@@ -1852,12 +1855,19 @@ async function main(): Promise<EditorView> {
     draw: () => draw(),
   })
 
-  // A CHOICE OF ENCODING IS HALF OF WHAT THE UNDO PUTS BACK, so it goes at one too — a pick's and a link's. A pick, a
-  // link and their undos set the picker by assignment, which fires no `change`, so none ends its own notice.
-  picker.addEventListener('change', () => {
+  /**
+   * AN ENCODING CHOSEN IN A TM VIEW'S `⋯` IS THE PROGRAM'S, as a width is: it recompiles once, and that compile's
+   * `supersede` brings every TM view's choice to it. **IT IS PART OF WHAT AN UNDO PUTS BACK**, so it ends a pick's and
+   * a link's notice, whose undo restores the program as it ran when offered; those and their undos set it through
+   * `replaceProgram`, so none ends its own. The encoding in force, chosen again, changes nothing and ends nothing.
+   */
+  const chooseEncoding = (name: string): void => {
+    if (name === programEncoding) return
+    programEncoding = name
     pick?.dismiss()
     withdrawOffer()
-  })
+    compile.schedule(view.state.doc.toString())
+  }
   /**
    * A WIDTH CHOSEN IN A TM VIEW IS THE PROGRAM'S, so it recompiles the program, once, and the `supersede` that compile
    * claims draws every view, which brings each view's width box to it. It ends a pick's and a link's notice as an
@@ -1885,7 +1895,7 @@ async function main(): Promise<EditorView> {
     withdrawOffer()
     writeProgramStorage({
       text: view.state.doc.toString(),
-      encoding: picker.value,
+      encoding: programEncoding,
       width: fieldWidth,
       listing,
       asmTarget: asmConfig.target,
@@ -1919,7 +1929,7 @@ async function main(): Promise<EditorView> {
     withdrawOffer()
     writeProgramStorage({
       text: view.state.doc.toString(),
-      encoding: picker.value,
+      encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
       asmTarget: next.target,
@@ -1935,21 +1945,21 @@ async function main(): Promise<EditorView> {
   }
 
   /**
-   * PICK AN EXAMPLE — Plan 7 part 6a spec §4.5. It replaces the program at once, under the default encoding at auto,
-   * since the manifest's outcomes and descriptions are theirs (the TM width design, decision 7); the workspace is
-   * untouched. The notice's `undo` puts back the text, encoding, width and listing it replaced, and so recompiles.
+   * PICK AN EXAMPLE — Plan 7 part 6a spec §4.5. It replaces the program at once with `pickedProgram`'s: the example
+   * under the encoding in force, at auto and as built (spec §4.5's note of 2026-11-30). The workspace is untouched.
+   * The notice's `undo` puts back the program it replaced, and so recompiles.
    *
    * **THE UNDO IS WITHDRAWN AT THE NEXT EDIT THAT CHANGES THE PROGRAM**, typed or otherwise, and by the next pick,
    * whose own replacement is such an edit. It puts back the whole document the pick replaced, so offered past an edit
    * it would throw that edit away with the example. An edit that leaves the document as it was — a format pass on text
-   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT ENCODING CHOSEN IN THE
-   * PICKER**, which the undo would take back with the encoding the pick replaced.
+   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT ENCODING OR WIDTH
+   * CHOSEN IN A TM VIEW**, which the undo would take back with the program the pick replaced.
    *
-   * **THE EDITOR'S OWN UNDO STEPS BACK THROUGH A PICK TOO, AND PUTS BACK THE TEXT ALONE**, leaving the encoding at
-   * `EXAMPLE_ENCODING` and the width at auto, as the pick set them. That is left as it is: the editor's history holds
-   * the text, and no encoding or width chosen by hand has ever been in it — undoing in the editor after choosing
-   * another encoding by hand does not put the earlier one back either — so a pick's encoding and width are the
-   * notice's `undo` to put back, and otherwise the picker's and the width boxes' to change.
+   * **THE EDITOR'S OWN UNDO STEPS BACK THROUGH A PICK TOO, AND PUTS BACK THE TEXT ALONE**, leaving the width at auto
+   * and the listing as built, as the pick set them. That is left as it is: the editor's history holds the text, and no
+   * encoding or width chosen by hand has ever been in it — undoing in the editor after choosing another width by hand
+   * does not put the earlier one back either — so a pick's width and listing are the notice's `undo` to put back, and
+   * otherwise the width boxes' and the listing switches' to change.
    *
    * **UNDO REMOVES THE CONTROL IT WAS ACTIVATED FROM, SO IT OWES THE FOCUS SOMEWHERE**, as an open's undo does: the
    * source editor, where the program came back — or, where no view shows the source and the editor is off the page,
@@ -1965,20 +1975,13 @@ async function main(): Promise<EditorView> {
   const openExample = (example: Example): void => {
     const before: StoredProgram = {
       text: view.state.doc.toString(),
-      encoding: picker.value,
+      encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
       asmTarget: asmConfig.target,
       asmListing: asmConfig.listing,
     }
-    replaceProgram({
-      text: example.text,
-      encoding: EXAMPLE_ENCODING,
-      width: null,
-      listing: 'as-built',
-      asmTarget: 'x86-64',
-      asmListing: 'as-built',
-    })
+    replaceProgram(pickedProgram(example, before))
     pick = notices.notify(`opened the example ${example.title}`, {
       action: {
         label: 'undo',
@@ -1997,7 +2000,7 @@ async function main(): Promise<EditorView> {
   wireMenu(examplesButton, examplesMenu, () => exampleItems(examplesMenu, EXAMPLES, openExample))
 
   /**
-   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the encoding in the picker, the
+   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the program's encoding, the
    * program's width and listing, the workspace as `serializeWorkspace` writes it, and each program leg's step.
    *
    * **A POSITION IS TAKEN ONLY WHILE THE PROGRAM SESSION IS NOT AWAITING A RUN** (`SessionClient.awaitingRun`).
@@ -2022,7 +2025,7 @@ async function main(): Promise<EditorView> {
     }
     return {
       program: view.state.doc.toString(),
-      encoding: picker.value,
+      encoding: programEncoding,
       width: fieldWidth,
       ...(clifListing === 'optimised' ? { listing: clifListing } : {}),
       ...(asmConfig.target === 'arm64' ? { asmTarget: asmConfig.target } : {}),
@@ -2130,7 +2133,7 @@ async function main(): Promise<EditorView> {
   /**
    * OPEN A LINK ON AN OPEN PAGE — spec §5.3: one pasted into the address bar, heard as `hashchange`. Whole, it replaces
    * the program and the workspace and builds every view again on the program; alone, the program, under the link's
-   * encoding where this build has it and the picker's otherwise; unreadable, nothing.
+   * encoding where this build has it and the program's otherwise; unreadable, nothing.
    *
    * **THE LATEST LINK WINS.** A call whose read ends after a later call has begun does nothing at all, whatever its
    * link held: it replaces nothing, says nothing, leaves the offer to the open that won and the fragment as that open
@@ -2148,13 +2151,13 @@ async function main(): Promise<EditorView> {
   let linkTicket = 0
   const openLink = async (fragment: string): Promise<void> => {
     const ticket = ++linkTicket
-    const opened = await decodeLink(fragment, encodings() as string[], widths)
+    const opened = await decodeLink(fragment, encodingNames, widths)
     // COMPARED AFTER THE READ, NOT BEFORE IT: before it, every call's ticket is the latest.
     if (ticket !== linkTicket) return
     if (opened.kind !== 'unreadable') shareMenu.hidePopover()
     const program: StoredProgram = {
       text: view.state.doc.toString(),
-      encoding: picker.value,
+      encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
       asmTarget: asmConfig.target,
@@ -2176,7 +2179,7 @@ async function main(): Promise<EditorView> {
       if (opened.kind === 'program')
         replaceProgram({
           text: opened.program,
-          encoding: opened.encoding ?? picker.value,
+          encoding: opened.encoding ?? programEncoding,
           width: opened.width,
           listing: opened.listing,
           asmTarget: opened.asmTarget,
@@ -2261,22 +2264,19 @@ async function main(): Promise<EditorView> {
    * the `supersede()`-before-`setTimeout` ordering that must not move; this is only the construction
    * site. A PLAIN `const`, SAME REASON `replies` BELOW IS ONE: `linkWiring` is a real value by this
    * line, so this needs none of the `let` + thunk indirection `draw`/`linkWiring` themselves used two
-   * blocks up. `view` is passed as a thunk — the picker's `change` listener `compile.ts` wires at
-   * construction reads it, and `main.ts` does not assign `view` until the `EditorView` construction
-   * below.
+   * blocks up.
    *
    * Of the registry a compile reads only the source session's own client.
    */
   const compile = createCompile({
     sessions,
     results,
-    picker,
+    encoding: () => programEncoding,
     width: () => fieldWidth,
     clif: clifWanted,
     clifSync,
     asm: asmWanted,
     asmSync,
-    view: () => view,
     sourceSession: SOURCE_SESSION,
     persist: (text, encoding, width) =>
       writeProgramStorage({

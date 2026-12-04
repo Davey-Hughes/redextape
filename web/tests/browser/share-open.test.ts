@@ -1,15 +1,16 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { encodings } from '../../../pkg/redextape_wasm.js'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { encodeLink } from '../../src/share-link'
 import { bindingKey } from '../../src/view-header'
 import { PRESETS, parseWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
+  encodingShown,
   fourViewWorkspace,
   lambdaLayout,
   noticeText,
-  picker,
   SHELL,
   segments,
   stateIdle,
@@ -25,9 +26,9 @@ import {
  * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  *
  * **THE LINK CARRIES `binary` OVER A PROGRAM STORED UNDER `unary`, SO A START-UP THAT TOOK STORAGE'S ENCODING, OR THE
- * PICKER'S FIRST OPTION, IN PLACE OF THE LINK'S FAILS HERE.** `unary` is both of those. It cannot fail a start-up that
- * took the default encoding, which is `binary` too. `share-open-deep.test.ts` is the other half, a link carrying
- * `unary` over a program stored under `binary`, which fails that one and cannot fail the picker's first option.
+ * FIRST ENCODING, IN PLACE OF THE LINK'S FAILS HERE.** `unary` is both of those. It cannot fail a start-up that took
+ * the default encoding, which is `binary` too. `share-open-deep.test.ts` is the other half, a link carrying `unary`
+ * over a program stored under `binary`, which fails that one and cannot fail the encoding group's first choice.
  *
  * **THE LINK CARRIES A SHORT PROGRAM, NOT AN EXAMPLE**: no case here is about a recording, and at a tenth of a core an
  * example's first compile would outlast the start-up notice, and the `undo` on it.
@@ -73,10 +74,10 @@ describe('a link at start-up', () => {
 
   it("opens the link's program under its encoding", async () => {
     expect(view.state.doc.toString()).toBe(LINKED)
-    // WHAT THE LINK'S ENCODING IS TOLD APART FROM: were `binary` the picker's first option, this case could not fail a
-    // start-up that left the picker there.
-    expect(picker().options[0]?.value, 'precondition: binary is not the picker’s first option').not.toBe('binary')
-    expect(picker().value).toBe('binary')
+    // WHAT THE LINK'S ENCODING IS TOLD APART FROM: were `binary` the first encoding, this case could not fail a
+    // start-up that left the encoding there.
+    expect(encodings()[0], 'precondition: binary is not the first encoding').not.toBe('binary')
+    expect(encodingShown()).toBe('binary')
     expect(readout()).toContain('λ value = 15')
     expect(readout()).toContain('TM value = 15')
   })
@@ -99,7 +100,7 @@ describe('a link at start-up', () => {
   it('puts back the stored program, its encoding and the workspace on undo', async () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe('let x = 40; x + 2')
-    expect(picker().value).toBe('unary')
+    expect(encodingShown()).toBe('unary')
     expect(document.querySelector('#workspace')?.textContent).toBe('Explorer ▾')
     expect(document.querySelector<HTMLElement>('#step-bar')?.hidden).toBe(true)
     expect(lambdaShows()).toBe(bindingKey('lambda', 'source'))

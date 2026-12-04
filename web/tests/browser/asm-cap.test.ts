@@ -8,10 +8,10 @@ import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
 import { CASE_MS, MC_X86_WATCH } from './asm-fixture'
 import { capSessionWorkers, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
 import {
+  chooseEncoding,
   compile,
   host,
   noticeText,
-  picker,
   resultsText,
   SHELL,
   sourceBeside,
@@ -71,7 +71,7 @@ beforeAll(async () => {
   capped = capSessionWorkers()
   await page.viewport(1280, 1400)
   view = await mount()
-  await userEvent.selectOptions(picker(), 'binary')
+  await chooseEncoding('binary')
   await until(stateIdle, 'binary encoding compile settled')
 }, CASE_MS)
 

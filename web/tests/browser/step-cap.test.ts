@@ -9,6 +9,7 @@ import { STEP_CAP as CAP, capStopLine, EXAMPLE } from './capped-steps'
 import { capSessionWorkers, clifFilled, type Heard, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
 import {
   alphaOf,
+  chooseEncoding,
   controlName,
   firstFills,
   fourViewWorkspace,
@@ -116,7 +117,7 @@ describe('the step cap, on the capped worker', () => {
     document.body.innerHTML = SHELL
     view = await (await import('../../src/main')).ready
     // THE FIRST LOAD'S EXAMPLE IS UNARY, WHICH EXAMPLE'S TM LEG DECLINES.
-    await userEvent.selectOptions(document.querySelector('#encoding') as HTMLSelectElement, 'binary')
+    await chooseEncoding('binary')
     await until(stateIdle, 'the first load’s example run under binary')
   })
   // A NEW PROGRAM FIRST ENDS ANY RECORDING A FAILED CASE LEFT GOING, which the release would otherwise hand on.

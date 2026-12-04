@@ -3,11 +3,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { NOTICE_MS } from '../../src/notice'
 import {
+  chooseEncoding,
+  encodingShown,
   frame,
   frames,
   paneByLeaf,
   panelOf,
-  picker,
   SHELL,
   showWideDefault,
   stateIdle,
@@ -262,9 +263,11 @@ describe('a recompile, in the app with the λ, rxm and TM views and their panels
   }, 60_000)
 
   it('swaps in one frame on a change of encoding', async () => {
-    const { before, samples } = await recompile(() => userEvent.selectOptions(picker(), 'unary'))
+    // THE OTHER ENCODING, WHICHEVER THE PAGE IS ON: choosing the one in force recompiles nothing.
+    const was = encodingShown()
+    const { before, samples } = await recompile(() => chooseEncoding(was === 'unary' ? 'binary' : 'unary'))
     expect(flashes(before, samples)).toEqual([])
-    await userEvent.selectOptions(picker(), 'binary')
+    await chooseEncoding(was)
   }, 60_000)
 
   it('swaps in one frame on an example', async () => {

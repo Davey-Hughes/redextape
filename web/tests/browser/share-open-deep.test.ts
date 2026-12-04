@@ -1,10 +1,10 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { EXAMPLE_ENCODING } from '../../src/examples'
+import { DEFAULT_ENCODING } from '../../src/examples'
 import { PROGRAM_STORAGE_KEY, serializeProgram } from '../../src/program-store'
 import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
-import { mainLeafIds, readout, SHELL, stateIdle, until } from './harness'
+import { encodingShown, mainLeafIds, readout, SHELL, stateIdle, until } from './harness'
 
 /**
  * **A LINK AT START-UP WHOSE TREE IS 6,000 SPLITS DEEP** — Plan 7 part 6a spec §5.3, amended 2026-10-01. Without
@@ -15,7 +15,7 @@ import { mainLeafIds, readout, SHELL, stateIdle, until } from './harness'
  *
  * **THE LINK CARRIES `unary` OVER A PROGRAM STORED UNDER `binary`, SO A START-UP THAT TOOK THE DEFAULT ENCODING, OR
  * STORAGE'S, IN PLACE OF THE LINK'S FAILS THE FIRST CASE.** `binary` is both of those. It cannot fail a start-up that
- * left the picker on its first option, which is `unary` too: with two encodings, one value differs from some wrong
+ * left the encoding on its first option, which is `unary` too: with two encodings, one value differs from some wrong
  * sources and equals another. `share-open.test.ts` is the other half, a link carrying `binary` over a program stored
  * under `unary`, which fails that one and cannot fail a start-up that took the default.
  */
@@ -66,8 +66,8 @@ describe('a link at start-up whose tree is 6,000 splits deep', () => {
   it('opens its program alone, under its encoding, in the stored workspace’s views', () => {
     expect(view.state.doc.toString()).toBe(PROGRAM)
     // WHAT THE LINK'S ENCODING IS TOLD APART FROM: were `unary` the default encoding, this case would hold nothing.
-    expect(EXAMPLE_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
-    expect(document.querySelector<HTMLSelectElement>('#encoding')?.value).toBe('unary')
+    expect(DEFAULT_ENCODING, 'precondition: unary is not the default encoding').not.toBe('unary')
+    expect(encodingShown()).toBe('unary')
     // THE FOUR `setup.ts` STORES, and not the two a page with nothing stored opens on.
     expect(mainLeafIds()).toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
   })

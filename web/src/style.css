@@ -200,31 +200,22 @@ body {
   font-weight: 600;
   letter-spacing: -0.01em;
 }
-/* NO LOGO AT A PHONE'S WIDTH: the header wraps there, and the logo's width would push a control onto one more row,
-   taking that height from the views. */
-@media (max-width: 30rem) {
-  .wordmark img {
-    display: none;
-  }
-}
-.encoding,
 .skin {
   color: var(--fg-dim);
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
-/* THE HEADER'S SELECTS: `#encoding` and the settings menu's four, in the header buttons' chrome. Without a
-   rule each draws in the browser's Arial at 13.33px on its own grey field, the same in every style and
-   palette. The native arrow stays (`appearance: auto`), as it does on `.speed`. `color` is `--fg` and not
-   inherited, because the label around each one is dim.
+/* THE SETTINGS MENU'S FOUR SELECTS, in the header buttons' chrome. Without a rule each draws in the browser's
+   Arial at 13.33px on its own grey field, the same in every style and palette. The native arrow stays
+   (`appearance: auto`), as it does on `.speed`. `color` is `--fg` and not inherited, because the label around
+   each one is dim.
 
    `block-size` IS THE BUTTONS' HEIGHT, BUILT FROM THEIR OWN NUMBERS: a button's line is `--leading` of its
    font size, and a select's is the font's `normal`, which Chrome holds it to. Left to that, a select would
    stand up to 2.5px short of the buttons, by style and font.
    The universal `* { box-sizing: border-box }` rule makes the select `border-box`, so the height counts the
    padding and the border. */
-.encoding select,
 .skin select {
   font: inherit;
   block-size: calc(var(--leading) * 1em + 2 * (var(--control-pad-block) + var(--control-border)));
@@ -549,6 +540,22 @@ select option {
   @position-try --header-menu-to-start {
     position-area: block-end span-all;
     justify-self: start;
+  }
+  /* WHERE SETTINGS FITS NEITHER WAY BESIDE ITS BUTTON, A FALLBACK OPENS IT BELOW ITS BUTTON BETWEEN THE PAGE'S
+     GUTTERS, for the end-edge fallback's reason above. Its margin is on both sides, where about's is on the start side
+     only: settings' menu can be as wide as the page less a gutter, and against the start edge alone it would reach the
+     end edge. Its list restates `.header-menu`'s flips. */
+  #settings-menu {
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline,
+      --menu-between-gutters;
+  }
+  @position-try --menu-between-gutters {
+    position-area: block-end span-all;
+    justify-self: start;
+    margin-inline: var(--space-2);
   }
 }
 #examples-menu .example-title,
@@ -1469,6 +1476,42 @@ button.view-title[aria-expanded="true"] {
 @supports not (position-area: block-end) {
   .view-menu {
     margin: auto;
+  }
+}
+/* A VIEW'S MENU TAKES THE HEADER MENUS' GUTTER, `var(--space-2)`, on the side it grows towards and the side away from
+   its button, and the flips carry both margins with it. NOT CAPPED IN ITS FIRST PLACEMENT, as a header menu is:
+   capped, it would always fit below its button, and a `⋯` near the window's bottom would open a sliver there in place
+   of flipping above. Where it fits leftward of its button neither below nor above, it opens rightward below it, then
+   between the window's gutters above it (settings' fallback), which spans a `⋯` too near the start edge to open
+   leftward. THE LIST STOPS AT FIVE: Chromium never takes a sixth fallback, so the flips stop short of rightward above,
+   where between the gutters stands in. Only where the menu is anchored, for the header's reason. */
+@supports (position-area: block-end) {
+  .view-menu {
+    margin-inline-start: var(--space-2);
+    margin-block-end: var(--space-2);
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      --menu-between-gutters flip-block,
+      --view-menu-capped,
+      --view-menu-capped-between-gutters;
+  }
+  /* THE CAPPED FALLBACKS COME LAST, capped as `.header-menu` is to the room below the button less the gutter, where its
+     view's body lies, and scrolling the rest: leftward, then between the gutters. A capped menu always fits below its
+     button, so they follow every placement above it. WITHOUT THEM NO FALLBACK FITS a menu too tall for the room on
+     either side of its button, or too wide for the room beside it either way, and each browser shifts the first
+     placement into the window, Firefox flush with its edge. Between the gutters, capped, is also the uncapped
+     placement there wherever the menu fits below. */
+  @position-try --view-menu-capped {
+    margin-block-end: 0;
+    max-height: calc(100% - var(--space-2));
+  }
+  @position-try --view-menu-capped-between-gutters {
+    position-area: block-end span-all;
+    justify-self: start;
+    margin-inline: var(--space-2);
+    margin-block-end: 0;
+    max-height: calc(100% - var(--space-2));
   }
 }
 /* THE GLYPH'S COLUMN IS AN `.icon`'s WIDTH IN EVERY ITEM, WITH A GLYPH OR WITHOUT, so every label starts where

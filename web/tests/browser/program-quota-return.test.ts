@@ -1,9 +1,8 @@
 import type { EditorView } from '@codemirror/view'
 import { describe, expect, it } from 'vitest'
-import { userEvent } from 'vitest/browser'
 import { FIRST_LOAD } from '../../src/examples'
 import { PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram } from '../../src/program-store'
-import { noticeEl, noticeElText, picker, retype, SHELL, stateIdle, until } from './harness'
+import { chooseEncoding, encodingShown, noticeEl, noticeElText, retype, SHELL, stateIdle, until } from './harness'
 import { stored } from './share-open-hashchange-fixture'
 
 /**
@@ -75,14 +74,14 @@ describe('a program write refused by storage, with the program put back', () => 
   /** THE ENCODING IS HALF OF WHAT A RELOAD RESTORES, so a change of it alone is a change, and putting it back is too. */
   it('counts a change of encoding alone, and takes it back when the encoding is put back', async () => {
     // THE PAGE OPENED UNDER THE DEFAULT ENCODING, so `unary` is the change and `binary` puts it back.
-    expect(picker().value, 'precondition: the page is on the encoding it opened under').toBe('binary')
+    expect(encodingShown(), 'precondition: the page is on the encoding it opened under').toBe('binary')
     const seen = refused.length
-    await userEvent.selectOptions(picker(), 'unary')
+    await chooseEncoding('unary')
     await until(() => refused.length > seen && lastRefused()?.encoding === 'unary', 'the encoding, refused')
     expect(lastRefused()?.text).toBe(A)
     expect(noticeElText()).toBe(PROGRAM_LINE)
     const back = refused.length
-    await userEvent.selectOptions(picker(), 'binary')
+    await chooseEncoding('binary')
     await until(() => refused.length > back && lastRefused()?.encoding === 'binary', 'the encoding put back, refused')
     expect(noticeEl().hidden).toBe(true)
   })
