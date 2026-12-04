@@ -50560,3 +50560,223 @@ coverage run under a 16G cap and every browser run under the shared lock.
 | 3456; 353, 9, 0; 347, 21, 0; 176, 174.09; 327; 103, 250 to 310; 197, 20 to 196, 330 to 760 | on `100cf6b`, the view-menu scans' openings per browser; those with the `⋯` in the window within 4 px of a window edge at 240 px and up with the rules of the commits now `d143617`, `f6ce5b2` and `ef249ee`, Chromium, then Firefox; those that scroll with `ef249ee`'s, and the shortest; those under 240 px; those between the gutters above where the menu fits below, and their widths; those moved from rightward above to between the gutters above, how far, and their widths | probes kept outside the tree, as the lane's record says; no file in the tree holds them |
 | 90; 385.28, 266.28 | under `4293710`'s first break, how far the 330 × 568 menu stands off its button's right edge; under its second, the 262 × 844 menu's bottom, and its button's top with the half pixel the case allows, in Chromium | `edge-spacing.test.ts` alone with each break put into `style.css`, as the lane's record gives them |
 | 60, 54; 21, 21; 25, 24; 28 of 29; 39, 36 of 45; 23 | at `7047a59` against `0cd9144`, in Firefox, `edge-spacing.test.ts`'s, `view-menu.test.ts`'s, `notice-float.test.ts`'s, `header-menus-narrow.test.ts`'s and `inspector-phone.test.ts`'s cases passed, and at `7047a59` `wordmark-logo.test.ts`'s | `(cd web && REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox tests/browser/<file>.test.ts) 2>&1 \| grep -E 'Tests  '`, at each commit |
+
+#### THE λ, RXM, TM AND ASM LEGS READ A FUNCTION RESULT AS `<fn>`, BARE OR IN A LIST, AS CLIF'S DOES, THEIR VIEWS MARK ITS WORD AND LIGHT NONE OF ITS HEAP CELLS BY CORE'S ONE RULE, AND THE TM VIEW'S DECLINE NAMES THE CONSTRUCT, OR FOR A PROGRAM TOO DEEP NAMES THE PROGRAM ONCE (2026-11-30 to 2026-12-04, branch `function-results-web` on `f1aacc3`, `f1aacc3..0b415d2`, 22 commits, two of them this entry's earlier writings, `38d8d0f` and `9a8d5fb`, then `5bc8689`, its third writing, `19b24cd`, the return-value design's note of the user's confirmation, the commit that brings this entry up to the user's answers of 2026-12-04, and the commit after it, which gives `web/help.html` back the final newline the rebase onto `f1aacc3` dropped and adds the open items below that the entry left out)
+
+The entry for `function-results-everywhere` (#219) left two items open in the web app: the λ, rxm and TM views read a
+function result as *no encoding for this type*, and the TM view declined a program the lowering refuses with
+`LowerError`'s `Debug`. This branch closes both, and covers the asm view, which reached `main` (#224, #227) after the
+branch's first five commits were written. Those five were written on 2026-11-30 in a sandbox with no browser; on
+2026-12-02 they were rebased onto `ff9c0c0`, reviewed and fixed, then rebased onto `1b72622`, after
+`function-results-rust` (#242), which made the clif leg read `<fn>` and put the cell rule in core, and
+`remove-copies-pr2` (#243), which removed the program copies. The four commits after this entry's first writing take
+core's cell rule, make the branch's sentences true beside #242 and #243, and stop the TM decline naming the program
+twice; the three after its second writing, `9a8d5fb`, answer a second review of the whole branch. On 2026-12-04 the
+branch was rebased onto `f1aacc3`, after #239, whose share link notice names the depth limit or the full cap, and
+#246, which moved the TM encoding from the header into each TM view's `⋯` menu. With #242, every leg reads a function
+result as `<fn>`.
+
+| Commit | What now holds |
+|---|---|
+| `9f670da` | The TM view's decline for a program the lowering refuses names the construct, as the rxm view's does |
+| `c131b3d` | The λ, rxm and TM views read a function result as `<fn>`, bare or in a list, its word marked and none of its heap cells lit |
+| `6d9501b` | The release package reads a function result as `<fn>` on the λ, rxm and TM legs, and the browser case for one expects its word marked and no heap cell lit |
+| `7217343` | The return-value, list-results and CLI run designs say the app reads a function result as `<fn>` on the λ, rxm and TM legs |
+| `35613e2` | The decoders' docs give the reasons the refusing `_ty` entry points still stand, and the browser case for a function result holds a list of functions' HEAP spine unlit |
+| `1051070` | The help page says the λ, TM and rxm views mark a function result as a number's and light none of its cells |
+| `25a7106` | The wire crate's Decoded and decoded_or_undecodable docs name the _opaque decoders the session's legs pass |
+| `725d0c5` | The wire crate's list of what still reaches Undecodable names a TM or rxm decode that spends MAX_DECODE_NODES |
+| `f7f9784` | rxm_value's doc says a function has a value of the program's type, <fn>, rather than reading as if it had none |
+| `b47d9f2` | The browser case for a function result holds a list of functions read as [<fn>, <fn>] on three legs, its λ root and rr marked, with rxm heap lines present and none lit |
+| `0121002` | The asm view reads a function result as `<fn>`, bare or in a list, its rax marked and none of its heap cells lit |
+| `2097ee1` | The help page and the countdown example name the asm view among the views that mark a result and its list's cells |
+| `84ccb3a` | The help page, the session's docs and the designs say the asm view reads a function result as `<fn>`; its subject's "leaving clif the one view that refuses it" was written before #242, and `899d354` says what holds |
+| `38d8d0f` | This entry, first written before the rebase onto `1b72622` |
+| `4bc4d37` | The rxm, TM and asm legs light a result's cells by core's viewmodel::cells_light, the one rule the clif leg asks |
+| `676c3bc` | The browser case for a function result is laid out as biome formats it |
+| `899d354` | Every doc this branch adds says a function result reads <fn> on every leg, clif's included |
+| `d5186ef` | The TM view's decline for a program too deep to lower names the program once, in the lowering's own sentence |
+| `9a8d5fb` | This entry, brought up to `d5186ef` |
+| `03ec8d3` | The rxm decoder's test and the CLI run design call the refusing decoders the _ty ones, not the browser's |
+| `170476b` | The asm runtime's bare-function test is named for what it holds, and says the list test guards the cell rule |
+| `0b415d2` | The help page's paragraph on result marks is wrapped near 120 columns to its end |
+
+The rebase onto `1b72622` dropped one commit, `2924e07` (the list-results design's superseded clause), whose change the
+resolution of `7217343`'s conflict already holds. The rebase onto `f1aacc3` dropped none. Its resolution of `1051070`'s
+conflict dropped `web/help.html`'s final newline, which the last commit gives back. In `1051070`, `2097ee1`, `84ccb3a`
+and `0b415d2`, each of which rewrites the help page's paragraph on result marks, the paragraph keeps #246's sentence
+that a TM view's `⋯` menu chooses the encoding; this entry follows #239's and #246's.
+
+##### WHAT THE USER CHOSE
+
+The lane's README records the user's answer to the handoff's four questions on 2026-11-30 as "ok all as recommended",
+and the user confirmed all four on 2026-12-04:
+
+1. **The value rows and the strip** read `<fn>` on λ, rxm and TM, as `run` prints under `reference` and `tm`, and not
+   λ's normal form: the λ view and the inspector already show the term, and the strip leaves it out.
+2. **The mark** is the word alone, the λ root, rxm's `rr` and TM's REG field 0, and no heap cell is lit for a result
+   whose type holds a function: `<fn>` says nothing of an environment, so lit cells would point at what the readout
+   does not show.
+3. **The TM decline** prints `LowerError`'s `Display` after *the program could not be lowered:*.
+4. **No λ hint at the step cap** for a function-typed result.
+
+On 2026-12-02 the user ruled that the rule *a function lights no heap cell* lives once, in core: #242 added
+`viewmodel::cells_light` for the clif leg, and `4bc4d37` has the rxm, TM and asm legs ask it in place of this branch's
+two private copies.
+
+On 2026-12-04 the user confirmed two choices the branch had made without asking:
+
+- **The asm view** follows choices 1 and 2: it reads `<fn>`, marks `rax` and lights no heap cell, as the branch's first
+  review recommended.
+- **A program too deep to lower** gets the lowering's `Display` alone in the TM view since `d5186ef`, which names the
+  program itself, as the rxm decline does; after choice 3's prefix it read *the program could not be lowered: the
+  program nests deeper than the rxm lowering's 580 levels*. The branch made this change on its review's finding.
+
+The same day the user left the TM view's step line to a later PR (*What this did not close*).
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+- **A program whose result is a function**, `|x| x + 1`, reads `<fn>` in the λ, TM, rxm and asm segments of the
+  results line, as clif's has since #242, where the four read *no encoding for this type*; the λ root, REG field 0,
+  `rr` and `rax` are marked, as clif's value is. `[|x| x, |y| y + 1]` reads `[<fn>, <fn>]` on all five.
+- **No heap cell lights** for a result whose type holds a function, bare or in a list, in the rxm and asm heaps or on
+  the TM's HEAP tape. A list of numbers lights its cells as before.
+- **`head` alone**, where the TM view said *the program could not be lowered:* and then the variant's `Debug`, says
+  *the program could not be lowered: builtin `head` used as a value*.
+- **A program too deep to lower**, a 2,048-element list, gets *the program nests deeper than the rxm lowering's 580
+  levels* in the TM view's step line and the results line's TM segment, as in the rxm view's, with no *the program
+  could not be lowered:* before it.
+- **The help page** says the results line reads a function as `<fn>` for every leg and each view marks it as it marks
+  a number, lighting no heap cell; and it names the asm view among the views that mark a result and light a list
+  result's cells, which it has done since #227. The countdown example's description names it too.
+- **The λ view at its step cap** still says *stopped at the step cap*, with no hint.
+
+##### THE TESTS
+
+- **Rust, `redextape-wasm`'s `session.rs`:** *a function-valued program reads as fn on the lambda and tm legs* and *on
+  the rxm leg*; *a nested list of functions reads the same on three legs*, `evaluate` included; *a function result
+  lights no rxm cell*; *a list of functions lights no tm cell*; *a list of functions result carries no result cells*;
+  *a program the lowering refuses declines the tm leg in its words*; and *a program too deep to lower declines the tm
+  leg in the lowering's sentence alone*.
+- **Rust, `redextape-mc`'s `runtime.rs`:** *a function result reads as fn and reaches no cell* and *a list of functions
+  reads as fns and carries no result cells*, the latter with the precondition that both closures and the spine are on
+  the heap. The list test is the one that guards the cell rule: the type walk reaches no cell from a bare function, so
+  the first holds with the rule or without it (`170476b`).
+- **Node:** `function-results.test.ts`, new, reads `|x| x + 1`'s values, a nested list on the three legs and `head`'s
+  TM reason from the release package.
+- **Browser:** `result-stopped.test.ts`'s function case, *marks a function result's word as `<fn>` and lights none of
+  its heap cells*, merged with #242's clif case: for `|x| x + 1`, the λ, TM, rxm and clif segments read `<fn>`; one λ
+  root, one REG field, one `rr` and clif's value marked, heap lines present in rxm and clif and none lit; then the case
+  opens the asm view for itself, whose segment reads `<fn>` with `rax` marked and no asm heap line lit; then
+  `[|x| x, |y| y + 1]` with the asm view open: `[<fn>, <fn>]` on λ, TM, rxm, clif and asm, the λ root, REG field 0,
+  `rr`, clif's value and `rax` marked, no HEAP box and no lit rxm, clif or asm heap line; and it closes the asm view,
+  so the file's other cases keep their four views. `too-deep-line.test.ts` checks the TM view's step line and the
+  results line's TM segment too.
+
+##### THE SABOTAGES
+
+Each on a saved copy of the file it broke, restored from the copy and compared with `cmp`; a broken Rust file was built
+into a wasm package outside the tree, swapped into `pkg/` or `pkg-mc-x86-64/` for the run and swapped back. Duet's own,
+run in its sandbox, are in the lane's README. The first eleven rows ran before the rebase onto `1b72622`, on the code as
+it stood then; the rest after it, before the rebase onto `f1aacc3`. A commit of this branch is named by its SHA after
+that last rebase; the one row that names `bcd74bb`, a SHA from before the first, gives the later one beside it.
+
+| Sabotage | What failed |
+|---|---|
+| `cells_light`'s `List` arm `true`, the session's copy | *a list of functions lights no tm cell*, *a list of functions result carries no result cells* |
+| `lambda_value` back to `decode_lambda_ty` | the λ and TM function test, the nested list; 2 of the node file's 3 |
+| `tm_state` without `cells_light` | the two list-of-functions tests; the browser case at *a box on HEAP* |
+| the rxm cell gate without `cells_light` | *a function result lights no rxm cell*, *carries no result cells*; the browser case at *a lit rxm heap cell* |
+| the rxm cell gate lighting a list of functions only | the browser case at *a lit rxm heap cell of the list* |
+| the TM decline's lowering arm back to `{e:?}` | *declines the tm leg in its words*; 1 of the node file's 3 |
+| `session.rs` as at `ff9c0c0` | the node file's 3; the browser case at *λ in the readout* |
+| `result-mark.ts` marking no `<fn>` on λ, on rxm, on TM, in turn | the browser case at that leg's mark, bare or in the list |
+| the precondition selectors: the rxm heap line's class, the HEAP tape's label | the browser case at that precondition |
+| the asm runtime before `bcd74bb` (`0121002` after the rebases): the `pkg-mc-x86-64` built before it, and the two runtime tests run before the change | the browser case at *asm in the readout*; both runtime tests at the decoded value |
+| the asm runtime's decode swapped, its cell gate without `cells_light` | *a list of functions reads as fns and carries no result cells*, its spine lit; the browser case at *a lit asm heap cell of the list* |
+| core's `viewmodel::cells_light`, `List` arm `true`, after `4bc4d37` | 6 tests, in each crate that asks the rule: core's own, `redextape-mc`'s list test, `redextape-wasm`'s two list tests, `redextape-clif`'s list and function tests |
+| the TM decline before `d5186ef`: the session test run first, and `pkg/` built before it | the session test at the doubled sentence; `too-deep-line.test.ts` at *tm-0's step line* and the TM segment |
+| `result-mark.ts` marking no clif value that starts `[<fn>`, aimed at #242's clif checks merged into the case | the browser case at *the list's pointer marked* |
+| `result-mark.ts` marking no asm `<fn>`, then no asm value that starts `[<fn>`, at `9a8d5fb` | the browser case at *rax marked*, then at *rax marked, the list's pointer* |
+| the asm runtime's `decode_result` without `cells_light`, after `170476b` | *a list of functions reads as fns and carries no result cells*; *a function result reads as fn and reaches no cell* passes, as its doc says |
+| the asm runtime's `decode_result` on `decode_rxm_ty`, after `170476b` | both runtime tests at the decoded value |
+
+##### THE REVIEW
+
+A fresh reviewer read the whole branch at `487ae3d` (`35613e2` after the rebases), every commit, and found 0
+critical, 2 important and 8 minor issues. The help page still said a function result had no mark (`1051070`); the asm
+leg, new on `main`, still refused a function while five sentences of the branch named clif as the only leg left
+(`0121002`, `84ccb3a`); the wire crate's docs named the refusing decoders as the legs' (`25a7106`) and left the
+decode budget out of what still reaches `Undecodable` (`725d0c5`), and its copy clause went false with #243
+(`899d354`); `rxm_value`'s doc read as if a function had no value (`f7f9784`); the list-results design kept a
+superseded clause (`7217343`); one assertion of the browser case was not shown to fire on its own (`b47d9f2`); the
+cell rule was in private copies (`4bc4d37`); the TM decline named the program twice for a program too deep
+(`d5186ef`); and this entry was missing.
+
+A second review read the whole branch at `0eade8a` (`9a8d5fb` after the rebase onto `f1aacc3`), `1b72622..0eade8a` as
+one change, and found 0 critical, 1 important and 5 minor issues. The important one was outside the tree: the PR's title
+and body were not written yet. Core's rxm decoder test still called the refusing decoders the browser's (`03ec8d3`, with
+a sibling the sweep found in the CLI run design); the asm runtime's bare-function test was named for a cell rule it
+cannot fail on (`170476b`); this entry's sabotage table cited a pre-rebase SHA and left out a post-rebase row, and the
+entry did not say that `ty::is_decodable` lost its last caller outside `ty.rs` (`5bc8689`); and the help page's source
+kept a short line (`0b415d2`).
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The TM view's step line is not cut to one line**, with the whole sentence in its title, as the λ, rxm, clif and
+  asm views' are: for a program too deep to lower it ran over two lines at 1280 px and five at 390 px with the old,
+  longer sentence, and `too-deep-line.test.ts` checks its text but not its lines. On 2026-12-04 the user made it a
+  follow-up PR, not this one.
+- **No λ hint at the step cap**, as the user chose; the arm that prints any other `TmRun` still prints its `Debug`,
+  unreachable as the code stands.
+- **`Undecodable`** is reached on the λ, rxm and TM legs by no program duet or the review tried; it stays for a bare
+  type variable and for a decode past `MAX_DECODE_NODES`.
+- **`ty::is_decodable`** has no caller outside `ty.rs`'s tests: this branch's resolution of #243's *a list of functions
+  result carries no result cells* asks both legs for `[<fn>]` where #243 asked `!is_decodable`. It stays, as #243's
+  entry records the user chose.
+- **A program too deep to lower is named twice, in other words,** by the CLI's TM decline, *error: this program has no
+  TM lowering: the program nests deeper than the rxm lowering's 580 levels*, and by the clif and asm views' notices, *No
+  clif for this program:* and *No machine code for this program:* before the same sentence. The wording is #242's, on
+  which the user ruled; this branch leaves it.
+- **The countdown example's description** is 5 characters longer for naming the asm view; whether it still fits on one
+  line in the examples menu, at most 36rem wide, at a desktop width was not measured, and no test pins it.
+- **`84ccb3a`'s subject**, *... leaving clif the one view that refuses it*, has been false since #242; it is kept word
+  for word, as the commit table says, and the squash merge writes the PR's title in its place.
+- **Not run:** Firefox, the Docker image, CI and the app by hand.
+
+##### VERIFICATION
+
+**At `0b415d2`, the branch's last code commit, on `main` at `f1aacc3` (#246)**, Node 26, LLVM 23, run at `5bc8689` and
+`19b24cd`, whose code is `0b415d2`'s: `scripts/check-all.sh --no-browser`, exit 0, "green, but PARTIAL", the LLVM tier
+run, the workspace's nextest 2105 passed and 35 skipped; `scripts/check-all.sh --browser-only`, exit 0,
+`redextape-wasm`'s 29 browser tests passed; `scripts/check-slow.sh`, exit 0, 35 passed; `cargo llvm-cov nextest
+--workspace --features redextape-mc/arm64 --fail-under-lines 90`, exit 0, 2115 passed and 35 skipped, 95.73% of lines;
+`pnpm run test:coverage` with `VITEST_MAX_WORKERS=10`, as CI sets it, exit 1 on its first run, 1 test failed, a case of
+`machine-row.test.ts` in which the clif view lets its host go, then that file alone, 84 passed, and the tier's second
+run, exit 0, 350 files, 4341 tests passed and 2 expected to fail, 98.22% of statements, 92.97% of branches, 98.52% of
+functions and 99.45% of lines; the node project, 100 files and 2170 tests passed; `biome ci`, 531 files, `pnpm run
+typecheck` and `pnpm run build:app`, each exit 0; each of CI's linear-history scans and the two licence scans, its
+self-test and then the scan, exit 0, the comment guard against `f1aacc3`. The pre-commit hook passed on each commit made
+after the rebase.
+
+**Every count this entry quotes, with what produces it.** `$S` is
+`~/.local/state/agents/redextape/duet-patches-2026-11-29/function-results-web`, the batch's record of this lane; its
+logs end in `EXIT=<status>`.
+
+| Value | What | Produced by |
+|---|---|---|
+| 22; 4; 3 | the branch's commits up to its last code commit, this entry's two earlier writings among them; the commits between its first and second writings; those after its second | `git rev-list --count f1aacc3..0b415d2`; `git rev-list --count 38d8d0f..d5186ef`; `git rev-list --count 9a8d5fb..0b415d2` |
+| 0, 2, 8 | the review's critical, important and minor findings | `grep '^Counts' $S/review-A.md` |
+| 0, 1, 5 | the second review's critical, important and minor findings | `grep '^Counts' $S/review-branch.md` |
+| 2105 and 35 | the workspace's nextest in `check-all` | `grep 'tests run: 2105' $S/logs/rebase2-check-all-no-browser.log` |
+| 29 | `redextape-wasm`'s browser tests | `grep 'test result: ok. 29' $S/logs/rebase2-check-all-browser-only.log` |
+| 35 | the slow tier's tests | the `test result` lines of `$S/logs/rebase2-check-slow.log`, summed |
+| 2115 and 35; 95.73% | `llvm-cov`'s tests; its lines | `grep -E 'tests run\|^TOTAL' $S/logs/rebase2-llvm-cov.log` |
+| 1 | the coverage tier's failed tests on its first run | `grep 'Tests  ' $S/logs/rebase2-web-test-coverage.log` |
+| 84 | `machine-row.test.ts`'s tests, the file alone | `grep 'Tests  ' $S/logs/rebase2-web-machine-row-alone.log` |
+| 350; 4341 and 2; 98.22%, 92.97%, 98.52%, 99.45% | the coverage tier's second run: files; tests; its four figures | `grep -E 'Test Files\|Tests  \|^(Statements\|Branches\|Functions\|Lines) ' $S/logs/rebase2-web-test-coverage-2.log` |
+| 100; 2170 | the node project's files; its tests | `grep -E 'Test Files\|Tests  ' $S/logs/rebase2-web-node.log` |
+| 531 | biome's files | `grep Checked $S/logs/rebase2-web-biome.log` |
+| 3 | the node file's tests | `grep 'Tests  ' $S/logs/rebase2-web-node-function-results.log` |
+| 6 | the tests the sabotage of core's cell rule failed | `grep Summary $S/logs/integrate-a-sabotage-core-list-arm.log` |
+| 2; 5 | the TM view's step line's lines at 1280 px; at 390 px, with the sentence before `d5186ef` | `grep "tm-0’s step line, in lines" $S/logs/integrate-c-browser-before.log` |

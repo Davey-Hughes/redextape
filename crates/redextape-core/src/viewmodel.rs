@@ -849,7 +849,7 @@ pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize
 /// a list's element at any depth. A function reads as one `<fn>`, which names no cell, while the walk from it reaches
 /// its closure's cell, its environment's and every list the environment holds (`ResultCells`): lit, they would point at
 /// what the readout does not show. So such a result's word is marked and no cell of it lit, a list of functions' spine
-/// included. The clif leg asks it; the rxm, TM and asm legs light none, as their decoders refuse a function.
+/// included. The rxm, TM, clif and asm legs each ask it before they carry a result's cells.
 #[must_use]
 pub fn cells_light(ty: &Ty) -> bool {
     match ty {

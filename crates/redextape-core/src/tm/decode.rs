@@ -122,8 +122,8 @@ pub fn decode_tape_ty_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Res
 /// `decode_tape_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
 /// than refusing it — the form every backend reports a function in, so a TM result can be compared
 /// with the λ leg's and the reference's, and `run --backend tm` can print one. A separate entry point
-/// rather than a change to `decode_tape_ty`, because that one's `None` is what the browser app shows
-/// as undecodable.
+/// rather than a change to `decode_tape_ty`, which decodes a file by its header, and a header names no
+/// function type: there a function position is the file's fault.
 #[must_use]
 pub fn decode_tape_ty_opaque(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Option<Value> {
     let (word, heap) = read_result(tapes, enc)?;

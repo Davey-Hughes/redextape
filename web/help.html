@@ -37,21 +37,20 @@
           again from step 0. Play goes on past the step cap while a view shows the run; <strong>▶</strong> and
           <strong>⏭</strong> stop at it, <strong>continue</strong> takes the run further, and <strong>⏭</strong>
           pressed again stops where the run has got to. At the last step of a run that ends with a number, a Bool or a
-          list, the TM, rxm and clif views mark the result with a tinted box and the word result: the first field of
-          the REG tape, the register rr and the value main returns, which the rxm and clif views show whole in their
-          first row. For a list, that is its pointer, and the cells the list reaches are tinted and edged too: the rxm
-          and clif heaps light every one the frame holds, as one box where they sit together, and say how many more
-          there are; the TM view boxes them on the HEAP tape where its window shows them. The λ view marks the term the
-          same way: round it on one line, with the word after it when the line has room for it, or as one tinted block
-          when it runs over several, the word after its first row, which has room for it wherever the view shows eleven
-          columns. The results line at the foot of the page gives clif's value for a function as &lt;fn&gt;, or
-          [&lt;fn&gt;, &lt;fn&gt;] for a list of two, and says no encoding for this type for each other leg. At the end
-          of such a run the clif view alone marks the value main returns, the pointer to the function's closure or to
-          the list, as it marks a number, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of
-          them; the other views mark nothing for it. A run that ends with () or with a value too large to print has no
-          mark. A TM view's ⋯ menu chooses the encoding, unary or binary, for the whole program. Under the binary
-          encoding the TM view's status line adds little-endian when it has room: a field's leftmost cell is its
-          least significant digit.
+          list, the TM, rxm, clif and asm views mark the result with a tinted box and the word result: the first field
+          of the REG tape, the register rr, the value main returns and the register rax, which the rxm, clif and asm
+          views show whole in their first row. For a list, that is its pointer, and the cells the list reaches are
+          tinted and edged too: the rxm, clif and asm heaps light every one the frame holds, as one box where they sit
+          together, and say how many more there are; the TM view boxes them on the HEAP tape where its window shows
+          them. The λ view marks the term the same way: round it on one line, with the word after it when the line has
+          room for it, or as one tinted block when it runs over several, the word after its first row, which has room
+          for it wherever the view shows eleven columns. The results line at the foot of the page gives a function's
+          value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every leg. At the end of such a run
+          each view marks it as it marks a number, the term, the first field of the REG tape, rr, the value main returns
+          and rax, and tints none of the heap cells it reaches, as &lt;fn&gt; shows nothing of them. A run that ends
+          with () or with a value too large to print has no mark. A TM view's ⋯ menu chooses the encoding, unary or
+          binary, for the whole program. Under the binary encoding the TM view's status line adds little-endian when it
+          has room: a field's leftmost cell is its least significant digit.
         </li>
         <li>
           Click a token in the source, a λ token, an rxm, clif or asm instruction or a machine rule, and the other views

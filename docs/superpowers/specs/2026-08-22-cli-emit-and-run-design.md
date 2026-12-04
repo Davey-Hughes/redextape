@@ -258,10 +258,11 @@ $ redextape run returns_a_function.rxt --backend tm
   could say which function it returned. What `<fn>` shows is that a leg halted with a function where
   the type says one is.
 - **The oracles compare function results on that basis.** `Value::Function` is the opaque function;
-  `Value::observable` turns the reference's closures and builtins into it, and the witness decoders
-  and the new `_opaque` type decoders answer it. The `_ty` decoders the browser app calls still refuse
-  a function, so the web is unchanged until its own change. Its clif leg calls `decode_rxm_ty_opaque`
-  since 2026-12-02 (function-results-rust); its λ, rxm, TM and asm legs still refuse.
+  `Value::observable` turns the reference's closures and builtins into it, and the witness decoders and
+  the new `_opaque` type decoders answer it. The `_ty` decoders still refuse a function; the browser app
+  called them when this was written, so the web was unchanged until its own change. Its clif leg calls
+  `decode_rxm_ty_opaque` since 2026-12-02 (function-results-rust), and function-results-web has its λ,
+  rxm, TM and asm legs call the `_opaque` decoders, so none of its legs refuses a function.
 - **`--backend lambda` keeps its normal form** from the revision above.
 - **A builtin named on its own, `head`, is the reference's alone.** It prints `<fn>` under
   `reference`; `tm` has no lowering for a builtin used as a value and exits 2, and `lambda`'s encoding

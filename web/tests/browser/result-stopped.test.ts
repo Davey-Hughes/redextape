@@ -23,21 +23,23 @@ import {
   until,
   widthShown,
 } from './harness'
-import { runPast, userPickWorkspace } from './user-event-fixture'
+import { runPast, userPickWorkspace, viewKey } from './user-event-fixture'
 
 /**
  * THE RUNS THAT END WITHOUT A MARK, AND NOTHING OUTSIDE A VIEW MOVING (the return-value highlight design, *When the
  * mark shows* and its anti-goals): no view marks a leg whose recording stopped short of its run's end, a TM that
- * overflowed its field or an earlier program's value, and only clif, which reads `<fn>`, marks a function's result,
- * lighting no heap cell; the mark takes each palette's colours in both themes; and the step that brings a mark or
- * takes it away moves nothing outside its view, in Explorer or in Stage. ONE MOUNT FOR THE FILE, for the reason
- * `app.test.ts` gives.
+ * overflowed its field or an earlier program's value, and a function's result marks its word and lights no heap cell;
+ * the mark takes each palette's colours in both themes; and the step that brings a mark or takes it away moves nothing
+ * outside its view, in Explorer or in Stage. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
 const SUM_TO = EXAMPLES.find((e) => e.id === 'sum-to')?.text ?? ''
 const FACT_12 = EXAMPLES.find((e) => e.id === 'fact-12')?.text ?? ''
 const FUNCTION = '|x| x + 1'
-/** A list of functions, whose spine and closures are on clif's heap at its end. */
+/**
+ * A list of functions: its spine is on the TM's HEAP, where a bare function puts no cell, and on the rxm and clif heaps
+ * with its closures.
+ */
 const FUNCTIONS = '[|x| x, |y| y + 1]'
 const UNIT = 'let mut x = 0; x = 1;'
 /** A program no later case runs, so the recording the cut leaves is not taken for one of theirs. */
@@ -50,7 +52,9 @@ const CASE_MS = 90_000
 
 /** The views of the program, the clif view shown. */
 const LEAVES = ['lambda-0', 'tm-0', 'rxm-0', 'clif-0'] as const
-type Leaf = (typeof LEAVES)[number]
+/** The same and the asm view, which the function case opens for itself, so every other case keeps four views. */
+const WITH_ASM = [...LEAVES, 'asm-0'] as const
+type Leaf = (typeof WITH_ASM)[number]
 
 /** Each palette's `result` and `result-word`, light then dark: the design's table. */
 const COLOURS: Readonly<Record<string, Readonly<Record<'light' | 'dark', readonly [string, string]>>>> = {
@@ -166,17 +170,18 @@ async function back(leaf: Leaf, el: HTMLElement = pane(leaf)): Promise<void> {
 }
 
 /**
- * Put `src` in the editor, where it is not there already, and wait for every view to show its run's recording whole.
+ * Put `src` in the editor, where it is not there already, and wait for every view of `leaves`, the views shown, to show
+ * its run's recording whole.
  */
-async function run(src: string): Promise<void> {
+async function run(src: string, leaves: readonly Leaf[] = LEAVES): Promise<void> {
   if (view.state.doc.toString() !== src) {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: src } })
     await until(() => !stateIdle(), 'the compile to start')
   }
   await until(stateIdle, 'the compile to finish')
-  for (const leaf of LEAVES) await until(() => recorded(pane(leaf)), `${leaf} to record its run`)
+  for (const leaf of leaves) await until(() => recorded(pane(leaf)), `${leaf} to record its run`)
   // THE READOUT'S clif SEGMENT COMES WITH THE RESULT, which can land after the views have recorded the run.
-  await until(() => segments().length === LEAVES.length, "the readout's segment of each leg")
+  await until(() => segments().length === leaves.length, "the readout's segment of each leg")
 }
 
 /** Run `fn` in Stage, and come back to Explorer, which the other cases are laid out in, also where it fails. */
@@ -345,18 +350,21 @@ describe('the runs that end without a mark', () => {
   )
 
   it(
-    "marks a function result in clif alone, its value as <fn>, and lights none of clif's heap cells",
+    "marks a function result's word as <fn> and lights none of its heap cells",
     async () => {
       await run(FUNCTION)
-      for (const leg of ['λ', 'TM', 'rxm']) expect(segment(leg), `${leg} in the readout`).toContain('no encoding')
-      expect(segment('clif'), 'clif in the readout').toMatch(/^clif <fn> /)
+      for (const leg of ['λ', 'TM', 'rxm', 'clif']) expect(segment(leg), `${leg} in the readout`).toMatch(/^\S+ <fn> /)
       for (const leaf of LEAVES) {
         await toEnd(leaf)
         expect(stepOf(pane(leaf)), `${leaf} at its run's end`).toMatch(/^step ([\d,]+) of \1$/)
       }
-      for (const leaf of ['lambda-0', 'tm-0', 'rxm-0'] as const)
-        expect(marksIn(leaf), `a mark in ${leaf}`).toHaveLength(0)
-      expect(lambdaMark('result'), 'a λ result mark, bar or run').toBeNull()
+      const lambdaRoot = pane('lambda-0').querySelector('.term-mark.is-result, .is-result-row')
+      expect(lambdaRoot, 'the λ root marked, on one row or over several').not.toBeNull()
+      const rxm = pane('rxm-0')
+      expect(rxm.querySelectorAll('.rxm-register.is-result'), 'rr marked').toHaveLength(1)
+      expect(rxm.querySelectorAll('.rxm-cell-line'), "precondition: the closure's cell on the heap").not.toHaveLength(0)
+      expect(rxm.querySelectorAll('.rxm-cell-line.is-result'), 'a lit rxm heap cell').toHaveLength(0)
+      expect(pane('tm-0').querySelectorAll('.tm-result'), 'the box round field 0').toHaveLength(1)
       const clif = pane('clif-0')
       expect(clif.querySelectorAll('.rxm-register.is-result'), 'the value main returns marked').toHaveLength(1)
       expect(clif.querySelectorAll('.rxm-cell-line'), "precondition: the closure's cell on the heap").not.toHaveLength(
@@ -364,13 +372,52 @@ describe('the runs that end without a mark', () => {
       )
       expect(clif.querySelectorAll('.rxm-cell-line.is-result'), 'a lit clif heap cell').toHaveLength(0)
 
-      await run(FUNCTIONS)
-      // THE clif SEGMENT CAN BE THE LAST PROGRAM'S WHILE ITS NEW RESULT IS ON ITS WAY, so its own value is waited for.
-      await until(() => /^clif \[<fn>, <fn>\] /.test(segment('clif')), "clif's value, [<fn>, <fn>]")
-      await toEnd('clif-0')
-      expect(clif.querySelectorAll('.rxm-register.is-result'), "the list's pointer marked").toHaveLength(1)
-      expect(clif.querySelectorAll('.rxm-cell-line'), "precondition: the list's cells on the heap").not.toHaveLength(0)
-      expect(clif.querySelectorAll('.rxm-cell-line.is-result'), 'a lit clif heap cell of the list').toHaveLength(0)
+      // THE asm VIEW OPENED AFTER THE RUN, so its leg starts on this program with no earlier one's readout part.
+      await viewKey('6')
+      try {
+        await until(() => host('asm-0') !== null && recorded(pane('asm-0')), 'asm-0 to open and record its run')
+        await until(() => segments().length === WITH_ASM.length, "the readout's asm segment")
+        expect(segment('asm'), 'asm in the readout').toMatch(/^\S+ <fn> /)
+        await toEnd('asm-0')
+        expect(stepOf(pane('asm-0')), "asm-0 at its run's end").toMatch(/^step ([\d,]+) of \1$/)
+        const asm = pane('asm-0')
+        expect(asm.querySelectorAll('.rxm-register.is-result'), 'rax marked').toHaveLength(1)
+        expect(asm.querySelectorAll('.rxm-cell-line'), "precondition: asm's heap, the closure").not.toHaveLength(0)
+        expect(asm.querySelectorAll('.rxm-cell-line.is-result'), 'a lit asm heap cell').toHaveLength(0)
+
+        // A bare function reaches no HEAP cell on the TM; a list of them reaches its spine, which stays unlit.
+        await run(FUNCTIONS, WITH_ASM)
+        for (const leg of ['λ', 'TM', 'rxm']) expect(segment(leg), `${leg}'s value`).toMatch(/^\S+ \[<fn>, <fn>\] /)
+        // THE clif AND asm SEGMENTS CAN BE THE LAST PROGRAM'S WHILE THEIR NEW RESULTS ARE ON THEIR WAY, so each one's
+        // own value is waited for.
+        await until(() => /^\S+ \[<fn>, <fn>\] /.test(segment('clif')), "clif's value, [<fn>, <fn>]")
+        await until(() => /^\S+ \[<fn>, <fn>\] /.test(segment('asm')), "asm's value, [<fn>, <fn>]")
+        await toEnd('lambda-0')
+        const listRoot = pane('lambda-0').querySelector('.term-mark.is-result, .is-result-row')
+        expect(listRoot, 'the λ root of the list marked, on one row or over several').not.toBeNull()
+        await toEnd('tm-0')
+        const heap = pane('tm-0').querySelectorAll<HTMLElement>('.tape')[3] as HTMLElement
+        expect(heap.querySelector('.tape-label')?.textContent, 'precondition: the fourth tape').toBe('HEAP')
+        expect(heap.querySelector('.tm-result'), 'a box on HEAP').toBeNull()
+        expect(pane('tm-0').querySelectorAll('.tm-result'), 'the box round field 0').toHaveLength(1)
+        await toEnd('rxm-0')
+        expect(rxm.querySelectorAll('.rxm-register.is-result'), "rr marked, the list's pointer").toHaveLength(1)
+        expect(rxm.querySelectorAll('.rxm-cell-line'), "precondition: the list's cells on the heap").not.toHaveLength(0)
+        expect(rxm.querySelectorAll('.rxm-cell-line.is-result'), 'a lit rxm heap cell of the list').toHaveLength(0)
+        await toEnd('clif-0')
+        expect(clif.querySelectorAll('.rxm-register.is-result'), "the list's pointer marked").toHaveLength(1)
+        expect(clif.querySelectorAll('.rxm-cell-line'), "precondition: the list's cells on the heap").not.toHaveLength(
+          0,
+        )
+        expect(clif.querySelectorAll('.rxm-cell-line.is-result'), 'a lit clif heap cell of the list').toHaveLength(0)
+        await toEnd('asm-0')
+        expect(asm.querySelectorAll('.rxm-register.is-result'), "rax marked, the list's pointer").toHaveLength(1)
+        expect(asm.querySelectorAll('.rxm-cell-line'), "precondition: asm's heap, the list").not.toHaveLength(0)
+        expect(asm.querySelectorAll('.rxm-cell-line.is-result'), 'a lit asm heap cell of the list').toHaveLength(0)
+      } finally {
+        await viewKey('6')
+        await until(() => host('asm-0') === null && segments().length === LEAVES.length, 'asm-0 to close')
+      }
     },
     CASE_MS,
   )

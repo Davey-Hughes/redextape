@@ -17,6 +17,7 @@ use redextape_core::tm::{self, EncodingKind, Symbol, Tape, TmRun};
 use redextape_core::trace::{self, LambdaCheckpoints, LambdaCursor, RxmCursor, TmCursor};
 use redextape_core::viewmodel::{
     LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TapeRun, TmProgram, TmState, TreeAnswer,
+    cells_light,
 };
 use redextape_core::{Diagnostic, Severity, Span, lints, parser, typeck};
 use redextape_wire::{
@@ -57,7 +58,8 @@ pub const MAX_PRINT_DEPTH: u32 = 1_000;
 
 /// Why the TM leg is absent. `TmRun` already distinguishes these and the UI must not flatten them:
 /// `TooLarge` means lowering REFUSED and the program never ran a step; `Overflow` means a number the machine
-/// stores does not fit the encoding at any width up to the ceiling; `Lower` means it could not be lowered at all.
+/// stores does not fit the encoding at any width up to the ceiling; `Lower` means it could not be lowered at all, and
+/// holds the reason `tm_status` gives, `tm_decline_reason`'s.
 /// `HitCap` is deliberately NOT here — a run that started and ran out of budget produces a working
 /// cursor, which is what `raise_cap` exists for.
 ///
@@ -126,8 +128,8 @@ pub struct Session {
     /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach
     /// a `Core` this struct could have held.
     pub(crate) core: redextape_core::core::Core,
-    /// The program's top-level type, which BOTH decoders need — `decode_lambda_ty(nf, &ty)` and
-    /// `decode_tape_ty(&tapes, &ty, enc)`. `compile` computes it for `run_tm_described_program`;
+    /// The program's top-level type, which BOTH decoders need — `decode_lambda_ty_opaque(nf, &ty)` and
+    /// `decode_tape_ty_opaque(&tapes, &ty, enc)`. `compile` computes it for `run_tm_described_program`;
     /// decoding is type-directed, so a session that discarded it could not decode anything.
     pub(crate) ty: redextape_core::ty::Ty,
     pub(crate) lambda: Result<LambdaLeg, LowerError>,
@@ -290,7 +292,7 @@ pub(crate) struct RxmLeg {
 /// cursor get further than that run did.
 ///
 /// **THE HALT KEEPS THE OUTCOME AND NOTHING ELSE.** `RxmCursor::into_outcome` consumes the cursor, keeping the
-/// result word and the heap, which is exactly what `tm::decode_rxm_ty` reads; the rest of the machine is
+/// result word and the heap, which is exactly what `tm::decode_rxm_ty_opaque` reads; the rest of the machine is
 /// dropped with it rather than held for the session's life.
 enum RxmEnd {
     Halted(RxmOutcome),
@@ -363,11 +365,12 @@ impl RxmLeg {
     }
 
     /// The cursor's machine cut to `window`; `map` resolves `source_node`. The result's cells only where `ty`
-    /// decodes the result to a value `value` prints, the one result a view marks: `ResultCells` says why.
+    /// decodes the result to a value `value` prints and holds no function, the one result a view lights cells for:
+    /// `ResultCells` and `cells_light` say why.
     fn state(&self, map: &SourceMap, window: RxmWindow, ty: &redextape_core::ty::Ty) -> RxmState {
         let state = RxmState::window(&self.cursor, Some(map), window);
         // Only the halt's frame names result cells, so only it pays for `value`'s decode and capped print.
-        if state.result.is_none() || matches!(self.value(ty), Decoded::Value { .. }) {
+        if state.result.is_none() || (cells_light(ty) && matches!(self.value(ty), Decoded::Value { .. })) {
             return state;
         }
         let mut state = RxmState::window(&self.cursor, Some(map), RxmWindow { result: 0, ..window });
@@ -378,7 +381,7 @@ impl RxmLeg {
     /// The run's answer: `rr` decoded by `ty` from the leg's own run, or from the cursor once a raised cap has
     /// carried it further — `Session::rxm_value` says why in that order.
     fn value(&self, ty: &redextape_core::ty::Ty) -> Decoded {
-        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty(outcome, ty));
+        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, ty));
         match &self.end {
             RxmEnd::Halted(outcome) => decode(outcome),
             RxmEnd::Faulted { pc, why } => rxm_fault(*pc, why),
@@ -399,6 +402,16 @@ impl RxmLeg {
 fn rxm_decline_reason(e: &tm::LowerError) -> String {
     match e {
         tm::LowerError::Unsupported { what, .. } => format!("the rxm backend does not support {what}"),
+        tm::LowerError::TooDeep { .. } => e.to_string(),
+    }
+}
+
+/// What `tm_status().reason` says for each way `tm::lower_program` refuses a program, `rxm_decline_reason`'s twin.
+/// `Unsupported` names only the construct, so the reason first says the program could not be lowered; `TooDeep`'s
+/// sentence names the program itself, so it stands alone, as on the rxm leg, rather than say "the program" twice.
+fn tm_decline_reason(e: &tm::LowerError) -> String {
+    match e {
+        tm::LowerError::Unsupported { what, .. } => format!("the program could not be lowered: {what}"),
         tm::LowerError::TooDeep { .. } => e.to_string(),
     }
 }
@@ -661,21 +674,21 @@ impl Session {
         let total_steps = described.as_ref().ok().map(|d| d.steps);
         let kept = match described {
             Err(TmRun::TooLarge) => Err(TmDecline::TooLarge),
-            Err(TmRun::LowerError(e)) => Err(TmDecline::Lower(format!("{e:?}"))),
+            Err(TmRun::LowerError(e)) => Err(TmDecline::Lower(tm_decline_reason(&e))),
             // `described`'s `Err` is only ever `LowerError` or `TooLarge` — both matched above — so this
             // arm is unreachable today. That rests on two facts: `sized` produces no `Err` but `TooLarge`,
             // AND `attempt`'s `None` (the state-ceiling refusal) is folded into `TooLarge` rather than
             // surfacing as a distinct variant. It is a mapping rather than an `unreachable!()` because that
             // macro is a panic, and a panic under wasm aborts the module; a future `Err` variant becomes a
             // legible decline instead.
-            Err(other) => Err(TmDecline::Lower(format!("{other:?}"))),
+            Err(other) => Err(TmDecline::Lower(format!("the program could not be lowered: {other:?}"))),
             Ok(d) => match d.run {
                 // A pinned width's overflow is the run that was asked for, so it is kept, to be stepped to its
                 // halt in the guard. Under auto-fit it means no width up to the ceiling fits, which is a decline.
                 TmRun::Overflow if width.is_some() => Ok((d.header, d.machine, RunEnd::Overflowed)),
                 TmRun::Overflow => Err(TmDecline::Overflow),
                 TmRun::TooLarge => Err(TmDecline::TooLarge),
-                TmRun::LowerError(e) => Err(TmDecline::Lower(format!("{e:?}"))),
+                TmRun::LowerError(e) => Err(TmDecline::Lower(tm_decline_reason(&e))),
                 // `Ran` and `HitCap` BOTH yield a working cursor, and that is the point of the split:
                 // a run that spent its budget is resumable through `raise_tm_cap`, so flattening it
                 // into a decline would throw away a session the user can still drive.
@@ -819,11 +832,10 @@ impl Session {
     /// reduced `40 + 2` passes through terms that decode — so decoding whatever the cursor currently
     /// holds would report an answer that is not the program's.
     ///
-    /// `Undecodable` IS A REAL OUTCOME, not a failure: a normal form of a type the decoder has no
-    /// encoding for is a fact about this pair of program and backend, and the UI should say so
-    /// rather than show an empty field.
+    /// A FUNCTION READS AS `<fn>`, as on every leg, not as its normal form, which the λ view already shows.
+    /// `Undecodable`, a normal form without its type's shape, is a fact the UI says rather than show an empty field.
     ///
-    /// `TooLargeToPrint` IS A THIRD OUTCOME, DISTINCT FROM BOTH: `decode_lambda_ty` answered
+    /// `TooLargeToPrint` IS A THIRD OUTCOME, DISTINCT FROM BOTH: `decode_lambda_ty_opaque` answered
     /// `Some(v)` — the decode succeeded — and only `decoded_value`'s capped print refused, because
     /// `v`'s logical size exceeds `MAX_PRINT_NODES`. See `Decoded`'s own doc.
     pub fn lambda_value(&self) -> Result<Decoded, SessionError> {
@@ -831,7 +843,7 @@ impl Session {
         if self.lambda_status().run != Some(RunStatus::Ended) {
             return Ok(Decoded::Unfinished);
         }
-        Ok(decoded_or_undecodable(lambda::decode_lambda_ty(leg.cursor.term(), &self.ty)))
+        Ok(decoded_or_undecodable(lambda::decode_lambda_ty_opaque(leg.cursor.term(), &self.ty)))
     }
 
     /// Rebuild the λ cursor with a small cap, so a test has something to raise from. TEST-ONLY: there
@@ -869,7 +881,7 @@ impl Session {
                     TmDecline::Overflow => {
                         format!("{} does not fit the encoding at any width up to the ceiling", tm::OVERFLOWING_NUMBER)
                     }
-                    TmDecline::Lower(what) => format!("the program could not be lowered: {what}"),
+                    TmDecline::Lower(reason) => reason.clone(),
                 };
                 // `total_steps` is `None` here even when the field is `Some` — an `Overflow` decline
                 // arrives with a real δ-count for the attempt that overflowed, and there is no cursor
@@ -908,8 +920,8 @@ impl Session {
 
     /// The cursor's machine with `radius` cells of tape round each head, and once it stands in an accept state,
     /// the HEAP cells the result reaches (`TmState::result`), where the cursor's tapes decode by `self.ty` to a value
-    /// that prints, as `tm_value` decodes and prints the answer once the cursor reports the halt: the one result a
-    /// view marks, as `ResultCells` says.
+    /// that prints, as `tm_value` decodes and prints the answer once the cursor reports the halt, and `self.ty` holds
+    /// no function: the one result a view lights cells for, as `ResultCells` and `cells_light` say.
     pub fn tm_state(&self, radius: usize) -> Result<TmState, SessionError> {
         let (_, c, _, _) = self.tm.as_ref().map_err(|_| SessionError::TmAbsent)?;
         let mut state = TmState::window(c, Some(&self.map), radius);
@@ -917,13 +929,16 @@ impl Session {
         // the one that reached that state, a call that takes no step, so a recorder taking one frame per step taken
         // records the accept state's frame last and none with the status set. The overflow guard is not an accept
         // state, so a run halted there, whose fields are cut to its width, names no cells.
-        if c.machine().states.get(c.state() as usize).is_some_and(|s| s.accept) {
+        if cells_light(&self.ty) && c.machine().states.get(c.state() as usize).is_some_and(|s| s.accept) {
             let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
             let runs = tm::result_heap_runs(c.tapes(), &self.ty, &*enc);
             // `tm_value`'s decode of the cursor's own tapes, not `tm_value`, which answers `Unfinished` on this frame
             // for a run `compile`'s cap stopped: it reads the cursor only once the cursor reports the halt.
             let marked = || {
-                matches!(decoded_or_undecodable(tm::decode_tape_ty(c.tapes(), &self.ty, &*enc)), Decoded::Value { .. })
+                matches!(
+                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc)),
+                    Decoded::Value { .. }
+                )
             };
             if !runs.is_empty() && marked() {
                 state.result = Some(runs.into_iter().map(|(from, to)| TapeRun { from, to }).collect());
@@ -991,7 +1006,7 @@ impl Session {
             RunEnd::NoHalt => return Ok(Decoded::Unfinished),
         };
         let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-        Ok(decoded_or_undecodable(tm::decode_tape_ty(tapes, &self.ty, &*enc)))
+        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc)))
     }
 
     // --- the rxm leg --------------------------------------------------------------------------
@@ -1053,7 +1068,7 @@ impl Session {
         Ok(())
     }
 
-    /// The rxm leg's answer: `rr` decoded by the program's type (`tm::decode_rxm_ty`), from the run `compile`
+    /// The rxm leg's answer: `rr` decoded by the program's type (`tm::decode_rxm_ty_opaque`), from the run `compile`
     /// performed.
     ///
     /// **AVAILABLE AT STEP 0, NOT ONLY AT THE END, BECAUSE THE ANSWER IS NOT THE CURSOR'S.** `compile` ran the
@@ -1064,7 +1079,7 @@ impl Session {
     /// **THE CURSOR IS THE FALLBACK, AND ONLY THE FALLBACK**, for `tm_value`'s reason: a compile the step cap
     /// stopped has no answer, and `raise_rxm_cap` can then carry the cursor to a halt or a fault that
     /// `compile`'s run never reached. The fallback decodes what the cursor already holds — no second run —
-    /// but it COPIES THE HEAP: `decode_rxm_ty` reads an `RxmOutcome`, which owns its heap, and the cursor
+    /// but it COPIES THE HEAP: `decode_rxm_ty_opaque` reads an `RxmOutcome`, which owns its heap, and the cursor
     /// cannot give its heap away without being consumed (`RxmCursor::into_outcome`). The copy is paid per
     /// call, only on this path, and only for a run that outlasted its compile.
     ///
@@ -1073,7 +1088,7 @@ impl Session {
     /// and `rxm_status().cap` is how a renderer tells that apart from a step cap it can raise.
     ///
     /// `Fault` is a run that ended in a fault, in `rxm_fault`'s wording; `Undecodable` a halt whose `rr` has no
-    /// value of the program's type, which is every function-typed program; `TooLargeToPrint` a decode that
+    /// value of the program's type (a function has one, `<fn>`); `TooLargeToPrint` a decode that
     /// succeeded and a value too large for `decoded_value`'s capped print. See `Decoded`'s table.
     pub fn rxm_value(&self) -> Result<Decoded, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
@@ -1444,25 +1459,19 @@ mod tests {
         assert_eq!(s.run_lambda(1_000_000).expect("λ leg present"), RunStatus::DepthRefused);
     }
 
-    /// **`Decoded::Undecodable` HAS A FIXTURE**, which the λ and TM `Undecodable` ✅ marks in `Decoded`'s own
-    /// reachability table rest on, rather than on argument alone.
+    /// A function result reads as one opaque `<fn>` on the λ and TM legs, as `redextape run` prints it under
+    /// `--backend reference` and `--backend tm`: a function is a value, and the one thing every leg can say of it
+    /// is that it is one. The λ leg does not print its normal form here, as `run --backend lambda` does: the λ
+    /// view and the inspector already show the term, and the readout's strip leaves it out.
     ///
-    /// The mechanism is a top-level type neither decoder has an encoding for. `decode_lambda_ty` answers
-    /// `None` for `Ty::Fun` and `Ty::Var` — "well-formed but not first-class values, exactly as
-    /// `ty::parse_ty` refuses them" — and `tm::decode_tape_ty` bottoms out the same way.
-    ///
-    /// `|x| x + 1` TYPES AS `Fun([Nat], Nat)` AND BOTH BACKENDS ACCEPT IT, which is what makes it a
-    /// fixture rather than a decline: the leg is available, the run reaches its end, and there is simply
-    /// nothing in the answer a decoder can read. The availability assertions are load-bearing — against
-    /// a program either backend refused, this test would pass while exercising nothing.
-    ///
-    /// **`Undecodable`, NOT `Unfinished`, AND THAT IS WHY THERE ARE FIVE STATES.** "the run has not
-    /// finished" and "it finished and the result is not a recognizable encoding" are different facts
-    /// about the program, and a UI that renders one blank field for both is wrong about one of them.
+    /// `|x| x + 1` types as `Fun([Nat], Nat)` and both backends lower it and run it to an end. The availability
+    /// assertions are load-bearing: against a program either backend refused, this test would pass while
+    /// exercising nothing.
     #[test]
-    fn a_function_valued_program_decodes_as_undecodable_on_both_legs() {
+    fn a_function_valued_program_reads_as_fn_on_the_lambda_and_tm_legs() {
         let mut s = Session::compile("|x| x + 1", EncodingKind::Unary).session.expect("compiles");
         assert!(matches!(s.ty, redextape_core::ty::Ty::Fun(..)), "the fixture's top-level type is {:?}", s.ty);
+        let fun = Decoded::Value { text: "<fn>".into() };
 
         assert!(s.lambda_status().available, "the λ backend lowers this — against a decline this proves nothing");
         assert_eq!(
@@ -1470,10 +1479,26 @@ mod tests {
             RunStatus::Ended,
             "and reduces it to a normal form"
         );
-        assert_eq!(s.lambda_value(), Ok(Decoded::Undecodable), "a normal form of a function type decodes to nothing");
+        assert_eq!(s.lambda_value(), Ok(fun.clone()), "a normal form of a function type reads as `<fn>`");
 
         assert!(s.tm_status().available, "the TM backend lowers and runs it too");
-        assert_eq!(s.tm_value(), Ok(Decoded::Undecodable), "and its halted tapes decode to nothing either");
+        assert_eq!(s.tm_value(), Ok(fun), "and so do its halted tapes");
+    }
+
+    /// A list of lists of functions, with an empty inner list, reads the same on the λ, rxm and TM legs, as the
+    /// reference prints it: every function a `<fn>`, every list its own brackets. λ nests Scott lists, and the rxm
+    /// and TM decodes memoize a list per depth, so the empty middle list and the two lengths are each a place a leg
+    /// could read differently.
+    #[test]
+    fn a_nested_list_of_functions_reads_the_same_on_three_legs() {
+        let mut s =
+            Session::compile("[[|x| x], [], [|y| y + 1, |z| z]]", EncodingKind::Binary).session.expect("compiles");
+        let want = Decoded::Value { text: "[[<fn>], [], [<fn>, <fn>]]".into() };
+        assert_eq!(s.evaluate(), want, "the reference's print");
+        assert_eq!(s.run_lambda(10_000_000).expect("λ leg present"), RunStatus::Ended);
+        assert_eq!(s.lambda_value(), Ok(want.clone()), "λ");
+        assert_eq!(s.rxm_value(), Ok(want.clone()), "rxm");
+        assert_eq!(s.tm_value(), Ok(want), "TM");
     }
 
     /// An absent λ leg throws rather than aborting, the same as every other λ method.
@@ -2008,13 +2033,15 @@ mod tests {
         assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
     }
 
-    /// **A RESULT NO VIEW CAN MARK CARRIES NO CELLS**: a list of functions does not decode, so neither the rxm frame
-    /// nor the TM's last names a cell of it, and the rxm heap carries only `rr`'s cell, though the walk reaches the
-    /// closure's cell and those of the list it captures, and the TM's walk the list's own cell.
+    /// **A RESULT THAT HOLDS A FUNCTION LIGHTS NO CELL**: a list of functions reads as `[<fn>]`, which names no cell,
+    /// so neither the rxm frame nor the TM's last names a cell of it, and the rxm heap carries only `rr`'s cell,
+    /// though the walk reaches the closure's cell and those of the list it captures, and the TM's walk the list's
+    /// own cell.
     #[test]
     fn a_list_of_functions_result_carries_no_result_cells() {
         let mut s = Session::compile("let xs = [1, 2]; [|x| xs]", EncodingKind::Binary).session.expect("compiles");
-        assert!(!redextape_core::ty::is_decodable(&s.ty), "the premise: the type does not decode");
+        let fun = Decoded::Value { text: "[<fn>]".into() };
+        assert_eq!((s.rxm_value(), s.tm_value()), (Ok(fun.clone()), Ok(fun)), "the premise: both legs read it");
         while s.step_rxm().expect("rxm available") {}
         let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
         let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
@@ -2030,6 +2057,37 @@ mod tests {
         let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
         assert!(!runs.is_empty(), "the premise: the TM's walk finds the list's cell");
         assert_eq!(last.result, None);
+    }
+
+    /// **A FUNCTION RESULT MARKS ITS WORD AND LIGHTS NO CELL**: `rr` holds the closure, and the rxm walk from it
+    /// reaches the closure's own cell and, for one that captured a list, its environment's and the list's. The
+    /// value reads `<fn>`, which a view marks on `rr`, and no cell is carried beside it.
+    #[test]
+    fn a_function_result_lights_no_rxm_cell() {
+        for (src, walk) in [("|x| x + 1", 1), ("let k = [1, 2]; |x| k", 4)] {
+            let mut s = Session::compile(src, EncodingKind::Binary).session.expect("compiles");
+            assert_eq!(s.rxm_value(), Ok(Decoded::Value { text: "<fn>".into() }), "{src}: the word marks");
+            while s.step_rxm().expect("rxm available") {}
+            let rr_only = RxmWindow { locals: 0, args: 0, frames: 0, cells: 0, boxes: 0, result: 64 };
+            let walked = RxmState::window(&s.rxm.as_ref().expect("rxm available").cursor, None, rr_only);
+            assert_eq!(walked.result.map(|r| r.len), Some(walk), "{src}: the premise, the walk reaches the closure");
+            let st = s.rxm_state(rr_only).expect("rxm available");
+            assert_eq!((st.result, st.cells.len()), (None, 1), "{src}: rr's cell alone");
+        }
+    }
+
+    /// The TM's walk follows a list's spine, and a list of functions' spine is the cells the walk reaches: the
+    /// value reads `[<fn>, <fn>]`, which a view marks on field 0 of REG, and the last frame lights no cell of it.
+    /// A bare function reaches no HEAP cell on the TM, so a list is the case that can tell.
+    #[test]
+    fn a_list_of_functions_lights_no_tm_cell() {
+        let mut s = Session::compile("[|x| x, |y| y + 1]", EncodingKind::Unary).session.expect("compiles");
+        assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "[<fn>, <fn>]".into() }), "the word marks");
+        let last = last_tm_frames(&mut s).1;
+        let (_, cursor, _, _) = s.tm.as_ref().expect("TM available");
+        let runs = tm::result_heap_runs(cursor.tapes(), &s.ty, &*s.kind.at(tm::MIN_FIELD_WIDTH));
+        assert!(!runs.is_empty(), "the premise: the TM's walk finds the spine");
+        assert_eq!((last.result, s.tm_state(0).expect("TM available").result), (None, None));
     }
 
     /// `[0, 0]` paired with itself 22 times, each pair holding the one before twice: 46 cells, and past
@@ -2739,6 +2797,31 @@ mod tests {
         assert!(s.lambda_status().available, "the λ leg runs it, so the refusal is the rxm lowering's own");
     }
 
+    /// A program the TM lowering refuses declines the TM leg in the lowering's own words, after the prefix, as the
+    /// rxm leg's decline names the same construct: `head` alone is a builtin used as a value.
+    #[test]
+    fn a_program_the_lowering_refuses_declines_the_tm_leg_in_its_words() {
+        let s = Session::compile("head", EncodingKind::Unary).session.expect("compiles");
+        let st = s.tm_status();
+        assert_eq!(
+            (st.available, st.reason.as_str()),
+            (false, "the program could not be lowered: builtin `head` used as a value")
+        );
+        assert_eq!(s.rxm_status().reason, "the rxm backend does not support builtin `head` used as a value");
+    }
+
+    /// A program too deep for the rxm lowering, which the TM leg lowers through, declines the TM leg in the
+    /// lowering's own sentence alone, as it declines the rxm leg: the sentence names the program, so the prefix a
+    /// construct the lowering refuses gets would name it twice.
+    #[test]
+    fn a_program_too_deep_to_lower_declines_the_tm_leg_in_the_lowerings_sentence_alone() {
+        let src = format!("[{}]", (0..2048).map(|i| i.to_string()).collect::<Vec<_>>().join(", "));
+        let s = Session::compile(&src, EncodingKind::Unary).session.expect("a declined leg is still a session");
+        let deep = "the program nests deeper than the rxm lowering's 580 levels";
+        assert_eq!((s.tm_status().available, s.tm_status().reason.as_str()), (false, deep));
+        assert_eq!(s.rxm_status().reason, deep, "the rxm leg's decline, the same sentence");
+    }
+
     /// A stack, heap or memory cap ends the run as a cap that NAMES ITSELF, and no raise resumes it, in each of
     /// `hard_cap_cases`. The cursor stops where `compile`'s run did, and the value stays `Unfinished` because
     /// there is no end anywhere.
@@ -2795,17 +2878,16 @@ mod tests {
         assert_eq!(s.rxm_value(), Ok(fault), "the cursor's own fault, in the same words");
     }
 
-    /// `|x| x + 1` types as a function, which `decode_rxm_ty` has no value for, and the rxm leg lowers and
-    /// runs it to a halt — so its value is `Undecodable`, the fixture `a_function_valued_program_decodes_as
-    /// _undecodable_on_both_legs` uses for the other two.
+    /// `|x| x + 1` types as a function, and the rxm leg lowers and runs it to a halt, so its value reads as
+    /// `<fn>`, as `a_function_valued_program_reads_as_fn_on_the_lambda_and_tm_legs` has it for the other two.
     #[test]
-    fn a_function_valued_program_decodes_as_undecodable_on_the_rxm_leg() {
+    fn a_function_valued_program_reads_as_fn_on_the_rxm_leg() {
         let s = Session::compile("|x| x + 1", EncodingKind::Unary).session.expect("compiles");
         assert!(s.rxm_status().available, "the rxm lowering accepts this — against a decline this proves nothing");
-        assert_eq!(s.rxm_value(), Ok(Decoded::Undecodable));
+        assert_eq!(s.rxm_value(), Ok(Decoded::Value { text: "<fn>".into() }));
     }
 
-    /// A value `decode_rxm_ty` builds but `decoded_value` refuses to print: every suffix of a 5,000-element
+    /// A value `decode_rxm_ty_opaque` builds but `decoded_value` refuses to print: every suffix of a 5,000-element
     /// list shares its cells, so the decode is small in memory and about 25 million nodes printed, past
     /// `MAX_PRINT_NODES`. The TM run is capped at ten steps, since the TM would otherwise simulate this for
     /// its whole budget; the rxm run is not.
@@ -2930,7 +3012,7 @@ mod tests {
     }
 
     /// `lambda_value` sibling of the test above. `lambda_value` calls `decoded_or_undecodable` directly
-    /// with `decode_lambda_ty`'s answer, so driving THAT function with `Some(fixture)` exercises the
+    /// with `decode_lambda_ty_opaque`'s answer, so driving THAT function with `Some(fixture)` exercises the
     /// exact code path `lambdaValue()` runs, without a reduction that could build the shared term
     /// itself.
     #[test]
@@ -2939,7 +3021,7 @@ mod tests {
     }
 
     /// `tm_value` sibling of the test above. `tm_value` calls the SAME `decoded_or_undecodable` with
-    /// `decode_tape_ty`'s answer — `decode_tape_ty` is the sharing-aware decode, so this is the sharpest
+    /// `decode_tape_ty_opaque`'s answer, the sharing-aware decode, so this is the sharpest
     /// of the three: a `tails`-shaped `.tm` program reaches this refusal at ~4,471 elements, far below
     /// any run cap.
     #[test]

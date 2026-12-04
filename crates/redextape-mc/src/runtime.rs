@@ -4,10 +4,12 @@
 use std::collections::BTreeSet;
 
 use redextape_core::heap::{self, VecTags};
-use redextape_core::tm::{Caps, RxmOutcome, decode_rxm_ty};
+use redextape_core::tm::{Caps, RxmOutcome, decode_rxm_ty_opaque};
 use redextape_core::trace::{RxmCap, WordTag};
 use redextape_core::ty::Ty;
-use redextape_core::viewmodel::{ResultCells, RxmBox, RxmCell, heap_boxes, heap_cells, reached_by_ty, result_cells};
+use redextape_core::viewmodel::{
+    ResultCells, RxmBox, RxmCell, cells_light, heap_boxes, heap_cells, reached_by_ty, result_cells,
+};
 use redextape_native::RtFn;
 use redextape_native_rt::{Runtime, Tripped};
 use redextape_wire::{Decoded, decoded_or_undecodable};
@@ -172,9 +174,9 @@ impl NativeRuntime {
         }
         let heap = self.rt.heap();
         let outcome = RxmOutcome { result: raw_word, heap: heap.cells().to_vec() };
-        let decoded = decoded_or_undecodable(decode_rxm_ty(&outcome, &self.ty));
-        // Only mark and carry result cells when the decoded value prints cleanly, matching CLIF/rxm.
-        let (reached, carry) = if matches!(decoded, Decoded::Value { .. }) {
+        let decoded = decoded_or_undecodable(decode_rxm_ty_opaque(&outcome, &self.ty));
+        // Only mark and carry result cells when the decoded value prints cleanly and holds no function, matching rxm.
+        let (reached, carry) = if cells_light(&self.ty) && matches!(decoded, Decoded::Value { .. }) {
             (reached_by_ty(raw_word, &self.ty, heap.cells()), max_result)
         } else {
             (BTreeSet::new(), 0)
@@ -409,5 +411,31 @@ mod tests {
         assert_eq!(outcome.kind, AsmOutcomeKind::Value);
         assert_eq!(outcome.decoded, Some(Decoded::Undecodable));
         assert!(outcome.heap.result.is_none());
+    }
+
+    /// A bare function reads `<fn>`, and its word reaches no cell with or without `cells_light`, since
+    /// `reached_by_ty` walks list spines alone; the list test below is the one that guards the gate.
+    #[test]
+    fn a_function_result_reads_as_fn_and_reaches_no_cell() {
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)));
+        let closure = word(&rt.call(0, 0, 0).unwrap());
+        let outcome = rt.decode_result(closure, 10, 10, 10);
+        assert_eq!(outcome.kind, AsmOutcomeKind::Value);
+        assert_eq!(outcome.decoded, Some(Decoded::Value { text: "<fn>".to_string() }));
+        assert!(outcome.heap.result.is_none(), "a bare function's word reached a cell");
+    }
+
+    #[test]
+    fn a_list_of_functions_reads_as_fns_and_carries_no_result_cells() {
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::List(Box::new(fun)));
+        let f = word(&rt.call(0, 0, 0).unwrap());
+        let g = word(&rt.call(0, 0, 0).unwrap());
+        let tail = word(&rt.call(0, g, 0).unwrap());
+        let list = word(&rt.call(0, f, tail).unwrap());
+        let outcome = rt.decode_result(list, 10, 10, 10);
+        assert_eq!(outcome.decoded, Some(Decoded::Value { text: "[<fn>, <fn>]".to_string() }));
+        assert_eq!(outcome.heap.result, None, "the spine of a list of functions lit");
+        assert_eq!(outcome.heap.cells.len(), 4, "precondition: both closures and the spine on the heap");
     }
 }

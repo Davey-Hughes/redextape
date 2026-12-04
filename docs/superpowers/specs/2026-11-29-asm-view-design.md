@@ -162,6 +162,7 @@ asm  [clif | llvm]  [x86-64 | arm64]  [as built | optimised]  ⋯  ✕
   - **heap:** Reuses `heapPanel` from `redextape-native-rt`'s heap: cells and boxes are shown as allocated, with `cons`
     tails formatted as list pointers (`#N` / `nil`) and `head`/box slots as bare 64-bit words (D6); at halt, the
     decoded result and result-reachable cells are computed and marked from the program's static `Ty` via `decode_rxm_ty`.
+    *2026-12-02 (function-results-web):* none for a type that holds a function, as on rxm.
 - **Links & running focus.** Clicking any mapped row (`pc !== null`) pins that rxm `pc` with origin `'asm'`, marking
   the corresponding rxm/CLIF rows and source construct; pins from other views mark all `asm` rows of the pinned `pc`(s).
   Clicking an unmapped row links nothing. While stepping, `LINKED.asm.focusNode` resolves `frame.pc` through the
@@ -172,6 +173,8 @@ asm  [clif | llvm]  [x86-64 | arm64]  [as built | optimised]  ⋯  ✕
   CPU-signal error, the `asm` readout row is omitted (so an emulator error never masquerades as a program fault).
 - **End states & errors.**
   - Normal return from `$main`: decodes `%rax` with `decode_rxm_ty`, shows the value/result mark matching native/CLIF.
+    *2026-12-02 (function-results-web):* `decode_rxm_ty_opaque`, so a function result, bare or in a list, reads `<fn>`
+    with `%rax` marked, as on rxm.
   - Cap trip: stops immediately at the `callq` instruction that tripped the cap (without stepping the native unwind exit
     path, matching CLIF §4). Matching `rxm` and `clif` (`rxmRecordEnd` / `Streams.continue`), **only `rt_tick` (`Steps`)
     maps to `capped` with `[continue]`** (extending by `EXTEND_STEPS = 100_000` via `Runtime::raise_cap`); `rt_enter`

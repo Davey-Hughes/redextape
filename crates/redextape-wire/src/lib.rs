@@ -35,7 +35,7 @@ pub enum RunStatus {
 /// A leg's answer, or why there is not one.
 ///
 /// **FIVE STATES RATHER THAN `Option<String>`, for the reason `RunStatus` has four rather than
-/// three.** `decode_lambda_ty` and `decode_tape_ty` both answer `Option<Value>`, and "the run has
+/// three.** `decode_lambda_ty_opaque` and `decode_tape_ty_opaque` both answer `Option<Value>`, and "the run has
 /// not finished" and "it finished and the result is not a recognizable encoding" are different facts
 /// about the program. A renderer that flattens them shows one blank field for two situations that
 /// call for different words.
@@ -44,9 +44,9 @@ pub enum RunStatus {
 ///
 /// | | `Value` | `TooLargeToPrint` | `Undecodable` | `Unfinished` | `Fault` |
 /// | --- | --- | --- | --- | --- | --- |
-/// | `lambda_value` | ✅ | ✅ | ✅ | the cursor has not reached `Ended` | — |
-/// | `tm_value` | ✅ | ✅ | ✅ | a capped compile whose cursor has not since halted | a pinned width, or a raised cap, ran it into `overflow` |
-/// | `rxm_value` | ✅ | ✅ | ✅ | a capped compile whose cursor has not since ended | ✅ |
+/// | `lambda_value` | ✅ | ✅ | none known | the cursor has not reached `Ended` | — |
+/// | `tm_value` | ✅ | ✅ | none known | a capped compile whose cursor has not since halted | a pinned width, or a raised cap, ran it into `overflow` |
+/// | `rxm_value` | ✅ | ✅ | none known | a capped compile whose cursor has not since ended | ✅ |
 /// | `evaluate` | ✅ | ✅ | — | — | ✅ |
 ///
 /// `tm_value`'s `Unfinished` is NOT λ-specific: `compile` gives both `Ran` and `HitCap` a working
@@ -61,15 +61,13 @@ pub enum RunStatus {
 /// "head of empty list at pc1", and not a status. Each ✅ in its row has a test of
 /// its own in `redextape-wasm`'s session tests, by the program that reaches it.
 ///
-/// **THE λ AND TM `Undecodable` MARKS ARE A FIXTURE, NOT AN ARGUMENT.**
-/// `a_function_valued_program_decodes_as_undecodable_on_both_legs` pins them against `|x| x + 1`,
-/// which types as `Fun([Nat], Nat)` — a type `decode_lambda_ty` and `decode_tape_ty` both bottom out
-/// on — and which BOTH backends nonetheless lower and run to an end. A ✅ in a reachability table that
-/// no test can demonstrate is a claim, and this one is not.
+/// **NO PROGRAM IS KNOWN TO REACH `Undecodable` ON THE λ, TM OR rxm LEG.** A function reads as `<fn>` on each.
+/// What is left is a bare type variable, which no halting program has (`head([])` faults on rxm and runs to its
+/// cap on λ and TM), and a TM or rxm decode past `MAX_DECODE_NODES`, which the `_opaque` decoders answer `None` for.
 ///
 /// **`TooLargeToPrint` IS A DIFFERENT FACT THAN `Undecodable`.** `Undecodable` means the decode itself found
-/// no value of a representable type. `TooLargeToPrint` means the decode SUCCEEDED — `decode_lambda_ty`/
-/// `decode_tape_ty` answered `Some(v)`, or the reference interpreter answered `Ok(v)` — and only the PRINT
+/// no value of a representable type. `TooLargeToPrint` means the decode SUCCEEDED — `decode_lambda_ty_opaque`/
+/// `decode_tape_ty_opaque` answered `Some(v)`, or the reference interpreter answered `Ok(v)` — and only the PRINT
 /// refused, because `v`'s LOGICAL size (an `Rc` DAG's printed size, not its allocation count — see
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc) exceeds what `format_value_capped` will walk. Collapsing
 /// the two into one `Undecodable` would tell a renderer the value has no encoding when it is, in fact, a
@@ -262,7 +260,7 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
 /// **EVERY CALLER MUST GO THROUGH IT RATHER THAN `format_value` DIRECTLY.** Every producer is
 /// `#[wasm_bindgen]`-reachable from an ordinary user-typed program, and `format_value` is an uncapped tree walk
 /// over a `Value` whose printed size is its LOGICAL size once a decoder memoizes sharing —
-/// `tm_value`'s own decode (`tm::decode_tape_ty`) does — and a `tails`-shaped program decodes in
+/// `tm_value`'s own decode (`tm::decode_tape_ty_opaque`) does — and a `tails`-shaped program decodes in
 /// ~192,000 nodes and would hand the uncapped printer a walk of billions. See
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc and `redextape-cli/src/run.rs`'s five capped
 /// print sites for the same fix on the CLI's own side of this hazard.
@@ -274,8 +272,9 @@ pub fn decoded_value(v: &redextape_core::value::Value) -> Decoded {
     }
 }
 
-/// A decoder's `Option<Value>` answer (`decode_lambda_ty`, `decode_tape_ty`, `decode_rxm_ty`), turned into a
-/// `Decoded` — the shared "decode answered, print-or-refuse" step for the value of each `redextape-wasm` leg.
+/// A decoder's `Option<Value>` answer (`decode_lambda_ty_opaque`, `decode_tape_ty_opaque`, `decode_rxm_ty_opaque`),
+/// turned into a `Decoded` — the shared "decode answered, print-or-refuse" step for the value of each `redextape-wasm`
+/// leg.
 /// Extracted (mirroring `redextape-cli/src/run.rs`'s `report_tm_decode`/`report_rxm_decode`) so a test can drive the
 /// too-large-to-print refusal directly from a fixture `Value`, without an actual reduction or
 /// simulation that could build the shared DAG itself.

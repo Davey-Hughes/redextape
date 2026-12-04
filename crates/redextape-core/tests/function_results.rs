@@ -4,8 +4,8 @@
 //! the machines to a tag the compiler numbers on its own. So each decoder is asked one thing of a
 //! function: that the leg halted with a function where the type says one is.
 //!
-//! The `_ty` decoders the browser app calls refuse a function and the `_opaque` ones read it; both are
-//! pinned here so that neither drifts into the other.
+//! The `_ty` decoders refuse a function and the `_opaque` ones, which every leg of the browser app calls, read it;
+//! both are pinned here so that neither drifts into the other.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
@@ -62,7 +62,7 @@ fn lambda_decodes_a_function_as_the_opaque_function() {
         };
         assert_eq!(decode(&nf, &rv), Some(rv.observable()), "witness decode of {src}");
         assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(rv.observable()), "opaque type decode of {src}");
-        assert_eq!(decode_lambda_ty(&nf, &ty), None, "the browser's decoder refuses {src}");
+        assert_eq!(decode_lambda_ty(&nf, &ty), None, "the `_ty` decoder refuses {src}");
     }
 }
 
@@ -75,7 +75,7 @@ fn rxm_decodes_a_function_as_the_opaque_function() {
         let RxmRun::Ran(outcome) = run_rxm(&program, RXM_CAPS) else { panic!("{src} did not halt on rxm") };
         assert_eq!(decode_rxm(&outcome, &rv), Some(rv.observable()), "witness decode of {src}");
         assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "opaque type decode of {src}");
-        assert_eq!(decode_rxm_ty(&outcome, &ty), None, "the browser's decoder refuses {src}");
+        assert_eq!(decode_rxm_ty(&outcome, &ty), None, "the `_ty` decoder refuses {src}");
     }
 }
 
@@ -92,7 +92,7 @@ fn both_tm_encodings_decode_a_function_as_the_opaque_function() {
             let enc = enc.as_ref();
             assert_eq!(decode_tape(&tapes, &rv, enc), Some(rv.observable()), "witness decode of {src}");
             assert_eq!(decode_tape_ty_opaque(&tapes, &ty, enc), Some(rv.observable()), "opaque type decode of {src}");
-            assert_eq!(decode_tape_ty(&tapes, &ty, enc), None, "the browser's decoder refuses {src}");
+            assert_eq!(decode_tape_ty(&tapes, &ty, enc), None, "the `_ty` decoder refuses {src}");
         }
     }
 }
@@ -126,7 +126,7 @@ fn a_lambda_term_that_is_not_an_abstraction_does_not_decode_as_a_function() {
 }
 
 /// A bare type variable names no shape to check a result against, so the opaque decoders refuse it
-/// exactly as the browser's do.
+/// exactly as the `_ty` decoders do.
 #[test]
 fn a_bare_type_variable_does_not_decode() {
     let ty = Ty::Var(0);

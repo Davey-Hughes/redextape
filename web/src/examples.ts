@@ -125,7 +125,8 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: 'countdown',
     title: 'countdown(4)',
-    description: 'a while loop that builds a list; every leg ends, and the λ, TM, rxm and clif views mark the list',
+    description:
+      'a while loop that builds a list; every leg ends, and the λ, TM, rxm, clif and asm views mark the list',
     text: countdown,
     value: '[4, 3, 2, 1]',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),

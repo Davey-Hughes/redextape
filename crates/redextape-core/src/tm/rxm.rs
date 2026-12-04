@@ -815,7 +815,8 @@ pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, Deco
 /// `decode_rxm_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
 /// than refusing it — the form every backend reports a function in, so an rxm result can be compared
 /// with the λ leg's and the reference's. A separate entry point rather than a change to
-/// `decode_rxm_ty`, because that one's `None` is what the browser app shows as undecodable.
+/// `decode_rxm_ty`, which as `decode_rxm_ty_reason` decodes an `.rxm` file by its header, and a header names no
+/// function type: there a function position is the file's fault.
 #[must_use]
 pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
     let mut budget = MAX_DECODE_NODES;
@@ -1094,7 +1095,7 @@ mod tests {
 
     /// A function is a leaf like a `Nat`, one unit for the node it builds, so a list of `L` functions
     /// costs the `3L + 1` a list of `L` numbers does, and one unit less is `BudgetExhausted`. The same
-    /// heap typed under `Refuse` is the `Mismatch` the browser's decoders answer.
+    /// heap typed under `Refuse` is the `Mismatch` the `_ty` decoders answer.
     #[test]
     fn a_function_leaf_spends_one_unit_like_every_leaf() {
         // [f, g]: two closure cells (tag, nil env) at 1 and 2, the list cells at 3 and 4.

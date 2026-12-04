@@ -6,17 +6,18 @@ import { compile, frames, host, SHELL, segments, stateIdle, until } from './harn
 import { viewKey } from './user-event-fixture'
 
 /**
- * **A PROGRAM TOO DEEP TO LOWER, IN THE FOUR VIEWS THAT SAY SO.** The λ, rxm, clif and asm views each show the
+ * **A PROGRAM TOO DEEP TO LOWER, IN THE VIEWS THAT SAY SO.** The λ, TM, rxm, clif and asm views each show the
  * lowering's own sentence as their step line, with no words of the page's before it, and the results line shows it
- * after the leg's name alone, so the sentence names its own subject. A step line keeps to one line, cut where it runs
- * past its room, so that no sentence makes a header taller; its title holds the whole. Explorer with clif and asm open
- * is the workspace measured, so all four are on the page. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * after the leg's name alone, so the sentence names its own subject. The λ, rxm, clif and asm views keep their step
+ * line to one line, cut where it runs past its room, so that no sentence makes a header taller; its title holds the
+ * whole. Explorer with clif and asm open is the workspace measured, so all five are on the page. ONE MOUNT FOR THE
+ * FILE, for the reason `app.test.ts` gives.
  */
 
 const RXM = "the program nests deeper than the rxm lowering's 580 levels"
 const LAMBDA = "the program nests deeper than the λ lowering's 700 levels"
 
-/** Each view whose step line is a lowering's sentence, with the sentence. */
+/** Each view whose step line is a lowering's sentence cut to one line, with the sentence. */
 const LINES = [
   ['lambda-0', LAMBDA],
   ['rxm-0', RXM],
@@ -55,9 +56,11 @@ beforeAll(async () => {
 describe('a program too deep to lower', () => {
   it('names the program and the lowering’s limit wherever the sentence is shown', () => {
     for (const [leaf, line] of LINES) expect.soft(stepOf(leaf).textContent, `${leaf}’s step line`).toBe(line)
+    expect.soft(stepOf('tm-0').textContent, 'tm-0’s step line').toBe(RXM)
     expect.soft(noticeOf('clif-0', 'clif-notice')).toBe(`No clif for this program: ${RXM}`)
     expect.soft(noticeOf('asm-0', 'asm-notice')).toBe(`No machine code for this program: ${RXM}`)
     expect.soft(segments()).toContain(`λ declined — ${LAMBDA}`)
+    expect.soft(segments()).toContain(`TM declined — ${RXM}`)
     expect.soft(segments()).toContain(`rxm declined — ${RXM}`)
   })
 
@@ -88,9 +91,9 @@ describe('a program too deep to lower', () => {
   it('at 1280 px, shows each declined leg’s sentence whole in the results line', () => {
     expect(innerWidth, 'precondition: the page’s width').toBe(1280)
     const declined = [...document.querySelectorAll<HTMLElement>('#results .segment')].filter((s) =>
-      /^(λ|rxm) declined — /.test(s.textContent ?? ''),
+      /^(λ|TM|rxm) declined — /.test(s.textContent ?? ''),
     )
-    expect(declined, 'precondition: the λ and rxm segments').toHaveLength(2)
+    expect(declined, 'precondition: the λ, TM and rxm segments').toHaveLength(3)
     for (const s of declined) expect.soft(s.scrollWidth, s.textContent ?? '').toBeLessThanOrEqual(s.clientWidth)
   })
 })

@@ -62,7 +62,7 @@ pub fn decode_lambda_ty(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
 /// `decode_lambda_ty`, reading a function, bare or inside a list, as the opaque `Value::Function`
 /// rather than refusing it — the form every backend reports a function in, so a λ result can be
 /// compared with the machine legs' and the reference's. A separate entry point rather than a change to
-/// `decode_lambda_ty`, because that one's `None` is what the browser app shows as undecodable.
+/// `decode_lambda_ty`, because that one's `None` is how `run --backend lambda` knows to print the term.
 #[must_use]
 pub fn decode_lambda_ty_opaque(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
     decode_ty(nf, ty, Functions::Opaque)
