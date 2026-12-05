@@ -1136,6 +1136,12 @@ describe('parseLayout', () => {
     expect(parseLayout(serializeLayout(fourViews()))).toEqual(fourViews())
   })
 
+  /** An `llvm` view is a leaf of its own kind, which a stored layout keeps, as a CLIF view's is. */
+  it('round-trips a tree that shows an llvm view', () => {
+    const tree = sourceBeside('llvm-0', 'llvm')
+    expect(parseLayout(serializeLayout(tree))).toEqual(tree)
+  })
+
   it('returns null for absent storage', () => {
     expect(parseLayout(null)).toBeNull()
   })

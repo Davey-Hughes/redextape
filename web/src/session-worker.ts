@@ -34,7 +34,14 @@ import { AsmStepper, type BlinkRawModule, type NativeRuntimeLike } from './asm-e
 import { type AsmHandle, AsmSession } from './asm-session'
 import { ASM_COPY, type AsmConfig, DEFAULT_ASM_CONFIG } from './asm-view'
 import { type Claim, claimLive, liveHandle } from './claim'
-import { type ClifHandle, type ClifModule, clifLoader, type McModule, type McX86Module } from './clif-loader'
+import {
+  type ClifHandle,
+  type ClifModule,
+  clifLoader,
+  type LlvmModule,
+  type McModule,
+  type McX86Module,
+} from './clif-loader'
 import { LEGS, perLeg, unhandled } from './legs'
 import type { LinkIndexWire } from './link'
 import type {
@@ -211,6 +218,61 @@ async function loadAsmAndSay(target: McTarget): Promise<AsmLoaded | null> {
   asmIn.add(target)
   ctx.postMessage({ kind: 'asm-load', target, state: 'ready' })
   return loaded
+}
+
+/**
+ * `pkg-llvm`, loaded the first time the page asks for it, and kept once it loads. A literal specifier, as `loadClif`'s.
+ */
+const loadLlvm = clifLoader<LlvmModule>(async () => {
+  const llvm = await import('../../pkg-llvm/redextape_llvm_wasm.js')
+  await llvm.default()
+  return llvm
+})
+
+/** Whether `pkg-llvm` is in, after which a load fetches nothing and says nothing of loading. */
+let llvmIn = false
+
+/** `pkg-llvm`, loaded or already in, said to the page as an `llvm-load`: `loadAsmAndSay`'s twin. */
+async function loadLlvmAndSay(): Promise<LlvmModule | null> {
+  if (!llvmIn) ctx.postMessage({ kind: 'llvm-load', state: 'loading' })
+  let llvm: LlvmModule
+  try {
+    llvm = await loadLlvm()
+  } catch (e) {
+    ctx.postMessage({ kind: 'llvm-load', state: 'failed', error: String(e) })
+    return null
+  }
+  llvmIn = true
+  ctx.postMessage({ kind: 'llvm-load', state: 'ready' })
+  return llvm
+}
+
+/**
+ * Answer an `llvm` request from the live session's `clifInput()`, **AFTER THE RUN'S `result`**, as a CLIF pass is,
+ * so a compile never waits on it. **EVERY AWAIT IS FOLLOWED BY A CHECK THAT THE GENERATION IS STILL LIVE**, and a
+ * request for one that is not gets no answer, since the page asks again for the generation it compiles next. **NO
+ * ANSWER WHILE THE RXM LEG CANNOT RUN**: the step bar gives that reason, and the view says nothing over it.
+ */
+async function answerLlvm(req: Extract<RunRequest, { kind: 'llvm' }>): Promise<void> {
+  if (live?.gen !== req.gen) return
+  await runResult.posted
+  if (live?.gen !== req.gen) return
+  const llvm = await loadLlvmAndSay()
+  if (llvm === null) return
+  const held = live?.gen === req.gen ? live : null
+  if (held === null) return
+  const { gen } = req
+  const input = held.session.clifInput()
+  if (input === null) return
+  try {
+    const ir = llvm.llvmIr(input)
+    ctx.postMessage({ kind: 'llvm', gen, ir, error: null, trapped: false })
+  } catch (e) {
+    // A REFUSAL IS THROWN AS ITS SENTENCE AND A TRAP AS AN `Error`, as `machineCode` throws them.
+    const trapped = e instanceof Error
+    const error = trapped ? e.message : String(e)
+    ctx.postMessage({ kind: 'llvm', gen, ir: null, error, trapped })
+  }
 }
 
 /** The newest generation this worker has been asked for. */
@@ -1009,6 +1071,12 @@ ctx.addEventListener('message', async (e: MessageEvent<RunRequest>) => {
         break
       case 'asm':
         await onAsm(req)
+        break
+      case 'llvm-load':
+        await loadLlvmAndSay()
+        break
+      case 'llvm':
+        await answerLlvm(req)
         break
       default:
         unhandled(req)

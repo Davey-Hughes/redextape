@@ -1,5 +1,6 @@
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
+import { type PaneKind, VIEW_LEG } from './panes'
 import type { Leg, RecordEnd, RunReply } from './protocol'
 import { isLegHeld, type LegState } from './sessions'
 import type { Positions } from './share-link'
@@ -46,6 +47,16 @@ const WHY: Readonly<Record<RecordEnd, string>> = {
 /** `a`, `a and b`, `a, b and c`. */
 const listed = (items: readonly string[]): string =>
   items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
+
+/**
+ * Of `shorts`, those of a leg a view in `shown` binds, which the open's notice names. **AN LLVM VIEW SHOWS THE RXM
+ * RUN**, whose frames it draws, so an rxm position cut short is said with only an llvm view open; a leg no view shows
+ * is not, as nothing on the page reads it.
+ */
+export function viewedShorts(shorts: readonly Short[], shown: readonly PaneKind[]): Short[] {
+  const legs = new Set(shown.flatMap((kind) => (kind === 'source' ? [] : [VIEW_LEG[kind]])))
+  return shorts.filter((short) => legs.has(short.leg))
+}
 
 /**
  * What the open's notice says about the legs stopped short of the link's steps — spec §5.4's note of 2026-10-01: each
@@ -160,10 +171,16 @@ export class LinkPositions {
    * **A REPLY OF ANOTHER GENERATION ENDS THE LINK'S POSITIONS**: the program session answers only its current
    * generation, so it is a recompile's, and a recompile drops them (spec §5.4). Until it answers, the step line says the
    * leg is recompiling in place of where it was going. **A `clif-load` IS NO GENERATION'S**: it says whether the worker
-   * holds the CLIF package, so it ends nothing, and nor does an `asm-load`.
+   * holds the CLIF package, so it ends nothing, and nor does an `asm-load` or an `llvm-load`.
    */
   onReply(reply: RunReply): void {
-    if (this.#gen === null || reply.kind === 'lambda-tree' || reply.kind === 'clif-load' || reply.kind === 'asm-load')
+    if (
+      this.#gen === null ||
+      reply.kind === 'lambda-tree' ||
+      reply.kind === 'clif-load' ||
+      reply.kind === 'asm-load' ||
+      reply.kind === 'llvm-load'
+    )
       return
     if (reply.gen !== this.#gen) {
       this.#drop()

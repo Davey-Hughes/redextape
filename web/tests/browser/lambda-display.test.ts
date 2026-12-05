@@ -32,7 +32,7 @@ const events = (display = vi.fn()): PaneEvents => ({
 const frame = lambdaFrame('λx. λy. x')
 const CONTROLS = controlState(false, '0')
 
-const option = (id: string): PaneOption => ({ leg: 'lambda', id, label: id })
+const option = (id: string): PaneOption => ({ kind: 'lambda', id, label: id })
 const WIDE = `g ${Array.from({ length: 40 }, (_, i) => `(a${i} b${i})`).join(' ')}`
 
 const choice = (el: HTMLElement, value: string) =>
@@ -285,7 +285,8 @@ describe('a λ view’s expand all', () => {
   it('outlives a new build and a new binding, which clear only the folds made by hand', async () => {
     const el = host()
     const pane = new LambdaPane(el, events())
-    const bind = (session: string) => pane.setBindings([option('source'), option('second')], { leg: 'lambda', session })
+    const bind = (session: string) =>
+      pane.setBindings([option('source'), option('second')], { kind: 'lambda', session })
     bind('source')
     pane.setBuild(1)
     pane.render(frame, CONTROLS)
@@ -319,7 +320,8 @@ describe('a λ view’s folds across bindings', () => {
   it('keeps its folds while bound to one session, and starts another from the automatic policy', () => {
     const el = host()
     const pane = new LambdaPane(el, events())
-    const bind = (session: string) => pane.setBindings([option('source'), option('second')], { leg: 'lambda', session })
+    const bind = (session: string) =>
+      pane.setBindings([option('source'), option('second')], { kind: 'lambda', session })
     bind('source')
     pane.render(frame, CONTROLS)
     pane.renderTree({ kind: 'tree', tree: wireOf(WIDE) })

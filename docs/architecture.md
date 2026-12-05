@@ -2,8 +2,8 @@
 
 ## Status
 
-**The compiler is built, and the thing you watch it run in has six kinds of pane: source, λ, rxm,
-Turing machine, clif and asm.** The front end and three backends — λ, Turing machine, and native — all work,
+**The compiler is built, and the thing you watch it run in has seven kinds of pane: source, λ, rxm,
+Turing machine, clif, asm and llvm.** The front end and three backends — λ, Turing machine, and native — all work,
 and each is checked against the others on every commit. `crates/redextape-wasm` compiles the
 compiler to WASM through **eight exported functions** — the eighth, `tapeNames()`, labels the five
 Turing-machine tape rows from the lowering's own constants (`build.rs`) rather than a hand-copied
@@ -28,6 +28,9 @@ underlines the source construct it came from. A top-level **clif** view steps Cr
 real instructions forward and backward via lazy-loaded ISC Blink WASM (`web/vendor/blink/`) paired with
 `NativeRuntime` and `machineCodeExecutable` in `pkg-mc-x86-64/`, linking rows bidirectionally through rxm `pc`;
 under `arm64`, it loads `pkg-mc-arm64/` alone for linked disassembly without fetching Blink.
+A top-level **llvm** view lists the program's LLVM IR module, written in the browser without LLVM by `llvmIr` in
+`pkg-llvm/`, which is fetched only once the page means to show the view; it follows the rxm leg on rxm's step bar
+and links a line to the rxm instruction that wrote it through its `pc`.
 What is left is under [Not built yet](#not-built-yet). See [Development](development.md) to build
 and run it, or still `cargo run --example` for the raw backends without a browser.
 

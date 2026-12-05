@@ -1,5 +1,6 @@
 import type { TreeFor } from './lambda-trees'
 import type { LinkedLeg } from './linked-legs'
+import type { LegOf } from './panes'
 import type { Leg, LegFrame, RecordEnd } from './protocol'
 import type { ProgramResult } from './readout'
 
@@ -40,14 +41,16 @@ const returnedEnd = (f: { readonly next: unknown; readonly returned: unknown }):
   f.next === null && f.returned !== null
 
 /**
- * Whether a linked leg's frame shows its run's end: a TM with no rule to fire, an rxm run with no instruction next, and
- * a clif/asm run that returned, since a fault or a trap also leaves it no instruction.
+ * Whether a linked leg's frame shows its run's end: a TM with no rule to fire, an rxm run with no instruction next, as
+ * the llvm view's is, and a clif/asm run that returned, since a fault or a trap also leaves it no instruction.
  */
-export const RUN_ENDED: { readonly [K in LinkedLeg]: (frame: LegFrame[K]) => boolean } = {
+export const RUN_ENDED: { readonly [K in LinkedLeg]: (frame: LegFrame[LegOf<K>]) => boolean } = {
   rxm: (f) => f.next === null,
   tm: (f) => f.rule === null,
   clif: returnedEnd,
   asm: returnedEnd,
+  /** The rxm leg's test, whose frames the view draws. */
+  llvm: (f) => f.next === null,
 }
 
 /** The encoding whose fields read least significant digit first, the leftmost cell `2⁰`: the TM's `little-endian`. */

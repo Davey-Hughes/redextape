@@ -52,10 +52,24 @@ describe('toggleTitle', () => {
   })
 })
 
+/** What the llvm toggle's tooltip says the view is, under the sentence of what a press does. */
+const LLVM_IS =
+  "the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by redextape and held in CI to" +
+  " LLVM's own print"
+
+describe('the llvm toggle', () => {
+  it('names the view by its word, llvm, and says under the sentence what the view is', () => {
+    expect(toggleSentence('llvm', 1, 'hidden')).toBe('show the llvm view')
+    expect(toggleTitle('llvm', 1, 'hidden')).toBe(`show the llvm view\n${LLVM_IS}`)
+    expect(toggleTitle('llvm', 2, 'shown')).toBe(`hide the 2 llvm views\n${LLVM_IS}`)
+  })
+})
+
 describe('the help page', () => {
   it('says what the rxm, CLIF and asm views are where it names the views', () => {
     expect(readRelative('../../help.html').replace(/\s+/g, ' ')).toContain(
-      "<strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong> and <strong>asm</strong>. The rxm view shows redextape's register" +
+      '<strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong>, <strong>asm</strong> and <strong>llvm</strong>.' +
+        " The rxm view shows redextape's register" +
         " machine, the IR between the source and the Turing machine: its control flow becomes the machine's states," +
         " and its registers, stack and heap become the machine's tapes. A software interpreter steps it, and it is" +
         " not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native backends" +
@@ -65,10 +79,15 @@ describe('the help page', () => {
         ' target. Its step cap' +
         " counts loop iterations, as the compiled program's does, not instructions. The asm view shows the emitted" +
         ' machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine' +
-        ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At the end' +
-        " of a run that halts or faults, where nothing runs next, the rxm, clif and asm listings and the state diagram's" +
-        ' program level show the row the run stopped on. In the TM, rxm, clif and asm views, a value, an instruction or' +
-        ' a line cut' +
+        ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. The llvm' +
+        " view shows the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by" +
+        " redextape and held in CI to LLVM's own print; the <a" +
+        ' href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer\'s' +
+        " source</a> is on GitHub. It draws the rxm run, so its step bar is the rxm view's, and a line that comes" +
+        ' from an rxm instruction links it. At the end' +
+        ' of a run that halts or faults, where nothing runs next, the rxm, clif, asm and llvm listings and the state' +
+        " diagram's program level show the row the run stopped on. In the TM, rxm, clif, asm and llvm views, a value," +
+        ' an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
         ' has needed, so a register is cut only where its panel is narrower than the value with its name, and the' +
         " clif view gives its values the room of a 20-digit value from the run's first step, so a longer value" +
@@ -81,6 +100,19 @@ describe('the help page', () => {
     const help = readRelative('../../help.html').replace(/\s+/g, ' ')
     expect(KIND_GLOSS.rxm).not.toBeNull()
     for (const clause of String(KIND_GLOSS.rxm).split(': ')) expect(help).toContain(clause)
+  })
+
+  /**
+   * **THE PAGE SAYS WHAT THE LLVM VIEW IS IN THE GLOSS'S WORDS, AND LINKS ITS WRITER** (LLVM IR view design §4,
+   * *Help*): the file on the repository's GitHub page, at `main`, since the page cannot know the build's commit.
+   */
+  it('holds the llvm tooltip’s gloss whole, and links the writer’s source', () => {
+    const help = readRelative('../../help.html').replace(/\s+/g, ' ')
+    expect(KIND_GLOSS.llvm).not.toBeNull()
+    expect(help.replace(/<[^>]+>/g, '')).toContain(`The llvm view shows ${KIND_GLOSS.llvm};`)
+    expect(help).toContain(
+      '<a href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">',
+    )
   })
 
   /** The workspace menu draws its `tiles`/`stage` row under that row's label, so a bold label sends a reader to it. */

@@ -258,7 +258,7 @@ describe('a notice floats over the page', () => {
   it.for([
     { width: 1100, height: 800, preset: 'explorer', where: 'end' },
     { width: 440, height: 896, preset: 'explorer', where: 'end' },
-    { width: 1280, height: 800, preset: 'explorer', where: 'run' },
+    { width: 1320, height: 800, preset: 'explorer', where: 'run' },
     { width: 1600, height: 900, preset: 'explorer', where: 'run' },
     { width: 1920, height: 1080, preset: 'explorer', where: 'run' },
     { width: 375, height: 800, preset: 'explorer', where: 'band' },
@@ -322,7 +322,7 @@ describe('a notice floats over the page', () => {
       { width: 1440, height: 900, preset: 'explorer', where: 'end' },
       { width: 1920, height: 1080, preset: 'explorer', where: 'run' },
       { width: 1920, height: 1080, preset: 'debugger', where: 'run' },
-      { width: 660, height: 800, preset: 'debugger', where: 'band' },
+      { width: 694, height: 800, preset: 'debugger', where: 'band' },
       { width: 440, height: 800, preset: 'explorer', where: 'end' },
       { width: 350, height: 800, preset: 'stage', where: 'band' },
       { width: 1280, height: 800, preset: 'debugger', where: 'end' },
@@ -424,11 +424,11 @@ describe('a notice floats over the page', () => {
   /**
    * **A NOTICE TOO WIDE FOR THE RUN COVERS NO CONTROL BEFORE `share`** — the user's decision of 2026-11-17: ended at
    * the run's end it would lie over the control before the run, `examples ▾`, and its undo would take a press meant
-   * for that control. **AT 990 PX**, where the header is still one row and the run is narrower than the undo: a real
+   * for that control. **AT 1030 PX**, where the header is still one row and the run is narrower than the undo: a real
    * press at the right end of `examples ▾` opens its menu and leaves the example as it is.
    */
-  it('lets a real click at the right end of examples ▾ reach it at 990 px, where the run is narrower than the undo', async () => {
-    await page.viewport(990, 800)
+  it('lets a real click at the right end of examples ▾ reach it at 1030 px, where the run is narrower than the undo', async () => {
+    await page.viewport(1030, 800)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     await pick('fact')
     await until(stateIdle, 'the pick’s run to end')

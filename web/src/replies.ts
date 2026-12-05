@@ -8,6 +8,8 @@ import type { LambdaTrees } from './lambda-trees'
 import { LEGS, unhandled } from './legs'
 import { LinkIndex } from './link'
 import type { LinkWiring } from './link-wiring'
+import type { LlvmPane } from './llvm-pane'
+import type { LlvmAnswer } from './llvm-view'
 import type { PaneCollection } from './panes'
 import {
   type ClifCompiled,
@@ -112,6 +114,17 @@ export function createReplies(deps: {
     wanted?: () => boolean
   }
   /**
+   * The page's LLVM IR (`llvm-ir.ts`'s `LlvmIr`), by session: each `compiled`'s generation, or 0 for a program that
+   * no longer compiles, where each worker's `pkg-llvm` load stands, and each `llvm` answer, which every llvm view of
+   * the session is told. Optional, for `clif`'s reason.
+   */
+  llvm?: {
+    compiled(session: SessionId, gen: number): void
+    loaded(session: SessionId, state: 'loading' | 'ready' | 'failed'): void
+    answered(session: SessionId, reply: Extract<RunReply, { kind: 'llvm' }>): void
+    answer(session: SessionId): LlvmAnswer | null
+  }
+  /**
    * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
    * oldest step a leg of that session keeps or belongs to a run, and a `⏭` that waited on a hold as it starts: the
    * worker forgets the λ checkpoints below that step and paces a run to the head, and a background tab paints no frame
@@ -134,8 +147,22 @@ export function createReplies(deps: {
     setProgram,
     clif,
     asm,
+    llvm,
     heads,
   } = deps
+
+  /**
+   * Tell every llvm view of `session` on the page the module the store now holds for it, or none; one off the page goes
+   * in `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
+   */
+  const tellLlvm = (session: SessionId): void => {
+    if (llvm === undefined) return
+    const answer = llvm.answer(session)
+    for (const p of panes.ofSession('llvm', session)) {
+      if (p.host.isConnected) (p.pane as LlvmPane).setAnswer(answer)
+      else unseen.add(p.pane)
+    }
+  }
 
   /**
    * Store `compiled` as `session`'s `leg` program and hand `tell` every `leg` view bound to it that is on the page;
@@ -160,7 +187,9 @@ export function createReplies(deps: {
         unseen.add(p.pane)
         continue
       }
-      tell(p.pane)
+      // A VIEW OF A LEG'S OWN KIND, WHOSE FRAMES ARE THAT LEG'S: `ofSession` finds views by kind, and `LegOf` of a leg
+      // is the leg, which `tsc` cannot follow through a generic `K`.
+      tell(p.pane as PaneView<LegFrame[K]>)
     }
   }
 
@@ -401,6 +430,8 @@ export function createReplies(deps: {
         // NOTHING TO SHOW, AND THE SESSION IS LEFT HOLDING NOTHING EITHER — one call, so a view shown
         // later, which `draw()` seeds from the entry, reads what the views on the page were just told.
         setLegPrograms(session, null)
+        llvm?.compiled(session, 0)
+        tellLlvm(session)
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         // `draw()` calls `drawLink()` itself, after its render loop and before its readout pass.
@@ -431,6 +462,9 @@ export function createReplies(deps: {
         if (reply.lambdaTree !== null) trees.seed(session, reply.gen, reply.lambdaTree)
         // THE ONE REPLY THAT CARRIES A MACHINE, RETAINED AS IT IS FANNED OUT.
         setLegPrograms(session, reply.programs, hold)
+        // THE OLD PROGRAM'S MODULE GOES WITH ITS LEGS' FRAMES: the views ask for the new one as they draw.
+        llvm?.compiled(session, reply.gen)
+        tellLlvm(session)
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration on
         // `docChanged`, which covers the ordinary typing path — but an encoding chosen in a TM view (`main.ts`'s
@@ -490,6 +524,8 @@ export function createReplies(deps: {
         resetLegs(legs, {}, 'not compiled')
         // NOTHING TO SHOW AND NOTHING RETAINED, same as the `no-session` arm above.
         setLegPrograms(session, null)
+        llvm?.compiled(session, 0)
+        tellLlvm(session)
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         setProgram({ kind: 'error', error: new Error(reply.message) })
@@ -498,6 +534,16 @@ export function createReplies(deps: {
       // **IDEMPOTENT**: every CLIF pass says the load again, so two passes that overlap say `ready` twice.
       case 'clif-load':
         clif?.loaded(reply.state)
+        draw()
+        return
+      case 'llvm-load':
+        llvm?.loaded(session, reply.state)
+        draw()
+        return
+      // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it), so an answer is the program's as it now stands.
+      case 'llvm':
+        llvm?.answered(session, reply)
+        tellLlvm(session)
         draw()
         return
       // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it). ONE OF ANOTHER EPOCH IS DROPPED: it answers a

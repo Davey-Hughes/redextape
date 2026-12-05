@@ -38,14 +38,14 @@ function wiring(views: Record<string, unknown[]> = {}, steps?: string[]) {
    * is given.
    */
   const line = () => {
-    links.drawLink(null, { rxm: false, tm: false, clif: false, asm: false }, 'absent')
+    links.drawLink(null, { rxm: false, tm: false, clif: false, asm: false, llvm: false }, 'absent')
     return status.textContent
   }
   return { links, line }
 }
 
 describe('linkInstr', () => {
-  it.each<InstrLeg>(['rxm', 'clif', 'asm'])(
+  it.each<InstrLeg>(['rxm', 'clif', 'asm', 'llvm'])(
     'linkInstr pins the node, the pc and its origin, %s, and counts one gesture',
     (origin) => {
       const { links } = wiring()

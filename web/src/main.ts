@@ -76,6 +76,7 @@ import {
 import { LEGS } from './legs'
 import { wireLinkClear } from './link-clear'
 import { createLinkWiring, LINK_KEY, type LinkWiring } from './link-wiring'
+import { LlvmIr } from './llvm-ir'
 import { LspClient } from './lsp-client'
 import { lspHover } from './lsp-hover'
 import { navKeymap } from './lsp-nav'
@@ -109,7 +110,7 @@ import {
 } from './sessions'
 import { decodeLink, isLink, type OpenedLink, type SharePayload } from './share-link'
 import { createShare } from './share-popover'
-import { LinkPositions, shortNotice } from './share-positions'
+import { LinkPositions, shortNotice, viewedShorts } from './share-positions'
 import {
   applySkin,
   customPaletteLabel,
@@ -739,6 +740,15 @@ async function main(): Promise<EditorView> {
     arm64: { state: 'idle', error: null },
   }
   /**
+   * Each session's LLVM IR module, which every llvm view of that session shows: asked of the session's own worker.
+   * **THUNKS OVER `sessions`**, which is declared below and read only once a view draws or a toggle shows intent.
+   */
+  const llvmIr = new LlvmIr({
+    gen: (session) => sessions.entryOf(session).client.gen,
+    load: (session) => sessions.entryOf(session).client.llvmLoad(),
+    ask: (session) => sessions.entryOf(session).client.llvmIr(),
+  })
+  /**
    * **THE ONE PLACE THE PAGE SAYS `loading` ITSELF**, and it asks the worker for the load as it does, which the worker
    * always answers with a `clif-load`; the worker says when any other load starts. Only from `idle` or `failed`, since
    * a load asked for or in needs no other.
@@ -845,8 +855,8 @@ async function main(): Promise<EditorView> {
 
   // THE SOURCE SESSION, THE ONE ENTRY THE APP HOLDS.
   //
-  // **THE SELECTOR IS ON SCREEN FROM THE FIRST PAINT.** The title-selector lists `(leg, session)` PAIRS,
-  // and this one entry has all three legs, so it contributes three pairs on its own, and `viewHeader`'s
+  // **THE SELECTOR IS ON SCREEN FROM THE FIRST PAINT.** The title-selector lists `(kind, session)` PAIRS,
+  // and this one entry has every leg, so it contributes a pair per kind on its own, and `viewHeader`'s
   // `paint` makes a title a selector rather than plain text from two pairs up.
   //
   // ASSEMBLED HERE, BELOW `pool`, because an entry owns its client and the client cannot exist before its
@@ -985,6 +995,7 @@ async function main(): Promise<EditorView> {
       state: () => clifLoadState,
       retry: () => clifSync.retry(),
     },
+    llvm: llvmIr,
     // `choose` IS A THUNK over `chooseClifListing`, for `fieldWidth`'s reason.
     clifListing: {
       current: () => clifListing,
@@ -1051,7 +1062,7 @@ async function main(): Promise<EditorView> {
    */
   const layoutChanged = (e: LayoutEvent): void => {
     const say = (c: PaneChoice): string =>
-      c.kind === 'source' ? 'source' : pairLabel({ leg: c.kind, label: sessions.entryOf(c.session).label })
+      c.kind === 'source' ? 'source' : pairLabel({ kind: c.kind, label: sessions.entryOf(c.session).label })
     if (e.kind === 'added') notices.notify(`view added — ${say(e.shows)}`)
     else if (e.kind === 'closed') notices.notify(`view closed — ${say(e.showed)}`)
     else if (e.kind === 'moved') notices.notify(`view moved ${e.direction} — ${viewTitle(e.leaf)}`)
@@ -1123,8 +1134,8 @@ async function main(): Promise<EditorView> {
   const sourceLayout = { update: (canClose: boolean, tiled: boolean) => sourceMenu.setLayout(canClose, tiled) }
   sourceHost.append(sourceHeader.el, editorHost)
   // THE SOURCE VIEW CAN HOLD THE FOCUS TOO (spec §3: `focused` is any leaf): the Stage shows the focused view, and
-  // a rebuild that takes the focus off the page gives it back there. Not `markActive`: that one is per leg, and the
-  // source view is on neither (`hostFor`'s own comment in `pane-host.ts` has the argument).
+  // a rebuild that takes the focus off the page gives it back there. Not `markActive`: that one is per kind, and the
+  // source view is of no view kind (`hostFor`'s own comment in `pane-host.ts` has the argument).
   sourceHost.addEventListener('focusin', () => {
     if (ws.focused === SOURCE_LEAF) return
     ws = { ...ws, focused: SOURCE_LEAF }
@@ -1403,6 +1414,7 @@ async function main(): Promise<EditorView> {
     programOf: <K extends keyof LegProgram>(session: SessionId, leg: K) => sessions.entryOf(session).programs[leg],
     asmConfig: () => asmConfig,
     asmLoad: (target) => asmLoadState[target],
+    llvmAnswerOf: (session) => llvmIr.answer(session),
   })
 
   // `sourceHost`'s own doc above has the argument for why this file builds that host rather than leaving
@@ -1590,6 +1602,14 @@ async function main(): Promise<EditorView> {
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="asm"]') as HTMLElement, () =>
     askAsmLoad(asmConfig.target),
   )
+  // **`pkg-llvm` THE SAME WAY**, into the program's worker, which an llvm view the toggle adds shows. From `failed`
+  // too, as Retry asks, since a view shown after a failed load would say it failed with the load under way.
+  watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="llvm"]') as HTMLElement, () => {
+    const was = llvmIr.load(SOURCE_SESSION)
+    if (was === 'failed') llvmIr.retry(SOURCE_SESSION)
+    else llvmIr.intent(SOURCE_SESSION)
+    if (llvmIr.load(SOURCE_SESSION) !== was) draw()
+  })
   // **IN A WINDOW 40rem WIDE OR NARROWER THE TOGGLES ARE FIRST IN THE WORKSPACE MENU**, by `app-header.ts`'s
   // `NARROW_WINDOW` (`style.css` has what they would cost the header there). Moved, not hidden, so that a pointer on a
   // phone keeps them, and the same buttons, so that a press, the pressed state and the CLIF intent listener go too.
@@ -1676,8 +1696,8 @@ async function main(): Promise<EditorView> {
     const entry = panes.get(id)
     // THE SOURCE VIEW HAS NO PANE ENTRY AND ITS TITLE IS NOT A PAIR (spec §7): it is `source`, always.
     if (entry === undefined) return 'source'
-    const b = entry.slot.binding
-    const option = sessions.pairs().find((o) => o.leg === b.leg && o.id === b.session)
+    const b = entry.slot.view
+    const option = sessions.pairs().find((o) => o.kind === b.kind && o.id === b.session)
     return option === undefined ? '' : pairLabel(option)
   }
 
@@ -1848,7 +1868,7 @@ async function main(): Promise<EditorView> {
     },
     awaitingRun: () => sessions.entryOf(SOURCE_SESSION).client.awaitingRun,
     short: (shorts) => {
-      const viewed = shorts.filter((short) => combinationOf(tree).includes(short.leg))
+      const viewed = viewedShorts(shorts, combinationOf(tree))
       // THE LEG THAT STOPPED NOW IS THE LAST OF `shorts`: where no view shows it, there is nothing new to say.
       if (viewed.at(-1) === shorts.at(-1)) sayAboutOpen(shortNotice(viewed))
     },
@@ -2330,6 +2350,7 @@ async function main(): Promise<EditorView> {
       target: () => asmConfig.target,
       wanted: () => asmWanted() !== null,
     },
+    llvm: llvmIr,
     heads: { session: SOURCE_SESSION, now: heads.now },
   })
 

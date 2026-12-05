@@ -9,7 +9,7 @@ import type { LambdaLinkState } from './link-status'
 import type { LinkWiring } from './link-wiring'
 import { isLinkedLeg, LINKED, type LinkedLeg, perLinkedLeg } from './linked-legs'
 import type { PaneHost } from './pane-host'
-import { type LeafId, onPage, type PaneCollection } from './panes'
+import { type LeafId, type LegOf, onPage, type PaneCollection } from './panes'
 import type { LegFrame } from './protocol'
 import { type Lines, type ProgramResult, programRows, programSegments } from './readout'
 import type { UnseenViews } from './replies'
@@ -106,7 +106,7 @@ export function createDraw(deps: {
     // and `applyLayout` persists the new tree BEFORE calling `draw()`: a throw here for an empty leg would
     // repeat on every frame and come back on reload. `PaneCollection.active` is the one place that
     // answers this question, and it answers `undefined` when the leg is empty; see its own doc for how it
-    // picks among several panes on the same leg — the pane the user focused most recently, falling back
+    // picks among several panes of the same kind — the pane the user focused most recently, falling back
     // to insertion order.
     //
     // A LEG WITH NO PANE CONTRIBUTES NOTHING, RATHER THAN BEING FAKED WITH A DEFAULT. The scalar reads
@@ -188,8 +188,11 @@ export function createDraw(deps: {
       // ONE LOCAL FOR THE ONE CAST THIS WHOLE PANE NEEDS, WHICH `LINKED`'s `pane` HOLDS — `p.pane` IS `PaneView<T>`,
       // the narrow type `PaneSlot.render` requires (see that type's own doc), which does not carry the view classes'
       // own methods; `null` on a leg no link reaches keeps every read below honest about which leg it is on.
-      const boundLeg = p.slot.binding.leg
-      const machine = isLinkedLeg(boundLeg) ? LINKED[boundLeg].pane(p) : null
+      //
+      // **BY THE VIEW'S KIND, NOT ITS BINDING'S LEG**: an `llvm` view binds the rxm leg, and its entry is its own.
+      const kind = p.kind
+      const linked = isLinkedLeg(kind) ? kind : null
+      const machine = linked === null ? null : LINKED[linked].pane(p)
       // A VIEW THAT MISSED WHAT ITS SESSION WAS TOLD, off the page when it came or a CLIF view when a listing landed,
       // is seeded from what the session kept: because it is in `unseen`, whatever its leg, so `SEED` reaches every leg
       // with a program here.
@@ -199,15 +202,18 @@ export function createDraw(deps: {
         unseen.delete(p.pane)
       }
       const leg = p.slot.resolve(sessions)
-      if (machine !== null && isLinkedLeg(boundLeg)) {
-        const focusLink = running[boundLeg].link
-        machine.setFocus(focusLink === null ? [] : LINKED[boundLeg].rows(focusLink, null))
+      if (machine !== null && linked !== null) {
+        const focusLink = running[linked].link
+        machine.setFocus(focusLink === null ? [] : LINKED[linked].rows(focusLink, null))
         // THE RESULT MARK, BEFORE `render` FOR `setFocus`'s REASON, asked again at every draw so that a result landing
         // after the frames, or a step back, moves it. With it the run's bit order, from the encoding the frames'
         // generation was posted under.
-        const ended = endedAt(boundLeg, leg.hist.current as LegFrame[LinkedLeg] | undefined)
+        const ended = endedAt(linked, leg.hist.current as LegFrame[LegOf<LinkedLeg>] | undefined)
         const client = sessions.entryOf(p.slot.binding.session).client
-        machine.setResult(resultMarked(program(), boundLeg, leg, ended), client.encodingOf(leg.gen) === BINARY)
+        machine.setResult(
+          resultMarked(program(), p.slot.binding.leg, leg, ended),
+          client.encodingOf(leg.gen) === BINARY,
+        )
       }
       p.slot.render(sessions, p.pane, leg)
       // **THE SEED DROPPED THE PIN AND ITS SCROLL, AND BOTH ARE GIVEN BACK AFTER THE VIEW'S RENDER.** The view missed
@@ -216,9 +222,9 @@ export function createDraw(deps: {
       // the seed. The pin is resolved here against `linkWiring.index`, the index this frame's pin is current against,
       // so a view shown frames later still gets the right rows.
       //
-      // `scrollTo` IS THE FAN-OUT'S, `origin` AGAINST THIS VIEW'S LEG: a pin made in the source or in another leg's
+      // `scrollTo` IS THE FAN-OUT'S, `origin` AGAINST THIS VIEW'S KIND: a pin made in the source or in another kind's
       // view scrolls the view to it, held until the run moves, as it does a view that saw the compile and is shown
-      // after the link (`VirtualGrid.scrollToRow`); a pin made in a view of this leg only paints, as it does there.
+      // after the link (`VirtualGrid.scrollToRow`); a pin made in a view of this kind only paints, as it does there.
       //
       // **AFTER `render`, NOT BEFORE IT.** The seed's `setProgram` nulled the view's frame, so a scroll written before
       // `render` would be held against a `null` frame, and `render`'s own draw of this tick's frame would release it
@@ -229,10 +235,10 @@ export function createDraw(deps: {
         seeded && linkWiring.linkable && linkWiring.link !== null && linkWiring.index !== null
           ? linkWiring.index.linkFor(linkWiring.link.node)
           : null
-      if (seeded && machine !== null && isLinkedLeg(boundLeg)) {
+      if (seeded && machine !== null && linked !== null) {
         machine.setLink(
-          seededPin === null ? [] : LINKED[boundLeg].rows(seededPin, linkWiring.link),
-          linkWiring.link !== null && linkWiring.link.origin !== boundLeg,
+          seededPin === null ? [] : LINKED[linked].rows(seededPin, linkWiring.link),
+          linkWiring.link !== null && linkWiring.link.origin !== linked,
         )
       }
       // WHICH LAYOUT GESTURES THIS PANE OFFERS — driven from here for the same reason `setBindings` already
@@ -253,7 +259,7 @@ export function createDraw(deps: {
       p.pane.setLayoutControls(leaves() > 1, !stage(), {
         options: pairs,
         sourceAvailable: canCreateSource,
-        current: p.slot.binding,
+        current: p.slot.view,
       })
       // WHICH STEP CONTROLS THIS VIEW DRAWS — driven from here because it is a fact about the workspace
       // rather than about the frame just rendered, so this per-frame pass is the only hook a caller with
@@ -355,6 +361,7 @@ export function createDraw(deps: {
 
     // THE HEADS, ONCE EVERY VIEW IS DRAWN (hidden-recording spec §5.7). `shown` is written first, for every leg of the
     // live session, from the views on the page, so the heads the reporter reads at its frame say which legs are seen.
+    // **BY THE LEG A VIEW BINDS**, so an llvm view counts as showing rxm, whose frames it draws.
     const live = sessions.entryOf(sourceSession).legs
     const seen = new Set(
       panes
@@ -370,7 +377,7 @@ export function createDraw(deps: {
   }
 }
 
-/** Whether the frame a view of `leg` shows proves its run's end, by `RUN_ENDED`; false with no frame. */
-function endedAt<K extends LinkedLeg>(leg: K, frame: LegFrame[K] | undefined): boolean {
-  return frame !== undefined && RUN_ENDED[leg](frame)
+/** Whether the frame a view of `kind` shows proves its run's end, by `RUN_ENDED`; false with no frame. */
+function endedAt<K extends LinkedLeg>(kind: K, frame: LegFrame[LegOf<K>] | undefined): boolean {
+  return frame !== undefined && RUN_ENDED[kind](frame)
 }

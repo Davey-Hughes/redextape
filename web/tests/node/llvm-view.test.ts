@@ -5,7 +5,7 @@ import { compile, initSync as initPkg, type Session } from '../../../pkg/redexta
 import { initSync as initLlvm, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { EXAMPLES } from '../../src/examples'
 import { placeLabels } from '../../src/label-rows'
-import { LLVM_COPY, type LlvmAnswer, llvmNotice, llvmRows } from '../../src/llvm-view'
+import { LLVM_COPY, type LlvmAnswer, llvmMarks, llvmNotice, llvmRows } from '../../src/llvm-view'
 import { RXM_WINDOW } from '../../src/protocol'
 import type { LlvmLine, LlvmListing, RxmProgram, RxmState } from '../../src/types'
 
@@ -114,6 +114,24 @@ describe('the rows of a module', () => {
     const rows = llvmRows({ functions: [], lines: [line("; ModuleID = 'redextape'"), line('')] })
     expect(rows.source).toEqual({ listing: ["; ModuleID = 'redextape'", ''], labels: [] })
     expect(rows.followOf(0)).toBeNull()
+  })
+})
+
+describe('what the listing marks at a frame', () => {
+  it('marks every item of the pc about to run current, `cont` items too, and follows its `i<pc>` block alone', () => {
+    const rows = llvmRows(MODULE)
+    expect(llvmMarks(rows, 0, 1)).toEqual({ next: 4, follow: 4, last: 6, current: [4, 5, 6, 9, 10] })
+  })
+
+  it('marks nothing once the run has ended, and follows the block of the pc it stopped on', () => {
+    const rows = llvmRows(MODULE)
+    expect(llvmMarks(rows, null, 1)).toEqual({ next: null, follow: 12, last: 13, current: [] })
+  })
+
+  it('follows nothing for a pc with no line, and marks nothing for a next with none', () => {
+    const rows = llvmRows(MODULE)
+    expect(llvmMarks(rows, null, 9)).toEqual({ next: null, follow: null, last: null, current: [] })
+    expect(llvmMarks(rows, 9, 0)).toEqual({ next: null, follow: null, last: null, current: [] })
   })
 })
 
@@ -226,6 +244,38 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
     }
     const withPc = rows.lineOf.flatMap((n, o) => (ir.lines[n]?.pc === null ? [] : [o]))
     expect([...marked].sort((a, b) => a - b)).toEqual(withPc)
+  })
+
+  it('marks and follows each step of its run as the view draws it, and its end unmarked at its halt', () => {
+    const s = session()
+    const rows = llvmRows(module(s))
+    let split = 0
+    for (let steps = 0; ; steps += 1) {
+      const frame = s.rxmState(RXM_WINDOW) as RxmState
+      const marks = llvmMarks(rows, frame.next, frame.pc)
+      const at = `step ${frame.step}`
+      expect(marks.follow, `${at} follows a block`).not.toBeNull()
+      const { follow, last } = marks as { follow: number; last: number }
+      if (frame.next === null) {
+        expect(marks.next, `${at}: the end reads nothing next`).toBeNull()
+        expect(marks.current, `${at}: the end marks nothing`).toEqual([])
+        expect(rows.pcOf(follow), `${at}: the end follows the pc it stopped on`).toBe(frame.pc)
+      } else {
+        expect(marks.next, `${at}: the i<pc> item reads runs next`).toBe(follow)
+        expect(marks.current, `${at}: every item of next`).toEqual(rows.ordinalsOfPc(frame.next))
+        expect(rows.pcOf(follow), `${at}: follows next`).toBe(frame.next)
+        if (marks.current.some((o) => o > last)) split += 1
+      }
+      if (!s.stepRxm()) break
+      expect(steps, 'the run ends').toBeLessThan(STEPS)
+    }
+    expect((s.rxmState(RXM_WINDOW) as RxmState).next, 'precondition: the last frame is the end').toBeNull()
+    // EVERY EXAMPLE BUT ARITHMETIC, WHOSE MODULE HAS NO `cont` BLOCK, STANDS ON ONE, so the marks reach past a block.
+    const splitPcs = [...new Set(rows.lineOf.map((_, o) => rows.pcOf(o)))].filter((p) => {
+      const block = p === null ? null : rows.followOf(p)
+      return p !== null && block !== null && rows.ordinalsOfPc(p).some((o) => o > block.last)
+    })
+    if (splitPcs.length > 0) expect(split, 'precondition: a step marks items past its block').toBeGreaterThan(0)
   })
 
   it('has lines for every pc its rxm run stands on to its halt, and a block for each instruction about to run', () => {

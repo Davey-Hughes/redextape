@@ -261,6 +261,42 @@ describe('a step button a recording turns off under the focus, in the app', () =
   }, 90_000)
 
   /**
+   * **A WAITING `▶` IS THE BUTTON THE REBUILD'S `blur` WOULD DISABLE** (`step-controls.ts`'s `stop`), had the rebuild not
+   * named it as the focus's holder while it ran (`focus-handoff.ts`'s `keepFocusOn`): disabled, it could not take the
+   * focus back.
+   */
+  it('▶ waiting at the newest step through a view key keeps the focus and waits on, and takes its step when it comes', async () => {
+    await page.viewport(1280, 896)
+    await resetToFirstLoad()
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `${LONG_SRC}      ` } })
+    await firstFills(hearing.heard)
+    held = []
+    await pressToEnd(strip().closest('[data-leaf]') as HTMLElement)
+    expect(await settledFocus(), 'precondition: ⏭ holds the focus while it runs').toBe(STOP_HERE)
+    await userEvent.keyboard('{Enter}')
+    button(FORWARD).focus()
+    const first = at()
+    expect(first.step, 'precondition: the head at the frontier').toBe(first.of)
+    expect(tmStepText(), 'precondition: a run still recording').toMatch(/ …$/)
+    await userEvent.keyboard('{Enter}')
+    const forward = button(FORWARD)
+    expect(forward.ariaDisabled, 'precondition: ▶ waits for the step its press owes').toBe('true')
+
+    await viewKey('2')
+    expect(button(FORWARD), 'precondition: showing the λ view keeps the TM view').toBe(forward)
+    expect(await settledFocus(), 'where the focus settles after the view key').toBe(FORWARD)
+    expect({ waiting: forward.ariaDisabled, disabled: forward.disabled }, '▶ after the view key').toEqual({
+      waiting: 'true',
+      disabled: false,
+    })
+    await until(() => (held?.length ?? 0) > 0, 'the frames the worker records ahead of the head')
+    release('let through')
+    await until(() => at().step > first.of, 'the page to take the frames and the step owed')
+    expect(at().step, 'the one step the Enter owed').toBe(first.of + 1)
+    expect(await settledFocus(), 'where the focus settles once its step has come').toBe(FORWARD)
+  }, 90_000)
+
+  /**
    * **A RUNNING `⏭` TAKEN OFF THE PAGE GOES ON WAITING**, whatever `blur` the rebuild sends: its run goes on, and its
    * next press, once its view is back, is the stop.
    */

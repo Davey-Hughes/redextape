@@ -10,6 +10,7 @@ import type {
   Diagnostic,
   LambdaState,
   LambdaStatus,
+  LlvmListing,
   McListing,
   McTarget,
   RunStatus,
@@ -599,6 +600,17 @@ export type RunRequest =
   | { kind: 'asm-load'; target: McTarget }
   /** Build or drop the live generation's asm view (`config === null` drops the stepper). */
   | { kind: 'asm'; gen: number; epoch: number; config: AsmConfig | null }
+  /**
+   * Load `pkg-llvm` and build nothing: the page's intent to show an llvm view. Answered by an `llvm-load`, as
+   * `clif-load` is, whatever generation is live.
+   */
+  | { kind: 'llvm-load'; gen: number }
+  /**
+   * Generation `gen`'s LLVM IR module. **NOT RECORDED AND NOT KEPT**: the package holds no state, so the worker answers
+   * once from the live session's `clifInput()`, after the run's `result`, and not at all for a generation no longer
+   * live, or while the rxm leg cannot run, whose reason the step bar already gives.
+   */
+  | { kind: 'llvm'; gen: number }
 
 /**
  * `declinedSpan` IS RESOLVED IN THE WORKER, not on the main thread, because `sourceSpan` is a
@@ -885,6 +897,13 @@ export type RunReply =
       executable: false
       error: string
     }
+  /** Where `pkg-llvm`'s load stands, as `clif-load` says `pkg-clif`'s: no generation. */
+  | { kind: 'llvm-load'; state: 'loading' | 'ready' | 'failed'; error?: string }
+  /**
+   * The answer to an `llvm` request: the module, or with `ir` `null`, the writer's refusal, or with `trapped`, the
+   * message of the trap it stopped on. Not a `worker-error`, for `clif-load`'s reason.
+   */
+  | { kind: 'llvm'; gen: number; ir: LlvmListing | null; error: string | null; trapped: boolean }
   /** The answer to `lambda-tree`; `tree.step` is the step it answers, clamped to the run. */
   | { kind: 'lambda-tree'; gen: number; tree: LambdaTreeWire }
   /**

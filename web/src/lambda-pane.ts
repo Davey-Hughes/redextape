@@ -10,8 +10,8 @@ import type { LambdaLinkState } from './link-status'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
 import { createPanel, type Panel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
-import type { LambdaTreeWire, Leg } from './protocol'
-import type { Binding, PaneOption } from './sessions'
+import type { LambdaTreeWire } from './protocol'
+import type { PaneOption, ViewBinding } from './sessions'
 import { stepControls } from './step-controls'
 import { type MapPick, TermMap } from './term-map'
 import type { LambdaState } from './types'
@@ -383,17 +383,17 @@ export class LambdaPane {
    * `Binding` of its own, or know that a registry exists — `PaneSlot.render` in `sessions.ts` is the
    * one place those live.
    *
-   * `Binding<Leg>` RATHER THAN `Binding<'lambda'>`, THOUGH THIS IS THE λ PANE. The list is pairs for
-   * EVERY leg (`SessionRegistry.pairs()`), so the pair in force has to be spelled in the same
+   * A `ViewBinding` RATHER THAN `Binding<'lambda'>`, THOUGH THIS IS THE λ PANE. The list is pairs for
+   * EVERY kind (`SessionRegistry.pairs()`), so the pair in force has to be spelled in the same
    * vocabulary the list is — a `Binding<'lambda'>` here would say the current pair can only ever name
-   * this pane's own leg, which is a claim a control listing every leg must not make. The pane's
+   * this pane's own leg, which is a claim a control listing every kind must not make. The pane's
    * frame type is what pins its renderer; this parameter pins nothing.
    *
    * NOT A PURE SETTER. The selector is chrome on the `<h2>`'s row and is unaffected by which text the body
    * is showing, but a binding to another session is another term, so that change also starts the folds made
    * by hand over (expand all stays, `Folds.newTerm`) and has the body follow the new term's redex.
    */
-  setBindings(options: PaneOption[], current: Binding<Leg>): void {
+  setBindings(options: PaneOption[], current: ViewBinding): void {
     this.#header.setBindings(options, current)
     // A NEW BINDING IS A DIFFERENT TERM. Folds are keyed by path, and a path in one session's term names
     // nothing in another's, so folds kept across a rebind would land on a tree they were not made on. Called
@@ -424,7 +424,7 @@ export class LambdaPane {
    *
    * DRIVEN FROM THE DRAW PASS (`draw.ts`'s `createDraw`), not from the pane, because every answer is a
    * fact about something the pane does not hold — whether this is the last leaf, whether this pane's
-   * kind may be duplicated, and which `(leg, session)` pairs exist to create. Same division as
+   * kind may be duplicated, and which `(kind, session)` pairs exist to create. Same division as
    * `setBindings`, which takes the options rather than computing them.
    *
    * `choices` IS STORED AND NOT PASSED ON, because `viewMenu` reads it through the thunk this

@@ -1041,7 +1041,7 @@ export const PREFIX = '{Control>}.{/Control}'
 
 /**
  * Split `leaf` through its `⋯` menu, as a user does: `dir` is the direction, and `pick` is `'same'`
- * (another view of this), `'source'`, or a `bindingKey(leg, session)`.
+ * (another view of this), `'source'`, or a `bindingKey(kind, session)`.
  *
  * **THE MENU IS REACHED THROUGH THE INVOKER'S `aria-controls`, NOT THROUGH `[data-leaf] .view-menu`.**
  * A view has ONE menu, so the scoped query would find the right element too — but `aria-controls` is the
@@ -1097,7 +1097,7 @@ export const viewTitleOf = (pane: HTMLElement) =>
   pane.querySelector<HTMLButtonElement>('button.view-title') as HTMLButtonElement
 
 /**
- * Pick `key` (`bindingKey(leg, session)`) through `leaf`'s title menu, as a user does.
+ * Pick `key` (`bindingKey(kind, session)`) through `leaf`'s title menu, as a user does.
  *
  * **IT ASSERTS THE ITEM WAS THERE, WHICH IS NOT PEDANTRY** — a pick that never happened would leave every
  * assertion after it passing against the pane's old pair.

@@ -8,6 +8,7 @@ import { type ControlState, controlState } from './controls'
 import { History } from './history'
 import { LEGS } from './legs'
 import type { SplitChoices } from './pane-chrome'
+import { VIEW_KINDS, VIEW_LEG, type ViewKind } from './panes'
 import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd, RxmLeg } from './protocol'
 import { LOOKAHEAD_HIGH } from './protocol'
 import type { SessionClient, SessionId } from './session-client'
@@ -108,7 +109,7 @@ export type AsmHold = SwitchHold<AsmCompiled, { readonly gen: number; readonly a
 
 /**
  * The legs one session owns — AT MOST ONE PER `Leg`. Which keys an entry's `legs` record has is what the session
- * offers: `options` and `pairs` below list a session under a leg exactly when it has that key.
+ * offers: `options` lists a session under a leg, and `pairs` under each kind on that leg, exactly when it has that key.
  *
  * OPTIONAL RATHER THAN A UNION OF NAMED SHAPES. A union would make `legOf` switch on a session KIND
  * that nothing else in this file needs, and the switch would have to be re-derived at every call site
@@ -200,8 +201,15 @@ export type Binding<K extends Leg> = { readonly session: SessionId; readonly leg
 /** One entry in a pane's binding selector: the session it names, and what to call it on screen. */
 export type BindingOption = { readonly id: SessionId; readonly label: string }
 
-/** One `(leg, session)` pair a pane may be pointed at, with the label the selector shows. */
-export type PaneOption = { readonly leg: Leg; readonly id: SessionId; readonly label: string }
+/**
+ * What a view shows: a kind of view and the session whose leg it draws. **THE KIND, NOT THE LEG**, which is what a pick
+ * in the title's menu names and what its items are told apart by: an rxm and an `llvm` view of one session bind the
+ * same leg and are two views.
+ */
+export type ViewBinding = { readonly kind: ViewKind; readonly session: SessionId }
+
+/** One `(kind, session)` pair a pane may be pointed at, with the label the selector shows. */
+export type PaneOption = { readonly kind: ViewKind; readonly id: SessionId; readonly label: string }
 
 /**
  * Clear every leg this session has, and set each one's compile-time status.
@@ -442,19 +450,19 @@ export class SessionRegistry {
    * throw here stops the whole render pass and every later one — which is the cost of reaching this
    * line, and the reason the invariant below is enforced rather than merely asserted.
    *
-   * **WHICH BINDINGS CAN REACH THIS.** The selector offers `pairs()`, for EVERY leg, to EVERY pane — so
+   * **WHICH BINDINGS CAN REACH THIS.** The selector offers `pairs()`, for EVERY kind, to EVERY pane — so
    * it is precisely a source of pairs a given slot cannot resolve: a handler that took the session half
    * of a cross-leg pick and kept the slot's leg would mint exactly the binding this line throws on.
    *
    * **THE INVARIANT IS ENFORCED WHERE A PICK REBINDS A SLOT.** Every pair `pairs()` emits resolves for
    * the leg it names — that is its own doc's claim, and it holds — so what has to be true is that a
    * pick only ever rebinds a slot to a session offering the slot's OWN leg. That is decided by
-   * `pane-host.ts`'s `paneEvents.rebind`, which does not refuse: a same-leg pick is delegated to
+   * `pane-host.ts`'s `paneEvents.rebind`, which does not refuse: a same-kind pick is delegated to
    * `transport.ts` (which reaches `PaneSlot.rebind` with a session bindable at this slot's leg), and a
-   * cross-leg pick never reaches a `rebind` at all — the leaf changes kind and `applyLayout` builds a
-   * new entry, whose `PaneSlot` is constructed on the picked leg. Either way no slot is ever pointed at
+   * cross-kind pick never reaches a `rebind` at all — the leaf changes kind and `applyLayout` builds a
+   * new entry, whose `PaneSlot` is constructed on the picked kind's leg. Either way no slot is ever pointed at
    * a session lacking its leg. `transport.ts`'s own comparison is a THROW rather than the decision: it
-   * asserts that a cross-leg pick never arrives there, so a caller wiring a pane straight to those
+   * asserts that a cross-kind pick never arrives there, so a caller wiring a pane straight to those
    * handlers is told at the mistake instead of minting the binding this line dies on.
    * `tests/browser/pane-kind-switch.test.ts` drives a cross-leg pick on the TM pane and asserts the
    * pane both follows the pick and keeps painting afterwards, which is this line not throwing.
@@ -491,8 +499,8 @@ export class SessionRegistry {
   }
 
   /**
-   * Every `(leg, session)` pair a pane may be pointed at — `options` for every leg, tagged, the legs in
-   * `LEGS`' order (`legs.ts`).
+   * Every `(kind, session)` pair a pane may be pointed at — `options` for every kind's leg, tagged, the kinds in
+   * `VIEW_KINDS`' order (`panes.ts`): `LEGS`' order, then `llvm`, offered for each session with an rxm leg.
    *
    * IT IS BUILT FROM `options`' OWN SOURCE OF TRUTH AND NOT FROM A SECOND TABLE. `options`' doc states
    * the property this inherits: "the legs an entry was built with ARE the answer, so the selector and
@@ -500,8 +508,8 @@ export class SessionRegistry {
    * second table would be tempting, and a second table is how a selector comes to offer a pair `legOf`
    * throws on.
    *
-   * GROUPED BY LEG RATHER THAN BY SESSION, because the title's menu lists the pairs in this order, one
-   * item each, named leg first (`view-header.ts`'s `pairLabel`), so a leg's sessions sit together.
+   * GROUPED BY KIND RATHER THAN BY SESSION, because the title's menu lists the pairs in this order, one
+   * item each, named kind first (`view-header.ts`'s `pairLabel`), so a kind's sessions sit together.
    * Registration order holds within each group, for `#entries`' reason: it falls out without a
    * comparator that would have to invent a rank.
    *
@@ -513,9 +521,9 @@ export class SessionRegistry {
    */
   pairs(): PaneOption[] {
     const out: PaneOption[] = []
-    for (const leg of LEGS) {
+    for (const kind of VIEW_KINDS) {
       for (const entry of this.#entries.values()) {
-        if (entry.legs[leg] !== undefined) out.push({ leg, id: entry.id, label: entry.label })
+        if (entry.legs[VIEW_LEG[kind]] !== undefined) out.push({ kind, id: entry.id, label: entry.label })
       }
     }
     return out
@@ -543,14 +551,14 @@ export type PaneView<T> = {
    */
   render(frame: T | null, controls: ControlState, before: T | null): void
   /**
-   * `PaneOption[]` AND A WHOLE `Binding<Leg>`, NOT `BindingOption[]` AND A `SessionId`. The pane's
-   * title-selector offers `(leg, session)` PAIRS (`pairs()` above, `view-header.ts`'s `viewHeader`), so both
+   * `PaneOption[]` AND A WHOLE `ViewBinding`, NOT `BindingOption[]` AND A `SessionId`. The pane's
+   * title-selector offers `(kind, session)` PAIRS (`pairs()` above, `view-header.ts`'s `viewHeader`), so both
    * halves of what it displays have to cross this boundary: the list of pairs, and which pair is in
-   * force. `Binding<Leg>` and not `Binding<K>` — a `PaneView<T>` is parameterised by its FRAME type,
-   * which is what pins its renderer, and the pair on offer is deliberately not restricted to the leg
-   * the pane happens to render.
+   * force. A `ViewBinding` and not a `Binding<K>` — a `PaneView<T>` is parameterised by its FRAME type,
+   * which is what pins its renderer, the pair on offer is deliberately not restricted to the leg
+   * the pane happens to render, and an rxm and an `llvm` view draw one leg's frames under two titles.
    */
-  setBindings(options: PaneOption[], current: Binding<Leg>): void
+  setBindings(options: PaneOption[], current: ViewBinding): void
   /**
    * **`choices` RIDES THE CALL THAT MOUNTS THE CONTROL, WHICH IS WHY IT IS HERE AND NOT ON A SETTER OF
    * ITS OWN.** The split control is the split menu (`view-header.ts`'s `viewMenu`), built on open from a
@@ -643,25 +651,36 @@ export function legControlState<K extends Leg>(
  * leg. The λ pane cannot be made to show a TM leg, because a `LambdaPane` renders `LambdaState` and
  * there is no second renderer in the slot to swap to.
  *
- * **THE SELECTOR OFFERS EVERY LEG WHILE THIS CLASS VARIES ONLY THE SESSION, AND THE GAP IS
- * DELIBERATE RATHER THAN AN OVERSIGHT.** `render` below pushes `reg.pairs()` — every `(leg, session)`
+ * **THE SELECTOR OFFERS EVERY KIND WHILE THIS CLASS VARIES ONLY THE SESSION, AND THE GAP IS
+ * DELIBERATE RATHER THAN AN OVERSIGHT.** `render` below pushes `reg.pairs()` — every `(kind, session)`
  * pair, not `options(b.leg)` — and `PaneEvents.rebind` carries the whole pair a user picked.
  *
- * **A PICK NAMING ANOTHER LEG IS ACTED ON BY REPLACING THE PANE, NOT BY MOVING THIS SLOT.**
- * `pane-host.ts`'s `paneEvents.rebind` compares the picked leg against the slot's, delegates a
- * same-leg pick to `transport.ts` (whose own comparison is a THROW, so this class's `rebind` is only
+ * **A PICK NAMING ANOTHER KIND IS ACTED ON BY REPLACING THE PANE, NOT BY MOVING THIS SLOT.**
+ * `pane-host.ts`'s `paneEvents.rebind` compares the picked kind against the slot's, delegates a
+ * same-kind pick to `transport.ts` (whose own comparison is a THROW, so this class's `rebind` is only
  * ever handed a session bindable at this leg, and by a check rather than by an argument), and answers a
- * cross-leg pick by changing the LEAF's kind — `setLeafKind`, keeping its place and size — and letting
- * `applyLayout` build a fresh entry: a different `PaneSlot`, on the picked leg, a different pane class
- * and the same host. A leg change is a new slot rather than a mutated one, so `K` never has to
+ * cross-kind pick by changing the LEAF's kind — `setLeafKind`, keeping its place and size — and letting
+ * `applyLayout` build a fresh entry: a different `PaneSlot`, on the picked kind's leg, a different pane class
+ * and the same host. A kind change is a new slot rather than a mutated one, so `K` never has to
  * change: the pane and the slot are replaced together, and `Binding<K>`'s type property is what makes
  * that replacement checked rather than something it stands in the way of.
  */
 export class PaneSlot<K extends Leg> {
   #binding: Binding<K>
+  /**
+   * The kind of view this slot is for: its leg, or a kind that draws its leg's frames, as `llvm` draws rxm's. Fixed, as
+   * the leg is: a pick of another kind replaces the pane, for the reason a pick of another leg does.
+   */
+  readonly kind: ViewKind
 
-  constructor(leg: K, session: SessionId) {
+  constructor(leg: K, session: SessionId, kind: ViewKind = leg) {
     this.#binding = { session, leg }
+    this.kind = kind
+  }
+
+  /** What this slot shows, as a title names it: its kind and its session. */
+  get view(): ViewBinding {
+    return { kind: this.kind, session: this.#binding.session }
   }
 
   /** What this slot shows. A value, not a view: `rebind` REPLACES it rather than editing it. */
@@ -712,6 +731,6 @@ export class PaneSlot<K extends Leg> {
   render(reg: SessionRegistry, pane: PaneView<LegFrame[K]>, leg: LegState<LegFrame[K]>): void {
     const b = this.#binding
     pane.render(leg.hist.current ?? null, legControlState(reg, b, leg), leg.hist.previous ?? null)
-    pane.setBindings(reg.pairs(), b)
+    pane.setBindings(reg.pairs(), this.view)
   }
 }

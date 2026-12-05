@@ -1,9 +1,8 @@
 import type { AsmConfig } from './asm-view'
 import type { FieldWidth } from './field-width'
 import type { Shares } from './panel-stack'
-import type { ClifLoad, Leg, Listing, McTarget } from './protocol'
-import type { SessionId } from './session-client'
-import type { Binding, PaneOption } from './sessions'
+import type { ClifLoad, Listing, McTarget } from './protocol'
+import type { PaneOption, ViewBinding } from './sessions'
 import type { ViewMove } from './view-header'
 import type { AsmDisplay, ClifDisplay, LambdaDisplay, Speed, TmDisplay } from './workspace'
 
@@ -23,33 +22,33 @@ export type PaneEvents = {
   /** Set the one speed; every step control on the page shows the change on the next draw. */
   setSpeed(s: Speed): void
   /**
-   * The pane selector picked a `(leg, session)` pair for this pane's slot.
+   * The pane selector picked a `(kind, session)` pair for this pane's slot.
    *
    * REQUIRED, UNLIKE `linkState` AND `linkLambda` BELOW, and the difference is not stylistic. Those two
    * are absent on a pane that genuinely lacks the affordance — the λ pane has no δ-table to click, the
    * TM pane has no λ term — whereas every pane occupies a slot and every slot has a binding
    * (design §3.2b, decision 1). A pane whose rebind did nothing would be a pane whose selector lies.
    *
-   * **IT TAKES THE WHOLE `(leg, session)` PAIR.** The pair is what a pick MEANS: the title's menu
-   * (`view-header.ts`) lists several legs, and reports which pair was picked, not the session half of it.
+   * **IT TAKES THE WHOLE `(kind, session)` PAIR.** The pair is what a pick MEANS: the title's menu
+   * (`view-header.ts`) lists several kinds, and reports which pair was picked, not the session half of it.
    *
    * **ONE CONTROL FOR BOTH AXES BECAUSE THE AXES ARE NOT INDEPENDENT (design §3.2).** A session holds
    * at most one leg per `Leg`, and `SessionRegistry.legOf` THROWS on a binding naming a leg its session lacks.
-   * Two independent controls (a kind picker beside a session picker) would therefore have to answer a pick of a leg
-   * the chosen session lacks with an invented fallback: silently rebind to some other session, or make the option
-   * vanish and reappear as the other control moves. One list of pairs — `SessionRegistry.pairs()`, which
+   * Two independent controls (a kind picker beside a session picker) would therefore have to answer a pick of a kind
+   * whose leg the chosen session lacks with an invented fallback: silently rebind to some other session, or make
+   * the option vanish and reappear as the other control moves. One list of pairs — `SessionRegistry.pairs()`, which
    * enumerates exactly the pairs that provably resolve — makes the invalid combination unrepresentable instead of
    * merely handled.
    *
-   * WHAT A HANDLER MAY DO WITH THE LEG IS NOT THIS TYPE'S BUSINESS, AND THE TWO HANDLERS IN THE APP DO
-   * DIFFERENT THINGS WITH IT. `transport.ts`'s takes the session on a same-leg pick and THROWS on any
+   * WHAT A HANDLER MAY DO WITH THE KIND IS NOT THIS TYPE'S BUSINESS, AND THE TWO HANDLERS IN THE APP DO
+   * DIFFERENT THINGS WITH IT. `transport.ts`'s takes the session on a same-kind pick and THROWS on any
    * other, which is all a handler with no layout tree can do — it cannot answer the question, so it
-   * refuses to pretend; `pane-host.ts`'s wraps it, delegates a same-leg pick there and
-   * answers a cross-leg one by changing the LEAF's kind and rebuilding the pane in place — `PaneSlot<K>`'s
+   * refuses to pretend; `pane-host.ts`'s wraps it, delegates a same-kind pick there and
+   * answers a cross-kind one by changing the LEAF's kind and rebuilding the pane in place — `PaneSlot<K>`'s
    * leg has no writer anywhere in the app, so following a pick across legs is the replacement of a
    * whole `PaneEntry` rather than a field write.
    */
-  rebind(binding: Binding<Leg>): void
+  rebind(binding: ViewBinding): void
   /**
    * One of this view's own panels was opened or closed — Plan 7 part 2 spec §3. `pane-host.ts` records it
    * per view in the workspace. OPTIONAL: a test builds a pane with only the handlers it drives, and `pane-host.ts`
@@ -88,6 +87,12 @@ export type PaneEvents = {
    */
   clifLoad?: { state(): ClifLoad; retry(): void }
   /**
+   * The LLVM IR module of the session this view shows (`llvm-ir.ts`'s `LlvmIr`), read through the slot as `legReason`
+   * is: where its worker's load stands, `want`, which fetches the package and asks for the module, and `retry` after
+   * a failed load. OPTIONAL for `panel`'s reason: an llvm view built without it says it is loading.
+   */
+  llvm?: { load(): ClifLoad; want(): void; retry(): void }
+  /**
    * Why this view's leg cannot run, as its step bar says it, or `''` while nothing stops it: read through the slot, as
    * the controls' handlers are, so it follows a rebind. OPTIONAL for `panel`'s reason.
    */
@@ -119,7 +124,7 @@ export type PaneEvents = {
    * three, which keeps the pane classes free of the layout entirely.
    *
    * **THE TWO SPLITS CARRY A `PaneChoice`.** A split asks WHAT to create (`view-header.ts`'s `viewMenu`),
-   * and the answer is a `(leg, session)` pair or the source pane, which is a fact about the pick rather
+   * and the answer is a `(kind, session)` pair or the source pane, which is a fact about the pick rather
    * than about the tree. A handler learns nothing here about where in the tree it is, because the pane
    * does not know — what crosses is exactly what the pane's own menu produced, which is the same rule
    * `rebind` states for the binding selector.
@@ -136,12 +141,12 @@ export type PaneEvents = {
 }
 
 /**
- * What a split is asked to create: a `(leg, session)` PAIR, or the source pane when the tree has none.
+ * What a split is asked to create: a `(kind, session)` PAIR, or the source pane when the tree has none.
  *
- * **`{ kind: 'source' }` IS NOT A LEG AND CARRIES NO SESSION, WHICH IS THE WHOLE SHAPE OF THIS
+ * **`{ kind: 'source' }` IS NOT A VIEW KIND AND CARRIES NO SESSION, WHICH IS THE WHOLE SHAPE OF THIS
  * TYPE.** The source pane is chrome around the one editor `main.ts` owns — `pane-host.ts`'s
  * `applyLayout` says so directly with `if (l.pane === 'source') continue` — so it has no `PaneSlot`, no
- * `Binding`, and nothing for a `SessionId` here to name. A `{ kind: Leg; session }` shape stretched to
+ * `Binding`, and nothing for a `SessionId` here to name. A `ViewBinding` stretched to
  * cover it would have needed an invented session for a leaf that resolves none, which is the same
  * unrepresentable-invalid-combination standard `PaneEvents.rebind` states for the axes a pick names.
  *
@@ -151,10 +156,10 @@ export type PaneEvents = {
  * is the way back: a closed source pane returns through any other pane's split menu, with the layout
  * the user built still standing, rather than only through `reset preset`.
  */
-export type PaneChoice = { kind: 'source' } | { kind: Leg; session: SessionId }
+export type PaneChoice = { kind: 'source' } | ViewBinding
 
 /**
- * What a split may be asked to create, as the menu reads it: every `(leg, session)` pair on offer,
+ * What a split may be asked to create, as the menu reads it: every `(kind, session)` pair on offer,
  * whether the tree is currently without a source leaf, and which pair the pane doing the asking already
  * shows.
  *
@@ -175,7 +180,7 @@ export type PaneChoice = { kind: 'source' } | { kind: Leg; session: SessionId }
 export type SplitChoices = {
   readonly options: readonly PaneOption[]
   readonly sourceAvailable: boolean
-  readonly current: Binding<Leg> | null
+  readonly current: ViewBinding | null
 }
 
 /** `PaneEvents.encoding`: the names in Rust's order, the one in force, and `choose`, which `main.ts` recompiles for. */

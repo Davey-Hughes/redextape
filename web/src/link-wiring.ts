@@ -170,12 +170,12 @@ export function createLinkWiring(deps: {
   /**
    * Give every view of every linked leg its rows of `l`. `from` is where the click came from, `null` for no click:
    * a view scrolls to its rows, or, with none there, drops the hold an earlier link's scroll took, only for a click
-   * from outside its own leg.
+   * from outside its own kind.
    */
   const fanOut = (l: Link | null, from: Pin['origin'] | null) => {
     // PER-LEG, NOT PER-PANE — every view of a leg follows the same link, resolved once by the caller and fanned out
     // here, HIDDEN ONES INCLUDED. `LINKED`'s `pane` HOLDS THE CAST: `PaneView<T>` is deliberately narrow and does not
-    // carry `setLink`, which is a fact about the concrete view classes. A click that came from a view's own leg
+    // carry `setLink`, which is a fact about the concrete view classes. A click that came from a view's own kind
     // must not scroll the table it was just clicked in out from under the cursor; a click
     // from elsewhere should bring the state block or the construct's first instruction (spec §6.6) into view — or, when
     // the pin names no row there, let the view follow the run again rather than stay held on the block an earlier link

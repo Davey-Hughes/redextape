@@ -50988,3 +50988,195 @@ under `REDEXTAPE_FIREFOX=1`.
 | 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
 | 0 | merge commits on the branch | `git rev-list --merges --count $B..$H` |
 | 1.100.1; 26.13.1; 23.1.5; 158 | rustc; Node; LLVM; Chrome | `rustc --version; node --version; llvm-config --version; google-chrome-stable --version` |
+#### THE SEVENTH VIEW, `llvm`, ON KEY 7, LISTS THE MODULE THE LLVM BACKEND BUILDS AND FOLLOWS THE RXM RUN ON RXM'S STEP BAR; ITS PACKAGE IS FETCHED ONLY ON INTENT; ITS LINES AND THE RXM, CLIF AND ASM INSTRUCTIONS LINK BOTH WAYS; IT SAYS WHY IT HAS NO MODULE; AND STORED WORKSPACES, SHARE LINKS AND THE HELP PAGE KNOW IT (2026-12-02 to 2026-12-05 UTC, branch `llvm-ir-view-2b` on `main` at `4f8d724`; `4f8d724..6d782dd`, 51 commits by `git rev-list --count`, nine of which, `1dfc106`, `319a62c`, `966c5ad`, `f011a49`, `3c3dc43`, `859a76c`, `52d432a`, `52e21dd` and `ac1ab8c`, write or change this entry; plus this update of the entry and the notice-float design, after the user's answer of 2026-12-05)
+
+Tasks 4 to 12 of `docs/superpowers/plans/2026-11-27-llvm-ir-view-pr2.md`, as designed in
+`docs/superpowers/specs/2026-11-27-llvm-ir-view-design.md`: the first item of the "LLVM IR VIEW PR 2A" entry's *What
+this did not close*. The plan and the design call the view the sixth, on key `6`; the asm view has both on `main`, so
+llvm is the seventh view, after asm, on key `7`, and no key `main` ships moves.
+
+##### THE REBASE ONTO `4f8d724`
+
+The branch was written on `main` at `100cf6b` (#236) and replayed onto `4f8d724` (#244) with `git rebase`, after #237,
+#238, #240, #242, #243, #239, #246, #245 and #244 had merged. Of its 45 commits 44 were kept, each message and author
+unchanged, and one was dropped: "The notice float test holds the band where share begins a row at its new widths", whose
+widths were measured on a header with the encoding select that #246 removed. Six files conflicted:
+
+- **`web/src/transport.ts` and `web/src/share-positions.ts`**, their imports only: #246's `ProgramEncoding` and #239's
+  `RecordEnd` beside this branch's `LlvmIr`, `PaneKind` and `VIEW_LEG`. Both sides are kept; the bodies merged without a
+  conflict.
+- **`web/help.html` and `web/tests/node/app-header.test.ts`**, the views paragraph and the test that pins its words:
+  #240's "At the end of a run that halts or faults, where nothing runs next," with this branch's llvm sentence and "the
+  rxm, clif, asm and llvm listings".
+- **`web/tests/browser/notice-float.test.ts`**: `4f8d724`'s file, as #246 measured it for six toggles, in place of the
+  dropped commit's.
+- **This file**: both branches append an entry, so it was rebuilt as `4f8d724`'s file plus this entry.
+
+Four commits follow, each answering a change on `main`: `3e92f35`, #246's rename of `EXAMPLE_ENCODING` to
+`DEFAULT_ENCODING` in `llvm-worker.test.ts`, a pane's options keyed by kind in #237's `view-strip-narrow.test.ts`, as
+this branch keys them, and the quotes Biome asks for in the merged help test; `e50fbdf`, `llvm-shown.test.ts` and
+`llvm-recompile.test.ts` choosing the encoding without the header's select, which #246 removed; `97477c5`,
+`llvm-fetch.test.ts`'s pointer pass on fake timers, as #238 put `clif-fetch.test.ts`'s; and `bfbfbd3`, the notice-float
+widths for seven toggles (below).
+
+##### WHAT A PERSON SEES
+
+- **The llvm view**, off by default, on its `views` toggle after asm and on key `7`, lists the module the LLVM backend
+  builds for the program, before LLVM's passes, as `pkg-llvm/` writes it from the session's `clifInput()`. It draws the
+  rxm run on rxm's step bar: the `i<pc>` line of the instruction about to run reads *runs next*, every line of its pc is
+  current, and its `i<pc>` block is kept in view. Its listing, a `ListingPanel` as the rxm, clif and asm listings are,
+  has the `follow` toggle theirs have, which `llvm-pane.test.ts` presses, and sits 8 px under the view's header as
+  theirs do.
+- **Its package is fetched on intent**: when the pointer rests on the llvm toggle, in the header or in the workspace
+  menu; when the toggle is pressed or takes focus; and when an llvm view is drawn, from a stored workspace too. Nothing
+  under `pkg-llvm/` is asked for by the default workspace, a pointer passing over the toggle, or any other view's use
+  (`llvm-fetch.test.ts`).
+- **Links**: a click on an llvm line pins the rxm instruction that wrote it, which the rxm, clif and asm views mark; a
+  pin made on an rxm, clif or asm instruction marks the llvm lines of its pc, and a pin on a source construct the lines
+  of its instructions. A click on a line with no pc clears the pin. The link status's "the rxm run is here right now"
+  speaks for an llvm view too; llvm has no clause of its own.
+- **Without a module** the view says `Loading llvm…` or `Writing llvm…`; `llvm could not be loaded.`, with a Retry named
+  `Retry loading llvm`; `llvm could not be written: the package stopped with an error.`; or `No llvm for this program:`
+  and the reason.
+- **Stored workspaces and share links keep an llvm view**, and a share link whose rxm position is cut short says so with
+  only an llvm view open: a link's notice names the legs the shown views bind (`viewedShorts` in `share-positions.ts`),
+  not their kinds.
+- **The help page** has the toggle's key row, says what the view shows, links the writer's source
+  (`crates/redextape-native/src/ll_text.rs`) on GitHub, and names the llvm listing among those that link, that show the
+  row a run stopped on, and whose cut text reads whole in a tooltip. `docs/architecture.md` counts seven kinds of pane
+  and says what the llvm view shows.
+- **Seven toggles in the header** wrap it at wider windows than six do. Measured in Chromium in Instrument, 800 px tall,
+  at `6d782dd`: the header is one row from 1016 px in Explorer and, read 2 px apart, from 1028 px in Debugger and 998 px
+  on the Stage, and the example's notice, 270 px wide, fits the run before `share`, less the gap the run gives back,
+  from 1299, 1310 and 1280 px; the notice-float design's last section has the rest. So at 1280 px in Explorer the notice
+  ends at the header's end, over `share` and the controls after it, where with six toggles it sat in the run; the user
+  accepted that place on 2026-12-05, after these figures, and no layout value changes. `notice-float.test.ts` holds the
+  run at 1320 px, the press on `examples ▾` at 1030 px and Debugger's second band at 694 px; `clif-header.test.ts` holds
+  the seven toggles on one row at 1280 × 800 in each preset in Instrument and in Terminal, and in Paper wherever the
+  header is one row without the clif toggle. Paper's and Terminal's closer header gaps (`--bar-column-gap` 0.5625rem,
+  and 0.3125rem up to 85rem, against `.bar`'s 0.8125rem) are kept, as the user decided on 2026-12-04; their comments no
+  longer give the widths at which a gap was needed.
+
+##### WHAT THE BRANCH DOES
+
+- **A kind that is not a leg** (`panes.ts`): `ViewKind` is `Leg | 'llvm'`, and `VIEW_LEG.llvm` is `'rxm'`. The pane
+  collection's `of`, `ofSession` and `active` compare kinds, so an llvm view is not an rxm view to them. The layout
+  cycle leaves llvm out, as it does clif and asm (`ASKED_FOR` in `arrangements.ts`).
+- **The worker** (`protocol.ts`, `session-worker.ts`, `session-client.ts`): `llvm-load` loads `pkg-llvm/` and writes
+  nothing; `llvm` writes a generation's module once that generation's run has posted its `result`, checking after every
+  wait that the generation is still live, and answers nothing while the rxm leg cannot run. `llvm-ir.ts` keeps each
+  session's answer for its views and drops it at the session's next `compiled`, `no-session` or `worker-error`.
+- **The pane** (`llvm-pane.ts`) draws `llvm-view.ts`'s rows and notices into a `ListingPanel`. It keeps a pin and the
+  running focus as rxm pcs, so a pin made before the module comes marks it when it does, and an answer of `null` drops
+  the pin.
+- **The links** (`link.ts`, `linked-legs.ts`, `link-status.ts`, `result-mark.ts`, `transport.ts`): `LinkedLeg` takes
+  `llvm`, and a row click is routed by the view's kind. The llvm origin joins those whose pin marks one instruction in
+  the rxm, clif and asm views; the asm view's part of that follows `main`'s rule for a clif row's pin.
+- **The gap under the view's header** (`style.css`): `.llvm-pane > .panel:first-child` joins the rule that sets the rxm,
+  clif and asm views' first panel 8 px under their header (`4730c77`); `panel-boundaries.test.ts` measures the llvm pane
+  beside them.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The module is not held across a recompile.** At each `compiled` the page drops the session's module
+  (`LlvmIr.compiled`) and tells the views, so an llvm view empties and says `Writing llvm…` until the new module comes,
+  where the clif and asm listings keep theirs. That is more than `main`'s hold applied to one more view:
+  `recompileHoldLegs` holds the clif and asm legs with their own frames, while the llvm view draws the rxm leg's frames,
+  which take the new program's step 0 in the same `compiled` (`seedFirst`), so a kept module would be marked and
+  followed by the new program's pcs. A hold needs the module tagged with its generation, and the view drawing no mark,
+  follow or link on a module of another generation. `llvm-recompile.test.ts` holds the end state only: each program's
+  own module, and none for a program the rxm leg cannot run, one that does not compile, or a compile the worker throws
+  on. The hold is a follow-up PR, as the user decided on 2026-12-04.
+- **The module comes after the run's `result`**, as a clif pass does, so on a long run the view says `Writing llvm…` for
+  the whole run.
+- **An llvm line's pin in the asm view** is held in node by `linked-legs.test.ts`; no llvm browser test reads the asm
+  view.
+- **The llvm listing draws its lines without syntax colouring**, as the clif listing does, where the rxm and asm
+  listings colour theirs with the `--tok-*` palette (`rxm-view.ts`'s `rxmTokens`, `mc-view.ts`'s `asmTokens`). Colouring
+  LLVM IR is a follow-up PR, as the user decided on 2026-12-04.
+- **Not run here:** the Docker image's build; in Firefox, any browser file but the 29 files below.
+
+##### VERIFICATION
+
+Run at `bfbfbd3` on this machine: Linux, Node v26.13.1, Chromium, and Playwright's Firefox; `pnpm` commands from `web/`,
+the rest from the root. After `bfbfbd3`, `fbfb201` and `ac1ab8c` change only this file and the notice-float design,
+`6d782dd` adds a test to `web/tests/node/sessions.test.ts`, and this update changes only this file and the notice-float
+design. At `6d782dd` Biome, the typecheck, the node tier, the coverage run and `check-comments.mjs` ran again, as the
+items below say; the other runs did not, as `6d782dd` changes one node test file.
+
+- `scripts/check-all.sh --no-browser`: exit 0, 13 nextest runs, 5362 tests passed and none failed, its LLVM legs against
+  the LLVM at `/usr`. CI runs it as two jobs, `--no-llvm --no-browser` and `--llvm-only`.
+- `scripts/check-all.sh --browser-only`: exit 0, the wasm tier in headless Chrome, 29 passed.
+- `scripts/check-slow.sh`: exit 0, "slow tier green", 37 passed.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, CI's Rust coverage step:
+  exit 0, 2137 tests passed, and 95.72% of lines covered against the floor of 90.
+- `pnpm exec biome ci --error-on-warnings`, 554 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0. `pnpm exec
+  vitest run --project node`: 101 files, 2209 tests passed; its first run, beside the Rust build, timed out in nine
+  tests, which passed with their nine files alone. At `6d782dd`: Biome, 554 files; the typecheck; the node tier, 101
+  files, 2210 tests passed; exit 0 each.
+- `VITEST_MAX_WORKERS=10 pnpm run test:coverage`, CI's web test step: 370 of 370 files, 4436 tests passed and 2 expected
+  to fail of 4438; its `All files` row 98.22 statements, 92.99 branches, 98.47 functions and 99.45 lines, against floors
+  of 95, 89, 97 and 97. At `6d782dd`: exit 0, 370 of 370 files, 4437 passed and 2 expected to fail of 4439; 98.21,
+  92.99, 98.47 and 99.44.
+- Firefox, `REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=6 pnpm exec vitest run --project firefox --project firefox-capture`
+  on the 19 `llvm-*` browser files and ten header files (`notice-float`, `terminal-header-gap`,
+  `view-toggles-first-paint`, `header-menus-narrow`, `inspector-phone`, `wordmark-logo`, `edge-spacing`, `clif-header`,
+  `header-selects` and `view-strip-narrow`): 27 of the 29 files passed, and 275 of 282 tests. The seven that failed, one
+  in `header-menus-narrow.test.ts` and six in `inspector-phone.test.ts`, fail alike on `4f8d724`: those two files alone,
+  7 failed and 67 passed of 74 on each.
+- CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`, `check-grammar-wasm`, `check-lua`,
+  `check-licences` and `check-licence-editions`; `node --test scripts/forge-commit-message.test.mjs`, 29 tests;
+  `scripts/ci-docs-only.sh --self-test`, and `scripts/ci-docs-only.sh 4f8d724 HEAD` printing `false`; and
+  `check-comments.mjs`, 225 self-test cases, and against `4f8d724` 22 areas within their budget and no history and no
+  grown block in 88 changed files. At `6d782dd`, `check-comments.mjs` against `4f8d724`: exit 0, the same 22 areas and
+  88 files.
+
+**Sabotages at `bfbfbd3`.** Each: the file copied, broken as the row says, the files named run in Chromium (and
+`panes.test.ts` in node for the first), restored from the copy and compared with `cmp` and `git diff --quiet`, equal
+every time. Every one failed a test.
+
+| Sabotage | File | Files run | Failed |
+|---|---|---|---|
+| `active` compares the binding's leg, not the kind | `panes.ts` | `llvm-link`, `llvm-frames`, `llvm-shown`, `llvm-share-open`; node `panes.test.ts` | 1 of 8: `llvm-frames`' "marks the rows of the construct the rxm run is working on"; 1 of 27 in node |
+| `SEED.llvm` does nothing | `pane-host.ts` | `llvm-title`, `llvm-layout-stored`, `llvm-frames`, `llvm-link`, `llvm-share-open`, `view-title` | 2 of 20: `llvm-title`'s split and pick cases |
+| the three `tellLlvm` after `llvm?.compiled` removed | `replies.ts` | `llvm-link`, `llvm-declined`, `llvm-threw`, `llvm-frames`, `llvm-app-failed`, `llvm-shown`, `llvm-share-clamp`, `llvm-recompile` | 3 of 15: `llvm-recompile`'s three no-module cases |
+| the `worker-error` arm's `tellLlvm` alone removed | `replies.ts` | `llvm-recompile` | 1 of 4: "lists no module once the worker throws on the compile" |
+| the split menu's `current` from the binding's leg | `draw.ts` | `llvm-title`, `view-menu`, `view-title`, `view-header` | 2 of 39: `llvm-title`'s menu and split cases |
+| a view key's rebuild without `keepFocusOn` | `pane-host.ts` | `step-focus-recording`, `view-keys-focus` | 1 of 20: "▶ waiting at the newest step through a view key keeps the focus and waits on, …" |
+| `LEG_NAME.asm` as `'Asm'` | `legs.ts` | `view-names-rendered` | 3 of 3 |
+| the 8 px rule as `main` has it, without `.llvm-pane` | `style.css` | `panel-boundaries` | 1 of 43: "llvm first panel: expected 16 to be close to 8" |
+
+At `6d782dd`, in node, `transport.ts`'s `rebind` comparing the binding's leg, not the kind, as
+`if ((binding.kind === 'llvm' ? 'rxm' : binding.kind) !== slot.binding.leg) {`, fails 1 of 62 tests in
+`sessions.test.ts`, "throws on an rxm pick on an llvm slot and on an llvm pick on an rxm slot, which share a leg";
+restored from the copy and compared as above.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `bfbfbd3`, or at the commit a row names;
+a log named `<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 51, 0 merges; `4f8d724` (#244), an ancestor | the commits in `4f8d724..6d782dd`; `main`, the base | `git rev-list --count 4f8d724..6d782dd`, and with `--merges`; `git log -1 --format="%h %s" 4f8d724`; `git merge-base --is-ancestor 4f8d724 6d782dd` |
+| nine | the commits in that range that change this file | `git log --format=%h 4f8d724..6d782dd -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 45, 44 | the commits on `100cf6b` before the rebase; those kept | `git rev-list --count 100cf6b..<the old head>`; `git range-diff 100cf6b..<the old head> 4f8d724..bfbfbd3`, every row but the dropped commit's `<` and the four new commits' `>` |
+| 0 | files under `crates/`, `pkg*`, Cargo, `scripts/`, `.forgejo/` and `Dockerfile` the branch changes | `git diff --name-only 4f8d724 6d782dd -- crates 'pkg*' Cargo.toml Cargo.lock scripts .forgejo Dockerfile \| wc -l` |
+| 19, 0 not `llvm-*`; 25; 1, 13 | browser test files added, and those not named `llvm-*`; changed; node test files added (`llvm-ir.test.ts`) and changed | `git diff --name-only --diff-filter=A 4f8d724 6d782dd -- 'web/tests/browser/*.test.ts' \| wc -l`, and `\| grep -vc '^web/tests/browser/llvm-'`; `--diff-filter=M` over `web/tests/browser` and `web/tests/node`, `--diff-filter=A` over `web/tests/node` |
+| 7, `7`; seven | the toggles `clif-header.test.ts` lists, and the help page's key row for llvm; the kinds of pane `docs/architecture.md` counts | `grep -n "'asm', 'llvm'\\])" web/tests/browser/clif-header.test.ts`; `grep -n 'data-key="7"' web/help.html`; `grep -n 'seven kinds of pane' docs/architecture.md` |
+| `6` | asm's key on `main` | `git show 4f8d724:web/help.html \| grep -n 'data-key="6"'` |
+| 8 px, 16; 43; 1280 × 800 | the gap under the llvm pane's header `panel-boundaries.test.ts` holds, and the gap without its rule; that file's tests; `clif-header.test.ts`'s window | `grep -n "llvm first panel').toBeCloseTo(8, 0)" web/tests/browser/panel-boundaries.test.ts`, and the sabotage's `AssertionError` line; its log's `Tests` line; `grep -n 'mountAt(1280, 800)' web/tests/browser/clif-header.test.ts` |
+| 4, 4 | "sixth" in the plan and in the design, each with key `6` | `grep -ic sixth docs/superpowers/plans/2026-11-27-llvm-ir-view-pr2.md docs/superpowers/specs/2026-11-27-llvm-ir-view-design.md`; `grep -n 'key .6.' docs/superpowers/specs/2026-11-27-llvm-ir-view-design.md docs/superpowers/plans/2026-11-27-llvm-ir-view-pr2.md` |
+| 1016, 1028, 998 px; 270 px; 1299, 1310, 1280 px | where the header is one row in Explorer, Debugger and on the Stage; the example's notice; where it fits the run, less the gap the run gives back | a probe outside the tree, run at `6d782dd`; the notice-float design's last section, `grep -nE '^\\| (The header\|The example)' docs/superpowers/specs/2026-11-17-notice-float-design.md` |
+| 1320, 1030, 694 px | the widths `notice-float.test.ts` holds the run, the press on `examples ▾` and Debugger's second band at | `grep -nE '1320\|1030\|694' web/tests/browser/notice-float.test.ts` |
+| 0.8125rem, 0.5625rem, 0.3125rem; 85rem | `.bar`'s, Paper's and Terminal's `--bar-column-gap`; where Terminal's ends | `grep -n -e '--bar-column-gap:' -e '85rem)' web/src/style.css` |
+| 13; 5362 | `check-all.sh --no-browser`'s nextest runs and tests passed | `grep -ac 'Summary \[' <…>.log`; `grep -a 'Summary \[' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 29 | the wasm tier of `--browser-only` | `grep -a 'test result: ok. 29 passed' <…>.log` |
+| 37 | the slow tier | `grep -aE 'test result: ok\. [1-9][0-9]* passed' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 2137; 95.72%; 90 | `cargo llvm-cov`'s tests passed; its `TOTAL` row's line cover; CI's floor | `grep -aF 'Summary [' <…>.log`; `grep -a '^TOTAL' <…>.log`; `grep -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
+| 554; 101, 2209; nine; 554, 101, 2210 | Biome's files; the node tier's files and tests; the tests its first run timed out in; Biome's files and the node tier's files and tests at `6d782dd` | `grep Checked <…>.log`; `grep -E 'Test Files\|Tests ' <…>.log`; `grep -c 'Test timed out in 5000ms' <…>.log` |
+| 370, 4436, 2, 4438; 98.22, 92.99, 98.47, 99.45; 95, 89, 97, 97; 370, 4437, 2, 4439; 98.21, 92.99, 98.47, 99.44 | the coverage run's files and tests; its `All files` row; the floors; the run's files, tests and row at `6d782dd` | `grep -aE 'Test Files\|Tests  \|^All files' <…>.log`; `grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts` |
+| 29, 27; 282, 275, 7; 74, 67, 7 | Firefox's files run and passed; its tests run, passed and failed; the two failing files alone, on `bfbfbd3` and on `4f8d724` | `grep -aE 'Test Files\|Tests  ' <…>.log` for each run |
+| 29; 225; 22, 88 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the files changed since `4f8d724` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base 4f8d724` |
+| 1 of 62 | the `rebind` sabotage at `6d782dd` | its log's `Tests` line and its `FAIL` line |
+| each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` line and its `FAIL` lines |
+| v26.13.1 | Node | `node --version` |

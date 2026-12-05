@@ -1,13 +1,13 @@
 /**
- * The session worker's loader for `pkg-clif/`, and for `pkg-mc-x86-64/` and `pkg-mc-arm64/`: one load at a time, made
- * the first time it is asked for.
+ * The session worker's loader for `pkg-clif/`, `pkg-mc-x86-64/`, `pkg-mc-arm64/` and `pkg-llvm/`: one load at a time,
+ * made the first time it is asked for.
  * **HERE AND NOT IN `session-worker.ts`**, for the reason `streams.ts`'s module doc gives: the coverage gate cannot
  * see the worker. The `import()` itself stays there, a literal specifier, since the licence scan reads it.
  */
 import type { McExecutable } from '../bindings/McExecutable'
 import type { NativeRuntimeLike } from './asm-exec'
 import type { Listing } from './protocol'
-import type { ClifListing, ClifState, ClifStatus, ClifWindow, Decoded, McListing } from './types'
+import type { ClifListing, ClifState, ClifStatus, ClifWindow, Decoded, LlvmListing, McListing } from './types'
 
 /**
  * The wasm-bindgen `ClifSession`, described structurally for the reason the worker's `Session` is: `pkg-clif`'s
@@ -39,6 +39,8 @@ export type McX86Module = McModule & {
   readonly machineCodeExecutable: (input: unknown, listing: Listing) => McExecutable
   readonly NativeRuntime: new (input: unknown, safeDepth: number) => NativeRuntimeLike
 }
+/** What the worker uses of `pkg-llvm` once its `init` has run: `llvmIr`, which throws as `machineCode` does. */
+export type LlvmModule = { readonly llvmIr: (input: unknown) => LlvmListing }
 
 /**
  * One load at a time, kept once it succeeds; a failure is forgotten, so the next call loads again.

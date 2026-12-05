@@ -99,9 +99,10 @@ describe('the views toggles, in the page’s markup before the app is up', () =>
 describe('the views toggles, once the app is up', () => {
   it.each(STYLE_IDS)('are where the markup had them and as wide, in %s', async (style) => {
     await page.viewport(1280, 896)
-    // ALL FOUR VIEWS (`setup.ts` stores that workspace), so every toggle except off-by-default clif and asm is pressed.
+    // ALL FOUR VIEWS (`setup.ts` stores that workspace), so every toggle except off-by-default clif, asm and llvm is
+    // pressed.
     expect(pressed(), 'precondition: the app pressed the toggles of the views it shows').toEqual(
-      HEADER_ORDER.filter((kind) => kind !== 'clif' && kind !== 'asm'),
+      HEADER_ORDER.filter((kind) => kind !== 'clif' && kind !== 'asm' && kind !== 'llvm'),
     )
     await chooseStyle(style)
     await document.fonts.ready

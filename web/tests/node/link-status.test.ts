@@ -3,7 +3,7 @@ import { type LambdaLinkState, type LinkStatus, linkStatus } from '../../src/lin
 
 /**
  * The `linked` arm, from whether the construct emits on TM and on rxm and whether each leg's focus is on it; the CLIF
- * leg's answers are `clif`'s, by default rows marked and the focus elsewhere.
+ * leg's answers are `clif`'s and the llvm view's `llvm`, by default rows marked and the focus elsewhere.
  */
 function pinned({
   tm,
@@ -12,6 +12,7 @@ function pinned({
   rxmFocus,
   clif = { emits: true, here: false },
   asm = { emits: true, here: false },
+  llvm = { emits: true, here: false },
   ...rest
 }: {
   tm: boolean
@@ -21,10 +22,11 @@ function pinned({
   rxmFocus: boolean
   clif?: { emits: boolean; here: boolean }
   asm?: { emits: boolean; here: boolean }
+  llvm?: { emits: boolean; here: boolean }
 }): LinkStatus {
   return {
     state: 'linked',
-    legs: { rxm: { emits: instrs, here: rxmFocus }, tm: { emits: tm, here: focus }, clif, asm },
+    legs: { rxm: { emits: instrs, here: rxmFocus }, tm: { emits: tm, here: focus }, clif, asm, llvm },
     ...rest,
   }
 }
@@ -133,6 +135,24 @@ describe('linkStatus', () => {
         }),
       ),
     ).toBe('')
+  })
+
+  // ONE CLAUSE FOR THE ONE RXM RUN THE RXM AND LLVM VIEWS BOTH DRAW: rxm's clause is said while either focus is on
+  // the pin, once, and the llvm view says none of its own.
+  it("says rxm's clause for the llvm view's focus, once with rxm's", () => {
+    const here = { emits: true, here: true }
+    const base = { tm: true, instrs: true, lambda: 'shown', focus: false } as const
+    expect(linkStatus(pinned({ ...base, rxmFocus: false, llvm: here }))).toBe('the rxm run is here right now')
+    expect(linkStatus(pinned({ ...base, rxmFocus: true, llvm: here }))).toBe('the rxm run is here right now')
+    expect(linkStatus(pinned({ ...base, rxmFocus: false }))).toBe('')
+  })
+
+  // THE LLVM VIEW IS NAMED IN NO ABSENCE CLAUSE: a construct has llvm lines exactly when it has rxm instructions.
+  it('names no llvm lines a construct marks none of', () => {
+    const none = { emits: false, here: false }
+    expect(
+      linkStatus(pinned({ tm: true, instrs: false, lambda: 'shown', focus: false, rxmFocus: false, llvm: none })),
+    ).toBe('this construct emits no instructions')
   })
 
   // PLAN 7 PART 5 SPEC AMENDMENT 11: an rxm instruction `defunc` minted links to nothing, and the line says so,

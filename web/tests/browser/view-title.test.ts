@@ -2,13 +2,15 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { History } from '../../src/history'
 import { LambdaPane } from '../../src/lambda-pane'
+import { LlvmPane } from '../../src/llvm-pane'
+import type { LlvmAnswer } from '../../src/llvm-view'
 import type { PaneEvents } from '../../src/pane-chrome'
-import type { Leg } from '../../src/protocol'
 import type { SessionId } from '../../src/session-client'
-import type { Binding, LegState, SessionEntry } from '../../src/sessions'
+import type { LegState, SessionEntry, ViewBinding } from '../../src/sessions'
 import { PaneSlot, SessionRegistry } from '../../src/sessions'
-import type { LambdaState, TmState } from '../../src/types'
+import type { LambdaState, LlvmListing, RxmState, TmState } from '../../src/types'
 import { bindingKey } from '../../src/view-header'
+import { frameOf } from '../node/rxm-fixtures'
 import { fakeClient, paint } from '../node/session-fixtures'
 import { newPaneHost, rect, SHELL, stateIdle, until, viewTitleOf } from './harness'
 import { chooseFromWorkspace, userSplit } from './user-event-fixture'
@@ -116,7 +118,7 @@ const term = (pane: HTMLElement) => pane.querySelector('.term')?.textContent ?? 
 /** The title's menu. */
 const menuOf = (pane: HTMLElement) => document.getElementById(viewTitleOf(pane)?.getAttribute('aria-controls') ?? '')
 
-/** Pick `key` (`bindingKey(leg, session)`) through the view's title menu, as a user does. */
+/** Pick `key` (`bindingKey(kind, session)`) through the view's title menu, as a user does. */
 function pickBinding(pane: HTMLElement, key: string): void {
   const title = viewTitleOf(pane)
   if (title === null) throw new Error('no title-selector on this view')
@@ -154,13 +156,13 @@ const events = (slot: PaneSlot<'lambda'>, after: () => void): PaneEvents => ({
   extend: () => undefined,
   speed: () => 8,
   setSpeed: () => undefined,
-  // THE SESSION ONLY, THOUGH THE PICK CARRIES A LEG — `PaneSlot<K>`'s leg is fixed at construction and
-  // has no writer, so this is the whole of what a same-leg pick can do. It is also exactly what
-  // `transport.ts`'s production handler does. A cross-leg pick is answered in `pane-host.ts`, which
+  // THE SESSION ONLY, THOUGH THE PICK CARRIES A KIND — `PaneSlot<K>`'s leg is fixed at construction and
+  // has no writer, so this is the whole of what a same-kind pick can do. It is also exactly what
+  // `transport.ts`'s production handler does. A cross-kind pick is answered in `pane-host.ts`, which
   // changes the LEAF's kind and rebuilds the entry. That needs a layout tree and these hand-built panes
   // have none, which is why this harness answers only the axis it can reach;
   // `tests/browser/pane-kind-switch.test.ts` drives the other one through the mounted app.
-  rebind: (binding: Binding<Leg>) => {
+  rebind: (binding: ViewBinding) => {
     slot.rebind(binding.session)
     after()
   },
@@ -213,8 +215,8 @@ describe('the title-selector', () => {
    * and removed, never disabled) and §4.5's standard (a thing that provably cannot work should not be
    * presented as though it might).
    *
-   * **THE RUNNING APP DOES NOT REACH IT.** The selector lists `(leg, session)` PAIRS, and `main.ts`
-   * registers the program session with all three legs, so `pairs()` contributes three on its own and the
+   * **THE RUNNING APP DOES NOT REACH IT.** The selector lists `(kind, session)` PAIRS, and `main.ts`
+   * registers the program session with every leg, so `pairs()` contributes a pair per kind on its own and the
    * plain-text branch is unreachable in the running app (`main.ts`'s own comment on the registration says
    * so). What reaches it here is this file's λ-ONLY source session, a shape the app never builds. The
    * branch is worth holding, because `viewHeader` offers it and a later leg arrangement could reach it.
@@ -282,7 +284,7 @@ describe('the title-selector', () => {
    * **THE TITLE KEEPS THE FOCUS ACROSS THE PICK IT PERFORMED** — Plan 7 part 2 spec §11, "focus never
    * falls to `<body>`", and umbrella §4 rule 5.
    *
-   * **THIS IS THE ONE GESTURE WITH NO `focusPane` BEHIND IT**, deliberately: `pane-host.ts`'s same-leg
+   * **THIS IS THE ONE GESTURE WITH NO `focusPane` BEHIND IT**, deliberately: `pane-host.ts`'s same-kind
    * `rebind` arm leaves focus alone because the view is still there and only its contents changed. That
    * makes the header's own repaint the whole of the guarantee — and a repaint that takes the title out of
    * the document and puts it back does not keep it, however identical the element is afterwards. So this
@@ -340,8 +342,8 @@ describe('the title-selector', () => {
   })
 
   /**
-   * THE CONTROL OFFERS `(leg, session)` PAIRS, NOT SESSIONS, asserted on the two things that distinguish
-   * a pair list from a session list: the legs are GROUPED, and a pair naming a leg its session does not
+   * THE CONTROL OFFERS `(kind, session)` PAIRS, NOT SESSIONS, asserted on the two things that distinguish
+   * a pair list from a session list: the kinds are GROUPED, and a pair whose leg its session does not
    * have is ABSENT rather than present-and-broken.
    *
    * THE SECOND SESSION IS λ-ONLY AND THE SOURCE HAS BOTH, which is why the omission is observable at all.
@@ -350,7 +352,7 @@ describe('the title-selector', () => {
    * §3.2's axes are not independent and the reason this is one control rather than two.
    *
    * READ AS THE MENU'S ITEMS IN ORDER — the grouping is the order. The λ pairs come first because
-   * `SessionRegistry.pairs()` walks `LEGS` in that order, which is a value rather than a key walk for
+   * `SessionRegistry.pairs()` walks `VIEW_KINDS` in that order, which is a value rather than a key walk for
    * exactly this reason.
    */
   it('lists both legs, grouped, and omits a pair the session has no leg for', () => {
@@ -423,5 +425,90 @@ describe('a view narrower than its title', () => {
       )
     }
     await page.viewport(1280, 800)
+  })
+})
+
+/** A session with an rxm leg at step 0, and so an llvm pair in a title's menu. */
+function rxmSession(id: SessionId, label: string): SessionEntry {
+  const hist = new History<RxmState>(1_000_000)
+  hist.push(frameOf({ step: 0, pc: 0, next: 0 }), 1)
+  return {
+    id,
+    label,
+    client: fakeClient(),
+    legs: {
+      rxm: {
+        hist,
+        status: { available: true, reason: '' },
+        done: null,
+        playing: false,
+        shown: false,
+        epoch: 0,
+        gen: 0,
+        running: false,
+        total: null,
+        totalCapped: false,
+      },
+    },
+    programs: { rxm: null, tm: null, clif: null, asm: null },
+  }
+}
+
+/** A module of one line, an `i0` block, whose text names the session it is written for. */
+const moduleOf = (name: string): LlvmListing => ({
+  functions: [],
+  lines: [{ text: `i0: ; ${name}`, pc: 0 }],
+})
+
+describe('an llvm view’s title-selector', () => {
+  beforeEach(() => {
+    document.body.replaceChildren()
+  })
+
+  /**
+   * **THE PICK IS SEEDED AS `pane-host.ts`'s SAME-KIND ARM SEEDS IT**, through `setAnswer` with the module the page
+   * holds for the session picked: these hand-built panes have no pane host, so the `rebind` below stands in for its
+   * arm and its `SEED.llvm`, which `llvm-title.test.ts` holds in the app.
+   */
+  it('lists the second session’s module once picked onto it, titled llvm · second, and the first’s picked back', () => {
+    const reg = new SessionRegistry()
+    reg.add(rxmSession(SOURCE, 'program'))
+    reg.add(rxmSession(SECOND, 'second'))
+    const answers = new Map<SessionId, LlvmAnswer>([
+      [SOURCE, { ir: moduleOf('program') }],
+      [SECOND, { ir: moduleOf('second') }],
+    ])
+    const el = newPaneHost()
+    el.dataset.kind = 'llvm'
+    const slot = new PaneSlot('rxm', SOURCE, 'llvm')
+    const on: PaneEvents = {
+      back: () => undefined,
+      forward: () => undefined,
+      toNewest: () => undefined,
+      play: () => undefined,
+      restart: () => undefined,
+      extend: () => undefined,
+      speed: () => 8,
+      setSpeed: () => undefined,
+      rebind: (binding: ViewBinding) => {
+        slot.rebind(binding.session)
+        pane.setAnswer(answers.get(binding.session) ?? null)
+        paint(reg, slot, pane)
+      },
+    }
+    const pane = new LlvmPane(el, on)
+    pane.setAnswer(answers.get(SOURCE) ?? null)
+    paint(reg, slot, pane)
+    const text = (): string => el.querySelector('.clif-row .clif-cell')?.textContent ?? ''
+    expect(text()).toBe('i0: ; program')
+
+    pickBinding(el, bindingKey('llvm', SECOND))
+    expect(slot.binding).toEqual({ session: SECOND, leg: 'rxm' })
+    expect(text()).toBe('i0: ; second')
+    expect(el.querySelector('h2')?.textContent).toBe('llvm · second')
+
+    pickBinding(el, bindingKey('llvm', SOURCE))
+    expect(text()).toBe('i0: ; program')
+    expect(el.querySelector('h2')?.textContent).toBe('llvm · program')
   })
 })

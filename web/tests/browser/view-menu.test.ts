@@ -6,12 +6,12 @@ import { moreOf } from './harness'
 
 const CHOICES: SplitChoices = {
   options: [
-    { leg: 'lambda', id: 'source', label: 'program' },
-    { leg: 'tm', id: 'source', label: 'program' },
-    { leg: 'rxm', id: 'source', label: 'program' },
+    { kind: 'lambda', id: 'source', label: 'program' },
+    { kind: 'tm', id: 'source', label: 'program' },
+    { kind: 'rxm', id: 'source', label: 'program' },
   ],
   sourceAvailable: true,
-  current: { leg: 'lambda', session: 'source' },
+  current: { kind: 'lambda', session: 'source' },
 }
 
 afterEach(() => {

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 import { History } from '../../src/history'
 import type { Leg, LegFrame, RecordEnd, RunReply } from '../../src/protocol'
 import { holdClifLeg, type LegState, rewindLeg } from '../../src/sessions'
-import { LinkPositions, type PositionsDeps, type Short, shortNotice } from '../../src/share-positions'
+import { LinkPositions, type PositionsDeps, type Short, shortNotice, viewedShorts } from '../../src/share-positions'
 
 /**
  * A link's positions against the replies a session worker sends (Plan 7 part 6a spec §5.4, hidden-recording spec
@@ -565,6 +565,25 @@ describe('LinkPositions', () => {
     positions.onReply({ kind: 'lambda-tree', gen: GEN + 1 } as unknown as RunReply)
     positions.onReply(compiled())
     expect(legs.lambda.pending).toBe(3)
+  })
+})
+
+/**
+ * **WHICH LEGS STOPPED SHORT THE NOTICE NAMES**: those a view on the page binds, an llvm view binding the rxm leg, so
+ * a link whose rxm position is cut short says so with only an llvm view open, and a leg no view shows is left out.
+ */
+describe('viewedShorts', () => {
+  const rxm: Short = { leg: 'rxm', wanted: 500, shown: 84, why: 'ended' }
+  const tm: Short = { leg: 'tm', wanted: 9000, shown: 2870, why: 'ended' }
+
+  it("names rxm's cut-short position for an llvm view alone, which draws the rxm run", () => {
+    expect(viewedShorts([rxm, tm], ['source', 'llvm'])).toEqual([rxm])
+  })
+
+  it('names each leg a view shows, once for an rxm and an llvm view, and leaves out a leg no view shows', () => {
+    expect(viewedShorts([rxm, tm], ['source', 'rxm', 'tm'])).toEqual([rxm, tm])
+    expect(viewedShorts([rxm, tm], ['source', 'clif'])).toEqual([])
+    expect(viewedShorts([rxm], ['source', 'rxm', 'llvm'])).toEqual([rxm])
   })
 })
 

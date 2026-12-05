@@ -148,10 +148,9 @@ body {
 }
 
 /* **THE COLUMN GAP IS 0.8125rem, NOT A SPACE TOKEN**, Instrument's, and Terminal's over 85rem; Paper and Terminal up to
-   85rem have their own, below. Debugger's header, Instrument's widest, keeps to one row at 1280px with the five
-   toggles at this gap, and not at a sixteenth of a rem more, on any machine, since Instrument's face is one the app
-   ships. Smaller would move every control further for no row gained. `--bar-column-gap` is a property so that
-   `.bar-spacer` can give one back. */
+   85rem have their own, below. The header keeps to one row at 1280px at this gap in every preset, on any machine,
+   since Instrument's face is one the app ships: `clif-header.test.ts` holds the row. Smaller would move every control
+   further for no row gained. `--bar-column-gap` is a property so that `.bar-spacer` can give one back. */
 .bar {
   --bar-column-gap: 0.8125rem;
   display: flex;
@@ -169,23 +168,19 @@ body {
     --bar-column-gap: var(--space-2);
   }
 }
-/* PAPER'S HEADER SITS CLOSER TOO. Its face is the machine's sans-serif, and where that is as wide as DejaVu Sans the
-   five `views` toggles take the header past a 1280 px window at `.bar`'s gap, `settings` going to a second row.
-   0.5625rem is the widest sixteenth of a rem at which Explorer's, Debugger's and Stage's keep to one row there with
-   DejaVu Sans, Liberation Sans or Noto Sans. The rule starts above 30rem, below which the phone's rule above gives
-   Paper the same gap as the other two styles. */
+/* PAPER'S HEADER SITS CLOSER TOO. Its face is the machine's sans-serif, whose width the app cannot know, so the closer
+   gap leaves room for a wider face before `settings` goes to a second row. The rule starts above 30rem, below which
+   the phone's rule above gives Paper the same gap as the other two styles. */
 @media (width > 30rem) {
   :root[data-style="paper"] .bar {
     --bar-column-gap: 0.5625rem;
   }
 }
-/* TERMINAL'S HEADER SITS CLOSER TOO, IN A WINDOW ITS CONTROLS WOULD NOT OTHERWISE FIT ACROSS. Its face is the
-   machine's monospace, wider than the other two styles' faces, and at the full gap the `views` toggles take the
-   header past a 1280 px window, `settings` going to a second row. It is 0.3125rem, and not a sixteenth of a rem
-   more, so that a monospace as wide as DejaVu Sans Mono keeps Debugger's and Explorer's to one row there with room
-   to spare. The rule ends at 85rem, above which the header fits at the full gap, and starts above 30rem, below which
-   the phone's rule above gives Terminal the same gap as the other two styles. Only the column gap changes, and only
-   in this style. */
+/* TERMINAL'S HEADER SITS CLOSER TOO, UP TO 85rem. Its face is the machine's monospace, wider than the other two
+   styles' faces and of a width the app cannot know, so the closer gap leaves room for a wider face before `settings`
+   goes to a second row. The rule ends at 85rem, above which the header fits at the full gap, and starts above 30rem,
+   below which the phone's rule above gives Terminal the same gap as the other two styles. Only the column gap
+   changes, and only in this style. */
 @media (30rem < width <= 85rem) {
   :root[data-style="terminal"] .bar {
     --bar-column-gap: 0.3125rem;
@@ -237,10 +232,9 @@ select option {
 }
 
 /* **AT ITS NARROWEST THE SPACER TAKES NO ROOM, NOT EVEN A GAP**: its start margin gives back the column gap before it,
-   so the controls on either side of it are one gap apart, as any two neighbours are, and not two. Without it the
-   header would keep a gap's width for an empty spacer, and at 1280px the five `views` toggles' row would need that
-   width (`.bar`'s gap above). Its box, the run `notice.ts`'s `floatInRun` floats a notice in, starts at the control
-   before it. */
+   so the controls on either side of it are one gap apart, as any two neighbours are, and not two: without it the
+   header would keep a gap's width for an empty spacer. Its box, the run `notice.ts`'s `floatInRun` floats a notice
+   in, starts at the control before it. */
 .bar-spacer {
   flex: 1 1 auto;
   margin-inline-start: calc(-1 * var(--bar-column-gap));
@@ -266,8 +260,8 @@ select option {
   cursor: pointer;
   white-space: nowrap;
 }
-/* THE `views` TOGGLES (the view layouts spec §6; their look, the view switcher style design): five of the header's
-   buttons, apart, one a kind of view.
+/* THE `views` TOGGLES (the view layouts spec §6; their look, the view switcher style design): the header's buttons
+   for the kinds of view, one each, apart.
 
    **A PRESSED TOGGLE IS EDGED AND UNDERLINED IN THE ACCENT**, the panel radios' cue (`.map-mode`); the underline is a
    shape, so the states differ without colour (umbrella §4 rule 5), save in forced colours (below). It is an inset
@@ -282,7 +276,7 @@ select option {
   gap: var(--space-1);
 }
 /* Each corner takes the shared rule's `--radius`, as every header button does. The inline padding is narrower than
-   theirs so that the five, with their gaps (`.bar`'s, and the one `.bar-spacer` gives back), keep the header to one
+   theirs so that the toggles, with their gaps (`.bar`'s, and the one `.bar-spacer` gives back), keep the header to one
    row at 1280px in every preset: in Instrument, whose face the app ships; in Terminal where the machine's monospace is
    no wider than DejaVu Sans Mono; and in Paper where its sans-serif is no wider than DejaVu Sans (Paper's own gap,
    beside `.bar`'s). `clif-header.test.ts` holds the row. */
@@ -301,7 +295,7 @@ select option {
 }
 /* **IN FORCED COLOURS ONE THAT IS NOT PRESSED IS DASHED, AND A PRESSED ONE IS EDGED IN `Highlight`.** Forced colours
    put a system colour in place of each of the page's and draw no shadow, so the accent edge, the dim text and the
-   underline go and the five would look alike. A border's style and a system colour the page names are kept. */
+   underline go and the toggles would look alike. A border's style and a system colour the page names are kept. */
 @media (forced-colors: active) {
   .view-toggle[aria-pressed="false"] {
     border-style: dashed;
@@ -1605,7 +1599,8 @@ button.view-title[aria-expanded="true"] {
 .view-header + .panel,
 .rxm-pane > .panel:first-child,
 .clif-pane > .panel:first-child,
-.asm-pane > .panel:first-child {
+.asm-pane > .panel:first-child,
+.llvm-pane > .panel:first-child {
   margin-block-start: 0;
 }
 /* THE TOGGLE SETS A PANEL HEADER'S HEIGHT, AND A BORDERED ACTION IS SHORTER THAN IT, so an action centred beside it
@@ -1826,8 +1821,8 @@ button.view-title[aria-expanded="true"] {
 
 /* MUST equal ROW_HEIGHT in state-table.ts. virtual-list.ts's offset arithmetic assumes it exactly, and
    a mismatch drifts the rows out from under the scrollbar without any test noticing. `tm-pane.ts`
-   re-exports the constant; it does not define it. The rxm, CLIF and asm listings' rows are the same grid's
-   (`virtual-grid.ts`), so the same height and the same marks. */
+   re-exports the constant; it does not define it. The rxm, CLIF, asm and llvm listings' rows are the same
+   grid's (`virtual-grid.ts`), so the same height and the same marks. */
 .state-row,
 .rxm-row,
 .clif-row,
@@ -3012,20 +3007,23 @@ main {
    every panel in it is closed. The CLIF and asm views share height by the same rules. */
 .pane[data-kind="rxm"],
 .pane[data-kind="clif"],
-.pane[data-kind="asm"] {
+.pane[data-kind="asm"],
+.pane[data-kind="llvm"] {
   display: flex;
   flex-direction: column;
 }
 .rxm-pane,
 .clif-pane,
-.asm-pane {
+.asm-pane,
+.llvm-pane {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
 }
 .rxm-pane > *,
 .clif-pane > *,
-.asm-pane > * {
+.asm-pane > *,
+.llvm-pane > * {
   flex: none;
 }
 /* Header picker groups in `AsmPane` wrap cleanly on narrow panes without overflowing the actions bar. */
@@ -3040,6 +3038,7 @@ main {
 .rxm-pane > .panel[data-panel="listing"][data-open="true"],
 .clif-pane > .panel[data-panel="listing"][data-open="true"],
 .asm-pane > .panel[data-panel="listing"][data-open="true"],
+.llvm-pane > .panel[data-panel="listing"][data-open="true"],
 .machine-stack:not([hidden]):has(> .panel[data-open="true"]),
 .machine-stack > .panel[data-open="true"],
 .machine-heap:not([hidden]):has(> .panel[data-open="true"]),
@@ -3061,7 +3060,8 @@ main {
 .asm-pane > .panel[data-panel="listing"][data-open="true"],
 .asm-pane > .rxm-machine:has(> .panel[data-open="true"]),
 .asm-pane > .machine-stack:has(> .panel[data-open="true"]),
-.asm-pane > .machine-heap:has(> .panel[data-open="true"]) {
+.asm-pane > .machine-heap:has(> .panel[data-open="true"]),
+.llvm-pane > .panel[data-panel="listing"][data-open="true"] {
   flex: var(--share, 1) 1 0;
 }
 .machine-stack > .panel[data-open="true"],
@@ -3101,7 +3101,8 @@ main {
 }
 .rxm-pane > .panel[data-open="true"] > .rxm-listing,
 .clif-pane > .panel[data-open="true"] > .clif-listing,
-.asm-pane > .panel[data-open="true"] > .asm-listing {
+.asm-pane > .panel[data-open="true"] > .asm-listing,
+.llvm-pane > .panel[data-open="true"] > .clif-listing {
   flex: 1 1 0;
   min-height: calc(5 * 24px);
 }

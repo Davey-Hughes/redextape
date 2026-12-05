@@ -77,7 +77,7 @@ async function menuDrawn(leaf: string): Promise<string[]> {
   return items.map((item) => item.className)
 }
 
-/** Pick `key` (`bindingKey(leg, session)`) through `leaf`'s title menu, as `harness.ts`'s `pickBinding` does. */
+/** Pick `key` (`bindingKey(kind, session)`) through `leaf`'s title menu, as `harness.ts`'s `pickBinding` does. */
 function pick(leaf: string, key: string): void {
   const title = paneByLeaf(leaf).querySelector<HTMLButtonElement>('button.view-title')
   if (title === null) throw new Error(`no title-selector on [data-leaf="${leaf}"]`)

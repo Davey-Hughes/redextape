@@ -3,14 +3,14 @@ import type { ControlState } from '../../src/controls'
 import { PaneCollection, type PaneEntry, storedPanels } from '../../src/panes'
 import type { Leg } from '../../src/protocol'
 import type { SessionId } from '../../src/session-client'
-import type { Binding, PaneOption, PaneView } from '../../src/sessions'
+import type { PaneOption, PaneView, ViewBinding } from '../../src/sessions'
 import { PaneSlot } from '../../src/sessions'
-import type { LambdaState, TmState } from '../../src/types'
+import type { LambdaState, RxmState, TmState } from '../../src/types'
 
 /**
  * THE COLLECTION, DRIVEN WITHOUT A DOM.
  *
- * The claim under test is that `of` and `ofSession` select by leg AND by binding, because that is
+ * The claim under test is that `of` and `ofSession` select by kind AND by binding, because that is
  * what lets a reply's `setProgram` loop reach every TM pane on the session whose worker sent the
  * reply and no others. A collection that returned everything would silently repaint the wrong
  * session's pane.
@@ -23,7 +23,7 @@ function fakePane<T>(): PaneView<T> & { frames: (T | null)[] } {
     render(frame: T | null, _c: ControlState) {
       frames.push(frame)
     },
-    setBindings(_o: PaneOption[], _c: Binding<Leg>) {},
+    setBindings(_o: PaneOption[], _c: ViewBinding) {},
     setLayoutControls(_canClose: boolean, _canSplit: boolean) {},
     setStepsShown(_shown: boolean) {},
   }
@@ -40,8 +40,17 @@ function tmEntry(id: string, session: SessionId): PaneEntry<'tm'> {
   return { id, kind: 'tm', slot: new PaneSlot('tm', session), pane: fakePane<TmState>(), host: fakeHost() }
 }
 
+function rxmEntry(id: string, session: SessionId): PaneEntry<'rxm'> {
+  return { id, kind: 'rxm', slot: new PaneSlot('rxm', session), pane: fakePane<RxmState>(), host: fakeHost() }
+}
+
+/** An llvm view's entry: a kind of its own, on the rxm leg. */
+function llvmEntry(id: string, session: SessionId): PaneEntry<'llvm'> {
+  return { id, kind: 'llvm', slot: new PaneSlot('rxm', session, 'llvm'), pane: fakePane<RxmState>(), host: fakeHost() }
+}
+
 describe('PaneCollection', () => {
-  it('selects by leg', () => {
+  it('selects by kind', () => {
     const panes = new PaneCollection()
     panes.add(lambdaEntry('a', 'source'))
     panes.add(lambdaEntry('b', 'source'))
@@ -51,7 +60,7 @@ describe('PaneCollection', () => {
     expect(panes.of('tm').map((p) => p.id)).toEqual(['c'])
   })
 
-  it('selects by leg AND session, which is what stops one session repainting another', () => {
+  it('selects by kind AND session, which is what stops one session repainting another', () => {
     const panes = new PaneCollection()
     panes.add(lambdaEntry('a', 'source'))
     panes.add(lambdaEntry('b', 'second'))
@@ -228,6 +237,41 @@ describe('active', () => {
  * `shown`: `active`, among the panes on the page. The collection is told which those are rather than
  * reading the DOM, so the test names them by id.
  */
+/**
+ * **AN LLVM VIEW IS ITS KIND'S, NOT ITS LEG'S.** It binds the rxm leg, and a reader of the rxm views takes each one as
+ * an rxm view, its pane an `RxmPane`, so `of`, `ofSession` and `active` answer by the entry's kind.
+ */
+describe('an llvm view, which binds the rxm leg', () => {
+  it('is of llvm, and not of rxm', () => {
+    const panes = new PaneCollection()
+    panes.add(llvmEntry('l', 'source'))
+    panes.add(rxmEntry('r', 'source'))
+    expect(panes.of('rxm').map((p) => p.id)).toEqual(['r'])
+    expect(panes.of('llvm').map((p) => p.id)).toEqual(['l'])
+  })
+
+  it('is of llvm on its own session, and not of rxm there', () => {
+    const panes = new PaneCollection()
+    panes.add(llvmEntry('l', 'source'))
+    panes.add(rxmEntry('r', 'source'))
+    panes.add(llvmEntry('m', 'second'))
+    expect(panes.ofSession('rxm', 'source').map((p) => p.id)).toEqual(['r'])
+    expect(panes.ofSession('llvm', 'source').map((p) => p.id)).toEqual(['l'])
+    expect(panes.ofSession('llvm', 'second').map((p) => p.id)).toEqual(['m'])
+  })
+
+  it('is the active llvm view, and never the active rxm one, focused last or not', () => {
+    const panes = new PaneCollection()
+    panes.add(llvmEntry('l', 'source'))
+    panes.add(rxmEntry('r', 'source'))
+    expect(panes.active('llvm')?.id).toBe('l')
+    expect(panes.active('rxm')?.id).toBe('r')
+    panes.markActive('l')
+    expect(panes.active('llvm')?.id).toBe('l')
+    expect(panes.active('rxm')?.id).toBe('r')
+  })
+})
+
 describe('shown', () => {
   const onPage =
     (...ids: string[]) =>

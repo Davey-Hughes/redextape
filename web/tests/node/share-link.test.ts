@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { defaultArrangement } from '../../src/layout'
+import { defaultArrangement, type LayoutNode } from '../../src/layout'
 import { LEGS } from '../../src/legs'
 import {
   decodeLink,
@@ -486,6 +486,45 @@ describe('a link carrying asm target and listing', () => {
     const badListing = await opened({ asmListing: 'sideways' })
     expect(badListing).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'as-built' })
     expect(positionsOf(badListing)).toEqual({ rxm: 4 })
+  })
+})
+
+/**
+ * **A LINK KEEPS AN LLVM VIEW, AND NO POSITION OF ITS OWN** (LLVM IR view design §4, *Workspaces and links*): the view
+ * is a leaf of the link's workspace, and it draws the rxm leg's frames, so the rxm position is its step. A position
+ * keyed `llvm` names no leg, so a link carrying one is not whole.
+ */
+describe('a link that shows an llvm view', () => {
+  const tree: LayoutNode = {
+    kind: 'split',
+    dir: 'row',
+    sizes: [0.5, 0.5],
+    children: [
+      { kind: 'leaf', id: 'source', pane: 'source' },
+      { kind: 'leaf', id: 'llvm-0', pane: 'llvm' },
+    ],
+  }
+  const workspace = serializeWorkspace({ ...defaultWorkspace('wide'), tree, focused: 'llvm-0' })
+
+  it('opens whole with the view, at the rxm position', async () => {
+    const payload: SharePayload = {
+      program: 'let x = 40; x + 2',
+      encoding: 'binary',
+      width: null,
+      workspace,
+      positions: { rxm: 4 },
+    }
+    const opened = await decodeLink(await encodeLink(payload), ENCODINGS, WIDTHS)
+    if (opened.kind !== 'whole') throw new Error(`the link opened as ${opened.kind}`)
+    expect(opened.workspace.tree).toEqual(tree)
+    expect(opened.workspace.focused).toBe('llvm-0')
+    expect(opened.positions).toEqual({ rxm: 4 })
+  })
+
+  it('opens the program alone for a position keyed llvm', async () => {
+    expect(await decodeLink(payloadLink({ workspace, positions: { llvm: 4 } }), ENCODINGS, WIDTHS)).toMatchObject({
+      kind: 'program',
+    })
   })
 })
 

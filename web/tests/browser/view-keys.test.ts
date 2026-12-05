@@ -85,9 +85,13 @@ const placedAs = (was: ReturnType<typeof everyPlace>, gesture: string): void => 
  * editor at `CARET`.
  */
 async function start(): Promise<void> {
-  // EVERY TOGGLE BUT CLIF'S AND ASM'S PRESSED: a case that fails between showing either and hiding it again leaves it shown.
+  // EVERY TOGGLE BUT CLIF'S, ASM'S AND LLVM'S PRESSED, AND THOSE THREE NOT: a case that fails between showing one of
+  // those views and hiding it again leaves it shown.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))
-    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif' || b.dataset.shows === 'asm'))
+    if (
+      (b.getAttribute('aria-pressed') === 'true') ===
+      (b.dataset.shows === 'clif' || b.dataset.shows === 'asm' || b.dataset.shows === 'llvm')
+    )
       b.click()
   // THE FIRST LOAD'S ARRANGEMENT, PUT BACK WHERE A CASE LEFT THE VIEWS IN OTHER PLACES: a move case that fails between
   // its move and the move back leaves them so, and the toggles above cannot undo it, since all four come back as they
@@ -269,6 +273,19 @@ describe('view keys', () => {
     await prefix()
     await userEvent.keyboard('5')
     expect(mounted(), 'after 5 again').toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
+    expect(view.state.doc.toString(), 'a digit was typed').toBe(SOURCE)
+    caretKept()
+  })
+
+  it('toggles llvm on 7', async () => {
+    await start()
+    await prefix()
+    await userEvent.keyboard('7')
+    expect([...mounted()].sort(), 'after 7').toEqual(['lambda-0', 'llvm-0', 'rxm-0', 'source', 'tm-0'])
+    expect(titleText('llvm-0'), 'the view 7 showed is not an llvm view').toBe('llvm · program')
+    await prefix()
+    await userEvent.keyboard('7')
+    expect(mounted(), 'after 7 again').toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
     expect(view.state.doc.toString(), 'a digit was typed').toBe(SOURCE)
     caretKept()
   })

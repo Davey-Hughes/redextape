@@ -121,6 +121,8 @@ describe('the result mark', () => {
   it("reads the run's end off the frame", () => {
     expect(RUN_ENDED.rxm(frameOf({ next: null }))).toBe(true)
     expect(RUN_ENDED.rxm(frameOf({ next: 3 }))).toBe(false)
+    expect(RUN_ENDED.llvm(frameOf({ next: null })), 'the llvm view, by its rxm frame').toBe(true)
+    expect(RUN_ENDED.llvm(frameOf({ next: 3 }))).toBe(false)
     expect(RUN_ENDED.tm(tm(null))).toBe(true)
     expect(RUN_ENDED.tm(tm(0))).toBe(false)
     expect(RUN_ENDED.clif({ ...FACT_95, next: null, returned: 8 })).toBe(true)

@@ -32,7 +32,7 @@ import {
  * THE HARNESS IS `pane-kind-switch.test.ts`'s — `SHELL` and a one-mount-per-file `beforeAll` (ES module imports are
  * cached, so `main()` runs once per page and Vitest gives each test FILE its own page), and a `beforeEach` that undoes
  * the tree shape through `resetToFourViews` and puts the source program back. Selectors are those files' verbatim:
- * `aria-label` for the glyph-only layout controls, and the title's `data-binding` (`bindingKey(leg, session)`) for the
+ * `aria-label` for the glyph-only layout controls, and the title's `data-binding` (`bindingKey(kind, session)`) for the
  * pair a view shows.
  */
 

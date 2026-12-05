@@ -3,9 +3,9 @@ import type { AsmState } from '../../src/asm-view'
 import type { ControlState } from '../../src/controls'
 import { LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
-import type { Leg, RecordEnd } from '../../src/protocol'
+import type { RecordEnd } from '../../src/protocol'
 import { SessionClient, type SessionId } from '../../src/session-client'
-import type { Binding, LegState, PaneOption, PaneView, SessionEntry } from '../../src/sessions'
+import type { LegState, PaneOption, PaneView, SessionEntry, ViewBinding } from '../../src/sessions'
 import {
   freshLeg,
   holdAsmLeg,
@@ -83,7 +83,7 @@ function entry(
 function recorder<T>() {
   const frames: (T | null)[] = []
   const controls: ControlState[] = []
-  const bindings: { options: PaneOption[]; current: Binding<Leg> }[] = []
+  const bindings: { options: PaneOption[]; current: ViewBinding }[] = []
   const view: PaneView<T> = {
     render: (frame, c) => {
       frames.push(frame)
@@ -219,13 +219,12 @@ describe('PaneSlot', () => {
    * pane needs a layout tree, two pane classes and a DOM, so `tests/browser/pane-kind-switch.test.ts`
    * picks the TM leg on a λ view and asserts the pane follows the pick in place.
    *
-   * THE SAME-LEG HALF IS HERE. This is the only test that drives `rebind` through `createTransport`
-   * rather than calling `slot.rebind` directly, and the same-leg assertions are the two facts the browser
-   * tier can only read through several layers of DOM: the pick moves the binding, and it repaints exactly
-   * once. A handler that took the pick and skipped the draw would leave the view showing the session it
-   * was on before the pick.
+   * THE SAME-KIND HALF IS HERE. This test drives `rebind` through `createTransport` rather than calling
+   * `slot.rebind` directly, and the same-kind assertions are the two facts the browser tier can only read
+   * through several layers of DOM: the pick moves the binding, and it repaints exactly once. A handler that
+   * took the pick and skipped the draw would leave the view showing the session it was on before the pick.
    */
-  it('takes the session a same-leg pick names, repaints once, and throws on a cross-leg one', () => {
+  it('takes the session a same-kind pick names, repaints once, and throws on a cross-leg one', () => {
     const reg = new SessionRegistry()
     reg.add(entry('source', { label: 'source', lambda: ['from source'], tm: [0] }))
     reg.add(entry('lambda-only', { label: 'λ only', lambda: ['from the second'] }))
@@ -243,7 +242,7 @@ describe('PaneSlot', () => {
     let draws = 0
 
     const lambda = new PaneSlot('lambda', 'source')
-    transport.events(lambda).rebind({ leg: 'lambda', session: 'lambda-only' })
+    transport.events(lambda).rebind({ kind: 'lambda', session: 'lambda-only' })
     expect(lambda.binding).toEqual({ session: 'lambda-only', leg: 'lambda' })
     // RESOLVED, NOT JUST RECORDED — the binding having moved and the binding being usable are two claims.
     expect(lambda.resolve(reg).hist.current?.text).toBe('from the second')
@@ -252,7 +251,7 @@ describe('PaneSlot', () => {
     // THE CROSS-LEG PICK, WHICH THIS LAYER REFUSES TO ANSWER. The session half is λ-only, so projecting
     // it onto a TM slot would mint the binding `legOf` dies on.
     const tm = new PaneSlot('tm', 'source')
-    expect(() => transport.events(tm).rebind({ leg: 'lambda', session: 'lambda-only' })).toThrow(
+    expect(() => transport.events(tm).rebind({ kind: 'lambda', session: 'lambda-only' })).toThrow(
       /cannot take a lambda pick/,
     )
     // AND THE SLOT DID NOT MOVE ON THE WAY OUT — a throw AFTER `slot.rebind` would leave exactly the
@@ -260,9 +259,45 @@ describe('PaneSlot', () => {
     // something did not happen is not the assertion that it was announced.
     expect(tm.binding).toEqual({ session: 'source', leg: 'tm' })
     expect(() => tm.resolve(reg)).not.toThrow()
-    // NO DRAW ON THE REFUSED PICK — the count is unchanged from the same-leg one above: the throw is
+    // NO DRAW ON THE REFUSED PICK — the count is unchanged from the same-kind one above: the throw is
     // ahead of the handler's `draw()`, and with the slot unmoved there is nothing new to paint.
     expect(draws).toBe(1)
+  })
+
+  /**
+   * **ONE LEG, TWO KINDS, SO THE HANDLER COMPARES KINDS.** An llvm view draws its session's rxm leg, so an rxm pick
+   * on an llvm slot, or an llvm pick on an rxm slot, names the slot's own leg: a handler comparing legs would take
+   * its session and leave the pane drawing the other kind, where `pane-host.ts` replaces the pane instead. The
+   * picks name a second session, so that a pick taken would move the binding the last assertions read.
+   */
+  it('throws on an rxm pick on an llvm slot and on an llvm pick on an rxm slot, which share a leg', () => {
+    const reg = new SessionRegistry()
+    reg.add(entry('source', { label: 'source', rxm: [0], tm: [0] }))
+    reg.add(entry('second', { label: 'second', rxm: [4] }))
+    let draws = 0
+    const transport = createTransport({
+      sessions: reg,
+      draw: () => draws++,
+      speed: () => 8,
+      setSpeed: () => undefined,
+      linkWiring: () => ({}) as LinkWiring,
+      heads: () => undefined,
+    })
+
+    const llvm = new PaneSlot('rxm', 'source', 'llvm')
+    const rxm = new PaneSlot('rxm', 'source')
+    // THE CASE'S PRECONDITION: both slots are on the rxm leg, and their kinds differ.
+    expect([llvm.binding.leg, llvm.kind, rxm.binding.leg, rxm.kind]).toEqual(['rxm', 'llvm', 'rxm', 'rxm'])
+
+    expect(() => transport.events(llvm).rebind({ kind: 'rxm', session: 'second' })).toThrow(
+      /a llvm slot cannot take a rxm pick/,
+    )
+    expect(() => transport.events(rxm).rebind({ kind: 'llvm', session: 'second' })).toThrow(
+      /a rxm slot cannot take a llvm pick/,
+    )
+    expect(llvm.binding).toEqual({ session: 'source', leg: 'rxm' })
+    expect(rxm.binding).toEqual({ session: 'source', leg: 'rxm' })
+    expect(draws).toBe(0)
   })
 
   /**
@@ -273,7 +308,7 @@ describe('PaneSlot', () => {
    * carries the λ pairs too, and the pairs that never appear are the ones whose SESSION lacks the leg.
    * `tm-only` below is that distinction under test: a TM-only session adds a TM pair and no λ one.
    */
-  it('pushes every (leg, session) pair, marking the one in force', () => {
+  it('pushes every (kind, session) pair, marking the one in force', () => {
     const reg = new SessionRegistry()
     reg.add(entry('source', { label: 'source', lambda: ['a'], tm: [0] }))
 
@@ -283,21 +318,21 @@ describe('PaneSlot', () => {
     paint(reg, slot, pane.view)
     expect(pane.bindings.at(-1)).toEqual({
       options: [
-        { leg: 'lambda', id: 'source', label: 'source' },
-        { leg: 'tm', id: 'source', label: 'source' },
+        { kind: 'lambda', id: 'source', label: 'source' },
+        { kind: 'tm', id: 'source', label: 'source' },
       ],
-      current: { session: 'source', leg: 'tm' },
+      current: { session: 'source', kind: 'tm' },
     })
 
     reg.add(entry('tm-only', { label: 'TM only', tm: [7] }))
     paint(reg, slot, pane.view)
     expect(pane.bindings.at(-1)).toEqual({
       options: [
-        { leg: 'lambda', id: 'source', label: 'source' },
-        { leg: 'tm', id: 'source', label: 'source' },
-        { leg: 'tm', id: 'tm-only', label: 'TM only' },
+        { kind: 'lambda', id: 'source', label: 'source' },
+        { kind: 'tm', id: 'source', label: 'source' },
+        { kind: 'tm', id: 'tm-only', label: 'TM only' },
       ],
-      current: { session: 'source', leg: 'tm' },
+      current: { session: 'source', kind: 'tm' },
     })
   })
 
@@ -437,7 +472,7 @@ describe('resetLegs', () => {
 
 describe('SessionRegistry.pairs', () => {
   it('omits the pair a session has no leg for', () => {
-    // THE CLAIM: an invalid (leg, session) pair is ABSENT FROM THE LIST rather than rejected when
+    // THE CLAIM: an invalid (kind, session) pair is ABSENT FROM THE LIST rather than rejected when
     // selected. `legOf` throws on a binding naming a missing leg, so a selector that offered
     // (tm, second) would be the one way a user gesture could reach that throw.
     const reg = new SessionRegistry()
@@ -445,17 +480,33 @@ describe('SessionRegistry.pairs', () => {
     reg.add(entry('second', { label: 'second', lambda: ['y'] }))
 
     expect(reg.pairs()).toEqual([
-      { leg: 'lambda', id: 'source', label: 'source' },
-      { leg: 'lambda', id: 'second', label: 'second' },
-      { leg: 'tm', id: 'source', label: 'source' },
+      { kind: 'lambda', id: 'source', label: 'source' },
+      { kind: 'lambda', id: 'second', label: 'second' },
+      { kind: 'tm', id: 'source', label: 'source' },
     ])
   })
 
-  it('groups by leg and keeps registration order within each', () => {
+  /**
+   * AN `llvm` PAIR FOR EACH SESSION WITH AN RXM LEG, after the legs' own pairs: an `llvm` view draws the rxm leg, so a
+   * session with none has nothing for one to show.
+   */
+  it('offers an llvm pair for each session with an rxm leg, after the legs', () => {
+    const reg = new SessionRegistry()
+    reg.add(entry('source', { label: 'source', lambda: ['x'], rxm: [0] }))
+    reg.add(entry('second', { label: 'second', lambda: ['y'] }))
+    expect(reg.pairs().map((p) => `${p.kind}:${p.id}`)).toEqual([
+      'lambda:source',
+      'lambda:second',
+      'rxm:source',
+      'llvm:source',
+    ])
+  })
+
+  it('groups by kind and keeps registration order within each', () => {
     const reg = new SessionRegistry()
     reg.add(entry('a', { label: 'a', lambda: ['x'], tm: [0] }))
     reg.add(entry('b', { label: 'b', lambda: ['y'], tm: [1] }))
-    expect(reg.pairs().map((p) => `${p.leg}:${p.id}`)).toEqual(['lambda:a', 'lambda:b', 'tm:a', 'tm:b'])
+    expect(reg.pairs().map((p) => `${p.kind}:${p.id}`)).toEqual(['lambda:a', 'lambda:b', 'tm:a', 'tm:b'])
   })
 })
 

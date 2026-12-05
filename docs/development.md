@@ -34,10 +34,11 @@
 - **Web toolchain** — `web/` is a pnpm project (`packageManager: pnpm@11.20.0` in
   `web/package.json`), not npm. On a fresh clone, `wasm-pack` has not run yet, so the repo-root
   `pkg/`, `pkg-lsp/`, `pkg-clif/`, `pkg-mc-x86-64/`, `pkg-mc-arm64/` and `pkg-llvm/` directories it writes to
-  (gitignored, imported from `web/src/` as `../../pkg/redextape_wasm.js` and, by the LSP worker,
-  `../../pkg-lsp/redextape_lsp_wasm.js`, by `web/tests/node/clif-package.test.ts` and
-  `web/tests/node/clif-exports.test.ts` from `pkg-clif/`, by `web/tests/node/mc-package.test.ts` from the two
-  `pkg-mc-*/`, and by `web/tests/node/llvm-package.test.ts` from `pkg-llvm/`) do not exist — and `tsc` resolves
+  (gitignored, imported from `web/src/` as `../../pkg/redextape_wasm.js`, by the LSP worker as
+  `../../pkg-lsp/redextape_lsp_wasm.js`, by the session worker from `pkg-clif/`, the two `pkg-mc-*/` and
+  `pkg-llvm/`, by `web/tests/node/clif-package.test.ts` and `web/tests/node/clif-exports.test.ts` from
+  `pkg-clif/`, by `web/tests/node/mc-package.test.ts` from the two `pkg-mc-*/`, and by
+  `web/tests/node/llvm-package.test.ts` from `pkg-llvm/`) do not exist — and `tsc` resolves
   those imports against `.d.ts` files `wasm-pack` has not produced yet either. Run once, in order, before
   anything else in `web/` works:
 

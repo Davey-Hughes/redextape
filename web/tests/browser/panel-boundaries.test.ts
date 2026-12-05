@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cdp, commands, page, userEvent } from 'vitest/browser'
 import { AsmPane } from '../../src/asm-pane'
 import { LambdaPane } from '../../src/lambda-pane'
+import { LlvmPane } from '../../src/llvm-pane'
 import type { PaneEvents } from '../../src/pane-chrome'
 import { createPanel } from '../../src/panel'
 import { BOUNDARY_KEY_STEP, type Shares } from '../../src/panel-stack'
@@ -1095,7 +1096,7 @@ describe('vertical space under .view-header', () => {
     return first.getBoundingClientRect().top - viewHeader.getBoundingClientRect().bottom
   }
 
-  it('keeps an 8px gap above the first panel in source, rxm, clif, and asm, and above tm and lambda bodies', async () => {
+  it('keeps an 8px gap above the first panel in source, rxm, clif, asm and llvm, and above tm and lambda bodies', async () => {
     const sourceHost = paneHost('source')
     const sourceHeader = sourceViewHeader()
     const outlineBody = document.createElement('div')
@@ -1111,6 +1112,9 @@ describe('vertical space under .view-header', () => {
     const asmHost = paneHost('asm')
     new AsmPane(asmHost, inertEvents())
 
+    const llvmHost = paneHost('llvm')
+    new LlvmPane(llvmHost, inertEvents())
+
     const tmHost = paneHost('tm')
     new TmPane(tmHost, inertEvents())
 
@@ -1123,6 +1127,7 @@ describe('vertical space under .view-header', () => {
     expect(gapUnderHeader(rxmHost, '.panel'), 'rxm first panel').toBeCloseTo(8, 0)
     expect(gapUnderHeader(clifHost, '.panel'), 'clif first panel').toBeCloseTo(8, 0)
     expect(gapUnderHeader(asmHost, '.panel'), 'asm first panel').toBeCloseTo(8, 0)
+    expect(gapUnderHeader(llvmHost, '.panel'), 'llvm first panel').toBeCloseTo(8, 0)
     expect(gapUnderHeader(tmHost, '.tm-status'), 'tm status').toBeCloseTo(8, 0)
     expect(gapUnderHeader(lambdaHost, '.term'), 'lambda term').toBeCloseTo(8, 0)
   })

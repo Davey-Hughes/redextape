@@ -498,8 +498,8 @@ describe('the cycle', () => {
 })
 
 describe('the header’s order', () => {
-  it('is source, λ, TM, rxm, CLIF, asm: every kind of KIND_ORDER, each once', () => {
-    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm'])
+  it('is source, λ, TM, rxm, CLIF, asm, llvm: every kind of KIND_ORDER, each once', () => {
+    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm', 'llvm'])
     expect([...HEADER_ORDER].sort()).toEqual([...KIND_ORDER].sort())
     expect(new Set(HEADER_ORDER).size).toBe(KIND_ORDER.length)
   })

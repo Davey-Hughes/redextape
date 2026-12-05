@@ -1,17 +1,16 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { Leg } from '../../src/protocol'
-import type { Binding, PaneOption } from '../../src/sessions'
+import type { PaneOption, ViewBinding } from '../../src/sessions'
 import { bindingKey, pairLabel, sourceViewHeader, viewHeader } from '../../src/view-header'
 
-const PROGRAM_λ: PaneOption = { leg: 'lambda', id: 'source', label: 'program' }
-const PROGRAM_RXM: PaneOption = { leg: 'rxm', id: 'source', label: 'program' }
-const PROGRAM_TM: PaneOption = { leg: 'tm', id: 'source', label: 'program' }
+const PROGRAM_λ: PaneOption = { kind: 'lambda', id: 'source', label: 'program' }
+const PROGRAM_RXM: PaneOption = { kind: 'rxm', id: 'source', label: 'program' }
+const PROGRAM_TM: PaneOption = { kind: 'tm', id: 'source', label: 'program' }
 
 afterEach(() => {
   document.body.replaceChildren()
 })
 
-const mount = (onPick: (b: Binding<Leg>) => void = () => undefined) => {
+const mount = (onPick: (b: ViewBinding) => void = () => undefined) => {
   const h = viewHeader(onPick)
   document.body.append(h.el)
   return h
@@ -20,7 +19,7 @@ const mount = (onPick: (b: Binding<Leg>) => void = () => undefined) => {
 describe('the title-selector', () => {
   it('reads the pair in force, in the header heading, and is a button while there is a choice', () => {
     const h = mount()
-    h.setBindings([PROGRAM_λ, PROGRAM_TM], { leg: 'lambda', session: 'source' })
+    h.setBindings([PROGRAM_λ, PROGRAM_TM], { kind: 'lambda', session: 'source' })
     const title = h.el.querySelector<HTMLButtonElement>('h2 > button.view-title')
     expect(title?.textContent).toBe('λ · program')
     expect(title?.dataset.binding).toBe(bindingKey('lambda', 'source'))
@@ -30,16 +29,16 @@ describe('the title-selector', () => {
 
   it('is plain text, never removed, when there is one pair', () => {
     const h = mount()
-    h.setBindings([PROGRAM_λ], { leg: 'lambda', session: 'source' })
+    h.setBindings([PROGRAM_λ], { kind: 'lambda', session: 'source' })
     expect(h.el.querySelector('button.view-title')).toBeNull()
     expect(h.el.querySelector('span.view-title')?.textContent).toBe('λ · program')
   })
 
   it('opens a menu of every pair, the one in force marked, and reports a pick', () => {
-    const picks: Binding<Leg>[] = []
+    const picks: ViewBinding[] = []
     const h = mount((b) => picks.push(b))
-    // In `pairs()` order, which groups by leg (`SessionRegistry.pairs`), as the app always passes it.
-    h.setBindings([PROGRAM_λ, PROGRAM_RXM, PROGRAM_TM], { leg: 'lambda', session: 'source' })
+    // In `pairs()` order, which groups by kind (`SessionRegistry.pairs`), as the app always passes it.
+    h.setBindings([PROGRAM_λ, PROGRAM_RXM, PROGRAM_TM], { kind: 'lambda', session: 'source' })
     h.el.querySelector<HTMLButtonElement>('button.view-title')?.click()
     const items = [...document.querySelectorAll<HTMLButtonElement>('.view-title-menu button')]
     expect(items.map((b) => b.textContent)).toEqual(['λ · program', 'rxm · program', 'TM · program'])
@@ -51,19 +50,19 @@ describe('the title-selector', () => {
     expect(items[0]?.getAttribute('aria-current')).toBe('true')
     expect(document.activeElement).toBe(items[0])
     items[2]?.click()
-    expect(picks).toEqual([{ leg: 'tm', session: 'source' }])
+    expect(picks).toEqual([{ kind: 'tm', session: 'source' }])
   })
 
   it('does not rebuild on a repeat update, so an open menu survives a frame', () => {
     const h = mount()
-    h.setBindings([PROGRAM_λ, PROGRAM_TM], { leg: 'lambda', session: 'source' })
+    h.setBindings([PROGRAM_λ, PROGRAM_TM], { kind: 'lambda', session: 'source' })
     const before = h.el.querySelector('button.view-title')
     // OPEN, BECAUSE THE BUTTON'S IDENTITY ALONE CANNOT FAIL: `paint` keeps the same element. What a
     // rebuild would cost is the menu: a popover taken out of the DOM is closed.
     before?.dispatchEvent(new MouseEvent('click'))
     const menu = document.querySelector('.view-title-menu')
     expect(menu?.matches(':popover-open')).toBe(true)
-    h.setBindings([PROGRAM_λ, PROGRAM_TM], { leg: 'lambda', session: 'source' })
+    h.setBindings([PROGRAM_λ, PROGRAM_TM], { kind: 'lambda', session: 'source' })
     expect(h.el.querySelector('button.view-title')).toBe(before)
     expect(menu?.matches(':popover-open')).toBe(true)
   })

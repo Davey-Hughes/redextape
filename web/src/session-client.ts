@@ -27,8 +27,8 @@ export class SessionClient {
     port.addEventListener('message', (e) => {
       // A `clif-load` HAS NO GENERATION TO MATCH: it says whether the worker holds `pkg-clif`, which outlives every
       // run. NOR IS IT A RUN'S ANSWER, so it ends no wait for one. An `asm-load` says the same of an asm target's
-      // packages.
-      if (e.data.kind === 'clif-load' || e.data.kind === 'asm-load') {
+      // packages, and an `llvm-load` of `pkg-llvm`.
+      if (e.data.kind === 'clif-load' || e.data.kind === 'asm-load' || e.data.kind === 'llvm-load') {
         onReply(e.data)
         return
       }
@@ -199,6 +199,20 @@ export class SessionClient {
   asm(config: AsmConfig | null, epoch: number): void {
     if (this.#gen === 0) return
     this.#port.postMessage({ kind: 'asm', gen: this.#gen, epoch, config })
+  }
+
+  /** Ask the worker to load `pkg-llvm` and build nothing: `asmLoad`'s twin. */
+  llvmLoad(): void {
+    this.#port.postMessage({ kind: 'llvm-load', gen: this.#gen })
+  }
+
+  /**
+   * Ask for the live generation's LLVM IR module, answered by an `llvm` of this generation. Not a supersede, for
+   * `rewind`'s reason, and never before the first build.
+   */
+  llvmIr(): void {
+    if (this.#gen === 0) return
+    this.#port.postMessage({ kind: 'llvm', gen: this.#gen })
   }
 
   /** This client's generation — the one a `lambda-tree` request must carry to be answered. */

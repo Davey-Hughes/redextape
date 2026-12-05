@@ -231,10 +231,10 @@ describe('a view header’s layout stays fixed as its step text grows', () => {
     const header = viewHeader(() => {})
     header.setBindings(
       [
-        { leg: 'rxm', id: 'main', label: 'program' },
-        { leg: 'lambda', id: 'main', label: 'program' },
+        { kind: 'rxm', id: 'main', label: 'program' },
+        { kind: 'lambda', id: 'main', label: 'program' },
       ],
-      { leg: 'rxm', session: 'main' },
+      { kind: 'rxm', session: 'main' },
     )
     const menu = viewMenu(header.actions, {
       close: () => {},

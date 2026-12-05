@@ -335,6 +335,9 @@ export const KIND_GLOSS: Readonly<Record<PaneKind, string | null>> = {
   tm: null,
   clif: "Cranelift's IR: what the native backends build from the rxm program",
   asm: 'the emitted machine code, stepped one CPU instruction at a time',
+  llvm:
+    "the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by redextape and held in CI" +
+    " to LLVM's own print",
 }
 
 /** A `views` toggle's tooltip: `toggleSentence`'s words, then its kind's `KIND_GLOSS` line where it has one. */

@@ -47,9 +47,12 @@ async function preset(name: 'explorer' | 'stage'): Promise<void> {
 async function start(): Promise<void> {
   await page.viewport(1280, 896)
   if (document.querySelector('#views [role="tab"]') !== null) await preset('explorer')
-  // EVERY TOGGLE BUT CLIF'S AND ASM'S PRESSED, as `view-keys.test.ts`'s `start` has it.
+  // EVERY TOGGLE BUT CLIF'S, ASM'S AND LLVM'S PRESSED, as `view-keys.test.ts`'s `start` has it.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))
-    if ((b.getAttribute('aria-pressed') === 'true') === (b.dataset.shows === 'clif' || b.dataset.shows === 'asm'))
+    if (
+      (b.getAttribute('aria-pressed') === 'true') ===
+      (b.dataset.shows === 'clif' || b.dataset.shows === 'asm' || b.dataset.shows === 'llvm')
+    )
       b.click()
   view.focus()
   await until(() => view.hasFocus, 'the source editor to take the focus')

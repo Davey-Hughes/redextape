@@ -32,7 +32,7 @@ import {
  * THE HARNESS IS `SHELL` and a one-mount-per-file `beforeAll` (ES module imports are cached, so `main()` runs once per
  * page and Vitest gives each test FILE its own page), with a `beforeEach` of this file's own that undoes the tree shape
  * through `resetToFourViews` and puts the source program back, and waits for the first compile. Selectors: `aria-label`
- * for the glyph-only layout controls, and `bindingKey(leg, session)` for the title menu's items.
+ * for the glyph-only layout controls, and `bindingKey(kind, session)` for the title menu's items.
  *
  * **KINDS ARE READ FROM `data-kind`, AND THAT IS THE POINT OF THE ATTRIBUTE RATHER THAN A CONVENIENCE
  * HERE.** `hostFor` writes it once when it mints a host and a kind change REUSES that host, so

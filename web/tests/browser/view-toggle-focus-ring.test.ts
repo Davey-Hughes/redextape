@@ -78,7 +78,8 @@ async function ringOf(button: HTMLElement): Promise<Record<'top' | 'right' | 'bo
 /** Tab to `button` from the control before the group. */
 async function tabTo(button: HTMLElement): Promise<void> {
   ;(document.querySelector('#workspace') as HTMLElement).focus()
-  for (let n = 0; n < 6 && document.activeElement !== button; n += 1) await userEvent.keyboard('{Tab}')
+  for (let n = 0; n < HEADER_ORDER.length && document.activeElement !== button; n += 1)
+    await userEvent.keyboard('{Tab}')
   expect(document.activeElement, 'precondition: Tab reached the toggle').toBe(button)
   expect(button.matches(':focus-visible'), 'precondition: the focus came by the keyboard').toBe(true)
   await frames()

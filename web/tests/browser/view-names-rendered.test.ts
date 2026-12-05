@@ -3,13 +3,14 @@ import { userEvent } from 'vitest/browser'
 import { chooseStyle, frame, host, mountAt, toggle, until } from './harness'
 
 /**
- * **EVERY VIEW'S NAME RENDERS AS IT IS WRITTEN, ON ITS TOGGLE AND IN ITS TITLE, IN EVERY STYLE**: `clif` lowercase, as
- * `rxm` is, and `λ` never `Λ`. What a reader sees is the rendered text, which `textContent` does not give: a view's
- * title sits in a `.pane h2`, which carries the style's `--label-transform`, and that is `uppercase` in Instrument.
- * So each name is read with `innerText`, which applies `text-transform`, and its own computed `text-transform` is held
- * to `none` beside it, which says the same in an engine whose `innerText` left the transform out. Each style first
- * asserts what the heading around the titles computes to, so that in Instrument the source view's title would read
- * `SOURCE` without `.view-title`'s `text-transform: none`; the other titles are buttons, which keep their case.
+ * **EVERY VIEW'S NAME RENDERS AS IT IS WRITTEN, ON ITS TOGGLE AND IN ITS TITLE, IN EVERY STYLE**: `clif`, `asm` and
+ * `llvm` lowercase, as `rxm` is, and `λ` never `Λ`. What a reader sees is the rendered text, which `textContent` does not
+ * give: a view's title sits in a `.pane h2`, which carries the style's `--label-transform`, and that is `uppercase`
+ * in Instrument. So each name is read with `innerText`, which applies `text-transform`, and its own computed
+ * `text-transform` is held to `none` beside it, which says the same in an engine whose `innerText` left the
+ * transform out. Each style first asserts what the heading around the titles computes to, so that in Instrument the
+ * source view's title would read `SOURCE` without `.view-title`'s `text-transform: none`; the other titles are
+ * buttons, which keep their case.
  */
 
 const STYLES = ['instrument', 'paper', 'terminal'] as const
@@ -17,13 +18,15 @@ const STYLES = ['instrument', 'paper', 'terminal'] as const
 const HEADING_CASE = { instrument: 'uppercase', paper: 'none', terminal: 'none' } as const
 
 /** The toggles' words in `HEADER_ORDER`, and each view's title, as the page writes them. */
-const TOGGLES = { source: 'source', lambda: 'λ', tm: 'TM', rxm: 'rxm', clif: 'clif' } as const
+const TOGGLES = { source: 'source', lambda: 'λ', tm: 'TM', rxm: 'rxm', clif: 'clif', asm: 'asm', llvm: 'llvm' } as const
 const TITLES = {
   source: 'source',
   'lambda-0': 'λ · program',
   'tm-0': 'TM · program',
   'rxm-0': 'rxm · program',
   'clif-0': 'clif · program',
+  'asm-0': 'asm · program',
+  'llvm-0': 'llvm · program',
 } as const
 
 /** The element holding the view `leaf`'s title text: a picker's `.view-title-text`, or the source view's plain title. */
@@ -34,6 +37,10 @@ beforeAll(async () => {
   await mountAt(1280, 800)
   await userEvent.click(toggle('clif'))
   await until(() => host('clif-0') !== null, 'the clif toggle to show a CLIF view')
+  await userEvent.click(toggle('asm'))
+  await until(() => host('asm-0') !== null, 'the asm toggle to show an asm view')
+  await userEvent.click(toggle('llvm'))
+  await until(() => host('llvm-0') !== null, 'the llvm toggle to show an llvm view')
 }, 30_000)
 
 describe.each(STYLES)('in %s', (style) => {

@@ -1,25 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
-import { LEGS } from '../../src/legs'
 import type { Link, LinkIndex, Pin } from '../../src/link'
+import type { LinkWiring } from '../../src/link-wiring'
 import { isLinkedLeg, LINKED, LINKED_LEGS, perLinkedLeg } from '../../src/linked-legs'
+import { VIEW_KINDS } from '../../src/panes'
 import type { ClifState, RxmState, TmState } from '../../src/types'
 
 describe('the linked legs', () => {
-  it('lists every leg but λ, in the app’s order', () => {
-    expect(LINKED_LEGS).toEqual(LEGS.filter((leg) => leg !== 'lambda'))
+  it('lists every kind of view but λ, in the app’s order, llvm last', () => {
+    expect(LINKED_LEGS).toEqual(['rxm', 'tm', 'clif', 'asm', 'llvm'])
   })
 
-  it('answers for each leg as the list does', () => {
-    expect(LEGS.filter(isLinkedLeg)).toEqual(LINKED_LEGS)
+  it('answers for each kind as the list does', () => {
+    expect(VIEW_KINDS.filter(isLinkedLeg)).toEqual(LINKED_LEGS)
   })
 
-  it('perLinkedLeg gives each linked leg its own entry, and λ none', () => {
+  it('perLinkedLeg gives each linked kind its own entry, and λ none', () => {
     expect(perLinkedLeg((leg) => `${leg} rows`)).toStrictEqual({
       rxm: 'rxm rows',
       tm: 'tm rows',
       clif: 'clif rows',
       asm: 'asm rows',
+      llvm: 'llvm rows',
     })
   })
 
@@ -28,6 +30,7 @@ describe('the linked legs', () => {
     { node: 1, origin: 'rxm', pc: 2 },
     { node: 1, origin: 'clif', pc: 2 },
     { node: 1, origin: 'asm', pc: 2 },
+    { node: 1, origin: 'llvm', pc: 2 },
     { node: 1, origin: 'source' },
     { node: 1, origin: 'tm' },
   ])('the TM rows of a link are its states whatever is pinned: %o', (pin) => {
@@ -39,27 +42,30 @@ describe('the linked legs', () => {
 describe('the rows of a pin with a pc', () => {
   const l: Link = { source: null, states: [10, 11], instrs: [12, 13, 14] }
 
-  it('the rxm rows of a CLIF or asm row’s pin are its pc alone, and of any other pin the construct’s instructions', () => {
+  it('the rxm rows of a CLIF, asm or llvm row’s pin are its pc alone, and of any other pin the construct’s instructions', () => {
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'clif', pc: 13 })).toEqual([13])
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'asm', pc: 13 })).toEqual([13])
+    expect(LINKED.rxm.rows(l, { node: 13, origin: 'llvm', pc: 13 })).toEqual([13])
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'rxm', pc: 13 })).toBe(l.instrs)
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'source' })).toBe(l.instrs)
     expect(LINKED.rxm.rows(l, null)).toBe(l.instrs)
   })
 
-  it.each<Pin['origin']>(['rxm', 'clif', 'asm'])(
-    'the CLIF and asm rows of a pin from a row of the %s view are its pc alone',
+  it.each<Pin['origin']>(['rxm', 'clif', 'asm', 'llvm'])(
+    'the CLIF, asm and llvm rows of a pin from a row of the %s view are its pc alone',
     (origin) => {
       expect(LINKED.clif.rows(l, { node: 13, origin, pc: 13 })).toEqual([13])
       expect(LINKED.asm.rows(l, { node: 13, origin, pc: 13 })).toEqual([13])
+      expect(LINKED.llvm.rows(l, { node: 13, origin, pc: 13 })).toEqual([13])
     },
   )
 
-  it('the CLIF and asm rows of a construct pinned elsewhere, or of a running focus, are its instructions', () => {
-    expect(LINKED.clif.rows(l, { node: 13, origin: 'source' })).toBe(l.instrs)
-    expect(LINKED.clif.rows(l, null)).toBe(l.instrs)
-    expect(LINKED.asm.rows(l, { node: 13, origin: 'source' })).toBe(l.instrs)
-    expect(LINKED.asm.rows(l, null)).toBe(l.instrs)
+  it('the CLIF, asm and llvm rows of a construct pinned elsewhere, or of a running focus, are its instructions', () => {
+    for (const leg of ['clif', 'asm', 'llvm'] as const) {
+      expect(LINKED[leg].rows(l, { node: 13, origin: 'source' })).toBe(l.instrs)
+      expect(LINKED[leg].rows(l, { node: 13, origin: 'tm' })).toBe(l.instrs)
+      expect(LINKED[leg].rows(l, null)).toBe(l.instrs)
+    }
   })
 })
 
@@ -67,8 +73,9 @@ describe('the construct a running frame belongs to', () => {
   /** An index whose instruction 13 is node 7's, and every other instruction no construct's. */
   const index = { nodeForInstr: (pc: number) => (pc === 13 ? 7 : null) } as unknown as LinkIndex
 
-  it('is the rxm and TM frames’ own source node', () => {
+  it('is the rxm and TM frames’ own source node, and for the llvm view the rxm frame’s', () => {
     expect(LINKED.rxm.focusNode({ source_node: 5 } as RxmState, index)).toBe(5)
+    expect(LINKED.llvm.focusNode({ source_node: 5 } as RxmState, index)).toBe(5)
     expect(LINKED.tm.focusNode({ source_node: 6 } as TmState, index)).toBe(6)
     expect(LINKED.tm.focusNode({ source_node: null } as TmState, index)).toBeNull()
   })
@@ -80,5 +87,20 @@ describe('the construct a running frame belongs to', () => {
     expect(LINKED.asm.focusNode({ pc: 13 } as AsmState, index)).toBe(7)
     expect(LINKED.asm.focusNode({ pc: 4 } as AsmState, index)).toBeNull()
     expect(LINKED.asm.focusNode({ pc: null } as AsmState, index)).toBeNull()
+  })
+})
+
+describe('the llvm view’s part in a link', () => {
+  it('links a row’s pc as an llvm pin, through `linkInstr`', () => {
+    const calls: unknown[] = []
+    const w = { linkInstr: (...args: unknown[]) => calls.push(args) } as unknown as LinkWiring
+    expect(LINKED.llvm.click.event).toBe('linkInstr')
+    LINKED.llvm.click.link(w, 4)
+    expect(calls).toEqual([[4, 'llvm']])
+  })
+
+  it('says no clause of its own: rxm’s speaks for it, and its lines are rxm’s instructions', () => {
+    expect(LINKED.llvm.here).toBeNull()
+    expect(LINKED.llvm.emits).toBeNull()
   })
 })

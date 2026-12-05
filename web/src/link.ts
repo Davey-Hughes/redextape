@@ -3,7 +3,7 @@
 // instead if the median `Within` span exceeded 60% of program length on MORE THAN ONE corpus program; it did not
 // trip (the `PLAN 5c CLOSES` entry of `docs/superpowers/plans/2026-07-19-redextape-roadmap.md` has the tables).
 // See `draw.ts`'s `createDraw` for the wiring and `style.css`'s `.is-focus-within` for the weaker treatment.
-import type { Leg } from './protocol'
+import type { ViewKind } from './panes'
 import type { Cut, Owner, Span } from './types'
 import { ownerNode } from './types'
 
@@ -176,17 +176,17 @@ export type Focus = { node: number; claim: 'exact' | 'within' }
 /**
  * The construct a click set — `link-wiring.ts`'s `link` state, named so `isCoincident` can share the shape.
  *
- * `origin` IS THE SOURCE VIEW OR A LEG, AND IS TYPED FROM `Leg` RATHER THAN SPELLED OUT, so a new leg can pin
- * without this union being found and widened by hand — and `link-wiring.ts`'s `setLinkTo` takes `Pin['origin']`
- * less `InstrLeg` rather than spelling it a second time, so a pin from an instruction leg cannot be made without its
- * `pc`.
+ * `origin` IS THE SOURCE VIEW OR A KIND OF VIEW, AND IS TYPED FROM `ViewKind` RATHER THAN SPELLED OUT, so a new kind
+ * can pin without this union being found and widened by hand — and `link-wiring.ts`'s `setLinkTo` takes
+ * `Pin['origin']` less `InstrLeg` rather than spelling it a second time, so a pin from an instruction view cannot be
+ * made without its `pc`. **A KIND, NOT A LEG**: an `llvm` view's pin is its own, though the view binds the rxm leg.
  *
- * `pc` IS THE INSTRUCTION A CLICK ON AN INSTRUCTION LEG'S ROW NAMED. `pinAtInstr` is the only code that writes it.
+ * `pc` IS THE INSTRUCTION A CLICK ON AN INSTRUCTION VIEW'S ROW NAMED. `pinAtInstr` is the only code that writes it.
  */
-export type Pin = { node: number; origin: 'source' | Leg; pc?: number }
+export type Pin = { node: number; origin: 'source' | ViewKind; pc?: number }
 
-/** The legs whose rows are rxm instructions or name one, so whose pins carry its pc. */
-export type InstrLeg = Extract<Leg, 'rxm' | 'clif' | 'asm'>
+/** The kinds of view whose rows are rxm instructions or name one, so whose pins carry its pc. */
+export type InstrLeg = Extract<ViewKind, 'rxm' | 'clif' | 'asm' | 'llvm'>
 
 /**
  * The pin a click on instruction `pc` makes, or `null` for an instruction with no owner: one `defunc` minted, or a

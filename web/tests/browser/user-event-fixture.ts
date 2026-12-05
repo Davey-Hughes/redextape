@@ -109,7 +109,7 @@ export const userPickWorkspace = async (sel: string): Promise<void> => {
 
 /**
  * Split `leaf` through its `⋯` menu with the pointer: `dir` is the direction, and `pick` the pair, `'same'` (another
- * view of this), `'source'`, or a `bindingKey(leg, session)`. It answers the id of the view the split made, or `null`
+ * view of this), `'source'`, or a `bindingKey(kind, session)`. It answers the id of the view the split made, or `null`
  * where it made none, a split refused.
  *
  * **IT THROWS WHERE THE MENU OFFERS NO `pick`, NAMING THE PAIRS IT OFFERS**: a click on an item that is not there is

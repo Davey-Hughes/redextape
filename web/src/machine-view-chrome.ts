@@ -1,7 +1,6 @@
 import type { Dir } from './layout'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
-import type { Leg } from './protocol'
-import type { Binding, PaneOption } from './sessions'
+import type { PaneOption, ViewBinding } from './sessions'
 import { stepControls } from './step-controls'
 import { type ViewHeader, type ViewMenu, viewHeader, viewMenu } from './view-header'
 
@@ -52,10 +51,10 @@ export abstract class MachineViewChrome {
   /**
    * Offer `options` in the pane selector and show `current` as the pair in force. Same shape and same
    * contract as `LambdaPane.setBindings`; that method's doc carries the argument for pushing the list
-   * in rather than letting a pane hold a registry, and the argument for `Binding<Leg>` rather than
+   * in rather than letting a pane hold a registry, and the argument for a `ViewBinding` rather than
    * `Binding<'tm'>`, and neither is repeated here.
    */
-  setBindings(options: PaneOption[], current: Binding<Leg>): void {
+  setBindings(options: PaneOption[], current: ViewBinding): void {
     this.header.setBindings(options, current)
   }
 

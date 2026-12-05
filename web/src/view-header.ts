@@ -1,30 +1,32 @@
 import { handOff, nearest } from './focus-handoff'
 import { type IconName, icon } from './icons'
 import { type Dir, MOVE_DIRECTIONS, type MoveDirection } from './layout'
-import { LEG_NAME } from './legs'
 import type { PaneChoice, SplitChoices } from './pane-chrome'
-import type { Leg } from './protocol'
+import { VIEW_NAME, type ViewKind } from './panes'
 import type { SessionId } from './session-client'
-import type { Binding, PaneOption } from './sessions'
+import type { PaneOption, ViewBinding } from './sessions'
 
 /**
  * A VIEW'S HEADER — Plan 7 part 2 spec §7. Left to right: the title, which is the selector; the step controls; the
  * view's actions (`⋯`, `✕`).
  *
  * **THE TITLE IS THE SELECTOR.** It says what the view shows — `λ · program`, `TM · program` — and opening it is
- * how to show something else. A `shows` select listing `(leg, session)` pairs under optgroups would read as a
- * trivial choice while picking another leg rebuilds the whole view, with only an optgroup label saying so.
+ * how to show something else. A `shows` select listing `(kind, session)` pairs under optgroups would read as a
+ * trivial choice while picking another kind rebuilds the whole view, with only an optgroup label saying so.
  *
  * **THE `<h2>` IS THE TITLE'S CONTAINER.** A view is a section with a heading: the heading is what a
  * screen-reader user jumps between views by, and the title, which says what the view shows, is its text.
  *
  * **A PICK IS REPORTED, NOT PERFORMED.** `onPick` is `PaneEvents.rebind`, and `pane-host.ts` decides what a
- * pick across legs does (it rebuilds the view in place). This module knows nothing about the tree.
+ * pick across kinds does (it rebuilds the view in place). This module knows nothing about the tree.
  */
 
-/** How a pair reads everywhere a menu names one: `λ · program`, `rxm · program` — the leg as `LEG_NAME` says it. */
-export function pairLabel(o: { readonly leg: Leg; readonly label: string }): string {
-  return `${LEG_NAME[o.leg]} · ${o.label}`
+/**
+ * How a pair reads everywhere a menu names one: `λ · program`, `llvm · program` — the kind as `VIEW_NAME` says it.
+ * **THE KIND, NOT ITS LEG**: an `llvm` view draws the rxm leg, and named by its leg it would read `rxm · program`.
+ */
+export function pairLabel(o: { readonly kind: ViewKind; readonly label: string }): string {
+  return `${VIEW_NAME[o.kind]} · ${o.label}`
 }
 
 /**
@@ -33,11 +35,12 @@ export function pairLabel(o: { readonly leg: Leg; readonly label: string }): str
  *
  * **`:`, NOT `\x00`, BECAUSE THIS KEY IS MATCHED BY A CSS SELECTOR.**
  * CSS replaces U+0000 with U+FFFD when it parses a selector (and `CSS.escape` does the same), so
- * `button[data-binding="lambda\x00source"]` can never match the attribute it names. A leg never
- * contains `:` and comes first, so the first `:` splits the key exactly whatever the session id holds.
+ * `button[data-binding="lambda\x00source"]` can never match the attribute it names. A kind never
+ * contains `:` and comes first, so the first `:` splits the key exactly whatever the session id holds. **KEYED BY
+ * THE KIND**, for `pairLabel`'s reason: an rxm and an `llvm` pair of one session are two items.
  */
-export function bindingKey(leg: Leg, session: SessionId): string {
-  return `${leg}:${session}`
+export function bindingKey(kind: ViewKind, session: SessionId): string {
+  return `${kind}:${session}`
 }
 
 export type ViewHeader = {
@@ -47,7 +50,7 @@ export type ViewHeader = {
   /** Where the view's actions mount: its own first, then `⋯` and `✕` — the umbrella's header order. */
   readonly actions: HTMLElement
   /** The pairs on offer and the one in force. On the per-frame path: a repeat call changes nothing. */
-  setBindings(options: readonly PaneOption[], current: Binding<Leg>): void
+  setBindings(options: readonly PaneOption[], current: ViewBinding): void
   /**
    * Whether the step slot is in the header at all — spec §8's `steps` switch.
    *
@@ -78,7 +81,7 @@ function frame(): { el: HTMLElement; heading: HTMLElement; steps: HTMLElement; a
   return { el, heading, steps, actions }
 }
 
-export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
+export function viewHeader(onPick: (choice: ViewBinding) => void): ViewHeader {
   const { el, heading, steps, actions } = frame()
 
   const menu = document.createElement('div')
@@ -107,7 +110,7 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
   plain.className = 'view-title'
 
   let options: readonly PaneOption[] = []
-  let current: Binding<Leg> | null = null
+  let current: ViewBinding | null = null
   let rendered = ''
   let stepsShown = true
 
@@ -122,11 +125,12 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
       const b = document.createElement('button')
       b.type = 'button'
       b.textContent = pairLabel(o)
-      b.dataset.binding = bindingKey(o.leg, o.id)
-      if (current !== null && o.leg === current.leg && o.id === current.session) b.setAttribute('aria-current', 'true')
+      b.dataset.binding = bindingKey(o.kind, o.id)
+      if (current !== null && o.kind === current.kind && o.id === current.session)
+        b.setAttribute('aria-current', 'true')
       b.addEventListener('click', () => {
         menu.hidePopover()
-        onPick({ leg: o.leg, session: o.id })
+        onPick({ kind: o.kind, session: o.id })
       })
       return b
     })
@@ -142,10 +146,10 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
    * `heading.replaceChildren(control, …)` would remove every child and re-insert it — including the title button,
    * the same element, unchanged. **Removing the focused element from the document resets focus to `<body>`, and
    * putting it back does not bring the focus with it.** So every repaint would blur a focused title: on the
-   * same-leg pick the title itself had just performed (the one rebind arm with no `focusPane` behind it, because
+   * same-kind pick the title itself had just performed (the one rebind arm with no `focusPane` behind it, because
    * the view stays exactly where it was).
    *
-   * Spec §11 is categorical about it, and `pane-host.ts`'s same-leg arm relies on this function to keep
+   * Spec §11 is categorical about it, and `pane-host.ts`'s same-kind arm relies on this function to keep
    * the promise. `view-title.test.ts`'s "keeps the focus on the title it was picked from" holds it.
    *
    * **THE MENU IS LEFT ALONE UNLESS IT HAS TO MOVE**, for the same reason one step out: a popover taken
@@ -153,7 +157,8 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
    * mid-choice — which the rendered-key guard only prevents for exact repeats.
    */
   const paint = (): void => {
-    const mine = current === null ? undefined : options.find((o) => o.leg === current?.leg && o.id === current.session)
+    const mine =
+      current === null ? undefined : options.find((o) => o.kind === current?.kind && o.id === current.session)
     const text = mine === undefined ? '' : pairLabel(mine)
     const control = options.length < 2 ? plain : button
     // THE FULL TITLE IN A `title` TOO, for the pointer user whose narrow view cuts it with an ellipsis (`style.css`'s
@@ -161,7 +166,7 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
     if (control === button) {
       buttonText.textContent = text
       buttonText.title = text
-      if (current !== null) button.dataset.binding = bindingKey(current.leg, current.session)
+      if (current !== null) button.dataset.binding = bindingKey(current.kind, current.session)
     } else {
       plain.textContent = text
       plain.title = text
@@ -180,10 +185,10 @@ export function viewHeader(onPick: (choice: Binding<Leg>) => void): ViewHeader {
     el,
     steps,
     actions,
-    setBindings(next: readonly PaneOption[], now: Binding<Leg>): void {
+    setBindings(next: readonly PaneOption[], now: ViewBinding): void {
       // THE RENDERED KEY: a repeat call on the per-frame path is free, and an open menu is not torn out from under
       // a reader mid-choice.
-      const key = `${next.map((o) => `${bindingKey(o.leg, o.id)}\x00${o.label}`).join('\x01')}\x02${bindingKey(now.leg, now.session)}`
+      const key = `${next.map((o) => `${bindingKey(o.kind, o.id)}\x00${o.label}`).join('\x01')}\x02${bindingKey(now.kind, now.session)}`
       if (key === rendered) return
       rendered = key
       options = next
@@ -508,16 +513,16 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
           })
           built.push(p)
         }
-        const mine = options.find((o) => o.leg === current?.leg && o.id === current?.session)
+        const mine = options.find((o) => o.kind === current?.kind && o.id === current?.session)
         if (mine !== undefined)
-          add('another view of this', { kind: mine.leg, session: mine.id }, (p) => {
+          add('another view of this', { kind: mine.kind, session: mine.id }, (p) => {
             p.dataset.same = ''
-            p.dataset.binding = bindingKey(mine.leg, mine.id)
+            p.dataset.binding = bindingKey(mine.kind, mine.id)
           })
         for (const o of options) {
           if (o === mine) continue
-          add(pairLabel(o), { kind: o.leg, session: o.id }, (p) => {
-            p.dataset.binding = bindingKey(o.leg, o.id)
+          add(pairLabel(o), { kind: o.kind, session: o.id }, (p) => {
+            p.dataset.binding = bindingKey(o.kind, o.id)
           })
         }
         if (sourceAvailable)

@@ -292,3 +292,30 @@ px.*
 which moves the bands below 480 px to wider windows and puts 414 px, vitest's default window, inside Explorer's first
 band in Chromium and Firefox; the test holds the header's end at 440 px instead, past that band with the logo shown or
 hidden.*
+
+## The places with a seventh toggle, `llvm`
+
+*The rule is unchanged. The llvm view adds a seventh `views` toggle, after asm, to the row the run shares, so the run is
+narrower at every width and each place below holds from a wider window than in the table above.*
+
+*Measured in Chromium, in Instrument, with the wordmark's logo shown at every width, at window widths from 320 to 1700
+px, 1 px apart in Explorer and 2 px apart in Debugger and on the Stage, and from 1700 to 1960 px 4 px apart, 800 px
+tall. The example's notice is 270 px wide and the storage sentence 556 px. A notice fits the run where it is no wider
+than the run less the gap the run gives back, 13 px here, as the rule says; each width a notice fits from was read again
+1 px apart, from 1 px above it to 2 px below, in every preset:*
+
+| | Explorer | Debugger | Stage |
+|---|---|---|---|
+| The header is one row from | 1016 px | 1028 px | 998 px |
+| The example's notice fits the run from | 1299 px | 1310 px | 1280 px |
+| The storage sentence fits the run from | 1585 px | 1596 px | 1566 px |
+| `share` begins a row of its own (the bands) | 352–419 px, 647–719 px | 364–430 px, 658–730 px | 334–400 px, 642–700 px |
+
+*At 1280 px in Explorer the run is 264.27 px wide, 251.27 px less its gap, narrower than the example's notice, so the
+notice ends at the header's end over `share` and the controls after it, where the note of 2026-12-04 had it in the run;
+the user accepted that place on 2026-12-05, after these figures, and no layout value changes for it. In Explorer at 1280
+px the header is one row in Instrument, Terminal and Paper, each style with its own gap; measured 1 px apart from 1400
+px down, Terminal's is one row from 1028 px and Paper's from 975 px. `notice-float.test.ts` holds the example's notice
+in the run at 1320, 1600 and 1920 px; at the header's end at 1100 and 440 px; and in the bands at 375 and 660 px in
+Explorer and 350 px on the Stage. It holds the storage sentence in Debugger's second band at 694 px, and its press on
+the right end of `examples ▾` at 1030 px, where the header is one row and the run is narrower than the undo.*

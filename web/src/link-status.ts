@@ -92,8 +92,12 @@ export function linkStatus(s: LinkStatus): string {
   const parts: string[] = []
   // REPORTED FIRST, AHEAD OF ANY ABSENCE BELOW — coincidence is live, present-tense news ("the run just reached what
   // you pinned"), not a reason something is missing, and it is the state 5c exists to surface.
+  // **RXM'S CLAUSE SPEAKS FOR THE LLVM VIEW**, whose `here` is `null` (`LINKED`'s llvm entry): said once while the
+  // focus of either view is on the pin, since both draw the one rxm run.
   for (const leg of LINKED_LEGS) {
-    if (s.legs[leg].here) parts.push(LINKED[leg].here)
+    const here = LINKED[leg].here
+    const heard = s.legs[leg].here || (leg === 'rxm' && s.legs.llvm.here)
+    if (here !== null && heard) parts.push(here)
   }
   // ONE ABSENCE CLAUSE FOR THE TWO LOWERINGS, NOT TWO SIDE BY SIDE. A construct the rxm lowering bills nothing to —
   // a transparent `let`, a `Lambda` — bills nothing to the machine built from it either, so two clauses would say

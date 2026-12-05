@@ -57,7 +57,7 @@ export const SOURCE_LEAF: LeafId = 'source'
 
 /**
  * The kinds, in the order a combination's key spells them and a default arrangement places them: source, λ, rxm, TM
- * (the view layouts spec §4.1), then CLIF — the order the views have on the page.
+ * (the view layouts spec §4.1), then CLIF, asm and llvm — the order the views have on the page.
  *
  * **KEYED BY `PaneKind` AND THEN LISTED**: a kind left out is a type error here, and the keys are the list.
  *
@@ -71,12 +71,13 @@ export const KIND_ORDER: readonly PaneKind[] = Object.keys({
   tm: 0,
   clif: 0,
   asm: 0,
+  llvm: 0,
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**
- * The kinds in the order the header's `views` toggles have them: source, λ, TM, rxm (the user's decision), then CLIF.
- * The toggle keys `1` to `N`, the cycle and the sentence the live region reads follow it, so what is said and pressed
- * runs left to right across the header.
+ * The kinds in the order the header's `views` toggles have them: source, λ, TM, rxm (the user's decision), then CLIF,
+ * asm and llvm. The toggle keys `1` to `N`, the cycle and the sentence the live region reads follow it, so what is
+ * said and pressed runs left to right across the header.
  *
  * **KEYED BY `PaneKind` AND THEN LISTED, AS `KIND_ORDER` IS**: a kind left out is a type error here, and the keys are
  * the list. Only the order is this list's own, and `tests/node/arrangements.test.ts` asserts it.
@@ -88,6 +89,7 @@ export const HEADER_ORDER: readonly PaneKind[] = Object.keys({
   rxm: 0,
   clif: 0,
   asm: 0,
+  llvm: 0,
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**
@@ -105,6 +107,7 @@ export const KIND_WORD: Readonly<Record<PaneKind, string>> = {
   tm: 'TM',
   clif: 'clif',
   asm: 'asm',
+  llvm: 'llvm',
 }
 
 /** Whether the views area is wider than it is tall (`wide`) or taller than it is wide (`tall`) — spec §4.4. */
@@ -118,6 +121,7 @@ const DEFAULT_LEAF: Readonly<Record<PaneKind, LeafId>> = {
   tm: 'tm-0',
   clif: 'clif-0',
   asm: 'asm-0',
+  llvm: 'llvm-0',
 }
 
 /**
@@ -305,7 +309,7 @@ export function splitLeaf(root: LayoutNode, id: LeafId, dir: Dir, newId: LeafId,
 /**
  * Replace the kind of the leaf `id`, keeping its place, its siblings and every size.
  *
- * THIS IS WHAT MAKES A LEG CHANGE DIFFERENT FROM CLOSE-THEN-CREATE, and it is the whole of decision 1:
+ * THIS IS WHAT MAKES A KIND CHANGE DIFFERENT FROM CLOSE-THEN-CREATE, and it is the whole of decision 1:
  * a pane that changes what it shows stays exactly where the user put it and exactly the size they made
  * it, which a close followed by a split cannot promise.
  *

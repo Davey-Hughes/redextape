@@ -52,6 +52,7 @@ describe('armed', () => {
     expect(step(true, key('4')).action).toEqual({ kind: 'toggle', pane: 'rxm' })
     expect(step(true, key('5')).action).toEqual({ kind: 'toggle', pane: 'clif' })
     expect(step(true, key('6')).action).toEqual({ kind: 'toggle', pane: 'asm' })
+    expect(step(true, key('7')).action).toEqual({ kind: 'toggle', pane: 'llvm' })
   })
 
   it('moves the focused view on h j k l and on the arrows: left, down, up, right', () => {
@@ -243,8 +244,8 @@ describe('the hint', () => {
   it('is said as one sentence that names each key with what it does', () => {
     expect(HINT_SENTENCE).toBe(
       'view keys: ] the next layout, [ the previous layout, 1 show or hide source, 2 show or hide λ, ' +
-        '3 show or hide TM, 4 show or hide rxm, 5 show or hide clif, 6 show or hide asm, h or ← move view left, ' +
-        'j or ↓ move view down, k or ↑ move view up, l or → move view right, Esc or Ctrl+. leave',
+        '3 show or hide TM, 4 show or hide rxm, 5 show or hide clif, 6 show or hide asm, 7 show or hide llvm, ' +
+        'h or ← move view left, j or ↓ move view down, k or ↑ move view up, l or → move view right, Esc or Ctrl+. leave',
     )
     // AND THOSE WORDS ARE THE TABLE'S, NOT A SECOND COPY OF THEM: each row's key and what it does, in its order.
     const said = HINT_SENTENCE.replace(/^view keys: /, '').split(', ')

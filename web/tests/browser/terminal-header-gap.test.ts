@@ -4,10 +4,10 @@ import { STYLE_IDS } from '../../src/skin'
 import { chooseStyle, mountAt, rem } from './harness'
 
 /**
- * TERMINAL'S AND PAPER'S HEADERS SIT CLOSER OVER 30rem, TERMINAL'S UP TO 85rem — `style.css`'s rules beside `.bar`'s.
- * At `.bar`'s gap the `views` toggles would take Terminal's header past a 1280 px window (the view-layouts design's
- * §6.1, `docs/superpowers/specs/2026-10-11-view-layouts-design.md`), and Paper's where its face is DejaVu Sans. At
- * 30rem and narrower the phone's rule gives every style the same gap.
+ * TERMINAL'S AND PAPER'S HEADERS SIT CLOSER OVER 30rem, TERMINAL'S UP TO 85rem — `style.css`'s rules beside `.bar`'s,
+ * for faces of a width the app cannot know (the view-layouts design's §6.1,
+ * `docs/superpowers/specs/2026-10-11-view-layouts-design.md`). At 30rem and narrower the phone's rule gives every style
+ * the same gap.
  *
  * **WHAT IS HELD IS THE GAP, AND NOT THE ROW IT BUYS.** Both draw the header in the machine's faces, which differ from
  * one machine to the next, so the row is held by `clif-header.test.ts` against the header without the CLIF toggle,

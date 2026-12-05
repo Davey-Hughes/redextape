@@ -75,6 +75,34 @@ export function llvmRows(ir: LlvmListing): LlvmRows {
   }
 }
 
+/**
+ * What the listing draws at a frame: `next`, the item that reads *runs next*, `follow` to `last`, the block kept in
+ * view, and `current`, the items marked current.
+ */
+export type LlvmMarks = {
+  readonly next: number | null
+  readonly follow: number | null
+  readonly last: number | null
+  readonly current: readonly number[]
+}
+
+/**
+ * The marks at a frame whose instruction about to run is `next` and whose last is `pc` (`RxmState`'s). Mid-run,
+ * `next`'s `i<pc>` item reads *runs next*, every item of its pc is current, its `cont` items too, and its `i<pc>` block
+ * is kept in view. **ONCE THE RUN HAS ENDED `next` IS `null`**: nothing is marked, and `pc`'s block, where it stopped,
+ * is kept in view, as the rxm listing follows `pc` unmarked. A pc with no line follows nothing.
+ */
+export function llvmMarks(rows: LlvmRows, next: number | null, pc: number): LlvmMarks {
+  const block = rows.followOf(next ?? pc)
+  const follow = block?.first ?? null
+  return {
+    next: next === null ? null : follow,
+    follow,
+    last: block?.last ?? null,
+    current: next === null ? [] : rows.ordinalsOfPc(next),
+  }
+}
+
 /** The view's own copy: what it says while it has no lines. */
 export const LLVM_COPY = {
   loading: 'Loading llvm…',
