@@ -7,7 +7,7 @@ use crate::analysis::push_span;
 use crate::core::BinOp;
 use crate::tm::comments::{AnchoredComment, CommentWriter, RxmAnchor};
 use crate::tm::rxm_syntax::RxmDocument;
-use crate::trace::{RxmCursor, RxmStatus};
+use crate::trace::{RxmCursor, RxmStatus, WordTag};
 use crate::ty::Ty;
 use crate::value::{Functions, Value};
 use std::collections::HashMap;
@@ -312,8 +312,8 @@ pub fn print_rxm_mapped(prog: &Program) -> (String, crate::analysis::Classified)
 /// simply a listing whose answer cannot be named. `parse_rxm` drops it, `parse_rxm_full` returns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RxmHeader {
-    /// The type of the program's result value, read from `Reg::Rr`. Only `Nat`/`Bool`/`Unit`/`List<T>`
-    /// are admissible — `ty::parse_ty` yields nothing else, so the reader gets that restriction for
+    /// The type of the program's result value, read from `Reg::Rr`. No `Var`, and nothing nested past
+    /// `MAX_TY_DEPTH` — `ty::parse_ty` yields nothing else, so the reader gets that restriction for
     /// free, and a writer builds one through `for_type`, which never constructs one that violates it.
     pub result: Ty,
 }
@@ -326,8 +326,8 @@ impl RxmHeader {
     /// against cannot disagree about which programs get one.
     ///
     /// **A FREE TYPE VARIABLE IS WRITTEN AS `Nat`** (`ty::ground` says why that reads the same value), so
-    /// `[]`, `[[]]` and `head([])` are headered. **A TYPE THAT HOLDS A FUNCTION GETS NONE**: `parse_ty`
-    /// reads no function type, so `ty::is_decodable` refuses it. Neither does a list nested past `MAX_TY_DEPTH`.
+    /// `[]`, `[[]]` and `head([])` are headered, and a function too, `|x| x` as `(Nat) -> Nat`. **A TYPE
+    /// NESTED PAST `MAX_TY_DEPTH` GETS NONE**: `parse_ty` refuses it, so `ty::is_decodable_ground` does too.
     /// `ty::is_decodable_ground` is asked of `result` — the GROUND type this header actually names, already
     /// computed on the line above — rather than `ty::is_decodable`, which would ground it a second time for
     /// nothing; the two share the one round-trip check (`ty::is_decodable_ground`'s own doc), so the header
@@ -379,7 +379,7 @@ fn print_rxm_with_inner(
         cw.own_line(&mut out, &mut spans, RxmAnchor::Result, "");
         push_span(&mut out, &mut spans, "result", C::Keyword);
         out.push(' ');
-        push_span(&mut out, &mut spans, &crate::ty::show(&h.result), C::Ident);
+        crate::ty::show_mapped(&mut out, &mut spans, &h.result);
         cw.trailing(&mut out, &mut spans, RxmAnchor::Result);
         out.push('\n');
         out.push('\n');
@@ -683,8 +683,8 @@ fn decode_word_memo(
 
 /// A function word as the opaque `Value::Function`, the leaf both decoders share. A function lowers to
 /// a heap cell holding its tag and its captured environment, so the word must point at a cell; what is
-/// in the cell is not read, because the tag numbering is the compiler's own and no other backend could
-/// report it. One unit of `budget` for the one node it constructs, as every leaf spends.
+/// in the cell is not read here (`decode_closure` reads a file's), because the tag numbering is the
+/// compiler's own and no other backend could report it. One unit of `budget` for the node it constructs.
 fn decode_function(word: u64, heap: &[(u64, u64)], budget: &mut usize) -> Result<Value, DecodeFailure> {
     let Some(idx) = word.checked_sub(1).and_then(|i| usize::try_from(i).ok()) else {
         return Err(DecodeFailure::Mismatch);
@@ -693,6 +693,57 @@ fn decode_function(word: u64, heap: &[(u64, u64)], budget: &mut usize) -> Result
         return Err(DecodeFailure::Mismatch);
     }
     spend(budget)?;
+    Ok(Value::Function)
+}
+
+/// A function word in a FILE's result, read as `decode_function` reads one once it is laid out as a
+/// compiled closure: `cons(tag, env)`, `env` a nil-ended spine of captured values inside the heap. A
+/// cycle or a tail outside the heap is the file's `Mismatch`; one unit of `budget` per env step, and a
+/// walk stops at a cell in `walked` (see `Memo`). With `cx.tags`, which only an rxm run keeps (a tape
+/// holds bare words), the word must also be made by `cons`, the cell's tag by `li` or arithmetic, and
+/// every tail by `nil` or `cons`. Neither the tag nor a captured value is read, so a list of values,
+/// laid out alike, passes.
+fn decode_closure(
+    word: u64,
+    tag: Option<WordTag>,
+    cx: DecodeCx<'_>,
+    walked: &mut HashSet<u64>,
+    budget: &mut usize,
+) -> Result<Value, DecodeFailure> {
+    let cell = |w: u64| {
+        let i = usize::try_from(w.checked_sub(1)?).ok()?;
+        Some((i, cx.heap.get(i)?.1))
+    };
+    let tags_of = |i: usize| cx.tags.map(|t| t.get(i).copied().unwrap_or_default());
+    let Some((at, mut w)) = cell(word) else { return Err(DecodeFailure::Mismatch) };
+    if tags_of(at).is_some_and(|made| tag != Some(WordTag::List) || made != (WordTag::Value, WordTag::List)) {
+        return Err(DecodeFailure::Mismatch);
+    }
+    // The env spine's walk is `Ty::List`'s PASS 1: exhaustion is recorded and the walk goes on, so a
+    // cycle is still found and wins its `Mismatch`. A cell in `walked` reaches nil, so stopping at one
+    // is stopping at nil; this walk's cells join `walked` only once it has, so a cycle never stops at itself.
+    let (mut steps, mut exhausted, mut fresh) = (0, false, Vec::new());
+    while w != 0 && !walked.contains(&w) {
+        if steps > cx.heap.len() {
+            return Err(DecodeFailure::Mismatch);
+        }
+        let Some((i, tail)) = cell(w) else { return Err(DecodeFailure::Mismatch) };
+        if tags_of(i).is_some_and(|(_, made)| made != WordTag::List) {
+            return Err(DecodeFailure::Mismatch);
+        }
+        if !exhausted && spend(budget).is_err() {
+            exhausted = true;
+        }
+        steps += 1;
+        fresh.push(w);
+        w = tail;
+    }
+    if exhausted {
+        return Err(DecodeFailure::BudgetExhausted);
+    }
+    spend(budget)?;
+    walked.insert(word);
+    walked.extend(fresh);
     Ok(Value::Function)
 }
 
@@ -755,8 +806,8 @@ pub(crate) const MAX_DECODE_NODES: usize = 4 * DEFAULT_CAPS.heap as usize;
 /// **Mismatch is a claim about the DATA, never about the budget — and vice versa.** `Ty::Nat` and
 /// `Ty::Unit` never mismatch (any word is a valid `Nat`; `Unit` ignores the word entirely), so every
 /// failure they can produce is `BudgetExhausted`. Every OTHER failure arm — an out-of-range `Bool` word, an
-/// unrepresentable or out-of-bounds heap pointer (a function's too), a chain that never reaches nil (a cyclic heap),
-/// a `Fun` outside an `_opaque` decode, a `Var` — is `Mismatch`, and none touch `budget` at all before returning.
+/// unrepresentable or out-of-bounds heap pointer (a function's too), a chain that never reaches nil (a cyclic heap or
+/// env), a closure check failing, a `Fun` a refusing decode meets, a `Var` — is `Mismatch`, none touching `budget`.
 ///
 /// **Tagged at the point of detection, not inferred from `budget` afterward.** Returning
 /// `Option<Value>` from `decode_word_ty` and having the caller read `budget` after a `None` —
@@ -770,9 +821,10 @@ pub(crate) const MAX_DECODE_NODES: usize = 4 * DEFAULT_CAPS.heap as usize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeFailure {
     /// The word/heap does not have the shape `ty` claims — a header (or a `result` directive) that
-    /// lies about what the run actually produced. The FILE's fault. A function word that points at no
-    /// heap cell is one too, but a function is read only from the tool's own runs, by an `_opaque`
-    /// decode or under a function witness, where it would be a lowering defect.
+    /// lies about what the run actually produced. The FILE's fault. `redextape run` reads a file's
+    /// result through a `_file_reason` decode, where a function word `decode_closure` refuses is the
+    /// file's lie. Read from the tool's own runs, by an `_opaque` decode or under a function witness,
+    /// a word that addresses no heap cell would be a lowering defect.
     Mismatch,
     /// `MAX_DECODE_NODES` ran out on an otherwise well-formed decode — the declared type may be
     /// entirely truthful; the decoder simply built more `Value` nodes than the budget allows (nested
@@ -815,12 +867,32 @@ pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, Deco
 /// `decode_rxm_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
 /// than refusing it — the form every backend reports a function in, so an rxm result can be compared
 /// with the λ leg's and the reference's. A separate entry point rather than a change to
-/// `decode_rxm_ty`, which as `decode_rxm_ty_reason` decodes an `.rxm` file by its header, and a header names no
-/// function type: there a function position is the file's fault.
+/// `decode_rxm_ty`, which keeps refusing one, as `tests/function_results.rs` pins.
+/// A function word need only address a cell: the tool's own runs lay every closure out right.
 #[must_use]
 pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
     let mut budget = MAX_DECODE_NODES;
     decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Opaque, &mut budget).ok()
+}
+
+/// What `redextape run` decodes a `.rxm` file's result with: a halted run's `rr` and heap, each word
+/// with the tag the run gave it (`trace::RxmCursor`'s `rr_tag` and `heap_tags`). A function prints as
+/// `<fn>` once `decode_closure` finds it laid out, and made, as a compiled closure is; a header that
+/// lies is still told apart from this tool's budget running out.
+///
+/// # Errors
+///
+/// As `decode_rxm_ty_reason`; a function word `decode_closure` refuses is `DecodeFailure::Mismatch`.
+pub fn decode_rxm_ty_file_reason(
+    result: u64,
+    result_tag: WordTag,
+    heap: &[(u64, u64)],
+    heap_tags: &[(WordTag, WordTag)],
+    ty: &Ty,
+) -> Result<Value, DecodeFailure> {
+    let cx = DecodeCx { heap, fns: Functions::Closure, tags: Some(heap_tags) };
+    let mut budget = MAX_DECODE_NODES;
+    decode_word_ty_at(result, Some(result_tag), cx, ty, 0, &mut Memo::default(), &mut budget)
 }
 
 /// Memo for the type-directed decode, keyed `(heap pointer, depth)`.
@@ -839,6 +911,27 @@ pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
 /// nothing else inserts — so the table can hold at most one entry per budget unit spent, roughly
 /// 20,000,000 entries at the current constant, on the order of a gigabyte.
 type TyMemo = HashMap<(u64, usize), Value>;
+
+/// What one type-directed decode remembers: the lists it built, and in `walked` every cell
+/// `decode_closure` has followed to nil. A program builds a closure once and may hold it in a list any
+/// number of times, so walking its env at every occurrence would cost occurrences times env length,
+/// and a list that fits the budget when read `Opaque` could run out of it under `Closure`. With
+/// `walked`, each cell is walked once per decode, and each entry was paid for by its env step or its
+/// function node, so the set cannot outgrow the budget.
+#[derive(Default)]
+struct Memo {
+    lists: TyMemo,
+    walked: HashSet<u64>,
+}
+
+/// What a type-directed decode holds fixed from its root down: the heap, how a `Ty::Fun` reads, and,
+/// from an rxm run, the tags it gave each cell's head and tail (`trace::RxmCursor::heap_tags`).
+#[derive(Clone, Copy)]
+struct DecodeCx<'a> {
+    heap: &'a [(u64, u64)],
+    fns: Functions,
+    tags: Option<&'a [(WordTag, WordTag)]>,
+}
 
 /// Type-directed decode of one word. `pub(crate)` because `tm::decode::decode_tape_ty_reason`
 /// decodes the same `(word, heap)` pair off a set of TAPES and must not carry a second copy of THIS
@@ -909,21 +1002,22 @@ pub(crate) fn decode_word_ty(
     fns: Functions,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
-    let mut memo = TyMemo::new();
-    decode_word_ty_at(word, heap, ty, fns, 0, &mut memo, budget)
+    let mut memo = Memo::default();
+    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, ty, 0, &mut memo, budget)
 }
 
 /// `decode_word_ty`'s recursion, carrying the depth (which names the type — see `TyMemo`) and the
 /// memo. Split out so the public path seeds one memo per decode and every recursive call shares it.
-/// `fns` says whether a `Ty::Fun` reads as `Value::Function` or as a `Mismatch`; it is fixed for the
-/// whole decode, so the memo's `(pointer, depth)` key still names one answer.
+/// `cx` is fixed for the whole decode, and `tag` (`word`'s, when `cx` has tags) is read only at a
+/// `Ty::Fun`, whose answer no memo holds (`Memo::walked` holds cells), so a `(pointer, depth)` key
+/// still names one answer.
 fn decode_word_ty_at(
     word: u64,
-    heap: &[(u64, u64)],
+    tag: Option<WordTag>,
+    cx: DecodeCx<'_>,
     ty: &Ty,
-    fns: Functions,
     depth: usize,
-    memo: &mut TyMemo,
+    memo: &mut Memo,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
     match ty {
@@ -955,7 +1049,7 @@ fn decode_word_ty_at(
             // bullet on `decode_word_ty`'s doc) that holds for a spine reached from ANY suffix, not only
             // its longest — the result is a DAG whose distinct-node count is exactly what the budget
             // measures.
-            if let Some(v) = memo.get(&(word, depth)) {
+            if let Some(v) = memo.lists.get(&(word, depth)) {
                 return Ok(v.clone());
             }
 
@@ -980,14 +1074,14 @@ fn decode_word_ty_at(
                 // Nil, or a pointer already proven finite and acyclic by a completed decode. The
                 // second exit is what keeps CONVERGENT chains linear: without it each spine that runs
                 // into a shared tail re-walks the whole tail before the memo can answer.
-                if w == 0 || memo.contains_key(&(w, depth)) {
+                if w == 0 || memo.lists.contains_key(&(w, depth)) {
                     break;
                 }
-                if steps > heap.len() {
+                if steps > cx.heap.len() {
                     return Err(DecodeFailure::Mismatch); // the chain never reached nil: a cyclic heap
                 }
                 let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
-                let Some(&(_, t)) = heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+                let Some(&(_, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
                 if !exhausted && spend(budget).is_err() {
                     exhausted = true; // remember, but keep walking — the cycle bound still must fire
                 }
@@ -1011,7 +1105,7 @@ fn decode_word_ty_at(
                     // spine that stops at a memo hit below builds no `Nil` of its own
                     break Value::Nil;
                 }
-                if let Some(v) = memo.get(&(w, depth)) {
+                if let Some(v) = memo.lists.get(&(w, depth)) {
                     break v.clone(); // the rest of this spine is already built
                 }
                 // These two checks are unreachable in practice: PASS 1 above walks this identical chain
@@ -1022,8 +1116,9 @@ fn decode_word_ty_at(
                 // PASS 1 already charged this step (see `MAX_DECODE_NODES`'s doc); charging it again
                 // would double-count.
                 let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
-                let Some(&(h, t)) = heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
-                cells.push((w, decode_word_ty_at(h, heap, elem, fns, depth + 1, memo, budget)?));
+                let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+                let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
+                cells.push((w, decode_word_ty_at(h, head_tag, cx, elem, depth + 1, memo, budget)?));
                 w = t;
             };
 
@@ -1035,14 +1130,18 @@ fn decode_word_ty_at(
                 // at `ptr`, so recording it here — rather than recording only the finished list once
                 // the loop ends — is what makes an aliased suffix a hit. `tails`'s m elements ARE the
                 // m suffixes of one spine, so the first element's decode answers all the others.
-                memo.insert((ptr, depth), out.clone());
+                memo.lists.insert((ptr, depth), out.clone());
             }
             Ok(out)
         }
-        Ty::Fun(..) if fns == Functions::Opaque => decode_function(word, heap, budget),
+        Ty::Fun(..) => match cx.fns {
+            Functions::Opaque => decode_function(word, cx.heap, budget),
+            Functions::Closure => decode_closure(word, tag, cx, &mut memo.walked, budget),
+            Functions::Refuse => Err(DecodeFailure::Mismatch),
+        },
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the word
         // against.
-        Ty::Fun(..) | Ty::Var(_) => Err(DecodeFailure::Mismatch),
+        Ty::Var(_) => Err(DecodeFailure::Mismatch),
     }
 }
 
@@ -1128,8 +1227,99 @@ mod tests {
         }
     }
 
+    /// The decode `run` reads a `.rxm` file's result with: a closure's word is the opaque function, and
+    /// word 0 under a function type is the file's `Mismatch`. The plain `_reason` decode still refuses
+    /// the closure.
+    #[test]
+    fn the_file_decode_reads_a_closure_and_blames_the_file_for_word_zero() {
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let (heap, made) = ([(3, 0)], [(WordTag::Value, WordTag::List)]); // cons(tag 3, nil)
+        assert_eq!(decode_rxm_ty_file_reason(1, WordTag::List, &heap, &made, &fun), Ok(Value::Function));
+        let closure = RxmOutcome { result: 1, heap: heap.to_vec() };
+        assert_eq!(decode_rxm_ty_reason(&closure, &fun), Err(DecodeFailure::Mismatch));
+        assert_eq!(decode_rxm_ty_file_reason(0, WordTag::List, &heap, &made, &fun), Err(DecodeFailure::Mismatch));
+    }
+
+    /// The tags a `.rxm` file's run gave its words: a function word must be made by `cons`, its cell's
+    /// tag by `li` or arithmetic, and that cell's tail and every env cell's tail by `nil` or `cons`; a
+    /// captured value may be made by anything. In a list the word's tag is its cell's head tag.
+    #[test]
+    fn a_file_function_must_be_made_as_a_compiled_closure_is() {
+        use WordTag::{List as L, Value as V};
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let heap = [(7, 0), (0, 1)]; // an env cell (captured 7, nil), then a closure cell (tag 0, env)
+        let read = |word_tag, made: [(WordTag, WordTag); 2]| decode_rxm_ty_file_reason(2, word_tag, &heap, &made, &fun);
+        assert_eq!(read(L, [(V, L), (V, L)]), Ok(Value::Function));
+        assert_eq!(read(L, [(WordTag::Box, L), (V, L)]), Ok(Value::Function), "a captured value's tag is not read");
+        for (word_tag, made, what) in [
+            (V, [(V, L), (V, L)], "the word made by li"),
+            (L, [(V, L), (L, L)], "the closure's tag made by cons"),
+            (L, [(V, L), (V, V)], "the env pointer made by li"),
+            (L, [(V, V), (V, L)], "an env cell's tail made by li"),
+        ] {
+            assert_eq!(read(word_tag, made), Err(DecodeFailure::Mismatch), "{what}");
+        }
+        let list = Ty::List(Box::new(fun.clone()));
+        let heap = [(0, 0), (1, 0)]; // a closure (tag 0, nil), then the list cell holding it
+        let read = |head: WordTag| decode_rxm_ty_file_reason(2, L, &heap, &[(V, L), (head, L)], &list);
+        assert_eq!(read(L), Ok(Value::Cons(Rc::new(Value::Function), Rc::new(Value::Nil))));
+        assert_eq!(read(V), Err(DecodeFailure::Mismatch), "a head made by li where a function stands");
+    }
+
+    /// A closure held many times has its env walked once per decode, one unit per env step, while
+    /// every occurrence still spends its function node. `[a, a, b]`: `a` captured two values, and
+    /// `b`'s env is one more cell in front of `a`'s, so `b` walks only that cell.
+    #[test]
+    fn a_closure_env_is_walked_once_per_decode() {
+        // Env cells 1 = (5, nil) and 2 = (6, 1); a = 3 = (tag 0, 2); env cell 4 = (7, 2); b = 5 = (tag 1, 4);
+        // the list cells 6 = (a, 7), 7 = (a, 8), 8 = (b, nil).
+        let heap = [(5, 0), (6, 1), (0, 2), (7, 2), (1, 4), (3, 7), (3, 8), (5, 0)];
+        let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
+        let start = 100;
+        let mut budget = start;
+        decode_word_ty(6, &heap, &ty, Functions::Closure, &mut budget).expect("three closures");
+        // 3 spine steps, a's 2 env steps, b's 1, 3 function nodes, the nil and 3 cons nodes.
+        assert_eq!(start - budget, 13);
+    }
+
+    /// The heap a `while` loop builds when each pass conses a row of 100 copies of one closure that
+    /// captured ten values: a file `emit` writes and `run` must print. `rows` is the fewest at which
+    /// walking the env once per element would spend more than `MAX_DECODE_NODES`; walked once per
+    /// decode, it fits, through the tagged rxm decode and the tape one alike.
+    #[test]
+    #[ignore = "slow tier: over 1 s in a debug build; run via scripts/check-slow.sh"]
+    fn a_list_holding_one_closure_many_times_decodes_within_the_budget() {
+        use WordTag::{List as L, Value as V};
+        let (k, r) = (10_usize, 100_usize);
+        // Per row: r spine steps, r function nodes, r cons nodes, a nil, and the outer step and cons.
+        let rows = (MAX_DECODE_NODES - 1) / (r * (k + 3) + 3) + 1;
+        assert!(rows * (r * (k + 3) + 3) + 1 > MAX_DECODE_NODES, "walked per element, the env would not fit");
+        assert!(rows * (r * 3 + 3) + 1 + k <= MAX_DECODE_NODES, "walked once, it must fit");
+        let mut heap: Vec<(u64, u64)> = (1..=k as u64).map(|i| (i, i - 1)).collect(); // env cells
+        heap.push((0, k as u64)); // the closure, tag 0
+        let mut made = vec![(V, L); heap.len()];
+        let f = heap.len() as u64;
+        let mut outer = 0;
+        for _ in 0..rows {
+            let mut row = 0;
+            for _ in 0..r {
+                heap.push((f, row));
+                row = heap.len() as u64;
+            }
+            heap.push((row, outer));
+            outer = heap.len() as u64;
+        }
+        made.resize(heap.len(), (L, L));
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let ty = Ty::List(Box::new(Ty::List(Box::new(fun))));
+        decode_rxm_ty_file_reason(outer, L, &heap, &made, &ty).expect("the rxm file decode");
+        let mut budget = MAX_DECODE_NODES;
+        decode_word_ty(outer, &heap, &ty, Functions::Closure, &mut budget).expect("the tape decode");
+    }
+
     /// §6's invariant, which is what keeps the memo from outgrowing the budget: every memo entry is paid
-    /// for by exactly one budget unit. Checked on the sharing fixture, where hits actually happen.
+    /// for by exactly one budget unit. Checked on the sharing fixture, where hits actually happen, and on
+    /// `a_closure_env_is_walked_once_per_decode`'s `[a, a, b]`, where the env walk's do.
     #[test]
     fn every_memo_entry_is_paid_for_by_one_budget_unit() {
         // tails([1..m]) at a small m: inner cell i = (i, i+1); outer cell m+j = (j, next).
@@ -1141,15 +1331,23 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let start = 100_000_usize;
         let mut budget = start;
-        let mut memo = TyMemo::new();
-        decode_word_ty_at(m + 1, &heap, &ty, Functions::Refuse, 0, &mut memo, &mut budget).expect("tails decodes");
+        let mut memo = Memo::default();
+        let cx = DecodeCx { heap: &heap, fns: Functions::Refuse, tags: None };
+        decode_word_ty_at(m + 1, None, cx, &ty, 0, &mut memo, &mut budget).expect("tails decodes");
         let spent = start - budget;
         // Every insert accompanies exactly one `spend` in the cons-up loop, and nothing else inserts, so
         // entries can never exceed units spent. The linear-vs-quadratic claim is not asserted here,
         // because `m` is too small for the O(m^2) a no-memo run would cost to cross a linear threshold;
         // it belongs to `convergent_chains_walk_the_shared_tail_once` and its increasing-order case,
         // which use thresholds a quadratic run actually exceeds.
-        assert!(memo.len() <= spent, "memo {} entries against {spent} units spent", memo.len());
+        assert!(memo.lists.len() <= spent, "memo {} entries against {spent} units spent", memo.lists.len());
+        let heap = [(5, 0), (6, 1), (0, 2), (7, 2), (1, 4), (3, 7), (3, 8), (5, 0)];
+        let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
+        let (mut budget, mut memo) = (start, Memo::default());
+        let cx = DecodeCx { heap: &heap, fns: Functions::Closure, tags: None };
+        decode_word_ty_at(6, None, cx, &ty, 0, &mut memo, &mut budget).expect("three closures");
+        let (spent, entries) = (start - budget, memo.lists.len() + memo.walked.len());
+        assert!(entries <= spent, "memo {entries} entries against {spent} units spent");
     }
 
     /// CONVERGENT CHAINS — the case suffix memoization alone does not fix, and the reason PASS 1 needs a
@@ -2116,8 +2314,8 @@ mod tests {
         assert_eq!(headered.strip_prefix("result Bool\n\n"), Some(bare.as_str()));
     }
 
-    /// A value type is its own header; a free variable is written as `Nat`, under lists too; a type that holds
-    /// a function, or nests past `MAX_TY_DEPTH`, has none.
+    /// A type is its own header, a function's included; a free variable is written as `Nat`, under lists and
+    /// in a function too; a type that nests past `MAX_TY_DEPTH` has none.
     #[test]
     fn a_header_names_every_value_type_and_grounds_a_free_variable() {
         let list = |t: Ty| Ty::List(Box::new(t));
@@ -2128,11 +2326,15 @@ mod tests {
         assert_eq!(header(Ty::Var(0)), Some(Ty::Nat));
         assert_eq!(header(list(Ty::Var(1))), Some(list(Ty::Nat)));
         assert_eq!(header(list(list(Ty::Var(2)))), Some(list(list(Ty::Nat))));
-        assert_eq!(header(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))), None);
-        assert_eq!(header(list(Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Var(0))))), None);
+        let succ = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        assert_eq!(header(succ.clone()), Some(succ.clone()));
+        assert_eq!(header(list(Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Var(0))))), Some(list(succ)));
         let nested = |depth: usize| (0..depth).fold(Ty::Nat, |t, _| list(t));
         assert!(header(nested(crate::ty::MAX_TY_DEPTH)).is_some());
         assert_eq!(header(nested(crate::ty::MAX_TY_DEPTH + 1)), None);
+        let curried = |depth: usize| (0..depth).fold(Ty::Var(0), |t, _| Ty::Fun(vec![Ty::Nat], Box::new(t)));
+        assert!(header(curried(crate::ty::MAX_TY_DEPTH)).is_some());
+        assert_eq!(header(curried(crate::ty::MAX_TY_DEPTH + 1)), None);
     }
 
     #[test]
@@ -2154,5 +2356,42 @@ mod tests {
         }
         assert!(spans.iter().any(|(s, c)| *c == C::Keyword && &text[s.start..s.end] == "result"));
         assert!(spans.iter().any(|(s, c)| *c == C::Ident && &text[s.start..s.end] == "Nat"));
+    }
+
+    /// A function-typed `result` is classified a span per part, as the grammar parses it: each type name
+    /// `Ident`, each bracket, `,` and `->` `Punct`.
+    #[test]
+    fn a_function_typed_result_is_classified_a_span_per_part() {
+        use crate::analysis::TokenClass as C;
+        let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+        let prog = Program { code: vec![Instr::Halt], labels: Vec::new() };
+        let result = Ty::List(Box::new(fun(vec![fun(vec![Ty::Nat], Ty::Nat), Ty::Bool], fun(vec![], Ty::Unit))));
+        let (text, spans) = print_rxm_with_mapped(&prog, &RxmHeader { result });
+        assert!(text.starts_with("result List<((Nat) -> Nat, Bool) -> () -> Unit>\n"), "{text}");
+        let named: Vec<(&str, C)> = spans.iter().map(|(s, c)| (&text[s.start..s.end], *c)).collect();
+        assert_eq!(
+            &named[..19],
+            &[
+                ("result", C::Keyword),
+                ("List", C::Ident),
+                ("<", C::Punct),
+                ("(", C::Punct),
+                ("(", C::Punct),
+                ("Nat", C::Ident),
+                (")", C::Punct),
+                ("->", C::Punct),
+                ("Nat", C::Ident),
+                (",", C::Punct),
+                ("Bool", C::Ident),
+                (")", C::Punct),
+                ("->", C::Punct),
+                ("(", C::Punct),
+                (")", C::Punct),
+                ("->", C::Punct),
+                ("Unit", C::Ident),
+                (">", C::Punct),
+                ("halt", C::Mnemonic),
+            ]
+        );
     }
 }

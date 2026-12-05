@@ -39,7 +39,8 @@
 2. a capped run gets a sentence naming whose count it was;
 3. a reduced run must halt in an accept state, and the halting state is named when it does not;
 4. it decodes with `decode_reduced` (`crates/redextape-core/src/tm/reduced_file.rs:158`), which undoes the stages
-   and decodes a header with no reduction exactly as `decode_tape_ty_reason` does.
+   and decodes a header with no reduction exactly as `decode_tape_ty_reason` does (since 2026-12-02, as
+   `decode_tape_ty_file_reason` does, which also reads a function as `<fn>`).
 
 Two unit tests pin those messages on hand-built machines: `run.rs:778` (a 10-step walker whose header records 5)
 and `run.rs:797` (a stuck start state).

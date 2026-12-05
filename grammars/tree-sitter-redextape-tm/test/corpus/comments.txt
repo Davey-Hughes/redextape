@@ -105,7 +105,7 @@ state s: accept
   (slots
     (number))
   (result
-    type: (identifier))
+    type: (primitive_type))
   (tape
     index: (number)
     cells: (identifier))

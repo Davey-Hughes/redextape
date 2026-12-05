@@ -43,7 +43,8 @@ Every claim below was run, not recalled.
    `decode_tape_ty(&[Tape], &Ty, &dyn Encoding)` each take a type, which comes from
    `typeck::result_type(program) -> Result<Ty, Vec<Diagnostic>>`. Both refuse `Ty::Fun` and
    `Ty::Var` — the same restriction `HeaderParts::directive` (D5) already puts on a `.tm` header's
-   `result`. This produces §6's asymmetry.
+   `result`. This produces §6's asymmetry. Since 2026-12-02 a header admits a function type (§6, its
+   last revision).
 7. **The exit-code discipline is already set and documented** in `main.rs`: 0 success, 1 the check
    failed, 2 the work could not be done at all — which is also `clap`'s code for a bad argument list.
    Each command module returns an `Outcome` enum and `main` maps it; nothing else in `main` does work.
@@ -198,7 +199,8 @@ exit 2
 
 **This is the same restriction `.tm` headers already enforce** — `HeaderParts::directive` rejects a
 `result` that is not a value type (D5) — arriving in a second place. It belongs in `--help`, because
-a user who meets it by accident will read it as a bug in the flag.
+a user who meets it by accident will read it as a bug in the flag. (Lifted for the headers on 2026-12-02;
+see the last revision of §6.)
 
 **`format_value`'s `<non-value>` is not a failure**, and the reference row above is not an error: the
 program evaluated to a closure, which is a legitimate result the mini-language can produce and no
@@ -271,6 +273,15 @@ $ redextape run returns_a_function.rxt --backend tm
   `|l| head(l)`, which uses no builtin as a value, stops at the same cap.
 - **`emit` and the `.tm`/`.rxm` headers are unchanged.** `parse_ty` reads no function type, so a
   function-typed program is still refused there.
+
+**Revised 2026-12-02 for `emit` and the `.tm`/`.rxm` headers (branch `function-type-headers`).** A
+header's `result` line names a function type in `ty::show`'s form, so `emit --lang tm` and `--lang rxm`
+write a function-valued program, `|x| x + 1` headered `result (Nat) -> Nat`, and `run` on the file
+prints `<fn>`, as `--backend reference` and `tm` do. `emit` refuses at exit 2 only a result type
+nested past `MAX_TY_DEPTH` (64). `run` reads a file's function through `decode_rxm_ty_file_reason` or
+`decode_tape_ty_file_reason`, which check the cell the word addresses against a compiled closure's
+layout and, on a `.rxm` file, against the run's record of the instruction that made each word; the CLI
+README's section on functions says what that lets through. The `_ty` decoders still refuse a function.
 
 ## §7 What this does not close
 

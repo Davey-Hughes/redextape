@@ -96,8 +96,7 @@ pub const REDEXTAPE_TM: &[(&str, TokenClass)] = &[
 ///
 /// **`@comment` HAS NO PRINTER.** `Comment` never appears on the authority side.
 ///
-/// There is no `@punctuation.bracket` row and no `@operator` row: this form has no brackets and emits
-/// no `Operator` class.
+/// There is no `@operator` row: this form emits no `Operator` class, and `->` is `@punctuation.delimiter`.
 pub const REDEXTAPE_RXM: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
     ("type", TokenClass::Ident),
@@ -106,6 +105,7 @@ pub const REDEXTAPE_RXM: &[(&str, TokenClass)] = &[
     ("number", TokenClass::Nat),
     ("label", TokenClass::Label),
     ("label.reference", TokenClass::Label),
+    ("punctuation.bracket", TokenClass::Punct),
     ("punctuation.delimiter", TokenClass::Punct),
     ("comment", TokenClass::Comment),
 ];
@@ -175,8 +175,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_eleven_five_eleven_and_nine() {
+    fn the_row_counts_are_eleven_five_eleven_and_ten() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [11, 5, 11, 9]);
+        assert_eq!(counts, [11, 5, 11, 10]);
     }
 }

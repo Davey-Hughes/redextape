@@ -228,7 +228,8 @@ use comment_slots::{Slot, body, emit, slot, write_own};
 
 /// The result types `RxmHeader::result` admits, matching `ty::parse_ty`'s acceptance and
 /// `crate::ty::show`'s output.
-const RESULT_TYS: [&str; 3] = ["Nat", "Bool", "Unit"];
+const RESULT_TYS: [&str; 6] =
+    ["Nat", "Bool", "Unit", "(Nat) -> Nat", "List<(Nat, Bool) -> Unit>", "() -> (Nat) -> Nat"];
 
 /// The optional `result <ty>` header line: `RxmAnchor::Result`'s payload plus the slot that anchors it.
 #[derive(Clone, Debug)]

@@ -387,10 +387,7 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
                         header = Some(RxmHeader { result: t });
                         attach(&mut comments, &mut pending, RxmAnchor::Result, comment);
                     } else {
-                        diags.push(Diagnostic::error(
-                            span,
-                            format!("`result` must be a value type (Nat | Bool | Unit | List<T>), found `{ty_text}`"),
-                        ));
+                        diags.push(Diagnostic::error(span, crate::ty::result_refusal(ty_text)));
                     }
                 }
                 continue;
@@ -926,12 +923,24 @@ mod tests {
     }
 
     #[test]
-    fn a_result_that_is_not_a_value_type_is_rejected_where_it_is_written() {
+    fn a_result_that_names_no_type_is_rejected_where_it_is_written() {
         let RxmDocument { program: prog, header, diagnostics: ds, .. } = parse_rxm_full("result Fun\n\n    halt\n");
         assert!(prog.is_none());
         assert_eq!(header, None);
         assert_eq!(ds.len(), 1, "{ds:?}");
-        assert!(ds[0].message.contains("value type"), "the message says what is admissible: {}", ds[0].message);
+        let said = &ds[0].message;
+        assert!(
+            said.contains("(T, ...) -> T") && said.contains("64 deep"),
+            "the message says what is admissible: {said}"
+        );
+    }
+
+    #[test]
+    fn a_function_result_is_a_header() {
+        let doc = parse_rxm_full("result List<(Nat, Bool) -> Nat>\n\n    halt\n");
+        assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+        let fun = Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::Nat));
+        assert_eq!(doc.header, Some(RxmHeader { result: Ty::List(Box::new(fun)) }));
     }
 
     #[test]

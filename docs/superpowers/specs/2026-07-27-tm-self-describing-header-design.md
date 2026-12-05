@@ -128,6 +128,13 @@ on one readable line.
 tape — `decode_word` returns `None` for them. Writing one is a **parse error**, not a silent `None`,
 so an unreadable file is rejected where it is written rather than where it is read.
 
+**Amended 2026-12-02 (branch `function-type-headers`): `result` admits a function type.** It reads
+every type `ty::show` prints for a grounded type, `(Nat) -> Nat` and `List<(Nat) -> Nat>` among them,
+nested at most `MAX_TY_DEPTH` (64) deep; a type variable such as `t0` is still a parse error. `run`
+reads a function in the result as the opaque `<fn>`, once the cell its word addresses is laid out as a
+compiled closure is; the CLI README's section on functions says what that check lets through. The rest
+of D5 stands: a type no reader decodes is refused where it is written.
+
 The printer for these four already exists: `typeck.rs`'s private `show(ty)` emits exactly this grammar,
 character for character. Make it public and reuse it. Only the parser direction (`&str -> Ty`) is new,
 and a second printer would be a second thing to keep in agreement for no gain.

@@ -55,7 +55,7 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../grammars/captur
 /// Set this to `1` to rewrite the golden. CI does not set it, which is the whole gate.
 const WRITE: &str = "REDEXTAPE_WRITE_GOLDEN";
 
-/// The mini-language program three of the five fixtures are a lowering of.
+/// The mini-language program three of the seven fixtures are a lowering of.
 ///
 /// **SMALL ON PURPOSE, AND `3` RATHER THAN `21` FOR ONE CONCRETE REASON**: `printed_term` prints a
 /// numeral in Church form, so the λ fixture's length is linear in the literal. It carries a comment, a
@@ -83,6 +83,19 @@ const BOOL_PROGRAM: &str = "true\n";
 /// from a header-less machine).
 const TM_PROGRAM: &str = "1";
 
+/// A function-valued program, for an rxm `result` line naming a function type: its type,
+/// `List<((Nat) -> Nat, Bool) -> Nat>`, holds every part a type has, so the browser sees the rebuilt
+/// `.wasm` parse each of them.
+const RXM_FUNCTION_PROGRAM: &str = "[|f, b| if b { f(1) } else { 0 }]";
+
+/// A TM file whose `result` line names a function type with every part, READ by `parse_tm_full` and
+/// PRINTED back by `print_tm_with_mapped`, so its text and classes are still the printer's.
+///
+/// **NOT A LOWERING, FOR THE REASON `TM_PROGRAM` IS `1`.** A function-valued program's machine
+/// carries the states that build its closure, so even the smallest one is a machine no reviewer reads in
+/// a golden; a header over one accepting state shows the same `result` line.
+const TM_FUNCTION_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult List<((Nat) -> Nat, Bool) -> () -> Unit>\n\nstate s: accept\n";
+
 /// One fixture: the grammar that computes its spans, the `languageId` that keys it in the golden, a
 /// name a failure can print, and the text itself.
 ///
@@ -105,7 +118,8 @@ struct Computed {
     spans: Vec<(usize, usize, &'static str)>,
 }
 
-/// The five fixtures: one per language, and a second mini-language one for `Bool`.
+/// The seven fixtures: one per language, a second mini-language one for `Bool`, and a function-typed
+/// `result` line for each of TM and rxm.
 ///
 /// Panics rather than returning `Result` because a printer that stops lowering `PROGRAM` is a defect in
 /// the pipeline, not a fixture this test should skip. `clippy.toml` exempts panics inside `#[test]` fns
@@ -116,6 +130,9 @@ fn fixtures() -> Vec<Fixture> {
     let (rxm_text, _) = rxm::printed_program_with_header(PROGRAM).expect("the rxm printer must lower PROGRAM");
     let (tm_text, _) =
         tm::printed_machine_with_header(TM_PROGRAM, EncodingKind::Unary).expect("the TM printer must lower TM_PROGRAM");
+    let (rxm_function_text, _) = rxm::printed_program_with_header(RXM_FUNCTION_PROGRAM)
+        .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
+    let (tm_function_text, _) = tm_function_file_printed();
     vec![
         Fixture {
             language_id: "redextape",
@@ -137,12 +154,34 @@ fn fixtures() -> Vec<Fixture> {
             src: tm_text,
         },
         Fixture {
+            language_id: "redextape_tm",
+            name: "a function-typed result line, read and printed back",
+            grammar: &TM,
+            src: tm_function_text,
+        },
+        Fixture {
             language_id: "redextape_rxm",
             name: "that program, lowered to a headered listing",
             grammar: &RXM,
             src: rxm_text,
         },
+        Fixture {
+            language_id: "redextape_rxm",
+            name: "a function-valued program, lowered to a headered listing",
+            grammar: &RXM,
+            src: rxm_function_text,
+        },
     ]
+}
+
+/// `TM_FUNCTION_FILE` through the TM reader and back out of the printer, with the printer's classes.
+#[allow(clippy::expect_used)]
+fn tm_function_file_printed() -> (String, Vec<(redextape_core::Span, TokenClass)>) {
+    let doc = redextape_core::tm::parse_tm_full(TM_FUNCTION_FILE);
+    assert!(doc.diagnostics.is_empty(), "TM_FUNCTION_FILE must parse cleanly, got: {:?}", doc.diagnostics);
+    let machine = doc.machine.expect("a file with no diagnostics has a machine");
+    let header = doc.header.expect("TM_FUNCTION_FILE carries a header");
+    redextape_core::tm::print_tm_with_mapped(&machine, &header)
 }
 
 /// Byte offset to UTF-16 code-unit offset, for every char boundary of `src` plus its end.
@@ -213,8 +252,8 @@ fn quoted(s: &str) -> Result<String, String> {
 /// The golden's text: one span per line, languages in fixture order.
 ///
 /// Hand-rolled rather than `serde_json::to_string_pretty`, and the line shape is the reason. Pretty
-/// printing expands a `[start, end, "Class"]` triple onto five lines, which would turn the 554 spans
-/// this emits into thousands of lines of golden that no reviewer reads. One line per span is what makes
+/// printing expands a `[start, end, "Class"]` triple onto five lines, which would turn the spans this
+/// emits into thousands of lines of golden that no reviewer reads. One line per span is what makes
 /// a diff of this file say which spans moved.
 fn render(computed: &[Computed]) -> Result<String, String> {
     let mut languages: Vec<&'static str> = Vec::new();
@@ -369,7 +408,7 @@ fn the_golden_matches_this_crates_captures() {
 /// The spans the golden carries are the ones the hand-written front end would put there too.
 ///
 /// **WITHOUT THIS THE GOLDEN WOULD BE "WHATEVER TREE-SITTER SAID", AND THE BROWSER WOULD BE HELD TO
-/// THAT.** These five fixtures are in no corpus — they are printed here — so no other test in this
+/// THAT.** These seven fixtures are in no corpus — they are printed here — so no other test in this
 /// crate compares them against an authority. `compare_printed` and `compare` are the same functions the
 /// existing differential uses, run over the same text the golden stores.
 #[test]
@@ -392,6 +431,15 @@ fn every_fixture_agrees_with_its_own_authority() {
     let (text, want) = rxm::printed_program_with_header(PROGRAM).expect("the rxm printer must lower PROGRAM");
     if let Err(why) = rxm::compare_printed(&text, &want) {
         panic!("the rxm fixture diverges from print_rxm_with_mapped:\n{why}");
+    }
+    let (text, want) = tm_function_file_printed();
+    if let Err(why) = tm::compare_printed(&text, &want) {
+        panic!("the function-typed TM fixture diverges from print_tm_with_mapped:\n{why}");
+    }
+    let (text, want) = rxm::printed_program_with_header(RXM_FUNCTION_PROGRAM)
+        .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
+    if let Err(why) = rxm::compare_printed(&text, &want) {
+        panic!("the function-valued rxm fixture diverges from print_rxm_with_mapped:\n{why}");
     }
 }
 

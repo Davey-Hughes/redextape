@@ -2,6 +2,8 @@
 //! `Unit` is internal — it types `while`/assignment/tail-less blocks and is never written by the
 //! user.
 
+use crate::analysis::{Classified, TokenClass, push_span};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ty {
@@ -27,19 +29,36 @@ impl Scheme {
     }
 }
 
-/// The deepest `List<…>` nesting `parse_ty` will build.
+/// The deepest nesting `parse_ty` will build, as `depth` counts it: each `List<…>` and each function
+/// type is one level, a function's parameters and result one level inside it.
 ///
 /// This is a TOTALITY guard on untrusted input, not a language limit. The parse below is iterative,
-/// so parsing itself cannot overflow — but `Ty::List` holds a `Box<Ty>`, so a 100,000-deep type
-/// overflows the stack in its recursive `Drop` on the way out of the function that built it. Nothing
-/// the typechecker infers from real source comes close to 64.
+/// so parsing itself cannot overflow — but `Ty::List` and `Ty::Fun` hold their parts on the heap, so
+/// a 100,000-deep type overflows the stack in its recursive `Drop` on the way out of the function that
+/// built it. Nothing the typechecker infers from real source comes close to 64.
 pub const MAX_TY_DEPTH: usize = 64;
+
+/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit` and a variable are 0, and a
+/// `List<…>` or a function type is one more than its deepest part. Iterative, as `parse_ty` is.
+#[must_use]
+pub fn depth(ty: &Ty) -> usize {
+    let (mut deepest, mut todo) = (0, vec![(ty, 0usize)]);
+    while let Some((t, d)) = todo.pop() {
+        deepest = deepest.max(d);
+        match t {
+            Ty::List(e) => todo.push((e, d + 1)),
+            Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r]).map(|p| (p, d + 1))),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) => {}
+        }
+    }
+    deepest
+}
 
 /// Render `ty` in the surface type syntax: `Nat`, `Bool`, `Unit`, `List<Nat>`, `(Nat) -> Bool`, `t0`.
 ///
 /// Shared by `typeck`'s error messages and the TM text form's `result` directive, because a second
 /// printer would be a second thing to keep in agreement. `parse_ty` is its partial inverse — partial
-/// because `Fun`/`Var` print but do not parse back (see `parse_ty`).
+/// because a `Var` prints but does not parse back, nor does a type nested past `MAX_TY_DEPTH`.
 ///
 /// ```
 /// use redextape_core::ty::{Ty, show};
@@ -54,17 +73,55 @@ pub const MAX_TY_DEPTH: usize = 64;
 /// the gate prints `1 passed` per config, so a dropped pairing shows up as a zero. Same
 /// reasoning as the slow tier's `#[ignore]` marker rather than an env-var guard: `cargo test`
 /// prints the ignored count.
+#[must_use]
 pub fn show(ty: &Ty) -> String {
-    match ty {
-        Ty::Nat => "Nat".into(),
-        Ty::Bool => "Bool".into(),
-        Ty::Unit => "Unit".into(),
-        Ty::List(t) => format!("List<{}>", show(t)),
-        Ty::Fun(ps, r) => {
-            let ps: Vec<String> = ps.iter().map(show).collect();
-            format!("({}) -> {}", ps.join(", "), show(r))
+    let mut out = String::new();
+    show_mapped(&mut out, &mut Vec::new(), ty);
+    out
+}
+
+/// Append `show(ty)` to `out`, pushing a span per part onto `spans`: `Ident` for each type name
+/// (`Nat`, `Bool`, `Unit`, `List`, a variable) and `Punct` for each `(` `)` `<` `>` `,` `->`.
+///
+/// The `result` directive's printers call this, so a header's type is classified a node per part, as
+/// both grammars parse it, and `show` is this with the spans dropped, so the text cannot drift from
+/// them. Iterative, as `parse_ty` and `depth` are.
+pub(crate) fn show_mapped(out: &mut String, spans: &mut Classified, ty: &Ty) {
+    use TokenClass::{Ident, Punct};
+    /// What is left to write, last part first.
+    enum Part<'a> {
+        Ty(&'a Ty),
+        Token(&'static str, TokenClass),
+        Space,
+    }
+    let mut todo = vec![Part::Ty(ty)];
+    while let Some(part) = todo.pop() {
+        match part {
+            Part::Token(text, class) => push_span(out, spans, text, class),
+            Part::Space => out.push(' '),
+            Part::Ty(Ty::Nat) => push_span(out, spans, "Nat", Ident),
+            Part::Ty(Ty::Bool) => push_span(out, spans, "Bool", Ident),
+            Part::Ty(Ty::Unit) => push_span(out, spans, "Unit", Ident),
+            Part::Ty(Ty::Var(v)) => push_span(out, spans, &format!("t{v}"), Ident),
+            Part::Ty(Ty::List(e)) => {
+                todo.extend([
+                    Part::Token(">", Punct),
+                    Part::Ty(e),
+                    Part::Token("<", Punct),
+                    Part::Token("List", Ident),
+                ]);
+            }
+            Part::Ty(Ty::Fun(ps, r)) => {
+                todo.extend([Part::Ty(r), Part::Space, Part::Token("->", Punct), Part::Space, Part::Token(")", Punct)]);
+                for (i, p) in ps.iter().enumerate().rev() {
+                    todo.push(Part::Ty(p));
+                    if i > 0 {
+                        todo.extend([Part::Space, Part::Token(",", Punct)]);
+                    }
+                }
+                todo.push(Part::Token("(", Punct));
+            }
         }
-        Ty::Var(v) => format!("t{v}"),
     }
 }
 
@@ -77,8 +134,8 @@ pub fn show(ty: &Ty) -> String {
 /// choice, not a finding — any value type would read the same — and it is the one `parse_ty` reads
 /// back, so the header a writer builds from this is one its reader accepts.
 ///
-/// **A `Fun` STAYS A `Fun`**, its variables grounded like any other: `parse_ty` reads no function type,
-/// so no directive names it, grounded or not.
+/// **A `Fun` STAYS A `Fun`**, its variables grounded like any other, so `|x| x`'s `(t1) -> t1` is named
+/// `(Nat) -> Nat`: a file's function result is read as the opaque `<fn>`, whatever its parts' types.
 #[must_use]
 pub fn ground(ty: Ty) -> Ty {
     match ty {
@@ -89,37 +146,149 @@ pub fn ground(ty: Ty) -> Ty {
     }
 }
 
-/// Parse a VALUE type — `Nat | Bool | Unit | List<T>` — from its `show` form. `None` for anything
-/// else, INCLUDING the well-formed `Fun` and `Var`: they are not first-class values
-/// on the tape, so a file naming one is rejected where it is written rather than decoding to a silent
-/// `None` where it is read.
+/// Parse a type from its `show` form, `Nat | Bool | Unit | List<T> | ([T {, T}]) -> T`, with ASCII
+/// whitespace allowed between tokens. `None` for anything else, INCLUDING the well-formed `Var`: a file
+/// naming one is rejected where it is written rather than decoding to a silent `None` where it is read.
 ///
-/// ITERATIVE on the `List` spine (recursion would be on untrusted nesting depth), and capped at
-/// `MAX_TY_DEPTH` so the built value's recursive `Drop` is bounded too.
+/// A `(` always opens a parameter list and a result runs to the next `,` `)` `>` or the end, so
+/// `(Nat) -> (Nat) -> Nat` returns a function and every `show` output has one parse. ITERATIVE over an
+/// explicit stack (recursion would be on untrusted nesting depth), and refused past `MAX_TY_DEPTH` so the
+/// built value's recursive `Drop` is bounded too.
 #[must_use]
 pub fn parse_ty(s: &str) -> Option<Ty> {
-    let mut s = s.trim();
-    let mut depth = 0usize;
-    // Peel `List<` off the front and its matching `>` off the back together, so the two counts cannot
-    // disagree: `List<Nat>>` peels to the base `Nat>`, which matches no base type and is rejected.
-    while let Some(rest) = s.strip_prefix("List<") {
-        let rest = rest.strip_suffix('>')?;
-        s = rest.trim();
-        depth += 1;
-        if depth > MAX_TY_DEPTH {
-            return None;
+    let mut toks = Tokens { s: s.as_bytes(), at: 0 };
+    let mut open: Vec<Open> = Vec::new();
+    loop {
+        let mut ty = match toks.next() {
+            Tok::Nat => Ty::Nat,
+            Tok::Bool => Ty::Bool,
+            Tok::Unit => Ty::Unit,
+            Tok::List => {
+                toks.expect(Tok::Lt)?;
+                push(&mut open, Open::List)?;
+                continue;
+            }
+            Tok::LParen if toks.peek() == Tok::RParen => {
+                toks.next();
+                toks.expect(Tok::Arrow)?;
+                push(&mut open, Open::Result(Vec::new()))?;
+                continue;
+            }
+            Tok::LParen => {
+                push(&mut open, Open::Params(Vec::new()))?;
+                continue;
+            }
+            _ => return None,
+        };
+        // A finished type closes every level it completes, up to a parameter list that wants more.
+        loop {
+            match open.pop() {
+                None => return (toks.next() == Tok::End).then_some(ty),
+                Some(Open::List) => {
+                    toks.expect(Tok::Gt)?;
+                    ty = Ty::List(Box::new(ty));
+                }
+                Some(Open::Params(mut ps)) => {
+                    ps.push(ty);
+                    match toks.next() {
+                        Tok::Comma => open.push(Open::Params(ps)),
+                        Tok::RParen => {
+                            toks.expect(Tok::Arrow)?;
+                            open.push(Open::Result(ps));
+                        }
+                        _ => return None,
+                    }
+                    break;
+                }
+                Some(Open::Result(ps)) => ty = Ty::Fun(ps, Box::new(ty)),
+            }
         }
     }
-    let mut ty = match s {
-        "Nat" => Ty::Nat,
-        "Bool" => Ty::Bool,
-        "Unit" => Ty::Unit,
-        _ => return None,
-    };
-    for _ in 0..depth {
-        ty = Ty::List(Box::new(ty));
+}
+
+/// What a `.tm` or `.rxm` header reader says of a `result` line `parse_ty` refuses: one text for both.
+pub(crate) fn result_refusal(found: &str) -> String {
+    format!(
+        "`result` must name a type (Nat | Bool | Unit | List<T> | (T, ...) -> T) nested at most {MAX_TY_DEPTH} \
+         deep, found `{found}`"
+    )
+}
+
+/// A level `parse_ty` has opened and not closed: a `List<` awaiting its `>`, a parameter list awaiting
+/// its next parameter, or a function's parameters awaiting its result.
+enum Open {
+    List,
+    Params(Vec<Ty>),
+    Result(Vec<Ty>),
+}
+
+/// Opens one more level, or `None` past `MAX_TY_DEPTH`, before anything deeper is built.
+fn push(open: &mut Vec<Open>, level: Open) -> Option<()> {
+    (open.len() < MAX_TY_DEPTH).then(|| open.push(level))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tok {
+    Nat,
+    Bool,
+    Unit,
+    List,
+    Lt,
+    Gt,
+    LParen,
+    RParen,
+    Comma,
+    Arrow,
+    End,
+    Bad,
+}
+
+/// `parse_ty`'s tokens. `->` holds a `>`, which is why the reader tokenises rather than peeling
+/// `List<`/`>` off the ends.
+#[derive(Clone, Copy)]
+struct Tokens<'a> {
+    s: &'a [u8],
+    at: usize,
+}
+
+impl Tokens<'_> {
+    fn next(&mut self) -> Tok {
+        while self.s.get(self.at).is_some_and(u8::is_ascii_whitespace) {
+            self.at += 1;
+        }
+        let rest = &self.s[self.at..];
+        let (tok, len) = match rest {
+            [] => (Tok::End, 0),
+            [b'-', b'>', ..] => (Tok::Arrow, 2),
+            [b'<', ..] => (Tok::Lt, 1),
+            [b'>', ..] => (Tok::Gt, 1),
+            [b'(', ..] => (Tok::LParen, 1),
+            [b')', ..] => (Tok::RParen, 1),
+            [b',', ..] => (Tok::Comma, 1),
+            _ => {
+                let len = rest.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+                let tok = match &rest[..len] {
+                    b"Nat" => Tok::Nat,
+                    b"Bool" => Tok::Bool,
+                    b"Unit" => Tok::Unit,
+                    b"List" => Tok::List,
+                    _ => Tok::Bad,
+                };
+                (tok, len)
+            }
+        };
+        self.at += len;
+        tok
     }
-    Some(ty)
+
+    fn peek(self) -> Tok {
+        let mut ahead = self;
+        ahead.next()
+    }
+
+    fn expect(&mut self, want: Tok) -> Option<()> {
+        (self.next() == want).then_some(())
+    }
 }
 
 /// The round-trip half of `is_decodable` alone — `ty` MUST already be grounded, and this asks nothing
@@ -136,8 +305,8 @@ pub fn is_decodable_ground(ty: &Ty) -> bool {
 }
 
 /// Whether `ty` names a type a header's `result` line can carry: grounded, shown, and read back
-/// through `parse_ty`. `Fun` never round-trips — `parse_ty` reads no function type — nor does a list
-/// nested past `MAX_TY_DEPTH`; a free variable always does, once `ground` writes it as `Nat`.
+/// through `parse_ty`. Once grounded every type round-trips but one nested past `MAX_TY_DEPTH`: a free
+/// variable does once `ground` writes it as `Nat`, and a function does as it is.
 ///
 /// **THE ONE PREDICATE A HEADER WRITER ASKS BEFORE NAMING A `result` LINE — THROUGH `is_decodable_ground`
 /// ABOVE, NOT THIS FUNCTION, ONCE A CALLER HAS ALREADY GROUNDED ITS OWN TYPE.** `RxmHeader::for_type` and
@@ -165,16 +334,113 @@ mod tests {
         }
     }
 
-    /// D5: `Fun` and `Var` are not first-class values on the tape, so a file naming one is rejected
-    /// where it is WRITTEN rather than decoding to a silent `None` where it is read. They still
-    /// `show` — `typeck` prints them in error messages — they just do not parse back.
+    /// A free variable names no shape to read a value by and `ground` never writes one, so a file naming
+    /// one is rejected where it is WRITTEN. It still `shows`, for `typeck`'s error messages.
     #[test]
-    fn non_value_types_show_but_do_not_parse() {
-        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Bool));
-        assert_eq!(show(&fun), "(Nat) -> Bool");
-        assert_eq!(parse_ty("(Nat) -> Bool"), None);
+    fn a_type_variable_shows_but_does_not_parse() {
         assert_eq!(show(&Ty::Var(3)), "t3");
         assert_eq!(parse_ty("t3"), None);
+        assert_eq!(parse_ty("(t0) -> Nat"), None);
+    }
+
+    /// The `show` form of real programs' grounded types, each read back to a type that shows the same.
+    const FUNCTION_FIXTURES: [&str; 11] = [
+        "(Nat) -> Nat",
+        "((Nat) -> Nat) -> Nat",
+        "(Nat) -> (Nat) -> Nat",
+        "(Nat, Nat) -> Nat",
+        "(List<Nat>) -> Nat",
+        "(Nat) -> List<Nat>",
+        "(Nat) -> Unit",
+        "List<(Nat) -> Nat>",
+        "List<List<(Nat) -> Nat>>",
+        "List<((Nat) -> Nat) -> Nat>",
+        "() -> Nat",
+    ];
+
+    /// `show_mapped` writes `show`'s text with one span per token, so a header's type is classified a
+    /// node per part: the spans, in order, are exactly the text's tokens, a type name `Ident` and every
+    /// other token `Punct`, and only the single spaces `show` writes lie between them.
+    #[test]
+    fn show_mapped_writes_a_span_per_token_of_show() {
+        let more = ["Nat", "List<Nat>", "List<List<Unit>>", "List<((Nat) -> Nat, Bool) -> () -> Unit>"];
+        for s in FUNCTION_FIXTURES.iter().chain(&more) {
+            let ty = parse_ty(s).unwrap_or_else(|| panic!("{s:?} parses"));
+            let (mut text, mut spans) = (String::from("result "), Vec::new());
+            show_mapped(&mut text, &mut spans, &ty);
+            assert_eq!(&text["result ".len()..], *s, "the text is show's");
+            let tokens: Vec<&str> = s.split(' ').flat_map(split_punct).collect();
+            let named: Vec<(&str, TokenClass)> = spans.iter().map(|(sp, c)| (&text[sp.start..sp.end], *c)).collect();
+            let want: Vec<(&str, TokenClass)> = tokens
+                .iter()
+                .map(|t| {
+                    (*t, if t.chars().all(|c| c.is_ascii_alphabetic()) { TokenClass::Ident } else { TokenClass::Punct })
+                })
+                .collect();
+            assert_eq!(named, want, "{s:?}");
+        }
+        let (mut text, mut spans) = (String::new(), Vec::new());
+        show_mapped(&mut text, &mut spans, &Ty::List(Box::new(Ty::Var(3))));
+        assert_eq!(text, "List<t3>");
+        assert_eq!(spans.get(2).map(|(sp, c)| (&text[sp.start..sp.end], *c)), Some(("t3", TokenClass::Ident)));
+    }
+
+    /// `w` cut into type names and the punctuation between them, `->` as one token.
+    fn split_punct(w: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut rest = w;
+        while !rest.is_empty() {
+            let n = if rest.starts_with("->") {
+                2
+            } else if rest.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len())
+            } else {
+                1
+            };
+            out.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        out
+    }
+
+    #[test]
+    fn function_types_round_trip_through_their_text_form() {
+        for s in FUNCTION_FIXTURES {
+            let ty = parse_ty(s).unwrap_or_else(|| panic!("{s:?} parses"));
+            assert_eq!(show(&ty), s, "{s:?} shows back as written");
+            assert_eq!(parse_ty(&show(&ty)), Some(ty.clone()), "round-trip failed for {ty:?}");
+        }
+    }
+
+    /// A round trip alone passes a parser that reads a type wrong both ways, so these name the type.
+    #[test]
+    fn a_function_type_parses_to_the_type_it_names() {
+        let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+        let succ = fun(vec![Ty::Nat], Ty::Nat);
+        assert_eq!(parse_ty("(Nat) -> (Nat) -> Nat"), Some(fun(vec![Ty::Nat], succ.clone())));
+        assert_eq!(parse_ty("((Nat) -> Nat) -> Nat"), Some(fun(vec![succ.clone()], Ty::Nat)));
+        assert_eq!(
+            parse_ty("List<((Nat) -> Nat, Bool) -> Unit>"),
+            Some(Ty::List(Box::new(fun(vec![succ, Ty::Bool], Ty::Unit))))
+        );
+        assert_eq!(parse_ty("() -> List<Bool>"), Some(fun(Vec::new(), Ty::List(Box::new(Ty::Bool)))));
+    }
+
+    /// ASCII whitespace between tokens is skipped, so a spacing `show` never writes reads as the one it does.
+    #[test]
+    fn spacing_between_tokens_does_not_change_the_type() {
+        for (spaced, canonical) in [
+            ("(Nat,Bool)->Nat", "(Nat, Bool) -> Nat"),
+            ("( Nat , Bool ) -> Nat", "(Nat, Bool) -> Nat"),
+            ("()->Nat", "() -> Nat"),
+            ("List< (Nat)->Nat >", "List<(Nat) -> Nat>"),
+            ("(Nat)\t->\r\nNat", "(Nat) -> Nat"),
+            ("List <Nat>", "List<Nat>"),
+            ("List< Nat >", "List<Nat>"),
+        ] {
+            assert_eq!(parse_ty(spaced), parse_ty(canonical), "{spaced:?}");
+            assert!(parse_ty(spaced).is_some(), "{spaced:?} parses");
+        }
     }
 
     /// A free variable is `Nat` wherever it sits — bare, under lists, and inside a function's
@@ -198,7 +464,32 @@ mod tests {
     /// peel-the-prefix parser accepts it by ignoring the extra `>`.
     #[test]
     fn malformed_type_text_is_none_not_a_panic() {
-        for s in ["", "  ", "List", "List<", "List<>", "List<Nat", "List<Nat>>", "ListNat", "nat", "List<Fun>"] {
+        for s in [
+            "",
+            "  ",
+            "List",
+            "List<",
+            "List<>",
+            "List<Nat",
+            "List<Nat>>",
+            "ListNat",
+            "nat",
+            "List<Fun>",
+            "(Nat",
+            "(Nat) ->",
+            "(Nat)",
+            "Nat -> Nat",
+            "(Nat,) -> Nat",
+            "(,) -> Nat",
+            "(Nat Bool) -> Nat",
+            "(Nat) - > Nat",
+            "(Nat) => Nat",
+            "List<(Nat) -> Nat",
+            "(Nat) -> Nat>",
+            "(Nat) -> Nat Nat",
+            "((Nat)) -> Nat",
+            "(Nat) -> Nat,",
+        ] {
             assert_eq!(parse_ty(s), None, "expected None for {s:?}");
         }
     }
@@ -210,6 +501,12 @@ mod tests {
     fn absurd_nesting_is_refused_rather_than_built() {
         let deep = format!("{}Nat{}", "List<".repeat(100_000), ">".repeat(100_000));
         assert_eq!(parse_ty(&deep), None);
+        let params = format!("{}Nat{}", "(".repeat(100_000), ") -> Nat".repeat(100_000));
+        assert_eq!(parse_ty(&params), None);
+        let curried = format!("{}Nat", "(Nat) -> ".repeat(100_000));
+        assert_eq!(parse_ty(&curried), None);
+        let nullary = format!("{}Nat", "() -> ".repeat(100_000));
+        assert_eq!(parse_ty(&nullary), None);
         // At the cap it still parses; one past it does not.
         let at_cap = format!("{}Nat{}", "List<".repeat(MAX_TY_DEPTH), ">".repeat(MAX_TY_DEPTH));
         assert!(parse_ty(&at_cap).is_some());
@@ -217,21 +514,52 @@ mod tests {
         assert_eq!(parse_ty(&over), None);
     }
 
-    /// Every value type is decodable, grounded or not; a bare `Fun` and one nested under `List` are
-    /// not, wherever a free variable sits alongside it — grounding a `Var` cannot make a `Fun` in the
-    /// same type decodable, since `ground` leaves `Fun` a `Fun` (its own doc).
+    /// Function nesting counts as list nesting does: 64 levels are read and 65 refused, whether the
+    /// levels are curried results, results of nullary functions, parameters, or functions and lists in turn.
     #[test]
-    fn is_decodable_answers_false_only_for_a_type_holding_a_function() {
-        let list = |t: Ty| Ty::List(Box::new(t));
-        for ty in [Ty::Nat, Ty::Bool, Ty::Unit, list(Ty::Nat), list(list(Ty::Bool)), Ty::Var(0), list(Ty::Var(1))] {
-            assert!(is_decodable(&ty), "expected decodable: {ty:?}");
+    fn function_nesting_is_capped_as_list_nesting_is() {
+        let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+        type Wrap = fn(Ty, usize) -> Ty;
+        let chains: [(&str, Wrap); 4] = [
+            ("curried", |t, _| Ty::Fun(vec![Ty::Nat], Box::new(t))),
+            ("nullary", |t, _| Ty::Fun(Vec::new(), Box::new(t))),
+            ("parameter", |t, _| Ty::Fun(vec![t, Ty::Bool], Box::new(Ty::Nat))),
+            ("mixed", |t, i| if i % 2 == 0 { Ty::List(Box::new(t)) } else { Ty::Fun(vec![t], Box::new(Ty::Unit)) }),
+        ];
+        for (name, wrap) in chains {
+            let nested = |levels: usize| (0..levels).fold(Ty::Nat, wrap);
+            let (at_cap, over) = (nested(MAX_TY_DEPTH), nested(MAX_TY_DEPTH + 1));
+            assert_eq!((depth(&at_cap), depth(&over)), (MAX_TY_DEPTH, MAX_TY_DEPTH + 1), "{name}");
+            assert_eq!(parse_ty(&show(&at_cap)), Some(at_cap), "{name}: at the cap it parses");
+            assert_eq!(parse_ty(&show(&over)), None, "{name}: one past it does not");
         }
+        assert_eq!(depth(&fun(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))], Ty::Nat)), 2);
+        assert_eq!(depth(&fun(Vec::new(), Ty::Nat)), 1);
+    }
+
+    /// Every type is decodable, grounded or not, until it nests past `MAX_TY_DEPTH`: a function, bare,
+    /// under a list or holding a free variable, is named as any other type is.
+    #[test]
+    fn is_decodable_answers_false_only_past_the_depth_limit() {
+        let list = |t: Ty| Ty::List(Box::new(t));
         for ty in [
+            Ty::Nat,
+            Ty::Bool,
+            Ty::Unit,
+            list(Ty::Nat),
+            list(list(Ty::Bool)),
+            Ty::Var(0),
+            list(Ty::Var(1)),
             Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)),
             list(Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Var(0)))),
             Ty::Fun(vec![Ty::Var(0), Ty::Bool], Box::new(list(Ty::Nat))),
         ] {
-            assert!(!is_decodable(&ty), "expected undecodable: {ty:?}");
+            assert!(is_decodable(&ty), "expected decodable: {ty:?}");
+        }
+        let curried = |levels: usize| (0..levels).fold(Ty::Var(0), |t, _| Ty::Fun(vec![Ty::Var(1)], Box::new(t)));
+        assert!(is_decodable(&curried(MAX_TY_DEPTH)));
+        for ty in [curried(MAX_TY_DEPTH + 1), (0..=MAX_TY_DEPTH).fold(Ty::Nat, |t, _| list(t))] {
+            assert!(!is_decodable(&ty), "expected undecodable past the depth limit: {}", show(&ty));
         }
     }
 

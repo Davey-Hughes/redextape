@@ -21,7 +21,7 @@ result Nat
 
 (source_file
   (result
-    type: (identifier))
+    type: (primitive_type))
   (nullary_instruction))
 
 ================================================================================
@@ -36,5 +36,136 @@ result List<List<Nat>>
 
 (source_file
   (result
-    type: (identifier))
+    type: (list_type
+      element: (list_type
+        element: (primitive_type))))
+  (nullary_instruction))
+
+================================================================================
+a function result type
+================================================================================
+
+result (Nat) -> Nat
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      parameter: (primitive_type)
+      result: (primitive_type)))
+  (nullary_instruction))
+
+================================================================================
+a list of functions of two parameters, one returning a list
+================================================================================
+
+result List<(Nat, Bool) -> List<Nat>>
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (list_type
+      element: (function_type
+        parameter: (primitive_type)
+        parameter: (primitive_type)
+        result: (list_type
+          element: (primitive_type)))))
+  (nullary_instruction))
+
+================================================================================
+a higher-order, curried function type
+================================================================================
+
+result ((Nat) -> Nat) -> (Nat) -> Nat
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      parameter: (function_type
+        parameter: (primitive_type)
+        result: (primitive_type))
+      result: (function_type
+        parameter: (primitive_type)
+        result: (primitive_type))))
+  (nullary_instruction))
+
+================================================================================
+a function of no parameters, before a label spelled like the result keyword
+================================================================================
+
+result () -> Unit
+
+result:
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      result: (primitive_type)))
+  (label
+    name: (identifier))
+  (nullary_instruction))
+
+================================================================================
+a trailing comment after a function type
+================================================================================
+
+result (Nat) -> Nat  ; c
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      parameter: (primitive_type)
+      result: (primitive_type)))
+  (comment)
+  (nullary_instruction))
+
+================================================================================
+spaces inside a list type, which the reader skips
+================================================================================
+
+result List< Nat >
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (list_type
+      element: (primitive_type)))
+  (nullary_instruction))
+
+================================================================================
+a half-typed function type is missing its result
+================================================================================
+
+result (Nat) ->
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      parameter: (primitive_type)
+      result: (primitive_type
+        (MISSING "Nat"))))
   (nullary_instruction))

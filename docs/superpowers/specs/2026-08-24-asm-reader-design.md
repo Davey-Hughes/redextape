@@ -235,7 +235,9 @@ and a header-less file is **not** an error. Every existing caller of `print_asm`
 sees no change, and `span_wellformed.rs` must pass over `print_asm_with` as well as `print_asm`.
 
 **One directive: `result <Ty>`**, reusing `ty::parse_ty` and the value-type restriction verbatim from
-`syntax.rs:382`. `Fun` and `Var` are rejected where written.
+`syntax.rs:382`. `Fun` and `Var` are rejected where written. (Amended 2026-12-02, branch
+`function-type-headers`: `parse_ty` reads `show`'s function types, so only `Var` and a type nested past
+`MAX_TY_DEPTH` (64) are rejected where written; §1 above is the tree at `0ad48d6` and stays as it was.)
 
 **`version` is deliberately excluded.** TM carries one because its tape encoding has evolved and a
 file must say which encoding it was written under. The asm text form has one encoding, has never had

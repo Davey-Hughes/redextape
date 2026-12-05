@@ -67,6 +67,10 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a tape line with no comment, and a nested result type",
         "tapes 10\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult List<List<Nat>>\ntape 9 #\n\nstate s: accept\n",
     ),
+    (
+        "a function result type with every part",
+        "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult List<((Nat) -> Nat, Bool) -> () -> Unit>\n\nstate s: accept\n",
+    ),
     // A REDUCED HEADER, `version 2` with `reduced` and `steps` after `result`. Its stage list has a comma
     // straight after `fold`, which is the text a stage name extracted as a keyword would lex as one word,
     // and its symbols end in a `,`, which the authority reads as a symbol because they run to the end of
@@ -209,12 +213,16 @@ pub fn printed_reduced(src: &str, stages: &[StageKind]) -> Option<(String, Vec<(
 /// **AT LEAST ONE `Binary` ENTRY IS LOAD-BEARING.** `Unary::init_work()` is empty, so a `Unary`-only
 /// list would carry exactly one `Comment` span per entry and would never exercise a second `tape`
 /// line at all.
+///
+/// The last two are function-valued, so their headers name function types the way `emit` writes them.
 pub const HEADERED_CORPUS: &[(&str, EncodingKind)] = &[
     ("1 + 2", EncodingKind::Unary),
     ("1 + 2", EncodingKind::Binary),
     ("3 - 5", EncodingKind::Binary),
     ("if 2 > 1 { 10 } else { 20 }", EncodingKind::Unary),
     ("cons(1, cons(2, nil))", EncodingKind::Binary),
+    ("|x| x + 1", EncodingKind::Unary),
+    ("|x, y| x + y", EncodingKind::Binary),
 ];
 
 /// The FIXED list of reduced files the headered leg compares too, as a program and its stages: `3 - 5`

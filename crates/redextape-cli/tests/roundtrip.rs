@@ -24,17 +24,17 @@ fn emit_then_run_reproduces_the_reference_answer() {
         .stdout("[1, 2, 3]\n");
 }
 
-/// `emit --lang tm --reduce <list>` on `5 - 3`, then `run` on the reduced file and `run --backend
-/// reference` on the program, returning both answers. Its value is 2 rather than 0, for the reason
+/// `emit --lang tm --reduce <list>` on `program`, then `run` on the reduced file and `run --backend
+/// reference` on the program, returning both answers. `5 - 3` is 2 rather than 0, for the reason
 /// `reduced_tm_file.rs`'s corpus gives: a decode that goes wrong on a tape whose value is 0 reads 0
 /// anyway. The file must be a reduced one: a `--reduce` that wrote a lowered file would give the
 /// same answer, and nothing else here could tell.
 #[allow(clippy::unwrap_used)]
-fn reduced_and_reference_answers(case: &str, list: &str) -> (String, String) {
+fn reduced_and_reference_answers(case: &str, program: &str, list: &str) -> (String, String) {
     let dir = redextape_test_support::ScratchDir::new(case).unwrap();
     let src = dir.join("p.rxt");
     let art = dir.join("p.tm");
-    std::fs::write(&src, "5 - 3").unwrap();
+    std::fs::write(&src, program).unwrap();
 
     assert_cmd::Command::cargo_bin("redextape")
         .unwrap()
@@ -54,7 +54,7 @@ fn reduced_and_reference_answers(case: &str, list: &str) -> (String, String) {
 
 #[test]
 fn a_file_reduced_to_one_tape_runs_to_the_reference_answer() {
-    let (reduced, reference) = reduced_and_reference_answers("roundtrip-single-tape", "single-tape");
+    let (reduced, reference) = reduced_and_reference_answers("roundtrip-single-tape", "5 - 3", "single-tape");
     assert_eq!(reference, "2\n", "the reference answer for `5 - 3`");
     assert_eq!(reduced, reference);
 }
@@ -62,9 +62,29 @@ fn a_file_reduced_to_one_tape_runs_to_the_reference_answer() {
 #[test]
 #[ignore = "slow tier: run via scripts/check-slow.sh"]
 fn a_file_reduced_through_all_three_stages_runs_to_the_reference_answer() {
-    let (reduced, reference) = reduced_and_reference_answers("roundtrip-all-three", "fold, single-tape, two-symbol");
+    let (reduced, reference) =
+        reduced_and_reference_answers("roundtrip-all-three", "5 - 3", "fold, single-tape, two-symbol");
     assert_eq!(reference, "2\n", "the reference answer for `5 - 3`");
     assert_eq!(reduced, reference);
+}
+
+/// A reduced file whose result is a function: `run` undoes each reduction and reads the closure's
+/// cell as `<fn>`, the line the reference prints for the program.
+#[test]
+fn a_reduced_file_of_a_function_valued_program_runs_to_the_reference_answer() {
+    for (i, list) in ["fold", "fold, single-tape"].into_iter().enumerate() {
+        let (reduced, reference) =
+            reduced_and_reference_answers(&format!("roundtrip-fn-reduced-{i}"), "|x| x + 1", list);
+        assert_eq!((reduced.as_str(), reference.as_str()), ("<fn>\n", "<fn>\n"), "--reduce {list}");
+    }
+}
+
+#[test]
+#[ignore = "slow tier: run via scripts/check-slow.sh"]
+fn a_function_valued_file_reduced_through_all_three_stages_runs_to_the_reference_answer() {
+    let (reduced, reference) =
+        reduced_and_reference_answers("roundtrip-fn-all-three", "|x| x + 1", "fold, single-tape, two-symbol");
+    assert_eq!((reduced.as_str(), reference.as_str()), ("<fn>\n", "<fn>\n"));
 }
 
 /// The same oracle, the second of the two artifact forms `run` executes (`.tm`'s, above, is the
@@ -125,4 +145,94 @@ fn emit_then_run_rxm_of_a_higher_order_program_reproduces_the_reference_answer()
     let reference = run(&src);
     assert_eq!(reference, "[3, 4, 5]\n", "the reference answer");
     assert_eq!(run(&art), reference);
+}
+
+/// A function-valued program through both file forms and both tape encodings: `emit` writes its type
+/// on the `result` line, and `run` on the file prints what the reference prints for the program. The
+/// table is compared whole, so a failure shows every case it reaches rather than the first.
+#[test]
+fn emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints() {
+    let forms: [(&str, &[&str]); 3] =
+        [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];
+    let redextape = |args: &[&str]| {
+        let o = assert_cmd::Command::cargo_bin("redextape").unwrap().args(args).output().unwrap();
+        (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    let programs = [("|x| x + 1", "<fn>\n"), ("[|x| x + 1]", "[<fn>]\n"), ("|f| f(1)", "<fn>\n"), ("|| 1", "<fn>\n")];
+    for (i, (program, printed)) in programs.into_iter().enumerate() {
+        let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-fn-{i}")).unwrap();
+        let src = dir.join("p.rxt");
+        std::fs::write(&src, program).unwrap();
+        let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", "reference"]);
+        got.push((program, "reference".to_owned(), vec![code], out));
+        want.push((program, "reference".to_owned(), vec![Some(0)], printed.to_owned()));
+        stderr += &err;
+        for (j, (ext, args)) in forms.iter().enumerate() {
+            let art = dir.join(format!("p{j}.{ext}"));
+            let emitted =
+                redextape(&[&["emit", src.to_str().unwrap()][..], args, &["-o", art.to_str().unwrap()]].concat());
+            let ran = redextape(&["run", art.to_str().unwrap()]);
+            got.push((program, args.join(" "), vec![emitted.0, ran.0], ran.1));
+            want.push((program, args.join(" "), vec![Some(0), Some(0)], printed.to_owned()));
+            stderr += &(emitted.2 + &ran.2);
+        }
+    }
+    assert_eq!(got, want, "stderr:\n{stderr}");
+}
+
+/// `src` emitted as `--lang <lang>`, its `result` line replaced by `result <ty>`, then run: the exit
+/// code, stdout and stderr. A header that lies about a function is what this writes.
+#[allow(clippy::unwrap_used)]
+fn run_with_result_edited(case: &str, src: &str, lang: &str, ty: &str) -> (Option<i32>, String, String) {
+    let dir = redextape_test_support::ScratchDir::new(case).unwrap();
+    let (prog, art) = (dir.join("p.rxt"), dir.join(format!("p.{lang}")));
+    std::fs::write(&prog, src).unwrap();
+    assert_cmd::Command::cargo_bin("redextape")
+        .unwrap()
+        .args(["emit", prog.to_str().unwrap(), "--lang", lang, "-o", art.to_str().unwrap()])
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&art).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with("result ")).count(), 1, "one `result` line in {case}");
+    let edited: String = text
+        .lines()
+        .map(|l| if l.starts_with("result ") { format!("result {ty}\n") } else { format!("{l}\n") })
+        .collect();
+    std::fs::write(&art, edited).unwrap();
+    let ran =
+        assert_cmd::Command::cargo_bin("redextape").unwrap().args(["run", art.to_str().unwrap()]).output().unwrap();
+    (ran.status.code(), String::from_utf8(ran.stdout).unwrap(), String::from_utf8(ran.stderr).unwrap())
+}
+
+/// A `.rxm` header that names a function where the run left no closure is the file's lie, exit 1, even
+/// where the word addresses a heap cell: `rr` made by `li` (the first two), a cell whose head was made
+/// by `cons` (a list, then a closure pointer), and a closure's `li`-made tag word read as a function.
+#[test]
+fn a_function_header_over_words_no_closure_was_made_from_is_refused() {
+    let fun = "(Nat) -> Nat";
+    for (case, src, ty) in [
+        ("fn-header-li-over-cells", "let xs = [1, 2]; 1", fun),
+        ("fn-header-li-bool", "let xs = [1]; true", fun),
+        ("fn-header-list-of-lists", "[[1]]", fun),
+        ("fn-header-list-of-closures", "[|x| x + 1]", fun),
+        ("fn-header-closure-tag", "let f = |y| y; |x| x + 1", "List<(Nat) -> Nat>"),
+    ] {
+        let (code, stdout, stderr) = run_with_result_edited(case, src, "rxm", ty);
+        assert_eq!(code, Some(1), "`{src}` headered `{ty}`: {stdout}{stderr}");
+        assert!(stderr.contains(&format!("its result does not decode as `{ty}`")), "`{src}`: {stderr}");
+    }
+}
+
+/// What the check cannot tell from a closure, pinned so that a change to it is deliberate: a list of
+/// values is laid out as a closure is, tags and all (`[1]` is a closure with tag 1 and no captures,
+/// `[1, 2]` one capturing 2), and a `.tm` tape carries no tags, so an `li`-made word passes there.
+#[test]
+fn a_function_header_over_a_list_of_values_reads_as_a_function() {
+    for (case, src, lang) in
+        [("fn-miss-one", "[1]", "rxm"), ("fn-miss-two", "[1, 2]", "rxm"), ("fn-miss-tm", "let xs = [1, 2]; 1", "tm")]
+    {
+        let (code, stdout, stderr) = run_with_result_edited(case, src, lang, "(Nat) -> Nat");
+        assert_eq!((code, stdout.as_str()), (Some(0), "<fn>\n"), "`{src}` as .{lang}: {stderr}");
+    }
 }

@@ -5,8 +5,8 @@
 ; becomes a length mismatch in the differential rather than merely an uncoloured character. That is
 ; a feature: it means nothing here can quietly go unchecked.
 ;
-; NOTHING OVERLAPS. Every name in this form is one `identifier` token, told apart by the FIELD it
-; sits in. Resist adding a broad `(identifier) @variable` catch-all: it would land on the same byte
+; NOTHING OVERLAPS. Every name in this form but a type's is one `identifier` token, told apart by
+; the FIELD it sits in. Resist adding a broad `(identifier) @variable` catch-all: it would land on the same byte
 ; range as the field-scoped patterns and ask for `Ident` where the printer says `Label` or
 ; `StateName`. `tests/tm.rs`'s `a_conflicting_query_is_rejected` runs exactly that query and asserts
 ; it is refused.
@@ -48,9 +48,11 @@
 ; Both project to `Ident`, and both rows are needed. `write_header`'s own comment says why the class
 ; is `Ident` for each: "`encoding` and `result` name an encoding and a type; neither has a class of
 ; its own, and `Ident` is the vocabulary's word for a name whose meaning comes from elsewhere in the
-; file." Splitting the CAPTURE is what gets `result List<Nat>` coloured as a type in an editor.
+; file." Splitting the CAPTURE is what gets `result List<Nat>` coloured as a type in an editor. A
+; type is a node per part: each type name is `@type`, and its brackets, `,` and `->` are punctuation.
 (encoding name: (identifier) @variable)
-(result type: (identifier) @type)
+(primitive_type) @type
+(list_type "List" @type)
 
 ; A packed cell run is ONE span (`write_header`), a symbol inside `[..]` is one span EACH
 ; (`write_syms`). Two nodes, same capture, same class.
@@ -62,7 +64,7 @@
 
 (comment) @comment
 
-["[" "]"] @punctuation.bracket
+["[" "]" "(" ")" "<" ">"] @punctuation.bracket
 
 ; `->` is a DELIMITER here, not an operator. TM emits no `Operator` class at all, and a map row for
 ; `@operator` would fail `every_capture_row_is_used`.

@@ -79,8 +79,8 @@ fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
         Ty::Unit => Some(Value::Unit),
         Ty::List(elem) => decode_list_ty(nf, elem, fns),
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
-        // Well-formed but not first-class values, exactly as `ty::parse_ty` refuses them. A bare type
-        // variable stays refused under `Opaque` too: it names no shape to check the term against.
+        // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
+        // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
         Ty::Fun(..) | Ty::Var(_) => None,
     }
 }
@@ -288,9 +288,9 @@ mod tests {
         assert_eq!(decode_lambda_ty_opaque(&id, &fun), Some(Value::Function));
     }
 
-    /// Types that are well-formed but not first-class values decode to `None` — the same call that
-    /// `ty::parse_ty` makes, and for the same reason: refuse them where they are named rather than let
-    /// them read as a silent decode failure.
+    /// The plain decode answers `None` for a function type and for a type variable: its `None` is how
+    /// `run --backend lambda` knows to print the term, and a variable names no shape to check a term against.
+    /// `decode_lambda_ty_opaque` reads the function (the test above); no decoder reads the variable.
     #[test]
     fn function_and_variable_types_decode_to_none() {
         let id = abs("x", var(0));

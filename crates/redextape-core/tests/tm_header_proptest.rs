@@ -74,7 +74,18 @@ fn arb_encoding() -> impl Strategy<Value = EncodingKind> {
 }
 
 fn arb_result_ty() -> impl Strategy<Value = Ty> {
-    prop_oneof![Just(Ty::Nat), Just(Ty::Bool), Just(Ty::Unit), Just(Ty::List(Box::new(Ty::Nat)))]
+    let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+    let succ = fun(vec![Ty::Nat], Ty::Nat);
+    prop_oneof![
+        Just(Ty::Nat),
+        Just(Ty::Bool),
+        Just(Ty::Unit),
+        Just(Ty::List(Box::new(Ty::Nat))),
+        Just(succ.clone()),
+        Just(fun(Vec::new(), Ty::Nat)),
+        Just(fun(vec![succ.clone(), Ty::List(Box::new(Ty::Bool))], succ.clone())),
+        Just(Ty::List(Box::new(fun(vec![succ], Ty::Unit)))),
+    ]
 }
 
 /// A non-empty cell run over the tape alphabet — empty runs are excluded on purpose, since

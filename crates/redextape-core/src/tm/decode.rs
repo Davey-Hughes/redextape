@@ -122,13 +122,27 @@ pub fn decode_tape_ty_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Res
 /// `decode_tape_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
 /// than refusing it — the form every backend reports a function in, so a TM result can be compared
 /// with the λ leg's and the reference's, and `run --backend tm` can print one. A separate entry point
-/// rather than a change to `decode_tape_ty`, which decodes a file by its header, and a header names no
-/// function type: there a function position is the file's fault.
+/// rather than a change to `decode_tape_ty`, which keeps refusing one, as `tests/function_results.rs` pins.
+/// A function word need only address a cell: the tool's own runs lay closures out right.
 #[must_use]
 pub fn decode_tape_ty_opaque(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Option<Value> {
     let (word, heap) = read_result(tapes, enc)?;
     let mut budget = MAX_DECODE_NODES;
     decode_word_ty(word, &heap, ty, Functions::Opaque, &mut budget).ok()
+}
+
+/// What `redextape run` decodes a `.tm` file's result with (through `decode_reduced`): a function
+/// prints as `<fn>` once its cell is laid out as a compiled closure is. Only the layout is checked
+/// (`rxm::decode_closure`): a tape holds bare words, with no record of which instruction made one.
+/// `read_result` failing is `DecodeFailure::Mismatch`, as in `decode_tape_ty_reason`.
+///
+/// # Errors
+///
+/// See `DecodeFailure`'s doc for the two causes.
+pub fn decode_tape_ty_file_reason(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Result<Value, DecodeFailure> {
+    let Some((word, heap)) = read_result(tapes, enc) else { return Err(DecodeFailure::Mismatch) };
+    let mut budget = MAX_DECODE_NODES;
+    decode_word_ty(word, &heap, ty, Functions::Closure, &mut budget)
 }
 
 #[cfg(test)]
@@ -342,6 +356,59 @@ mod tests {
         assert_eq!(decode_tape(&t, &Value::Function, &enc), Some(Value::Function));
         assert_eq!(decode_tape_ty(&t, &fun, &enc), None);
         assert_eq!(decode_tape_ty_opaque(&t, &fun, &enc), Some(Value::Function));
+    }
+
+    /// The decode `run` reads a `.tm` file's result with: a closure's word is the opaque function, while
+    /// word 0 under a function type, and tapes with no result to read, are the file's `Mismatch`. The
+    /// plain `_reason` decode still refuses the closure.
+    #[test]
+    fn the_file_decode_reads_a_closure_and_blames_the_file_for_word_zero() {
+        use crate::ty::Ty;
+        let enc = Unary::default();
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let closure = Program {
+            code: vec![
+                Instr::Li(Reg::Loc(0), 3),
+                Instr::Nil(Reg::Loc(1)),
+                Instr::Cons(Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let t = run_to_tapes(&closure);
+        assert_eq!(decode_tape_ty_file_reason(&t, &fun, &enc), Ok(Value::Function));
+        assert_eq!(decode_tape_ty_reason(&t, &fun, &enc), Err(DecodeFailure::Mismatch));
+        let nil = Program { code: vec![Instr::Nil(Reg::Rr), Instr::Halt], labels: vec![] };
+        assert_eq!(decode_tape_ty_file_reason(&run_to_tapes(&nil), &fun, &enc), Err(DecodeFailure::Mismatch));
+        assert_eq!(decode_tape_ty_file_reason(&[], &fun, &enc), Err(DecodeFailure::Mismatch));
+    }
+
+    /// A function cell's tail must be an env spine that stays in the heap and reaches nil, under either
+    /// file decode: a tail of 7 in a 3-cell heap, or a cell whose tail is itself, is the file's
+    /// `Mismatch`, where a one-value env passes. The rxm decode is handed the tags a compiled closure's
+    /// words carry, so the layout alone decides there too.
+    #[test]
+    fn a_function_cells_env_must_stay_in_the_heap_and_reach_nil() {
+        use crate::tm::rxm::decode_rxm_ty_file_reason;
+        use crate::trace::WordTag;
+        use crate::ty::Ty;
+        let enc = Unary::default();
+        let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+        let marks = |n: u64| std::iter::repeat_n(MARK, usize::try_from(n).unwrap());
+        for (heap, want) in [
+            (vec![(0, 2), (5, 0), (0, 0)], Ok(Value::Function)),
+            (vec![(0, 7), (0, 0), (0, 0)], Err(DecodeFailure::Mismatch)),
+            (vec![(0, 1)], Err(DecodeFailure::Mismatch)),
+        ] {
+            let mut tapes = vec![Tape::new(&[]); TAPES];
+            tapes[REG] = Tape::new(&[SEP, MARK, SEP]); // `rr` = 1, the first cell
+            let cells: Vec<_> =
+                heap.iter().flat_map(|&(h, t)| [AT].into_iter().chain(marks(h)).chain([SEP]).chain(marks(t))).collect();
+            tapes[HEAP] = Tape::new(&cells);
+            assert_eq!(decode_tape_ty_file_reason(&tapes, &fun, &enc), want, "tape, {heap:?}");
+            let made = vec![(WordTag::Value, WordTag::List); heap.len()];
+            assert_eq!(decode_rxm_ty_file_reason(1, WordTag::List, &heap, &made, &fun), want, "rxm, {heap:?}");
+        }
     }
 
     /// A `.tm` file's initial HEAP is untrusted. A cyclic one must decode to `None`, not overflow.

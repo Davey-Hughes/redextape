@@ -53,26 +53,25 @@
  *
  * A state name is whatever is left after trimming: the module doc's rule is "no whitespace or
  * reserved `; * : [ ]`", so `wl1s2.s.sk0` and `add4.a.c.cwb` are single names and dots and digits are
- * ordinary characters. An encoding name (`unary`), a result type (`List<Nat>`) and a packed tape run
- * (`#0000#0000#`) all fall inside that same class. They are ONE token, `identifier`, because they
- * genuinely are one lexical class in this form — and `queries/highlights.scm` tells them apart by the
- * FIELD they sit in, which is what lets `state pc0:` be a `@label` and `goto pc0` a
- * `@label.reference` without two identically-patterned tokens fighting in the lexer.
+ * ordinary characters. An encoding name (`unary`) and a packed tape run (`#0000#0000#`) fall inside
+ * that same class. They are ONE token, `identifier`, because they genuinely are one lexical class in
+ * this form — and `queries/highlights.scm` tells them apart by the FIELD they sit in, which is what
+ * lets `state pc0:` be a `@label` and `goto pc0` a `@label.reference` without two
+ * identically-patterned tokens fighting in the lexer.
  *
- * Two things are deliberately NOT `identifier`:
+ * Three things are deliberately NOT `identifier`:
  *   - `symbol` is a SINGLE character, because `write_syms` pushes one span per symbol inside `[..]`
  *     while `write_header` pushes ONE span for a whole packed run. Same-looking text, two span
  *     shapes, so two nodes.
  *   - `head_move` is its own token, `/[LRS]/`.
+ *   - a `result` type is `_type`, a node per part: `write_header` pushes a span per type name and
+ *     per bracket, `,` and `->`, as the rxm printer does.
  *
  * ## What this grammar does NOT accept, on purpose
  *
  *   - `<state 7>` — `write_state_name`'s fallback for a `Machine` whose `next` is out of range. It
  *     contains spaces, `Machine::validate()` rejects such a machine and `lower_tm` never builds one.
  *     Widening `identifier` to admit it would be shaping a rule around text no authority produces.
- *   - `result (Nat, Nat) -> Nat` — `show` can render a `Ty::Fun`, but `HeaderParts::directive`
- *     rejects one (D5: `result` must be a value type, `Nat | Bool | Unit | List<T>`), so a file
- *     carrying it does not re-parse and is outside the representable subset either way.
  */
 module.exports = grammar({
   name: 'redextape_tm',
@@ -109,7 +108,24 @@ module.exports = grammar({
     encoding: $ => seq('encoding', field('name', $.identifier)),
     width: $ => seq('width', $.number),
     slots: $ => seq('slots', $.number),
-    result: $ => seq('result', field('type', $.identifier)),
+    result: $ => seq('result', field('type', $._type)),
+
+    // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
+    // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
+    // four names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
+    // `identifier`.
+    _type: $ => choice($.primitive_type, $.list_type, $.function_type),
+    primitive_type: _ => choice('Nat', 'Bool', 'Unit'),
+    list_type: $ => seq('List', '<', field('element', $._type), '>'),
+    // A `(` always opens a parameter list, as in `parse_ty`, so `(Nat) -> (Nat) -> Nat` has one parse: a
+    // function whose result is a function.
+    function_type: $ => seq(
+      '(',
+      optional(seq(field('parameter', $._type), repeat(seq(',', field('parameter', $._type))))),
+      ')',
+      '->',
+      field('result', $._type),
+    ),
 
     // A reduced file's stages. `identifier` is `[^\s;*:\[\]]+`, which admits `,` and stops only at
     // whitespace, so what a stage name is followed by decides whether it survives. `single-tape 5` and

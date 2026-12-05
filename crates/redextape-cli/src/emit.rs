@@ -262,7 +262,7 @@ pub fn run(
 /// **`grounded` IS PRINTED, NOT THE RAW TYPE.** `ty::show` alone would print a free type variable as
 /// `t0` (`ty::show`'s own doc), where `RxmHeader::for_type` and a `.tm` header's own `describe_at`
 /// both name the GROUND type. A function's own free variables are grounded too (`ty::ground`'s "a
-/// `Fun` stays a `Fun`, its variables grounded like any other"), so a program like `|x| x` would
+/// `Fun` stays a `Fun`, its variables grounded like any other"), so a deep list of `|x| x` would
 /// otherwise be the one place the tool shows a bare `t0`.
 fn write_undecodable_result(
     err: &mut impl std::io::Write,
@@ -270,28 +270,14 @@ fn write_undecodable_result(
     file: &str,
     grounded: &redextape_core::ty::Ty,
 ) -> std::io::Result<()> {
-    use redextape_core::ty::{MAX_TY_DEPTH, Ty};
-    // `parse_ty` peels only `List<…>`, so a ground type it refuses has a function at the bottom of that
-    // spine or a spine past `MAX_TY_DEPTH`. Depth gets its own reason, because a shallower list would be
-    // read; a function under a deep spine keeps the function's, which no depth would fix.
-    let (mut base, mut depth) = (grounded, 0usize);
-    while let Ty::List(t) = base {
-        (base, depth) = (t, depth + 1);
-    }
-    let shown = redextape_core::ty::show(grounded);
-    if depth > MAX_TY_DEPTH && !matches!(base, Ty::Fun(..)) {
-        return writeln!(
-            err,
-            "error: `--lang {lang}` cannot emit a result of type `{shown}`\n  \
-             {file} `result` line must name a type `run` can decode, which nests lists at most \
-             {MAX_TY_DEPTH} deep; this type nests them {depth} deep"
-        );
-    }
+    use redextape_core::ty::{MAX_TY_DEPTH, depth, show};
+    // `parse_ty` refuses a ground type only past `MAX_TY_DEPTH`, so depth is the one reason to give.
+    let (shown, depth) = (show(grounded), depth(grounded));
     writeln!(
         err,
         "error: `--lang {lang}` cannot emit a result of type `{shown}`\n  \
-         {file} `result` line names the type `run` decodes the result by, and the header's type \
-         reader reads no function type"
+         {file} `result` line must name a type `run` can decode, which nests types at most \
+         {MAX_TY_DEPTH} deep; this type nests them {depth} deep"
     )
 }
 
@@ -318,7 +304,7 @@ fn emit_tm(
 ) -> std::io::Result<Option<String>> {
     // REFUSED BEFORE ANY LOWERING OR SIMULATION — a fact about `ty` alone, knowable before `core` is
     // even touched. A `.tm` file's `result` line names the type `run` will decode the final tapes
-    // against, and that line names no function type (`ty::is_decodable`'s own doc). A TM header is never
+    // against, and that line names no type nested past `MAX_TY_DEPTH` (`ty::is_decodable`). A TM header is never
     // optional (it also carries the initial tapes, `TmHeader`'s own doc), so the whole file is refused,
     // the same answer the rxm leg gives through `RxmHeader::for_type`.
     //
@@ -717,34 +703,32 @@ mod tests {
         );
     }
 
-    /// The sibling `Var` above cannot fix: `|x| x + 1` types as `(Nat) -> Nat`, and a `.tm` header naming
-    /// that in its `result` line is one `parse_tm_full` refuses (D5, `ty::parse_ty`'s own doc) — grounding
-    /// leaves a `Fun` a `Fun`, so unlike `[]` this type never becomes headerable. THE FILE MUST NOT BE
-    /// WRITTEN, refused up front rather than lowered and run first.
+    /// `|x| x + 1` types as `(Nat) -> Nat`, and its `.tm` header names that in its `result` line, in
+    /// `ty::show`'s form, which `parse_tm_full` reads back: `run` decodes the file's result by it.
     #[test]
-    fn a_function_valued_program_is_refused_not_emitted_as_tm() {
-        let (out, err, outcome) = emit_case("tm-fun", "|x| x + 1", Lang::Tm, Some(EncodingArg::Unary));
-        assert_eq!(out, "", "no `.tm` file may be written for a function-valued program");
-        assert!(err.contains("result"), "the message must name the `result` line, got: {err}");
-        assert!(err.contains("(Nat) -> Nat"), "the message must name the type, got: {err}");
-        assert!(matches!(outcome, Outcome::ToolFailed), "the program is fine; this tool cannot express it");
+    fn a_function_valued_program_is_emitted_as_tm_with_its_type() {
+        let (text, err, outcome) = emit_case("tm-fun", "|x| x + 1", Lang::Tm, Some(EncodingArg::Unary));
+        assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
+        assert!(text.contains("result (Nat) -> Nat\n"), "the header names the function type:\n{text}");
+        let doc = redextape_core::tm::parse_tm_full(&text);
+        assert!(doc.diagnostics.is_empty(), "emitted TM must re-parse cleanly, got: {:?}", doc.diagnostics);
+        let fun = redextape_core::ty::Ty::Fun(vec![redextape_core::ty::Ty::Nat], Box::new(redextape_core::ty::Ty::Nat));
+        assert_eq!(doc.header.map(|h| h.result), Some(fun));
     }
 
-    /// **THE MESSAGE NAMES THE GROUNDED TYPE, NOT THE RAW ONE.** `|x| x`'s own inferred type is
+    /// **THE HEADER NAMES THE GROUNDED TYPE, NOT THE RAW ONE.** `|x| x`'s own inferred type is
     /// `(t1) -> t1` — a free variable in both a parameter and the result, unconstrained by any use —
-    /// and `ty::show` alone would print exactly that (`ty::show`'s own doc: a `Var` prints `t{v}`).
-    /// Every other `result`-line consumer (`RxmHeader::for_type`, a `.tm` header's own `describe_at`)
-    /// names the GROUND type instead, and `ty::ground`'s own doc says a `Fun`'s free variables are
-    /// grounded exactly like any other's — so this refusal must too, or it is the one place in the
-    /// tool that shows a user a bare `tN` for a program whose type is otherwise perfectly ordinary.
+    /// and `ty::show` alone would print exactly that (`ty::show`'s own doc: a `Var` prints `t{v}`),
+    /// which `parse_ty` refuses. `ty::ground`'s own doc says a `Fun`'s free variables are grounded
+    /// exactly like any other's, so the file names `(Nat) -> Nat` and its own reader accepts it.
     #[test]
-    fn the_refusal_names_the_grounded_type_not_a_free_variable() {
-        let (out, err, outcome) = emit_case("tm-fun-var", "|x| x", Lang::Tm, Some(EncodingArg::Unary));
-        assert_eq!(out, "", "no `.tm` file may be written for a function-valued program");
-        // `|x| x` types raw as `(t1) -> t1` — measured; a regression to `ty::show(&ty)` prints
+    fn the_header_names_the_grounded_type_not_a_free_variable() {
+        let (text, err, outcome) = emit_case("tm-fun-var", "|x| x", Lang::Tm, Some(EncodingArg::Unary));
+        assert!(matches!(outcome, Outcome::Emitted), "stderr: {err}");
+        // `|x| x` types raw as `(t1) -> t1` — measured; a regression to `ty::show(&ty)` writes
         // exactly that instead, which this positive assertion on the grounded string alone catches.
-        assert!(err.contains("(Nat) -> Nat"), "the message must name the GROUNDED type, got: {err}");
-        assert!(matches!(outcome, Outcome::ToolFailed), "the program is fine; this tool cannot express it");
+        assert!(text.contains("result (Nat) -> Nat\n"), "the header must name the GROUNDED type:\n{text}");
+        assert!(redextape_core::tm::parse_tm_full(&text).diagnostics.is_empty(), "and re-parse cleanly");
     }
 
     #[test]
@@ -1035,8 +1019,8 @@ mod tests {
     /// `List<t>` holds no `t`, so reading it as `List<Nat>` reads the same value. `[[]]` nests the variable
     /// a level deeper. Each file starts with its header and runs to the program's value.
     ///
-    /// Not a function-typed fixture: a type holding a function gets no header and no file, which
-    /// `a_function_typed_result_is_refused_not_emitted_as_rxm` pins.
+    /// Not a function-typed fixture: a type holding a function is headered as `ty::show` writes it,
+    /// which `a_function_typed_result_is_emitted_as_rxm_with_its_type` pins.
     #[test]
     fn a_polymorphic_result_type_is_headered_with_nat() {
         for (case, src, header, value) in [
@@ -1060,32 +1044,29 @@ mod tests {
         }
     }
 
-    /// **A FUNCTION-TYPED RESULT IS REFUSED, AS `--lang tm` REFUSES IT.** `lower_program` would lower
-    /// it, but `RxmHeader::for_type` names no type holding a function, and `redextape run` refuses a
-    /// listing with no `result` line, so the file would be one this tool cannot read back. The message
-    /// names the grounded type (`|x| x` is `(t1) -> t1` raw) and differs from tm's only in the target.
+    /// **A FUNCTION-TYPED RESULT IS EMITTED, AS `--lang tm` EMITS IT.** `RxmHeader::for_type` names the
+    /// grounded type (`|x| x` is `(t1) -> t1` raw), the listing re-parses with that header, and tm's
+    /// header names the same type, so `run` decodes either file's result by one type.
     #[test]
-    fn a_function_typed_result_is_refused_not_emitted_as_rxm() {
+    fn a_function_typed_result_is_emitted_as_rxm_with_its_type() {
+        let fun = redextape_core::ty::Ty::Fun(vec![redextape_core::ty::Ty::Nat], Box::new(redextape_core::ty::Ty::Nat));
         for src in ["|x| x + 1", "|x| x"] {
-            let (out, err, outcome) = emit_case("rxm-fun", src, Lang::Rxm, None);
-            assert_eq!(out, "", "{src}: no listing may be written");
-            assert_eq!(
-                err,
-                "error: `--lang rxm` cannot emit a result of type `(Nat) -> Nat`\n  an rxm file's `result` \
-                 line names the type `run` decodes the result by, and the header's type reader reads no \
-                 function type\n",
-                "{src}"
-            );
-            assert!(matches!(outcome, Outcome::ToolFailed), "{src}: the program is fine; this tool cannot express it");
-            let (_, tm_err, _) = emit_case("rxm-fun-tm", src, Lang::Tm, None);
-            let as_tm = err.replace("`--lang rxm`", "`--lang tm`").replace("an rxm file's", "a TM file's");
-            assert_eq!(tm_err, as_tm, "{src}: the same shape as tm's refusal");
+            let (text, err, outcome) = emit_case("rxm-fun", src, Lang::Rxm, None);
+            assert!(matches!(outcome, Outcome::Emitted), "{src}: {err}");
+            let listing = text.strip_prefix(RXM_PREAMBLE).expect("the preamble comes first");
+            assert!(listing.starts_with("result (Nat) -> Nat\n"), "{src}: the header names the type:\n{text}");
+            let doc = redextape_core::tm::parse_rxm_full(&text);
+            assert!(doc.diagnostics.is_empty(), "{src}: {:?}", doc.diagnostics);
+            assert_eq!(doc.header.map(|h| h.result), Some(fun.clone()), "{src}");
+            let (tm, _, _) = emit_case("rxm-fun-tm", src, Lang::Tm, None);
+            let tm_header = redextape_core::tm::parse_tm_full(&tm).header.map(|h| h.result);
+            assert_eq!(tm_header, Some(fun.clone()), "{src}: tm's header names the same type");
         }
     }
 
     /// **A LIST NESTED PAST `MAX_TY_DEPTH` IS REFUSED FOR ITS DEPTH.** The encodings cover it; only the
     /// `result` line cannot name it, so the message names the limit. A function at the bottom of as deep a
-    /// list is still refused for the function, which no depth would fix.
+    /// list is refused for the same reason, one level deeper, as `ty::depth` counts a function type.
     #[test]
     fn a_list_nested_past_the_depth_limit_is_refused_for_its_depth() {
         let max = redextape_core::ty::MAX_TY_DEPTH;
@@ -1099,14 +1080,16 @@ mod tests {
                 err,
                 format!(
                     "error: `--lang {}` cannot emit a result of type `{ty}`\n  {file} `result` line must name \
-                     a type `run` can decode, which nests lists at most {max} deep; this type nests them {depth} deep\n",
+                     a type `run` can decode, which nests types at most {max} deep; this type nests them {depth} deep\n",
                     if lang == Lang::Rxm { "rxm" } else { "tm" }
                 ),
                 "{lang:?}"
             );
             assert!(matches!(outcome, Outcome::ToolFailed), "{lang:?}");
-            let (_, err, _) = emit_case("deep-fun", &nested("|x| x + 1"), lang, None);
-            assert!(err.contains("reads no function type"), "{lang:?}: a function's reason comes first: {err}");
+            let (out, err, _) = emit_case("deep-fun", &nested("|x| x + 1"), lang, None);
+            assert_eq!(out, "", "{lang:?}: nothing may be written for a deep list of functions either");
+            let fun_depth = format!("this type nests them {} deep\n", depth + 1);
+            assert!(err.ends_with(&fun_depth), "{lang:?}: a function under the spine is one level more: {err}");
         }
     }
 

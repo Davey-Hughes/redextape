@@ -27,7 +27,7 @@ use crate::tm::machine::{BLANK, Symbol};
 use crate::tm::single_tape::MAX_ENCODABLE_TAPES;
 use crate::tm::two_symbol::Code;
 use crate::ty::Ty;
-use crate::ty::parse_ty;
+use crate::ty::{parse_ty, result_refusal};
 
 /// The `.tm` header format version of a LOWERED machine's file, and what an absent `version` means.
 ///
@@ -238,8 +238,8 @@ pub struct TmHeader {
     /// followed as a pointer into the HEAP tape (see `build::AT` for the cons-cell layout — it covers
     /// BOTH encodings, which matters here because a header may say `encoding binary`, whose head/tail
     /// words are fixed-width digit strings rather than the variable-length mark runs `encoding::unary`
-    /// describes; `decode::decode_tape_ty` is the reader). Only `Nat`/`Bool`/`Unit`/`List<T>` are
-    /// admissible.
+    /// describes; `decode::decode_tape_ty_file_reason` is what `run` reads it with). Any type
+    /// `ty::parse_ty` reads is admissible.
     pub result: Ty,
     /// Literal initial contents by tape INDEX, ascending, with EMPTY TAPES OMITTED. Private because
     /// `new` maintains that normal form and the round-trip depends on it — see `new`.
@@ -323,7 +323,7 @@ impl TmHeader {
 
 use crate::analysis::{Classified, TokenClass, push_span};
 use crate::tm::comments::{CommentWriter, TmAnchor, TmDirective, content_before_comment};
-use crate::ty::show;
+use crate::ty::show_mapped;
 
 /// Append `h`'s directives to `out`, one per line, each ending in a newline, pushing a class per span
 /// onto `spans`. Emitted between `start` and the states by `syntax::print_tm_inner`, which owns the
@@ -343,23 +343,32 @@ use crate::ty::show;
 /// reserves `;`. A hand-built machine using `;` as a data symbol is outside the representable subset
 /// the text form is specified for, the same as one whose state name contains a space.
 pub(crate) fn write_header(out: &mut String, spans: &mut Classified, h: &TmHeader, cw: &CommentWriter<'_, TmAnchor>) {
+    let open = |out: &mut String, spans: &mut Classified, key: &str, anchor: TmDirective| {
+        cw.own_line(out, spans, TmAnchor::Directive(anchor), "");
+        push_span(out, spans, key, TokenClass::Keyword);
+        out.push(' ');
+    };
+    let close = |out: &mut String, spans: &mut Classified, anchor: TmDirective| {
+        cw.trailing(out, spans, TmAnchor::Directive(anchor));
+        out.push('\n');
+    };
     let directive =
         |out: &mut String, spans: &mut Classified, key: &str, val: &str, class: TokenClass, anchor: TmDirective| {
-            cw.own_line(out, spans, TmAnchor::Directive(anchor), "");
-            push_span(out, spans, key, TokenClass::Keyword);
-            out.push(' ');
+            open(out, spans, key, anchor);
             push_span(out, spans, val, class);
-            cw.trailing(out, spans, TmAnchor::Directive(anchor));
-            out.push('\n');
+            close(out, spans, anchor);
         };
     let version = if h.reduction.is_some() { REDUCED_HEADER_VERSION } else { HEADER_VERSION };
     // `encoding` and `result` name an encoding and a type; neither has a class of its own, and `Ident`
-    // is the vocabulary's word for "a name whose meaning comes from elsewhere in the file".
+    // is the vocabulary's word for "a name whose meaning comes from elsewhere in the file". A type is
+    // written a span per part (`show_mapped`), so its brackets, `,` and `->` are `Punct`.
     directive(out, spans, "version", &version.to_string(), TokenClass::Nat, TmDirective::Version);
     directive(out, spans, "encoding", h.encoding.name(), TokenClass::Ident, TmDirective::Encoding);
     directive(out, spans, "width", &h.width.to_string(), TokenClass::Nat, TmDirective::Width);
     directive(out, spans, "slots", &h.slots.to_string(), TokenClass::Nat, TmDirective::Slots);
-    directive(out, spans, "result", &show(&h.result), TokenClass::Ident, TmDirective::Result);
+    open(out, spans, "result", TmDirective::Result);
+    show_mapped(out, spans, &h.result);
+    close(out, spans, TmDirective::Result);
     if let Some(r) = &h.reduction {
         write_reduced(out, spans, &r.stages, cw);
         directive(out, spans, "steps", &r.steps.to_string(), TokenClass::Nat, TmDirective::Steps);
@@ -601,12 +610,9 @@ impl HeaderParts {
                     self.result = Some(t);
                     Ok(())
                 }
-                // D5: `Fun`/`Var` are well-formed types that are not first-class tape values, so a
-                // file naming one is rejected where it is WRITTEN rather than decoding to a silent
-                // `None` where it is read.
-                (None, None) => {
-                    Err(format!("`result` must be a value type (Nat | Bool | Unit | List<T>), found `{val}`"))
-                }
+                // A type `parse_ty` refuses (a `Var`, a type nested too deep) is rejected where it is
+                // WRITTEN rather than decoding to a silent `None` where it is read.
+                (None, None) => Err(result_refusal(val)),
             }),
             "tape" => {
                 self.saw_tape = true;

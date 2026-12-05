@@ -41,8 +41,9 @@
  *
  * The aliases are needed ONLY at line start, where the mnemonics and `result` genuinely are valid
  * productions. Tree-sitter's keyword substitution only fires where the keyword token is valid in the
- * current parser state, so `target:` and `type:` position need no aliasing of their own:
- * `$.identifier` already accepts any reserved spelling there.
+ * current parser state, so `target:` position needs no aliasing of its own: `$.identifier` already
+ * accepts any reserved spelling there. The same rule keeps a type name (`Nat`, `List`) a keyword only
+ * after `result`, so a label spelled like one needs no alias either.
  *
  * ## SEVEN INSTRUCTION RULES, NAMED AFTER THEIR SHAPE, NOT COLLAPSED INTO ONE
  *
@@ -105,7 +106,24 @@ module.exports = grammar({
     // The whole header. One directive, and `RxmHeader`'s doc says why there is no `version`: the
     // rxm form has had one encoding since it existed, and a directive with a single legal value is
     // a field nothing can use.
-    result: $ => seq(RESULT, field('type', $.identifier)),
+    result: $ => seq(RESULT, field('type', $._type)),
+
+    // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
+    // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
+    // four names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
+    // `identifier`.
+    _type: $ => choice($.primitive_type, $.list_type, $.function_type),
+    primitive_type: _ => choice('Nat', 'Bool', 'Unit'),
+    list_type: $ => seq('List', '<', field('element', $._type), '>'),
+    // A `(` always opens a parameter list, as in `parse_ty`, so `(Nat) -> (Nat) -> Nat` has one parse: a
+    // function whose result is a function.
+    function_type: $ => seq(
+      '(',
+      optional(seq(field('parameter', $._type), repeat(seq(',', field('parameter', $._type))))),
+      ')',
+      '->',
+      field('result', $._type),
+    ),
 
     label: $ => seq(field('name', $._label_name), ':'),
 
@@ -147,8 +165,8 @@ module.exports = grammar({
     immediate: _ => token(/#[0-9]+/),
 
     // `label_name_representable`'s alphabet, spelled as a character class: non-empty, no
-    // whitespace, and none of `; : ,` — the format's own separators. A `>` or `<` is ordinary,
-    // which is what lets `result List<Nat>` be one token in `type:` position.
+    // whitespace, and none of `; : ,` — the format's own separators. A `>` or `<` is ordinary, so
+    // `List<x>:` is a label; a `result` type is `_type`'s tokens, never this one.
     identifier: _ => token(/[^\s;:,]+/),
 
     // MUST NOT CROSS A NEWLINE. `parse_rxm_full` splits each line at its first `;`, so a comment

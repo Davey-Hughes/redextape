@@ -31,10 +31,10 @@ unsafe extern "C" {
 /// **EVERY ENTRY MUST PARSE UNDER `parse_rxm_full`**, which `tests/rxm.rs` asserts.
 ///
 /// Between them they reach every pattern in `queries/highlights.scm`
-/// (`every_rxm_query_pattern_fires_over_the_corpus`). Three of those patterns — `result`'s keyword,
-/// `result`'s operand and `@comment` — are unreachable from a header-less listing, and `@comment`
-/// is unreachable from any printer at all, so a corpus of bare listings would leave them at zero
-/// coverage with every other test still green.
+/// (`every_rxm_query_pattern_fires_over_the_corpus`). Five of those patterns — `result`'s keyword,
+/// the type names, `List`, the brackets and `@comment` — are unreachable from a header-less listing,
+/// and `@comment` is unreachable from any printer at all, so a corpus of bare listings would leave them
+/// at zero coverage with every other test still green.
 ///
 /// The last three entries are the residue: two comment positions no printer produces, and the two
 /// label names `_label_name`'s aliases exist for.
@@ -54,6 +54,7 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("a dotted, digit-bearing label name", "count_down.0:\n    ret\n"),
     ("the header, as the printer emits it", "result Nat\n\n    li\trr, #7\n    halt\n"),
     ("a nested result type", "result List<List<Nat>>\n\n    nil\trr\n    halt\n"),
+    ("a function result type with every part", "result (List<Nat>, Bool) -> () -> Unit\n\n    halt\n"),
     // ---- the residue: nothing in this project's PRINTER pipeline emits any of these ----
     ("a whole-line comment, as `emit --lang rxm` writes one", "; rxm listing\n    halt\n"),
     (
@@ -84,7 +85,7 @@ pub const HIGHLIGHTS: &str = include_str!("../../../grammars/tree-sitter-redexta
 /// `@comment`'s row exists only because a query uses it and `capture_map_is_total` requires one for
 /// every capture a query emits.
 ///
-/// Either a `@punctuation.bracket` row or an `@operator` row would fail `every_capture_row_is_used`.
+/// An `@operator` row would fail `every_capture_row_is_used`.
 pub use redextape_core::capture_map::REDEXTAPE_RXM as CAPTURE_CLASSES;
 
 /// Rxm's grammar: its generated parser, its highlight queries and its capture table together as one
@@ -157,8 +158,8 @@ pub fn printed_program(src: &str) -> Option<(String, Vec<(Span, TokenClass)>)> {
 ///
 /// **THE HEADER IS BUILT THE WAY `emit --lang rxm` BUILDS IT, DELIBERATELY: BY `RxmHeader::for_type`**,
 /// the one function every writer in this project calls, which grounds a free type variable to `Nat`
-/// and names no type that holds a function — `RxmHeader` must not carry anything its own reader would
-/// reject. Constructing an `RxmHeader` some other way would produce text no writer in this project
+/// and names no type nested past `MAX_TY_DEPTH` — `RxmHeader` must not carry anything its own reader
+/// would reject. Constructing an `RxmHeader` some other way would produce text no writer in this project
 /// emits, which is a corpus that checks something nobody would ever see.
 ///
 /// **IT DOES NOT RUN ANYTHING.** `typeck::result_type` is a type, not an execution, which is why
@@ -183,7 +184,7 @@ pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, Toke
 /// There is no shared `const` between the two files, so the two lists can drift; that is accepted,
 /// since they answer different questions.
 ///
-/// **THE LAST FIVE ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
+/// **THE LAST EIGHT ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
 /// closure is the only entry that needs the `defunc` retry and the only one that reaches
 /// `box`/`box_get`/`box_set`. The four comparisons reach `cmpne`, `cmplt`, `cmple` and `cmpge`,
 /// which `DEMOS` alone does not; `the_fixed_corpus_reaches_every_mnemonic` checks this list.
@@ -205,6 +206,11 @@ pub const FIXED_CORPUS: &[&str] = &[
     "if 1 < 2 { 1 } else { 0 }",
     "if 1 <= 2 { 1 } else { 0 }",
     "if 1 >= 2 { 1 } else { 0 }",
+    // Function-valued, so each header names a function type: between them an empty parameter list, a
+    // `,`, and a function inside a `List<…>`.
+    "|| 1",
+    "|x, y| x + y",
+    "[|f, b| if b { f(1) } else { 0 }]",
 ];
 
 #[cfg(test)]

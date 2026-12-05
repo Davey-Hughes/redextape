@@ -39,11 +39,12 @@ grammar's `identifier` follows it; `parse_tm_full` is looser still, as the accep
 below show. Nothing like λ's `[_$A-Za-z][_$A-Za-z0-9]*` or the mini-language's identifier rule
 applies. A grammar that reused either would reject most of every machine this compiler emits.
 
-**2. There is really only one bare-word lexical class.** A state name, an encoding name (`unary`), a
-result type (`List<Nat>`) and a packed tape run (`#0000#0000#`) all fall inside it. They are one
-`identifier` token here, told apart by the **field** they sit in — which is what lets `state pc0:` be
-a `@label` and `goto pc0` a `@label.reference` without two identically-patterned tokens fighting in
-the lexer.
+**2. There is really only one bare-word lexical class.** A state name, an encoding name (`unary`)
+and a packed tape run (`#0000#0000#`) all fall inside it. They are one `identifier` token here, told
+apart by the **field** they sit in — which is what lets `state pc0:` be a `@label` and `goto pc0` a
+`@label.reference` without two identically-patterned tokens fighting in the lexer. A `result` type
+is not in that class: it is a node per part (`primitive_type`, `list_type`, `function_type`), because
+`write_header` classifies each type name and each bracket, `,` and `->` on its own.
 
 **3. A tape's cells are one lexeme; a rule's symbols are one lexeme each.** `write_header` pushes a
 single span for a whole packed run (its own comment: *"a 120-cell bank would otherwise contribute 120
@@ -123,7 +124,7 @@ other file carries:
 | corpus | printer | how it is built | size |
 |---|---|---|---|
 | generated | `print_tm_mapped` | `parse` → `desugar` → `lower_rxm` → `lower_tm` | 32 proptest cases |
-| headered | `print_tm_with_mapped` | `parse` → `result_type` → `desugar` → `run_tm_described` | 5 fixed (program, encoding) pairs over 4 programs |
+| headered | `print_tm_with_mapped` | `parse` → `result_type` → `desugar` → `run_tm_described` | 7 fixed (program, encoding) pairs over 6 programs |
 | reduced | `print_tm_with_mapped` | the headered path, then `reduce` | 4 fixed reductions of `3 - 5` |
 
 **The reduced row reuses the headered printer** and is there for the text only a reduced header
@@ -144,10 +145,11 @@ only. `MAX_MACHINE_STATES` in `tm/build.rs` caps the states a lowering builds at
 what an uncapped lowering cost.
 
 **A browser leg checks the committed `.wasm`.** This crate compiles `parser.c` through `cc` and
-has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints one headered fixture,
-the program `1` lowered in unary through `printed_machine_with_header`, holds it to the printer's
-classification, and holds `grammars/capture-golden.json` equal to the captures this crate computes
-for it. `web/tests/browser/grammar-differential.test.ts` loads the committed
+has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints two headered fixtures,
+the program `1` lowered in unary through `printed_machine_with_header`, and a file whose `result`
+names a function type with a node of every kind, read by `parse_tm_full` and printed back; it holds
+each to the printer's classification, and holds `grammars/capture-golden.json` equal to the captures
+this crate computes for them. `web/tests/browser/grammar-differential.test.ts` loads the committed
 `tree-sitter-redextape-tm.wasm` under `web-tree-sitter`, collapses its captures with the app's own
 `colourSpans`, and compares them with that file. Of the legs here, it is the only one that loads the
 `.wasm`.
@@ -170,8 +172,8 @@ deferred.
 
 ### Divergences from `parse_tm_full`, stated
 
-The inputs below were each run through both `parse_tm_full` and this grammar on 2026-11-15. They are
-the divergences a probe found, not a proof that there are no others. The differential sees none of
+The inputs below were each run through both `parse_tm_full` and this grammar on 2026-11-15, the
+type-depth one on 2026-12-02. They are the divergences a probe found, not a proof that there are no others. The differential sees none of
 them: `compare_classified` fails on any `ERROR` or `MISSING` node, so no corpus that passes holds
 an accept-less spelling, and the accept-more ones are text the printer does not write.
 
@@ -200,7 +202,8 @@ grammar's rules do not make:
 - a tape count outside `1..=64`, `tapes 0` or `tapes 65`: `` expected `tapes <1..=64>` ``.
 - `version 7`: `` unsupported header version `7` (this build reads versions 1 and 2) ``.
 - an encoding name other than `unary` or `binary`, such as `encoding banana`.
-- a `result` type that is not a value type, such as `result Banana`.
+- a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
+  `Nat`.
 - a directive given twice, such as a second `width`: `` duplicate `width` directive ``.
 - a `goto` that names no state: `` unknown goto target `nowhere` ``.
 
@@ -213,7 +216,6 @@ direction a defect:
   `state a*b: accept` with `start a*b`. The authority takes a state's name as the trimmed text
   before its `:`, and `start`'s as the rest of the line; this grammar's `identifier` stops at
   whitespace and at `; * : [ ]`.
-- spaces inside a type, `result List< Nat >`. `ty::parse_ty` trims inside each `List<…>`.
 - whitespace other than space, tab, CR and LF, such as a form feed before a line or a no-break space
   after `tapes 1`, `state a:` or `state b: accept`. The authority trims with `str::trim_start` and
   `str::trim`, which take any Unicode whitespace; this grammar's `extras` are those four characters
@@ -224,10 +226,13 @@ direction a defect:
   Here `symbols` is one `identifier`, which takes `_#,` and stops at the space, so what follows is
   an `ERROR` — an accident of the token, not a check.
 
-Two shapes are deliberately **not** accepted, for the same reason in reverse: `<state 7>`
-(`write_state_name`'s fallback for an out-of-range `next`, which `Machine::validate()` rejects) and
-`result (Nat, Nat) -> Nat` (`show` can render a `Ty::Fun`, but the header parser requires a value
-type). Widening the grammar to admit either would be shaping a rule around text no authority produces.
+One shape is deliberately **not** accepted, for the same reason in reverse: `<state 7>`
+(`write_state_name`'s fallback for an out-of-range `next`, which `Machine::validate()` rejects).
+Widening the grammar to admit it would be shaping a rule around text no authority produces.
+
+A `result` type both refuse is recovered as an editor wants: `result Banana` is an `ERROR` node here
+and a diagnostic there, and a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
+`test/corpus/header.txt` pins.
 
 ## Regenerating
 
@@ -554,25 +559,24 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **177 lines**, against the mini-language's **164**, rxm's **160** and λ's **77** — what
-a fifteen-keyword, line-oriented form with three stage names costs, plus the comments recording what
-`fold`'s own token admits. `queries/highlights.scm`
-holds **15 patterns** over **11 capture names**, and `tm::CAPTURE_CLASSES` has **11 rows**, checked
+`grammar.js` is **193 lines**, against the mini-language's **164**, rxm's **178** and λ's **77** — what
+a fifteen-keyword, line-oriented form with three stage names and a type rule costs, plus the comments
+recording what `fold`'s own token admits. `queries/highlights.scm`
+holds **16 patterns** over **11 capture names**, and `tm::CAPTURE_CLASSES` has **11 rows**, checked
 total in both directions (`the_capture_map_is_total_over_the_queries`,
 `every_map_row_is_used_by_a_query`) and each one exercised at least once over the corpus
-(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **74,423 bytes** at ABI 15.
-`test/corpus/` holds **17** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
+(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **89,172 bytes** at ABI 15.
+`test/corpus/` holds **25** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
 stage lists and the mid-line `\r` this grammar admits where `parse_tm_full` refuses them — so a change
 in what it accepts there fails a test rather than only staling a sentence. The `\r` case carries a
 literal CR, which `scripts/check-text-bytes.sh` allows: CR, TAB and LF are the C0 bytes on its list.
 
 **Eleven capture names for nine classes**, and both duplicate pairs are deliberate. `@variable`
-(`encoding`'s operand) and `@type` (`result`'s operand) both project to `Ident` — `write_header`'s own
+(`encoding`'s operand) and `@type` (each type name in `result`'s operand) both project to `Ident` — `write_header`'s own
 comment says why the class is `Ident` for each, and splitting the *capture* is what gets
 `result List<Nat>` coloured as a type in an editor. `@punctuation.bracket` and
 `@punctuation.delimiter` both project to `Punct`, as in the mini-language and λ grammars. The rxm
-grammar does not share this: its `CAPTURE_CLASSES` table has no `punctuation.bracket` row at all,
-because the rxm form has no brackets.
+grammar has the same punctuation pair, its brackets occurring only in a `result` type.
 
 **`@label` and `@label.reference` are the pair the design's capture vocabulary section exists for.**
 `TokenClass` distinguishes `Label` (a state name where it is defined) from `StateName` (the same name
@@ -597,7 +601,8 @@ the choice between `accept` and a rule list is exclusive here too.
 
 **The fields the queries read are load-bearing**, so renaming one means editing
 `queries/highlights.scm` and rerunning the differential: `state` `name:`, `start`/`rule` `target:`,
-`encoding` `name:`, `result` `type:`, `tape` `cells:` and `two_symbol` `symbols:`. Telling one
-bare-word token apart by its field is the whole mechanism for those. Four more are spare, as in the
-mini-language grammar: `tape`'s `index:` and `rule`'s `read:`, `write:` and `move:` are defined in
+`encoding` `name:`, `tape` `cells:` and `two_symbol` `symbols:`. Telling one
+bare-word token apart by its field is the whole mechanism for those. Eight more are spare, as in the
+mini-language grammar: `tape`'s `index:`, `rule`'s `read:`, `write:` and `move:`, and a type's
+`result` `type:`, `list_type` `element:` and `function_type` `parameter:` and `result:` are defined in
 `grammar.js` and read by no query.

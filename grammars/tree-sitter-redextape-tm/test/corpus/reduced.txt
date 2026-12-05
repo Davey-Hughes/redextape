@@ -31,7 +31,7 @@ state pre: accept
   (slots
     (number))
   (result
-    type: (identifier))
+    type: (primitive_type))
   (reduced
     (fold
       (stage))
@@ -81,7 +81,7 @@ state s: accept
   (slots
     (number))
   (result
-    type: (identifier))
+    type: (primitive_type))
   (reduced
     (fold
       (stage)))

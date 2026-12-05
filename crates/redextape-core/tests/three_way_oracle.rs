@@ -37,8 +37,10 @@ use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, TM_DEFAULT_CAPS, TmCaps, TmRun, Unary,
-    decode_tape, decode_tape_ty_opaque, lower_program, run_tm, run_tm_described, run_tm_fitted,
+    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, TM_DEFAULT_CAPS, TmCaps,
+    TmRun, Unary, decode_rxm_ty_file_reason, decode_tape, decode_tape_ty_opaque, lower_program, parse_rxm_full,
+    parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_tm, run_tm_described, run_tm_fitted, simulate_final,
+    value_of_run,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
 use redextape_core::ty::Ty;
@@ -383,6 +385,35 @@ fn three_way_oracle_on_the_first_order_suite() {
 fn three_way_oracle_on_function_results() {
     for src in FUNCTION_RESULT_DEMOS {
         assert_three_way(src);
+    }
+}
+
+/// Each function-result demo written as `emit` writes a `.rxm` and a `.tm` file (both encodings), parsed
+/// back, run, and decoded as `redextape run` decodes a file's result: every closure a compiled program
+/// builds passes the closure check, so each reads as the reference prints it.
+#[test]
+fn function_result_demos_read_back_from_their_files() {
+    for src in FUNCTION_RESULT_DEMOS {
+        let want = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")).observable();
+        let prog = parse(src).0.unwrap();
+        let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
+        let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+        let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+        let (Some(listing), Some(header)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+        let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
+        for _ in cursor.by_ref() {}
+        assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src}");
+        let got =
+            decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result);
+        assert_eq!(got, Ok(want.clone()), ".rxm of {src}");
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let d =
+                run_tm_described(&core, kind, ty.clone(), TM_DEFAULT_CAPS).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
+            let (Some(m), Some(h)) = (doc.machine, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+            let (tapes, state, status, _) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
+            assert_eq!(value_of_run(&m, &h, &tapes, state, status), Ok(want.clone()), ".tm ({kind:?}) of {src}");
+        }
     }
 }
 

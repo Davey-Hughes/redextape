@@ -932,6 +932,45 @@ state halt: accept
         assert_eq!(named[18], ("state", Kw), "the states resume immediately after the header");
     }
 
+    /// A function-typed `result` is classified a span per part, as both grammars parse it: each type
+    /// name `Ident`, each bracket, `,` and `->` `Punct`.
+    #[test]
+    fn a_function_typed_result_is_classified_a_span_per_part() {
+        use crate::analysis::TokenClass;
+        use TokenClass::{Ident as Id, Keyword as Kw, Punct as Pu};
+        let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+        let mut h = a_header();
+        h.result = Ty::List(Box::new(fun(vec![fun(vec![Ty::Nat], Ty::Nat), Ty::Bool], fun(vec![], Ty::Unit))));
+        let (text, spans) = print_tm_with_mapped(&increment(), &h);
+        assert!(text.contains("\nresult List<((Nat) -> Nat, Bool) -> () -> Unit>\n"), "{text}");
+        let named: Vec<(&str, TokenClass)> = spans.iter().map(|(s, c)| (&text[s.start..s.end], *c)).collect();
+        let at = named.iter().position(|n| *n == ("result", Kw)).expect("the header has a `result` line");
+        assert_eq!(
+            &named[at..at + 19],
+            &[
+                ("result", Kw),
+                ("List", Id),
+                ("<", Pu),
+                ("(", Pu),
+                ("(", Pu),
+                ("Nat", Id),
+                (")", Pu),
+                ("->", Pu),
+                ("Nat", Id),
+                (",", Pu),
+                ("Bool", Id),
+                (")", Pu),
+                ("->", Pu),
+                ("(", Pu),
+                (")", Pu),
+                ("->", Pu),
+                ("Unit", Id),
+                (">", Pu),
+                ("tape", Kw),
+            ]
+        );
+    }
+
     use crate::Severity;
 
     fn parse_ok(src: &str) -> Machine {
@@ -1166,14 +1205,18 @@ state s: accept
         // line to a valid header would test something else entirely: every bad line would be a second
         // directive of its own key, so all of them would hit the duplicate arm and none would reach the
         // validation under test.
+        let depth = crate::ty::MAX_TY_DEPTH + 1;
+        let deep =
+            format!("encoding unary\nwidth 4\nslots 1\nresult {}Nat{}", "(".repeat(depth), ") -> Nat".repeat(depth));
         let cases: &[(&str, &str)] = &[
             ("encoding ternary\nwidth 4\nslots 1\nresult Nat", "ternary"),
             ("encoding unary\nwidth 0\nslots 1\nresult Nat", "width"),
             ("encoding unary\nwidth -1\nslots 1\nresult Nat", "width"),
             ("encoding unary\nwidth nine\nslots 1\nresult Nat", "width"),
             ("encoding unary\nwidth 4\nslots nine\nresult Nat", "slots"),
-            // D5: a well-formed type that is not a first-class tape value.
-            ("encoding unary\nwidth 4\nslots 1\nresult (Nat) -> Bool", "result"),
+            // A well-formed type no header names: a free variable, and a type nested one past the cap.
+            ("encoding unary\nwidth 4\nslots 1\nresult t0", "result"),
+            (&deep, "64 deep"),
             ("encoding unary\nwidth 4\nslots 1\nresult Wobble", "result"),
             // Index >= the file's `tapes 1`. Checked after the loop, since directives are order-independent.
             ("encoding unary\nwidth 4\nslots 1\nresult Nat\ntape 9 #____#", "out of range"),

@@ -109,6 +109,13 @@ fn assert_gap_is_whitespace(text: &str, from: usize, to: usize, what: &str) {
     );
 }
 
+/// `List<((Nat) -> Nat, Bool) -> () -> Unit>`: every type name, bracket, `,` and `->` a `result` line
+/// can hold, so a header's type is checked a span per part.
+fn a_type_with_every_part() -> Ty {
+    let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+    Ty::List(Box::new(fun(vec![fun(vec![Ty::Nat], Ty::Nat), Ty::Bool], fun(vec![], Ty::Unit))))
+}
+
 #[test]
 fn every_classifier_produces_well_formed_spans() {
     let mut checked = 0usize;
@@ -126,9 +133,9 @@ fn every_classifier_produces_well_formed_spans() {
         check(&at, &rxm_spans, &format!("rxm {src:?}"));
 
         // The HEADERED rxm form too, for the same reason as the headered TM form below: the header's
-        // own `result` and `Ident` spans, and the listing spans shifted by the header's byte length,
-        // get their coverage, ordering and bounds checked as the bare form's are.
-        let (aht, ahs) = print_rxm_with_mapped(&prog, &RxmHeader { result: Ty::Nat });
+        // own `result` span, its type's span per part, and the listing spans shifted by the header's
+        // byte length, get their coverage, ordering and bounds checked as the bare form's are.
+        let (aht, ahs) = print_rxm_with_mapped(&prog, &RxmHeader { result: a_type_with_every_part() });
         check(&aht, &ahs, &format!("rxm+header {src:?}"));
 
         let (mt, ms) = print_tm_mapped(&m);
@@ -138,7 +145,7 @@ fn every_classifier_produces_well_formed_spans() {
         // — `version`, `encoding`, `width`, `slots`, `result` and the `tape` lines. The header is also
         // the only place a `Comment` class is reachable (the trailing `; reg` tape annotation), which
         // makes it exactly the part most worth checking rather than the least.
-        let header = TmHeader::new(EncodingKind::Unary, 4, 1, Ty::Nat, vec![(0, vec!['#', '_', '#'])]);
+        let header = TmHeader::new(EncodingKind::Unary, 4, 1, a_type_with_every_part(), vec![(0, vec!['#', '_', '#'])]);
         let (ht, hs) = print_tm_with_mapped(&m, &header);
         check(&ht, &hs, &format!("tm+header {src:?}"));
 

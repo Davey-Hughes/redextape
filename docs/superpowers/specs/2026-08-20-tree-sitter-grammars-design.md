@@ -206,6 +206,12 @@ for the encoding name, and either `@variable` or `@type` for the `result` operan
 type (`Nat`, `List<Nat>`). `@type` is the better colour in an editor and costs one more row; §5.2's
 dotted-name escape hatch is not needed for either.
 
+**Amended 2026-12-02 (branch `function-type-headers`): the `result` operand is a span per part.** Both
+grammars parse a type as a node per part (`primitive_type`, `list_type`, `function_type`), and both
+printers give it a span per token: `Ident` for `Nat`, `Bool`, `Unit` and `List`, `Punct` for `( ) < > ,
+->`. `@type` captures `(primitive_type)` and `List`, the brackets take `@punctuation.bracket` (a new row
+in rxm's table) and `,` and `->` `@punctuation.delimiter`.
+
 ### §5.2 Where the standard vocabulary runs out, and why the fix is a dotted name
 
 `TokenClass` distinguishes `Label` from `StateName` — a state name in defining position from the same

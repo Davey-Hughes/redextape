@@ -727,6 +727,6 @@ mod tests {
     fn capture_classes_carries_all_four_tables_unchanged() {
         let want: Vec<(&str, usize)> =
             redextape_core::capture_map::CAPTURE_MAPS.iter().map(|m| (m.language_id, m.rows.len())).collect();
-        assert_eq!(want, vec![("redextape", 11), ("redextape_lambda", 5), ("redextape_tm", 11), ("redextape_rxm", 9)]);
+        assert_eq!(want, vec![("redextape", 11), ("redextape_lambda", 5), ("redextape_tm", 11), ("redextape_rxm", 10)]);
     }
 }

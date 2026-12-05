@@ -21,7 +21,7 @@ use redextape_core::Diagnostic;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    EncodingKind, TM_DEFAULT_CAPS, TmRun, TmStatus, decode_tape_ty, parse_tm_full, print_tm_with, run_tm_described,
+    EncodingKind, TM_DEFAULT_CAPS, TmRun, TmStatus, decode_reduced, parse_tm_full, print_tm_with, run_tm_described,
     simulate,
 };
 use redextape_core::ty::show as show_ty;
@@ -152,7 +152,7 @@ fn emit(args: &[String]) -> Result<(), String> {
 }
 
 /// `run`: read the file -> `parse_tm_full` -> build `init` from the header -> `simulate` ->
-/// `decode_tape_ty` -> print the value.
+/// `decode_reduced`, the decode `redextape run` reads a file with (a function prints as `<fn>`) -> print the value.
 fn run(args: &[String]) -> Result<(), String> {
     let path = args.first().ok_or_else(|| format!("`run` needs a path argument\n\n{}", usage()))?;
     // Same guard as `emit`: reject flag-shaped arguments before they can be swallowed as the path.
@@ -187,8 +187,8 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("`{path}` did not halt (hit a step/tape-cell cap) before producing a result"));
     }
 
-    let value = decode_tape_ty(&tapes, &h.result, &*h.encoding())
-        .ok_or_else(|| format!("`{path}`'s final tapes did not decode to a `{}`", show_ty(&h.result)))?;
+    let value = decode_reduced(&tapes, &h)
+        .map_err(|_| format!("`{path}`'s final tapes did not decode to a `{}`", show_ty(&h.result)))?;
 
     println!("{}", format_value(&value));
     Ok(())

@@ -338,6 +338,10 @@ wave's four remaining UI findings; 43 and 44 are the user's decisions that a fre
     `asmText`, so `CopyEditor` disables *edit a copy* with this reason rather than the size reason amendment
     24 already sets apart from it; the TM leg itself still builds and runs a function-valued program exactly
     as before — only the emitted file's or a fork's text is refused, not the machine (§7, §8).
+    **Amended 2026-12-02 (branch `function-type-headers`): reversed for the files.** `parse_ty` reads
+    `show`'s function types, so `ty::is_decodable` answers false only past `MAX_TY_DEPTH` (64), and
+    `emit --lang tm` and `--lang rxm` write a function-valued program's file, which `run` prints as
+    `<fn>`. The session's `tm_text` and `tm_result_decodable` named here are gone (remove-copies PR 2).
 
 **Amended 2026-09-28 a fifth time, from the final fix wave's ceiling correction.** 45 is the human's decision to
 lower the asm copy ceiling and have its cost probe price every run the memory probe knows, not the loop alone:

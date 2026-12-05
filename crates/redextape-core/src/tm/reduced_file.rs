@@ -10,7 +10,7 @@
 use crate::tm::DescribedRun;
 use crate::tm::TmRun;
 use crate::tm::build::{MAX_MACHINE_STATES, OVERFLOW_STATE};
-use crate::tm::decode::decode_tape_ty_reason;
+use crate::tm::decode::decode_tape_ty_file_reason;
 use crate::tm::header::{MAX_REDUCED_STEPS, Reduction, Stage, StageKind, TmHeader, is_stage_list};
 use crate::tm::machine::{Machine, StateId, Symbol};
 use crate::tm::one_way::{to_one_way_within, unzigzag, zigzag};
@@ -112,7 +112,9 @@ pub(crate) fn reduce_within(
     if steps == 0 || !m.states.get(state as usize).is_some_and(|s| s.accept) {
         return Err(ReduceError::Unverified);
     }
-    let want = decode_tape_ty_reason(lowered, &d.header.result, &*d.header.encoding());
+    // A function decodes to `Value::Function` on both sides, so for a function result this checks only that
+    // both words are laid out as closures.
+    let want = decode_tape_ty_file_reason(lowered, &d.header.result, &*d.header.encoding());
     let tapes_by_index = inits.into_iter().enumerate().collect();
     let mut header =
         TmHeader::new(d.header.encoding, d.header.width, d.header.slots, d.header.result.clone(), tapes_by_index);
@@ -156,15 +158,16 @@ fn pads(m: &Machine, inits: &[Vec<Symbol>], caps: Caps) -> Option<(usize, usize)
 /// # Errors
 ///
 /// `DecodeFailure::Mismatch` when a stage cannot be undone — the tapes disagree with the header's own
-/// stages — and otherwise whatever `decode_tape_ty_reason` answers on the undone tapes.
+/// stages — and otherwise whatever `decode_tape_ty_file_reason` answers on the undone tapes, which read a
+/// function as `Value::Function`, as `redextape run` prints one.
 pub fn decode_reduced(tapes: &[Tape], h: &TmHeader) -> Result<Value, DecodeFailure> {
-    let Some(r) = &h.reduction else { return decode_tape_ty_reason(tapes, &h.result, &*h.encoding()) };
+    let Some(r) = &h.reduction else { return decode_tape_ty_file_reason(tapes, &h.result, &*h.encoding()) };
     let mut undone: Option<Vec<Tape>> = None;
     for stage in r.stages.iter().rev() {
         let current = undone.as_deref().unwrap_or(tapes);
         undone = Some(undo(stage, current).ok_or(DecodeFailure::Mismatch)?);
     }
-    decode_tape_ty_reason(undone.as_deref().unwrap_or(tapes), &h.result, &*h.encoding())
+    decode_tape_ty_file_reason(undone.as_deref().unwrap_or(tapes), &h.result, &*h.encoding())
 }
 
 /// The caps a headered file runs under: the step count a reduced header records, or `DEFAULT_CAPS`' steps
@@ -418,9 +421,25 @@ mod tests {
     fn decode_reduced_of_a_lowered_header_is_the_plain_decode() {
         let d = run_of(walk(&[Move::R], accept()), bank(true));
         let TmRun::Ran { tapes } = &d.run else { panic!("run_of always runs") };
-        let want = decode_tape_ty_reason(tapes, &d.header.result, &*d.header.encoding());
+        let want = decode_tape_ty_file_reason(tapes, &d.header.result, &*d.header.encoding());
         assert_eq!(want, Ok(Value::Nat(1)), "the fixture decodes");
         assert_eq!(decode_reduced(tapes, &d.header), want);
+    }
+
+    /// A function result reduces, and the reduced file's run decodes to the opaque function: `reduce`'s
+    /// check and `decode_reduced` read a function as `run` prints one, so neither refuses the other's answer.
+    #[test]
+    fn a_function_result_reduces_and_its_run_decodes_as_a_function() {
+        let (prog, ds) = crate::parser::parse("|x| x + 1");
+        assert!(ds.is_empty(), "{ds:?}");
+        let prog = prog.expect("a program");
+        let ty = crate::typeck::result_type(&prog).expect("typechecks");
+        assert_eq!(ty, Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)), "the fixture's result is a function");
+        let core = crate::desugar::desugar(&prog);
+        let d = crate::tm::run_tm_described(&core, EncodingKind::Unary, ty, crate::tm::TM_DEFAULT_CAPS).expect("runs");
+        let (m, h) = reduce(&d, &[StageKind::Fold]).expect("a function result reduces");
+        let (tapes, _state, _status, _steps) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
+        assert_eq!(decode_reduced(&tapes, &h), Ok(Value::Function));
     }
 
     #[test]

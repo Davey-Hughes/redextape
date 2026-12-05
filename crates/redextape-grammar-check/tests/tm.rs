@@ -225,22 +225,41 @@ fn the_corpus_carries_the_comment_positions_no_printer_emits() {
 /// `HEADERED_CORPUS` is FIXED rather than generated because `printed_machine_with_header` simulates;
 /// see its doc for the three bounds that make that safe. The comment floor is what stops a future edit
 /// from quietly dropping the `Binary` entries and leaving this leg comparing nine classes it no longer
-/// reaches: `Unary` yields one `Comment` span per entry and `Binary` two, so the total over this list is 8.
+/// reaches: `Unary` yields one `Comment` span per entry and `Binary` two, so the total over this list is 11.
 #[test]
 fn the_tm_grammar_agrees_with_the_headered_printer() {
     let mut comments = 0;
+    let mut results = 0;
     let mut idents = 0;
+    let mut type_names = 0;
     for (src, kind) in HEADERED_CORPUS {
         let (text, want) = printed_machine_with_header(src, *kind)
             .unwrap_or_else(|| panic!("`{src}` under {kind:?} must run and print"));
         comments += want.iter().filter(|(_, c)| *c == TokenClass::Comment).count();
+        results += want.iter().filter(|(s, c)| *c == TokenClass::Keyword && &text[s.start..s.end] == "result").count();
         idents += want.iter().filter(|(_, c)| *c == TokenClass::Ident).count();
+        type_names += type_names_on_result_lines(&text);
         if let Err(why) = compare_printed(&text, &want) {
             panic!("`{src}` under {kind:?} diverged:\n{why}");
         }
     }
-    assert_eq!(comments, 8, "the headered corpus must reach Comment; Unary yields 1 per entry and Binary 2");
-    assert_eq!(idents, 2 * HEADERED_CORPUS.len(), "every headered file carries exactly `encoding` and `result`");
+    assert_eq!(comments, 11, "the headered corpus must reach Comment; Unary yields 1 per entry and Binary 2");
+    assert_eq!(results, HEADERED_CORPUS.len(), "every headered file carries exactly one `result`");
+    assert_eq!(
+        idents,
+        HEADERED_CORPUS.len() + type_names,
+        "the Ident spans are one `encoding` name per file and each type name in a `result` line"
+    );
+}
+
+/// The type names on `text`'s `result` lines, counted from the text alone, so the printer's own spans
+/// are not what the count is checked against.
+fn type_names_on_result_lines(text: &str) -> usize {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("result "))
+        .flat_map(|t| t.split(|c: char| !c.is_ascii_alphabetic()))
+        .filter(|w| matches!(*w, "Nat" | "Bool" | "Unit" | "List"))
+        .count()
 }
 
 /// The reduced leg: `REDUCED_CORPUS`, printed by the same printer as the headered leg above, for the text only

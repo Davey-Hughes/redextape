@@ -170,7 +170,7 @@ flag would imply otherwise.
 
 **A `.tm` file is runnable because it is self-describing.** Its header carries the encoding, the field
 width, the slot count and the result type — exactly what `TmHeader::init` needs to build the initial
-tapes and what `decode_tape_ty` needs to read the final ones. A header-less `.tm` still parses, and
+tapes and what `run`'s decode needs to read the final ones. A header-less `.tm` still parses, and
 `run` still refuses it, with a message saying to re-emit through `redextape emit --lang tm`, which
 always writes a header. A machine that does not halt inside `TM_DEFAULT_CAPS` exits `1` and prints
 no value: a partial tape that happens to decode is not an answer. One that halts in its `overflow`
@@ -207,9 +207,10 @@ runs perfectly well with no header — it is a complete program — the header o
 result register should decode as. So a header-less `.rxm` file parses, validates and would execute
 fine; `run` refuses it anyway, before running it, because it would otherwise spend up to
 `DEFAULT_CAPS.steps` (five million) reaching an answer it then has no declared type to print. The
-refusal points at `redextape emit --lang rxm`, which always writes a `result` header: it refuses, at
-exit `2`, a program whose result type has no encoding, such as a function, and writes a free type
-variable as `Nat`, so `[]` is headered `result List<Nat>` (a closed list of `t` holds no `t`). A run
+refusal points at `redextape emit --lang rxm`, which always writes a `result` header: it writes a
+function's type in the form `ty::show` prints, refuses at exit `2` only a result type nested deeper
+than `MAX_TY_DEPTH` (64), and writes a free type variable as `Nat`, so `[]` is headered
+`result List<Nat>` (a closed list of `t` holds no `t`) and `|x| x` `result (Nat) -> Nat`. A run
 that hits one of `DEFAULT_CAPS`'s caps — steps, stack, heap, or the words held in saved call
 frames — or that faults, is the program's fault (`1`). A run that finishes decodes its result
 against the header's declared type, and that decode has the same `DecodeFailure::Mismatch` /
@@ -218,6 +219,18 @@ declared type is a `Mismatch` — the header lied about what the program compute
 fault (`1`), the same attribution `.tm` gives a lying header. A result that is consistent with the
 header but whose decode exhausts `MAX_DECODE_NODES` before finishing is `BudgetExhausted` — the
 header may be entirely truthful — this tool's limit (`2`).
+
+**A header that names a function is checked against how a compiled program lays a closure out.**
+Where the type puts a function, the word must address a heap cell whose tail is `nil` or a chain of
+cells inside the heap that reaches `nil` without a cycle: the cell holds the closure's tag, the chain
+the values it captured. On a `.rxm` file the run's own record of which instruction made each word is
+checked too: the word was made by `cons`, the cell's tag by `li` or arithmetic, and each tail by `nil`
+or `cons`. So a `.rxm` header that calls a `Nat` or `Bool` result a function, or a list of lists or
+of functions, is a `Mismatch`, exit `1`. Neither tag nor captured value is read, and some lies pass,
+printed as `<fn>`: a list of `Nat`s or `Bool`s, whose cells are laid out and made as a closure's are
+(`[1]` is a closure with tag 1 that captured nothing); on a `.tm` file, any word that addresses such a
+cell, since a tape keeps no record of what made a word; and on either, a function's arity, which no
+cell holds.
 
 **`.rxlambda` is deliberately not a `run` input.** A bare λ term carries no result type, and both
 non-reference decoders are type-directed, so there would be nothing to decode against; `run`
@@ -297,7 +310,9 @@ compiler, simulated, and decoded — and the value that comes out is the one the
 `--backend reference` and `--backend tm` print `<fn>`: the interpreter holds a closure and the tape
 holds the closure's heap cell, and neither holds anything another backend could name the function by.
 `--backend lambda` prints the function's normal form, since a function is a value in the
-λ-calculus. A one-line program shows all three:
+λ-calculus. `emit --lang tm` and `emit --lang rxm` write the function's type on the file's `result`
+line (`result (Nat) -> Nat` for `g` below), and `run` on that file prints `<fn>` as `--backend tm`
+does. A one-line program shows all four:
 
     $ redextape run g.rxt                    # g.rxt is `let g = |x| x; g`
     <fn>
@@ -308,15 +323,15 @@ holds the closure's heap cell, and neither holds anything another backend could 
     $ redextape run g.rxt --backend tm
     <fn>
 
+    $ redextape emit g.rxt --lang rxm -o g.rxm && redextape run g.rxm
+    <fn>
+
 The `2`s around a function are this tool's limits, not the program's fault. `--backend lambda`
 prints a normal form whole or not at all: past `MAX_NORMAL_FORM_BYTES` (65,536 bytes) it exits `2`,
 and a function whose body recurses, returned unapplied, can have no normal form and then stops at a
 reduction cap with exit `1`, usually `MAX_TERM_DEPTH`, since each unfolding nests the term deeper;
 the message names the cap that fired. A builtin named on its own, as in `head`, is a function to the
 reference backend, but `--backend tm` has no lowering for a builtin used as a value and exits `2`.
-`emit --lang tm` and `emit --lang rxm` refuse function-typed programs at exit `2` and write no file,
-because the header's type reader reads no function type; `--lang lambda` writes the term whatever
-its type.
 
 **`--lang lambda` refuses a program that has no λ lowering**, at exit `2` and with no file, as
 `run --backend lambda` does. One such program has a closure that changes a variable it captured;

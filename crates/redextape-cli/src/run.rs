@@ -122,7 +122,7 @@ pub fn run(
 }
 
 /// Simulate a `.tm` file. **The header is what makes this possible**: `TmHeader::init` builds the
-/// initial tapes and the header's `result` type is what `decode_tape_ty` decodes against, so a
+/// initial tapes and the header's `result` type is what `decode_reduced` decodes against, so a
 /// header-less file cannot be run even though it parses perfectly.
 ///
 /// **A REDUCED FILE, `version 2`, RUNS UNDER THE STEPS ITS OWN HEADER RECORDS**, with
@@ -130,7 +130,7 @@ pub fn run(
 /// step count allows. It must halt in an accept state, since a reduction's run ends in one, and
 /// `decode_reduced` undoes its stages before the value is decoded. A `version 1` file has no
 /// reduction to undo: `decode_reduced` decodes a header with no reduction exactly as
-/// `decode_tape_ty_reason` does.
+/// `decode_tape_ty_file_reason` does, which reads a function result as `<fn>`.
 ///
 /// **THOSE CHECKS ARE `run_caps` AND `value_of_run`, NOT CODE IN THIS FUNCTION.** They sit in core's `tm`
 /// module with the `TmHeader` they read, where core's own tests hold each `RunFailure` to its cause; what
@@ -209,7 +209,7 @@ fn run_artifact_text(
         Ok(v) => Ok(v),
     };
     // **TWO CAUSES REACH THIS DECODE, WITH OPPOSITE FAULT ATTRIBUTIONS — SEE `DecodeFailure`.**
-    // `HeaderParts::directive` (D5) already refuses a `result` that is not a value type, but
+    // `HeaderParts::directive` (D5) already refuses every `result` type this decode has no reading for, but
     // `MAX_DECODE_NODES` bounds how many `Value` nodes a single decode may build (nested list types
     // multiply the count; see that constant's doc), and a completely TRUTHFUL header can still exhaust
     // it. So there are two causes, not one: `DecodeFailure::Mismatch` — the tapes disagree with the
@@ -282,13 +282,13 @@ fn report_tm_decode(
 /// abstract over two functions agreeing on nothing but their arity, to save ten lines that will
 /// diverge further when either form gains a directive.
 ///
-/// **What this cannot get wrong, and does not guard against:** `RxmOutcome` lives *inside*
-/// `RxmRun::Ran`, so a capped run has no outcome to decode. Here the type itself makes a `HitCap`
-/// printing a value unrepresentable, so there is no redundant guard to add before the `match` below.
+/// **What this cannot get wrong, and does not guard against:** the decode is reached only from the
+/// `Halted` arm of the cursor's status, as `run_rxm` builds `RxmRun::Ran` only there, so a capped run is
+/// never decoded; the cursor is stepped here rather than by `run_rxm` to keep the tags its words carry.
 ///
 /// **THE FINAL DECODE HAS TWO FAILURE CAUSES WITH OPPOSITE FAULT ATTRIBUTIONS, MIRRORING
-/// `run_artifact_text`'s.** A `result` directive that lies about what `rr` (and the heap it may point
-/// into) actually hold is `DecodeFailure::Mismatch` — the file's own fault: exit 1, naming the file.
+/// `run_artifact_text`'s.** A `result` directive the decode finds untrue of `rr` (and its heap) is
+/// `DecodeFailure::Mismatch`, the file's fault: exit 1 (the README names the lies a function passes).
 /// `MAX_DECODE_NODES` exhaustion on an otherwise-truthful header is `DecodeFailure::BudgetExhausted` —
 /// this tool's limit: exit 2, naming the budget, never the type. `emit`'s own output can reach the
 /// second cause on a completely honest header: a program that nests list types over a large,
@@ -331,20 +331,28 @@ fn run_rxm_artifact(
         )?;
         return Ok(Outcome::ToolFailed);
     };
-    match redextape_core::tm::run_rxm(&program, redextape_core::tm::rxm::DEFAULT_CAPS) {
-        redextape_core::tm::RxmRun::Ran(outcome) => report_rxm_decode(
-            redextape_core::tm::decode_rxm_ty_reason(&outcome, &header.result),
+    let mut run = redextape_core::trace::RxmCursor::new(&program, redextape_core::tm::rxm::DEFAULT_CAPS);
+    for _ in run.by_ref() {}
+    match run.status() {
+        Some(redextape_core::trace::RxmStatus::Halted) => report_rxm_decode(
+            redextape_core::tm::decode_rxm_ty_file_reason(
+                run.rr(),
+                run.rr_tag(),
+                run.heap(),
+                run.heap_tags(),
+                &header.result,
+            ),
             label,
             &header.result,
             out,
             err,
         ),
-        redextape_core::tm::RxmRun::HitCap => {
-            writeln!(err, "error: `{label}` did not halt within the default step, stack or heap budget")?;
+        Some(redextape_core::trace::RxmStatus::Faulted(m)) => {
+            writeln!(err, "error: `{label}` faulted: {m}")?;
             Ok(Outcome::ProgramFailed)
         }
-        redextape_core::tm::RxmRun::Fault(m) => {
-            writeln!(err, "error: `{label}` faulted: {m}")?;
+        Some(redextape_core::trace::RxmStatus::Capped(_)) | None => {
+            writeln!(err, "error: `{label}` did not halt within the default step, stack or heap budget")?;
             Ok(Outcome::ProgramFailed)
         }
     }
@@ -1050,10 +1058,10 @@ mod tests {
     }
 
     /// **THE FILE'S FAULT, NOT THE TOOL'S.** A header's `result` is a promise about the tapes, and
-    /// `HeaderParts::directive` (D5) already refuses a `result` that is not a value type — so the
-    /// only decode failure on this path that is the file's fault is a file whose tapes disagree
-    /// with the type it declares itself. This machine accepts immediately, leaving a blank tape
-    /// that is no `Nat`.
+    /// `HeaderParts::directive` (D5) already refuses every `result` type the decode has no reading
+    /// for — so the only decode failure on this path that is the file's fault is a file whose tapes
+    /// disagree with the type it declares itself. This machine accepts immediately, leaving a blank
+    /// tape that is no `Nat`.
     #[test]
     fn tapes_that_contradict_the_headers_own_result_type_are_the_files_fault() {
         let text = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 0\nresult Nat\n\n\
@@ -1062,6 +1070,17 @@ mod tests {
         assert_eq!(out, "");
         assert!(err.contains("its header declares"), "the message must blame the file, got: {err}");
         assert!(matches!(outcome, Outcome::ProgramFailed), "a self-contradicting file is exit 1, not 2");
+    }
+
+    /// A function header is a promise like any other: `result (Nat) -> Nat` over `rr = 0`, which
+    /// addresses no heap cell, is the file's lie, exit 1, in the message every `Mismatch` gets.
+    #[test]
+    fn an_rxm_artifact_whose_function_header_lies_is_the_files_fault() {
+        let text = "result (Nat) -> Nat\n\n    li\trr, #0\n    halt\n";
+        let (out, err, outcome) = run_case("rxm-lying-function-header", "p.rxm", text, None);
+        assert_eq!(out, "");
+        assert!(err.contains("its result does not decode as `(Nat) -> Nat`"), "the file's lie, got: {err}");
+        assert!(matches!(outcome, Outcome::ProgramFailed), "the file's fault: exit 1");
     }
 
     /// A reduced file runs under the steps its own header records, not `TM_DEFAULT_CAPS`. This machine
@@ -1191,6 +1210,26 @@ mod tests {
             let (_, err, outcome) = run_case(&format!("no-backend-on-{filename}"), filename, src, None);
             assert!(matches!(outcome, Outcome::Ran), "{filename} runs with the flag omitted: {err}");
         }
+    }
+
+    /// A `.rxm` run that stops short of `halt` holds no answer, whatever its header says, so neither stop reaches
+    /// the decode: a fault and a cap are both the program's, exit 1, and each message names its own stop.
+    #[test]
+    fn a_faulting_rxm_artifact_is_the_programs_fault_and_names_the_fault() {
+        let (out, err, outcome) =
+            run_case("rxm-fault", "p.rxm", "result Nat\n\n    nil\tr0\n    head\trr, r0\n    halt\n", None);
+        assert_eq!(out, "", "a faulted run prints no value");
+        assert!(err.contains("faulted: head of empty list"), "the message names the fault, got: {err}");
+        assert!(matches!(outcome, Outcome::ProgramFailed), "a faulted run is the program's fault");
+    }
+
+    #[test]
+    fn a_capped_rxm_artifact_is_the_programs_fault_not_a_decode_failure() {
+        let (out, err, outcome) = run_case("rxm-hitcap", "p.rxm", "result Nat\n\nl:\n    jmp\tl\n", None);
+        assert_eq!(out, "", "a capped run prints no value");
+        assert!(err.contains("did not halt within the default step, stack or heap budget"), "got: {err}");
+        assert!(!err.contains("faulted") && !err.contains("decode"), "the cap alone is named, got: {err}");
+        assert!(matches!(outcome, Outcome::ProgramFailed), "a capped run is the program's fault");
     }
 
     #[test]

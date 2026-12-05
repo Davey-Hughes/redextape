@@ -190,6 +190,11 @@ between `pub mod one_way;` and `pub mod reduction;`. Its input is a
   because decoding locates fields by their delimiters rather than by offset. The end-to-end tests below are
   what confirm it.
 
+**Amended 2026-12-02 (branch `function-type-headers`):** `decode_reduced` ends in
+`decode_tape_ty_file_reason` where this section says `decode_tape_ty_reason`. The two differ only on a
+function in the result, which the first reads as `<fn>` once the cell its word addresses is laid out as a
+compiled closure is, and the second refuses. `reduce` verifies a reduced machine through the same decode.
+
 ### 5. The CLI
 
 - **`emit --reduce <list>`**

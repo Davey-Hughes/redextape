@@ -79,10 +79,10 @@ fn every_corpus_program_parses_without_error_nodes() {
     }
 }
 
-/// Rxm's mandatory half of `every_query_pattern_fires`. Three of the ten patterns — `result`'s
-/// keyword, `result`'s operand and `@comment` — are unreachable from a HEADER-LESS listing, and
-/// `@comment` is unreachable from any printer at all, so a `CORPUS` of bare listings would leave
-/// them at zero coverage with every other test in this file still green.
+/// Rxm's mandatory half of `every_query_pattern_fires`. Five of the twelve patterns — `result`'s
+/// keyword, the type names, `List`, the brackets and `@comment` — are unreachable from a HEADER-LESS
+/// listing, and `@comment` is unreachable from any printer at all, so a `CORPUS` of bare listings
+/// would leave them at zero coverage with every other test in this file still green.
 #[test]
 fn every_rxm_query_pattern_fires_over_the_corpus() {
     if let Err(why) = RXM.every_query_pattern_fires(CORPUS) {
@@ -123,17 +123,29 @@ fn a_conflicting_query_is_rejected() {
 fn the_rxm_grammar_agrees_with_the_headered_printer() {
     let mut keywords = 0;
     let mut idents = 0;
+    let mut type_names = 0;
     for src in FIXED_CORPUS {
         let (text, want) =
             printed_program_with_header(src).unwrap_or_else(|| panic!("`{src}` must lower and print with a header"));
         keywords += want.iter().filter(|(_, c)| *c == TokenClass::Keyword).count();
         idents += want.iter().filter(|(_, c)| *c == TokenClass::Ident).count();
+        type_names += type_names_on_result_lines(&text);
         if let Err(why) = compare_printed(&text, &want) {
             panic!("`{src}` diverged:\n{why}");
         }
     }
     assert_eq!(keywords, FIXED_CORPUS.len(), "every headered listing carries exactly one `result`");
-    assert_eq!(idents, FIXED_CORPUS.len(), "every headered listing carries exactly one result type");
+    assert_eq!(idents, type_names, "each type name in a `result` line is one Ident span");
+}
+
+/// The type names on `text`'s `result` lines, counted from the text alone, so the printer's own spans
+/// are not what the count is checked against.
+fn type_names_on_result_lines(text: &str) -> usize {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("result "))
+        .flat_map(|t| t.split(|c: char| !c.is_ascii_alphabetic()))
+        .filter(|w| matches!(*w, "Nat" | "Bool" | "Unit" | "List"))
+        .count()
 }
 
 /// **The whole mnemonic table, reached by LOWERING AND PRINTING rather than by constructing `Instr`

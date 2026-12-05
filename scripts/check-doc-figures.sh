@@ -358,7 +358,7 @@ grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (1 of 
 grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (2 of 3: "All N install from the same clone")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} install from the same clone
 grammars/tree-sitter-redextape-tm/README.md|.|grammar_count|grammar count (3 of 3: "the shape this repository is in: N grammars in one clone")|shape this repository is in: \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} grammars in one clone
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|grammar_js_lines|rxm grammar.js lines|`grammar\.js` is \*{0,2}([0-9,]+|[A-Za-z]+) lines
-grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape|grammar_js_lines|mini grammar.js lines (CROSS-REF from rxm)|under the mini-language's \*{0,2}([0-9,]+|[A-Za-z]+)
+grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape|grammar_js_lines|mini grammar.js lines (CROSS-REF from rxm)|over the mini-language's \*{0,2}([0-9,]+|[A-Za-z]+)
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-lambda|grammar_js_lines|lambda grammar.js lines (CROSS-REF from rxm)|over twice λ's \*{0,2}([0-9,]+|[A-Za-z]+)
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|query_patterns|rxm query patterns|highlights\.scm` holds \*{0,2}([0-9,]+|[A-Za-z]+) patterns
 grammars/tree-sitter-redextape-rxm/README.md|grammars/tree-sitter-redextape-rxm|capture_names|rxm capture names|over \*{0,2}([0-9,]+|[A-Za-z]+) capture names

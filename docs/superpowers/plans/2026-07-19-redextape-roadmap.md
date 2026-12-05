@@ -50780,3 +50780,211 @@ logs end in `EXIT=<status>`.
 | 3 | the node file's tests | `grep 'Tests  ' $S/logs/rebase2-web-node-function-results.log` |
 | 6 | the tests the sabotage of core's cell rule failed | `grep Summary $S/logs/integrate-a-sabotage-core-list-arm.log` |
 | 2; 5 | the TM view's step line's lines at 1280 px; at 390 px, with the sentence before `d5186ef` | `grep "tm-0’s step line, in lines" $S/logs/integrate-c-browser-before.log` |
+
+#### A `.tm` OR `.rxm` HEADER'S `result` LINE NAMES A FUNCTION TYPE IN `show`'S FORM, SO `emit --lang tm` AND `--lang rxm` WRITE A PROGRAM WHOSE RESULT IS A FUNCTION AND `run` ON THE FILE PRINTS `<fn>`; `run` CHECKS SUCH A RESULT AGAINST A COMPILED CLOSURE'S LAYOUT, AND ON `.rxm` AGAINST WHAT MADE EACH WORD; BOTH GRAMMARS PARSE A TYPE AS A NODE PER PART (2026-12-02 to 2026-12-04 UTC, branch `function-type-headers` on `main` at `72b764b`; `72b764b..e9fcbb5`, 20 commits by `git rev-list --count`, `c755aa9` and `cd7093a` among them this entry's two earlier writings, plus this update of it)
+
+The entry for `function-results-everywhere` above left `emit` and the `.tm` and `.rxm` headers refusing a function.
+This branch lifts that, from a handoff, as the user decided it on 2026-12-02. It was planned on `main` at `9c4da7e`
+and sits on `main` at `72b764b`. #243 deleted the session's `tm_text`, `rxm_text` and `tm_result_decodable`: on
+`9c4da7e` those ask `ty::is_decodable` or `ty::is_decodable_ground`, the same round trip, and under this branch they
+would have started writing headers for function programs. #245 moved the browser app's λ, rxm, TM and asm legs onto
+the `_opaque` decoders, which read a function as `<fn>`; this branch leaves those decoders as they were. Not this
+branch: clif's `value`, the core cell rule and AOT (#242), and the browser app's function results (#245).
+
+| Commit | What it does |
+| --- | --- |
+| `f12a4b8` | `decode_reduced` and `reduce` read a function result as the opaque function, through two new decoders that keep why a decode failed (renamed in `71c9fec`) |
+| `007d8e6` | `run` reads a `.rxm` file's result the same way |
+| `768fd3c` | `parse_ty` reads `show`'s function types, iteratively under `MAX_TY_DEPTH`; the two header readers refuse through one `ty::result_refusal`; `emit` writes a function's type and refuses only past the depth, measured by a new `ty::depth` |
+| `319393d` | the header proptests generate function-typed `result` lines |
+| `71c9fec` | `Functions::Closure`: a file's function must be laid out as a compiled closure, and on `.rxm` made as one; `run_rxm_artifact` steps the rxm cursor itself to keep its word tags; `decode_rxm_ty_file_reason` and `decode_tape_ty_file_reason` |
+| `190f79a` | the CLI README and `run_rxm_artifact`'s doc name what that check lets through, and a test pins it |
+| `796d105` | two decode docs |
+| `9496d85` | a closure's captured values are walked once per decode, however often a list holds the closure |
+| `c72dba2` | `emit` then `run` through the binary in every file form, `--reduce` too |
+| `77994b6` | the CLI README: `emit` writes a function's type and `run` on the file prints `<fn>` |
+| `4164112` | both grammars parse a type as a node per part and both printers give it a span per part; rxm's capture table gains `@punctuation.bracket`; corpora, grammar-check, the capture golden, the rebuilt rxm and TM `.wasm` and the two grammar READMEs |
+| `4188aa0` | the rxm grammar README's note on a type both readers refuse |
+| `5b2571e` | two docs that gave `parse_ty`'s refusal as a decoder's reason, or named the wrong decoder |
+| `939fc57` | seven specs gain an amendment dated 2026-12-02 where they state the refusal |
+| `c755aa9` | this entry, as first written |
+| `c33c28f` | the two nesting tests carry a chain of nullary functions, so the cap on `parse_ty`'s `() ->` arm is tested |
+| `f36382e` | a test each for a `.rxm` run that faults and one that hits its cap: exit 1, each naming its stop |
+| `469757a` | the `tm_emit` example's `run` decodes as `redextape run` does, so a function file its `emit` wrote prints `<fn>` |
+| `cd7093a` | this entry, on `main` at `1b72622` |
+| `e9fcbb5` | four docs #245 or this branch made false, below |
+
+##### THE REBASE ONTO `72b764b`
+
+The nineteen commits from `1b72622` were replayed onto `72b764b` with `git rebase` (#239, #246 and #245 had merged
+since); every message and author is unchanged. #245 and this branch both rewrote the lines that say which decoder
+reads a function and why, and four files conflicted at six stops, one block in each file:
+
+- **`tm/decode.rs` and `tm/rxm.rs`**, the docs of `decode_tape_ty_opaque` and `decode_rxm_ty_opaque` (at `f12a4b8`
+  and `71c9fec`). #245 said the plain decoder stays because it decodes a file by its header, which names no function
+  type; this branch, because the plain decoder's `None` was the browser app's undecodable. Neither holds after both,
+  so each doc now says the plain decoder keeps refusing a function, as `tests/function_results.rs` pins, beside this
+  branch's sentence that the tool's own runs lay every closure out right.
+- **`redextape-wasm/src/session.rs`**, two tests (at `768fd3c` and `5b2571e`). #245 made the premise of
+  `a_list_of_functions_result_carries_no_result_cells` both legs reading `[<fn>]`, and rewrote `|x| x + 1`'s test to
+  read `<fn>` with no `Undecodable` fixture; this branch had made the same premise neither leg reading the result,
+  and reworded a sentence of the fixture's doc. #245's forms are kept, since the session reads through the `_opaque`
+  decoders; the two commits no longer touch the file, and their messages, kept as written, still describe it.
+- **This file**: both branches append an entry, so it was rebuilt as `72b764b`'s file plus this entry.
+
+`e9fcbb5` answers #245 where nothing conflicted: `lambda/decode.rs`'s comment and test doc and the
+`cli-emit-and-run` spec gave the browser app's undecodable as why the plain decode refuses a function, and
+`value.rs`'s `Functions` doc gave a header that names no function.
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+- **`redextape emit --lang rxm` and `--lang tm` write a program whose result is a function**, where at `1b72622` both
+  exited 2 with "cannot emit a result of type `(Nat) -> Nat`". `|x| x + 1` is headered `result (Nat) -> Nat`,
+  `[|x| x + 1]` `result List<(Nat) -> Nat>`, `|f| f(1)` `result ((Nat) -> Nat) -> Nat` and `|| 1` `result () -> Nat`,
+  and `redextape run` on each file prints `<fn>` (`[<fn>]` for the list), exit 0, as `run --backend reference` does on
+  the source; under `--encoding binary` and `--reduce` too. `emit` still refuses at exit 2 a result type nested more
+  than `MAX_TY_DEPTH`, 64, deep.
+- **A header's type may hold ASCII whitespace between its tokens**: `(Nat,Bool)->Nat` reads as `(Nat, Bool) -> Nat`.
+  A non-ASCII space inside `List<…>`, which the old reader's `str::trim` accepted, is now a diagnostic, as it is in
+  the grammars. Both readers word the diagnostic alike: "`result` must name a type (Nat | Bool | Unit | List<T> |
+  (T, ...) -> T) nested at most 64 deep, found `…`".
+- **`run` checks a result its header calls a function.** Where the type puts a function, the word must address a heap
+  cell whose tail is `nil` or a `nil`-ended chain of cells inside the heap, the closure's captured values; on `.rxm`
+  the run's own record must also show the word made by `cons`, the cell's head (the closure's tag) by `li` or
+  arithmetic, and each tail by `nil` or `cons`. A header that fails is the file's fault, exit 1: "ran, but its result
+  does not decode as `(Nat) -> Nat`". On `.rxm` that refuses a header calling a `Nat`, a `Bool`, a list of lists or a
+  list of functions a function. What it lets through is under *WHAT THIS DID NOT CLOSE*.
+- **Editors.** Both tree-sitter grammars parse a `result` type as a node per part (`primitive_type`, `list_type`,
+  `function_type`), so each type name is captured `@type` and its brackets, commas and arrows as punctuation.
+  `result Banana` is now an `ERROR` in the grammars, as the readers refuse it; `result List< Nat >` now parses, as the
+  readers accept it; a half-typed `result (Nat) ->` gets a `MISSING "Nat"` node.
+
+##### DECISIONS
+
+- **The user, 2026-12-02:** one spelling, `show`'s, with no `Fn` word; a type is a grammar rule with a node per bracket,
+  parameter and arrow, not one token to the end of the line; a function header is checked for shape on both file forms
+  and, on `.rxm`, against the run's word tags (option (b) of three: (a) the shape alone, (c) a closure cell kind every
+  encoding records, which needs its own design).
+- **`MAX_TY_DEPTH` counts constructor nesting**: each `List<…>` and each function type is one level, its parts one level
+  inside it, so `List^64<Nat>`, accepted before, still is.
+- **`ty::is_decodable` keeps its body**, `parse_ty(&show(..)).is_some()`, so it answers false only past the depth and
+  every header writer writes a function's type with no edit of its own.
+- **The check is a decoder mode only the two file decoders use.** `decode_rxm_ty_opaque` and `decode_tape_ty_opaque`,
+  which the oracles, the native readers and, since #245, the browser app's legs call, read a function as before.
+- **The capture golden's function-typed TM fixture is a header read and printed back**, not a lowered program, whose
+  machine would grow the golden past what its own doc keeps reviewable; the rxm fixture is a lowering.
+
+##### THE TESTS
+
+The code commits add 24 `#[test]` lines under `crates` and remove none; a few existing tests were renamed or widened.
+Each new test was run first on the tree before its change and seen to fail for the reason it names, but for the two
+`run.rs` tests of a `.rxm` run's stops and the nullary chains, which guard code already right and were seen to fail
+under the sabotages below; the lane's record holds those logs.
+
+- **`ty.rs`:** every type `show` writes for the real programs above round-trips through `parse_ty`, and four equal a
+  hand-built `Ty` (a round trip alone passes a parser wrong both ways); spacing; malformed function types are `None`;
+  depth 64 parses and 65 does not for a curried chain, a nullary one, a parameter chain and a mix with `List`;
+  100,000-deep chains, a nullary one among them, are refused without being built; `show_mapped` writes a span per token
+  of `show`.
+- **The check:** `a_file_function_must_be_made_as_a_compiled_closure_is` (each tag rule alone),
+  `a_function_cells_env_must_stay_in_the_heap_and_reach_nil` (through both file decoders),
+  `function_result_demos_read_back_from_their_files` (the `FUNCTION_RESULT_DEMOS`, printed, parsed, run and decoded as
+  `.rxm` and as unary and binary `.tm`), `a_closure_env_is_walked_once_per_decode`, and in the slow tier
+  `a_list_holding_one_closure_many_times_decodes_within_the_budget`.
+- **`run.rs`:** a `.rxm` run that faults and one that hits its cap are each exit 1, with a message naming its stop.
+- **Through the binary:** `emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints` (`|x| x + 1`,
+  `[|x| x + 1]`, `|f| f(1)` and `|| 1` as `.rxm`, unary `.tm` and binary `.tm`), the reduced-file tests (`fold`,
+  `fold, single-tape`, and all three stages in the slow tier),
+  `a_function_header_over_words_no_closure_was_made_from_is_refused` (`let xs = [1, 2]; 1`, `let xs = [1]; true`,
+  `[[1]]` and `[|x| x + 1]` headered `(Nat) -> Nat`, and `let f = |y| y; |x| x + 1` headered `List<(Nat) -> Nat>`),
+  and `a_function_header_over_a_list_of_values_reads_as_a_function`, which pins the misses.
+- **Grammars:** corpus cases in both grammars re-expected and added, grammar-check's corpora, the two headered
+  differentials, the capture golden's two new fixtures, and a span-per-part test for each printer.
+
+##### THE SABOTAGES
+
+Each with the file saved first, the change made, the run, the file restored and compared with `cmp`; each on its
+task's working tree, before the commit named, with `cargo nextest run ... --no-fail-fast` over the crates given.
+The table names each commit as it is on `72b764b`, but every row ran on an earlier base: the first eighteen over
+`remove-copies-pr2`'s head, the last two on `1b72622`, so the test counts are those trees'.
+
+| Broken | Tree; run | Failed |
+| --- | --- | --- |
+| the new rxm reason decoder reads with `Functions::Refuse` | before `f12a4b8`; core's library, 1001 tests | 1 |
+| the new tape reason decoder reads with `Functions::Refuse` | the same | 3 |
+| `reduce`'s expected value decoded by `decode_tape_ty_reason` | the same | 1 |
+| depth counted on `List` only | before `768fd3c`; core and the CLI, 1566 | 5, one of them the 100,000-deep chain overflowing the stack as it dropped |
+| `(A) -> (B) -> C` read as `Fun([A], B)` | the same | 4 |
+| `header.rs` refusing a `Fun` after `parse_ty` | the same | 4 |
+| the word-tag test dropped | before `71c9fec`; core and the CLI, 1571 | 2; the CLI test stops at its first case, and each of its five, run alone with the sabotaged binary, printed `<fn>` and exit 0 |
+| the env walk dropped | the same | 2 |
+| the closure's tag word required to be made by `cons` | the same | 6 |
+| the env memo dropped | before `9496d85`; core and the CLI, 1572; and the slow test alone | 1; 1 |
+| each env cell remembered as the walk passes it | the same, 1572 | 1 |
+| a closure already walked returns before spending its node | the same, 1572 | 1 |
+| `run_rxm_artifact` back on `decode_rxm_ty_reason` | before `c72dba2`; the CLI, 201 | 2 |
+| `decode_reduced` back on `decode_tape_ty_reason` | the same | 3 |
+| `reduce`'s expected value back on `decode_tape_ty_reason` | the same | 1 |
+| the TM printer back on one `Ident` span for the type | before `4164112`; core and grammar-check, 1441 | 4 |
+| rxm's bracket row taken out of `highlights.scm` | the same tree; grammar-check, 64 | 5 |
+| the capture golden left as it was | the same tree; grammar-check, 64 | 1 |
+| `parse_ty`'s `() ->` arm pushing without the cap | before `c33c28f`; core's library, the two nesting tests | 2 |
+| `run_rxm_artifact`'s fault and cap messages swapped, the capped arm exit 2 | before `f36382e`; the CLI, 203 | 2 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The check's misses**, pinned so a change to them is deliberate: on `.rxm` a header calling a list of `Nat`s or
+  `Bool`s a function prints `<fn>` (`[1]` and `[1, 2]`: `cons(1, nil)` is laid out and made as a closed closure with
+  tag 1 is); on `.tm` so does any word addressing a closure-shaped cell (`let xs = [1, 2]; 1`), since a tape keeps no
+  record of what made a word.
+- **Arity is never checked**: no cell holds it. Option (c) above is its own design.
+- **A `result` type nested past 64 levels parses clean in both grammars and both readers refuse it**, an accept-more
+  divergence the two grammar READMEs list. No printer writes one.
+- **Not run:** the docker image (the Dockerfile is unchanged and the branch adds no artefact); CI; the Firefox tier
+  beyond `grammar-differential.test.ts`; the app by hand.
+
+##### VERIFICATION
+
+On this machine, with rustc 1.100.1, Node 26.13.1, LLVM 23.1.5 and Chrome 158, each long run written to a log
+outside the tree and read from its summary lines. Every run below was made at `e9fcbb5`, the last commit that changes
+code. This commit changes this file alone.
+
+**At `e9fcbb5`:** the six wasm builds and `pnpm run build:bindings`, each exit 0; `scripts/check-all.sh --no-browser`,
+the base and LLVM tiers, exit 0, 70 legs, its `cargo nextest run --workspace` 2127 passed and 37 skipped;
+`scripts/check-all.sh --browser-only`, exit 0, 29 wasm browser tests passed; `pnpm run test:coverage` with CI's
+`VITEST_MAX_WORKERS=10`, under a 16G memory cap, exit 0 on its first run, 350 files, 4343 tests passed and 2 expected to
+fail, statements 98.21%, branches 92.97%, functions 98.52% and lines 99.44% against floors of 95, 89, 97 and 97;
+`scripts/check-slow.sh`, exit 0, 37 tests ok, "slow tier green"; `cargo llvm-cov nextest --workspace --features
+redextape-mc/arm64 --fail-under-lines 90`, exit 0, 2137 passed and 37 skipped, lines 95.72%; `pnpm exec biome ci
+--error-on-warnings`, 531 files; `pnpm run typecheck` and `pnpm run build:app`, exit 0; `pnpm run test:node`, 100
+files, 2170 tests passed; `check-comments.mjs`, its self-test's 225 cases, and `--base 72b764b`, 22 areas within budget
+and no history and no grown block in 31 changed files; the ten scans `check-text-bytes`, `check-citations`,
+`check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`, `check-grammar-wasm`, `check-lua`,
+`check-licences` and `check-licence-editions`, each with its self-test, each exit 0, `check-doc-figures` matching 51
+figures and `check-grammar-wasm` 4 `.wasm`; `node --test scripts/forge-commit-message.test.mjs`, 29 tests passed;
+`scripts/ci-docs-only.sh --self-test`, exit 0; 0 merge commits in `72b764b..e9fcbb5`; and
+`tests/browser/grammar-differential.test.ts` alone, exit 0, 8 tests passed in Chromium and 8 in Playwright's Firefox
+under `REDEXTAPE_FIREFOX=1`.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, with
+`B=72b764b` and `H=e9fcbb5`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 20 | the commits from `72b764b` to `e9fcbb5` | `git rev-list --count $B..$H` |
+| 64 | `MAX_TY_DEPTH` | `git grep -h 'pub const MAX_TY_DEPTH' $H -- crates/redextape-core/src/ty.rs` |
+| 24, 0 | the `#[test]` lines the code commits add and remove under `crates` | `git diff -U0 $B $H -- crates \| grep -cE '^\+\s*#\[test\]'; git diff -U0 $B $H -- crates \| grep -cE '^-\s*#\[test\]'` |
+| 1001; 1566; 1571; 1572, 1; 201; 1441; 64; 2; 203; and each row's failures | the sabotage runs, in the table's order | each run's `Summary` line and `FAIL` lines |
+| 70; 2127, 37 | `check-all.sh --no-browser`'s legs; its workspace tests passed and skipped | its log: `grep -c '^==> '`, and the `Summary` line after `==> cargo nextest run --workspace` |
+| 29 | the wasm browser tests | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 350; 4343, 2; 98.21, 92.97, 98.52, 99.44; 95, 89, 97, 97 | the coverage run's files; its tests passed and expected to fail; statements, branches, functions and lines; their floors | `(cd web && VITEST_MAX_WORKERS=10 pnpm run test:coverage) 2>&1 \| grep -E 'Test Files\|Tests  \|All files'; grep -oE '(statements\|branches\|functions\|lines): [0-9]+' web/vite.config.ts` |
+| 8; 8 | the grammar differential's tests in Chromium; in Firefox | `(cd web && pnpm exec vitest run --project browser tests/browser/grammar-differential.test.ts) 2>&1 \| grep 'Tests  '`; `(cd web && REDEXTAPE_FIREFOX=1 pnpm exec vitest run --project firefox tests/browser/grammar-differential.test.ts) 2>&1 \| grep 'Tests  '` |
+| 37 | the slow tier's tests | `scripts/check-slow.sh`: its lines ending `... ok`, counted |
+| 2137, 37, 95.72% | llvm-cov's tests passed and skipped, and its lines | `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: its `Summary` and `TOTAL` lines |
+| 531 | biome's files | `(cd web && pnpm exec biome ci --error-on-warnings) 2>&1 \| grep Checked` |
+| 100; 2170 | the node tier's files; its tests passed | `(cd web && pnpm run test:node) 2>&1 \| grep -E 'Test Files\|Tests  '` |
+| 225; 22; 31 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test \| tail -1; node scripts/check-comments.mjs --base $B \| tail -2` |
+| 51; 4 | the figures `check-doc-figures.sh` matches; the `.wasm` `check-grammar-wasm.sh` matches | `scripts/check-doc-figures.sh \| tail -1; scripts/check-grammar-wasm.sh \| tail -1` |
+| 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
+| 0 | merge commits on the branch | `git rev-list --merges --count $B..$H` |
+| 1.100.1; 26.13.1; 23.1.5; 158 | rustc; Node; LLVM; Chrome | `rustc --version; node --version; llvm-config --version; google-chrome-stable --version` |

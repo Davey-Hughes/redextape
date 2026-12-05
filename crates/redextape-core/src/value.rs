@@ -51,13 +51,16 @@ pub enum Value {
 }
 
 /// How a type-directed decoder reads a position typed `Ty::Fun`. `Refuse` answers no value, as the
-/// `_ty` decoders do and a file's header, which names no function, expects; `Opaque` answers
-/// `Value::Function`, the one thing every backend can report of a function. One switch shared by the λ
-/// and machine decoders, so the two families cannot read a function differently.
+/// `_ty` decoders do; `Opaque` answers `Value::Function`, the one thing every backend can report of a
+/// function. One switch shared by the λ and machine decoders, so the two families cannot read a
+/// function differently. `Closure` is a machine decoder's `Opaque` for a FILE's result, which first
+/// checks the word is laid out as a compiled closure is (`tm::rxm::decode_closure`); `run` reads no λ
+/// file, so no λ decode is asked for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Functions {
     Refuse,
     Opaque,
+    Closure,
 }
 
 /// ITERATIVE over the `Cons` spine, recursive only into HEADS — the same shape the `Drop` impl below

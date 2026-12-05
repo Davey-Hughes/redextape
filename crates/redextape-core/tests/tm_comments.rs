@@ -339,7 +339,8 @@ const MAX_RULES: usize = 2;
 /// absent trailing comment can collide with `write_header`'s generated label) and at least one
 /// index outside that range.
 const MAX_TAPE_LINES: usize = 6;
-const RESULT_TYS: [&str; 3] = ["Nat", "Bool", "Unit"];
+const RESULT_TYS: [&str; 6] =
+    ["Nat", "Bool", "Unit", "(Nat) -> Nat", "List<(Nat, Bool) -> Unit>", "() -> (Nat) -> Nat"];
 
 /// One candidate rule: `TmAnchor::Rule { .. }`'s payload plus the slot that anchors it. `goto` is a
 /// state INDEX, resolved to `q<goto>` at render time — always a state that will actually be

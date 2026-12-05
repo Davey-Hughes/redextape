@@ -26,7 +26,8 @@ OPERANDS    := OPERAND (', ' OPERAND)*
 OPERAND     := REGISTER | IMMEDIATE | LABEL     — which one is fixed by the MNEMONIC, not by spelling
 REGISTER    := 'rr' | 'r' NAT | 'a' NAT
 IMMEDIATE   := '#' NAT
-TYPE        := 'Nat' | 'Bool' | 'Unit' | 'List<' TYPE '>'      — `ty::show`, no spaces
+TYPE        := 'Nat' | 'Bool' | 'Unit' | 'List<' TYPE '>'      — `ty::show`'s form
+             | '(' [TYPE (', ' TYPE)*] ') -> ' TYPE           a function: `(` always opens its parameters
 NAME        := any non-empty run with no whitespace and no `;` `:` `,`
 ```
 
@@ -52,10 +53,11 @@ is **one rule per `Shape`, seven of them** (`nullary_instruction` / `reg_instruc
 `print_rxm_mapped` pushes a single `Nat` span over the whole thing; a grammar that lexed `#` as its own
 punctuation token would fail on span count at the first `li`.
 
-**3. There are no brackets and no `Operator` class.** The only punctuation the printer ever emits is `:`
-after a label name and `,` between operands, both `Punct`. So this grammar has **one** punctuation
-capture where every other grammar in this repository has two, and a `@punctuation.bracket` or
-`@operator` row would fail `every_capture_row_is_used`.
+**3. Brackets occur only in a type, and there is no `Operator` class.** The punctuation the printer
+emits is `:` after a label name, `,` between operands, and a `result` type's `( ) < > , ->`, all
+`Punct`. So this grammar has the two punctuation captures every other grammar in this repository has,
+`@punctuation.bracket` for a type's brackets and `@punctuation.delimiter` for `:`, `,` and `->`,
+and an `@operator` row would fail `every_capture_row_is_used`.
 
 **4. A label may be spelled exactly like a mnemonic, and the authority checks that first.**
 `parse_rxm_full` tests `strip_suffix(':')` **before** it dispatches on `result` or on a mnemonic, so
@@ -75,12 +77,12 @@ puts it. `print_rxm_mapped(prog)` and `print_rxm_with_mapped(prog, h)` both call
 | `print_rxm_mapped` | none | 5 — `Label`, `Mnemonic`, `Nat`, `Punct`, `Register` |
 | `print_rxm_with_mapped` | `RxmHeader` | 7 — those, plus `Keyword` and `Ident` |
 
-**A header always adds exactly two spans.** Given a header, `print_rxm_with_inner` pushes one
-`Keyword` span for `result` and one `Ident` span for the type that follows it, then writes the same
-listing it writes without one — nothing else in the header carries a span. The fixed corpus below
-is printed headered and the generated one header-less, so the figures quoted for them are not
-comparable to each other; the "+2 spans" relationship holds only within one corpus printed both
-ways.
+**A header adds one span for `result` and one per part of its type.** Given a header,
+`print_rxm_with_inner` pushes a `Keyword` span for `result`, then `ty::show_mapped` pushes an
+`Ident` span per type name and a `Punct` span per bracket, `,` and `->`, then it writes the same
+listing it writes without one — nothing else in the header carries a span. `result Nat` adds two
+spans and `result (Nat) -> Nat` six. The fixed corpus below is printed headered and the generated one
+header-less, so the figures quoted for them are not comparable to each other.
 
 ## What it is NOT, and may never become
 
@@ -134,12 +136,12 @@ Three corpora, because three different things need checking:
 
 | corpus | used for | how it is built | size |
 |---|---|---|---|
-| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 12 entries |
-| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, lowered through `lower_program` | 17 entries |
+| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 13 entries |
+| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, lowered through `lower_program` | 20 entries |
 | generated, header-less | the differential, `print_rxm_mapped` | `arb_expr_over` through the same lowering | 256 proptest cases |
 
-**17 is a measurement.** The fixed corpus prints 3,374 bytes and 810 spans over its 17 headered
-listings, about 198 bytes and 48 spans each, and reaches all 24 mnemonics; `FIXED_CORPUS` is fixed
+**20 is a measurement.** The fixed corpus prints 3,750 bytes and 912 spans over its 20 headered
+listings, about 188 bytes and 46 spans each, and reaches all 24 mnemonics; `FIXED_CORPUS` is fixed
 rather than generated because `arb_expr_over` is five arms over numeric leaves and reaches only
 eight of them: `li`, `add`, `sub`, `cmpgt`, `cmpeq`, `jz`, `jmp` and `halt`.
 
@@ -148,9 +150,10 @@ eight of them: `li`, `add`, `sub`, `cmpgt`, `cmpeq`, `jz`, `jmp` and `halt`.
 seed.
 
 **A browser leg checks the committed `.wasm`.** This crate compiles `parser.c` through `cc` and
-has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints one headered fixture
-through `printed_program_with_header`, holds it to the printer's classification, and holds
-`grammars/capture-golden.json` equal to the captures this crate computes for it.
+has no wasm build, so the two sides meet in a file: `tests/golden.rs` prints two headered fixtures
+through `printed_program_with_header`, the second a function-valued program whose `result` type has
+a node of every kind, holds each to the printer's classification, and holds
+`grammars/capture-golden.json` equal to the captures this crate computes for them.
 `web/tests/browser/grammar-differential.test.ts` loads the committed
 `tree-sitter-redextape-rxm.wasm` under `web-tree-sitter`, collapses its captures with the app's own
 `colourSpans`, and compares them with that file. Of the legs here, it is the only one that loads
@@ -180,8 +183,8 @@ and every other test in this crate's rxm suite still passes.
 
 ## Divergences
 
-The inputs below were each run through both `parse_rxm_full` and this grammar on 2026-11-15. They
-are the divergences a probe found, not a proof that there are no others. The differential sees none
+The inputs below were each run through both `parse_rxm_full` and this grammar on 2026-11-15, the
+type-depth one on 2026-12-02. They are the divergences a probe found, not a proof that there are no others. The differential sees none
 of them: `compare_classified` fails on any `ERROR` or `MISSING` node, so no corpus that passes
 holds an accept-less spelling, and the accept-more ones are text the printer does not write.
 
@@ -197,8 +200,9 @@ token's value, which this grammar's rules do not make:
 - `result` after an instruction: `` `result` must precede the first instruction or label
   (header directives come first) ``.
 - a second `result`: `` duplicate `result` directive ``.
-- a `result` type that is not a value type, such as `result Banana`:
-  `` `result` must be a value type (Nat | Bool | Unit | List<T>), found `Banana` ``.
+- a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
+  `Nat`: `` `result` must name a type (Nat | Bool | Unit | List<T> | (T, ...) -> T) nested at most 64
+  deep, found `…` ``.
 - an immediate or a register number too large for a `u64`: `#99999999999999999999999` is not an
   immediate, and `r99999999999999999999999` is not a register.
 
@@ -211,7 +215,6 @@ an editor's interest, since a file the authority reads shows a parse error:
   operand is whatever lies between commas, trimmed; this grammar's names stop at whitespace and `,`.
 - a signed number, `mov r+1, r0` or `li r0, #+5`. `parse_reg` and `parse_imm` read the digits with
   `str::parse`, which takes a leading `+`.
-- spaces inside a type, `result List< Nat >`. `ty::parse_ty` trims inside each `List<…>`.
 - whitespace other than space, tab, CR and LF, such as a form feed before an instruction or a
   no-break space after one. The authority trims each line with `str::trim`, which takes any Unicode
   whitespace; this grammar's `extras` are those four characters only. The form feed gives an
@@ -225,6 +228,10 @@ reserved word (all 24 mnemonics plus `result`, 25 spellings) to `$.identifier` i
 closes it. Each of the 25 reserved spellings, written as `<word>:` followed by an instruction,
 parses with no `ERROR` or `MISSING` node, and regenerating from `grammar.js` from scratch reproduces
 the committed `src/parser.c` byte for byte with no LR-conflict warning from the 25-word alias list.
+
+**A `result` type both refuse is recovered as an editor wants.** `result Banana` is an `ERROR` node
+here and a diagnostic there; a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
+`test/corpus/header.txt` pins.
 
 ## Regenerating
 
@@ -551,33 +558,32 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **160 lines** — just under the mini-language's 164, and just over twice λ's 77.
-`queries/highlights.scm` holds **10 patterns** over **9 capture names**, and `rxm::CAPTURE_CLASSES` has
-**9 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
+`grammar.js` is **178 lines** — over the mini-language's 164, and over twice λ's 77.
+`queries/highlights.scm` holds **12 patterns** over **10 capture names**, and `rxm::CAPTURE_CLASSES` has
+**10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **44,324 bytes** at ABI 15. `test/corpus/` holds **17** `tree-sitter test` cases.
+is **68,048 bytes** at ABI 15. `test/corpus/` holds **25** `tree-sitter test` cases.
 
-**One row projects twice: `@label` and `@label.reference` both map to `TokenClass::Label`.** That is
-the only pair in this grammar's table that collapses, which is why the row count above runs one ahead
-of the class count. The two captures are kept apart in `queries/highlights.scm` anyway so an editor
-can theme a label declaration differently from a reference; `capture_map_has_no_duplicate_keys` checks
-the map is still a function, and `each_label_capture_lands_on_its_own_positions` (above) is what
-actually holds the two apart, since the projection being many-to-one means `compare_classified`
-cannot.
+**Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
+count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other
+grammar here. `@label` and `@label.reference` both map to `TokenClass::Label`, and are kept apart
+in `queries/highlights.scm` anyway so an editor can theme a label declaration differently from a
+reference; `capture_map_has_no_duplicate_keys` checks the map is still a function, and
+`each_label_capture_lands_on_its_own_positions` (above) is what actually holds the two apart, since
+the projection being many-to-one means `compare_classified` cannot.
 
 **`@comment` has no mapped printer**, unlike every other row in this table: `print_rxm_doc` writes
 comments, but neither mapped entry point does. It is in the map only because
 `queries/highlights.scm` uses it and `capture_map_is_total` requires a row for every capture a query
 names. `TokenClass::Comment` never appears on the authority side of this grammar's differential.
 
-**There is no `@punctuation.bracket` row and no `@operator` row.** This form has no brackets and its
-printer never emits `TokenClass::Operator`, so either row would fail `every_capture_row_is_used` —
-the same reason `[":" ","] @punctuation.delimiter` is the only punctuation pattern here, where every
-other grammar in this repository carries two.
+**There is no `@operator` row.** This form's printer never emits `TokenClass::Operator`, so the row
+would fail `every_capture_row_is_used`; a type's `->` is `@punctuation.delimiter`, as TM's is.
 
-**Every field name is load-bearing**, so renaming one means editing `queries/highlights.scm` and
-rerunning the differential: `result` `type:`, `label` `name:`, `branch_instruction` `target:`, and
-`jump_instruction` `target:`. There are no spare fields here — unlike TM, whose `grammar.js` defines
-`index`, `read`, `write` and `move` fields that its `highlights.scm` never reads, and unlike the
-mini-language, which has seven of them.
+**The fields the queries read are load-bearing**, so renaming one means editing
+`queries/highlights.scm` and rerunning the differential: `label` `name:`, `branch_instruction`
+`target:`, and `jump_instruction` `target:`. Four are spare: `result`'s `type:`, `list_type`'s
+`element:` and `function_type`'s `parameter:` and `result:` name a type's parts for an editor's
+structural navigation and are read by no query, since a type name and a bracket are told apart by
+their own tokens. TM's `grammar.js` defines spare fields too, and the mini-language seven.

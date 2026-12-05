@@ -15,7 +15,9 @@
 ; span and asks for `Ident` where the printer says `Label`.
 
 "result" @keyword
-(result type: (identifier) @type)
+; A type is a node per part: each type name is `@type`, and its brackets, `,` and `->` are punctuation.
+(primitive_type) @type
+(list_type "List" @type)
 
 [
   "li" "mov"
@@ -40,6 +42,7 @@
 
 (comment) @comment
 
-; `:` ends a label declaration and `,` separates operands. There are no brackets in this form and no
-; `Operator` class, so this is the only punctuation row.
-[":" ","] @punctuation.delimiter
+; `:` ends a label declaration and `,` separates operands and a function type's parameters; `->` is
+; a DELIMITER, not an operator, since rxm emits no `Operator` class. Brackets occur only in a type.
+["(" ")" "<" ">"] @punctuation.bracket
+[":" "," "->"] @punctuation.delimiter

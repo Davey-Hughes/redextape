@@ -53,3 +53,21 @@ result:
   (label
     name: (identifier))
   (nullary_instruction))
+
+================================================================================
+labels and a jump target spelled like type names
+================================================================================
+
+Nat:
+List<x>:
+    jmp List
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (label
+    name: (identifier))
+  (label
+    name: (identifier))
+  (jump_instruction
+    target: (identifier)))
