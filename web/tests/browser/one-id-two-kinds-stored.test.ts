@@ -111,7 +111,7 @@ describe('a stored workspace with rxm-0 and tm-0 each under two kinds', () => {
     const inner = host('rxm-0')?.firstElementChild
     if (inner === null || inner === undefined) throw new Error('the rxm view has nothing to recognise it by')
     rxmView = inner
-    expect(titleText('rxm-0'), 'precondition: the rxm view shows the program').toBe('rxm · program')
+    expect(titleText('rxm-0'), 'precondition: the rxm view shows the program').toBe('rxm')
 
     await userEvent.click(toggle('rxm'))
     await focusInPage('a press on the rxm toggle, which parks the rxm view')
@@ -122,7 +122,7 @@ describe('a stored workspace with rxm-0 and tm-0 each under two kinds', () => {
     // THE LEAF COUNTER STEPPED PAST EVERY LIVE ID AT THE LOAD, the 60 off the screen included.
     expect(fresh).toBe('pane-61')
     expect(hostKind(fresh)).toBe('tm')
-    expect(titleText(fresh)).toBe('TM · program')
+    expect(titleText(fresh)).toBe('TM')
     const now = storedTrees()
     expect(now.screen).toEqual(['source:source', `${fresh}:tm`])
     expect(now.twoKinds, 'the tree entered still names an id as another kind').toEqual(['tm-0'])
@@ -134,7 +134,7 @@ describe('a stored workspace with rxm-0 and tm-0 each under two kinds', () => {
     await userEvent.click(toggle('rxm'))
     await focusInPage('a press on the rxm toggle, which shows the rxm view again')
     expect(mounted()).toEqual(['source', 'rxm-0', 'tm-0'])
-    expect(titleText('rxm-0')).toBe('rxm · program')
+    expect(titleText('rxm-0')).toBe('rxm')
     expect(host('rxm-0')?.firstElementChild, 'the rxm view was built again').toBe(rxmView)
   })
 

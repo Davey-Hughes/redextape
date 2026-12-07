@@ -4,7 +4,6 @@ import { userEvent } from 'vitest/browser'
 import { encodings } from '../../../pkg/redextape_wasm.js'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { encodeLink } from '../../src/share-link'
-import { bindingKey } from '../../src/view-header'
 import { PRESETS, parseWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
   encodingShown,
@@ -85,7 +84,7 @@ describe('a link at start-up', () => {
   it("opens the link's workspace, with every view on the program", async () => {
     expect(document.querySelector('#workspace')?.textContent).toBe('Debugger ▾')
     expect(document.querySelector<HTMLElement>('#step-bar')?.hidden).toBe(false)
-    expect(lambdaShows()).toBe(bindingKey('lambda', 'source'))
+    expect(lambdaShows()).toBe('lambda')
     // **READ ONCE ITS TREE HAS ARRIVED**: until a step's tree lands, the view is drawn `flat` whatever its display.
     await until(() => lambdaLayout() !== 'flat', 'the λ tree')
     expect(lambdaLayout()).toBe('outline')
@@ -103,7 +102,7 @@ describe('a link at start-up', () => {
     expect(encodingShown()).toBe('unary')
     expect(document.querySelector('#workspace')?.textContent).toBe('Explorer ▾')
     expect(document.querySelector<HTMLElement>('#step-bar')?.hidden).toBe(true)
-    expect(lambdaShows()).toBe(bindingKey('lambda', 'source'))
+    expect(lambdaShows()).toBe('lambda')
     expect(noticeText()).toBe('put back the program and the workspace')
     expect(document.activeElement).toBe(view.contentDOM)
     await until(() => stateIdle() && (segments()[0] ?? '').startsWith('λ 42'), 'the program’s compile')

@@ -34,19 +34,19 @@ describe('the step bar', () => {
     expect(stepBar().hidden).toBe(false)
     expect(viewControls('lambda-0')).toBeNull()
     expect(viewControls('tm-0')).toBeNull()
-    expect(barTitle()).toBe('λ · program')
+    expect(barTitle()).toBe('λ')
   })
 
   it('follows the focused view', () => {
     focusView('tm-0')
-    expect(barTitle()).toBe('TM · program')
+    expect(barTitle()).toBe('TM')
   })
 
   // Plan 7 part 2 spec §8: the focused view is the SOURCE view, which cannot step — the bar keeps the
   // last one that could.
   it('keeps the last view that could step when the source view takes the focus', () => {
     focusView('source')
-    expect(barTitle()).toBe('TM · program')
+    expect(barTitle()).toBe('TM')
     expect(barStep()).not.toBe('no view can step')
   })
 

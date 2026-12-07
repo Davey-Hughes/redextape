@@ -7,9 +7,9 @@ import { chooseFromWorkspace } from './user-event-fixture'
 /**
  * IN STAGE, A TAB NAMES WHAT ITS VIEW SHOWS, AS THE VIEW'S TITLE DOES (Plan 7 part 2 spec §5, §7).
  *
- * A pick of another kind's pair in a view's title, and a pick back, change what the view shows under its own leaf. Each
+ * A pick of another kind in a view's title, and a pick back, change what the view shows under its own leaf. Each
  * rebuilds the view, and the stage is drawn again with it (`layout-view.ts`'s `renderStage`), its tab named from the
- * view's binding (`main.ts`'s `viewTitle`); a tab named by anything else, its leaf's id among them, would go on
+ * view's kind (`main.ts`'s `viewTitle`); a tab named by anything else, its leaf's id among them, would go on
  * naming the kind the view was before. So each gesture below reads the tab against the title as soon as the title has
  * changed.
  *
@@ -29,13 +29,13 @@ async function show(leaf: string): Promise<void> {
   await until(() => paneByLeaf(leaf).isConnected, `${leaf}’s view on the stage`)
 }
 
-/** Pick, in `leaf`'s title menu, the first pair `which` accepts, with the pointer; returns the label picked. */
+/** Pick, in `leaf`'s title menu, the first kind `which` accepts, with the pointer; returns the label picked. */
 async function pickTitle(leaf: string, which: (b: HTMLButtonElement) => boolean): Promise<string> {
   await userEvent.click(titleButton(leaf))
   const menu = controlledMenu(titleButton(leaf))
   await until(() => menu.matches(':popover-open'), 'the title’s menu to open')
   const item = [...menu.querySelectorAll<HTMLButtonElement>('button[data-binding]')].find(which)
-  if (item === undefined) throw new Error(`${leaf}’s title offers no such pair`)
+  if (item === undefined) throw new Error(`${leaf}’s title offers no such kind`)
   const picked = item.textContent ?? ''
   await userEvent.click(item)
   return picked
@@ -59,34 +59,34 @@ beforeAll(async () => {
 })
 
 describe('a Stage tab', () => {
-  it('follows its rxm view through a pick of the TM view’s pair, and a pick back', async () => {
+  it('follows its rxm view through a pick of TM, and a pick back', async () => {
     await show('rxm-0')
-    expect(label('rxm-0')).toBe('rxm · program')
-    expect(title('rxm-0')).toBe('rxm · program')
+    expect(label('rxm-0')).toBe('rxm')
+    expect(title('rxm-0')).toBe('rxm')
 
-    const picked = await pickTitle('rxm-0', (b) => b.dataset.binding === 'tm:source')
-    await tabFollows('rxm-0', 'rxm · program', 'a pick of TM · program')
+    const picked = await pickTitle('rxm-0', (b) => b.dataset.binding === 'tm')
+    await tabFollows('rxm-0', 'rxm', 'a pick of TM')
     expect(label('rxm-0')).toBe(picked)
-    expect(picked).toBe('TM · program')
+    expect(picked).toBe('TM')
 
-    await pickTitle('rxm-0', (b) => b.dataset.binding === 'rxm:source')
-    await tabFollows('rxm-0', picked, 'a pick back of rxm · program')
-    expect(label('rxm-0')).toBe('rxm · program')
+    await pickTitle('rxm-0', (b) => b.dataset.binding === 'rxm')
+    await tabFollows('rxm-0', picked, 'a pick back of rxm')
+    expect(label('rxm-0')).toBe('rxm')
   })
 
-  it('follows its TM and λ views through a pick of another kind’s pair, and a pick back', async () => {
+  it('follows its TM and λ views through a pick of another kind, and a pick back', async () => {
     for (const [leaf, leg, program, other] of [
-      ['tm-0', 'tm', 'TM · program', 'rxm'],
-      ['lambda-0', 'lambda', 'λ · program', 'tm'],
+      ['tm-0', 'tm', 'TM', 'rxm'],
+      ['lambda-0', 'lambda', 'λ', 'tm'],
     ] as const) {
       await show(leaf)
       expect(label(leaf)).toBe(program)
 
-      const picked = await pickTitle(leaf, (b) => b.dataset.binding === `${other}:source`)
-      await tabFollows(leaf, program, `${leg}’s pick of ${other}’s pair`)
+      const picked = await pickTitle(leaf, (b) => b.dataset.binding === other)
+      await tabFollows(leaf, program, `${leg}’s pick of ${other}`)
       expect(label(leaf)).toBe(picked)
 
-      await pickTitle(leaf, (b) => b.dataset.binding === `${leg}:source`)
+      await pickTitle(leaf, (b) => b.dataset.binding === leg)
       await tabFollows(leaf, picked, `${leg}’s pick back`)
       expect(label(leaf)).toBe(program)
     }

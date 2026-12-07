@@ -14,8 +14,7 @@ import type { LegFrame } from './protocol'
 import { type Lines, type ProgramResult, programRows, programSegments } from './readout'
 import type { UnseenViews } from './replies'
 import { BINARY, lambdaEnded, RUN_ENDED, resultMarked } from './result-mark'
-import type { SessionId } from './session-client'
-import { isLegHeld, type SessionRegistry } from './sessions'
+import { isLegHeld, type Session } from './sessions'
 
 /**
  * ONE FRAME, PAINTED ONCE — the per-frame pass that runs on every recorded frame during playback.
@@ -31,8 +30,7 @@ import { isLegHeld, type SessionRegistry } from './sessions'
  * same reason.
  *
  * `panes: PaneCollection`: `pane-host.ts`'s `applyLayout` derives which panes exist from the layout tree,
- * so a leg can hold any number of panes, reached through the collection. See `PaneCollection`'s own doc
- * for why `of`/`ofSession` read the binding through the slot on every call rather than caching it.
+ * so a leg can hold any number of panes, reached through the collection.
  *
  * `leaves: () => number` IS A THUNK RATHER THAN A NUMBER: the leaf count changes under a split or a close,
  * and `draw()` runs on every recorded frame during playback, so a value captured once at construction would
@@ -43,17 +41,16 @@ import { isLegHeld, type SessionRegistry } from './sessions'
  * `sourceAvailable: () => boolean` IS `leaves`' SIBLING IN EVERY RESPECT — another fact about the one
  * tree `main.ts` holds, asked live because a split or a close moves it, and phrased as a thunk over that
  * tree rather than as a `layout.ts` import here for the reason above. It is the one input the split
- * menu needs that this module cannot already see: `SessionRegistry.pairs()` and each pane's own
- * binding, which are the rest of a `SplitChoices`, are both already in the loop below's hands.
+ * menu needs beyond the kinds, which are fixed.
  */
 export function createDraw(deps: {
   view: () => EditorView
-  sessions: SessionRegistry
+  session: Session
   panes: PaneCollection
   links: LinkWiring
   /** The λ trees the views draw — asked here for each connected view's displayed step (spec §4). */
   trees: LambdaTrees
-  /** Views to seed from their session (`replies.ts`'s `UnseenViews`); each is seeded when next drawn on the page. */
+  /** Views to seed from the session (`replies.ts`'s `UnseenViews`); each is seeded when next drawn on the page. */
   unseen: UnseenViews
   /** What seeds a view in `unseen` when it is shown — `pane-host.ts`'s, so every route tells a view the same. */
   seedPane: PaneHost['seedPane']
@@ -64,8 +61,6 @@ export function createDraw(deps: {
    * remembers (the view layouts spec §5). A hidden Stage tab is in the tree, so it answers true.
    */
   arranged: (id: LeafId) => boolean
-  /** The program's session id, `main.ts`'s `SOURCE_SESSION`, passed in rather than re-spelled here. */
-  sourceSession: SessionId
   readout: { show(program: ProgramResult | null, lines: Lines): void }
   /** The program's last result, as `replies.ts` stored it. */
   program: () => ProgramResult | null
@@ -78,12 +73,12 @@ export function createDraw(deps: {
   stage: () => boolean
   /** The one bottom bar, brought up to date once per frame after every pane has been painted (spec §8). */
   stepBar: { update(): void }
-  /** Where the live session's play heads are, for its worker (`head-report.ts`), reported at the end of each draw. */
+  /** Where the program's play heads are, for its worker (`head-report.ts`), reported at the end of each draw. */
   heads: { report(read: () => readonly HeadOf[]): void }
 }): () => void {
   const {
     view,
-    sessions,
+    session,
     panes,
     links: linkWiring,
     trees,
@@ -92,7 +87,6 @@ export function createDraw(deps: {
     leaves,
     sourceAvailable,
     arranged,
-    sourceSession,
     readout,
     program,
     stepsInView,
@@ -115,8 +109,8 @@ export function createDraw(deps: {
     // leg with NO pane contributes is `null` at both sites.
     //
     // **WHICH PANE ANSWERS DEPENDS ON WHAT THE READER READS.** `lam` and `running` ask `active` — in Stage
-    // possibly a view off the page. They read the leg's own history through the pane's binding, which is live
-    // whether or not the pane is drawn, so a hidden pane still answers truly for its session; and part 2's spec §8
+    // possibly a view off the page. They read the leg's own history through the pane's slot, which is live
+    // whether or not the pane is drawn, so a hidden pane still answers truly for its leg; and part 2's spec §8
     // keeps the step bar on "the last view that could" step, so a hidden view's leg can still move. The λ link
     // clause after the render loop asks `shown` instead, because it reads a view's own pin and tree, which
     // only a view on the page has fresh (`PaneCollection.shown`'s doc).
@@ -125,7 +119,7 @@ export function createDraw(deps: {
     // remembered arrangement is no one's to watch, where a hidden Stage tab has a tab that names it. With the λ view
     // toggled off, the source editor carries no running focus of a term no view shows.
     const watched = (e: { readonly id: LeafId }): boolean => arranged(e.id)
-    const lam = panes.active('lambda', watched)?.slot.resolve(sessions)
+    const lam = panes.active('lambda', watched)?.slot.resolve(session)
     // EACH LINKED LEG'S OWN RUNNING FOCUS — its `LINKED` entry's `focusNode`, NOT `lam.hist.current?.owner` below.
     // Design table (`2026-08-10-plan5c-dual-focus-design.md` §4.2). Each pane reports what ITS OWN leg
     // is doing right now — the two clocks never synchronize (§0), so feeding the δ-table from the λ
@@ -151,9 +145,9 @@ export function createDraw(deps: {
         const slot = panes.active(leg, watched)?.slot
         const index = linkWiring.index
         if (!linkWiring.linkable || index === null || slot === undefined) return { focus: null, link: null }
-        const active = slot.resolve(sessions)
+        const active = slot.resolve(session)
         // Held cross-generation frames still carry old-generation pcs that must not resolve in the new LinkIndex.
-        if (isLegHeld(active) && active.gen !== sessions.entryOf(slot.binding.session).client.gen) {
+        if (isLegHeld(active) && active.gen !== session.client.gen) {
           return { focus: null, link: null }
         }
         const frame = active.hist.current
@@ -166,13 +160,8 @@ export function createDraw(deps: {
       },
     )
 
-    // THE SPLIT MENU'S TWO SHARED INPUTS, RESOLVED ONCE PER FRAME RATHER THAN ONCE PER PANE. Both answers
-    // are app-wide — every pane may be pointed at the same set of pairs, and "is there a source leaf" is
-    // a question about the one tree — so this is the same fan-out `running` above already performs,
-    // and it keeps the per-pane cost of the `setLayoutControls` call below to one small object.
-    // `PaneSlot.render` calls `pairs()` again for the binding selector; hoisting THAT would mean handing
-    // the slot a list it is documented to fetch for itself.
-    const pairs = sessions.pairs()
+    // THE SPLIT MENU'S SHARED INPUT, RESOLVED ONCE PER FRAME RATHER THAN ONCE PER PANE: "is there a source leaf" is a
+    // question about the one tree, so this is the same fan-out `running` above already performs.
     const canCreateSource = sourceAvailable()
 
     // THE DRAW PASS, OVER EVERY PANE. `setFocus` runs BEFORE `render` for a linked leg's pane and for the
@@ -189,19 +178,19 @@ export function createDraw(deps: {
       // the narrow type `PaneSlot.render` requires (see that type's own doc), which does not carry the view classes'
       // own methods; `null` on a leg no link reaches keeps every read below honest about which leg it is on.
       //
-      // **BY THE VIEW'S KIND, NOT ITS BINDING'S LEG**: an `llvm` view binds the rxm leg, and its entry is its own.
+      // **BY THE VIEW'S KIND, NOT ITS SLOT'S LEG**: an `llvm` view binds the rxm leg, and its entry is its own.
       const kind = p.kind
       const linked = isLinkedLeg(kind) ? kind : null
       const machine = linked === null ? null : LINKED[linked].pane(p)
-      // A VIEW THAT MISSED WHAT ITS SESSION WAS TOLD, off the page when it came or a CLIF view when a listing landed,
+      // A VIEW THAT MISSED WHAT THE VIEWS WERE TOLD, off the page when it came or a CLIF view when a listing landed,
       // is seeded from what the session kept: because it is in `unseen`, whatever its leg, so `SEED` reaches every leg
       // with a program here.
       const seeded = unseen.has(p.pane)
       if (seeded) {
-        seedPane(p, p.slot.binding.session)
+        seedPane(p)
         unseen.delete(p.pane)
       }
-      const leg = p.slot.resolve(sessions)
+      const leg = p.slot.resolve(session)
       if (machine !== null && linked !== null) {
         const focusLink = running[linked].link
         machine.setFocus(focusLink === null ? [] : LINKED[linked].rows(focusLink, null))
@@ -209,13 +198,12 @@ export function createDraw(deps: {
         // after the frames, or a step back, moves it. With it the run's bit order, from the encoding the frames'
         // generation was posted under.
         const ended = endedAt(linked, leg.hist.current as LegFrame[LegOf<LinkedLeg>] | undefined)
-        const client = sessions.entryOf(p.slot.binding.session).client
         machine.setResult(
-          resultMarked(program(), p.slot.binding.leg, leg, ended),
-          client.encodingOf(leg.gen) === BINARY,
+          resultMarked(program(), p.slot.leg, leg, ended),
+          session.client.encodingOf(leg.gen) === BINARY,
         )
       }
-      p.slot.render(sessions, p.pane, leg)
+      p.slot.render(session, p.pane, leg)
       // **THE SEED DROPPED THE PIN AND ITS SCROLL, AND BOTH ARE GIVEN BACK AFTER THE VIEW'S RENDER.** The view missed
       // the compile or the listing, so its seed's `setProgram` dropped the pin it held and any link row still waiting
       // in its grid — rightly, since it had turned `link-wiring.ts`'s fan-out into rows of the content it held before
@@ -241,26 +229,19 @@ export function createDraw(deps: {
           linkWiring.link !== null && linkWiring.link.origin !== linked,
         )
       }
-      // WHICH LAYOUT GESTURES THIS PANE OFFERS — driven from here for the same reason `setBindings` already
-      // is (`PaneSlot.render`'s doc): both are facts about something OTHER than the frame just rendered, so
-      // a caller with no render loop of its own has no other per-frame hook to drive them from.
+      // WHICH LAYOUT GESTURES THIS PANE OFFERS — driven from here because they are facts about something OTHER than
+      // the frame just rendered, so a caller with no render loop of its own has no other per-frame hook to drive them
+      // from.
       // `leaves() > 1` is "not the last leaf on the page", not "not the last leaf on THIS pane's leg" — a
       // lone TM pane still offers close as long as any other view exists beside it.
       //
       // THE THIRD ARGUMENT IS WHAT THE SPLIT MAY CREATE, and it rides this call rather than a setter of
-      // its own — `PaneView.setLayoutControls`'s own doc has that argument. `p.slot.binding` is the
-      // pane's own pair, which the split menu puts first; it is read here rather than remembered by the
-      // pane for `PaneCollection`'s reason for reading bindings through the slot on every call — a
-      // remembered binding is a second place to be wrong.
+      // its own — `PaneView.setLayoutControls`'s own doc has that argument.
       // `!stage()` IS THE SPLIT REFUSAL: in Stage a split can never apply, because the stage draws ONE view over a tab
       // strip and a split of it would be invisible — umbrella §4 rule 4's "removed where it can never apply in that
       // view". On the Stage the toggles choose the tabs, and nothing adds a view beside the focused one. The source
       // view, one editor with nothing to duplicate into (`splitLeaf`'s doc), has no entry: `applyLayout` refuses it.
-      p.pane.setLayoutControls(leaves() > 1, !stage(), {
-        options: pairs,
-        sourceAvailable: canCreateSource,
-        current: p.slot.view,
-      })
+      p.pane.setLayoutControls(leaves() > 1, !stage(), { sourceAvailable: canCreateSource })
       // WHICH STEP CONTROLS THIS VIEW DRAWS — driven from here because it is a fact about the workspace
       // rather than about the frame just rendered, so this per-frame pass is the only hook a caller with
       // no render loop of its own has.
@@ -285,12 +266,10 @@ export function createDraw(deps: {
       // therefore asks the worker for no tree until its tab is next selected (part 4's spec §5.5).
       if (!p.host.isConnected) continue
       const pane = p.pane as LambdaPane
-      const session = p.slot.binding.session
-      const leg = p.slot.resolve(sessions)
-      pane.setBuild(trees.buildOf(session))
+      const leg = p.slot.resolve(session)
+      pane.setBuild(trees.buildOf())
       // The result is asked again at every draw, as the machine views'.
-      const treeFor: TreeFor =
-        leg.hist.current === undefined ? { kind: 'none' } : trees.want(session, leg.hist.currentStep)
+      const treeFor: TreeFor = leg.hist.current === undefined ? { kind: 'none' } : trees.want(leg.hist.currentStep)
       pane.renderTree(treeFor, pin, resultMarked(program(), 'lambda', leg, lambdaEnded(treeFor)))
     }
 
@@ -359,20 +338,17 @@ export function createDraw(deps: {
     // the same division `readout.show` above takes, and the reason `draw.ts` still needs no layout tree.
     stepBar.update()
 
-    // THE HEADS, ONCE EVERY VIEW IS DRAWN (hidden-recording spec §5.7). `shown` is written first, for every leg of the
-    // live session, from the views on the page, so the heads the reporter reads at its frame say which legs are seen.
+    // THE HEADS, ONCE EVERY VIEW IS DRAWN (hidden-recording spec §5.7). `shown` is written first, for every leg, from
+    // the views on the page, so the heads the reporter reads at its frame say which legs are seen.
     // **BY THE LEG A VIEW BINDS**, so an llvm view counts as showing rxm, whose frames it draws.
-    const live = sessions.entryOf(sourceSession).legs
+    const live = session.legs
     const seen = new Set(
       panes
         .all()
-        .filter((p) => onPage(p) && p.slot.binding.session === sourceSession)
-        .map((p) => p.slot.binding.leg),
+        .filter(onPage)
+        .map((p) => p.slot.leg),
     )
-    for (const l of LEGS) {
-      const leg = live[l]
-      if (leg !== undefined) leg.shown = seen.has(l)
-    }
+    for (const l of LEGS) live[l].shown = seen.has(l)
     heads.report(() => headsOf(live))
   }
 }

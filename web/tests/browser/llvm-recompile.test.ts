@@ -134,12 +134,15 @@ describe('an llvm view across a recompile', () => {
         expect(llvm().querySelector('p.clif-notice'), 'no notice above its lines').toBeNull()
         expect(said()).toBe(LLVM_COPY.writing)
         const marks = '.is-next, .is-current, .is-linked, .is-focus, [aria-current]'
-        expect(llvm().querySelector(marks), 'map-fold’s run marks none of fact’s rows').toBeNull()
+        expect(
+          llvm().querySelector('.clif-rows')?.querySelector(marks),
+          'map-fold’s run marks none of fact’s rows',
+        ).toBeNull()
         // A PIN MADE DURING THE HOLD, on map-fold's `a + b`: it marks none of fact's rows, and a press on one clears
         // it, as a press on a row with no pc does, rather than pinning that row's pc in map-fold's run.
         linkAt(view, MAP_FOLD.indexOf('a + b') + 2)
         await until(() => sourceLinked() !== null, 'precondition: a construct of map-fold’s pinned in the source')
-        expect(llvm().querySelector(marks), 'the pin marks none of fact’s rows').toBeNull()
+        expect(llvm().querySelector('.clif-rows')?.querySelector(marks), 'the pin marks none of fact’s rows').toBeNull()
         // A ROW OF ONE OF FACT'S INSTRUCTIONS: a press that linked would pin its pc in map-fold's run, or say that pc
         // has no owner.
         const row = [...llvm().querySelectorAll<HTMLElement>('.clif-row')].find((r) =>
@@ -149,7 +152,7 @@ describe('an llvm view across a recompile', () => {
         await userEvent.click(row as HTMLElement)
         await until(() => sourceLinked() === null, 'a press on a held row to clear the pin')
         expect(linkStatus(), 'and to say nothing').toBe('')
-        expect(llvm().querySelector(marks)).toBeNull()
+        expect(llvm().querySelector('.clif-rows')?.querySelector(marks)).toBeNull()
         for (const h of held ?? []) h.hand()
         held = null
         await until(() => lists() && !busy() && drawn() !== fact, 'the llvm view to list map-fold’s module', MODULE_MS)

@@ -44,7 +44,7 @@ describe('stage', () => {
     expect(mounted()).toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
     clickWorkspaceItem('[data-switch="views"][data-value="stage"]')
     expect(tabs().map((t) => t.dataset.leaf)).toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
-    expect(tabs().map((t) => t.textContent)).toEqual(['source', 'λ · program', 'rxm · program', 'TM · program'])
+    expect(tabs().map((t) => t.textContent)).toEqual(['source', 'λ', 'rxm', 'TM'])
     // EXACTLY ONE HOST IS ON THE PAGE; the others are in `pane-host.ts`'s map, off it.
     expect(mounted()).toEqual(['lambda-0'])
   })

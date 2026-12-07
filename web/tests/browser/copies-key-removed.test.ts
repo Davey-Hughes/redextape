@@ -31,13 +31,13 @@ describe('a page load that finds redextape.buffers', () => {
   })
 
   it('opens the views a stored copy was bound to on the program', () => {
-    for (const [leaf, binding, name] of [
-      ['lambda-0', 'lambda:source', 'λ · program'],
-      ['tm-0', 'tm:source', 'TM · program'],
+    for (const [leaf, kind, name] of [
+      ['lambda-0', 'lambda', 'λ'],
+      ['tm-0', 'tm', 'TM'],
     ] as const) {
       const title = titleOf(leaf)
       expect(title, `${leaf}'s title`).not.toBeNull()
-      expect(title?.dataset.binding, `${leaf}'s pair`).toBe(binding)
+      expect(title?.dataset.binding, `${leaf}'s kind`).toBe(kind)
       expect(title?.textContent?.trim(), `${leaf}'s title`).toBe(name)
       const box = (title as HTMLElement).getBoundingClientRect()
       expect(box.width * box.height, `${leaf}'s title, drawn`).toBeGreaterThan(0)

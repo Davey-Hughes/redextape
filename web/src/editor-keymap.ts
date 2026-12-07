@@ -99,7 +99,7 @@ export const setKeymap = (view: EditorView, mode: KeymapMode): void => {
 }
 
 /**
- * The page's chosen keymap, and the editor that follows it.
+ * The page's chosen keymap, and the source editor that follows it.
  *
  * **THE SETTING REACHES INTO THE EDITOR RATHER THAN WAITING TO BE READ.** A compartment cannot be read lazily: the
  * new extension only takes effect when a transaction carrying `reconfigure` is dispatched INTO the view, so a change
@@ -108,7 +108,7 @@ export const setKeymap = (view: EditorView, mode: KeymapMode): void => {
  */
 export class KeymapSetting {
   #mode: KeymapMode
-  #followers = new Set<EditorView>()
+  #view: EditorView | null = null
 
   /** Defaults to what storage says, which is what every caller but a test wants. */
   constructor(mode: KeymapMode = readKeymap()) {
@@ -121,16 +121,13 @@ export class KeymapSetting {
   }
 
   /**
-   * Take `view` under this setting: put it in the mode in force now, and keep it in step from here on.
+   * Take `view` under this setting, to keep it in step from here on.
    *
-   * **IT RECONFIGURES ON JOINING RATHER THAN TRUSTING THE CALLER.** The source editor's slot is filled from
-   * `this.mode` when it is built, and it joins in the same task, so there the dispatch is a no-op; an editor that
-   * joined later than it was built would otherwise keep the mode it was built in until the user next touched the
-   * control.
+   * **NO DISPATCH ON JOINING**: the one editor is built in the mode in force, its slot filled from `this.mode` (`main.ts`
+   * builds it with `keymapSlot`), and joins in the same task, before the control can change it.
    */
   follow(view: EditorView): void {
-    this.#followers.add(view)
-    setKeymap(view, this.#mode)
+    this.#view = view
   }
 
   /**
@@ -143,6 +140,6 @@ export class KeymapSetting {
     if (mode === this.#mode) return
     this.#mode = mode
     writeKeymap(mode)
-    for (const view of this.#followers) setKeymap(view, mode)
+    if (this.#view !== null) setKeymap(this.#view, mode)
   }
 }

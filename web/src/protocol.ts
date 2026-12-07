@@ -83,8 +83,8 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  *
  * IT BOUNDS TWO DIFFERENT THINGS AT TWO DIFFERENT SITES, AND ONLY ONE OF THEM IS MEMORY.
  * A first fill's window bounds bytes PRODUCED — the worker posts each chunk and keeps none of
- * them. The `sessions.add` call in `main.ts` constructs the `History` rings, one per leg, that bound
- * bytes RETAINED. They happen to be the same constant, which is why one session's four legs hold 128 MiB at
+ * them. The session `main.ts` builds constructs the `History` rings, one per leg, that bound
+ * bytes RETAINED. They happen to be the same constant, which is why each leg holds one `HISTORY_BYTES` at
  * the budget — but it is `main.ts`'s rings and not the worker's window that make it true. The two come apart past
  * the first fill: the engine records on ahead of the play head, and to an end on ⏭, so production is unbounded —
  * while the ring's budget never moves, so retention stays within one `HISTORY_BYTES` per leg, two races' slack and the
@@ -109,9 +109,7 @@ export const CLIF_WINDOW: ClifWindow = { values: 64, frames: 8, cells: 16, boxes
  * hold up to as many evicted places again as frames kept before each cut (`History`'s `#evict`): about
  * 1.5 MB at most, against the 29.3 MB a full TM ring retains. **Left as is, and deliberately.**
  * Re-scaling the constant to make its units retained bytes would change every recording length in the
- * app on the strength of one fixture's cell geometry, and the number the design cares about — what
- * three sessions cost against one — is a RATIO, in which a per-leg accounting error that is the same
- * in both arms cancels exactly. See `DROP_HISTORY_ON_UNFOCUS` below for the measurement that used it.
+ * app on the strength of one fixture's cell geometry.
  */
 export const HISTORY_BYTES = 32 * 1024 * 1024
 
@@ -128,48 +126,6 @@ export const LOOKAHEAD_LOW = HISTORY_BYTES / 8
  * spec §5.5). The worker reads it against the memory when the leg last started from step 0.
  */
 export const LAMBDA_MEMORY_LIMIT = 512 * 1024 * 1024
-
-/**
- * Drop a leg's history when its pane loses focus. **`false`, and the default was MEASURED rather than
- * argued** — 5d-i design §4.4.
- *
- * THE THRESHOLD WAS PRE-REGISTERED BEFORE ANY NUMBER EXISTED: *three sessions at four legs must sit at
- * or below 2x the single-session resident figure the same harness measures today* — above that this
- * flips to `true`, and the threshold does not move: a threshold quietly retired the first time it binds
- * was never a threshold.
- *
- * **IT IS MET.** `tests/browser/session-memory.test.ts`, driving three real `session-worker.ts` threads
- * through a real `SessionPool` into real `History` rings in real Chromium, reads 1.6334 to 1.6336 for
- * three sessions at four legs against one session at two, in mean resident heap. Stripping the harness
- * page's baseline leaves what the session machinery itself adds, and there four legs is twice two legs,
- * which is design §4.4's "128 MB: 2x today, not 3x" confirmed in retained bytes instead of in budget
- * bytes; "at or below 2x" is satisfied by "at".
- *
- * **THE ONE READING THAT MISSES IS THE WASM SIDE, AND THE PLAN COUNTS LEGS WHERE IT SHOULD HAVE
- * COUNTED THREADS.** `usedJSHeapSize` is one V8 isolate's figure and a worker has its own, so the
- * harness the threshold names cannot see a worker at all — an extra worker bound and driven to a
- * result moved the main thread's heap by 11,395 bytes, which is the `Worker` handle and its client and
- * nothing else. Measured in its own units instead: the wasm module baseline is **8,454,144 bytes** and
- * decision 3 (§4.2, one worker per session) pays it **once per thread**. Added to the heap figures, it
- * puts the baseline-free reading above 2, which is a miss.
- *
- * **THAT OVERSHOOT DOES NOT FLIP THIS BOOLEAN, AND THE REASON IS NOT THAT THE THRESHOLD NAMED A
- * DIFFERENT READING.** It is that this boolean cannot reach the bytes that overshoot. Dropping an
- * unfocused pane's history frees `History` entries on the main thread; the module baseline and the session arena live
- * in a worker and are unchanged by whether the main thread kept a frame. Flipping it `true` here would apply a remedy
- * to a cost it provably cannot reduce. The remedy for three module baselines is fewer threads or one shared instance,
- * and decision 3 bought those bytes deliberately, for damage containment; whoever revisits that decision inherits this
- * number.
- *
- * **NOTHING READS THIS, AND THAT IS THE POINT OF WRITING IT DOWN.** No code drops a leg's history when
- * its pane loses focus; whatever first does inherits the decision and its evidence instead of
- * re-deriving a default from an argument.
- *
- * **AND IT STAYS ONE BOOLEAN WITH NO USER-FACING CONTROL** (§4.4; hidden-recording spec A1). The page says nothing
- * of recording, so a control here would name a policy the user is never shown, and the step cap's two policies are
- * chosen by gesture: ⏵ plays past it, ▶ and ⏭ stop at it.
- */
-export const DROP_HISTORY_ON_UNFOCUS = false
 
 /**
  * Steps recorded between worker yields. At `FRAME_BYTES = 512` the λ leg renders in ~4-7 us/step, so
@@ -258,7 +214,7 @@ export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif' | 'asm'
 /**
  * Every leg compiled eagerly at `Streams.build`: CLIF and asm record only while shown.
  */
-export type CopyLeg = Exclude<Leg, 'clif' | 'asm'>
+export type EagerLeg = Exclude<Leg, 'clif' | 'asm'>
 
 /** A CLIF listing, by the name `ClifSession`'s constructor takes. */
 export type Listing = 'as-built' | 'optimised'
@@ -296,10 +252,9 @@ export const knownTarget = (v: unknown): McTarget | null => MC_TARGETS.find((t) 
 /**
  * The frame type each leg records, keyed by the same `Leg` the protocol already speaks.
  *
- * THIS TABLE IS WHAT MAKES ONE GENERIC RESOLVER POSSIBLE. `sessions.ts`'s `legOf` returns `LegState<LegFrame[K]>`, so
- * a `Binding<'lambda'>` resolves to `LegState<LambdaState>` and a `Binding<'tm'>` to
- * `LegState<TmState>` with no narrowing at either call site — the property `Binding`'s own doc
- * is about. Two named resolvers would be the duplication 5d-i design §3.1 refused one layer down.
+ * THIS TABLE IS WHAT MAKES ONE GENERIC RESOLVER POSSIBLE. `sessions.ts`'s `PaneSlot.resolve` returns
+ * `LegState<LegFrame[K]>`, so a `PaneSlot<'lambda'>` resolves to `LegState<LambdaState>` and a `PaneSlot<'tm'>` to
+ * `LegState<TmState>` with no narrowing at either call site — the property `PaneSlot`'s own doc is about. Two named resolvers would be the duplication 5d-i design §3.1 refused one layer down.
  */
 export type LegFrame = { lambda: LambdaState; rxm: RxmState; tm: TmState; clif: ClifState; asm: AsmState }
 
@@ -777,7 +732,7 @@ export type ClifCompiled =
 
 /**
  * A session's machine in the form a TM view is handed one: `compiled`'s `programs.tm`, which the session keeps as
- * `SessionEntry.programs.tm`.
+ * `Session.programs.tm`.
  *
  * **`program` AND `tapeNames` ARE `TmPane.setProgram`'s TWO ARGUMENTS, AND THEY ARE ONE VALUE BECAUSE
  * THEY ARE ONLY MEANINGFUL TOGETHER.** `TmProgram` says `tapes: 5` and nothing about what any of them is

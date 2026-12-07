@@ -92,7 +92,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     display: AsmDisplay = DEFAULT_ASM_DISPLAY,
     config: AsmConfig = DEFAULT_ASM_CONFIG,
   ) {
-    super(on)
+    super('asm', on)
     this.#on = on
     this.#display = display
     this.#config = config

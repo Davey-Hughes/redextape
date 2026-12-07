@@ -1,7 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { bindingKey } from '../../src/view-header'
 import { compile, paneByLeaf, pickPreset, SHELL, segments, stageTab, until, viewMenu } from './harness'
 import { pressToEnd } from './user-event-fixture'
 
@@ -80,7 +79,7 @@ async function menuDrawn(leaf: string): Promise<string[]> {
   return items.map((item) => item.className)
 }
 
-/** Pick `key` (`bindingKey(kind, session)`) through `leaf`'s title menu, as `harness.ts`'s `pickBinding` does. */
+/** Pick `key`, a view kind, through `leaf`'s title menu, as `harness.ts`'s `pickBinding` does. */
 function pick(leaf: string, key: string): void {
   const title = paneByLeaf(leaf).querySelector<HTMLButtonElement>('button.view-title')
   if (title === null) throw new Error(`no title-selector on [data-leaf="${leaf}"]`)
@@ -102,7 +101,7 @@ describe('the rxm leg in the app', () => {
   it('is a view of its own, showing the program’s listing', async () => {
     await until(() => rows().length > 0, 'the rxm listing to draw')
     expect(paneByLeaf('rxm-0').dataset.kind).toBe('rxm')
-    expect(paneByLeaf('rxm-0').querySelector('.view-title')?.textContent).toBe('rxm · program')
+    expect(paneByLeaf('rxm-0').querySelector('.view-title')?.textContent).toBe('rxm')
     expect(rows().map(rowText)).toEqual([
       'pc0li r0, #40',
       'pc1mov r1, r0',
@@ -166,11 +165,11 @@ describe('the rxm leg in the app', () => {
 describe('an rxm view made after the compile', () => {
   it('is told the listing the session kept, when a view is picked onto rxm from its title', async () => {
     await compile(view, SAMPLE)
-    pick('lambda-0', bindingKey('rxm', 'source'))
+    pick('lambda-0', 'rxm')
     await until(() => paneByLeaf('lambda-0').dataset.kind === 'rxm', 'the λ view to become an rxm view')
     await until(() => rows('lambda-0').length > 0, 'the new rxm view to draw')
     expect(rows('lambda-0').map(rowText)).toEqual(rows('rxm-0').map(rowText))
-    pick('lambda-0', bindingKey('lambda', 'source'))
+    pick('lambda-0', 'lambda')
     await until(() => paneByLeaf('lambda-0').dataset.kind === 'lambda', 'the view to go back to λ')
   })
 

@@ -2,7 +2,6 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, setLeafKind } from '../../src/layout'
-import { bindingKey } from '../../src/view-header'
 import { parseWorkspace } from '../../src/workspace'
 import {
   lambdaLeaves,
@@ -32,7 +31,7 @@ import {
  * THE HARNESS IS `SHELL` and a one-mount-per-file `beforeAll` (ES module imports are cached, so `main()` runs once per
  * page and Vitest gives each test FILE its own page), with a `beforeEach` of this file's own that undoes the tree shape
  * through `resetToFourViews` and puts the source program back, and waits for the first compile. Selectors: `aria-label`
- * for the glyph-only layout controls, and `bindingKey(kind, session)` for the title menu's items.
+ * for the glyph-only layout controls, and the view kind for the title menu's items.
  *
  * **KINDS ARE READ FROM `data-kind`, AND THAT IS THE POINT OF THE ATTRIBUTE RATHER THAN A CONVENIENCE
  * HERE.** `hostFor` writes it once when it mints a host and a kind change REUSES that host, so
@@ -88,10 +87,10 @@ describe('a pane changes which leg it renders', () => {
    * ONE field changed" — and `setLeafKind` is a pure function of `layout.ts` that `tests/node/layout.test.ts`
    * pins independently, so this is an oracle rather than a circular restatement of what `applyLayout` did.
    *
-   * **AND IT ASSERTS THE PANE RESOLVES ITS NEW BINDING, WHICH IS THE HALF A `data-kind` CHECK CANNOT
+   * **AND IT ASSERTS THE PANE RESOLVES ITS NEW LEG, WHICH IS THE HALF A `data-kind` CHECK CANNOT
    * SEE.** `.step` is painted by `draw()` from the leg the slot resolves, so a switched pane showing the
    * TM leg's step count — the same one the untouched TM pane shows, and NOT the λ count it showed a
-   * moment ago — is evidence the whole pass ran over a binding `legOf` accepted.
+   * moment ago — is evidence the whole pass ran over the slot's new leg.
    */
   it('a λ pane becomes a TM pane in place, keeping its leaf id, its place and its size', async () => {
     const errors: string[] = []
@@ -115,7 +114,7 @@ describe('a pane changes which leg it renders', () => {
       expect(termOf('lambda-0')).not.toBe('')
       expect(lambdaStep).not.toBe('')
 
-      pickBinding('lambda-0', bindingKey('tm', 'source'))
+      pickBinding('lambda-0', 'tm')
       await until(() => leafKind('lambda-0') === 'tm', 'the λ pane to become a TM pane')
 
       // THE HOST WAS REBUILT, NOT RELABELLED. `.state-table` is `TmPane`'s and `.term` is
@@ -127,8 +126,8 @@ describe('a pane changes which leg it renders', () => {
       expect(places()).toEqual(placesBefore)
       expect(storedTree()).toEqual(setLeafKind(treeBefore, 'lambda-0', 'tm'))
 
-      // AND IT IS SHOWING THE PAIR THAT WAS PICKED, RESOLVED.
-      expect(titleOf('lambda-0')?.dataset.binding).toBe(bindingKey('tm', 'source'))
+      // AND IT IS SHOWING THE KIND THAT WAS PICKED, RESOLVED.
+      expect(titleOf('lambda-0')?.dataset.binding).toBe('tm')
       expect(stepTextOf('lambda-0')).toBe(stepTextOf('tm-0'))
       expect(stepTextOf('lambda-0')).not.toBe(lambdaStep)
       expect(errors).toEqual([])
@@ -157,7 +156,7 @@ describe('a pane changes which leg it renders', () => {
     try {
       expect(showing('tm-0').rows).toBeGreaterThan(0)
 
-      pickBinding('lambda-0', bindingKey('tm', 'source'))
+      pickBinding('lambda-0', 'tm')
       await until(() => leafKind('lambda-0') === 'tm', 'the λ pane to become a TM pane')
 
       const shown = showing('lambda-0')
@@ -175,7 +174,7 @@ describe('a pane changes which leg it renders', () => {
   /**
    * **THE CONTROL THE PICK WAS MADE WITH IS DESTROYED BY THE PICK.** `applyLayout` reaches the incoming
    * pane's `host.replaceChildren(…)`, which takes the title-selector the user is operating with it; with
-   * nothing putting focus anywhere afterwards, a keyboard user who arrowed to a TM pair and pressed Enter
+   * nothing putting focus anywhere afterwards, a keyboard user who arrowed to TM and pressed Enter
    * would be left on `<body>`, one Tab away from the top of the document. `close` answers this with a
    * `focusPane` on the view next to the closed one; this arm answers it with `focusPane(id)`, the same
    * leaf, because the pane did not go anywhere — only its contents changed.
@@ -196,7 +195,7 @@ describe('a pane changes which leg it renders', () => {
     title.focus()
     expect(document.activeElement).toBe(title)
 
-    pickBinding('lambda-0', bindingKey('tm', 'source'))
+    pickBinding('lambda-0', 'tm')
     await until(() => leafKind('lambda-0') === 'tm', 'the λ pane to become a TM pane')
 
     expect(document.activeElement).not.toBe(document.body)

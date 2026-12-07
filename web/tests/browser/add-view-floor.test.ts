@@ -69,12 +69,12 @@ const FULL =
  * line at once, so a refusal fails here on its own words rather than as a wait for a view that never comes.
  */
 async function added(what: string, count: () => number, n: number): Promise<void> {
-  expect(noticeText(), what).toBe('view added — λ · program')
+  expect(noticeText(), what).toBe('view added — λ')
   await until(() => count() === n, what)
 }
 
 /**
- * Open `leaf`'s `⋯`, choose `split right` (`row`) or `split down` (`column`), and answer the pair that makes *another
+ * Open `leaf`'s `⋯`, choose `split right` (`row`) or `split down` (`column`), and answer the item that makes *another
  * view of this* — not yet clicked, so a case can take its snapshot after the `⋯` click, which moves the focus into the
  * view, and before the pick.
  */
@@ -84,7 +84,7 @@ async function openSplit(leaf: string, dir: 'row' | 'column'): Promise<HTMLButto
   const menu = document.getElementById(more.getAttribute('aria-controls') ?? '') as HTMLElement
   await until(() => menu.matches(':popover-open'), `${leaf}'s view menu`)
   await userEvent.click(menu.querySelector(`button.view-split[data-dir="${dir}"]`) as HTMLButtonElement)
-  await until(() => menu.querySelector('button[data-same]') !== null, `${leaf}'s split pairs`)
+  await until(() => menu.querySelector('button[data-same]') !== null, `${leaf}'s split kinds`)
   return menu.querySelector('button[data-same]') as HTMLButtonElement
 }
 
@@ -190,7 +190,7 @@ describe('the splits, at 1280×800', () => {
     expect(preset()).toBe('Explorer')
     expect(ids().length).toBe(64)
     expect(focused()).toBe('lambda-0')
-    expect(titleOf('lambda-0')).toBe('λ · program')
+    expect(titleOf('lambda-0')).toBe('λ')
     expect(width(host('lambda-0'))).toBe(1280)
 
     const pick = await openSplit('lambda-0', 'row')
@@ -205,7 +205,7 @@ describe('the splits, at 1280×800', () => {
   it('refuses split right on a view narrower than 332 px, and still halves a wide one', async () => {
     await resetPreset()
     expect(preset()).toBe('Explorer')
-    expect(titleOf('lambda-0')).toBe('λ · program')
+    expect(titleOf('lambda-0')).toBe('λ')
     expect(width(views())).toBe(1280)
     expect(width(host('lambda-0'))).toBe(634)
     // THE DIVIDER THE ARITHMETIC SUBTRACTS IS THE ONE THE STYLESHEET DRAWS, across a row and down a column.
@@ -218,13 +218,13 @@ describe('the splits, at 1280×800', () => {
     const at = (await userSplit('lambda-0', 'same')) as string
     await added('the split right of λ', () => ids().length, 5)
     expect(focused()).toBe(at)
-    expect(titleOf(at)).toBe('λ · program')
+    expect(titleOf(at)).toBe('λ')
     expect(width(host(at))).toBe(311)
 
     const pick = await openSplit(at, 'row')
     const before = snapshot()
     await userEvent.click(pick)
-    refused(ROOM_SPLIT_NARROW('λ · program'), before)
+    refused(ROOM_SPLIT_NARROW('λ'), before)
     expect(host(at).contains(document.activeElement), 'the focus left the view the split was chosen on').toBe(true)
 
     // A VIEW WITH ROOM FOR TWO HALVES IS STILL SPLIT IN TWO.
@@ -244,14 +244,14 @@ describe('the splits, at 1280×800', () => {
   it('refuses split down on a view shorter than 332 px, in its own words', async () => {
     await resetPreset()
     expect(preset()).toBe('Explorer')
-    expect(titleOf('lambda-0')).toBe('λ · program')
+    expect(titleOf('lambda-0')).toBe('λ')
     const tall = heightOf(host('lambda-0'))
     expect(tall).toBeGreaterThanOrEqual(2 * MIN_VIEW_PX + DIVIDER_PX)
     await userEvent.click(await openSplit('lambda-0', 'column'))
     await until(() => ids().length === 5, 'the split')
     const at = focused() as string
     expect(at).not.toBe('lambda-0')
-    expect(titleOf(at)).toBe('λ · program')
+    expect(titleOf(at)).toBe('λ')
     expect(Math.abs(heightOf(host(at)) - heightOf(host('lambda-0')))).toBeLessThan(1)
     expect(heightOf(host(at))).toBeGreaterThanOrEqual(MIN_VIEW_PX)
     expect(heightOf(host(at))).toBeLessThan(320)
@@ -260,7 +260,7 @@ describe('the splits, at 1280×800', () => {
     const pick = await openSplit(at, 'column')
     const before = snapshot()
     await userEvent.click(pick)
-    refused(ROOM_SPLIT_SHORT('λ · program'), before)
+    refused(ROOM_SPLIT_SHORT('λ'), before)
     expect(host(at).contains(document.activeElement), 'the focus left the view the split was chosen on').toBe(true)
   })
 
@@ -272,7 +272,7 @@ describe('the splits, at 1280×800', () => {
   it("refuses split down of a view already narrower than 160 px, in the width's words", async () => {
     await resetPreset()
     expect(preset()).toBe('Explorer')
-    expect(titleOf('lambda-0')).toBe('λ · program')
+    expect(titleOf('lambda-0')).toBe('λ')
     await dragTopDivider('ArrowRight', 19)
     await until(() => Math.abs(width(host('lambda-0')) - 152.16) < 1, 'λ at 0.12 of its row')
     expect(heightOf(host('lambda-0'))).toBeGreaterThanOrEqual(2 * MIN_VIEW_PX + DIVIDER_PX)
@@ -280,6 +280,6 @@ describe('the splits, at 1280×800', () => {
     const pick = await openSplit('lambda-0', 'column')
     const before = snapshot()
     await userEvent.click(pick)
-    refused(ROOM_SPLIT_NARROW('λ · program'), before)
+    refused(ROOM_SPLIT_NARROW('λ'), before)
   })
 })

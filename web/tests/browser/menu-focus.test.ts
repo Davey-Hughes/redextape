@@ -1,8 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
-import { bindingKey } from '../../src/view-header'
-import { frames, resetToFourViews, SHELL, stateIdle, until } from './harness'
+import { frames, noticeText, resetToFourViews, SHELL, stateIdle, until } from './harness'
 import { userSplit } from './user-event-fixture'
 
 /**
@@ -104,19 +103,29 @@ describe('a menu item hands the focus on', () => {
   })
 
   /**
-   * **PICKING THE PAIR ALREADY IN FORCE SWITCHES NOTHING AND SAYS NOTHING** — `rebind`'s notice is gated
-   * on the session having changed — but the menu still opened and still shut, so it is still a gesture
-   * that has to leave the focus somewhere. It passes with no handler doing anything: the arm rebuilds no
-   * layout, so `hidePopover()`'s restoration to the title button is the whole story. Held here because
-   * that is a fact about this gesture, not a guarantee any code makes.
+   * **PICKING THE VIEW'S OWN KIND SWITCHES NOTHING AND SAYS NOTHING** — `pane-host.ts`'s `rebind` returns at
+   * once on it — but the menu still opened and still shut, so it is still a gesture that has to leave the focus
+   * somewhere. Nothing rebuilds the layout, so `hidePopover()`'s restoration to the title button is the whole
+   * story.
    */
-  it('the title menu, picking the pair already in force', async () => {
+  it('the title menu, picking the view’s own kind', async () => {
+    const before = document.querySelector<HTMLElement>('[data-leaf="lambda-0"]:not([role="tab"])')
+    // READ BEFORE THE PICK: the host outlives a rebuild of the view inside it, so only the title button in it, and the
+    // notice line a switch writes, tell a pick that did nothing from one that rebuilt the view or switched it to itself.
+    const titleBefore = before?.querySelector('button.view-title')
+    const noticeBefore = noticeText()
     await throughMenu(
       '[data-leaf="lambda-0"] button.view-title',
-      (i) => i.find((b) => label(b) === 'λ · program'),
-      'the pair in force',
+      (i) => i.find((b) => label(b) === 'λ'),
+      'the view’s own kind',
     )
-    expect(where(), 'picking the pair already in force stranded the focus').not.toBe('<body>')
+    expect(where(), 'picking the view’s own kind stranded the focus').not.toBe('<body>')
+    // AND IT CHANGED NOTHING: the host is the element it was, of the kind it was, the focus back on the very title it
+    // had, and no notice says the view switched.
+    expect(document.querySelector('[data-leaf="lambda-0"]:not([role="tab"])'), 'the host was replaced').toBe(before)
+    expect(before?.dataset.kind).toBe('lambda')
+    expect(document.activeElement, 'the focus is on the title the view had before the pick').toBe(titleBefore)
+    expect(noticeText(), 'the pick of the view’s own kind wrote a notice').toBe(noticeBefore)
   })
 
   it('the workspace menu, reset preset', async () => {
@@ -125,10 +134,7 @@ describe('a menu item hands the focus on', () => {
   })
 
   it("a view's split, adding a view", async () => {
-    expect(
-      await userSplit('lambda-0', bindingKey('tm', 'source')),
-      'precondition: the split added a view',
-    ).not.toBeNull()
+    expect(await userSplit('lambda-0', 'tm'), 'precondition: the split added a view').not.toBeNull()
     await frames()
     expect(where(), 'adding a view stranded the focus').not.toBe('<body>')
   })

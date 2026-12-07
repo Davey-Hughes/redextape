@@ -91,6 +91,8 @@ function unclipped(box: Box, from: Element | null): Box {
       v.top = Math.max(v.top, c.top)
       v.bottom = Math.min(v.bottom, c.bottom)
     }
+    // A top-layer popover escapes its ancestors' overflow clips, but its own scroll box still clips its items.
+    if (e.matches(':popover-open')) break
   }
   return v
 }
@@ -761,8 +763,8 @@ describe('a view’s ⋯ menu', () => {
     await frames()
   })
 
-  it('opens above its button in explorer at 760 × 844, with too little room below', async () => {
-    const more = await moreOn('tm-0', 'explorer', 760, 844)
+  it('opens above its button in explorer at 760 × 720, with too little room below', async () => {
+    const more = await moreOn('tm-0', 'explorer', 760, 720)
     await holdOpen('explorer · tm', 'tm', more, (menu) => {
       const room = roomFor(menu, more)
       expect(room.below, 'precondition: too little room below its button').toBeLessThan(room.height + THRESHOLD)

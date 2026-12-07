@@ -500,10 +500,9 @@ describe('LambdaBody', () => {
   })
 
   /**
-   * A FLAT RENDER IS NOT THE USER SCROLLING. Every recompile, refused step and rebind to a session with no
-   * tree yet shows flat text between two trees; the spacer goes, the browser clamps `scrollTop` and reports
-   * the clamp as a `scroll` a frame later. Real frames, not a synthetic event: the clamp's own event is the
-   * one under test.
+   * A FLAT RENDER IS NOT THE USER SCROLLING. Every recompile and refused step shows flat text between two
+   * trees; the spacer goes, the browser clamps `scrollTop` and reports the clamp as a `scroll` a frame later.
+   * Real frames, not a synthetic event: the clamp's own event is the one under test.
    */
   it('keeps following through a flat interlude, and follows the next tree', async () => {
     const { body } = mount()

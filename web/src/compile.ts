@@ -1,8 +1,7 @@
 import type { AsmConfig } from './asm-view'
 import type { ClifSync } from './clif-sync'
 import type { Listing } from './protocol'
-import type { SessionId } from './session-client'
-import type { SessionRegistry } from './sessions'
+import type { SessionClient } from './session-client'
 
 /**
  * Milliseconds to wait after the last keystroke before posting a compile. The comments on `schedule`'s
@@ -12,19 +11,15 @@ export const DEBOUNCE_MS = 300
 
 /**
  * `schedule` and its debounce timer. See `schedule`'s own doc below for what it does; this one is only about the
- * dependencies. A compile is a `supersede` and a `request` against the source session's own client, each told to the
- * CLIF sync, and nothing more.
+ * dependencies. A compile is a `supersede` and a `request` against the program's client, each told to the CLIF sync,
+ * and nothing more.
  *
  * **THE ENCODING, THE WIDTH AND THE LISTING ARE THUNKS, READ AT EACH POST**: each is the program's, which `main.ts`
  * holds and a TM or CLIF view's gesture changes, and a choice made during the debounce must reach the post it delays.
  * The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this factory listens to nothing.
- *
- * `sourceSession` is the literal source-session id `main.ts` names once at construction, and is not
- * derivable from anything else this factory already takes. Named `sourceSession` here rather than
- * `SOURCE_SESSION` because every other dep in this signature is camelCase.
  */
 export function createCompile(deps: {
-  sessions: SessionRegistry
+  client: SessionClient
   results: HTMLElement
   /** The program's encoding, read at each post: what a TM view's `⋯` menu last chose (`main.ts`). */
   encoding: () => string
@@ -37,7 +32,6 @@ export function createCompile(deps: {
   /** Current leg-wide asm config (`null` when no asm view is shown) and its sync tracker. */
   asm?: () => AsmConfig | null
   asmSync?: Pick<ClifSync<AsmConfig>, 'scheduled' | 'ran'>
-  sourceSession: SessionId
   /**
    * Store the program as it is posted: its text, and the encoding and width the compile was given. **NOT THE LISTING**,
    * which `clif` reads as `null` while no CLIF view is shown: the program's listing is the page's to store beside them.
@@ -45,7 +39,7 @@ export function createCompile(deps: {
   persist: (text: string, encoding: string, width: number | null) => void
 }): { schedule(src: string): void } {
   const {
-    sessions,
+    client,
     results,
     encoding: encodingNow,
     width: widthNow,
@@ -53,7 +47,6 @@ export function createCompile(deps: {
     clifSync,
     asm: asmNow,
     asmSync,
-    sourceSession,
     persist,
   } = deps
 
@@ -75,16 +68,9 @@ export function createCompile(deps: {
   const schedule = (src: string) => {
     clearTimeout(timer)
     results.dataset.state = 'running'
-    // A compile repaints the panes: `client.supersede()` below notifies the pool's `onSupersede`
+    // A compile repaints the panes: `client.supersede()` below notifies the client's `onSupersede`
     // callback, which is `() => draw()`, so a claimed generation reaches the panes synchronously on
-    // every dispatch. The source's own frames arrive through `replies.ts` and drive their own.
-    //
-    // THE SOURCE SESSION BY NAME, NOT THROUGH A PANE'S BINDING. Recompiling is what the editor does to
-    // the session it is the source of; it is not something a pane slot points at, so this stays
-    // addressed to `sourceSession` however the panes end up bound. Resolved inside `schedule` rather
-    // than held as a local: a client belongs to a registry entry, and a second reference to it beside
-    // the registry is a second thing to keep in step.
-    const client = sessions.entryOf(sourceSession).client
+    // every dispatch. The program's own frames arrive through `replies.ts` and drive their own.
     // SUPERSEDE NOW, POST LATER. The generation is claimed synchronously so the previous run's
     // replies stop being current at the instant of dispatch; `request` drops the post if another
     // keystroke claimed a newer one during the debounce. See `SessionClient.supersede`.

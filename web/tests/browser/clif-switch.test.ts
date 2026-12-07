@@ -83,7 +83,7 @@ async function splitSame(leaf: string): Promise<void> {
   await userEvent.click(more)
   const menu = document.getElementById(more.getAttribute('aria-controls') ?? '') as HTMLElement
   await userEvent.click(menu.querySelector('button.view-split[data-dir="row"]') as HTMLElement)
-  await userEvent.click(menu.querySelector('.view-menu-pairs button[data-same]') as HTMLElement)
+  await userEvent.click(menu.querySelector('.view-menu-kinds button[data-same]') as HTMLElement)
 }
 
 describe('the listing switch', () => {

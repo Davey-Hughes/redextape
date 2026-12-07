@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { COPY_LEGS } from '../../src/legs'
+import { EAGER_LEGS } from '../../src/legs'
 import {
-  type CopyLeg,
+  type EagerLeg,
   EXTEND_STEPS,
   type FramesReply,
   HISTORY_BYTES,
@@ -20,14 +20,14 @@ import { chargedOf, fillEndIn, LONG_SRC, paceRuns } from './harness'
 import { until } from './until'
 
 /** The step-0 frame of `leg` that the `compiled` reply among `replies` carried, as a list of none or one. */
-function builtFirst<K extends CopyLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
+function builtFirst<K extends EagerLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
   const built = replies.find((r) => r.kind === 'compiled')
   const first = built?.kind === 'compiled' ? built.first[leg] : null
   return first === null ? [] : [first]
 }
 
 /** Every frame of `leg` a build's replies carried: its step 0 on its build reply, then its chunks'. */
-function builtFrames<K extends CopyLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
+function builtFrames<K extends EagerLeg>(replies: readonly RunReply[], leg: K): LegFrame[K][] {
   const chunked = replies.flatMap((r) => (r.kind === 'frames' && r.leg === leg ? (r.frames as LegFrame[K][]) : []))
   return [...builtFirst(replies, leg), ...chunked]
 }
@@ -426,7 +426,7 @@ type Chunk = {
 const chargesOf = <L extends Leg>(reply: FramesReply<L>): number[] => reply.frames.map(LEG_FRAME_BYTES[reply.leg])
 
 /** The charge of the step-0 frame the `compiled` reply among `replies` carried for `leg`, 0 for none. */
-const firstCharge = <K extends CopyLeg>(replies: readonly RunReply[], leg: K): number =>
+const firstCharge = <K extends EagerLeg>(replies: readonly RunReply[], leg: K): number =>
   builtFirst(replies, leg).reduce((sum, f) => sum + LEG_FRAME_BYTES[leg](f), 0)
 
 /**
@@ -495,7 +495,7 @@ function watch({ light = false, capped = false } = {}) {
      * The chunk that ended `leg`'s fill under `epoch` (`fillEndIn`), a build's charged from the step-0 frame its
      * `compiled` reply carried.
      */
-    fillEnd: (leg: CopyLeg, epoch = 0, gen = 1): Chunk | undefined => {
+    fillEnd: (leg: EagerLeg, epoch = 0, gen = 1): Chunk | undefined => {
       const built = replies.filter((r) => genOf(r) === gen)
       const all = chunksOf(leg, epoch, gen)
       return all[fillEndIn(all, epoch === 0 ? firstCharge(built, leg) : 0)]
@@ -524,7 +524,7 @@ const stopped = (replies: readonly RunReply[], leg: Leg, epoch: number): boolean
  */
 const fill = (
   replies: readonly RunReply[],
-  leg: CopyLeg,
+  leg: EagerLeg,
   epoch: number,
 ): { frames: unknown[]; done: RecordEnd | null } => {
   const all = chunks(replies, leg, epoch)
@@ -675,11 +675,11 @@ describe('session-worker rewind', () => {
       w.post(compile('let x = 40; x + 2'))
       await w.settle(() => w.results().length === 1, 'the run’s result')
       // THE LEGS A RUN RECORDS: CLIF records only while a CLIF view is shown, and no view is shown here.
-      for (const leg of COPY_LEGS) {
+      for (const leg of EAGER_LEGS) {
         w.post({ kind: 'rewind', gen: 1, leg, epoch: 1 })
         await w.settle(() => stopped(w.replies, leg, 1), `the ${leg} leg’s rewound fill to stop`)
       }
-      for (const leg of COPY_LEGS) {
+      for (const leg of EAGER_LEGS) {
         const first = fill(w.replies, leg, 0)
         expect(first.frames.length, `the ${leg} leg’s first fill`).toBeGreaterThan(1)
         expect(fill(w.replies, leg, 1), `the ${leg} leg’s rewound fill`).toEqual(first)

@@ -22,8 +22,7 @@ export const LINK_KEY = "Mod-'"
  * `view` AND `draw` ARE THUNKS, NOT VALUES, AND THAT IS FORCED RATHER THAN STYLISTIC. `main.ts`
  * declares `let view: EditorView` and assigns it after this module is constructed, so a value
  * parameter would capture `undefined`; and `draw()` calls `drawLink` while `setLinkTo` calls `draw`,
- * so one of the two directions has to be late-bound. This is the same shape `SessionPool` already
- * uses for its worker factory.
+ * so one of the two directions has to be late-bound.
  */
 export type LinkWiring = {
   setIndex(index: LinkIndex | null): void
@@ -100,12 +99,8 @@ export function createLinkWiring(deps: {
    * after it shifts every source span it holds; linking is disabled from that keystroke until the
    * next `compiled` lands. Resolving against a stale index is a silently-wrong answer.
    *
-   * NOT IN THE REGISTRY. §3.2b asks for an entry owning "its own `LegState`s and its own
-   * `SessionClient`", which is what `SessionEntry` holds — and no more. An index is a property of a
-   * COMPILE, which only the source session runs, so a per-entry `index` would be `null` for every
-   * entry that is not the source one. Moving it is therefore not a mechanical change: it changes what
-   * the field means, and it belongs to whichever change first gives a session other than the source
-   * one a link index.
+   * NOT ON `Session`, which holds the client and the legs and no more. An index is a property of a
+   * COMPILE, and this module is what reads it.
    */
   let index: LinkIndex | null = null
   let linkable = false

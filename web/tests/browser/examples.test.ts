@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import init, { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
 import { EXAMPLE_ENCODINGS, EXAMPLES, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
-import { COPY_LEGS, LEGS } from '../../src/legs'
+import { EAGER_LEGS, LEGS } from '../../src/legs'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
 import { filled, paceRuns } from './harness'
 
@@ -78,7 +78,7 @@ function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Hea
       const r = e.data
       if (r.kind === 'compiled') {
         compiled = r
-        for (const leg of COPY_LEGS) if (r.first[leg] !== null) newest[leg] = 0
+        for (const leg of EAGER_LEGS) if (r.first[leg] !== null) newest[leg] = 0
         return
       }
       if (r.kind === 'frames') {

@@ -3,7 +3,6 @@ import { userEvent } from 'vitest/browser'
 import { LambdaPane } from '../../src/lambda-pane'
 import { Tree } from '../../src/lambda-tree'
 import type { PaneEvents } from '../../src/pane-chrome'
-import type { PaneOption } from '../../src/sessions'
 import { DEFAULT_DISPLAY } from '../../src/workspace'
 import { lambdaFrame } from '../node/session-fixtures'
 import { wireOf } from '../node/tree-fixture'
@@ -11,7 +10,7 @@ import { controlState, fixtureHost } from './harness'
 
 /**
  * A λ view's display settings (Plan 7 part 4 spec §5.1): the layout and the variables, chosen from its `⋯`
- * menu, reported so the app can keep them, "reset folds", and the reset a new binding makes. Panes are
+ * menu, reported so the app can keep them, "reset folds", and the reset a new build makes. Panes are
  * built directly: nothing here needs `main()`.
  */
 const host = (): HTMLElement => fixtureHost('lambda-display-fixture')
@@ -32,7 +31,6 @@ const events = (display = vi.fn()): PaneEvents => ({
 const frame = lambdaFrame('λx. λy. x')
 const CONTROLS = controlState(false, '0')
 
-const option = (id: string): PaneOption => ({ kind: 'lambda', id, label: id })
 const WIDE = `g ${Array.from({ length: 40 }, (_, i) => `(a${i} b${i})`).join(' ')}`
 
 const choice = (el: HTMLElement, value: string) =>
@@ -282,12 +280,9 @@ describe('a λ view’s expand all', () => {
     expect(folded(el), 'turned off, the policy folds it again').toBe(1)
   })
 
-  it('outlives a new build and a new binding, which clear only the folds made by hand', async () => {
+  it('outlives a new build, which clears only the folds made by hand', async () => {
     const el = host()
     const pane = new LambdaPane(el, events())
-    const bind = (session: string) =>
-      pane.setBindings([option('source'), option('second')], { kind: 'lambda', session })
-    bind('source')
     pane.setBuild(1)
     pane.render(frame, CONTROLS)
     const wire = wireOf(`g ${big('c')} z`)
@@ -303,44 +298,17 @@ describe('a λ view’s expand all', () => {
     expect(folded(el), 'a new build: the fold made by hand is gone, the mode is not').toBe(0)
     await userEvent.click(el.querySelector<HTMLElement>('.term-gutter[data-node="3"]') as HTMLElement)
     expect(folded(el)).toBe(1)
-
-    bind('second')
-    pane.renderTree({ kind: 'tree', tree: wireOf(`g ${big('c')} z`) })
-    expect(folded(el), 'another session’s term: the same').toBe(0)
     await userEvent.click(more(el))
     expect(expand(el).getAttribute('aria-checked')).toBe('true')
   })
 })
 
-describe('a λ view’s folds across bindings', () => {
+describe('a λ view’s folds across builds', () => {
   /**
-   * A NEW BINDING STARTS FROM THE AUTOMATIC FOLDS. Folds are keyed by path, and a path in one session's term
-   * names nothing in another's. `setBindings` runs every frame, so the same binding must keep them.
+   * A NEW BUILD STARTS FROM THE AUTOMATIC FOLDS. Folds are keyed by path, and a path in one build's term names nothing
+   * in another's. `setBuild` runs every frame, so the same build must keep them.
    */
-  it('keeps its folds while bound to one session, and starts another from the automatic policy', () => {
-    const el = host()
-    const pane = new LambdaPane(el, events())
-    const bind = (session: string) =>
-      pane.setBindings([option('source'), option('second')], { kind: 'lambda', session })
-    bind('source')
-    pane.render(frame, CONTROLS)
-    pane.renderTree({ kind: 'tree', tree: wireOf(WIDE) })
-    const lines = () => el.querySelectorAll('.term-line').length
-    const open = lines()
-    expect(open).toBeGreaterThan(1)
-    el.querySelector<HTMLElement>('.term-gutter[data-node="0"]')?.click()
-    expect(lines()).toBe(1)
-
-    bind('source')
-    pane.renderTree({ kind: 'tree', tree: wireOf(WIDE) })
-    expect(lines(), 'the same binding, one frame later').toBe(1)
-
-    bind('second')
-    pane.renderTree({ kind: 'tree', tree: wireOf(WIDE) })
-    expect(lines(), 'another session’s term').toBe(open)
-  })
-
-  it('keeps its folds through one build, and starts a new build of the same session from the automatic policy', () => {
+  it('keeps its folds through one build, and starts a new build from the automatic policy', () => {
     const el = host()
     const pane = new LambdaPane(el, events())
     pane.setBuild(1)

@@ -3,36 +3,27 @@ import init, { compile } from '../../../pkg/redextape_wasm.js'
 import { History } from '../../src/history'
 import type { RunReply } from '../../src/protocol'
 import { FRAME_BYTES, HISTORY_BYTES, lambdaFrameBytes, TM_RADIUS, tmFrameBytes } from '../../src/protocol'
-import type { ClientPort, SessionId } from '../../src/session-client'
-import { SessionPool } from '../../src/session-client'
+import { SessionClient } from '../../src/session-client'
 import type { LambdaState, TmState } from '../../src/types'
+import { noRepaint } from '../node/session-fixtures'
 import { chromiumOnly } from './engine'
 import { heapNow, mean, requireHeapHarness } from './probe-fixture'
 
 /**
- * THE MEMORY PROBE. Design §4.4.
+ * THE MEMORY PROBE: what the session's history costs on each side of its worker. Design §4.4.
  *
- * **A MEASUREMENT, NOT A GATE.** This file produces the numbers that pick one default — the boolean
- * `DROP_HISTORY_ON_UNFOCUS` in `protocol.ts` — and every assertion below is a loose sanity bound
- * chosen to catch a BROKEN measurement (a zero delta, a run that recorded nothing, a reading in the
- * wrong units). None of them pins a measured figure, and none of them encodes the threshold: a probe
- * that failed the build the first time a browser update moved a heap reading two percent would be
- * retired within a week, which is the same fate #28 records for a threshold quietly relaxed. The
- * console output IS the deliverable; the decision it produced is written down where the constant it
- * chose lives.
- *
- * THE THRESHOLD, PRE-REGISTERED BEFORE ANY NUMBER EXISTED (design §5): *three sessions at four legs
- * must sit at or below 2x the single-session resident figure the same harness measures today.* Above
- * that, `DROP_HISTORY_ON_UNFOCUS` flips to `true`, and the threshold does not move. That constant's doc
- * records the verdict, and the one reading that does NOT clear 2x — the wasm side, which this harness
- * cannot see and the third test below therefore measures separately.
+ * **A MEASUREMENT, NOT A GATE.** Every assertion below is a loose sanity bound chosen to catch a BROKEN
+ * measurement (a zero delta, a run that recorded nothing, a reading in the wrong units). None of them pins a
+ * measured figure: a probe that failed the build the first time a browser update moved a heap reading two percent
+ * would be retired within a week. The console output IS the deliverable, and `HISTORY_BYTES`'s doc in
+ * `protocol.ts` records the first case's figures.
  *
  * THE HARNESS IS `frame-cost.test.ts`'s, SHARED THROUGH `probe-fixture.ts`, AND WHAT IT NEEDS IS NOT
  * RE-DERIVED HERE: `frame-cost.test.ts` has why a heap reading is taken after a forced collection, and
  * `vite.config.ts`'s browser `launchOptions` has the two flags it launches Chromium with. Three
  * adaptations were forced by the size of what this file retains, each documented at its site: the
  * rounds RELEASE rather than accumulate, the release needs a task boundary before a collection can see
- * it, and the warm-up round is discarded rather than kept.
+ * it, and the warm-up rounds are discarded rather than kept.
  *
  * Section and decision citations here are the 5d-i design's unless they name another.
  */
@@ -40,25 +31,12 @@ import { heapNow, mean, requireHeapHarness } from './probe-fixture'
 const HEAP = 'its figures are V8 heap bytes, read through performance.memory and gc, which only Chromium gives a page'
 
 /**
- * The most collections `round` will spend waiting for the heap to stop falling before it reads `base`,
- * and the fall below which it treats the heap as settled. A pass freeing under 256 KB is noise rather
- * than a release; eight is four times the two passes a developer machine's rounds take, and bounds a
- * browser whose readings never settle.
- *
- * ON A DEVELOPER MACHINE THE CAP IS NEVER APPROACHED: the second collection already frees nothing. The
- * loop exists for a runner where it does not: each round prints its own count, so a CI run that needed
- * more says so in the log rather than hiding it in a ratio.
- */
-const SETTLE_PASSES = 8
-const SETTLED_BYTES = 256 * 1024
-
-/**
- * THE ONE PROGRAM EVERY SESSION IN THIS FILE RUNS.
+ * THE ONE PROGRAM THIS FILE RUNS.
  *
  * IT IS THIS ONE BECAUSE ITS TM LEG ACTUALLY FILLS THE RING. The measurement is about what
  * `HISTORY_BYTES` costs when it is spent, and almost no program spends it. This one fills the
  * ring on its TM leg's first fill, while its λ leg ends naturally, well under the budget, and that
- * asymmetry is itself reported by the second test.
+ * asymmetry is itself reported by the first case below.
  */
 const MAP =
   'fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2, 4].map(add1)'
@@ -72,37 +50,25 @@ type Rings = {
   frames: { lambda: number; tm: number }
 }
 
-/** A round's loaded sessions, and the one way to give their memory back. */
+/** A round's loaded session, and the one way to give its memory back. */
 type Loaded = {
-  rings: Rings[]
+  rings: Rings
   release(): void
 }
 
-/** One session slot in a round: which legs it retains, under which id. */
-type Slot = { id: SessionId; legs: { lambda: boolean; tm: boolean } }
-
-/** A pool over REAL `session-worker.ts` threads, each pushed to `workers` so that a round can end them. */
-function realPool(workers: Worker[]): SessionPool {
-  return new SessionPool(
-    (): ClientPort => {
-      const w = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
-      workers.push(w)
-      return w
-    },
-    () => {},
-  )
-}
+/** What a round's session retains: which legs. */
+type Slot = { legs: { lambda: boolean; tm: boolean } }
 
 /**
- * Bind `id`, run `MAP` on it, and retain the frames for the legs `legs` names — through the REAL
- * `SessionPool`, the REAL `session-worker.ts`, and the REAL `History`, sized and pushed exactly as
- * `replies.ts`'s `onReply` does it.
+ * Give the slot a worker of its own, which a round ends, run `MAP` on it, and retain the frames for the legs `legs`
+ * names — through a REAL `SessionClient`, the REAL `session-worker.ts`, and the REAL `History`, sized and pushed
+ * exactly as `replies.ts`'s `onReply` does it.
  *
  * A LEG THE SLOT DOES NOT NAME IS RECEIVED AND DROPPED, so a slot naming one leg retains one ring of that frame
  * type, filled from the same program, because the quantity this harness measures lives entirely on THIS side of the
- * boundary. The far side holds a whole `Session` whatever the slot keeps; the third test measures what that costs.
+ * boundary. The far side holds a whole `Session` whatever the slot keeps; the last case measures what that costs.
  */
-function record(pool: SessionPool, slot: Slot): { rings: Rings; done: Promise<void> } {
+function record(slot: Slot): { rings: Rings; done: Promise<void>; worker: Worker } {
   const rings: Rings = {
     lambda: slot.legs.lambda ? new History<LambdaState>(HISTORY_BYTES) : null,
     tm: slot.legs.tm ? new History<TmState>(HISTORY_BYTES) : null,
@@ -125,260 +91,38 @@ function record(pool: SessionPool, slot: Slot): { rings: Rings; done: Promise<vo
     rings.accounted.tm += bytes
     rings.tm?.push(f, bytes)
   }
-  const client = pool.bind(slot.id, (r: RunReply) => {
-    // STEP 0 COMES ON `compiled`, the chunks record on from step 1, and `onReply` keeps both.
-    if (r.kind === 'compiled') {
-      if (r.first.lambda !== null) keepLambda(r.first.lambda)
-      if (r.first.tm !== null) keepTm(r.first.tm)
-    } else if (r.kind === 'frames' && r.leg === 'lambda') {
-      for (const f of r.frames) keepLambda(f)
-    } else if (r.kind === 'frames' && r.leg === 'tm') {
-      for (const f of r.frames) keepTm(f)
-    } else if (r.kind === 'result' || r.kind === 'no-session' || r.kind === 'worker-error') {
-      // TERMINAL IS `result`/`no-session`/`worker-error`, the same rule `pool-isolation.test.ts`'s
-      // `open` follows and for the same reason: one generation produces `compiled`, then frame
-      // batches, then `result`, so settling on the first reply would measure an empty ring.
-      settle?.()
-    }
-  })
-  client.request(client.supersede(), MAP, 'unary')
-  return { rings, done }
-}
-
-/**
- * Spawn every slot, post every request BEFORE awaiting any of them, and resolve when all have
- * finished.
- *
- * POSTED TOGETHER RATHER THAN IN SEQUENCE, for `pool-isolation.test.ts`'s reason one layer over:
- * three sessions that each finish before the next one starts are three sessions the app never has at
- * once, and the resident figure of a session that has already been released is not the figure this
- * threshold is about.
- */
-async function load(slots: Slot[]): Promise<Loaded> {
-  const workers: Worker[] = []
-  const pool = realPool(workers)
-  const started = slots.map((s) => record(pool, s))
-  await Promise.all(started.map((s) => s.done))
-  return {
-    rings: started.map((s) => s.rings),
-    release() {
-      for (const w of workers) w.terminate()
+  const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
+  const client = new SessionClient(
+    worker,
+    (r: RunReply) => {
+      // STEP 0 COMES ON `compiled`, the chunks record on from step 1, and `onReply` keeps both.
+      if (r.kind === 'compiled') {
+        if (r.first.lambda !== null) keepLambda(r.first.lambda)
+        if (r.first.tm !== null) keepTm(r.first.tm)
+      } else if (r.kind === 'frames' && r.leg === 'lambda') {
+        for (const f of r.frames) keepLambda(f)
+      } else if (r.kind === 'frames' && r.leg === 'tm') {
+        for (const f of r.frames) keepTm(f)
+      } else if (r.kind === 'result' || r.kind === 'no-session' || r.kind === 'worker-error') {
+        // TERMINAL IS `result`/`no-session`/`worker-error`: one generation produces `compiled`, then frame
+        // batches, then `result`, so settling on the first reply would measure an empty ring.
+        settle?.()
+      }
     },
-  }
+    noRepaint,
+  )
+  client.request(client.supersede(), MAP, 'unary')
+  return { rings, done, worker }
 }
 
-/**
- * Arm A: one session with the two legs `Slot` models, λ and TM. The app's program session also has an
- * rxm leg, for which this harness keeps no ring.
- */
-const ONE_SESSION: Slot[] = [{ id: 'source', legs: { lambda: true, tm: true } }]
-
-/**
- * Arm B: three sessions, FOUR legs — the source slot's two (λ and TM), plus one leg apiece for two one-legged
- * slots.
- *
- * ALL THREE RUN THE SAME PROGRAM, AND THAT IS THE ONLY UNCONFOUNDED CHOICE: a second program would make the ratio a
- * statement about the two programs rather than about the leg count. Running `MAP` everywhere makes arm B's retained
- * history EXACTLY twice arm A's by construction (two λ rings with identical contents, two TM rings with identical
- * contents), which is precisely the plan's "four legs = 2x, not 3x" claim expressed as an experiment: if the measured
- * ratio of the retained bytes is not 2, the claim is wrong about something other than counting.
- */
-const THREE_SESSIONS: Slot[] = [
-  { id: 'source', legs: { lambda: true, tm: true } },
-  { id: 'lambda-only', legs: { lambda: true, tm: false } },
-  { id: 'tm-only', legs: { lambda: false, tm: true } },
-]
-
-/** One round's readings. `resident` is the absolute heap with the round's sessions alive. */
-type Reading = { resident: number; base: number; delta: number; ms: number; kept: number; collects: number }
-
-/**
- * What a round's rings ended up holding, as plain numbers.
- *
- * NUMBERS AND NOT THE RINGS THEMSELVES, AND THAT IS NOT TIDINESS — IT IS THE MEASUREMENT.
- * **`release()` TERMINATES THE WORKERS AND DOES NOT DROP THE RINGS** — only losing the last reference
- * does — so a round's `Loaded` kept in an outer variable would carry its frames into every round that
- * followed, inflating their baselines and pulling the resident ratio towards 1, `(base + 2C)/(base + C)`
- * falling exactly as this file's own model says it must. Summarising to scalars is what makes that
- * impossible to get wrong.
- */
-type Shape = {
-  lambdaFrames: number
-  tmFrames: number
-  lambdaKept: number | null
-  tmKept: number | null
-  lambdaEvicted: number | null
-  tmEvicted: number | null
-  accounted: { lambda: number; tm: number }
+/** Run `MAP` in a worker of its own, retaining what `slot` names, and resolve once the run has finished. */
+async function load(slot: Slot): Promise<Loaded> {
+  const { rings, done, worker } = record(slot)
+  await done
+  return { rings, release: () => worker.terminate() }
 }
-
-const shapeOf = (loaded: Loaded): Shape[] =>
-  loaded.rings.map((r) => ({
-    lambdaFrames: r.frames.lambda,
-    tmFrames: r.frames.tm,
-    lambdaKept: r.lambda?.length ?? null,
-    tmKept: r.tm?.length ?? null,
-    lambdaEvicted: r.lambda?.oldestStep ?? null,
-    tmEvicted: r.tm?.oldestStep ?? null,
-    accounted: r.accounted,
-  }))
 
 describe('session memory', () => {
-  it('measures three sessions at four legs against one session at two', { timeout: 300_000 }, async (ctx) => {
-    chromiumOnly(ctx, HEAP)
-    const collect = requireHeapHarness()
-
-    // THE ROUND'S SESSIONS ARE HELD IN THIS OUTER SCOPE — `frame-cost.test.ts`'s rule, for its
-    // reason: nothing measured may be collectable before the reading that depends on it being alive.
-    //
-    // BUT THEY ARE RELEASED BETWEEN ROUNDS RATHER THAN ACCUMULATED, WHICH IS WHERE THIS FILE PARTS
-    // COMPANY WITH THAT ONE. A round here retains 75 MB (arm A) or 151 MB (arm B); seven of them is
-    // ~800 MB of live JS heap, which is a probe that measures V8's behaviour near its heap limit
-    // rather than the app's memory. The property that actually matters is preserved — each round's
-    // data is alive at its own `resident` reading, and `kept` below reads it AFTERWARDS so no
-    // optimizer can prove it dead any earlier.
-    //
-    // NOTHING OUTSIDE THESE TWO CLOSURES EVER READS `held`, for two reasons that happen to agree.
-    // The measurement one is `Shape`'s doc: an outer reference to a round's rings survives every
-    // release and poisons every later baseline. The compiler one is that `held`'s only writes are
-    // inside a closure, so TS's control-flow analysis still holds the `= null` below at any outer
-    // read and narrows the variable to `never` there (TS2339).
-    let held: Loaded | null = null
-    const releaseHeld = (): void => {
-      held?.release()
-      held = null
-    }
-
-    const round = async (slots: Slot[]): Promise<{ reading: Reading; shape: Shape[] }> => {
-      releaseHeld()
-      // THE RELEASE NEEDS A TASK BOUNDARY BEFORE A COLLECTION CAN SEE IT. `release` terminates the round's workers, but
-      // without this `await` the previous round's frames stay reachable across two immediate `collect()` calls: arm A's
-      // `base` would read the whole of the preceding arm-B round, and its delta would come back negative. A negative
-      // delta is the signature, and it is the same class of error as reading an uncollected heap: the number is real,
-      // it just is not a size.
-      await new Promise((r) => setTimeout(r, 100))
-      // COLLECTED UNTIL THE HEAP STOPS FALLING. These rounds put tens of thousands of frames into old
-      // space, and on a loaded runner two collections are not always enough: the residue lands in
-      // `base`, which is the one reading nothing downstream can correct.
-      //
-      // IT COLLECTS AT LEAST TWICE, as insurance against a reading taken one cycle early, which a bare
-      // "stop when it stops falling" loop would throw away: a first pass that frees nothing would end
-      // it after one. Past that it stops on a pass that freed no more than `SETTLED_BYTES`, capped at
-      // `SETTLE_PASSES` so a browser whose readings never settle costs a bounded number of passes
-      // rather than hanging. Reaching the cap is not a failure — `base` is then simply the best floor
-      // available, and the assertions below do not depend on it. The count is reported in each
-      // round's console line so a run that needed more than two says so.
-      collect()
-      let collects = 1
-      let base = heapNow()
-      while (collects < SETTLE_PASSES) {
-        const previous = base
-        collect()
-        collects++
-        base = heapNow()
-        if (previous - base <= SETTLED_BYTES) break
-      }
-      const t0 = performance.now()
-      const loaded = await load(slots)
-      const ms = performance.now() - t0
-      held = loaded
-      // TWICE, NOT ONCE, BECAUSE A λ FRAME'S SPANS ARE A `Uint8Array`. `usedJSHeapSize` counts a typed
-      // array's bytes while it is retained, and still counts them after one forced collection once it is
-      // not, so spans the page has dropped by the reading would read as resident after one.
-      collect()
-      collect()
-      const resident = heapNow()
-      // READ AFTER THE READING, DELIBERATELY. This is the keepalive `frame-cost.test.ts` performs
-      // with its `expect(frames.length)` loop — a use of the retained objects at a point the
-      // optimizer cannot prove is dead before the two heap reads above.
-      const kept = loaded.rings.reduce((n, r) => n + (r.lambda?.length ?? 0) + (r.tm?.length ?? 0), 0)
-      return { reading: { resident, base, delta: resident - base, ms, kept, collects }, shape: shapeOf(loaded) }
-    }
-
-    // ONE DISCARDED WARM-UP PAIR, for `frame-cost.test.ts`'s reason: the first pair pays one-time
-    // costs (module fetch and compile in each fresh worker, V8's first-run tiering) that the steady
-    // state does not. ITS OUTPUT IS RELEASED RATHER THAN RETAINED, which is the opposite of what that
-    // file does — it keeps its warm-up frames precisely to hold the heap in the state its measured
-    // rounds then share, and this file cannot afford to hold 151 MB of them. Releasing is consistent
-    // here because every round below re-establishes its own `base` from a collected heap, so the
-    // measured quantity is a delta from that round's own floor rather than from a shared one.
-    console.log('warm-up (one session) :', JSON.stringify((await round(ONE_SESSION)).reading))
-    console.log('warm-up (three)       :', JSON.stringify((await round(THREE_SESSIONS)).reading))
-
-    // ALTERNATING A,B,A,B,A,B rather than all-A-then-all-B. A monotonic drift from unrelated
-    // allocation would otherwise be charged entirely to whichever arm ran last, instead of appearing
-    // as noise in both.
-    const one: Reading[] = []
-    const three: Reading[] = []
-    let lastShape: Shape[] = []
-    for (let r = 0; r < 3; r++) {
-      const a = await round(ONE_SESSION)
-      console.log(`round ${r} one session  :`, JSON.stringify(a.reading))
-      one.push(a.reading)
-      const b = await round(THREE_SESSIONS)
-      console.log(`round ${r} three sessions:`, JSON.stringify(b.reading))
-      three.push(b.reading)
-      lastShape = b.shape
-    }
-
-    console.log('last round ring shape :', JSON.stringify(lastShape))
-
-    const residentOne = mean(one.map((x) => x.resident))
-    const residentThree = mean(three.map((x) => x.resident))
-    const deltaOne = mean(one.map((x) => x.delta))
-    const deltaThree = mean(three.map((x) => x.delta))
-
-    // THE DELIVERABLE. Two readings, and which one the threshold names is not a matter of taste:
-    // it says "the single-session RESIDENT figure the same harness measures today", and what this
-    // harness measures is `usedJSHeapSize` — an absolute resident heap, page baseline included.
-    //
-    // THE DELTA IS PRINTED ANYWAY, AND IT IS THE STRICTER OF THE TWO, because a reader is entitled to
-    // ask what the answer looks like with the harness's own ~17.0 MB page baseline removed. It comes
-    // out at 2 — four legs is twice two legs — and "at or below 2x" is satisfied by "at", so the
-    // verdict does not depend on which of the two readings is taken, which is the only reason it is
-    // safe to name one.
-    //
-    // THE BASELINE IS ALSO WHY THE RESIDENT RATIO IS NOT A CONSTANT OF THE APP. `(base + 2C)/(base + C)`
-    // falls towards 1 as `base` grows. The shipped app's baseline (CodeMirror, the main-thread wasm
-    // module, the DOM) is larger still, so this figure is an upper bound on the app's and the delta
-    // reading above is the floor.
-    console.log('mean resident: one', residentOne, 'three', residentThree, 'ratio', residentThree / residentOne)
-    console.log('mean delta   : one', deltaOne, 'three', deltaThree, 'ratio', deltaThree / deltaOne)
-    console.log('threshold 2.0 met (resident):', residentThree / residentOne <= 2)
-    console.log('threshold 2.0 met (delta)   :', deltaThree / deltaOne <= 2)
-
-    // SANITY ONLY, AND WIDE ENOUGH TO SURVIVE ANOTHER MACHINE. A ratio near 1 means arm B retained
-    // nothing extra — the failure a broken `record` or a settled-too-early promise would produce, and
-    // the one that would silently report the threshold met. Above 2.5 means arm B retained something
-    // arm A did not, which the construction above says is impossible and would therefore be a bug in
-    // the probe rather than a finding about memory. Neither bound is the threshold; see this file's
-    // header for why the threshold is not asserted at all.
-    //
-    // **ON THE DELTA RATIO, NOT THE RESIDENT ONE — the resident one cannot carry a bound, by this file's
-    // own model.** `(base + 2C)/(base + C)` falls towards 1 as `base` grows, which the paragraph above
-    // says in as many words, so a bound on it is a bound on the page baseline rather than on the app,
-    // and the baselines this probe meets differ by a factor of five between a developer machine and a
-    // CI runner.
-    //
-    // THE DELTA IS THE SAME SANITY CHECK ON THE QUANTITY THE PROBE IS ABOUT. `2C/C` has no `base` in it
-    // and is what the console block above already calls the stricter reading. A ratio near 1 still
-    // means arm B retained nothing extra, which is the failure both bounds exist to catch.
-    const deltaRatio = deltaThree / deltaOne
-    expect(deltaRatio).toBeGreaterThan(1.5)
-    expect(deltaRatio).toBeLessThan(2.5)
-
-    // The rounds must actually have recorded, and the TM ring must actually have FILLED — a measurement
-    // of an unfilled budget answers a different question from the one asked. **THE BYTES PUSHED SAY SO,
-    // NOT AN EVICTION**: a ring keeps the whole of the recording that fills it, which passes the budget
-    // by its last frame (`History`'s `#evict`), so that recording evicts nothing.
-    expect(deltaOne).toBeGreaterThan(20_000_000)
-    for (const r of one) expect(r.kept).toBeGreaterThan(10_000)
-    for (const r of three) expect(r.kept).toBeGreaterThan(20_000)
-    expect(lastShape).toHaveLength(3)
-    expect(lastShape[0]?.accounted.tm ?? 0).toBeGreaterThanOrEqual(HISTORY_BYTES)
-    releaseHeld()
-  })
-
   /**
    * WHAT THE KNOB'S UNITS ARE ACTUALLY WORTH. `HISTORY_BYTES` is spent in `lambdaFrameBytes` and
    * `tmFrameBytes`, and neither is retained heap — they are the ring's own accounting. This measures
@@ -392,40 +136,50 @@ describe('session memory', () => {
   }, async (ctx) => {
     chromiumOnly(ctx, HEAP)
     const collect = requireHeapHarness()
-    const LAMBDA_ONLY: Slot[] = [{ id: 'x', legs: { lambda: true, tm: false } }]
-    const TM_ONLY: Slot[] = [{ id: 'x', legs: { lambda: false, tm: true } }]
+    const LAMBDA_ONLY: Slot = { legs: { lambda: true, tm: false } }
+    const TM_ONLY: Slot = { legs: { lambda: false, tm: true } }
 
-    // Held, released and never read from outside the closures, for the two reasons the previous
-    // test's `held` gives — and the first of them, `Shape`'s doc, is the one that would corrupt this
-    // measurement rather than merely fail to compile.
+    // HELD IN THIS OUTER SCOPE, `frame-cost.test.ts`'s rule for its reason: nothing measured may be collectable
+    // before the reading that depends on it being alive. BUT RELEASED BETWEEN ROUNDS RATHER THAN ACCUMULATED, so that
+    // each round's `base` is a collected heap holding no earlier round's ring.
+    //
+    // NOTHING OUTSIDE THESE TWO CLOSURES EVER READS `held`. `release()` ends the worker and does not drop the ring,
+    // so an outer reference to a round's ring would carry its frames into every later round's `base`. And since
+    // `held`'s only writes are inside a closure, TS narrows it to `never` at any outer read (TS2339).
     let held: Loaded | null = null
     const releaseHeld = (): void => {
       held?.release()
       held = null
     }
-    const round = async (slots: Slot[]): Promise<{ real: number; accounted: number; kept: number }> => {
+    const round = async (slot: Slot): Promise<{ real: number; accounted: number; kept: number }> => {
       releaseHeld()
+      // THE RELEASE NEEDS A TASK BOUNDARY BEFORE A COLLECTION CAN SEE IT. `release` terminates the round's worker,
+      // but without this `await` the previous round's frames stay reachable across two immediate `collect()` calls,
+      // and `base` would read them: a negative `real` is the signature.
       await new Promise((r) => setTimeout(r, 100))
       collect()
       collect()
       const base = heapNow()
-      const loaded = await load(slots)
+      const loaded = await load(slot)
       held = loaded
-      // Twice, for `round`'s reason in the test above.
+      // TWICE, NOT ONCE, BECAUSE A λ FRAME'S SPANS ARE A `Uint8Array`. `usedJSHeapSize` still counts a typed array's
+      // bytes after one forced collection once it is no longer retained.
       collect()
       collect()
       const real = heapNow() - base
-      const ring = loaded.rings[0]
-      const accounted = (ring?.lambda ? (ring?.accounted.lambda ?? 0) : 0) + (ring?.tm ? (ring?.accounted.tm ?? 0) : 0)
-      const kept = (ring?.lambda?.length ?? 0) + (ring?.tm?.length ?? 0)
+      const { rings } = loaded
+      const accounted = (rings.lambda ? rings.accounted.lambda : 0) + (rings.tm ? rings.accounted.tm : 0)
+      const kept = (rings.lambda?.length ?? 0) + (rings.tm?.length ?? 0)
       console.log(
-        `leg=${ring?.lambda ? 'lambda' : 'tm'} real=${real} accounted=${accounted} kept=${kept} evicted=${(ring?.lambda?.oldestStep ?? 0) + (ring?.tm?.oldestStep ?? 0)}`,
+        `leg=${rings.lambda ? 'lambda' : 'tm'} real=${real} accounted=${accounted} kept=${kept} evicted=${(rings.lambda?.oldestStep ?? 0) + (rings.tm?.oldestStep ?? 0)}`,
       )
       return { real, accounted, kept }
     }
 
-    // One discarded warm-up round per arm, then three alternating pairs — the same discipline as the
-    // test above, for the same reason.
+    // ONE DISCARDED WARM-UP ROUND PER ARM, for `frame-cost.test.ts`'s reason: the first round pays one-time costs
+    // (module fetch and compile in a fresh worker, V8's first-run tiering). Discarded rather than kept, unlike that
+    // file's, because each round reads its own `base` and needs no earlier frames held. THEN ALTERNATING PAIRS, so a
+    // drift from unrelated allocation shows as noise in both arms rather than charged to whichever ran last.
     await round(LAMBDA_ONLY)
     await round(TM_ONLY)
     const lam: { real: number; accounted: number }[] = []
@@ -439,10 +193,9 @@ describe('session memory', () => {
     const lamAcc = mean(lam.map((x) => x.accounted))
     const tmAcc = mean(tm.map((x) => x.accounted))
 
-    // EACH FIGURE CARRIES ONE POOL, ONE `SessionClient` AND ONE `Worker` HANDLE, MEASURED AT 11,395
-    // BYTES on this machine (an extra worker bound, driven to a result, and its frames discarded).
-    // Left in rather than subtracted: it is 0.17% of the λ figure and 0.02% of the TM one, and a
-    // correction smaller than that is not worth the chance of subtracting it in the wrong place.
+    // EACH FIGURE CARRIES ONE `SessionClient` AND ONE `Worker` HANDLE, the size the last case's doc gives.
+    // Left in rather than subtracted: it is a small part of either figure, and a correction that small is not worth
+    // the chance of subtracting it in the wrong place.
     console.log('lambda leg: real', lamReal, 'accounted', lamAcc, 'real/accounted', lamReal / lamAcc)
     console.log('tm     leg: real', tmReal, 'accounted', tmAcc, 'real/accounted', tmReal / tmAcc)
 
@@ -455,26 +208,27 @@ describe('session memory', () => {
     expect(lamReal / lamAcc).toBeGreaterThan(0.1)
     expect(tmReal / tmAcc).toBeGreaterThan(0.5)
     for (const ratio of [lamReal / lamAcc, tmReal / tmAcc]) expect(ratio).toBeLessThan(5)
+    // THE TM RING MUST HAVE FILLED: the knob's worth is a question about a spent budget (`MAP`'s doc), and a ring
+    // that never reached it answers another. The bytes pushed say so, since a ring keeps the recording that fills it.
+    for (const r of tm) expect(r.accounted).toBeGreaterThanOrEqual(HISTORY_BYTES)
     releaseHeld()
   })
 
   /**
-   * THE HALF THE HEAP HARNESS CANNOT SEE, AND IT IS THE HALF THAT CONTRADICTS THE PLAN.
+   * THE HALF THE HEAP HARNESS CANNOT SEE.
    *
    * `usedJSHeapSize` is a V8 isolate's figure. A worker has its own isolate and its own wasm linear
    * memory, and neither appears in the main thread's reading — measured, not assumed: an extra worker
-   * bound and driven to a result moved the main thread's heap by 11,395 bytes, which is the `Worker`
+   * driven to a result moved the main thread's heap by 11,395 bytes, which is the `Worker`
    * handle and its client and nothing else. `performance.measureUserAgentSpecificMemory` is the API
    * that would cross isolates and it is `undefined` here, because it requires cross-origin isolation
    * and `globalThis.crossOriginIsolated` is `false` under Vitest's server (both checked in the same
    * run). So the far side has to be measured in its own units, which is what this does.
    *
-   * IT READS `WebAssembly.Memory.buffer.byteLength` FROM ONE MAIN-THREAD MODULE INSTANCE, not from three workers,
-   * because a worker's memory cannot be read from outside it without a probe worker and a second protocol. The number
-   * that matters survives that simplification: the MODULE BASELINE is paid once per thread, and decision 3 (§4.2, one
-   * worker per session) makes three sessions three threads, each holding a whole `Session` whatever legs its slot
-   * keeps, so on this side three sessions cost three times this case's figure, by arithmetic from it rather than
-   * measured, where `HISTORY_BYTES` arithmetic says arm B is 2x.
+   * IT READS `WebAssembly.Memory.buffer.byteLength` FROM ONE MAIN-THREAD MODULE INSTANCE, not from the session's
+   * worker, because a worker's memory cannot be read from outside it without a probe worker and a second protocol.
+   * The number survives that simplification: the worker runs the same module and holds one whole `Session`, so its
+   * baseline and its session cost what this instance's do.
    */
   it('measures the wasm linear memory a session costs, which the heap harness cannot see', async () => {
     const out = await init()
@@ -517,9 +271,7 @@ describe('session memory', () => {
     console.log('one worker (baseline + Session):', oneWorker)
 
     // Sanity only. The module has to cost something and a session has to cost more than nothing; a reading of
-    // either at 0 means it is not measuring what the names say. The figure is the output and is NOT asserted: the
-    // threshold design §5 pre-registers is over the heap harness's figure and not this one.
-    // `DROP_HISTORY_ON_UNFOCUS`'s doc records the overshoot and why the boolean is not its remedy.
+    // either at 0 means it is not measuring what the names say. The figure is the output and is NOT asserted.
     expect(baseline).toBeGreaterThan(0)
     expect(sessionCost).toBeGreaterThan(0)
   })

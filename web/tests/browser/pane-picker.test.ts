@@ -2,7 +2,6 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { bindingKey } from '../../src/view-header'
 import {
   lambdaLeaves,
   leafIds,
@@ -32,8 +31,8 @@ import {
  * THE HARNESS IS `pane-kind-switch.test.ts`'s — `SHELL` and a one-mount-per-file `beforeAll` (ES module imports are
  * cached, so `main()` runs once per page and Vitest gives each test FILE its own page), and a `beforeEach` that undoes
  * the tree shape through `resetToFourViews` and puts the source program back. Selectors are those files' verbatim:
- * `aria-label` for the glyph-only layout controls, and the title's `data-binding` (`bindingKey(kind, session)`) for the
- * pair a view shows.
+ * `aria-label` for the glyph-only layout controls, and the title's `data-binding` (the view kind) for the
+ * kind a view shows.
  */
 
 let view: EditorView
@@ -73,16 +72,16 @@ describe('a split creates what the split menu was asked for', () => {
    *
    * IT ASSERTS THE PANE, NOT ONLY THE ATTRIBUTE. `.state-table` is `TmPane`'s own DOM, and the step
    * readout is painted by `draw()` from the leg the slot resolves — so a new pane showing the SAME step
-   * as the TM pane the default layout ships is evidence the whole pass ran over a binding `legOf`
-   * accepted, not merely that `applyLayout` wrote `tm` into `dataset.kind`.
+   * as the TM pane the default layout ships is evidence the whole pass ran over the slot's TM leg, not
+   * merely that `applyLayout` wrote `tm` into `dataset.kind`.
    */
-  it('creates a TM pane from a λ pane, bound to the pair that was picked', async () => {
+  it('creates a TM pane from a λ pane, of the kind that was picked', async () => {
     const errors: string[] = []
     const onError = (e: ErrorEvent) => errors.push(e.message)
     window.addEventListener('error', onError)
     try {
       const before = leafIds()
-      splitVia('lambda-0', 'row', bindingKey('tm', 'source'))
+      splitVia('lambda-0', 'row', 'tm')
       await until(() => leafIds().length === before.length + 1, 'the split to add a leaf')
 
       const created = leafIds().find((id) => !before.includes(id)) ?? ''
@@ -91,7 +90,7 @@ describe('a split creates what the split menu was asked for', () => {
       expect(document.querySelector(`[data-leaf="${created}"] .state-table`)).not.toBeNull()
       // THE λ PANE WAS NOT DUPLICATED.
       expect(lambdaLeaves()).toEqual(['lambda-0'])
-      expect(titleOf(created)?.dataset.binding).toBe(bindingKey('tm', 'source'))
+      expect(titleOf(created)?.dataset.binding).toBe('tm')
       expect(stepTextOf(created)).toBe(stepTextOf('tm-0'))
       expect(stepTextOf(created)).not.toBe('')
       expect(errors).toEqual([])
@@ -123,7 +122,7 @@ describe('a split creates what the split menu was asked for', () => {
     window.addEventListener('error', onError)
     try {
       const before = leafIds()
-      splitVia('lambda-0', 'row', bindingKey('tm', 'source'))
+      splitVia('lambda-0', 'row', 'tm')
       await until(() => leafIds().length === before.length + 1, 'the split to add a leaf')
 
       const created = leafIds().find((id) => !before.includes(id)) ?? ''
@@ -165,7 +164,7 @@ describe('a split creates what the split menu was asked for', () => {
     )
 
     const before = leafIds()
-    splitVia('lambda-0', 'row', bindingKey('tm', 'source'))
+    splitVia('lambda-0', 'row', 'tm')
     await until(() => leafIds().length === before.length + 1, 'the split to add a leaf')
     const created = leafIds().find((id) => !before.includes(id)) ?? ''
     expect(created).not.toBe('')
@@ -317,14 +316,14 @@ describe('the closed source pane comes back through the split menu', () => {
   /**
    * THE OFFER IS CONDITIONAL, AND BOTH DIRECTIONS ARE ASSERTED ON ONE PAGE. `source` is in the menu
    * exactly when no source leaf is in the tree — `splitLeaf` throws on a second one, so an unconditional
-   * entry would be a control that provably cannot work, offered anyway. The pair list is built when a
+   * entry would be a control that provably cannot work, offered anyway. The list of kinds is built when a
    * split is chosen, from `choices()` (`viewMenu`'s own doc), so the last open below has to reflect a
    * tree that changed with nothing calling `update` in between.
    *
    * EXACT EQUALITY AGAINST `'source'`, NOT A SUBSTRING TEST. `toContain` on an array compares whole
    * elements, and the source VIEW's entry is the one label that reads exactly `source`. A substring test
-   * could never fail while a pair's label held `source` (as `λ · source` would), and the whole-element
-   * comparison is what keeps the assertion able to fail whatever the pairs are called.
+   * could never fail while another entry's label held `source`, and the whole-element comparison is what keeps
+   * the assertion able to fail whatever the other entries are called.
    */
   it('offers source only while no source leaf is in the tree', async () => {
     const labels = (leaf: string, dir: 'row' | 'column'): string[] => {
@@ -332,7 +331,7 @@ describe('the closed source pane comes back through the split menu', () => {
       more?.click()
       const menu = document.getElementById(more?.getAttribute('aria-controls') ?? '')
       menu?.querySelector<HTMLButtonElement>(`button.view-split[data-dir="${dir}"]`)?.click()
-      const items = [...(menu?.querySelectorAll<HTMLButtonElement>('.view-menu-pairs button') ?? [])].map(
+      const items = [...(menu?.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button') ?? [])].map(
         (b) => b.textContent ?? '',
       )
       menu?.hidePopover()
@@ -340,7 +339,7 @@ describe('the closed source pane comes back through the split menu', () => {
     }
 
     expect(labels('lambda-0', 'row')).not.toContain('source')
-    expect(labels('lambda-0', 'row')).toContain('TM · program')
+    expect(labels('lambda-0', 'row')).toContain('TM')
 
     document.querySelector<HTMLButtonElement>('[data-leaf="source"] button[aria-label="close this view"]')?.click()
     await until(() => !leafIds().includes('source'), 'the source pane to close')

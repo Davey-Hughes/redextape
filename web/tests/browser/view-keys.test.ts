@@ -269,7 +269,7 @@ describe('view keys', () => {
     await userEvent.keyboard('5')
     // THE FIVE, IN WHATEVER ORDER THE ARRANGEMENT OF ALL FIVE PLACES THEM.
     expect([...mounted()].sort(), 'after 5').toEqual(['clif-0', 'lambda-0', 'rxm-0', 'source', 'tm-0'])
-    expect(titleText('clif-0'), 'the view 5 showed is not a CLIF view').toBe('clif · program')
+    expect(titleText('clif-0'), 'the view 5 showed is not a CLIF view').toBe('clif')
     await prefix()
     await userEvent.keyboard('5')
     expect(mounted(), 'after 5 again').toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
@@ -282,7 +282,7 @@ describe('view keys', () => {
     await prefix()
     await userEvent.keyboard('7')
     expect([...mounted()].sort(), 'after 7').toEqual(['lambda-0', 'llvm-0', 'rxm-0', 'source', 'tm-0'])
-    expect(titleText('llvm-0'), 'the view 7 showed is not an llvm view').toBe('llvm · program')
+    expect(titleText('llvm-0'), 'the view 7 showed is not an llvm view').toBe('llvm')
     await prefix()
     await userEvent.keyboard('7')
     expect(mounted(), 'after 7 again').toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])

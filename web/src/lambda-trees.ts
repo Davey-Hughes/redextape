@@ -1,5 +1,4 @@
 import { LAMBDA_TREE_NODES, type LambdaTreeWire } from './protocol'
-import type { SessionId } from './session-client'
 
 /** What a view is told about the tree for the step it shows. */
 export type TreeFor =
@@ -24,20 +23,20 @@ type Entry = {
   latest: LambdaTreeWire | null
   /** The step `latest` was asked for — equal to `latest.step` unless the worker clamped it. */
   answered: number | null
-  /** The step a request is in flight for, or `null`. At most one per session, so a fast play asks at
+  /** The step a request is in flight for, or `null`. At most one at a time, so a fast play asks at
    * most once per reply rather than once per frame. */
   asked: number | null
 }
 
 /**
- * The λ trees the views are drawing, one per session, asked for on demand (spec §4.1).
+ * The λ tree the views are drawing, asked for on demand (spec §4.1).
  *
- * **ONE REQUEST IN FLIGHT PER SESSION.** `want` is called from `draw()`, once per frame per λ view; it
+ * **ONE REQUEST IN FLIGHT.** `want` is called from `draw()`, once per frame per λ view; it
  * asks only when nothing is outstanding, and a reply's `draw()` asks for the then-current step. So a view
  * at rest asks once, and a view playing at 5,000 steps a second asks as fast as the worker answers — never
  * faster.
  *
- * **KEYED BY GENERATION.** A recompile makes a new session behind the same id; an entry from the old
+ * **KEYED BY GENERATION.** A recompile makes a new session in the worker; an entry from the old
  * generation is discarded on first sight, and a reply carrying it is ignored.
  *
  * **NOTHING IS ASKED WHILE THE CLIENT AWAITS A RUN.** `SessionClient.supersede` moves the generation
@@ -47,20 +46,20 @@ type Entry = {
  * build answers, the frames on screen are still the old build's, so the old build's tree is still theirs.
  */
 export class LambdaTrees {
-  #entries = new Map<SessionId, Entry>()
-  #client: (session: SessionId) => TreeRequester
+  #entry: Entry | undefined
+  #client: TreeRequester
 
-  constructor(client: (session: SessionId) => TreeRequester) {
+  constructor(client: TreeRequester) {
     this.#client = client
   }
 
-  want(session: SessionId, step: number): TreeFor {
-    const client = this.#client(session)
-    if (client.awaitingRun) return this.#held(this.#entries.get(session), step)
-    let e = this.#entries.get(session)
+  want(step: number): TreeFor {
+    const client = this.#client
+    if (client.awaitingRun) return this.#held(this.#entry, step)
+    let e = this.#entry
     if (e === undefined || e.gen !== client.gen) {
       e = { gen: client.gen, latest: null, answered: null, asked: null }
-      this.#entries.set(session, e)
+      this.#entry = e
     }
     const held = this.#held(e, step)
     if (held.kind === 'tree' || held.kind === 'refused') return held
@@ -85,12 +84,12 @@ export class LambdaTrees {
    * Start build `gen`'s entry with `tree`, the step-0 tree its `compiled` reply carried, as if asked and answered: the
    * views draw the new build's step 0 as a tree in the draw that shows it, and ask nothing for it.
    */
-  seed(session: SessionId, gen: number, tree: LambdaTreeWire): void {
-    this.#entries.set(session, { gen, latest: tree, answered: tree.step, asked: null })
+  seed(gen: number, tree: LambdaTreeWire): void {
+    this.#entry = { gen, latest: tree, answered: tree.step, asked: null }
   }
 
-  store(session: SessionId, gen: number, tree: LambdaTreeWire): void {
-    const e = this.#entries.get(session)
+  store(gen: number, tree: LambdaTreeWire): void {
+    const e = this.#entry
     if (e === undefined || e.gen !== gen) return
     e.latest = tree
     e.answered = e.asked
@@ -98,11 +97,11 @@ export class LambdaTrees {
   }
 
   /**
-   * The build `session`'s trees come from — the generation of the entry `want` answers from — or `null`
-   * before its first ask. While the client awaits a run this is still the OLD build, as the frames on
-   * screen are; a view starts its folds over when it changes (spec §5.2).
+   * The build the trees come from — the generation of the entry `want` answers from — or `null` before its first ask.
+   * While the client awaits a run this is still the OLD build, as the frames on screen are; a view starts its folds
+   * over when it changes (spec §5.2).
    */
-  buildOf(session: SessionId): number | null {
-    return this.#entries.get(session)?.gen ?? null
+  buildOf(): number | null {
+    return this.#entry?.gen ?? null
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type Claim, claimLive, liveHandle, type Occupant } from '../../src/claim'
-import { COPY_LEGS, LEGS, perLeg } from '../../src/legs'
+import { EAGER_LEGS, LEGS, perLeg } from '../../src/legs'
 import type { Leg, LegFrame } from '../../src/protocol'
 import { type RecordLeg, Streams } from '../../src/streams'
 
@@ -24,7 +24,7 @@ const endless = <K extends Leg>(leg: K): RecordLeg<K, object> => ({
 })
 
 /**
- * An engine whose copy legs are in a first fill that waits on a yield never let go, and every leg's epoch is 2; its
+ * An engine whose eager legs are in a first fill that waits on a yield never let go, and every leg's epoch is 2; its
  * `results` and whether its build's wait has settled.
  */
 function setStreams() {
@@ -53,11 +53,11 @@ function setStreams() {
 
 /** Which of set and reset every leg's books are, or `mixed`. */
 function booksState(booksOf: (leg: Leg) => unknown): string {
-  const isCopy = (leg: Leg) => (COPY_LEGS as readonly Leg[]).includes(leg)
+  const isEager = (leg: Leg) => (EAGER_LEGS as readonly Leg[]).includes(leg)
   const set = (leg: Leg) => ({
     epoch: 2,
-    mode: isCopy(leg) ? 'follow' : 'ended',
-    filling: isCopy(leg),
+    mode: isEager(leg) ? 'follow' : 'ended',
+    filling: isEager(leg),
   })
   const reset = { epoch: 0, mode: 'ended', filling: false }
   const all = (books: (leg: Leg) => unknown) =>

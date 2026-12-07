@@ -1,6 +1,6 @@
 import type { Dir } from './layout'
 import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
-import type { PaneOption, ViewBinding } from './sessions'
+import type { ViewKind } from './panes'
 import { stepControls } from './step-controls'
 import { type ViewHeader, type ViewMenu, viewHeader, viewMenu } from './view-header'
 
@@ -18,19 +18,20 @@ export abstract class MachineViewChrome {
   /** The view's `⋯` menu and `✕` — `LambdaPane.#menu`'s twin. */
   protected readonly menu: ViewMenu
   /**
-   * What this pane's split menus offer — `LambdaPane.#choices`'s twin. `SplitChoices`'s doc carries the
-   * argument for the starting value, and `LambdaPane.#choices`'s the one for reading it through a thunk
-   * rather than handing a list over once.
+   * What this pane's split menus offer — `LambdaPane.#choices`'s twin, whose doc carries the argument for the starting
+   * value and for reading it through a thunk rather than handing it over once.
    */
-  #choices: SplitChoices = { options: [], sourceAvailable: false, current: null }
+  #choices: SplitChoices = { sourceAvailable: false }
 
-  constructor(on: PaneEvents) {
-    this.header = viewHeader(on.rebind)
+  /** `kind` is the view's own, which its title names. */
+  constructor(kind: ViewKind, on: PaneEvents) {
+    this.header = viewHeader(kind, on.rebind)
     this.steps = stepControls(on)
     this.menu = viewMenu(this.header.actions, {
       ...(on.splitRow !== undefined && on.splitColumn !== undefined
         ? { split: (dir: Dir, c: PaneChoice) => (dir === 'row' ? on.splitRow?.(c) : on.splitColumn?.(c)) }
         : {}),
+      kind,
       ...(on.close !== undefined ? { close: on.close } : {}),
       ...(on.move !== undefined ? { move: on.move } : {}),
       choices: () => this.#choices,
@@ -46,16 +47,6 @@ export abstract class MachineViewChrome {
   /** The `steps` switch, per `PaneView.setStepsShown` — the view's header owns the slot. */
   setStepsShown(shown: boolean): void {
     this.header.setStepsShown(shown)
-  }
-
-  /**
-   * Offer `options` in the pane selector and show `current` as the pair in force. Same shape and same
-   * contract as `LambdaPane.setBindings`; that method's doc carries the argument for pushing the list
-   * in rather than letting a pane hold a registry, and the argument for a `ViewBinding` rather than
-   * `Binding<'tm'>`, and neither is repeated here.
-   */
-  setBindings(options: PaneOption[], current: ViewBinding): void {
-    this.header.setBindings(options, current)
   }
 
   /**

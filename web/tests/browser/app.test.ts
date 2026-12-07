@@ -318,7 +318,7 @@ describe('the app, end to end', () => {
   // encoding chosen in a TM view causes: `main.ts`'s `chooseEncoding` calls `schedule` directly against the unchanged
   // buffer, so `docChanged` never fires and `linkMark` never gets its own chance to clear the mark. The
   // stale `.linked` would then be naming a construct resolved against the PREVIOUS compile's index, against
-  // a pane pair now showing a different one.
+  // a view now showing a different one.
   it('clears the link mark when an encoding chosen recompiles with no document change', async () => {
     await settled(view, 'let x = 40; x + 2')
 

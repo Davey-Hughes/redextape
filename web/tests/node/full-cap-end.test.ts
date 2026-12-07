@@ -21,8 +21,7 @@ import {
   rxmRecordEnd,
 } from '../../src/protocol'
 import { createReplies } from '../../src/replies'
-import type { SessionId } from '../../src/session-client'
-import { type SessionEntry, SessionRegistry } from '../../src/sessions'
+import type { Session as PageSession } from '../../src/sessions'
 import { type RecordLeg, type StreamHost, Streams } from '../../src/streams'
 import type { ClifState, ClifStatus, LambdaState, RxmState, RxmStatus, TmState } from '../../src/types'
 import { legState } from './leg-fixture'
@@ -52,7 +51,6 @@ const FULL = [
   { done: 'memory-full', cap: 'Mem', program: DIVE, caps: [null, null, 4], pc: 12, steps: 13, wrote: 'a0' },
 ] as const
 const GEN = 1
-const SOURCE: SessionId = 'source'
 
 beforeAll(() => {
   initPkg({ module: read('pkg/redextape_wasm_bg.wasm') })
@@ -113,11 +111,9 @@ function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
   }
 }
 
-/** A session holding every leg, empty, as `main.ts` registers the source one. */
-function sourceEntry(): SessionEntry {
+/** The program's session, every leg empty, as `main.ts` builds it. */
+function freshSession(): PageSession {
   return {
-    id: SOURCE,
-    label: 'source',
     client: fakeClient(),
     legs: {
       lambda: legState<LambdaState>(false, 1_000_000),
@@ -134,13 +130,11 @@ function sourceEntry(): SessionEntry {
  * The page's reply switch over `entry`, the `frames` arm the only one reached. Every dependency that arm does not reach
  * is a stand-in, `results` an `undefined` behind a cast, so an arm that reaches further fails here loudly.
  */
-function page(entry: SessionEntry) {
-  const sessions = new SessionRegistry()
-  sessions.add(entry)
+function page(entry: PageSession) {
   return createReplies({
     setProgram: () => undefined,
-    trees: new LambdaTrees(() => ({ gen: 0, awaitingRun: false, tree: () => undefined })),
-    sessions,
+    trees: new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
+    session: entry,
     results: undefined as unknown as HTMLElement,
     view: () => ({ dispatch: () => undefined }) as unknown as EditorView,
     panes: new PaneCollection(),
@@ -179,12 +173,12 @@ describe('an rxm run a full cap stops', () => {
     const zero = (first as FirstFrames | null)?.rxm ?? null
     expect(zero, 'precondition: compiled carries the step-0 frame').not.toBeNull()
 
-    const entry = sourceEntry()
+    const entry = freshSession()
     const rxm = entry.legs.rxm
     if (rxm === undefined || zero === null) return
     rxm.hist.push(zero, rxmFrameBytes(zero))
     const replies = page(entry)
-    for (const reply of posts) replies.onReply(SOURCE, reply)
+    for (const reply of posts) replies.onReply(reply)
 
     const total = (s.rxmStatus() as RxmStatus).total_steps
     expect({ done: rxm.done, newest: rxm.hist.newestStep, length: rxm.hist.length }).toEqual({
@@ -217,11 +211,11 @@ describe('a clif run a full cap stops', () => {
 
     const posts: FramesReply[] = []
     await new Streams(host(posts)).fresh(GEN, clifLeg(c), 0)
-    const entry = sourceEntry()
+    const entry = freshSession()
     const clif = entry.legs.clif
     if (clif === undefined) return
     const replies = page(entry)
-    for (const reply of posts) replies.onReply(SOURCE, reply)
+    for (const reply of posts) replies.onReply(reply)
 
     expect({ done: clif.done, newest: clif.hist.newestStep }).toEqual({
       done: full.done as RecordEnd,

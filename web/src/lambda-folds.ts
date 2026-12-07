@@ -106,7 +106,7 @@ export class Folds {
   }
 
   /**
-   * A different term — a new build or another session's. Its paths name nothing the old term's did, so the
+   * A different term — a new build. Its paths name nothing the old term's did, so the
    * overrides go; expand all is the user's choice of how to see a term, not a fact about this one, so it stays.
    */
   newTerm(): void {

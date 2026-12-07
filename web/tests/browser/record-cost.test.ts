@@ -4,11 +4,11 @@ import type { AsmState } from '../../src/asm-view'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import { LambdaTrees } from '../../src/lambda-trees'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { COPY_LEGS, LEGS } from '../../src/legs'
+import { EAGER_LEGS, LEGS } from '../../src/legs'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import {
-  type CopyLeg,
+  type EagerLeg,
   HISTORY_BYTES,
   type Leg,
   type RecordEnd,
@@ -17,8 +17,7 @@ import {
 } from '../../src/protocol'
 import type { ProgramResult } from '../../src/readout'
 import { createReplies } from '../../src/replies'
-import type { SessionId } from '../../src/session-client'
-import { type SessionEntry, type SessionLegs, SessionRegistry } from '../../src/sessions'
+import type { Session, SessionLegs } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
 import { legState } from '../node/leg-fixture'
 import { fakeClient } from '../node/session-fixtures'
@@ -89,7 +88,7 @@ type LegPin = { readonly frames: number; readonly replies: number; readonly done
  * fact-12's three legs, as (a) records them and as (h) replays them: the legs a compile records at once, since CLIF
  * records only while a CLIF view is shown.
  */
-const FACT_12_LEGS: Readonly<Record<CopyLeg, LegPin>> = {
+const FACT_12_LEGS: Readonly<Record<EagerLeg, LegPin>> = {
   lambda: { frames: 1_407, replies: 6, done: null },
   rxm: { frames: 182, replies: 1, done: 'ended' },
   tm: { frames: 75_851, replies: 297, done: null },
@@ -257,19 +256,16 @@ describe('recording through the session worker', () => {
   for (const c of WORKER_CASES) it(c.id, () => measure(c), CASE_MS)
 })
 
-const SOURCE: SessionId = 'source'
 /** How many replays of the capture make one (h) sample: enough that each sample is a timed loop of at least 100 ms. */
 const REPLAYS = 200
 
 /**
  * One replay of `capture` through a fresh `onReply`, timed, then checked: each leg's ring holds the frames the capture
- * carried, and the `compiled` and `result` arms ran. A source session with a ring per leg and no view on the page;
+ * carried, and the `compiled` and `result` arms ran. A session with a ring per leg and no view on the page;
  * the stand-ins are `replies.test.ts`' driver's, so `draw` does nothing and a frame runs at once.
  */
 function replay(capture: readonly RunReply[]): number {
-  const entry: SessionEntry = {
-    id: SOURCE,
-    label: 'program',
+  const session: Session = {
     client: fakeClient(),
     legs: {
       lambda: legState<LambdaState>(false, HISTORY_BYTES),
@@ -277,11 +273,9 @@ function replay(capture: readonly RunReply[]): number {
       tm: legState<TmState>(false, HISTORY_BYTES),
       clif: legState<ClifState>(false, HISTORY_BYTES),
       asm: legState<AsmState>(false, HISTORY_BYTES),
-    } satisfies Required<SessionLegs>,
+    } satisfies SessionLegs,
     programs: { rxm: null, tm: null, clif: null, asm: null },
   }
-  const sessions = new SessionRegistry()
-  sessions.add(entry)
   const said: { program: ProgramResult | null; dispatched: number } = { program: null, dispatched: 0 }
   const view = {
     dispatch: () => {
@@ -290,12 +284,12 @@ function replay(capture: readonly RunReply[]): number {
   } as unknown as EditorView
   const shown = document.createElement('section')
   const { onReply } = createReplies({
-    sessions,
+    session,
     results: shown,
     view: () => view,
     panes: new PaneCollection(),
     links: { setIndex: () => undefined } as unknown as LinkWiring,
-    trees: new LambdaTrees(() => ({ gen: 0, awaitingRun: false, tree: () => undefined })),
+    trees: new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
     draw: () => undefined,
     frame: (cb) => cb(),
     setProgram: (r) => {
@@ -303,17 +297,20 @@ function replay(capture: readonly RunReply[]): number {
     },
   })
   const t0 = performance.now()
-  for (const r of capture) onReply(SOURCE, r)
+  for (const r of capture) onReply(r)
   const t = performance.now() - t0
-  for (const leg of COPY_LEGS) {
-    const l = entry.legs[leg]
+  for (const leg of EAGER_LEGS) {
+    const l = session.legs[leg]
     expect({ frames: l?.hist.length, done: l?.done }, `(h): ${leg}'s ring`).toEqual({
       frames: FACT_12_LEGS[leg].frames,
       done: FACT_12_LEGS[leg].done,
     })
   }
   expect(said.dispatched, "(h): the compiled arm's dispatch").toBe(1)
-  expect([entry.programs.tm === null, entry.programs.rxm === null], '(h): the machines kept').toEqual([false, false])
+  expect([session.programs.tm === null, session.programs.rxm === null], '(h): the machines kept').toEqual([
+    false,
+    false,
+  ])
   expect([said.program?.kind, shown.dataset.state], '(h): the result arm').toEqual(['result', 'idle'])
   return t
 }
@@ -330,7 +327,7 @@ describe("the app's reply handling", () => {
       const id = "(h) fact-12's replies"
       const capture: RunReply[] = []
       const heard = await record(`${id}: the capture`, await compileRequest(FACT_12)(), 'result', capture)
-      for (const leg of COPY_LEGS) expect(heardOf(heard, leg), `${id}: ${leg}`).toEqual(FACT_12_LEGS[leg])
+      for (const leg of EAGER_LEGS) expect(heardOf(heard, leg), `${id}: ${leg}`).toEqual(FACT_12_LEGS[leg])
       const kinds: Record<string, number> = {}
       for (const r of capture) {
         const kind = r.kind === 'frames' ? `${r.leg} frames` : r.kind
@@ -353,7 +350,7 @@ describe("the app's reply handling", () => {
         timed(`${id} replay ms`, samples),
         fixed(`${id} replays a sample`, REPLAYS),
         fixed(`${id} replies`, capture.length),
-        ...COPY_LEGS.map((leg) => fixed(`${id} ${leg} frames`, FACT_12_LEGS[leg].frames)),
+        ...EAGER_LEGS.map((leg) => fixed(`${id} ${leg} frames`, FACT_12_LEGS[leg].frames)),
       ]
       console.error(`\n${rows.join('\n')}\n`)
     },
@@ -374,7 +371,7 @@ let heard: Message[] = []
 /** A view's newest step and its walk's K, pinned: K is the newest step, at most `K_CAP`. */
 type WalkPin = { readonly newest: number; readonly k: number }
 /** Each view's walk over fact-12. */
-const WALKS: Readonly<Record<CopyLeg, WalkPin>> = {
+const WALKS: Readonly<Record<EagerLeg, WalkPin>> = {
   lambda: { newest: 1_406, k: 300 },
   tm: { newest: 75_850, k: 300 },
   rxm: { newest: 181, k: 181 },

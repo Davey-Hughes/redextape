@@ -13,7 +13,7 @@
  *
  * **`claimLive` (`claim.ts`) RUNS AT THE TOP OF EVERY REQUEST THAT BUILDS ANYTHING**, so this thread owns one
  * wasm handle at a time (design §4.2): the property §4.2 names as the reason decision 3 (one worker per session) is
- * safe, and the property `tests/browser/pool-isolation.test.ts` asserts a shared worker cannot have.
+ * safe.
  *
  * **ONE SESSION, PLUS AT MOST ONE CLIF STEPPER BUILT FROM IT AND DROPPED WITH IT.** The stepper lives on `live`, is
  * freed with the session or by a `clif` request, and is built only while a CLIF view is shown, once the run's other
@@ -45,7 +45,7 @@ import {
 import { LEGS, perLeg, unhandled } from './legs'
 import type { LinkIndexWire } from './link'
 import type {
-  CopyLeg,
+  EagerLeg,
   HeldLegs,
   LambdaLeg,
   LambdaTreeWire,
@@ -477,7 +477,7 @@ const claim: Claim = {
 }
 
 /** What each leg's recording steps: the session, and for CLIF/asm their dedicated steppers. */
-type HandleOf = { [K in CopyLeg]: Session } & { clif: ClifHandle; asm: AsmHandle }
+type HandleOf = { [K in EagerLeg]: Session } & { clif: ClifHandle; asm: AsmHandle }
 
 /** Each leg's pieces for the stream engine: a `Session`'s leg, or for CLIF/asm the session's stepper. */
 const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
@@ -635,8 +635,8 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
   const lambdaTree = lambda.available ? session.lambdaTree(0, LAMBDA_TREE_NODES) : null
   // GUARDED FOR `tmProgram`'s REASON: each throws for its leg declined.
   const capped = { tm: tm.available && session.tmCompileCapped(), rxm: rxm.available && session.rxmCompileCapped() }
-  // λ, THEN RXM, THEN TM (Plan 7 part 5 spec §5.4), `COPY_LEGS`' order, which is `LEG_NAME`'s less CLIF, which records
-  // only while a CLIF view is shown. rxm is the cheapest leg per step, and TM's recording can run to its whole
+  // λ, THEN RXM, THEN TM (Plan 7 part 5 spec §5.4), `EAGER_LEGS`' order, which is `LEG_NAME`'s less CLIF and asm,
+  // which record only while their view is shown. rxm is the cheapest leg per step, and TM's recording can run to its whole
   // `HISTORY_BYTES` before a leg after it starts; the λ leg stays first, since its recording is what decides its value.
   // `compiled` goes out with every leg's step 0 before any of them.
   await streams.build(req.gen, RECORDINGS, (first) =>

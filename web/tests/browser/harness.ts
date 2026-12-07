@@ -4,7 +4,7 @@ import html from '../../index.html?raw'
 import type { ControlState, LegView } from '../../src/controls'
 import type { LambdaBody } from '../../src/lambda-body'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves } from '../../src/layout'
-import { COPY_LEGS } from '../../src/legs'
+import { EAGER_LEGS } from '../../src/legs'
 import type { PaneEvents } from '../../src/pane-chrome'
 import type { PaneKind } from '../../src/panes'
 import { PREPAINT } from '../../src/prepaint'
@@ -364,7 +364,7 @@ export const box = (leaf: string): DOMRect => (host(leaf) as HTMLElement).getBou
 /** The text of the title on the view `leaf`'s host, or `''` where the page shows none. */
 export const titleText = (leaf: string): string => host(leaf)?.querySelector('.view-title')?.textContent ?? ''
 
-/** The binding the title on the view `leaf` names, its `data-binding`, or `''` where it names none. */
+/** The kind the title on the view `leaf` names, its `data-binding`, or `''` where it names none. */
 export const shows = (leaf: string) =>
   document.querySelector<HTMLElement>(`[data-leaf="${leaf}"] .view-title`)?.dataset.binding ?? ''
 
@@ -719,7 +719,7 @@ export function paceRuns(worker: Worker): void {
   worker.addEventListener('message', (e: MessageEvent<RunReply>) => {
     const r = e.data
     if (r.kind === 'compiled')
-      for (const leg of COPY_LEGS) {
+      for (const leg of EAGER_LEGS) {
         const first = r.first[leg]
         if (first !== null) newest.set(key(r.gen, leg, 0), first.step)
       }
@@ -782,7 +782,7 @@ export async function firstFills(heard: readonly Heard[], leaf = 'tm-0'): Promis
     () => stepTextOf(leaf).startsWith('step ') && !stepTextOf(leaf).includes('— recompiling'),
     `${leaf}'s build`,
   )
-  for (const leg of COPY_LEGS) {
+  for (const leg of EAGER_LEGS) {
     await until(() => filledHeard(heard, leg) || !stepTextOf(`${leg}-0`).startsWith('step '), `${leg}-0's first fill`)
   }
   await until(stateIdle, 'the first fills’ result')
@@ -1041,7 +1041,7 @@ export const PREFIX = '{Control>}.{/Control}'
 
 /**
  * Split `leaf` through its `⋯` menu, as a user does: `dir` is the direction, and `pick` is `'same'`
- * (another view of this), `'source'`, or a `bindingKey(kind, session)`.
+ * (another view of this), `'source'`, or a view kind.
  *
  * **THE MENU IS REACHED THROUGH THE INVOKER'S `aria-controls`, NOT THROUGH `[data-leaf] .view-menu`.**
  * A view has ONE menu, so the scoped query would find the right element too — but `aria-controls` is the
@@ -1061,9 +1061,9 @@ export function splitVia(leaf: string, dir: 'row' | 'column', pick: string): voi
   menu?.querySelector<HTMLButtonElement>(`button.view-split[data-dir="${dir}"]`)?.click()
   const selector =
     pick === 'same' ? 'button[data-same]' : pick === 'source' ? 'button[data-source]' : `button[data-binding="${pick}"]`
-  const item = menu?.querySelector<HTMLButtonElement>(`.view-menu-pairs ${selector}`)
+  const item = menu?.querySelector<HTMLButtonElement>(`.view-menu-kinds ${selector}`)
   if (item == null) {
-    const offered = [...(menu?.querySelectorAll<HTMLButtonElement>('.view-menu-pairs button') ?? [])].map(
+    const offered = [...(menu?.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button') ?? [])].map(
       (b) => b.textContent,
     )
     throw new Error(`[data-leaf="${leaf}"] offers no ${pick} to split into — offered: ${offered.join(' | ')}`)
@@ -1072,44 +1072,45 @@ export function splitVia(leaf: string, dir: 'row' | 'column', pick: string): voi
 }
 
 /**
- * Split `leaf` into a second pane of the same kind on the same session.
+ * Split `leaf` into a second pane of the same kind.
  *
- * **THE PICK IS THE PANE'S OWN PAIR**, the item `view-header.ts`'s `viewMenu` labels "another view of this": the
- * same pane, duplicated, on the same session, which reaches two views of one session without a rebind.
+ * **THE PICK IS THE PANE'S OWN KIND**, the item `view-header.ts`'s `viewMenu` labels "another view of this": the
+ * same pane, duplicated, which reaches two views of one kind without a pick in a title.
  */
 export const splitSame = (leaf: string, dir: 'row' | 'column'): void => splitVia(leaf, dir, 'same')
 
 /**
- * Split `leaf` into a second pane of the same kind on the same session.
+ * Split `leaf` into a second pane of the same kind.
  *
- * **THE PICK IS THE PANE'S OWN PAIR, FOUND BY ITS `data-same` RATHER THAN BY POSITION**: `find(...)?.click()` on a
+ * **THE PICK IS THE PANE'S OWN KIND, FOUND BY ITS `data-same` RATHER THAN BY POSITION**: `find(...)?.click()` on a
  * missing entry is a silent no-op, and taking the first item of a menu that had reordered would quietly make every
  * test that calls it a test of a different split. `pane-picker.test.ts` is where the other entries are exercised.
  */
 export const splitRow = (leaf: string): void => splitVia(leaf, 'row', 'same')
 
-/** The title-selector of `leaf`'s view — the pair in force is its `data-binding`. */
+/** The title-selector of `leaf`'s view — the view's kind is its `data-binding`. */
 export const titleOf = (leaf: string) =>
   document.querySelector<HTMLButtonElement>(`[data-leaf="${leaf}"] button.view-title`)
 
-/** The title-selector of the view in `pane` — the pair in force is its `data-binding`. */
+/** The title-selector of the view in `pane` — the view's kind is its `data-binding`. */
 export const viewTitleOf = (pane: HTMLElement) =>
   pane.querySelector<HTMLButtonElement>('button.view-title') as HTMLButtonElement
 
 /**
- * Pick `key` (`bindingKey(kind, session)`) through `leaf`'s title menu, as a user does.
+ * Pick `key`, a view kind, through `leaf`'s title menu, as a user does.
  *
- * **IT ASSERTS THE ITEM WAS THERE, WHICH IS NOT PEDANTRY** — a pick that never happened would leave every
- * assertion after it passing against the pane's old pair.
+ * Assert the popover is open before clicking: the item already exists when closed, and a programmatic click would
+ * pass without exercising how a user gets to it.
  */
 export function pickBinding(leaf: string, key: string): void {
   const title = titleOf(leaf)
   if (title === null) throw new Error(`no title-selector on [data-leaf="${leaf}"]`)
   title.click()
-  const menu = document.getElementById(title.getAttribute('aria-controls') ?? '')
-  const item = menu?.querySelector<HTMLButtonElement>(`button[data-binding="${key}"]`)
+  const menu = menuOf(title)
+  if (!menu.matches(':popover-open')) throw new Error(`title menu did not open on [data-leaf="${leaf}"]`)
+  const item = menu.querySelector<HTMLButtonElement>(`button[data-binding="${key}"]`)
   if (item == null) {
-    const offered = [...(menu?.querySelectorAll<HTMLButtonElement>('button') ?? [])].map((b) => b.dataset.binding)
+    const offered = [...menu.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.dataset.binding)
     throw new Error(`[data-leaf="${leaf}"] offers no ${JSON.stringify(key)} — offered: ${JSON.stringify(offered)}`)
   }
   item.click()

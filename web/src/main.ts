@@ -90,13 +90,13 @@ import type { PaneChoice } from './pane-chrome'
 import { type AddRefused, createPaneHost, type LayoutEvent } from './pane-host'
 import { createPanel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
-import { type LeafId, PaneCollection, type PaneKind } from './panes'
+import { type LeafId, PaneCollection, type PaneKind, VIEW_NAME } from './panes'
 import { forgetCopies, PROGRAM_STORAGE_KEY, parseProgram, type StoredProgram, serializeProgram } from './program-store'
 import type { ClifLoad, Leg, LegProgram, Listing, McTarget, RunReply } from './protocol'
 import { ASM_ABSENT, CLIF_ABSENT, HISTORY_BYTES } from './protocol'
 import { createReadout, type ProgramResult } from './readout'
 import { createReplies, type UnseenViews } from './replies'
-import { type SessionId, SessionPool } from './session-client'
+import { SessionClient } from './session-client'
 import {
   freshLeg,
   holdAsmLeg,
@@ -104,8 +104,7 @@ import {
   isLegHeld,
   legControlState,
   rewindLeg,
-  type SessionLegs,
-  SessionRegistry,
+  type Session,
   startRun,
 } from './sessions'
 import { decodeLink, isLink, type OpenedLink, type SharePayload } from './share-link'
@@ -131,7 +130,7 @@ import { type BarTarget, barTarget, createStepBar } from './step-bar'
 import { createTransport } from './transport'
 import { assertTokenClasses } from './types'
 import { createUnsaved, refusalOf } from './unsaved'
-import { pairLabel, sourceViewHeader, viewMenu } from './view-header'
+import { sourceViewHeader, viewMenu } from './view-header'
 import { HINT_ROWS, HINT_SENTENCE, type ViewKeyAction, wireViewKeys } from './view-keys'
 import {
   type DisplayLeg,
@@ -594,9 +593,9 @@ async function main(): Promise<EditorView> {
     base16.open()
   })
 
-  // WHERE THE APP FAILS TO START WHEN THE WASM WILL NOT LOAD. `init()` fetches the wasm. A session worker
-  // whose module will not load fails too, but not here: its constructor does not throw, and `pool`'s
-  // factory below hears its `error`. With no surface for either, the failure would be a blank page.
+  // WHERE THE APP FAILS TO START WHEN THE WASM WILL NOT LOAD. `init()` fetches the wasm. The session's worker
+  // fails too when its module will not load, but not here: its constructor does not throw, and the listener
+  // below hears its `error`. With no surface for either, the failure would be a blank page.
   try {
     await init()
   } catch (e) {
@@ -740,13 +739,13 @@ async function main(): Promise<EditorView> {
     arm64: { state: 'idle', error: null },
   }
   /**
-   * Each session's LLVM IR module, which every llvm view of that session shows: asked of the session's own worker.
-   * **THUNKS OVER `sessions`**, which is declared below and read only once a view draws or a toggle shows intent.
+   * The program's LLVM IR module, which every llvm view shows: asked of the program's worker.
+   * **THUNKS OVER `session`**, which is declared below and read only once a view draws or a toggle shows intent.
    */
   const llvmIr = new LlvmIr({
-    gen: (session) => sessions.entryOf(session).client.gen,
-    load: (session) => sessions.entryOf(session).client.llvmLoad(),
-    ask: (session) => sessions.entryOf(session).client.llvmIr(),
+    gen: () => session.client.gen,
+    load: () => session.client.llvmLoad(),
+    ask: () => session.client.llvmIr(),
   })
   /**
    * **THE ONE PLACE THE PAGE SAYS `loading` ITSELF**, and it asks the worker for the load as it does, which the worker
@@ -762,7 +761,7 @@ async function main(): Promise<EditorView> {
     if (clifLoadState !== 'idle' && clifLoadState !== 'failed') return
     const failed = clifLoadState === 'failed'
     clifLoadState = 'loading'
-    sessions.entryOf(SOURCE_SESSION).client.clifLoad()
+    session.client.clifLoad()
     if (failed) clifSync.retry()
     draw()
   }
@@ -774,7 +773,7 @@ async function main(): Promise<EditorView> {
     const failed = current.state === 'failed'
     asmLoadState[target] = { state: 'loading', error: null }
     if (target === asmConfig.target) syncOpenAsmPanes()
-    sessions.entryOf(SOURCE_SESSION).client.asmLoad(target)
+    session.client.asmLoad(target)
     if (failed && target === asmConfig.target) asmSync.retry()
     draw()
   }
@@ -782,28 +781,6 @@ async function main(): Promise<EditorView> {
   let view: EditorView
   /** The source editor's document. Per view, never fetched, never parsed — see `documentUri`. */
   const SOURCE_URI = documentUri(SOURCE_LEAF, 'redextape')
-
-  /**
-   * THE SESSION REGISTRY — the container 5d-i decision 1 presupposes (5d-i design §3.2b).
-   *
-   * IT IS A `SessionRegistry` FROM `sessions.ts`, NOT A `Map` DECLARED HERE, AND THE REASON THE REGISTRY IS A
-   * MODULE IS A TEST: a registry that is a module is a registry a test can put two sessions in. `SessionRegistry`'s own
-   * doc carries the argument in full.
-   */
-  const sessions = new SessionRegistry()
-
-  /**
-   * The session compiled from the editor's text, the one session the registry holds.
-   */
-  const SOURCE_SESSION: SessionId = 'source'
-
-  // THE LABEL IS WHAT THE TITLE-SELECTOR PUTS IN FRONT OF A USER, after the leg's name, which is why it is a word
-  // rather than the session's id: the program session's label is `program` (`λ · program`, Plan 7 part 2 spec §12);
-  // its id stays `source`. `SessionEntry.label`'s doc draws the line: a session is named where it is CREATED, never in
-  // the registry that holds it.
-  //
-  // A `//` BLOCK RATHER THAN `/** */`: it documents no declaration, and a doc comment is read as
-  // documenting whatever comes next — here `let draw`, which it says nothing about.
 
   /**
    * BOTH `let`, NOT `const` — DECLARED HERE SO `transport` BELOW CAN CLOSE OVER THEM THROUGH THUNKS BEFORE EITHER IS
@@ -824,80 +801,48 @@ async function main(): Promise<EditorView> {
   const readout = createReadout(results)
 
   /**
-   * ONE WORKER PER SESSION (5d-i design §4.2), SPAWNED ON A SESSION'S FIRST BIND AND NEVER ENDED.
-   *
-   * A SESSION'S THREAD IS CREATED WHERE ITS CLIENT IS.
-   *
-   * WHY IT IS WORTH A CLASS AT ALL: the pool's reason is damage containment, not tidiness. A wasm call
-   * that aborts leaves a wasm-bindgen borrow taken and poisons the module permanently, and a worker's
-   * print-stack ceiling drops after its first deep print and stays down — both are properties of the
-   * THREAD, so one worker holding several sessions shares both. `SessionPool`'s own doc carries the
-   * measurements; this call site is just where the policy lands.
-   *
-   * THE FACTORY IS THIS FILE'S HALF OF THE SPLIT, and it is exactly the two decisions the pool must
-   * not make: which module a session's worker runs — `session-worker.ts`, resolved against
-   * `import.meta.url` so the bundler rewrites the URL — and what a load failure looks like, which
-   * needs `root`. 5d-i §4.2 puts the pool in `session-client.ts`, and a module with no DOM cannot own
-   * the second of those.
+   * THE PROGRAM'S WORKER, BUILT ONCE AND NEVER ENDED: `session-worker.ts`, resolved against `import.meta.url` so the
+   * bundler rewrites the URL. Built here, where `root` is, because what its load failure looks like needs `root`.
    */
-  const pool = new SessionPool(
-    () => {
-      const worker = new Worker(new URL('./session-worker.ts', import.meta.url), { type: 'module' })
-      // THE WORKER HALF OF 5a design §6's LOAD-FAILURE ROW, and it is not the same failure as
-      // `init()`'s. A worker whose module fails to load does not throw from the constructor — it fires
-      // `error` on the handle, asynchronously, and nothing else in this file would ever hear it. Without
-      // this the pane sits on "running…" forever, which is the same blank-page problem one layer in.
-      worker.addEventListener('error', (e) => showBanner(root, e instanceof ErrorEvent ? (e.error ?? e.message) : e))
-      return worker
-    },
-    () => draw(),
-  )
+  const worker = new Worker(new URL('./session-worker.ts', import.meta.url), { type: 'module' })
+  // THE WORKER HALF OF 5a design §6's LOAD-FAILURE ROW, and it is not the same failure as
+  // `init()`'s. A worker whose module fails to load does not throw from the constructor — it fires
+  // `error` on the handle, asynchronously, and nothing else in this file would ever hear it. Without
+  // this the pane sits on "running…" forever, which is the same blank-page problem one layer in.
+  worker.addEventListener('error', (e) => showBanner(root, e instanceof ErrorEvent ? (e.error ?? e.message) : e))
 
-  // THE SOURCE SESSION, THE ONE ENTRY THE APP HOLDS.
+  // THE PROGRAM'S SESSION: its client and the legs its frames land in.
   //
-  // **THE SELECTOR IS ON SCREEN FROM THE FIRST PAINT.** The title-selector lists `(kind, session)` PAIRS,
-  // and this one entry has every leg, so it contributes a pair per kind on its own, and `viewHeader`'s
-  // `paint` makes a title a selector rather than plain text from two pairs up.
-  //
-  // ASSEMBLED HERE, BELOW `pool`, because an entry owns its client and the client cannot exist before its
+  // ASSEMBLED HERE, BELOW `worker`, because the session owns its client and the client cannot exist before its
   // worker does. The legs are initialised inline because a session's legs and its client are one thing,
-  // and splitting them across two hundred lines would let them drift apart into unrelated locals. Registered
-  // before any pane is constructed — `transport.events(...)` below resolves through the registry, and
-  // although every handler it builds runs later, `entryOf` would throw if one somehow fired first.
-  //
-  // THE REPLY HANDLER NAMES ITS SESSION. Nothing on the wire does (5d-i §3.2 — the port is the id), so the
-  // binding between a client and the legs its frames land in is made here, at the one place that
-  // knows both. `pool.bind` is what pairs that handler with a thread; this file never sees the port.
-  sessions.add({
-    id: SOURCE_SESSION,
-    label: 'program',
+  // and splitting them across two hundred lines would let them drift apart into unrelated locals.
+  const session: Session = {
     // A LINK'S POSITIONS HEAR EACH REPLY AFTER THE APP HAS TAKEN IT IN, so a frames reply's frames are in their ring.
-    client: pool.bind(SOURCE_SESSION, (reply: RunReply) => {
-      replies.onReply(SOURCE_SESSION, reply)
-      positions.onReply(reply)
-    }),
-    // EVERY LEG, AND THE `satisfies` IS WHAT SAYS SO. `SessionLegs` makes each leg optional (its own doc), so a leg
-    // left out of this literal would still typecheck, and the program would have no such leg to record, to bind a view
-    // to, or to offer in a selector. `Required` makes a leg with no entry here a type error instead (`legs.ts` has the
-    // class of bug).
+    client: new SessionClient(
+      worker,
+      (reply: RunReply) => {
+        replies.onReply(reply)
+        positions.onReply(reply)
+      },
+      () => draw(),
+    ),
     legs: {
       lambda: freshLeg('lambda', HISTORY_BYTES, { available: false, reason: '' }),
       rxm: freshLeg('rxm', HISTORY_BYTES, { available: false, reason: '' }),
       tm: freshLeg('tm', HISTORY_BYTES, { available: false, reason: '' }),
       clif: freshLeg('clif', HISTORY_BYTES, { available: false, reason: '' }),
       asm: freshLeg('asm', HISTORY_BYTES, { available: false, reason: '' }),
-    } satisfies Required<SessionLegs>,
-    // NOTHING COMPILED YET: `compiled` fills each leg's program. See `SessionEntry.programs` for what reads this and
-    // when.
+    },
+    // NOTHING COMPILED YET: `compiled` fills each leg's program. See `Session.programs` for what reads this and when.
     programs: { rxm: null, tm: null, clif: null, asm: null },
-  })
+  }
   /** Where the program's play heads are, which `draw()` reports and its worker hears through its client. */
-  const heads = createHeadReporter({ post: (head) => sessions.entryOf(SOURCE_SESSION).client.head(head) })
+  const heads = createHeadReporter({ post: (head) => session.client.head(head) })
   /** The program's heads posted at once, not at the draw's frame: what a run's start reports (`startRun`). */
-  const headsNow = (): void => heads.now(() => headsOf(sessions.entryOf(SOURCE_SESSION).legs))
-  /** The λ trees the views draw (spec §4) — one cache, asked through each session's own client. */
-  const trees = new LambdaTrees((id) => sessions.entryOf(id).client)
-  /** `replies.ts`'s `UnseenViews`: views it adds, and `draw()` seeds from their session and removes. */
+  const headsNow = (): void => heads.now(() => headsOf(session.legs))
+  /** The λ trees the views draw (spec §4) — one cache, asked through the program's client. */
+  const trees = new LambdaTrees(session.client)
+  /** `replies.ts`'s `UnseenViews`: views it adds, and `draw()` seeds and removes. */
   const unseen: UnseenViews = new WeakSet()
   /**
    * Take the CLIF leg's part out of the stored result: the stepper it was read off is gone, and the readout gives the
@@ -926,12 +871,11 @@ async function main(): Promise<EditorView> {
    * §11, call 18).
    */
   const clifSync = new ClifSync((listing) => {
-    const entry = sessions.entryOf(SOURCE_SESSION)
-    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'clif' })
+    const leg = session.legs.clif
     if (listing === null) {
       rewindLeg(leg)
       leg.playing = false
-      entry.programs.clif = null
+      session.programs.clif = null
       forgetClifPart()
     } else {
       // **ONE THAT ASKS FOR A LISTING KEEPS ALL THREE ON THE PAGE**: the leg and its listing until the new listing's
@@ -941,13 +885,12 @@ async function main(): Promise<EditorView> {
       // would lose its CLIF rows and get them back, moving the views.
       holdClifLeg(leg, program?.kind === 'result' ? { gen: program.gen, clif: program.legs.clif } : undefined)
     }
-    entry.client.clif(listing, leg.epoch)
+    session.client.clif(listing, leg.epoch)
     draw()
   })
 
   const asmSync = new ClifSync<AsmConfig>((config) => {
-    const entry = sessions.entryOf(SOURCE_SESSION)
-    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'asm' })
+    const leg = session.legs.asm
     const keepHold = config !== null && config.target === 'x86-64' && config.emitter === 'clif' && leg.hist.length > 0
     if (keepHold) {
       holdAsmLeg(leg, program?.kind === 'result' ? { gen: program.gen, asm: program.legs.asm } : undefined)
@@ -955,11 +898,11 @@ async function main(): Promise<EditorView> {
       // Clear stale target listings, execution frames, and readout cleanly on close, arm64 switch, or fresh load.
       rewindLeg(leg)
       leg.playing = false
-      entry.programs.asm = null
+      session.programs.asm = null
       forgetAsmPart()
       for (const e of panes.of('asm')) (e.pane as AsmPane).setProgram(null)
     }
-    entry.client.asm(config, leg.epoch)
+    session.client.asm(config, leg.epoch)
     draw()
   }, asmConfigEqual)
 
@@ -968,7 +911,7 @@ async function main(): Promise<EditorView> {
    * to exist first. `draw` and `linkWiring` are thunks, for the reason the `let`s above give.
    */
   const transport = createTransport({
-    sessions,
+    session,
     draw: () => draw(),
     heads: headsNow,
     // A THUNK OVER `ws`, WHICH `main()` DECLARES FURTHER DOWN, and safe because the player reads it only during
@@ -1061,8 +1004,7 @@ async function main(): Promise<EditorView> {
    * switch and a move; the source view's own close, below, reports through this too.
    */
   const layoutChanged = (e: LayoutEvent): void => {
-    const say = (c: PaneChoice): string =>
-      c.kind === 'source' ? 'source' : pairLabel({ kind: c.kind, label: sessions.entryOf(c.session).label })
+    const say = (c: PaneChoice): string => (c.kind === 'source' ? 'source' : VIEW_NAME[c.kind])
     if (e.kind === 'added') notices.notify(`view added — ${say(e.shows)}`)
     else if (e.kind === 'closed') notices.notify(`view closed — ${say(e.showed)}`)
     else if (e.kind === 'moved') notices.notify(`view moved ${e.direction} — ${viewTitle(e.leaf)}`)
@@ -1333,8 +1275,8 @@ async function main(): Promise<EditorView> {
   seedLeafCounter(liveLeaves(tree, ws.arrangements).keys())
 
   /**
-   * THE PANE LIFECYCLE — `pane-host.ts`'s own doc has the argument for why `hosts` and `pendingBinding`,
-   * and the four closures over them (`hostFor`, `paneEvents`, `focusPane`, `applyLayout`), live there
+   * THE PANE LIFECYCLE — `pane-host.ts`'s own doc has the argument for why `hosts`,
+   * and the four closures over it (`hostFor`, `paneEvents`, `focusPane`, `applyLayout`), live there
    * rather than as six names in this scope.
    *
    * CONSTRUCTED AFTER `tree`, `sourceLayout` AND `persistWorkspace`, AND BEFORE ANY PANE EXISTS, because
@@ -1358,7 +1300,6 @@ async function main(): Promise<EditorView> {
     root,
     panes,
     transport,
-    sourceSession: SOURCE_SESSION,
     sourceLayout,
     nextLeafId,
     neighbourOf,
@@ -1383,7 +1324,7 @@ async function main(): Promise<EditorView> {
     stage: () => ws.switches.views === 'stage',
     focusedLeaf,
     // A THUNK WRAPPER, NOT THE REFERENCE — `viewTitle` is declared below this call (it needs the pane
-    // collection and the registry that the bar's target also reads), and this is the same late-binding
+    // collection that the bar's target also reads), and this is the same late-binding
     // `draw: () => draw()` above already takes for the same reason.
     viewTitle: (id) => viewTitle(id),
     persist: persistWorkspace,
@@ -1407,14 +1348,11 @@ async function main(): Promise<EditorView> {
     layoutChanged,
     refused,
     draw: () => draw(),
-    // THE SESSION QUESTIONS `pane-host.ts` ASKS OF THE REGISTRY, ANSWERED HERE BECAUSE THIS FILE IS WHERE
-    // THE REGISTRY IS — that module's own doc argues why it takes these rather than the registry it would
-    // otherwise need. `entryOf` throws for a session nothing registered, which is the policy `legOf`
-    // already sets for the same class of wiring bug.
-    programOf: <K extends keyof LegProgram>(session: SessionId, leg: K) => sessions.entryOf(session).programs[leg],
+    // THE SESSION QUESTIONS `pane-host.ts` ASKS, ANSWERED HERE BECAUSE THIS FILE IS WHERE THE SESSION IS.
+    programOf: <K extends keyof LegProgram>(leg: K) => session.programs[leg],
     asmConfig: () => asmConfig,
     asmLoad: (target) => asmLoadState[target],
-    llvmAnswerOf: (session) => llvmIr.shown(session),
+    llvmAnswerOf: () => llvmIr.shown(),
   })
 
   // `sourceHost`'s own doc above has the argument for why this file builds that host rather than leaving
@@ -1605,10 +1543,10 @@ async function main(): Promise<EditorView> {
   // **`pkg-llvm` THE SAME WAY**, into the program's worker, which an llvm view the toggle adds shows. From `failed`
   // too, as Retry asks, since a view shown after a failed load would say it failed with the load under way.
   watchIntent(viewsShown.querySelector('button.view-toggle[data-shows="llvm"]') as HTMLElement, () => {
-    const was = llvmIr.load(SOURCE_SESSION)
-    if (was === 'failed') llvmIr.retry(SOURCE_SESSION)
-    else llvmIr.intent(SOURCE_SESSION)
-    if (llvmIr.load(SOURCE_SESSION) !== was) draw()
+    const was = llvmIr.load()
+    if (was === 'failed') llvmIr.retry()
+    else llvmIr.intent()
+    if (llvmIr.load() !== was) draw()
   })
   // **IN A WINDOW 40rem WIDE OR NARROWER THE TOGGLES ARE FIRST IN THE WORKSPACE MENU**, by `app-header.ts`'s
   // `NARROW_WINDOW` (`style.css` has what they would cost the header there). Moved, not hidden, so that a pointer on a
@@ -1686,19 +1624,15 @@ async function main(): Promise<EditorView> {
   watchCutText(document)
 
   /**
-   * A view's title, in the title-selector's own spelling — the bar's prefix (spec §8) and a Stage tab's label (§5).
+   * A view's title, as its header spells it — the bar's prefix (spec §8) and a Stage tab's label (§5).
    *
    * **ONE FUNCTION, BECAUSE A VIEW HAS ONE NAME.** The header, the bar and the tab strip all say what a
-   * view shows, and three spellings of `λ · program` would be three places for a change of vocabulary to
-   * miss one.
+   * view shows, and three spellings of it would be three places for a change of vocabulary to miss one.
    */
   const viewTitle = (id: LeafId): string => {
     const entry = panes.get(id)
-    // THE SOURCE VIEW HAS NO PANE ENTRY AND ITS TITLE IS NOT A PAIR (spec §7): it is `source`, always.
-    if (entry === undefined) return 'source'
-    const b = entry.slot.view
-    const option = sessions.pairs().find((o) => o.kind === b.kind && o.id === b.session)
-    return option === undefined ? '' : pairLabel(option)
+    // THE SOURCE VIEW HAS NO PANE ENTRY (spec §7): its title is `source`, always.
+    return entry === undefined ? 'source' : VIEW_NAME[entry.kind]
   }
 
   /**
@@ -1728,8 +1662,7 @@ async function main(): Promise<EditorView> {
     const entry = panes.get(id)
     if (entry === undefined) return null
     lastSteppable = id
-    const b = entry.slot.binding
-    return { id, title: viewTitle(id), controls: legControlState(sessions, b, entry.slot.resolve(sessions)) }
+    return { id, title: viewTitle(id), controls: legControlState(session.client, entry.slot.resolve(session)) }
   }
 
   const stepBar = createStepBar({
@@ -1856,17 +1789,11 @@ async function main(): Promise<EditorView> {
    * would repeat the legs already named.
    */
   const positions = new LinkPositions({
-    legOf: (leg) => sessions.legOf({ session: SOURCE_SESSION, leg }),
+    legOf: (leg) => session.legs[leg],
     run: (leg, to) => {
-      startRun(
-        sessions.legOf({ session: SOURCE_SESSION, leg }),
-        leg,
-        sessions.entryOf(SOURCE_SESSION).client,
-        to,
-        headsNow,
-      )
+      startRun(session.legs[leg], leg, session.client, to, headsNow)
     },
-    awaitingRun: () => sessions.entryOf(SOURCE_SESSION).client.awaitingRun,
+    awaitingRun: () => session.client.awaitingRun,
     short: (shorts) => {
       const viewed = viewedShorts(shorts, combinationOf(tree))
       // THE LEG THAT STOPPED NOW IS THE LAST OF `shorts`: where no view shows it, there is nothing new to say.
@@ -1927,7 +1854,7 @@ async function main(): Promise<EditorView> {
     // the next, so no draw writes the step line without it. One that did would re-wrap the line and write the
     // listing's scroll for a box the next draw takes back, and a scroll written away and back does not return to the
     // same fraction of a pixel in every browser.
-    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'clif' })
+    const leg = session.legs.clif
     const going = leg.pending
     clifSync.want(clifWanted())
     positions.forget('clif')
@@ -1955,7 +1882,7 @@ async function main(): Promise<EditorView> {
       asmTarget: next.target,
       asmListing: next.listing,
     })
-    const leg = sessions.legOf({ session: SOURCE_SESSION, leg: 'asm' })
+    const leg = session.legs.asm
     const going = leg.pending
     syncOpenAsmPanes()
     asmSync.want(asmWanted())
@@ -2033,12 +1960,12 @@ async function main(): Promise<EditorView> {
    * the next generation at once, and a step pending then is the earlier program's (`LinkPositions.pendingFor`).
    */
   const sharePayload = (): SharePayload => {
-    const { client } = sessions.entryOf(SOURCE_SESSION)
+    const { client } = session
     const steps: { [L in Leg]?: number } = { ...positions.pendingFor(client.gen) }
     if (!client.awaitingRun) {
       for (const leg of LEGS) {
         // NOT A HELD RING'S (`ClifHold` / `AsmHold`): its frames are of the listing the program has just left.
-        const legState = sessions.legOf({ session: SOURCE_SESSION, leg })
+        const legState = session.legs[leg]
         if (steps[leg] === undefined && legState.hist.length > 0 && !isLegHeld(legState))
           steps[leg] = legState.hist.currentStep
       }
@@ -2140,7 +2067,7 @@ async function main(): Promise<EditorView> {
     // AWAITED BETWEEN THAT CLAIM AND THIS HOLD**: that compile's `compiled` reply gives each leg its position, and one
     // heard first would leave them held for a reply already gone. An earlier link's go here (`hold`), and these go at
     // any recompile's first reply (`LinkPositions.onReply`).
-    if (opened.kind === 'whole') positions.hold(sessions.entryOf(SOURCE_SESSION).client.gen, opened.positions)
+    if (opened.kind === 'whole') positions.hold(session.client.gen, opened.positions)
     // ANY EARLIER OPEN'S OFFER GOES WITH IT: this notice replaces its notice, and this offer takes its place.
     const undo: NoticeAction = { label: 'undo', fallback: () => shareButton, run: () => undoOpen(before) }
     const text =
@@ -2260,17 +2187,16 @@ async function main(): Promise<EditorView> {
   // invariant whatever the UI believes.
   draw = createDraw({
     view: () => view,
-    sessions,
+    session,
     panes,
     links: linkWiring,
     trees,
     unseen,
-    seedPane: (entry, session) => paneHost.seedPane(entry, session),
+    seedPane: (entry) => paneHost.seedPane(entry),
     leaves: () => leaves(tree).length,
     sourceAvailable: () => !leaves(tree).some((l) => l.pane === 'source'),
     arranged,
     // THE READOUT'S INPUTS (spec §9) — the program's stored result.
-    sourceSession: SOURCE_SESSION,
     readout,
     program: () => program,
     stepsInView: () => ws.switches.steps === 'view',
@@ -2285,11 +2211,9 @@ async function main(): Promise<EditorView> {
    * site. A PLAIN `const`, SAME REASON `replies` BELOW IS ONE: `linkWiring` is a real value by this
    * line, so this needs none of the `let` + thunk indirection `draw`/`linkWiring` themselves used two
    * blocks up.
-   *
-   * Of the registry a compile reads only the source session's own client.
    */
   const compile = createCompile({
-    sessions,
+    client: session.client,
     results,
     encoding: () => programEncoding,
     width: () => fieldWidth,
@@ -2297,7 +2221,6 @@ async function main(): Promise<EditorView> {
     clifSync,
     asm: asmWanted,
     asmSync,
-    sourceSession: SOURCE_SESSION,
     persist: (text, encoding, width) =>
       writeProgramStorage({
         text,
@@ -2316,14 +2239,14 @@ async function main(): Promise<EditorView> {
    * both real values by this line, and both are passed bare below for exactly that reason. `view` is
    * passed as a thunk for the same reason `linkWiring`/`draw` themselves take it as one two blocks up.
    *
-   * `sessions.add(...)` ABOVE ALREADY BUILT ITS REPLY CALLBACK AGAINST A NAME — `replies` — THAT DID NOT EXIST YET
+   * `session` ABOVE ALREADY BUILT ITS REPLY CALLBACK AGAINST A NAME — `replies` — THAT DID NOT EXIST YET
    * AT THAT POINT IN THE FILE, and that is the same forward reference this file already relies on for
-   * `draw`/`linkWiring` themselves: the source session's handler, which calls `replies.onReply(SOURCE_SESSION,
-   * reply)`, is an arrow function whose BODY is not evaluated until a reply actually arrives, by which time this
-   * assignment has long since run.
+   * `draw`/`linkWiring` themselves: the session's handler, which calls `replies.onReply(reply)`, is an arrow
+   * function whose BODY is not evaluated until a reply actually arrives, by which time this assignment has long
+   * since run.
    */
   const replies = createReplies({
-    sessions,
+    session,
     results,
     view: () => view,
     panes,
@@ -2351,7 +2274,7 @@ async function main(): Promise<EditorView> {
       wanted: () => asmWanted() !== null,
     },
     llvm: llvmIr,
-    heads: { session: SOURCE_SESSION, now: heads.now },
+    heads,
   })
 
   view = new EditorView({
@@ -2458,7 +2381,7 @@ async function main(): Promise<EditorView> {
           // compiles".
           //
           // **`draw()` RUNS ON THIS KEYSTROKE, AND IT CLEARS MOST OF IT.** `compile.schedule` below claims its
-          // generation synchronously, and the pool's `onSupersede` repaints through `draw()` before
+          // generation synchronously, and the session's client repaints through `draw()` before
           // `schedule` returns — not 300 ms from now, when its debounce lands a `compiled`/`no-session`
           // reply. `clearLink` has made `linkable` false by then, so that `draw()` writes "linking resumes
           // when this compiles" to the status line, hands each λ view no pin, and gives each TM view on the

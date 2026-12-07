@@ -3,7 +3,7 @@ import type { LambdaLeg, LambdaTreeWire, RunReply, RunRequest, TmLeg } from '../
 import type { ClientPort } from '../../src/session-client'
 import { SessionClient } from '../../src/session-client'
 import type { LambdaStatus, TmStatus } from '../../src/types'
-import { noSessionReply } from './session-fixtures'
+import { noRepaint, noSessionReply } from './session-fixtures'
 
 function fakePort() {
   const sent: RunRequest[] = []
@@ -40,7 +40,7 @@ describe('SessionClient', () => {
       'http://localhost:63315/@fs/…/pkg-clif/redextape_clif_wasm.js'
     const { port, deliver } = fakePort()
     const heard: RunReply[] = []
-    const c = new SessionClient(port, (r) => heard.push(r))
+    const c = new SessionClient(port, (r) => heard.push(r), noRepaint)
     deliver({ kind: 'clif-load', state: 'ready' })
     c.supersede()
     deliver({ kind: 'clif-load', state: 'failed', error })
@@ -54,7 +54,7 @@ describe('SessionClient', () => {
   it('hands on an asm-load whatever the generation, without clearing awaitingRun', () => {
     const { port, deliver } = fakePort()
     const heard: RunReply[] = []
-    const c = new SessionClient(port, (r) => heard.push(r))
+    const c = new SessionClient(port, (r) => heard.push(r), noRepaint)
     deliver({ kind: 'asm-load', target: 'x86-64', state: 'ready' })
     c.supersede()
     deliver({ kind: 'asm-load', target: 'arm64', state: 'failed', error: 'missing' })
@@ -67,7 +67,7 @@ describe('SessionClient', () => {
 
   it('posts asmLoad unconditionally and gates asm() on a live generation', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     const cfg = { emitter: 'clif', target: 'arm64', listing: 'optimised' } as const
     c.asmLoad('arm64')
     c.asm(cfg, 1)
@@ -85,7 +85,7 @@ describe('SessionClient', () => {
 
   it('a tree reply does not end the wait for a run', () => {
     const { port, deliver } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     const gen = c.supersede()
     deliver({ kind: 'lambda-tree', gen, tree: TREE })
     expect(c.awaitingRun).toBe(true)
@@ -95,7 +95,7 @@ describe('SessionClient', () => {
 
   it('asks for a tree at the live generation, and not before the first build', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.tree(3, 100)
     expect(sent).toEqual([])
     const gen = c.supersede()
@@ -106,7 +106,7 @@ describe('SessionClient', () => {
 
   it('asks for a rewind at the live generation, with the epoch it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.rewind('tm', 1)
     expect(sent).toEqual([])
     const gen = c.supersede()
@@ -120,7 +120,7 @@ describe('SessionClient', () => {
 
   it('asks for a run at the live generation, with the leg, epoch and step it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.run('tm', 0, null)
     expect(sent).toEqual([])
     c.supersede()
@@ -135,7 +135,7 @@ describe('SessionClient', () => {
 
   it('asks for a stop at the live generation, with the leg and epoch it is given, and not before the first build', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.stop('tm', 0)
     expect(sent).toEqual([])
     c.supersede()
@@ -154,7 +154,7 @@ describe('SessionClient', () => {
    */
   it('posts a head under the live generation, and none before the first build or while it awaits a run', () => {
     const { port, sent, deliver } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     const at = { leg: 'tm', epoch: 1, step: 7, playing: true, shown: false, oldest: 4 } as const
     const heads = () => sent.filter((m) => m.kind === 'head')
     c.head(at)
@@ -172,7 +172,7 @@ describe('SessionClient', () => {
 
   it('stamps each request with a fresh generation', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     c.request(c.supersede(), 'b', 'unary')
     expect(sent.map((m) => ('gen' in m ? m.gen : null))).toEqual([1, 2])
@@ -185,7 +185,7 @@ describe('SessionClient', () => {
    */
   it('posts a pinned width, and no width key for auto', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.request(c.supersede(), 'a', 'binary', 8)
     c.request(c.supersede(), 'b', 'binary', null)
     c.request(c.supersede(), 'c', 'binary')
@@ -199,7 +199,7 @@ describe('SessionClient', () => {
   it('delivers a reply whose generation is current', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
-    const c = new SessionClient(port, onReply)
+    const c = new SessionClient(port, onReply, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     deliver(noSessionReply(1))
     expect(onReply).toHaveBeenCalledTimes(1)
@@ -208,7 +208,7 @@ describe('SessionClient', () => {
   it('drops a reply from a superseded generation', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
-    const c = new SessionClient(port, onReply)
+    const c = new SessionClient(port, onReply, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     c.request(c.supersede(), 'b', 'unary')
     deliver(noSessionReply(1))
@@ -222,7 +222,7 @@ describe('SessionClient', () => {
   it('drops an out-of-order reply that arrives after a newer one', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
-    const c = new SessionClient(port, onReply)
+    const c = new SessionClient(port, onReply, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     c.request(c.supersede(), 'b', 'unary')
     deliver(noSessionReply(2))
@@ -234,19 +234,19 @@ describe('SessionClient', () => {
   it('ignores a reply that arrives before any request', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
-    new SessionClient(port, onReply)
+    new SessionClient(port, onReply, noRepaint)
     deliver(noSessionReply(0))
     expect(onReply).not.toHaveBeenCalled()
   })
 
   it('is not awaiting a run before anything is dispatched', () => {
     const { port } = fakePort()
-    expect(new SessionClient(port, () => {}).awaitingRun).toBe(false)
+    expect(new SessionClient(port, () => {}, noRepaint).awaitingRun).toBe(false)
   })
 
   it('awaits a run from the instant a generation is claimed, before anything is posted', () => {
     const { port, sent } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.supersede()
     expect(c.awaitingRun).toBe(true)
     expect(sent).toEqual([])
@@ -254,7 +254,7 @@ describe('SessionClient', () => {
 
   it('stops awaiting when a reply for the current generation lands', () => {
     const { port, deliver } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     deliver(noSessionReply(1))
     expect(c.awaitingRun).toBe(false)
@@ -265,7 +265,7 @@ describe('SessionClient', () => {
   // that is about to be discarded.
   it('keeps awaiting when a reply for a superseded generation lands', () => {
     const { port, deliver } = fakePort()
-    const c = new SessionClient(port, () => {})
+    const c = new SessionClient(port, () => {}, noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     c.supersede()
     deliver(noSessionReply(1))
@@ -277,7 +277,7 @@ describe('SessionClient', () => {
   it('clears the flag before onReply runs', () => {
     const { port, deliver } = fakePort()
     const seen: boolean[] = []
-    const c = new SessionClient(port, () => seen.push(c.awaitingRun))
+    const c = new SessionClient(port, () => seen.push(c.awaitingRun), noRepaint)
     c.request(c.supersede(), 'a', 'unary')
     deliver(noSessionReply(1))
     expect(seen).toEqual([false])
@@ -306,7 +306,7 @@ describe('SessionClient streaming', () => {
   it('delivers every reply for the current generation, not just the first', () => {
     const seen: string[] = []
     const { port, deliver } = fakePort()
-    const client = new SessionClient(port, (r) => seen.push(r.kind))
+    const client = new SessionClient(port, (r) => seen.push(r.kind), noRepaint)
     client.request(client.supersede(), 'x', 'unary')
     deliver({
       kind: 'compiled',
@@ -348,7 +348,7 @@ describe('SessionClient streaming', () => {
   it('drops every reply from a superseded generation', () => {
     const seen: string[] = []
     const { port, deliver } = fakePort()
-    const client = new SessionClient(port, (r) => seen.push(r.kind))
+    const client = new SessionClient(port, (r) => seen.push(r.kind), noRepaint)
     client.request(client.supersede(), 'x', 'unary')
     client.request(client.supersede(), 'y', 'unary')
     deliver({ kind: 'frames', leg: 'lambda', gen: 1, epoch: 0, frames: [], done: null })
@@ -358,7 +358,7 @@ describe('SessionClient streaming', () => {
 
   it('extend addresses the current generation without advancing it', () => {
     const { port, sent } = fakePort()
-    const client = new SessionClient(port, () => {})
+    const client = new SessionClient(port, () => {}, noRepaint)
     client.request(client.supersede(), 'x', 'unary')
     client.extend('lambda', 0)
     expect(sent.at(-1)).toEqual({ kind: 'extend', gen: 1, leg: 'lambda', epoch: 0 })
@@ -368,7 +368,7 @@ describe('SessionClient streaming', () => {
 
   it('ignores extend before any request', () => {
     const { port, sent } = fakePort()
-    const client = new SessionClient(port, () => {})
+    const client = new SessionClient(port, () => {}, noRepaint)
     client.extend('lambda', 0)
     expect(sent).toEqual([])
   })
@@ -412,9 +412,13 @@ describe('SessionClient generation', () => {
   it('drops the previous generation as soon as supersede is called, before request posts', () => {
     const p = port()
     const seen: number[] = []
-    const c = new SessionClient(p, (r) => {
-      if ('gen' in r) seen.push(r.gen)
-    })
+    const c = new SessionClient(
+      p,
+      (r) => {
+        if ('gen' in r) seen.push(r.gen)
+      },
+      noRepaint,
+    )
 
     const g1 = c.supersede()
     c.request(g1, 'a', 'binary')
@@ -431,7 +435,7 @@ describe('SessionClient generation', () => {
 
   it('a request whose generation was superseded during the debounce never posts', () => {
     const p = port()
-    const c = new SessionClient(p, () => {})
+    const c = new SessionClient(p, () => {}, noRepaint)
 
     const g1 = c.supersede()
     const g2 = c.supersede()
@@ -444,7 +448,7 @@ describe('SessionClient generation', () => {
 
   it('remembers the encoding posted for a generation', () => {
     const p = port()
-    const c = new SessionClient(p, () => {})
+    const c = new SessionClient(p, () => {}, noRepaint)
     c.supersede()
     const gen = c.supersede()
     c.request(gen, 'a', 'binary')
@@ -459,7 +463,7 @@ describe('SessionClient generation', () => {
 
   it('extend addresses the current generation and does not advance it', () => {
     const p = port()
-    const c = new SessionClient(p, () => {})
+    const c = new SessionClient(p, () => {}, noRepaint)
     const g = c.supersede()
     c.request(g, 'a', 'binary')
     c.extend('lambda', 2)

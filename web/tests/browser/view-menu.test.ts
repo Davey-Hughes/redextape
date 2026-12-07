@@ -1,38 +1,31 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Dir, MoveDirection } from '../../src/layout'
 import type { PaneChoice, SplitChoices } from '../../src/pane-chrome'
-import { bindingKey, viewMenu } from '../../src/view-header'
+import { type ViewMenuOptions, viewMenu } from '../../src/view-header'
 import { moreOf } from './harness'
 
-const CHOICES: SplitChoices = {
-  options: [
-    { kind: 'lambda', id: 'source', label: 'program' },
-    { kind: 'tm', id: 'source', label: 'program' },
-    { kind: 'rxm', id: 'source', label: 'program' },
-  ],
-  sourceAvailable: true,
-  current: { kind: 'lambda', session: 'source' },
-}
+const CHOICES: SplitChoices = { sourceAvailable: true }
 
 afterEach(() => {
   document.body.replaceChildren()
 })
 
-const build = (over: Partial<Parameters<typeof viewMenu>[1]> = {}, { formats = true, splits = true } = {}) => {
+const build = (over: Partial<Omit<ViewMenuOptions, 'split' | 'kind'>> = {}, { formats = true, splits = true } = {}) => {
+  const { choices = () => CHOICES, ...rest } = over
   const actions = document.createElement('div')
   document.body.append(actions)
   const log: string[] = []
   const menu = viewMenu(actions, {
     ...(splits
       ? {
-          split: (dir: Dir, c: PaneChoice) =>
-            log.push(`split ${dir} ${c.kind === 'source' ? 'source' : bindingKey(c.kind, c.session)}`),
-          choices: () => CHOICES,
+          split: (dir: Dir, c: PaneChoice) => log.push(`split ${dir} ${c.kind}`),
+          choices,
+          kind: 'lambda' as const,
         }
-      : {}),
+      : { split: undefined }),
     close: () => log.push('close'),
     ...(formats ? { format: () => log.push('format') } : {}),
-    ...over,
+    ...rest,
   })
   return { actions, menu, log }
 }
@@ -43,6 +36,15 @@ const items = (a: HTMLElement) =>
   )
 
 describe('the view menu', () => {
+  it('takes a split only with the kind and the choices its list is built from, by its type', () => {
+    const split = (dir: Dir, c: PaneChoice): void => void [dir, c]
+    // @ts-expect-error — a split with no kind would build no list: the view's own kind is the list's first item.
+    const noKind: ViewMenuOptions = { split, choices: () => CHOICES }
+    // @ts-expect-error — a split with no choices would build no list: they say whether source is on it.
+    const noChoices: ViewMenuOptions = { split, kind: 'lambda' }
+    expect([noKind.split, noChoices.split]).toEqual([split, split])
+  })
+
   it('offers only what applies, and no ⋯ at all when nothing does', () => {
     const { actions, menu } = build({}, { formats: false })
     menu.setLayout(false, false)
@@ -73,17 +75,25 @@ describe('the view menu', () => {
     expect(moreOf(actions)?.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('asks which view to split into, the view itself first as "another view of this"', () => {
+  it('asks which view to split into, the view itself first as "another view of this", then every other kind', () => {
     const { actions, menu, log } = build()
     menu.setLayout(true, true)
     moreOf(actions)?.click()
     actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]')?.click()
-    const pairs = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-pairs button')]
-    expect(pairs.map((b) => b.textContent)).toEqual(['another view of this', 'TM · program', 'rxm · program', 'source'])
-    expect(document.activeElement).toBe(pairs[0])
-    pairs[1]?.click()
-    expect(log).toEqual([`split row ${bindingKey('tm', 'source')}`])
-    expect(actions.querySelector('.view-menu-pairs')?.children.length).toBe(0)
+    const kinds = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button')]
+    expect(kinds.map((b) => b.textContent)).toEqual([
+      'another view of this',
+      'rxm',
+      'TM',
+      'clif',
+      'asm',
+      'llvm',
+      'source',
+    ])
+    expect(document.activeElement).toBe(kinds[0])
+    kinds[2]?.click()
+    expect(log).toEqual([`split row tm`])
+    expect(actions.querySelector('.view-menu-kinds')?.children.length).toBe(0)
   })
 
   /**
@@ -97,9 +107,9 @@ describe('the view menu', () => {
     menu.setLayout(true, true)
     moreOf(actions)?.click()
     actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]')?.click()
-    const pairs = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-pairs button')]
-    expect(pairs.map((b) => b.textContent)).toEqual(['another view of this', 'TM · program', 'rxm · program'])
-    expect(actions.querySelector('.view-menu-pairs button[data-source]')).toBeNull()
+    const kinds = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button')]
+    expect(kinds.map((b) => b.textContent)).toEqual(['another view of this', 'rxm', 'TM', 'clif', 'asm', 'llvm'])
+    expect(actions.querySelector('.view-menu-kinds button[data-source]')).toBeNull()
   })
 
   it('runs each item, closing the menu first', () => {
@@ -387,9 +397,9 @@ describe('the view menu’s labels', () => {
     ])
     expect(drawn).toEqual(drawn.map((d) => ({ ...d, at: column })))
     actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]')?.click()
-    const pairs = labels(actions, '.view-menu-pairs')
-    expect(pairs.length, 'precondition: the split offers its views').toBeGreaterThan(0)
-    expect(pairs).toEqual(pairs.map((d) => ({ ...d, at: column })))
+    const kinds = labels(actions, '.view-menu-kinds')
+    expect(kinds.length, 'precondition: the split offers its views').toBeGreaterThan(0)
+    expect(kinds).toEqual(kinds.map((d) => ({ ...d, at: column })))
   })
 })
 

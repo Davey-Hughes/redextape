@@ -96,7 +96,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     sizes: Shares = {},
     display: ClifDisplay = DEFAULT_CLIF_DISPLAY,
   ) {
-    super(on)
+    super('clif', on)
     this.#on = on
     this.#layout = display.layout
     this.#notice = document.createElement('p')

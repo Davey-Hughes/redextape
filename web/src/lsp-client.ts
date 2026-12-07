@@ -76,9 +76,9 @@ export class LspUnavailable extends Error {
  * The main-thread half of the language server, and where every decision lives.
  *
  * **IT OWNS THE WORKER'S LIFECYCLE, UNLIKE `SessionClient`, AND THE ASYMMETRY IS DELIBERATE.** That class holds a
- * port it may not kill, because its worker is `SessionPool`'s, which gives each session a thread of its own so that
- * one session's damage stays on it. There is exactly one language server for the whole app, so there is no pool for
- * it to be in, and the thing that would own its lifecycle would have this class as its only member.
+ * port it may not kill: the session's worker is built once in `main.ts` and lasts the page's life, so there is no
+ * lifecycle to own. This worker can die and be ended (`terminate` below), and the thing that would own that would have
+ * this class as its only member.
  *
  * **NO TIMEOUT ON A PENDING REQUEST, AND THAT IS A DECISION.** A request that is never answered is
  * either a dead worker, which the `error` listener below sees and which rejects every pending request

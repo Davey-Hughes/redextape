@@ -4,7 +4,6 @@ import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { splitLeaf } from '../../src/layout'
 import { encodeLink, type SharePayload } from '../../src/share-link'
-import { bindingKey } from '../../src/view-header'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
 import {
   chooseEncoding,
@@ -82,7 +81,7 @@ beforeAll(async () => {
   await until(() => stateIdle() && readout() === 3, 'the first compile')
   // A SECOND λ VIEW, SPLIT OFF THE λ VIEW: one the link's tree lacks.
   added = (await userSplit('lambda-0', 'same')) ?? ''
-  expect(noticeText(), 'the split of the λ view was refused').toBe('view added — λ · program')
+  expect(noticeText(), 'the split of the λ view was refused').toBe('view added — λ')
 })
 
 describe('a whole link pasted into an open page', () => {
@@ -101,7 +100,7 @@ describe('a whole link pasted into an open page', () => {
     expect(workspaceName()).toBe('Debugger ▾')
     expect(document.querySelector<HTMLElement>('#step-bar')?.hidden).toBe(false)
     expect(leaves()).toEqual(['source', 'lambda-0', 'pane-2', 'rxm-0', 'tm-0'])
-    expect(shows('lambda-0')).toBe(bindingKey('lambda', 'source'))
+    expect(shows('lambda-0')).toBe('lambda')
     // THE λ VIEW'S LEAF AND KIND SURVIVE THE OPEN, AND IT WAS ON THE PROGRAM: only a rebuild shows the link's display.
     // **READ ONCE ITS TREE HAS ARRIVED**: until a step's tree lands, the view is drawn `flat` whatever its display.
     await until(() => lambdaLayout() !== 'flat', 'the λ tree')
@@ -117,8 +116,8 @@ describe('a whole link pasted into an open page', () => {
     expect(encodingShown()).toBe('unary')
     expect(workspaceName()).toBe('Explorer ▾')
     expect(leaves(), 'the undo put back no view the split added').toContain(added)
-    expect(shows(added)).toBe(bindingKey('lambda', 'source'))
-    expect(shows('lambda-0')).toBe(bindingKey('lambda', 'source'))
+    expect(shows(added)).toBe('lambda')
+    expect(shows('lambda-0')).toBe('lambda')
     expect(panelOpen('#inspector')).toBe('true')
     expect(panelOpen('[data-leaf="source"]')).toBe('false')
     expect(noticeText()).toBe('put back the program and the workspace')
@@ -147,7 +146,7 @@ describe('a whole link pasted into an open page', () => {
     // open put `pane-2` on the page already, so a wait on it would let this open land in the middle of the gesture.
     expect(view.state.doc.toString()).toBe(OTHER)
     await paste(await encodeLink(LINK), () => view.state.doc.toString() === LINKED, 'the open')
-    const added = await userSplit('lambda-0', bindingKey('lambda', 'source'))
+    const added = await userSplit('lambda-0', 'lambda')
     expect(noticeText(), 'the split of the link’s λ view was refused').not.toMatch(/^no room to split /)
     expect(added, 'the split added no view under an id of its own').not.toBeNull()
     expect(leaves().filter((l) => l === 'pane-2')).toHaveLength(1)

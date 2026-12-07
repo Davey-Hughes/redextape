@@ -14,9 +14,8 @@ import type { Speed } from './workspace'
  * What this module adds is which leg, and the words saying so.
  *
  * **THE TITLE IS NOT DECORATION.** One bar driving one of several views is ambiguous the moment there are
- * two; `λ · program` in front of it is what makes every button's meaning unambiguous, and it is the same
- * spelling the view's own title-selector uses (`view-header.ts`'s `pairLabel`), so the two name the same
- * view the same way.
+ * two; `λ` in front of it is what makes every button's meaning unambiguous, and it is the same spelling the
+ * view's own title uses (`panes.ts`'s `VIEW_NAME`), so the two name the same view the same way.
  */
 
 /** What the bar is pointed at right now: the view, its title, and its leg's controls. */
@@ -26,7 +25,7 @@ export type BarTarget = {
   readonly controls: ControlState
 }
 
-/** The subset of a view's handlers the bar drives. It picks no pair and closes no view. */
+/** The subset of a view's handlers the bar drives. It picks no kind and closes no view. */
 export type BarEvents = Pick<PaneEvents, 'back' | 'forward' | 'toNewest' | 'play' | 'restart' | 'extend'>
 
 /**

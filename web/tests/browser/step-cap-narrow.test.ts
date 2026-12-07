@@ -37,7 +37,7 @@ const PHONES = [
   [390, 844],
 ] as const
 const CASES = PRESETS.flatMap((preset) => PHONES.map(([width, height]) => [preset, width, height] as const))
-/** The rxm strip's first row at a desktop's width, by its boxes' names (`boxNameOf`). */
+/** The rxm strip's transport and speed, the boxes its rows start with at a desktop's width, by name (`boxNameOf`). */
 const TRANSPORT = ['back to step 0', 'one step back', 'one step forward', 'to the end', 'play', 'playback speed']
 /** The long line: the rxm view's step text at its cap stop, with `continue` beside it. */
 const LONG = { line: capStopLine(CAP), continue: 'continue' }
@@ -104,7 +104,7 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
   /** The long line on the bar in `preset` at `width` by `height`, the bar driving the rxm view. */
   const barLongAt = async (preset: (typeof PRESETS)[number], width: number, height: number): Promise<void> => {
     await longLine()
-    await barAt(preset, width, height, 'rxm · program', () =>
+    await barAt(preset, width, height, 'rxm', () =>
       expect(lineOf(barStepOf(stepBar()), barExtend()), 'precondition: the long line on the bar').toEqual(LONG),
     )
   }
@@ -185,9 +185,15 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
     },
   )
 
-  /** At a desktop's width the rxm strip is two rows, the transport, the speed and ellipsised step text, then `continue`. */
-  it('in Explorer’s rxm strip at 1280 px, is two rows of one line each, continue on the second', async () => {
-    await stripAt(1280, 800)
+  /**
+   * At a desktop's width the rxm strip is the transport, the speed, the ellipsised step text and `continue`, each box one
+   * line: one row at 1280 px, and two at 960 px, where the view has no room for `continue` beside the step text.
+   */
+  it.each([
+    [1280, 'one row, continue last', [[...TRANSPORT, 'the step text', 'continue']]],
+    [960, 'two rows, continue on the second', [[...TRANSPORT, 'the step text'], ['continue']]],
+  ] as const)('in Explorer’s rxm strip at %i px, is %s, each box one line', async (width, _, rows) => {
+    await stripAt(width, 800)
     const view = leafEl(RXM)
     const step = stripStep()
     expect
@@ -195,7 +201,7 @@ describe('the long line at the rxm cap stop, at a phone’s width, on the capped
         rowsOf(view).map((r) => r.boxes.map(boxNameOf)),
         'the rxm strip’s rows',
       )
-      .toEqual([[...TRANSPORT, 'the step text'], ['continue']])
+      .toEqual(rows)
     expect.soft(linesOf(step), 'the long step text’s lines').toBe(1)
     expect.soft(step.scrollWidth, 'the long step text ellipsises when tight').toBeGreaterThan(step.clientWidth)
     expect.soft(step.title, 'the long step text’s title').toBe(LONG.line)

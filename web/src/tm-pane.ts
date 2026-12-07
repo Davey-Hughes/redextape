@@ -234,7 +234,7 @@ export class TmPane extends MachineViewChrome {
     display: TmDisplay = DEFAULT_TM_DISPLAY,
     sizes: Shares = {},
   ) {
-    super(on)
+    super('tm', on)
     this.#display = display
     this.#onDisplay = on.tmDisplay
     this.#status = document.createElement('div')

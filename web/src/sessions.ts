@@ -1,26 +1,16 @@
-// A TYPE-ONLY IMPORT, AND THE ONE DIRECTION THAT WOULD OTHERWISE BE A CYCLE — `pane-chrome.ts` already
-// imports `Binding`/`PaneOption` from here. `import type` is erased entirely at build time, so this
-// names a shape rather than creating a load-order relationship between the two modules; `SplitChoices`
-// is declared beside the control that reads it because it is that control's input, not the registry's
-// output — this module does not supply all of it, and a count of what it does would go stale on sight.
 import type { AsmCompiled } from './asm-view'
 import { type ControlState, controlState } from './controls'
 import { History } from './history'
 import { LEGS } from './legs'
 import type { SplitChoices } from './pane-chrome'
-import { VIEW_KINDS, VIEW_LEG, type ViewKind } from './panes'
+import type { ViewKind } from './panes'
 import type { ClifCompiled, Leg, LegFrame, LegProgram, RecordEnd, RxmLeg } from './protocol'
 import { LOOKAHEAD_HIGH } from './protocol'
-import type { SessionClient, SessionId } from './session-client'
+import type { SessionClient } from './session-client'
 
 /**
  * One leg's live state on this side of the boundary: its history, how recording ended, and what the
  * worker said about it at compile time.
- *
- * NO SESSION IDENTITY IN IT, AND DELIBERATELY SO. 5d-i design §3.2b names that absence as the reason
- * decision 1 had nothing to attach to — but the answer is `SessionEntry` below OWNING a leg, not a leg
- * naming its owner. A back-pointer would write the pairing down in two places and give it two places
- * to be wrong, and nothing reaches a leg without going through its session to get there.
  */
 export type LegState<T> = {
   hist: History<T>
@@ -32,7 +22,7 @@ export type LegState<T> = {
    */
   playing: boolean
   /**
-   * Whether a view on the page binds this leg: `draw()` writes it for every leg of the live session before it reports
+   * Whether a view on the page binds this leg: `draw()` writes it for every leg before it reports
    * the heads (`head-report.ts`). A view off the page, such as one on a Stage tab not selected, does not count, though
    * it keeps its leg alive.
    */
@@ -108,67 +98,38 @@ export type ClifHold = SwitchHold<ClifCompiled, { readonly gen: number; readonly
 export type AsmHold = SwitchHold<AsmCompiled, { readonly gen: number; readonly asm: RxmLeg }>
 
 /**
- * The legs one session owns — AT MOST ONE PER `Leg`. Which keys an entry's `legs` record has is what the session
- * offers: `options` lists a session under a leg, and `pairs` under each kind on that leg, exactly when it has that key.
+ * The program's legs, ONE PER `Leg` AND EVERY ONE THERE: a leg its compile did not produce is present and
+ * `available: false`, so a reader indexes the leg it wants and has no "this leg is missing" case to answer.
  *
- * OPTIONAL RATHER THAN A UNION OF NAMED SHAPES. A union would make `legOf` switch on a session KIND
- * that nothing else in this file needs, and the switch would have to be re-derived at every call site
- * that only wants one leg. The optional record answers the one question anybody asks — "does this
- * session have leg K" — as a key lookup, which is also exactly what `options` below enumerates for
- * the selector.
- *
- * UNDER `exactOptionalPropertyTypes` ABSENCE IS REAL ABSENCE: `{ lambda: undefined }` does not
- * typecheck, so "has no λ leg" cannot be spelled two ways.
- *
- * A MAPPED TYPE OVER `Leg` RATHER THAN A LITERAL OPTIONAL PROPERTY PER LEG, AND THE CHOICE HAS A
- * CONSEQUENCE ONE CALLER FEELS. `{ [L in Leg]?: … }[K]` is INSTANTIATED by the checker, so `legOf` can
- * declare and return `LegState<LegFrame[K]>` — a concrete `LegState<…>` a caller can infer against.
- * Literal properties would leave `SessionLegs[K]` a DEFERRED indexed access instead: assignable to
- * `SessionLegs[Leg]`, but not to `LegState<LegFrame[K]>`, which is what a renderer parameterised by
- * its frame type needs. Both cannot be had — `History<T>`'s methods make `LegState` invariant in `T`,
- * so the two forms are genuinely different types and not two spellings. This form is chosen because
- * `PaneView<LegFrame[K]>` is on the render path; `transport.ts`'s `play` carries the other half of
- * this note.
+ * A MAPPED TYPE OVER `Leg` RATHER THAN A LITERAL PROPERTY PER LEG, AND THE CHOICE HAS A CONSEQUENCE ONE CALLER FEELS.
+ * `{ [L in Leg]: … }[K]` is INSTANTIATED by the checker, so `PaneSlot.resolve` can declare and return
+ * `LegState<LegFrame[K]>` — a concrete `LegState<…>` a caller can infer against. Literal properties would leave
+ * `SessionLegs[K]` a DEFERRED indexed access instead: assignable to `SessionLegs[Leg]`, but not to
+ * `LegState<LegFrame[K]>`, which is what a renderer parameterised by its frame type needs. Both cannot be had —
+ * `History<T>`'s methods make `LegState` invariant in `T`, so the two forms are genuinely different types and not two
+ * spellings. This form is chosen because `PaneView<LegFrame[K]>` is on the render path; `transport.ts`'s `play` carries
+ * the other half of this note.
  */
-export type SessionLegs = { [L in Leg]?: LegState<LegFrame[L]> }
+export type SessionLegs = { [L in Leg]: LegState<LegFrame[L]> }
 
 /**
- * One session: what it is called, the legs it records into, the machine its last compile produced, and the client
- * that talks to its worker.
- *
- * THE CLIENT IS PER ENTRY BECAUSE THE GENERATION ALREADY IS. `SessionClient`'s `#gen`
- * (`session-client.ts`) is private and per instance, and generations are per session (5d-i design §3.2).
- *
- * THE ENTRY HOLDS THE CLIENT; `SessionPool` OWNS ITS WORKER'S LIFE. There is exactly one
- * `SessionClient` per session and both names refer to it — `client` here is the reference `pool.bind`
- * returned, not a second object. The split is which questions each container answers: this one is
- * asked "what does the λ pane's session record into", the pool is asked "may this session's
- * thread exist".
+ * The program's one session: the legs it records into, the machine its last compile produced, and the client that
+ * talks to its worker. `main.ts` builds it before any view, and nothing replaces it.
  */
-export type SessionEntry = {
-  readonly id: SessionId
-  /**
-   * What the binding selector calls this session, in words.
-   *
-   * A FIELD RATHER THAN A FUNCTION OF `id`, because the id is a map key and the label is UI text, and
-   * a `Record<SessionId, string>` beside the registry would be a second place for the pairing to be
-   * wrong — the failure `LegState`'s doc refuses. It also keeps `sessions.ts` free of the app's session
-   * names: a name is decided where its session is CREATED, which is `main.ts`, and is never decided here.
-   */
-  readonly label: string
+export type Session = {
   readonly client: SessionClient
   readonly legs: SessionLegs
   /**
-   * Each leg's program as this session's views were last told it, or `null` where it has none: every session at
-   * construction, and a leg that is unavailable.
+   * Each leg's program as the views were last told it, or `null` where it has none: every leg at construction, and a
+   * leg that is unavailable.
    *
-   * **IT EXISTS BECAUSE A VIEW CAN BE CREATED AT ANY TIME AND A REPLY ARRIVES ONCE.** A view that comes to show the
-   * session after the reply that told the others is seeded from here (`pane-host.ts`'s `SEED`, which `draw.ts` uses
-   * for one shown after a compile it missed). Without it, a view built by a split, a pick or a layout restore, or
-   * moved by its selector, would show no program until something recompiled.
+   * **IT EXISTS BECAUSE A VIEW CAN BE CREATED AT ANY TIME AND A REPLY ARRIVES ONCE.** A view built after the reply
+   * that told the others is seeded from here (`pane-host.ts`'s `SEED`, which `draw.ts` uses for one shown after a
+   * compile it missed). Without it, a view built by a split, a pick or a layout restore would show no program until
+   * something recompiled.
    *
-   * **WRITABLE, BECAUSE IT IS WHAT IS NOT KNOWN AT CONSTRUCTION.** `id`, `label` and `client` are decided by whoever
-   * registers the session, and `legs` is a record whose contents move under a reference that does not; each entry here
+   * **WRITABLE, BECAUSE IT IS WHAT IS NOT KNOWN AT CONSTRUCTION.** `client` is decided where the session is built, and
+   * `legs` is a record whose contents move under a reference that does not; each entry here
    * is a fact the worker sends back later, replaced whole each time. Kept here rather than on the leg's `LegState`,
    * because a program is not a frame: it is set once per compile and does not change as the head moves.
    *
@@ -184,50 +145,15 @@ export type SessionEntry = {
 }
 
 /**
- * A pane's binding — the `(session, leg)` pair decision 1 (5d-i design §2) makes the unit a pane renders.
- *
- * PARAMETERISED BY THE LEG, so a pane slot carries its leg in the TYPE and not only in the value. A
- * `Binding<'lambda'>` resolves to a `LegState<LambdaState>`, so a λ pane cannot be handed TM frames by
- * a binding that merely happens to say `'tm'` at runtime.
- *
- * THAT PROPERTY IS WHAT THE SELECTOR MUST NOT DESTROY, and `PaneSlot` below is where it is
- * re-derived — read its doc before widening anything here. Aliasing two legs cannot be WRITTEN without
- * `as unknown as LegState<TmState>`, so the cast a mutation needs is itself the evidence the types
- * hold. `readonly` on both fields is the other half — a binding is replaced, never edited in place, so
- * there is no field write that could put a `'tm'` in a `Binding<'lambda'>`.
- */
-export type Binding<K extends Leg> = { readonly session: SessionId; readonly leg: K }
-
-/** One entry in a pane's binding selector: the session it names, and what to call it on screen. */
-export type BindingOption = { readonly id: SessionId; readonly label: string }
-
-/**
- * What a view shows: a kind of view and the session whose leg it draws. **THE KIND, NOT THE LEG**, which is what a pick
- * in the title's menu names and what its items are told apart by: an rxm and an `llvm` view of one session bind the
- * same leg and are two views.
- */
-export type ViewBinding = { readonly kind: ViewKind; readonly session: SessionId }
-
-/** One `(kind, session)` pair a pane may be pointed at, with the label the selector shows. */
-export type PaneOption = { readonly kind: ViewKind; readonly id: SessionId; readonly label: string }
-
-/**
- * Clear every leg this session has, and set each one's compile-time status.
+ * Clear every leg, and set each one's compile-time status.
  *
  * `reason` is what a leg's control strip reads (`controls.ts`'s `controlState` returns it straight as `stepText` while
  * `!available`) when there is no status for the leg to read one from — no `LambdaStatus`, `RxmStatus` or `TmStatus` —
  * i.e. when no leg compiled at all. 5a design §6's error table says the panes "read 'not compiled'" for that case; an
  * empty `reason` would leave them reading nothing.
  *
- * TAKES THE LEGS IT RESETS RATHER THAN A SESSION ID, and `SessionLegs` rather than the whole
- * `SessionEntry`, because a reset is exactly a statement about legs — it never touches the client. One
- * session's compile must not clear another session's histories, and the smallest parameter that makes
- * that impossible is this one.
- *
- * A STATUS FOR A LEG THE SESSION DOES NOT HAVE IS DROPPED, NOT FABRICATED: writing one so the record is square is the
- * shape `session.rs`'s `Session::tm` records the cost of. A caller passing a status for a leg the session lacks is not
- * an error either: each caller passes the statuses its one reply carries, whatever legs the entry has, so this is
- * silent rather than a throw.
+ * TAKES `SessionLegs` RATHER THAN THE WHOLE `Session`, because a reset is exactly a statement about legs — it never
+ * touches the client.
  *
  * **ONE STATUS PER LEG, BY LEG, AND EACH ONLY ITS TWO FIELDS.** The body reads `available` and `reason` and nothing
  * else, so each caller passes whatever status its reply carries — a `LambdaStatus`, an `RxmStatus` or a `TmStatus` —
@@ -242,7 +168,6 @@ export function resetLegs(
 ): void {
   for (const l of LEGS) {
     const leg = legs[l]
-    if (leg === undefined) continue
     leg.playing = false
     leg.running = false
     delete leg.runAfterHold
@@ -380,164 +305,12 @@ export function freshLeg<K extends Leg>(_leg: K, bytes: number, status: LegAvail
 export type LegAvailability = { readonly available: boolean; readonly reason: string }
 
 /**
- * THE SESSION REGISTRY — the container 5d-i design §3.2b says decision 1 presupposes.
- *
- * A MODULE RATHER THAN STATE IN `main.ts`, AND THE REASON IS THE TEST RATHER THAN TIDINESS. A registry
- * that is a module is a registry a test can put two sessions in, and `PaneSlot` below is what makes
- * that test drive the SAME resolution the app's `draw()` does rather than a re-implementation of it.
- *
- * TWO MAPS KEYED BY `SessionId` — THIS ONE AND `SessionPool`'s — AND THEY ARE NOT THE SAME FACT
- * WRITTEN TWICE. `SessionPool`'s own doc states the split from its side: the pool says what a session
- * RUNS ON and is the only thing allowed to change it; this says what a session HAS.
- */
-export class SessionRegistry {
-  /**
-   * A `Map` RATHER THAN A FIELD PER SESSION, because the key is what the pool already holds (5d-i
-   * design §3.2: `Map<SessionId, SessionClient>`) and because a registry with the sessions spelled out
-   * as named fields would have to be rewritten rather than extended for a second one.
-   *
-   * INSERTION ORDER IS THE SELECTOR'S ORDER, which is why nothing here sorts: `Map` iterates in insertion order, so
-   * the sessions are listed as they were registered, without a comparator that would have to invent a rank for a name.
-   */
-  #entries = new Map<SessionId, SessionEntry>()
-
-  /** How many sessions the registry holds. */
-  get size(): number {
-    return this.#entries.size
-  }
-
-  /**
-   * Register a session.
-   *
-   * THROWS ON AN ID ALREADY HELD, mirroring `SessionPool.bind` and for a related reason: an entry owns
-   * histories and their playback flags, so replacing one silently would leave the player stepping a
-   * `LegState` nothing can reach any more.
-   *
-   * **THE THROW IS A PROPERTY OF THIS METHOD, NOT OF A CALL SITE.** Whatever asked, replacing an entry
-   * silently would strand its playback, and a container that answered a duplicate id by overwriting
-   * would make that unreportable rather than impossible.
-   */
-  add(entry: SessionEntry): void {
-    if (this.#entries.has(entry.id)) throw new Error(`session is already in the registry: ${entry.id}`)
-    this.#entries.set(entry.id, entry)
-  }
-
-  /**
-   * The registry entry for `id`.
-   *
-   * THROWS RATHER THAN RETURNING `undefined`, the same call the mount-point check at the top of
-   * `main()` makes. A binding naming a session the registry does not hold is a wiring bug, not a state
-   * the UI has an honest rendering for — and the alternative, an `?? emptyLeg` fallback at every call
-   * site, is a fabricated answer for an unreachable state, which is the exact shape
-   * `session.rs`'s `Session::tm` records the cost of.
-   */
-  entryOf(id: SessionId): SessionEntry {
-    const entry = this.#entries.get(id)
-    if (entry === undefined) throw new Error(`bound to a session that is not in the registry: ${id}`)
-    return entry
-  }
-
-  /**
-   * The `LegState` a binding names.
-   *
-   * ONE GENERIC RESOLVER, and `LegFrame` is what lets it be one: the return type is
-   * `LegState<LegFrame[K]>`, so the λ pane's binding resolves to `LegState<LambdaState>` and the TM
-   * pane's to `LegState<TmState>` with no narrowing at either call site.
-   *
-   * THROWS WHEN THE SESSION HAS NO SUCH LEG, for the same reason `entryOf` throws when there is no
-   * such session. Returning `undefined` would push a "this pane is showing nothing, for a reason no
-   * user did" branch into every renderer, and `draw.ts`'s per-pane loop has no `try`/`catch`, so a
-   * throw here stops the whole render pass and every later one — which is the cost of reaching this
-   * line, and the reason the invariant below is enforced rather than merely asserted.
-   *
-   * **WHICH BINDINGS CAN REACH THIS.** The selector offers `pairs()`, for EVERY kind, to EVERY pane — so
-   * it is precisely a source of pairs a given slot cannot resolve: a handler that took the session half
-   * of a cross-leg pick and kept the slot's leg would mint exactly the binding this line throws on.
-   *
-   * **THE INVARIANT IS ENFORCED WHERE A PICK REBINDS A SLOT.** Every pair `pairs()` emits resolves for
-   * the leg it names — that is its own doc's claim, and it holds — so what has to be true is that a
-   * pick only ever rebinds a slot to a session offering the slot's OWN leg. That is decided by
-   * `pane-host.ts`'s `paneEvents.rebind`, which does not refuse: a same-kind pick is delegated to
-   * `transport.ts` (which reaches `PaneSlot.rebind` with a session bindable at this slot's leg), and a
-   * cross-kind pick never reaches a `rebind` at all — the leaf changes kind and `applyLayout` builds a
-   * new entry, whose `PaneSlot` is constructed on the picked kind's leg. Either way no slot is ever pointed at
-   * a session lacking its leg. `transport.ts`'s own comparison is a THROW rather than the decision: it
-   * asserts that a cross-kind pick never arrives there, so a caller wiring a pane straight to those
-   * handlers is told at the mistake instead of minting the binding this line dies on.
-   * `tests/browser/pane-kind-switch.test.ts` drives a cross-leg pick on the TM pane and asserts the
-   * pane both follows the pick and keeps painting afterwards, which is this line not throwing.
-   */
-  legOf<K extends Leg>(b: Binding<K>): LegState<LegFrame[K]> {
-    const leg = this.entryOf(b.session).legs[b.leg]
-    if (leg === undefined) throw new Error(`session ${b.session} has no ${b.leg} leg`)
-    return leg
-  }
-
-  /**
-   * Every session a slot showing `leg` may be pointed at, in registration order.
-   *
-   * A session appears in `options('lambda')` exactly when it has a λ leg to render. There is no second table of which
-   * kind offers what — the legs an entry was built with ARE the answer, so the selector and the resolver cannot
-   * disagree about what is bindable.
-   *
-   * A FRESH ARRAY PER CALL. Accepted rather than cached: it is one array of small objects, and a cache
-   * would need invalidating on `add`, which is a second fact to keep in step for a saving
-   * nobody measured.
-   *
-   * **IT IS NOT ON THE PER-FRAME PATH.** `PaneSlot.render` pushes `pairs()` below, so `draw()` never
-   * reaches here; `pairs()`'s own doc carries the allocation argument, since it is the call that IS on
-   * the path. This one is a registry query with no production caller — it is kept because it is
-   * `pairs()` for one leg, stated directly, and because `tests/node/sessions.test.ts` asks a registry what one leg
-   * offers without building a whole render pass to find out.
-   */
-  options<K extends Leg>(leg: K): BindingOption[] {
-    const out: BindingOption[] = []
-    for (const entry of this.#entries.values()) {
-      if (entry.legs[leg] !== undefined) out.push({ id: entry.id, label: entry.label })
-    }
-    return out
-  }
-
-  /**
-   * Every `(kind, session)` pair a pane may be pointed at — `options` for every kind's leg, tagged, the kinds in
-   * `VIEW_KINDS`' order (`panes.ts`): `LEGS`' order, then `llvm`, offered for each session with an rxm leg.
-   *
-   * IT IS BUILT FROM `options`' OWN SOURCE OF TRUTH AND NOT FROM A SECOND TABLE. `options`' doc states
-   * the property this inherits: "the legs an entry was built with ARE the answer, so the selector and
-   * the resolver cannot disagree about what is bindable." A selector over two axes is exactly where a
-   * second table would be tempting, and a second table is how a selector comes to offer a pair `legOf`
-   * throws on.
-   *
-   * GROUPED BY KIND RATHER THAN BY SESSION, because the title's menu lists the pairs in this order, one
-   * item each, named kind first (`view-header.ts`'s `pairLabel`), so a kind's sessions sit together.
-   * Registration order holds within each group, for `#entries`' reason: it falls out without a
-   * comparator that would have to invent a rank.
-   *
-   * A FRESH ARRAY PER CALL, AND THIS IS THE ONE ON THE PER-FRAME PATH — `PaneSlot.render` calls it for
-   * every pane on every recorded frame during playback. Accepted rather than cached: it is one array of
-   * small objects against a `controlState` call that formats step counts into strings on the same tick,
-   * and the title-selector (`view-header.ts`'s `viewHeader`) compares its rendered key before it touches
-   * the DOM, so nothing downstream pays for the allocation.
-   */
-  pairs(): PaneOption[] {
-    const out: PaneOption[] = []
-    for (const kind of VIEW_KINDS) {
-      for (const entry of this.#entries.values()) {
-        if (entry.legs[VIEW_LEG[kind]] !== undefined) out.push({ kind, id: entry.id, label: entry.label })
-      }
-    }
-    return out
-  }
-}
-
-/**
  * What a `PaneSlot` needs from a pane, and nothing more.
  *
  * A STRUCTURAL TYPE RATHER THAN `LambdaPane | TmPane | RxmPane`, for the reason `ClientPort` exists one
- * module over: everything the slot does is resolve a binding and call three methods, and none of it needs
- * a DOM. `tests/node/sessions.test.ts` drives two slots over one registry with recording fakes, which is
- * where "two panes, two λ sessions, two different frames" is asserted without a browser; the browser
- * tier then asserts the same thing reaches real text on a real `LambdaPane`.
+ * module over: everything the slot does is resolve its leg and call a method, and none of it needs
+ * a DOM. `tests/node/sessions.test.ts` drives slots with recording fakes, which is where what a slot hands its pane
+ * is asserted without a browser.
  *
  * `LambdaPane` SATISFIES `PaneView<LambdaState>`, `TmPane` `PaneView<TmState>` AND `RxmPane`
  * `PaneView<RxmState>`, with no `implements PaneView` clause on any — the parameterisation is what makes
@@ -551,25 +324,14 @@ export type PaneView<T> = {
    */
   render(frame: T | null, controls: ControlState, before: T | null): void
   /**
-   * `PaneOption[]` AND A WHOLE `ViewBinding`, NOT `BindingOption[]` AND A `SessionId`. The pane's
-   * title-selector offers `(kind, session)` PAIRS (`pairs()` above, `view-header.ts`'s `viewHeader`), so both
-   * halves of what it displays have to cross this boundary: the list of pairs, and which pair is in
-   * force. A `ViewBinding` and not a `Binding<K>` — a `PaneView<T>` is parameterised by its FRAME type,
-   * which is what pins its renderer, the pair on offer is deliberately not restricted to the leg
-   * the pane happens to render, and an rxm and an `llvm` view draw one leg's frames under two titles.
-   */
-  setBindings(options: PaneOption[], current: ViewBinding): void
-  /**
    * **`choices` RIDES THE CALL THAT MOUNTS THE CONTROL, WHICH IS WHY IT IS HERE AND NOT ON A SETTER OF
    * ITS OWN.** The split control is the split menu (`view-header.ts`'s `viewMenu`), built on open from a
-   * list only the app can produce — the registry's pairs, the pane's own binding, and whether the layout
-   * tree is currently without a source leaf. Two routes could reach the pane from `draw()`'s per-frame
+   * fact only the app can produce — whether the layout tree is currently without a source leaf. Two routes could reach the pane from `draw()`'s per-frame
    * loop: widen this call, or add a sibling setter beside it. This one is the narrower claim: `tiled`
    * is what puts the split items in the menu at all, so a caller that can offer the gesture has, in the
    * same statement, said what the gesture may create. A sibling setter would make that two calls with
    * an ordering between them — a split item mountable while the list behind it was still whatever the
-   * previous frame left, which is the class of staleness this file already refuses for `setBindings` by
-   * driving it from the one per-frame pass.
+   * previous frame left.
    *
    * THE VALUE IS READ ON OPEN, NOT ON ARRIVAL. The panes store it in a field and hand `viewMenu` a
    * thunk over that field, so this call costs a field write on every recorded frame during playback and
@@ -598,16 +360,11 @@ export type PaneView<T> = {
  * go through `PaneSlot.render` — and a second copy of this argument list is the two-places-to-be-wrong
  * failure `LegState`'s own doc refuses.
  *
- * **THE `awaitingRun` READ IS PER SESSION AND NOT PER LEG** — the generation is the client's, and every leg
- * of one session shares it. That is exactly the subtlety a hand-copied second version would lose, and it is
+ * **THE `awaitingRun` READ IS THE CLIENT'S AND NOT THE LEG'S** — the generation is the client's, and every leg
+ * shares it. That is exactly the subtlety a hand-copied second version would lose, and it is
  * why this is one function rather than two copies.
  */
-export function legControlState<K extends Leg>(
-  reg: SessionRegistry,
-  binding: Binding<K>,
-  leg: LegState<LegFrame[K]>,
-): ControlState {
-  const client = reg.entryOf(binding.session).client
+export function legControlState<K extends Leg>(client: SessionClient, leg: LegState<LegFrame[K]>): ControlState {
   const awaitingRun = client.awaitingRun || (isLegHeld(leg) && leg.gen !== client.gen)
   return controlState({
     available: leg.status.available,
@@ -631,106 +388,54 @@ export function legControlState<K extends Leg>(
 }
 
 /**
- * One pane slot: which `(session, leg)` pair it shows, and the resolution every render goes through.
+ * One pane slot: which leg it shows, and the resolution every render goes through.
  *
- * THE SLOT VARIES THE SESSION AND NOT THE LEG, WHICH IS HOW `Binding<K>`'S TYPE PROPERTY SURVIVES
- * HAVING A SELECTOR AT ALL:
- *
- *   * `rebind` takes a `SessionId` AND NOTHING ELSE. `K` is fixed at construction and there is no
- *     writer for the `leg` field anywhere in the app — `Binding`'s fields are `readonly`.
- *   * So `legOf(slot.binding)` returns `LegState<LegFrame[K]>` exactly, and aliasing two legs
- *     cannot be written without `as unknown as LegState<TmState>`. The cast a mutation needs is
- *     the evidence the types hold.
- *
- * A SELECTOR THAT COULD WRITE `leg` WOULD DESTROY IT, and cheaply: `Binding<K>` would collapse
- * to `Binding<Leg>`, `legOf` would return `LegState<LambdaState | RxmState | TmState>`, and every
- * render would narrow a union that the pane's own renderer type had already decided. That is the
- * duplication 5d-i design §3.1 refused one layer down, arriving from the other direction.
+ * `K` IS FIXED AT CONSTRUCTION AND `leg` IS `readonly`, so `resolve` returns `LegState<LegFrame[K]>` exactly, and
+ * aliasing two legs cannot be written without `as unknown as LegState<TmState>`. The cast a mutation needs is the
+ * evidence the types hold.
  *
  * WHAT IS GIVEN UP, SAID PLAINLY RATHER THAN LEFT TO BE NOTICED: a slot cannot be pointed at ANOTHER
  * leg. The λ pane cannot be made to show a TM leg, because a `LambdaPane` renders `LambdaState` and
  * there is no second renderer in the slot to swap to.
  *
- * **THE SELECTOR OFFERS EVERY KIND WHILE THIS CLASS VARIES ONLY THE SESSION, AND THE GAP IS
- * DELIBERATE RATHER THAN AN OVERSIGHT.** `render` below pushes `reg.pairs()` — every `(kind, session)`
- * pair, not `options(b.leg)` — and `PaneEvents.rebind` carries the whole pair a user picked.
- *
  * **A PICK NAMING ANOTHER KIND IS ACTED ON BY REPLACING THE PANE, NOT BY MOVING THIS SLOT.**
- * `pane-host.ts`'s `paneEvents.rebind` compares the picked kind against the slot's, delegates a
- * same-kind pick to `transport.ts` (whose own comparison is a THROW, so this class's `rebind` is only
- * ever handed a session bindable at this leg, and by a check rather than by an argument), and answers a
- * cross-kind pick by changing the LEAF's kind — `setLeafKind`, keeping its place and size — and letting
- * `applyLayout` build a fresh entry: a different `PaneSlot`, on the picked kind's leg, a different pane class
- * and the same host. A kind change is a new slot rather than a mutated one, so `K` never has to
- * change: the pane and the slot are replaced together, and `Binding<K>`'s type property is what makes
- * that replacement checked rather than something it stands in the way of.
+ * `pane-host.ts`'s `paneEvents.rebind` answers a pick of another kind by changing the LEAF's kind — `setLeafKind`,
+ * keeping its place and size — and letting `applyLayout` build a fresh entry: a different `PaneSlot`, on the picked
+ * kind's leg, a different pane class and the same host. A kind change is a new slot rather than a mutated one, so `K`
+ * never has to change: the pane and the slot are replaced together.
  */
 export class PaneSlot<K extends Leg> {
-  #binding: Binding<K>
+  readonly leg: K
   /**
    * The kind of view this slot is for: its leg, or a kind that draws its leg's frames, as `llvm` draws rxm's. Fixed, as
    * the leg is: a pick of another kind replaces the pane, for the reason a pick of another leg does.
    */
   readonly kind: ViewKind
 
-  constructor(leg: K, session: SessionId, kind: ViewKind = leg) {
-    this.#binding = { session, leg }
+  constructor(leg: K, kind: ViewKind = leg) {
+    this.leg = leg
     this.kind = kind
   }
 
-  /** What this slot shows, as a title names it: its kind and its session. */
-  get view(): ViewBinding {
-    return { kind: this.kind, session: this.#binding.session }
-  }
-
-  /** What this slot shows. A value, not a view: `rebind` REPLACES it rather than editing it. */
-  get binding(): Binding<K> {
-    return this.#binding
-  }
-
   /**
-   * Point this slot at a different session, keeping its leg.
-   *
-   * PLAYBACK STAYS WITH THE LEG IT STARTED ON, and this method is deliberately not where that is
-   * decided — it is decided by `play` setting its flag on the `LegState` rather than on the slot. The
-   * reason to keep it there: a play head is a property of a HISTORY, and a pane looking away is not the
-   * user un-pressing play. Two slots may be bound to one leg, so the alternative — stopping playback on
-   * rebind — would let one pane's selector silently stop the other pane's playback. The player stops a
-   * leg no view shows at its step cap (`player.ts`'s `createPlayer`), so an unwatched run is bounded
-   * rather than forever.
-   */
-  rebind(session: SessionId): void {
-    this.#binding = { session, leg: this.#binding.leg }
-  }
-
-  /**
-   * The leg this slot currently shows.
+   * The leg this slot shows.
    *
    * SEPARATE FROM `render` BECAUSE THE TM SLOT HAS TO LOOK AT ITS FRAME BEFORE IT PAINTS. `draw()`
    * computes the δ-table's running focus from its frame's `source_node` and must hand it over
    * with `TmPane.setFocus` BEFORE `render`, or the render pass builds every row against the previous
    * frame's focus and a second pass immediately rebuilds them (see `draw()`'s own note).
    */
-  resolve(reg: SessionRegistry): LegState<LegFrame[K]> {
-    return reg.legOf(this.#binding)
+  resolve(session: Session): LegState<LegFrame[K]> {
+    return session.legs[this.leg]
   }
 
   /**
-   * Paint the pane from `leg`, and refresh the selector, which follows the binding.
+   * Paint the pane from `leg`.
    *
-   * `leg` IS A PARAMETER AND IT IS `resolve`'s OWN OUTPUT — see `resolve` for why the two are split.
-   * Passing the wrong session's leg is possible and passing the wrong LEG KIND is not, which is
-   * `Binding<K>`'s property doing the only work it can do here.
-   *
-   * THE SELECTOR IS REFRESHED HERE, NOT AT REBIND TIME. It is a function of the binding and of the registry, and
-   * the registry changes under a slot that did not move — a session added elsewhere changes what this pane may be
-   * pointed at. Driving it from the one per-frame call means there is no second path that could leave a selector
-   * listing a session that no longer exists; the setter is a no-op when nothing changed, the guard `viewHeader`'s
-   * `setBindings` states for the same path.
+   * `leg` IS A PARAMETER AND IT IS `resolve`'s OWN OUTPUT — see `resolve` for why the two are split. Passing the
+   * wrong LEG KIND is a type error, which is `K` doing the only work it can do here.
    */
-  render(reg: SessionRegistry, pane: PaneView<LegFrame[K]>, leg: LegState<LegFrame[K]>): void {
-    const b = this.#binding
-    pane.render(leg.hist.current ?? null, legControlState(reg, b, leg), leg.hist.previous ?? null)
-    pane.setBindings(reg.pairs(), this.view)
+  render(session: Session, pane: PaneView<LegFrame[K]>, leg: LegState<LegFrame[K]>): void {
+    pane.render(leg.hist.current ?? null, legControlState(session.client, leg), leg.hist.previous ?? null)
   }
 }

@@ -26,8 +26,10 @@ describe('a Stage workspace that finds redextape.buffers', () => {
   it('opens every Stage tab on the program', () => {
     const views = tabLeaves().filter((leaf) => leaf !== 'source')
     expect(views).toEqual(expect.arrayContaining(['lambda-0', 'tm-0']))
+    // WRITTEN OUT, NOT READ OFF THE PAGE: on the Stage only the view on show has a host to read a kind from.
+    const named: Readonly<Record<string, string>> = { 'lambda-0': 'λ', 'rxm-0': 'rxm', 'tm-0': 'TM' }
     for (const leaf of views) {
-      expect(stageTab(leaf).textContent, `${leaf}'s tab`).toMatch(/ · program$/)
+      expect(stageTab(leaf).textContent, `${leaf}'s tab`).toBe(named[leaf])
       const box = stageTab(leaf).getBoundingClientRect()
       expect(box.width * box.height, `${leaf}'s tab, drawn`).toBeGreaterThan(0)
     }

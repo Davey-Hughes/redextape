@@ -562,8 +562,8 @@ export class LambdaBody {
     this.#flat.replaceChildren(...nodes)
     this.#tell()
     // THE SPACER GOES, THE BROWSER CLAMPS `scrollTop` AND REPORTS THE CLAMP AS A SCROLL — `#paint`'s trap,
-    // met on the way out of a tree. Unrecorded, every flat interlude (a recompile, a refused step, a rebind to
-    // a session with no tree yet) would read as the user scrolling away, and the next tree would not be followed.
+    // met on the way out of a tree. Unrecorded, every flat interlude (a recompile, a refused step, a new build
+    // with no tree yet) would read as the user scrolling away, and the next tree would not be followed.
     // Recorded rather than ignoring every scroll while no tree is shown, so a user who scrolls a long flat
     // text still takes control as they would of a tree. Reading `scrollTop` forces the layout that clamps.
     if (this.el.scrollTop !== mine) this.#follow.onProgrammaticScroll(this.el.scrollTop)

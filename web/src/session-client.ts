@@ -21,7 +21,12 @@ export class SessionClient {
   #port: ClientPort
   #onSupersede: () => void
 
-  constructor(port: ClientPort, onReply: (r: RunReply) => void, onSupersede: () => void = () => {}) {
+  /**
+   * @param onSupersede What `supersede` calls once it has claimed a generation: `main.ts` repaints there.
+   *
+   * REQUIRED, NOT DEFAULTED, so that no site can build a client whose runs start without the panes learning.
+   */
+  constructor(port: ClientPort, onReply: (r: RunReply) => void, onSupersede: () => void) {
     this.#port = port
     this.#onSupersede = onSupersede
     port.addEventListener('message', (e) => {
@@ -227,122 +232,5 @@ export class SessionClient {
   tree(step: number, budget: number): void {
     if (this.#gen === 0) return
     this.#port.postMessage({ kind: 'lambda-tree', gen: this.#gen, step, budget })
-  }
-}
-
-/**
- * Identifies one session: the key into the pool below, and into `sessions.ts`'s registry of what each
- * session owns.
- *
- * A KEY ON THIS SIDE OF THE BOUNDARY ONLY — NOTHING EVER POSTS IT. 5d-i design §3.2: with one worker per
- * session the port a reply arrives on already identifies the session, so `RunRequest`/`RunReply` need
- * no routing field. If a session id ever appears on the wire, something else is wrong.
- * `SessionClient`'s `#gen` is the same claim seen from the other side — a counter that is private and
- * per instance is already per session.
- *
- * A plain alias rather than a branded string: a brand would cost a cast at every literal to rule out a
- * confusion nothing can currently make.
- *
- * IT IS DECLARED HERE because a session id is a key into two containers in two modules and the shared
- * key belongs in the lower one. `sessions.ts` keeps its registry under the same key — see
- * `SessionPool`'s doc for why those two maps are two layers rather than two copies.
- */
-export type SessionId = string
-
-/**
- * One worker per session (5d-i design decision 3, §4.2). The pool is the only thing in the app that spawns one, on the
- * session's first bind, and nothing ends one: a worker lasts the page's life.
- *
- * THE ARGUMENT IS DAMAGE CONTAINMENT, NOT TIDINESS, and it rests on two findings of the print-depth-cap
- * slice (PR #25):
- *
- *   * a wasm call that aborts mid-flight leaves wasm-bindgen's reentrancy borrow TAKEN, so every
- *     later call on that module throws "attempted to take ownership of Rust value while it was
- *     borrowed" — the session is **poisoned permanently**, and even `free()` throws, which is why
- *     `session-worker.ts`'s `dropLive` wraps it in a `try`;
- *   * a worker's print-stack ceiling **drops after its first deep print and stays down** — measured
- *     bracket [1400, 1497) against ~1,930 for a fresh worker on its first print, which is why
- *     `redextape_wasm::session::MAX_PRINT_DEPTH` is 1,000 and not something near 1,900.
- *
- * BOTH DAMAGES ARE PROPERTIES OF A WORKER, NOT OF A SESSION, which is the whole argument. One worker
- * holding several sessions shares both: a borrow left taken by one poisons the others with it, and a ceiling pulled
- * down by one's deep print stays down for every session on that thread. Separate workers keep each local.
- *
- * `session-worker.ts`'S ONE-LIVE-SESSION INVARIANT IS WHAT MAKES THIS SAFE (5d-i design §4.2). It frees
- * the live handle at the top of every `compile` request (`dropLive`, called before wasm's `compile`), so two sessions
- * sharing one worker would not merely share damage — they could not coexist at all: the second compile
- * would free the first session's handle out from under a record loop still posting frames for it. That
- * invariant is the reason the pool goes here and not in the worker.
- *
- * TWO MAPS KEYED BY `SessionId` — THIS ONE AND `sessions.ts`'s REGISTRY — AND THEY ARE NOT THE SAME
- * FACT WRITTEN TWICE. This one says what a session RUNS ON and is the only thing allowed to change it;
- * the registry says what a session HAS (its histories, its playback flags). Merging them would either
- * drag `History` and the player into this file or give `sessions.ts` the spawning that only this class may do.
- */
-export class SessionPool {
-  #spawn: () => ClientPort
-  #onSupersede: () => void
-  #live = new Map<SessionId, SessionClient>()
-
-  /**
-   * @param spawn Makes the worker for a session that does not have one yet.
-   *
-   * INJECTED RATHER THAN HARD-CODED, for the reason `ClientPort` exists: everything in this class is a
-   * map and a spawn on first bind, and none of it needs a thread to exercise.
-   * `tests/node/session-pool.test.ts` passes a factory returning a recording fake and drives every
-   * bind in the node tier.
-   *
-   * IT IS ALSO WHERE THE FAILURE POLICY LIVES, which is the reason it is a constructor argument and
-   * not a hard-coded `new Worker(new URL('./session-worker.ts', import.meta.url))` right here.
-   * `main.ts`'s factory attaches the `error` listener that raises the load-failure banner (the worker
-   * half of 5a design §6's "worker or wasm fails to load" row), and a banner needs the app's root
-   * element — a decision about DOM, taken in a module that has none.
-   *
-   * IT TAKES NO `SessionId`. Every session runs the SAME `session-worker.ts` module, whose job is "hold one wasm
-   * handle and answer about it", so there is nothing for a `SessionId` here to select.
-   *
-   * @param onSupersede Repaint the app. Called by every client this pool makes, from `supersede()`.
-   *
-   * REQUIRED HERE RATHER THAN ON `bind`. This pool is the only route from `src/` to a `SessionClient`, so one
-   * required argument at one place is enough for no app site to be able to claim a generation without the panes
-   * learning.
-   *
-   * IT TAKES NO SESSION, UNLIKE `bind`'s `onReply`. A reply is routed to one session's legs; a
-   * repaint is routed nowhere — it paints every pane — so a `SessionId` here would be a parameter
-   * nothing reads.
-   */
-  constructor(spawn: () => ClientPort, onSupersede: () => void) {
-    this.#spawn = spawn
-    this.#onSupersede = onSupersede
-  }
-
-  /** How many sessions currently have a worker. */
-  get size(): number {
-    return this.#live.size
-  }
-
-  /** Does `id` have a worker? The question `bind`'s throw makes a caller ask. */
-  has(id: SessionId): boolean {
-    return this.#live.has(id)
-  }
-
-  /**
-   * Give `id` a worker and a client, and return the client.
-   *
-   * THROWS IF `id` IS ALREADY LIVE, rather than returning the client it already has. A
-   * `SessionClient` is constructed with exactly one `onReply` and there is no way to honour a
-   * second one — returning the existing client would silently land this caller's frames in the
-   * previous caller's legs, which is the same "two places to be wrong" failure `sessions.ts`'s `LegState`
-   * doc refuses one layer up.
-   *
-   * The misdelivery is a property of THIS method rather than of any caller: one client, one `onReply`, so
-   * any second binding of a live id is frames landing under the wrong name whoever asked for it.
-   */
-  bind(id: SessionId, onReply: (r: RunReply) => void): SessionClient {
-    if (this.#live.has(id)) throw new Error(`session already has a worker: ${id}`)
-    const port = this.#spawn()
-    const client = new SessionClient(port, onReply, this.#onSupersede)
-    this.#live.set(id, client)
-    return client
   }
 }

@@ -7,15 +7,7 @@ import type { PaneEvents, ProgramEncoding } from './pane-chrome'
 import { createPlayer } from './player'
 import type { Leg, LegFrame } from './protocol'
 import type { SessionClient } from './session-client'
-import {
-  isLegHeld,
-  type LegState,
-  type PaneSlot,
-  rewindLeg,
-  type SessionRegistry,
-  startRun,
-  type ViewBinding,
-} from './sessions'
+import { isLegHeld, type LegState, type PaneSlot, rewindLeg, type Session, startRun } from './sessions'
 import type { Speed } from './workspace'
 
 /**
@@ -35,7 +27,7 @@ import type { Speed } from './workspace'
  * narrow on the result instead of narrowing on repeated calls.
  */
 export function createTransport(deps: {
-  sessions: SessionRegistry
+  session: Session
   draw: () => void
   /** The workspace's speed, in steps a second — read by the player on every frame. */
   speed: () => Speed
@@ -52,16 +44,16 @@ export function createTransport(deps: {
   asmConfig?: NonNullable<PaneEvents['asmConfig']>
   asmIntent?: NonNullable<PaneEvents['asmIntent']>
   asmRetry?: NonNullable<PaneEvents['asmRetry']>
-  /** The page's LLVM IR, by session, handed to every view as `clifLoad` is, for an llvm view of the slot's session. */
+  /** The program's LLVM IR, handed to every view as `clifLoad` is, for an llvm view to say and ask for. */
   llvm?: Pick<LlvmIr, 'load' | 'want' | 'retry'>
   linkWiring: () => LinkWiring
   /** Post the program's heads at once (`head-report.ts`'s `now`), which a run's start does (`startRun`). */
   heads: () => void
 }): {
   play<T>(leg: LegState<T>): void
-  events<K extends Leg>(slot: PaneSlot<K>): PaneEvents
+  events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'>
 } {
-  const { sessions, draw, linkWiring } = deps
+  const { session, draw, linkWiring } = deps
   const player = createPlayer({ speed: deps.speed, draw })
 
   /**
@@ -105,7 +97,7 @@ export function createTransport(deps: {
    * neither moves it nor runs it towards that step.
    */
   const taken = <K extends Leg>(slot: PaneSlot<K>): LegState<LegFrame[K]> => {
-    const leg = slot.resolve(sessions)
+    const leg = slot.resolve(session)
     delete leg.pending
     return leg
   }
@@ -121,7 +113,7 @@ export function createTransport(deps: {
    * two reasons. Which handlers a pane HAS is a fact about the pane's shape (the λ pane has no δ-table to click), and
    * `events`' object is built once and then held by the pane for the life of the page, so there is no later moment at
    * which a spread could take effect anyway. The second reason is `PaneSlot`'s: a slot's kind cannot change, so a fact
-   * decided from it at construction cannot go stale the way one decided from its session would.
+   * decided from it at construction cannot go stale.
    */
   const linkedRowClick = (slot: PaneSlot<Leg>): Pick<PaneEvents, 'linkInstr' | 'linkState'> => {
     // **BY THE SLOT'S KIND, NOT ITS LEG**: an `llvm` view binds the rxm leg, and its rows' click is its own.
@@ -130,40 +122,34 @@ export function createTransport(deps: {
     const { click } = LINKED[kind]
     return {
       [click.event]: (row: number | null) => {
-        const state = slot.resolve(sessions)
-        if (isLegHeld(state) && state.gen !== sessions.entryOf(slot.binding.session).client.gen) return
+        const state = slot.resolve(session)
+        if (isLegHeld(state) && state.gen !== session.client.gen) return
         click.link(linkWiring(), row)
       },
     }
   }
 
-  /** `llvm` asked of the session `slot` shows when each is called, so that it follows a rebind. */
-  const llvmOf = <K extends Leg>(
-    llvm: NonNullable<typeof deps.llvm>,
-    slot: PaneSlot<K>,
-  ): NonNullable<PaneEvents['llvm']> => ({
-    load: () => llvm.load(slot.binding.session),
-    want: () => llvm.want(slot.binding.session),
-    retry: () => llvm.retry(slot.binding.session),
+  /**
+   * The program's LLVM IR as every view is handed it: arrows over `LlvmIr`'s methods, so that a pane can call each one
+   * apart from the object without losing its `this`.
+   */
+  const llvmOf = (llvm: NonNullable<typeof deps.llvm>): NonNullable<PaneEvents['llvm']> => ({
+    load: () => llvm.load(),
+    want: () => llvm.want(),
+    retry: () => llvm.retry(),
   })
 
   /**
-   * One pane's control handlers, resolved through its slot's binding on every click.
+   * One pane's control handlers, on its slot's leg.
    *
-   * TAKES THE SLOT, NOT THE BINDING AND NOT THE `LegState`. A pane is handed this object once, when it is
-   * constructed, and keeps it for as long as it lives — `step-controls.ts`'s `stepControls` wires each
-   * `addEventListener` exactly once, at construction — and a same-kind pick moves the pane to another
-   * session without rebuilding it. A handler that closed over an already-resolved leg would go on driving
-   * the leg this pane was bound to WHEN IT WAS BUILT; a handler that closed over a `Binding` VALUE would do
-   * the same thing one level up, because `rebind` replaces the binding rather than editing it. The slot is
-   * the thing that is still current after a rebind, so the slot is what gets captured and `slot.binding`
-   * is read inside each body.
+   * TAKES THE SLOT, NOT THE `LegState`. A `LegState` carries no identity, and a handler needs its leg's key as well as
+   * its state — to say which leg a `stop` or an `extend` is for — so the slot, which carries both, is what is passed,
+   * and a separate leg parameter would be a way for the two to disagree.
    *
-   * THE LEG COMES FROM `slot.binding.leg`, NOT FROM A SEPARATE PARAMETER. A `LegState` carries no
-   * identity (5d-i design §3.2b); a binding carries both, so passing the leg apart from it would be a
-   * way for the two to disagree.
+   * **A PICK IS NOT ANSWERED HERE.** Every pick that changes anything replaces the pane, which needs the layout tree,
+   * and this file has none: `pane-host.ts` adds `rebind` to what this returns.
    */
-  const events = <K extends Leg>(slot: PaneSlot<K>): PaneEvents => ({
+  const events = <K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'> => ({
     // ONE SPEED FOR THE WORKSPACE, NOT PER VIEW — every view's step controls read and set the same value.
     speed: deps.speed,
     setSpeed: deps.setSpeed,
@@ -174,11 +160,11 @@ export function createTransport(deps: {
     ...(deps.asmConfig !== undefined ? { asmConfig: deps.asmConfig } : {}),
     ...(deps.asmIntent !== undefined ? { asmIntent: deps.asmIntent } : {}),
     ...(deps.asmRetry !== undefined ? { asmRetry: deps.asmRetry } : {}),
-    ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm, slot) } : {}),
-    legReason: () => slot.resolve(sessions).status.reason,
+    ...(deps.llvm !== undefined ? { llvm: llvmOf(deps.llvm) } : {}),
+    legReason: () => slot.resolve(session).status.reason,
     back: () => {
       const leg = taken(slot)
-      endRun(leg, slot.binding.leg, sessions.entryOf(slot.binding.session).client)
+      endRun(leg, slot.leg, session.client)
       pause(leg)
       leg.hist.back()
       draw()
@@ -189,14 +175,14 @@ export function createTransport(deps: {
       // worker for as `[continue]` does. `canRecordFurther` is `controls.ts`'s call, not re-derived here — see its doc
       // comment. Following stops first, so that the frames after that step leave the head on it.
       const leg = taken(slot)
-      const { client } = sessions.entryOf(slot.binding.session)
-      endRun(leg, slot.binding.leg, client)
+      const { client } = session
+      endRun(leg, slot.leg, client)
       pause(leg)
       // **ON A HELD RING IT ASKS FOR NOTHING**, as `restart` says, but owes the step where `done` is `null`, so that
       // `▶` waits through the hold as `⏭` does; the hold's first frames empty the ring and drop it.
       if (!leg.hist.forward()) {
         const asks = !isLegHeld(leg) && canRecordFurther(leg.done, client.awaitingRun)
-        if (asks) client.extend(slot.binding.leg, leg.epoch)
+        if (asks) client.extend(slot.leg, leg.epoch)
         if (leg.done === null || asks) {
           leg.hist.follow(false)
           leg.hist.awaitStep()
@@ -210,14 +196,14 @@ export function createTransport(deps: {
     // the ring following; anywhere else it goes to the newest kept frame: an end, a refusal, or the cap, where `⏭` stops.
     toNewest: () => {
       const leg = taken(slot)
-      const { client } = sessions.entryOf(slot.binding.session)
+      const { client } = session
       pause(leg)
       const sameGen = !client.awaitingRun && leg.gen === client.gen
-      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.binding.leg, client)
+      if (sameGen && (leg.running || leg.runAfterHold)) endRun(leg, slot.leg, client)
       else if (sameGen && isLegHeld(leg)) leg.runAfterHold = true
       else {
-        endRun(leg, slot.binding.leg, client)
-        if (!(leg.done === null && startRun(leg, slot.binding.leg, client, null, deps.heads)))
+        endRun(leg, slot.leg, client)
+        if (!(leg.done === null && startRun(leg, slot.leg, client, null, deps.heads)))
           leg.hist.seek(leg.hist.length - 1)
       }
       draw()
@@ -226,14 +212,13 @@ export function createTransport(deps: {
     // RESOLVED TO — `play` sets the flag ON that `LegState` (`LegState.playing`), which is what makes a
     // second click a stop rather than a second run.
     //
-    // PLAYBACK STAYS WITH THE LEG, NOT THE PANE. A play head is a property of a history, and a pane
-    // looking away is not the user un-pressing play; more concretely, two slots may be bound to the same
-    // leg, so stopping playback on rebind would let one pane's selector silently stop the other pane's
-    // playback. An unwatched leg plays on only as far as its worker records under its cap, at which the player stops
-    // it. See `PaneSlot.rebind` for the same decision stated where the rebind happens.
+    // PLAYBACK STAYS WITH THE LEG, NOT THE PANE. A play head is a property of a history, and a view closed or
+    // switched is not the user un-pressing play; more concretely, two views may show the same leg, so stopping
+    // playback with one would silently stop the other's. An unwatched leg plays on only as far as its worker records
+    // under its cap, at which the player stops it.
     play: () => {
       const leg = taken(slot)
-      endRun(leg, slot.binding.leg, sessions.entryOf(slot.binding.session).client)
+      endRun(leg, slot.leg, session.client)
       play(leg)
     },
     // **A REWIND ONLY WHERE A SEEK CANNOT REACH STEP 0 AND THE WORKER CAN ANSWER ONE** (hidden-recording spec §6). The
@@ -244,14 +229,14 @@ export function createTransport(deps: {
     // from 0.
     restart: () => {
       const leg = taken(slot)
-      const { client } = sessions.entryOf(slot.binding.session)
+      const { client } = session
       // **NOT ON A HELD RING** (`ClifHold` / `AsmHold`), nor `extend` or a frontier `▶` there: its frames are of a
       // recording a switch replaced.
       if (leg.hist.evicted && leg.gen === client.gen && !isLegHeld(leg)) {
         rewindLeg(leg)
-        client.rewind(slot.binding.leg, leg.epoch)
+        client.rewind(slot.leg, leg.epoch)
       } else {
-        endRun(leg, slot.binding.leg, client)
+        endRun(leg, slot.leg, client)
         leg.hist.toStart()
       }
       draw()
@@ -259,49 +244,12 @@ export function createTransport(deps: {
     extend: () => {
       const leg = taken(slot)
       // NOT ON A HELD RING, as `restart` says.
-      if (!isLegHeld(leg)) sessions.entryOf(slot.binding.session).client.extend(slot.binding.leg, leg.epoch)
-    },
-    // THE SELECTOR'S PICK, ON THE SESSION AXIS. `PaneSlot.rebind` writes the session and nothing else —
-    // the leg is fixed by `K` and has no writer anywhere in the app, which is what keeps `Binding<K>`'s
-    // type property (see `PaneSlot`'s doc). `draw()` immediately afterwards because a rebind changes
-    // what this pane shows and what the status line narrates, and neither has another path to the DOM. The
-    // title-selector reads the pair in force only once a repaint hands it over (`ViewHeader.setBindings`).
-    //
-    // **A CROSS-KIND PICK IS ACTED ON IN `pane-host.ts`, NOT HERE.** Following a kind change means
-    // replacing the pane's whole entry — a different `PaneSlot`, a different pane class and its host — which
-    // needs the layout tree, and this file has none.
-    // `pane-host.ts`'s `paneEvents` wraps this handler, compares the picked kind against the slot's, and
-    // delegates ONLY a same-kind pick here; a cross-kind pick changes the leaf's kind and rebuilds the
-    // entry through `applyLayout`. So the pair reaching this line always names this slot's own kind, and
-    // the session half is all there is left to take.
-    //
-    // **SO THE COMPARISON BELOW IS AN ASSERTION, NOT AN ANSWER.** A silent refusal would be an answer —
-    // the wrong one, since the app has a real one — where a throw says this layer does not answer the
-    // question, which is exactly the true statement. Without the comparison, the line would PROJECT any
-    // cross-kind pick onto this slot's kind for any caller that wired a pane straight to these handlers
-    // (`new LambdaPane(host, transport.events(slot))` typechecks). `PaneSlot.render` pushes `reg.pairs()` to EVERY
-    // pane, so a TM pane's selector lists the λ pair too, and taking the session half of that pick on a TM slot
-    // would answer a pick of λ by staying on TM. One `if` keeps the invariant machine-checked rather than
-    // comment-checked.
-    //
-    // IT THROWS RATHER THAN DECLINING: a silent repair would absorb a caller's defect as normal operation, and this
-    // class of mistake is a wiring bug in a caller rather than a state a user can reach. Unreachable from the app —
-    // `pane-host.ts`'s wrapper is the only production caller of this handler and it never delegates a
-    // cross-kind pick here — so this costs one comparison per pick and nothing else.
-    // `tests/node/sessions.test.ts` pins both arms.
-    rebind: (binding: ViewBinding) => {
-      if (binding.kind !== slot.kind) {
-        throw new Error(
-          `a ${slot.kind} slot cannot take a ${binding.kind} pick: a kind change replaces the pane (pane-host.ts)`,
-        )
-      }
-      slot.rebind(binding.session)
-      draw()
+      if (!isLegHeld(leg)) session.client.extend(slot.leg, leg.epoch)
     },
     ...linkedRowClick(slot),
     // OMITTED ENTIRELY ON THE TM LEG, mirroring `linkedRowClick` above — `PaneEvents.linkLambda` is
     // optional under `exactOptionalPropertyTypes`, and the TM pane has no λ term to click.
-    ...(slot.binding.leg === 'lambda'
+    ...(slot.leg === 'lambda'
       ? {
           linkLambda: (node: number) => {
             const wiring = linkWiring()

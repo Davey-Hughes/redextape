@@ -21,12 +21,12 @@ const HEADING_CASE = { instrument: 'uppercase', paper: 'none', terminal: 'none' 
 const TOGGLES = { source: 'source', lambda: 'λ', tm: 'TM', rxm: 'rxm', clif: 'clif', asm: 'asm', llvm: 'llvm' } as const
 const TITLES = {
   source: 'source',
-  'lambda-0': 'λ · program',
-  'tm-0': 'TM · program',
-  'rxm-0': 'rxm · program',
-  'clif-0': 'clif · program',
-  'asm-0': 'asm · program',
-  'llvm-0': 'llvm · program',
+  'lambda-0': 'λ',
+  'tm-0': 'TM',
+  'rxm-0': 'rxm',
+  'clif-0': 'clif',
+  'asm-0': 'asm',
+  'llvm-0': 'llvm',
 } as const
 
 /** The element holding the view `leaf`'s title text: a picker's `.view-title-text`, or the source view's plain title. */

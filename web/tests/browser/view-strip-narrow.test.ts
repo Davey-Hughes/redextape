@@ -228,18 +228,12 @@ describe('a view header’s layout stays fixed as its step text grows', () => {
     pane.className = 'pane'
     pane.style.position = 'fixed'
     pane.style.inset = '0 auto auto 0'
-    const header = viewHeader(() => {})
-    header.setBindings(
-      [
-        { kind: 'rxm', id: 'main', label: 'program' },
-        { kind: 'lambda', id: 'main', label: 'program' },
-      ],
-      { kind: 'rxm', session: 'main' },
-    )
+    const header = viewHeader('rxm', () => {})
     const menu = viewMenu(header.actions, {
       close: () => {},
       split: () => {},
-      choices: () => ({ options: [], sourceAvailable: false, current: null }),
+      kind: 'rxm',
+      choices: () => ({ sourceAvailable: false }),
     })
     menu.setLayout(true, true)
     const controls = stepControls({

@@ -26,22 +26,12 @@ import {
 import type { ProgramResult } from './readout'
 import type { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
-import type { SessionId } from './session-client'
-import {
-  clearLegHold,
-  isLegHeld,
-  type LegState,
-  type PaneView,
-  resetLegs,
-  type SessionEntry,
-  type SessionRegistry,
-  startRun,
-} from './sessions'
+import { clearLegHold, isLegHeld, type LegState, type PaneView, resetLegs, type Session, startRun } from './sessions'
 import type { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
 
 /**
- * Views `draw()` seeds from their session, and removes, when it next draws them on the page: those a compile reached
+ * Views `draw()` seeds from the session, and removes, when it next draws them on the page: those a compile reached
  * while they were off the page, which `storeAndSetProgram` adds, and every CLIF view when a CLIF listing lands. Over
  * every program leg's views, so a view is put in without a cast and seeded because it is in the set, whatever its leg.
  */
@@ -81,10 +71,6 @@ function fullCapEnd<K extends Leg>(
  * this factory is called, unlike the `let`s `link-wiring.ts` and `draw.ts` themselves close over
  * earlier in construction.
  *
- * `panes: PaneCollection`: `setProgram`, reached through `setLegProgram` below, which retains what it
- * pushes, is PER-SESSION: it belongs to the session whose worker sent the reply, routed through
- * `panes.ofSession(leg, session)`.
- *
  * **THE PROGRAM'S RESULT IS STORED, NOT RENDERED HERE** (Plan 7 part 2 spec §9): `setProgram` hands it to
  * `main.ts`, and `draw()` renders it into the strip with the frame's other facts, so a frame with no reply
  * behind it, a switch of the readout among them, draws it again.
@@ -98,7 +84,7 @@ function fullCapEnd<K extends Leg>(
  * Section citations here are the 5d-i design's unless they name another.
  */
 export function createReplies(deps: {
-  sessions: SessionRegistry
+  session: Session
   results: HTMLElement
   view: () => EditorView
   panes: PaneCollection
@@ -139,29 +125,28 @@ export function createReplies(deps: {
     wanted?: () => boolean
   }
   /**
-   * The page's LLVM IR (`llvm-ir.ts`'s `LlvmIr`), by session: each `compiled`'s generation and whether its rxm leg can
-   * run, or 0 for a program that no longer compiles, where each worker's `pkg-llvm` load stands, and each `llvm`
-   * answer, which every llvm view of the session is told, or the module it holds until one comes. Optional, for
-   * `clif`'s reason.
+   * The program's LLVM IR (`llvm-ir.ts`'s `LlvmIr`): each `compiled`'s generation and whether its rxm leg can run, or 0
+   * for a program that no longer compiles, where the worker's `pkg-llvm` load stands, and each `llvm` answer, which
+   * every llvm view is told, or the module it holds until one comes. Optional, for `clif`'s reason.
    */
   llvm?: {
-    compiled(session: SessionId, gen: number, rxmRuns: boolean): void
-    loaded(session: SessionId, state: 'loading' | 'ready' | 'failed'): void
-    answered(session: SessionId, reply: Extract<RunReply, { kind: 'llvm' }>): void
-    shown(session: SessionId): LlvmShown
+    compiled(gen: number, rxmRuns: boolean): void
+    loaded(state: 'loading' | 'ready' | 'failed'): void
+    answered(reply: Extract<RunReply, { kind: 'llvm' }>): void
+    shown(): LlvmShown
   }
   /**
-   * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
-   * oldest step a leg of that session keeps or belongs to a run, and a `⏭` that waited on a hold as it starts: the
+   * The program's head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
+   * oldest step a leg keeps or belongs to a run, and a `⏭` that waited on a hold as it starts: the
    * worker forgets the λ checkpoints below that step and paces a run to the head, and a background tab paints no frame
    * for the draw's report. Optional, for `clif`'s reason.
    */
-  heads?: { readonly session: SessionId; now(read: () => readonly HeadOf[]): void }
+  heads?: { now(read: () => readonly HeadOf[]): void }
 }): {
-  onReply(session: SessionId, reply: RunReply): void
+  onReply(reply: RunReply): void
 } {
   const {
-    sessions,
+    session,
     results,
     view,
     panes,
@@ -178,34 +163,32 @@ export function createReplies(deps: {
   } = deps
 
   /**
-   * Tell every llvm view of `session` on the page what the store now shows for it, or nothing; one off the page goes in
-   * `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
+   * Tell every llvm view on the page what the store now shows, or nothing; one off the page goes in `unseen`, and
+   * `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
    */
-  const tellLlvm = (session: SessionId): void => {
+  const tellLlvm = (): void => {
     if (llvm === undefined) return
-    const answer = llvm.shown(session)
-    for (const p of panes.ofSession('llvm', session)) {
+    const answer = llvm.shown()
+    for (const p of panes.of('llvm')) {
       if (p.host.isConnected) (p.pane as LlvmPane).setAnswer(answer)
       else unseen.add(p.pane)
     }
   }
 
   /**
-   * Store `compiled` as `session`'s `leg` program and hand `tell` every `leg` view bound to it that is on the page;
-   * one off it goes in `unseen` instead, and `draw()` seeds it from the entry when it is shown. **THE STORE AND THE
-   * FAN-OUT ARE ONE CALL** because `draw()` seeds a view shown later from the entry, so an entry written apart from
+   * Store `compiled` as the `leg` program and hand `tell` every `leg` view on the page; one off it goes in `unseen`
+   * instead, and `draw()` seeds it from the session when it is shown. **THE STORE AND THE FAN-OUT ARE ONE CALL** because `draw()` seeds a view shown later from the session, so a program stored apart from
    * the fan-out could seed it with a program the views on the page were never told. **`tell` IS ALL A VIEW ON THE
    * PAGE HEARS, ITS PROGRAM INCLUDED**, in this one pass over the views rather than a second: this call tells no view
    * `compiled`, so each caller's `tell` pushes it, or adds the view to `unseen` for `draw()`'s seed to push.
    */
   const storeAndSetProgram = <K extends keyof LegProgram>(
-    session: SessionId,
     leg: K,
     compiled: LegProgram[K] | null,
     tell: (pane: PaneView<LegFrame[K]>) => void,
   ): void => {
-    sessions.entryOf(session).programs[leg] = compiled
-    for (const p of panes.ofSession(leg, session)) {
+    session.programs[leg] = compiled
+    for (const p of panes.of(leg)) {
       // **A VIEW OFF THE PAGE IS NOT TOLD NOW** (Plan 7 part 4 spec §5.5): the session keeps what it was told,
       // above, and `draw()` seeds the view from it when its tab is next shown. Building a hidden view's δ table
       // on every compile is the cost this skips.
@@ -213,48 +196,41 @@ export function createReplies(deps: {
         unseen.add(p.pane)
         continue
       }
-      // A VIEW OF A LEG'S OWN KIND, WHOSE FRAMES ARE THAT LEG'S: `ofSession` finds views by kind, and `LegOf` of a leg
+      // A VIEW OF A LEG'S OWN KIND, WHOSE FRAMES ARE THAT LEG'S: `of` finds views by kind, and `LegOf` of a leg
       // is the leg, which `tsc` cannot follow through a generic `K`.
       tell(p.pane as PaneView<LegFrame[K]>)
     }
   }
 
   /**
-   * What a view on the page hears when a compile gives or clears its session's program: `seedTm` and `seedRxm` tell
+   * What a view on the page hears when a compile gives or clears the program: `seedTm` and `seedRxm` tell
    * the machine views, and a CLIF view takes its listing.
    */
   const TELL: {
-    readonly [K in keyof LegProgram]: (
-      session: SessionId,
-      compiled: LegProgram[K] | null,
-    ) => (pane: PaneView<LegFrame[K]>) => void
+    readonly [K in keyof LegProgram]: (compiled: LegProgram[K] | null) => (pane: PaneView<LegFrame[K]>) => void
   } = {
-    rxm: (_session, compiled) => (pane) => seedRxm(pane as RxmPane, compiled),
-    tm: (_session, compiled) => (pane) => seedTm(pane as TmPane, compiled),
+    rxm: (compiled) => (pane) => seedRxm(pane as RxmPane, compiled),
+    tm: (compiled) => (pane) => seedTm(pane as TmPane, compiled),
     // `null` FROM A COMPILE, WHICH CARRIES NO CLIF: a `clif-listing` leaves its views to `draw()`'s seed.
-    clif: (_session, compiled) => (pane) => (pane as ClifPane).setProgram(compiled),
-    asm: (_session, compiled) => (pane) => (pane as AsmPane).setProgram(compiled),
+    clif: (compiled) => (pane) => (pane as ClifPane).setProgram(compiled),
+    asm: (compiled) => (pane) => (pane as AsmPane).setProgram(compiled),
   }
 
-  /** Store `session`'s `leg` program and tell its views on the page, as `TELL` says: a compile's, or `null`. */
-  const setLegProgram = <K extends keyof LegProgram>(
-    session: SessionId,
-    leg: K,
-    compiled: LegProgram[K] | null,
-  ): void => storeAndSetProgram(session, leg, compiled, TELL[leg](session, compiled))
+  /** Store the `leg` program and tell its views on the page, as `TELL` says: a compile's, or `null`. */
+  const setLegProgram = <K extends keyof LegProgram>(leg: K, compiled: LegProgram[K] | null): void =>
+    storeAndSetProgram(leg, compiled, TELL[leg](compiled))
 
   /** `TELL`'s keys, so every leg `LegProgram` names; the cast restates them, for `LEGS`' reason (`legs.ts`). */
   const PROGRAM_LEGS = Object.keys(TELL) as (keyof LegProgram)[]
 
   /** `setLegProgram` for every program leg, each given its program from `programs`, or `null` for none, skipping `skip`. */
   const setLegPrograms = (
-    session: SessionId,
     programs: { readonly [K in keyof LegProgram]: LegProgram[K] | null } | null,
     skip?: ReadonlySet<keyof LegProgram>,
   ): void => {
     PROGRAM_LEGS.forEach(<K extends keyof LegProgram>(leg: K) => {
       if (skip?.has(leg)) return
-      setLegProgram(session, leg, programs === null ? null : programs[leg])
+      setLegProgram(leg, programs === null ? null : programs[leg])
     })
   }
 
@@ -264,7 +240,7 @@ export function createReplies(deps: {
    * once per `RECORD_CHUNK` while any leg records. It comes far more often than a display paints, and a `draw()`
    * per reply is a full, synchronous redraw the browser cannot skip, even behind a hidden tab.
    *
-   * `drawPending` IS SHARED ACROSS EVERY ARM AND EVERY SESSION, not kept per arm or per session: `draw()` repaints the
+   * `drawPending` IS SHARED ACROSS EVERY ARM, not kept per arm: `draw()` repaints the
    * whole app from live state, whichever reply asked for it, so one pending frame already covers every reply that
    * lands before it fires — the same way one `draw()` call always has. Each reply applies its own state at once;
    * only the paint waits.
@@ -300,13 +276,13 @@ export function createReplies(deps: {
     drawPending = false
     draw()
   }
-  /** `session`'s heads posted at once, when it is the program's (`heads`). */
-  const reportHeads = (session: SessionId): void => {
-    if (session === heads?.session) heads.now(() => headsOf(sessions.entryOf(session).legs))
+  /** The program's heads posted at once (`heads`). */
+  const reportHeads = (): void => {
+    heads?.now(() => headsOf(session.legs))
   }
 
   /**
-   * One `frames` chunk applied to its session's leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`, the
+   * One `frames` chunk applied to its leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`, the
    * newest replaced by its `endFrame` when it has one or else at a full cap's end by `AT_A_FULL_CAP`'s frame, its end
    * and generation set, and a draw asked for as `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE LEG'S IS
    * DROPPED WHOLE**: it is from a recording a rewind replaced, posted before the worker took the rewind, and the page
@@ -316,10 +292,10 @@ export function createReplies(deps: {
    * included, and a chunk that moves the ring's oldest step report the program's heads at once (`heads`): the worker
    * paces a run to the head the page last reported (spec §5.1).
    */
-  const pushFrames = <K extends Leg>(session: SessionId, reply: FramesReply<K>): void => {
-    const leg = sessions.legOf({ session, leg: reply.leg })
+  const pushFrames = <K extends Leg>(reply: FramesReply<K>): void => {
+    const leg = session.legs[reply.leg]
     if (reply.epoch !== leg.epoch) return
-    if (isLegHeld(leg) && !takeHeld(session, reply.leg, reply.gen, reply.epoch)) return
+    if (isLegHeld(leg) && !takeHeld(reply.leg, reply.gen, reply.epoch)) return
     leg.gen = reply.gen
     const bytes = LEG_FRAME_BYTES[reply.leg]
     const oldest = leg.hist.oldestStep
@@ -332,31 +308,31 @@ export function createReplies(deps: {
       leg.running = false
       leg.hist.follow(false)
     }
-    if (ran || leg.hist.oldestStep !== oldest) reportHeads(session)
+    if (ran || leg.hist.oldestStep !== oldest) reportHeads()
     if (reply.done === null) scheduleDraw()
     else flushDraw()
   }
 
   /**
-   * `compiled` as `session`'s CLIF program, which sets the leg's status, as `compiled` sets every leg's: a run that
+   * `compiled` as the CLIF program, which sets the leg's status, as `compiled` sets every leg's: a run that
    * carried no listing left the leg unavailable, which would hold every step control of a view shown since off, and a
    * program with no CLIF gives the leg its reason. **EVERY CLIF VIEW IS LEFT TO `draw()`'S SEED, NOT TOLD HERE**: a
    * listing lands without a compile, so a pin can stand when it does, and the seed gives the pin back after the view's
    * render, as for a view shown after compiles it missed. Told here, the view's `setProgram` would drop the pin's marks
    * with nothing to restore them.
    */
-  const showClif = (session: SessionId, compiled: ClifCompiled): void => {
-    sessions.legOf({ session, leg: 'clif' }).status =
+  const showClif = (compiled: ClifCompiled): void => {
+    session.legs.clif.status =
       'listing' in compiled ? { available: true, reason: '' } : { available: false, reason: compiled.error }
-    storeAndSetProgram(session, 'clif', compiled, (pane) => unseen.add(pane))
+    storeAndSetProgram('clif', compiled, (pane) => unseen.add(pane))
   }
 
-  const showAsm = (session: SessionId, compiled: AsmCompiled): void => {
-    sessions.legOf({ session, leg: 'asm' }).status =
+  const showAsm = (compiled: AsmCompiled): void => {
+    session.legs.asm.status =
       compiled.kind === 'listing'
         ? { available: compiled.executable, reason: '' }
         : { available: false, reason: compiled.error }
-    storeAndSetProgram(session, 'asm', compiled, (pane) => unseen.add(pane))
+    storeAndSetProgram('asm', compiled, (pane) => unseen.add(pane))
   }
 
   const dropHeld = (leg: LegState<unknown>): void => {
@@ -381,7 +357,6 @@ export function createReplies(deps: {
   }
 
   const popHeld = <K extends 'clif' | 'asm', C>(
-    session: SessionId,
     legKey: K,
     gen: number,
     epoch: number,
@@ -391,75 +366,53 @@ export function createReplies(deps: {
   ): boolean => {
     const landing = hold?.landing
     if (landing === undefined || landing.gen !== gen || landing.epoch !== epoch) return false
-    const leg = sessions.legOf({ session, leg: legKey })
+    const leg = session.legs[legKey]
     if (leg.gen !== gen) leg.playing = false
     leg.hist.clear()
     leg.done = null
     clear()
     show(landing.compiled)
-    if (leg.runAfterHold) startRun(leg, legKey, sessions.entryOf(session).client, null, () => reportHeads(session), gen)
+    if (leg.runAfterHold) startRun(leg, legKey, session.client, null, reportHeads, gen)
     delete leg.runAfterHold
     return true
   }
 
   /**
-   * The first chunk of `epoch` on `session`'s held CLIF or asm leg: empty the replaced recording, show the
+   * The first chunk of `epoch` on the held CLIF or asm leg: empty the replaced recording, show the
    * landing listing/program atomically, and run a queued `⏭` (`runAfterHold`) if any.
    */
-  const takeHeld = (session: SessionId, legKey: Leg, gen: number, epoch: number): boolean => {
+  const takeHeld = (legKey: Leg, gen: number, epoch: number): boolean => {
     if (legKey === 'clif') {
-      const leg = sessions.legOf({ session, leg: 'clif' })
-      return popHeld(
-        session,
-        'clif',
-        gen,
-        epoch,
-        leg.clifHold,
-        () => delete leg.clifHold,
-        (c) => showClif(session, c),
-      )
+      const leg = session.legs.clif
+      return popHeld('clif', gen, epoch, leg.clifHold, () => delete leg.clifHold, showClif)
     }
     if (legKey === 'asm') {
-      const leg = sessions.legOf({ session, leg: 'asm' })
-      return popHeld(
-        session,
-        'asm',
-        gen,
-        epoch,
-        leg.asmHold,
-        () => delete leg.asmHold,
-        (c) => showAsm(session, c),
-      )
+      const leg = session.legs.asm
+      return popHeld('asm', gen, epoch, leg.asmHold, () => delete leg.asmHold, showAsm)
     }
     return false
   }
 
   /** `leg`'s step-0 frame from a build reply into its emptied ring, sized as `pushFrames` sizes a chunk's. */
-  const seedFirst = <K extends Leg>(session: SessionId, leg: K, first: LegFrame[K] | null, gen: number): void => {
+  const seedFirst = <K extends Leg>(leg: K, first: LegFrame[K] | null, gen: number): void => {
     if (first === null) return
-    const state = sessions.legOf({ session, leg })
+    const state = session.legs[leg]
     state.gen = gen
     state.hist.push(first, LEG_FRAME_BYTES[leg](first))
   }
 
   /**
-   * One session's replies, applied to that session's legs.
+   * The program's replies, applied to its legs.
    *
-   * THE SESSION IS A PARAMETER, NOT A CLOSED-OVER CONST, even though exactly one exists. A reply
-   * belongs to the session whose worker sent it and to nothing else — §3.2's "the port is the id" is
-   * precisely the claim that this pairing is established at the port and cannot be recovered from the
-   * message. Resolving it here keeps this function from quietly being *the source session's* reply
-   * handler under a name that says otherwise.
-   *
-   * `index`/`linkable`/`link` ARE NOT PER SESSION EITHER, and live behind `linkWiring` — see
+   * `index`/`linkable`/`link` live behind `linkWiring` — see
    * `LinkWiring`'s own doc (`link-wiring.ts`) for why the three live in one module. The `results`/`view`
    * writes below are closed over directly: they are the app's one results pane and one editor.
    */
-  const onReply = (session: SessionId, reply: RunReply): void => {
-    const { legs } = sessions.entryOf(session)
+  const onReply = (reply: RunReply): void => {
+    const { legs } = session
     switch (reply.kind) {
       case 'lambda-tree':
-        trees.store(session, reply.gen, reply.tree)
+        trees.store(reply.gen, reply.tree)
         draw()
         return
       case 'no-session':
@@ -469,10 +422,10 @@ export function createReplies(deps: {
         // under source that does not compile is the worst of both answers.
         resetLegs(legs, {}, 'not compiled')
         // NOTHING TO SHOW, AND THE SESSION IS LEFT HOLDING NOTHING EITHER — one call, so a view shown
-        // later, which `draw()` seeds from the entry, reads what the views on the page were just told.
-        setLegPrograms(session, null)
-        llvm?.compiled(session, 0, false)
-        tellLlvm(session)
+        // later, which `draw()` seeds from the session, reads what the views on the page were just told.
+        setLegPrograms(null)
+        llvm?.compiled(0, false)
+        tellLlvm()
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         // `draw()` calls `drawLink()` itself, after its render loop and before its readout pass.
@@ -484,7 +437,7 @@ export function createReplies(deps: {
         return
       case 'compiled': {
         const hold = recompileHoldLegs(
-          sessions.entryOf(session),
+          session,
           reply.statuses,
           asm?.target(),
           asm?.wanted === undefined || asm.wanted(),
@@ -493,19 +446,18 @@ export function createReplies(deps: {
         // TM AND RXM ALONE: compile runs their machines, and the reset left λ's and clif's `null`.
         for (const leg of ['tm', 'rxm'] as const) {
           const l = legs[leg]
-          if (l === undefined) continue
           l.total = reply.statuses[leg].total_steps
           l.totalCapped = reply.capped[leg]
         }
         // THE NEW PROGRAM'S STEP 0 GOES IN WITH THE RESET, before the one `draw()` below, so every view goes from the
         // old program's picture to the new one's in one frame: drawn from the emptied rings, it would be blank first.
-        for (const leg of LEGS) seedFirst(session, leg, reply.first[leg], reply.gen)
-        if (reply.lambdaTree !== null) trees.seed(session, reply.gen, reply.lambdaTree)
+        for (const leg of LEGS) seedFirst(leg, reply.first[leg], reply.gen)
+        if (reply.lambdaTree !== null) trees.seed(reply.gen, reply.lambdaTree)
         // THE ONE REPLY THAT CARRIES A MACHINE, RETAINED AS IT IS FANNED OUT.
-        setLegPrograms(session, reply.programs, hold)
+        setLegPrograms(reply.programs, hold)
         // THE OLD PROGRAM'S MODULE IS HELD, UNMARKED, if the new program's rxm leg can run, for whose module it waits.
-        llvm?.compiled(session, reply.gen, reply.statuses.rxm.available)
-        tellLlvm(session)
+        llvm?.compiled(reply.gen, reply.statuses.rxm.available)
+        tellLlvm()
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration on
         // `docChanged`, which covers the ordinary typing path — but an encoding chosen in a TM view (`main.ts`'s
@@ -522,25 +474,21 @@ export function createReplies(deps: {
         asm?.settled()
         return
       }
-      // RESOLVED THROUGH `legOf`, NOT READ OFF `legs` DIRECTLY, because a session's legs are optional and a reply
-      // naming a leg its session does not have is a wiring bug rather than a state to render. `legOf`'s throw is the
-      // one policy for that whole class — see its doc — and reusing it here is what keeps this file from inventing a
-      // second answer (a silent drop) for the same question.
       case 'frames':
-        pushFrames(session, reply)
+        pushFrames(reply)
         return
       case 'result': {
         results.dataset.state = 'idle'
         // During a CLIF/asm switch hold, a concurrent `result` of that generation preserves the held leg's
         // readout part until the new stepper finishes or aborts.
-        const clifPartHold = sessions.legOf({ session, leg: 'clif' }).clifHold?.part
-        const asmPartHold = sessions.legOf({ session, leg: 'asm' }).asmHold?.part
+        const clifPartHold = legs.clif.clifHold?.part
+        const asmPartHold = legs.asm.asmHold?.part
         const kept = {
           ...reply.legs,
           ...(clifPartHold !== undefined && clifPartHold.gen === reply.gen ? { clif: clifPartHold.clif } : {}),
           ...(asmPartHold !== undefined && asmPartHold.gen === reply.gen ? { asm: asmPartHold.asm } : {}),
         }
-        const rxmCompiled = sessions.legOf({ session, leg: 'rxm' }).total
+        const rxmCompiled = legs.rxm.total
         setProgram({ kind: 'result', gen: reply.gen, legs: kept, pinned: reply.pinned, rxmCompiled })
         draw()
         return
@@ -564,9 +512,9 @@ export function createReplies(deps: {
         // compiled" means, since a `compile()` that threw never produced one.
         resetLegs(legs, {}, 'not compiled')
         // NOTHING TO SHOW AND NOTHING RETAINED, same as the `no-session` arm above.
-        setLegPrograms(session, null)
-        llvm?.compiled(session, 0, false)
-        tellLlvm(session)
+        setLegPrograms(null)
+        llvm?.compiled(0, false)
+        tellLlvm()
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
         setProgram({ kind: 'error', error: new Error(reply.message) })
@@ -578,19 +526,19 @@ export function createReplies(deps: {
         draw()
         return
       case 'llvm-load':
-        llvm?.loaded(session, reply.state)
+        llvm?.loaded(reply.state)
         draw()
         return
       // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it), so an answer is the program's as it now stands.
       case 'llvm':
-        llvm?.answered(session, reply)
-        tellLlvm(session)
+        llvm?.answered(reply)
+        tellLlvm()
         draw()
         return
       // ANOTHER GENERATION'S NEVER GETS HERE (`SessionClient` drops it). ONE OF ANOTHER EPOCH IS DROPPED: it answers a
       // request a newer one replaced, and the page emptied the leg, or held it, for the newer one as it posted it.
       case 'clif-listing': {
-        const leg = sessions.legOf({ session, leg: 'clif' })
+        const leg = legs.clif
         if (reply.epoch !== leg.epoch) return
         const compiled: ClifCompiled =
           reply.listing === null ? { error: reply.error } : { listing: reply.listing, level: reply.level }
@@ -602,7 +550,7 @@ export function createReplies(deps: {
           return
         }
         if (leg.clifHold !== undefined) dropHeld(leg)
-        showClif(session, compiled)
+        showClif(compiled)
         // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a
         // `[continue]` or a rewind began is followed by no `result` to say so: the readout would keep its rows beside
         // the view's reason.
@@ -615,21 +563,21 @@ export function createReplies(deps: {
       }
       case 'asm-load': {
         asm?.loaded(reply.target, reply.state, reply.error ?? null)
-        const leg = sessions.legOf({ session, leg: 'asm' })
+        const leg = legs.asm
         const forActiveTarget = asm === undefined || asm.target() === reply.target
         if (reply.state === 'failed' && forActiveTarget) {
           // Drop any held recording or stale program for the active target so the Retry notice replaces them
           // and the readout drops stale asm results.
-          if (leg.asmHold !== undefined || sessions.entryOf(session).programs.asm !== null) {
+          if (leg.asmHold !== undefined || session.programs.asm !== null) {
             dropHeld(leg)
             stepperDropped(leg)
             if (leg.status.available) leg.status = { available: false, reason: '' }
-            setLegProgram(session, 'asm', null)
+            setLegProgram('asm', null)
           }
           asm?.absent()
         }
         if (forActiveTarget) {
-          for (const p of panes.ofSession('asm', session)) {
+          for (const p of panes.of('asm')) {
             if (!p.host.isConnected) unseen.add(p.pane)
             else (p.pane as AsmPane).setLoad(reply.state, reply.error ?? null)
           }
@@ -638,7 +586,7 @@ export function createReplies(deps: {
         return
       }
       case 'asm-listing': {
-        const leg = sessions.legOf({ session, leg: 'asm' })
+        const leg = legs.asm
         if (reply.epoch !== leg.epoch) return
         const compiled: AsmCompiled =
           reply.listing === null
@@ -649,7 +597,7 @@ export function createReplies(deps: {
           return
         }
         if (leg.asmHold !== undefined || !reply.executable) dropHeld(leg)
-        showAsm(session, compiled)
+        showAsm(compiled)
         if (!reply.executable) {
           stepperDropped(leg)
           asm?.absent()
@@ -665,28 +613,22 @@ export function createReplies(deps: {
 }
 
 function recompileHoldLegs(
-  entry: SessionEntry,
+  session: Session,
   statuses: Extract<RunReply, { kind: 'compiled' }>['statuses'],
   asmTarget: McTarget | undefined,
   asmWanted = true,
 ): Set<'clif' | 'asm'> {
   const hold = new Set<'clif' | 'asm'>()
-  const clifProg = entry.programs.clif
-  if (
-    entry.legs.clif !== undefined &&
-    statuses.clif.available &&
-    clifProg !== null &&
-    'listing' in clifProg &&
-    entry.legs.clif.hist.length > 0
-  ) {
+  const clifProg = session.programs.clif
+  if (statuses.clif.available && clifProg !== null && 'listing' in clifProg && session.legs.clif.hist.length > 0) {
     hold.add('clif')
   }
-  const asmProg = entry.programs.asm
-  if (entry.legs.asm !== undefined && asmProg !== null && asmProg.kind === 'listing') {
+  const asmProg = session.programs.asm
+  if (asmProg !== null && asmProg.kind === 'listing') {
     const holdExec =
       asmProg.executable &&
       statuses.asm.available &&
-      entry.legs.asm.hist.length > 0 &&
+      session.legs.asm.hist.length > 0 &&
       (asmTarget === undefined || asmTarget === asmProg.config.target)
     const holdArm64 =
       asmWanted &&

@@ -22,9 +22,9 @@ import {
 } from '../../src/protocol'
 import { type ProgramResult, programRows } from '../../src/readout'
 import { createReplies, type UnseenViews } from '../../src/replies'
-import { SessionClient, type SessionId } from '../../src/session-client'
-import type { ClifHold, LegState, SessionEntry, SessionLegs } from '../../src/sessions'
-import { holdAsmLeg, holdClifLeg, legControlState, PaneSlot, rewindLeg, SessionRegistry } from '../../src/sessions'
+import { SessionClient } from '../../src/session-client'
+import type { ClifHold, LegState, Session } from '../../src/sessions'
+import { holdAsmLeg, holdClifLeg, legControlState, PaneSlot, rewindLeg } from '../../src/sessions'
 import { LinkPositions } from '../../src/share-positions'
 import type {
   ClifListing,
@@ -41,7 +41,7 @@ import { FACT_95 } from './clif-frames'
 import { clock } from './frame-clock'
 import { legState } from './leg-fixture'
 import { frameOf } from './rxm-fixtures'
-import { fakeClient, fakePort, lambdaFrame } from './session-fixtures'
+import { fakeClient, fakePort, lambdaFrame, noRepaint } from './session-fixtures'
 import { ONE_RULE_PROGRAM, tmFrame } from './tm-machines'
 import { wireOf } from './tree-fixture'
 
@@ -50,16 +50,16 @@ import { wireOf } from './tree-fixture'
  * seeded from.
  *
  * Without this retention a TM pane built after the last `compiled` reply would have no route to a
- * program until the next compile: `pane-host.ts` constructs the pane and seeds it from what the entry
+ * program until the next compile: `pane-host.ts` constructs the pane and seeds it from what the session
  * retained. The browser tier asserts the visible half (`pane-picker.test.ts`,
  * `pane-kind-switch.test.ts`: a pane created from the split menu or a title menu paints tapes and
- * δ-rows). This file asserts the half that has no DOM in it — the entry holds what the panes were
+ * δ-rows). This file asserts the half that has no DOM in it — the session holds what the panes were
  * told, whether or not any pane was there to be told.
  *
  * **THE COLLECTION IS EMPTY, AND THAT IS THE POINT RATHER THAN A SHORTCUT.** The retention has to
  * survive a reply that reached no pane — that is the only situation it exists for, since a session
  * with a TM pane already open needs nothing retained to look right. A test that registered a pane
- * could not tell "the entry was written" from "the pane was pushed to".
+ * could not tell "the session was written" from "the pane was pushed to".
  *
  * **THE STAND-INS DIVIDE IN THREE.** `view` and `links` are REACHED by the arm under test — the
  * `compiled` arm dispatches two CodeMirror effects and installs a link index — so they record, and their
@@ -77,13 +77,9 @@ import { wireOf } from './tree-fixture'
  * panes already on screen.
  */
 
-const SOURCE: SessionId = 'source'
-
-/** A session with every leg and nothing compiled yet, exactly as `main.ts` registers the source one. */
-function sourceEntry(): SessionEntry {
+/** The program's session with every leg and nothing compiled yet, exactly as `main.ts` builds it. */
+function freshSession(): Session {
   return {
-    id: SOURCE,
-    label: 'source',
     client: fakeClient(),
     legs: {
       lambda: legState<LambdaState>(false, 1_000_000),
@@ -91,7 +87,7 @@ function sourceEntry(): SessionEntry {
       tm: legState<TmState>(false, 1_000_000),
       clif: legState<ClifState>(false, 1_000_000),
       asm: legState<AsmState>(false, 1_000_000),
-    } satisfies Required<SessionLegs>,
+    },
     programs: { rxm: null, tm: null, clif: null, asm: null },
   }
 }
@@ -120,14 +116,14 @@ const compiled = (tmProgram: TmProgram | null, tapeNames: string[]): Extract<Run
 })
 
 /**
- * The switch under test, over a registry holding `entry`, with no pane in the collection.
+ * The switch under test, over `entry`, with no pane in the collection.
  *
  * `frame` IS OVERRIDABLE, AND DEFAULTS TO A STAND-IN, a callback run straight. A recording chunk that does not end the
  * recording schedules its redraw on `frame`, and `createReplies`' own default, `requestAnimationFrame`, is not
  * defined in this tier: a `frames` reply sent here without a stand-in would throw.
  */
 function driver(
-  entry: SessionEntry,
+  entry: Session,
   opts: {
     frame?: (cb: () => void) => void
     trees?: LambdaTrees
@@ -142,8 +138,6 @@ function driver(
     results?: { readonly results: HTMLElement; readonly setProgram: (r: ProgramResult) => void }
   } = {},
 ) {
-  const reg = new SessionRegistry()
-  reg.add(entry)
   const dispatched: unknown[] = []
   const indexed: unknown[] = []
   let drawn = 0
@@ -151,8 +145,8 @@ function driver(
   const links = { setIndex: (i: unknown) => indexed.push(i) } as unknown as LinkWiring
   const replies = createReplies({
     setProgram: opts.results?.setProgram ?? (() => undefined),
-    trees: opts.trees ?? new LambdaTrees(() => ({ gen: 0, awaitingRun: false, tree: () => undefined })),
-    sessions: reg,
+    trees: opts.trees ?? new LambdaTrees({ gen: 0, awaitingRun: false, tree: () => undefined }),
+    session: entry,
     results: opts.results?.results ?? (undefined as unknown as HTMLElement),
     view: () => view,
     panes: opts.panes ?? new PaneCollection(),
@@ -168,7 +162,7 @@ function driver(
     ...(opts.llvm === undefined ? {} : { llvm: opts.llvm }),
     ...(opts.heads === undefined ? {} : { heads: opts.heads }),
   })
-  return { reg, replies, dispatched, indexed, drawn: () => drawn }
+  return { replies, dispatched, indexed, drawn: () => drawn }
 }
 
 describe('a session retains its last compiled machine', () => {
@@ -178,11 +172,11 @@ describe('a session retains its last compiled machine', () => {
    * label its tapes by index while every pane seeded from a reply labelled them properly.
    */
   it('holds the program and the tape names a `compiled` reply carried', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies, dispatched, indexed, drawn } = driver(entry)
 
     expect(entry.programs.tm).toBeNull()
-    replies.onReply(SOURCE, compiled(ONE_RULE_PROGRAM, ['TAPE', 'STACK']))
+    replies.onReply(compiled(ONE_RULE_PROGRAM, ['TAPE', 'STACK']))
 
     expect(entry.programs.tm?.program).toBe(ONE_RULE_PROGRAM)
     expect(entry.programs.tm?.tapeNames).toEqual(['TAPE', 'STACK'])
@@ -199,13 +193,13 @@ describe('a session retains its last compiled machine', () => {
    * hand a new pane the previous compile's δ-table over a `width` line with no machine behind it.
    */
   it('retains nothing when the reply carried no machine', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
 
-    replies.onReply(SOURCE, compiled(ONE_RULE_PROGRAM, ['TAPE']))
+    replies.onReply(compiled(ONE_RULE_PROGRAM, ['TAPE']))
     expect(entry.programs.tm).not.toBeNull()
 
-    replies.onReply(SOURCE, compiled(null, []))
+    replies.onReply(compiled(null, []))
 
     expect(entry.programs.tm).toBeNull()
   })
@@ -217,12 +211,12 @@ describe('a session retains its last compiled machine', () => {
    * name states the session no longer has.
    */
   it('holds the machine from the latest compile, not the first', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const second: TmProgram = { ...ONE_RULE_PROGRAM, states: [{ name: 'pc1', accept: true, rules: [], instr: null }] }
 
-    replies.onReply(SOURCE, compiled(ONE_RULE_PROGRAM, ['TAPE']))
-    replies.onReply(SOURCE, compiled(second, ['REG']))
+    replies.onReply(compiled(ONE_RULE_PROGRAM, ['TAPE']))
+    replies.onReply(compiled(second, ['REG']))
 
     expect(entry.programs.tm?.program).toBe(second)
     expect(entry.programs.tm?.tapeNames).toEqual(['REG'])
@@ -238,7 +232,7 @@ describe('a `clif-listing` reply with no listing', () => {
   const THREW: RunReply = { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' }
 
   it("tells the page the CLIF leg has no stepper, at the leg's epoch alone, and draws", () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     let absent = 0
     const clif = {
       loaded: () => undefined,
@@ -249,7 +243,7 @@ describe('a `clif-listing` reply with no listing', () => {
     }
     const { replies, drawn } = driver(entry, { clif })
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'clif-listing',
       gen: 1,
       epoch: 0,
@@ -258,18 +252,18 @@ describe('a `clif-listing` reply with no listing', () => {
       error: null,
     })
     expect(absent, 'a listing').toBe(0)
-    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: 1, listing: null, error: 'the stepper threw' })
+    replies.onReply({ kind: 'clif-listing', gen: 1, epoch: 1, listing: null, error: 'the stepper threw' })
     expect(absent, "another epoch's").toBe(0)
     expect(drawn()).toBe(1)
 
-    replies.onReply(SOURCE, THREW)
+    replies.onReply(THREW)
     expect(absent, "none, at the leg's epoch").toBe(1)
     expect(entry.legs.clif?.status).toEqual({ available: false, reason: 'the stepper threw' })
     expect(drawn()).toBe(2)
   })
 
   it("ends the CLIF leg's ⏭ run and its following", () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const leg = entry.legs.clif as LegState<ClifState>
     leg.running = true
@@ -277,14 +271,14 @@ describe('a `clif-listing` reply with no listing', () => {
     leg.hist.push(FACT_95, 1)
     leg.hist.push(FACT_95, 1)
 
-    replies.onReply(SOURCE, THREW)
+    replies.onReply(THREW)
     expect(leg.running, 'running').toBe(false)
     leg.hist.push(FACT_95, 1)
     expect(leg.hist.head, 'the head once a frame lands after it, the ring not following').toBe(1)
   })
 
   it("runs a link's next position once the CLIF leg's ⏭ run has thrown", () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const run = vi.fn()
     const positions = new LinkPositions({
@@ -295,7 +289,7 @@ describe('a `clif-listing` reply with no listing', () => {
       draw: () => undefined,
     })
     const hear = (reply: RunReply) => {
-      replies.onReply(SOURCE, reply)
+      replies.onReply(reply)
       positions.onReply(reply)
     }
     positions.hold(1, { lambda: 50 })
@@ -311,19 +305,19 @@ describe('a `clif-listing` reply with no listing', () => {
   })
 
   it("stops the CLIF leg's play", () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const leg = entry.legs.clif as LegState<ClifState>
     leg.hist.push(FACT_95, 1)
     leg.hist.push(FACT_95, 1)
     leg.playing = true
 
-    replies.onReply(SOURCE, THREW)
+    replies.onReply(THREW)
     expect(leg.playing).toBe(false)
   })
 
   it('stops the player waking for the CLIF leg after its next frame', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const leg = entry.legs.clif as LegState<ClifState>
     leg.hist.push(FACT_95, 1)
@@ -334,7 +328,7 @@ describe('a `clif-listing` reply with no listing', () => {
     c.run(0)
     expect(c.pending, 'precondition: the player schedules a frame for a leg it plays').toBe(1)
 
-    replies.onReply(SOURCE, THREW)
+    replies.onReply(THREW)
     c.run(16)
     expect(c.pending).toBe(0)
   })
@@ -345,7 +339,7 @@ describe('a `clif-listing` reply with no listing', () => {
    * play whatever the throw did.
    */
   it("plays none of a later listing's frames unprompted", () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const leg = entry.legs.clif as LegState<ClifState>
     leg.gen = 1
@@ -356,10 +350,10 @@ describe('a `clif-listing` reply with no listing', () => {
     player.toggle(leg)
     c.run(0)
 
-    replies.onReply(SOURCE, THREW)
+    replies.onReply(THREW)
     // A LISTING CHOSEN, AS `main.ts`'s `clifSync` POSTS ONE: the leg held, then the listing and its first chunks.
     holdClifLeg(leg, undefined)
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'clif-listing',
       gen: 1,
       epoch: leg.epoch,
@@ -368,7 +362,7 @@ describe('a `clif-listing` reply with no listing', () => {
       error: null,
     })
     for (let i = 0; i < 2; i++) {
-      replies.onReply(SOURCE, { kind: 'frames', leg: 'clif', gen: 1, epoch: leg.epoch, frames: [FACT_95], done: null })
+      replies.onReply({ kind: 'frames', leg: 'clif', gen: 1, epoch: leg.epoch, frames: [FACT_95], done: null })
     }
     expect(leg.hist.length, "precondition: the new listing's two frames").toBe(2)
     c.run(16)
@@ -389,18 +383,18 @@ describe('a CLIF leg held for a listing chosen', () => {
   const LEFT: ClifListing = { functions: [], rows: [] }
   const CHOSEN: ClifListing = { functions: [], rows: [] }
   /** The listing `entry` holds as its CLIF program, told by identity: the two above are equal in value. */
-  const shown = (entry: SessionEntry) => {
+  const shown = (entry: Session) => {
     const p = entry.programs.clif
     return p !== null && 'listing' in p ? p.listing : null
   }
 
   function held(part?: ClifHold['part']) {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const clif = legState<ClifState>(true, 1_000_000)
     for (let i = 0; i < 2; i++) clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
     clif.done = 'ended'
     clif.gen = 1
-    const withClif: SessionEntry = {
+    const withClif: Session = {
       ...entry,
       legs: { ...entry.legs, clif },
       programs: { ...entry.programs, clif: { listing: LEFT, level: 'as-built' } },
@@ -429,13 +423,13 @@ describe('a CLIF leg held for a listing chosen', () => {
     const { entry, clif } = held()
     let drawn = 0
     const { replies } = driver(entry, { onDraw: () => (drawn += 1) })
-    replies.onReply(SOURCE, listing(clif.epoch))
+    replies.onReply(listing(clif.epoch))
     expect(shown(entry), 'the listing the hold keeps, until the chunk').toBe(LEFT)
     expect(clif.hist.length, 'the frames the hold keeps').toBe(2)
     expect(clif.done, 'the end the hold keeps').toBe('ended')
     expect(drawn, 'no draw for the listing alone').toBe(0)
     clif.playing = true
-    replies.onReply(SOURCE, chunk(clif.epoch))
+    replies.onReply(chunk(clif.epoch))
     expect(shown(entry), 'the listing chosen, with its chunk').toBe(CHOSEN)
     expect(clif.hist.length, "the chunk's frame alone").toBe(1)
     expect(clif.clifHold).toBeUndefined()
@@ -452,8 +446,8 @@ describe('a CLIF leg held for a listing chosen', () => {
     const { entry, clif } = held()
     const { replies } = driver(entry)
     const end: ClifState = { ...FACT_95, next: null }
-    replies.onReply(SOURCE, listing(clif.epoch))
-    replies.onReply(SOURCE, { ...chunk(clif.epoch), done: 'ended', endFrame: end } as RunReply)
+    replies.onReply(listing(clif.epoch))
+    replies.onReply({ ...chunk(clif.epoch), done: 'ended', endFrame: end } as RunReply)
     expect({ length: clif.hist.length, newest: clif.hist.newestStep, done: clif.done }).toEqual({
       length: 1,
       newest: 0,
@@ -466,9 +460,9 @@ describe('a CLIF leg held for a listing chosen', () => {
   it('drops a first chunk no listing came for, and stays held', () => {
     const { entry, clif } = held()
     const { replies } = driver(entry)
-    replies.onReply(SOURCE, chunk(clif.epoch))
-    replies.onReply(SOURCE, listing(clif.epoch, 1))
-    replies.onReply(SOURCE, chunk(clif.epoch, 2))
+    replies.onReply(chunk(clif.epoch))
+    replies.onReply(listing(clif.epoch, 1))
+    replies.onReply(chunk(clif.epoch, 2))
     expect(shown(entry), 'the listing the hold keeps').toBe(LEFT)
     expect(clif.hist.length, 'the frames the hold keeps, none pushed').toBe(2)
     expect(clif.done).toBe('ended')
@@ -484,14 +478,14 @@ describe('a CLIF leg held for a listing chosen', () => {
   it("the hold's end posts a waiting ⏭'s run", () => {
     const { entry, clif } = held()
     const port = fakePort()
-    const client = new SessionClient(port, () => undefined)
+    const client = new SessionClient(port, () => undefined, noRepaint)
     answered(port, client)
     clif.runAfterHold = true
     const { replies } = driver({ ...entry, client })
-    replies.onReply(SOURCE, listing(clif.epoch))
+    replies.onReply(listing(clif.epoch))
     expect(port.sent, 'nothing before the first chunk').toEqual([])
-    replies.onReply(SOURCE, chunk(clif.epoch))
-    replies.onReply(SOURCE, chunk(clif.epoch))
+    replies.onReply(chunk(clif.epoch))
+    replies.onReply(chunk(clif.epoch))
     expect(port.sent).toEqual([{ kind: 'run', gen: 1, leg: 'clif', epoch: clif.epoch, to: null }])
     expect({ running: clif.running, after: clif.runAfterHold, head: clif.hist.head }).toEqual({
       running: true,
@@ -504,13 +498,13 @@ describe('a CLIF leg held for a listing chosen', () => {
   it("the hold's end during a compile drops a waiting ⏭'s run and posts nothing", () => {
     const { entry, clif } = held()
     const port = fakePort()
-    const client = new SessionClient(port, () => undefined)
+    const client = new SessionClient(port, () => undefined, noRepaint)
     answered(port, client)
     client.supersede()
     clif.runAfterHold = true
     const { replies } = driver({ ...entry, client })
-    replies.onReply(SOURCE, listing(clif.epoch))
-    replies.onReply(SOURCE, chunk(clif.epoch))
+    replies.onReply(listing(clif.epoch))
+    replies.onReply(chunk(clif.epoch))
     expect({ sent: port.sent, running: clif.running, after: clif.runAfterHold }).toEqual({
       sent: [],
       running: false,
@@ -523,7 +517,7 @@ describe('a CLIF leg held for a listing chosen', () => {
     const { entry, clif } = held()
     clif.runAfterHold = true
     const { replies } = driver(entry)
-    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: clif.epoch, listing: null, error: 'threw' })
+    replies.onReply({ kind: 'clif-listing', gen: 1, epoch: clif.epoch, listing: null, error: 'threw' })
     expect({ hold: clif.clifHold, after: clif.runAfterHold, length: clif.hist.length }).toEqual({
       hold: undefined,
       after: undefined,
@@ -535,12 +529,12 @@ describe('a CLIF leg held for a listing chosen', () => {
     for (const end of ['compiled', 'rewind'] as const) {
       const { entry, clif } = held()
       const { replies } = driver(entry)
-      replies.onReply(SOURCE, listing(clif.epoch))
+      replies.onReply(listing(clif.epoch))
       expect(clif.clifHold?.landing?.compiled, `precondition: the listing is kept on the leg (${end})`).toEqual({
         listing: CHOSEN,
         level: 'optimised',
       })
-      if (end === 'compiled') replies.onReply(SOURCE, compiled(null, []))
+      if (end === 'compiled') replies.onReply(compiled(null, []))
       else rewindLeg(clif)
       expect(clif.clifHold, end).toBeUndefined()
     }
@@ -560,8 +554,8 @@ describe('a CLIF leg held for a listing chosen', () => {
         legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
         pinned: false,
       }) as never
-    replies.onReply(SOURCE, result(1))
-    replies.onReply(SOURCE, result(2))
+    replies.onReply(result(1))
+    replies.onReply(result(2))
     const clifOf = (r: ProgramResult | undefined) => (r?.kind === 'result' ? r.legs.clif : 'no result')
     expect(clifOf(stored[0]), 'its generation').toBe(part)
     expect(clifOf(stored[1]), "another generation's").toBe(CLIF_ABSENT)
@@ -576,7 +570,7 @@ describe('a CLIF leg held for a listing chosen', () => {
 describe("a `result` reply's rxm steps row", () => {
   const declined = { available: false, reason: 'declined', run: null }
   const stepsRow = (compiled: number, total: number): string | undefined => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const stored: ProgramResult[] = []
     const { replies } = driver(entry, {
       results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
@@ -591,7 +585,7 @@ describe("a `result` reply's rxm steps row", () => {
       clif: CLIF_ABSENT,
       asm: ASM_ABSENT,
     }
-    replies.onReply(SOURCE, { kind: 'result', gen: 1, legs, pinned: false } as never)
+    replies.onReply({ kind: 'result', gen: 1, legs, pinned: false } as never)
     return programRows(stored.at(-1) ?? null).find((r) => r.label === 'rxm steps')?.value
   }
 
@@ -611,9 +605,9 @@ describe("a `result` reply's rxm steps row", () => {
  */
 describe("a `compiled` reply's step-0 pictures", () => {
   it('are in the rings and the tree cache when the arm draws, and no tree is asked for', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asked: number[] = []
-    const trees = new LambdaTrees(() => ({ gen: 1, awaitingRun: false, tree: (step: number) => asked.push(step) }))
+    const trees = new LambdaTrees({ gen: 1, awaitingRun: false, tree: (step: number) => asked.push(step) })
     const seen: unknown[] = []
     const { replies, drawn } = driver(entry, {
       trees,
@@ -623,14 +617,14 @@ describe("a `compiled` reply's step-0 pictures", () => {
           rxm: entry.legs.rxm?.hist.length,
           tm: entry.legs.tm?.hist.current,
           gens: [entry.legs.lambda?.gen, entry.legs.tm?.gen],
-          tree: trees.want(SOURCE, 0),
-          build: trees.buildOf(SOURCE),
+          tree: trees.want(0),
+          build: trees.buildOf(),
         }),
     })
     const tree = wireOf('(λx. x) (λy. y)')
     const [lambda, tm] = [lambdaFrame('(λx. x) (λy. y)'), tmFrame(0, 0, '#')]
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...compiled(ONE_RULE_PROGRAM, ['TAPE']),
       first: { lambda, rxm: null, tm, clif: null, asm: null },
       lambdaTree: tree,
@@ -706,11 +700,11 @@ describe('a recording chunk redraws once per frame', () => {
    */
   const harness = (leg: FramesLeg) => {
     const q = frameQueue()
-    const entry = sourceEntry()
+    const entry = freshSession()
     const d = driver(entry, { frame: q.frame })
     return {
       q,
-      send: (r: RunReply) => d.replies.onReply(SOURCE, r),
+      send: (r: RunReply) => d.replies.onReply(r),
       leg: () => entry.legs[leg] as LegState<unknown>,
       drawn: d.drawn,
     }
@@ -829,10 +823,10 @@ describe('a recording chunk redraws once per frame', () => {
    */
   it("the program's λ, TM and rxm chunks landing before one frame share its one draw", () => {
     const q = frameQueue()
-    const d = driver(sourceEntry(), { frame: q.frame })
-    d.replies.onReply(SOURCE, chunk('lambda', 0, null).reply)
-    d.replies.onReply(SOURCE, chunk('tm', 0, null).reply)
-    d.replies.onReply(SOURCE, chunk('rxm', 0, null).reply)
+    const d = driver(freshSession(), { frame: q.frame })
+    d.replies.onReply(chunk('lambda', 0, null).reply)
+    d.replies.onReply(chunk('tm', 0, null).reply)
+    d.replies.onReply(chunk('rxm', 0, null).reply)
 
     expect(d.drawn()).toBe(0)
     expect(q.pending.length).toBe(1)
@@ -912,16 +906,16 @@ describe('a chunk that ends a leg at a full cap', () => {
   type Ended = keyof typeof LAST
   const reply = (leg: Ended, frames: readonly unknown[], done: RecordEnd | null): RunReply =>
     ({ kind: 'frames', leg, gen: 1, epoch: 0, frames: [...frames], done }) as RunReply
-  const ringOf = (entry: SessionEntry, leg: Ended): LegState<{ readonly next: unknown }> =>
+  const ringOf = (entry: Session, leg: Ended): LegState<{ readonly next: unknown }> =>
     entry.legs[leg] as LegState<{ readonly next: unknown }>
 
   it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
     '%s, %s: the newest frame is the last step with nothing next, the frame before it as it was',
     (leg, done) => {
-      const entry = sourceEntry()
+      const entry = freshSession()
       const { replies } = driver(entry)
       const [before, last] = LAST[leg]
-      replies.onReply(SOURCE, reply(leg, [before, last], done))
+      replies.onReply(reply(leg, [before, last], done))
 
       const ring = ringOf(entry, leg)
       expect({ length: ring.hist.length, newest: ring.hist.newestStep, done: ring.done }).toEqual({
@@ -939,10 +933,10 @@ describe('a chunk that ends a leg at a full cap', () => {
   it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
     '%s, %s: a chunk with no frames ends the newest frame an earlier chunk brought',
     (leg, done) => {
-      const entry = sourceEntry()
+      const entry = freshSession()
       const { replies } = driver(entry)
-      replies.onReply(SOURCE, reply(leg, LAST[leg], null))
-      replies.onReply(SOURCE, reply(leg, [], done))
+      replies.onReply(reply(leg, LAST[leg], null))
+      replies.onReply(reply(leg, [], done))
 
       const ring = ringOf(entry, leg)
       expect({ length: ring.hist.length, done: ring.done }).toEqual({ length: 2, done })
@@ -954,10 +948,10 @@ describe('a chunk that ends a leg at a full cap', () => {
   it.each([['rxm', 'capped'], ['clif', 'capped'], ...FULL.map((done) => ['asm', done] as const)] as const)(
     '%s, %s: the newest frame keeps its next',
     (leg, done) => {
-      const entry = sourceEntry()
+      const entry = freshSession()
       const { replies } = driver(entry)
       const [before, last] = LAST[leg]
-      replies.onReply(SOURCE, reply(leg, [before, last], done))
+      replies.onReply(reply(leg, [before, last], done))
 
       const ring = ringOf(entry, leg)
       ring.hist.seek(1)
@@ -982,7 +976,7 @@ describe("a frames reply and ⏭'s run", () => {
   })
   /** The TM leg running and following, as `⏭`'s press leaves it, and the switch over it. */
   const running = () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const tm = entry.legs.tm as LegState<TmState>
     tm.running = true
     tm.hist.follow(true)
@@ -992,7 +986,7 @@ describe("a frames reply and ⏭'s run", () => {
       tm.hist.push(tmFrame(0, 99, 'a'), 1)
       return tm.hist.head === tm.hist.length - 1
     }
-    return { tm, send: (r: RunReply) => replies.onReply(SOURCE, r), follows, drawn }
+    return { tm, send: (r: RunReply) => replies.onReply(r), follows, drawn }
   }
 
   it.each(['ended', 'capped'] as const)('a frames reply with a `done` of %s ends the run and its following', (done) => {
@@ -1036,7 +1030,7 @@ describe("a frames reply and ⏭'s run", () => {
 describe("a frames reply that moves a leg's oldest step", () => {
   it('posts the heads with no draw, the λ head carrying its new oldest step', () => {
     const q = frameQueue()
-    const entry = sourceEntry()
+    const entry = freshSession()
     const frameAt = (step: number): LambdaState => ({ ...lambdaFrame(`t${step}`), step })
     const lambda = legState<LambdaState>(false, 2 * lambdaFrameBytes(frameAt(0)))
     entry.legs.lambda = lambda
@@ -1044,7 +1038,7 @@ describe("a frames reply that moves a leg's oldest step", () => {
     lambda.hist.follow(true)
     const sent: Omit<HeadOf, 'held'>[] = []
     const reporter = createHeadReporter({ post: (h) => sent.push(h), frame: q.frame })
-    const d = driver(entry, { frame: q.frame, heads: { session: SOURCE, now: reporter.now } })
+    const d = driver(entry, { frame: q.frame, heads: { now: reporter.now } })
     const chunk = (from: number): RunReply => ({
       kind: 'frames',
       leg: 'lambda',
@@ -1053,10 +1047,10 @@ describe("a frames reply that moves a leg's oldest step", () => {
       frames: [frameAt(from), frameAt(from + 1)],
       done: null,
     })
-    d.replies.onReply(SOURCE, chunk(0))
+    d.replies.onReply(chunk(0))
     expect(lambda.hist.oldestStep, 'precondition: the first chunk keeps step 0').toBe(0)
     expect(sent, 'a chunk that moves no oldest step reports nothing').toEqual([])
-    d.replies.onReply(SOURCE, chunk(2))
+    d.replies.onReply(chunk(2))
     expect(lambda.hist.oldestStep, 'precondition: the second chunk dropped a step').toBeGreaterThan(0)
     expect(sent.filter((h) => h.leg === 'lambda')).toStrictEqual([
       { leg: 'lambda', epoch: 0, step: 3, playing: false, shown: false, oldest: 1 },
@@ -1072,7 +1066,7 @@ describe("a frames reply that moves a leg's oldest step", () => {
 describe('a frames reply of a run', () => {
   it('posts the heads with no draw, though it moves no oldest step', () => {
     const q = frameQueue()
-    const entry = sourceEntry()
+    const entry = freshSession()
     const frameAt = (step: number): LambdaState => ({ ...lambdaFrame(`t${step}`), step })
     const lambda = legState<LambdaState>(false, 100 * lambdaFrameBytes(frameAt(0)))
     entry.legs.lambda = lambda
@@ -1080,7 +1074,7 @@ describe('a frames reply of a run', () => {
     lambda.hist.follow(true)
     const sent: Omit<HeadOf, 'held'>[] = []
     const reporter = createHeadReporter({ post: (h) => sent.push(h), frame: q.frame })
-    const d = driver(entry, { frame: q.frame, heads: { session: SOURCE, now: reporter.now } })
+    const d = driver(entry, { frame: q.frame, heads: { now: reporter.now } })
     const chunk = (from: number): RunReply => ({
       kind: 'frames',
       leg: 'lambda',
@@ -1089,8 +1083,8 @@ describe('a frames reply of a run', () => {
       frames: [frameAt(from), frameAt(from + 1)],
       done: null,
     })
-    d.replies.onReply(SOURCE, chunk(0))
-    d.replies.onReply(SOURCE, chunk(2))
+    d.replies.onReply(chunk(0))
+    d.replies.onReply(chunk(2))
     expect(lambda.hist.oldestStep, 'precondition: no chunk dropped a step').toBe(0)
     expect(sent.filter((h) => h.leg === 'lambda')).toStrictEqual([
       { leg: 'lambda', epoch: 0, step: 1, playing: false, shown: false, oldest: 0 },
@@ -1105,18 +1099,18 @@ describe('a session retains its rxm listing', () => {
   const LISTING: RxmProgram = { listing: ['li\trr, #1', 'halt'], labels: [] }
 
   it('holds the listing a `compiled` reply carried, and nothing when it carried none', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const rxm: RxmStatus = { available: true, reason: '', run: 'Running', cap: null, total_steps: 2 }
     const base = compiled(ONE_RULE_PROGRAM, ['TAPE'])
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       statuses: { ...base.statuses, rxm },
       programs: { ...base.programs, rxm: { program: LISTING } },
     })
     expect(entry.programs.rxm).toEqual({ program: LISTING })
 
-    replies.onReply(SOURCE, compiled(ONE_RULE_PROGRAM, ['TAPE']))
+    replies.onReply(compiled(ONE_RULE_PROGRAM, ['TAPE']))
     expect(entry.programs.rxm).toBeNull()
   })
 })
@@ -1128,11 +1122,11 @@ describe('a session retains its rxm listing', () => {
  */
 describe('the `compiled` arm sets `total` and `totalCapped`', () => {
   it('on TM and rxm from the reply, a capped TM included, and on λ and clif null and false', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const { replies } = driver(entry)
     const base = compiled(ONE_RULE_PROGRAM, ['TAPE'])
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       statuses: {
         ...base.statuses,
@@ -1181,7 +1175,7 @@ describe('asm replies and hold wiring', () => {
   }
 
   it('forwards asm-load, updates asm-listing state, and calls absent() on arm64/error', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const loaded: unknown[] = []
     let absentCalls = 0
     const { replies, drawn } = driver(entry, {
@@ -1194,11 +1188,11 @@ describe('asm replies and hold wiring', () => {
         target: () => 'x86-64',
       },
     })
-    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'ready' })
+    replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'ready' })
     expect(loaded).toEqual([{ target: 'x86-64', state: 'ready', error: null }])
     expect(drawn()).toBe(1)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 1,
       epoch: 0,
@@ -1216,7 +1210,7 @@ describe('asm replies and hold wiring', () => {
     expect(entry.legs.asm?.status).toEqual({ available: false, reason: '' })
     expect(absentCalls).toBe(1)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 1,
       epoch: 0,
@@ -1232,13 +1226,13 @@ describe('asm replies and hold wiring', () => {
   })
 
   it('holds x86-64 asm frames and readout part across listing switches until the new chunk lands', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
     asm.hist.push(SAMPLE_ASM_FRAME, 256)
     asm.gen = 1
     const part = { held: 'asm readout' } as never
     const stored: ProgramResult[] = []
-    const withAsm: SessionEntry = { ...entry, legs: { ...entry.legs, asm } }
+    const withAsm: Session = { ...entry, legs: { ...entry.legs, asm } }
     holdAsmLeg(asm, { gen: 1, asm: part })
 
     const { replies, drawn } = driver(withAsm, {
@@ -1251,7 +1245,7 @@ describe('asm replies and hold wiring', () => {
       },
     })
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 1,
       epoch: asm.epoch,
@@ -1263,7 +1257,7 @@ describe('asm replies and hold wiring', () => {
     expect(asm.asmHold?.landing?.compiled.kind).toBe('listing')
     expect(drawn()).toBe(0)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'result',
       gen: 1,
       legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
@@ -1271,7 +1265,7 @@ describe('asm replies and hold wiring', () => {
     } as never)
     expect(stored[0]?.kind === 'result' && stored[0].legs.asm).toBe(part)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'frames',
       leg: 'asm',
       gen: 1,
@@ -1285,11 +1279,11 @@ describe('asm replies and hold wiring', () => {
   })
 
   it('drops hold, clears stale programs.asm and open panes, and calls absent() when active asm-load fails', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
     asm.hist.push(SAMPLE_ASM_FRAME, 256)
     const staleProgram = { kind: 'listing', listing: SAMPLE_MC, config: X86_CFG, executable: true } as const
-    const withAsm: SessionEntry = {
+    const withAsm: Session = {
       ...entry,
       legs: { ...entry.legs, asm },
       programs: { ...entry.programs, asm: staleProgram },
@@ -1301,7 +1295,7 @@ describe('asm replies and hold wiring', () => {
     panes.add({
       id: 'asm-leaf',
       kind: 'asm',
-      slot: new PaneSlot('asm', SOURCE),
+      slot: new PaneSlot('asm'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: {
         render: () => {},
@@ -1328,14 +1322,14 @@ describe('asm replies and hold wiring', () => {
     })
 
     // Failure for another hovered target leaves active x86-64 hold, listing, and readout intact.
-    replies.onReply(SOURCE, { kind: 'asm-load', target: 'arm64', state: 'failed', error: 'no arm64' })
+    replies.onReply({ kind: 'asm-load', target: 'arm64', state: 'failed', error: 'no arm64' })
     expect(asm.asmHold).toBeDefined()
     expect(asm.hist.length).toBe(1)
     expect(withAsm.programs.asm).toEqual(staleProgram)
     expect(absentCalls).toBe(0)
     expect(paneCalls).toEqual([])
 
-    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
+    replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
     expect(asm.asmHold).toBeUndefined()
     expect(asm.hist.length).toBe(0)
     expect(asm.status).toEqual({ available: false, reason: '' })
@@ -1349,7 +1343,7 @@ describe('asm replies and hold wiring', () => {
     // Also clears stale programs.asm and open panes when no asmHold was active.
     withAsm.programs.asm = staleProgram
     paneCalls.length = 0
-    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'retry failed' })
+    replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'retry failed' })
     expect(withAsm.programs.asm).toBeNull()
     expect(absentCalls).toBe(2)
     expect(paneCalls).toEqual([
@@ -1360,12 +1354,12 @@ describe('asm replies and hold wiring', () => {
 
   /** The asm leg holding one frame, played, beside the listing it plays: what each arm below takes the stepper from. */
   function playingAsm() {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
     asm.hist.push(SAMPLE_ASM_FRAME, 256)
     asm.playing = true
     const program = { kind: 'listing', listing: SAMPLE_MC, config: X86_CFG, executable: true } as const
-    const withAsm: SessionEntry = {
+    const withAsm: Session = {
       ...entry,
       legs: { ...entry.legs, asm },
       programs: { ...entry.programs, asm: program },
@@ -1379,7 +1373,7 @@ describe('asm replies and hold wiring', () => {
   it("stops the asm leg's play when its stepper throws", () => {
     const { asm, replies } = playingAsm()
     // `session-worker.ts`'s `asmThrew`.
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 1,
       epoch: 0,
@@ -1397,7 +1391,7 @@ describe('asm replies and hold wiring', () => {
    */
   it("stops the asm leg's play when its target's package fails to load", () => {
     const { asm, replies } = playingAsm()
-    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
+    replies.onReply({ kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
     expect(asm.playing).toBe(false)
   })
 })
@@ -1432,7 +1426,6 @@ describe('recompile hold for clif and asm', () => {
 
   const fakePane = (setProgramCalls: unknown[]) => ({
     render: () => {},
-    setBindings: () => {},
     setLayoutControls: () => {},
     setStepsShown: () => {},
     setLink: () => {},
@@ -1443,7 +1436,7 @@ describe('recompile hold for clif and asm', () => {
   })
 
   it('holds clif listing and frames across compiled and swaps atomically on first frames(clif)', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const clif = entry.legs.clif as LegState<ClifState>
     clif.status = { available: true, reason: '' }
     clif.gen = 1
@@ -1462,7 +1455,7 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'clif-0',
       kind: 'clif',
-      slot: new PaneSlot('clif', SOURCE),
+      slot: new PaneSlot('clif'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: clifPane as never,
     })
@@ -1475,7 +1468,7 @@ describe('recompile hold for clif and asm', () => {
     })
 
     const base = compiled(null, [])
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: 2,
       statuses: {
@@ -1499,7 +1492,7 @@ describe('recompile hold for clif and asm', () => {
     expect(drawn()).toBe(1)
 
     // New-generation result while held must not leak previous generation's clif part.
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'result',
       gen: 2,
       legs: { lambda: 'λ', rxm: 'rxm', tm: 'tm', clif: CLIF_ABSENT, asm: ASM_ABSENT },
@@ -1507,7 +1500,7 @@ describe('recompile hold for clif and asm', () => {
     } as never)
     expect(stored[0]?.kind === 'result' && stored[0].legs.clif).toBe(CLIF_ABSENT)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'clif-listing',
       gen: 2,
       epoch: 0,
@@ -1525,7 +1518,7 @@ describe('recompile hold for clif and asm', () => {
 
     clif.playing = true
     const replacement = { ...FACT_95, step: 1 }
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'frames',
       leg: 'clif',
       gen: 2,
@@ -1545,7 +1538,7 @@ describe('recompile hold for clif and asm', () => {
   })
 
   it('holds executable x86-64 asm listing and frames across compiled and swaps atomically on first frames(asm)', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = entry.legs.asm as LegState<AsmState>
     asm.status = { available: true, reason: '' }
     asm.gen = 1
@@ -1561,7 +1554,7 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'asm-0',
       kind: 'asm',
-      slot: new PaneSlot('asm', SOURCE),
+      slot: new PaneSlot('asm'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: asmPane as never,
     })
@@ -1573,7 +1566,7 @@ describe('recompile hold for clif and asm', () => {
     })
 
     const base = compiled(null, [])
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: 2,
       statuses: {
@@ -1591,7 +1584,7 @@ describe('recompile hold for clif and asm', () => {
     expect(asm.asmHold).toEqual({ rewinding: false })
     expect(drawn()).toBe(1)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 2,
       epoch: 0,
@@ -1608,7 +1601,7 @@ describe('recompile hold for clif and asm', () => {
     expect(drawn()).toBe(1)
 
     const nextFrame = { ...SAMPLE_ASM_FRAME, step: 1 }
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'frames',
       leg: 'asm',
       gen: 2,
@@ -1627,7 +1620,7 @@ describe('recompile hold for clif and asm', () => {
   })
 
   it('holds non-executable arm64 asm listing across compiled and swaps directly on asm-listing(executable: false)', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = entry.legs.asm as LegState<AsmState>
     asm.status = { available: false, reason: '' }
     entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
@@ -1638,7 +1631,7 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'asm-0',
       kind: 'asm',
-      slot: new PaneSlot('asm', SOURCE),
+      slot: new PaneSlot('asm'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: asmPane as never,
     })
@@ -1662,7 +1655,7 @@ describe('recompile hold for clif and asm', () => {
     })
 
     const base = compiled(null, [])
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: 2,
       statuses: {
@@ -1679,7 +1672,7 @@ describe('recompile hold for clif and asm', () => {
     expect(settledCalls).toBe(1)
     expect(drawn()).toBe(1)
 
-    replies.onReply(SOURCE, {
+    replies.onReply({
       kind: 'asm-listing',
       gen: 2,
       epoch: 0,
@@ -1699,7 +1692,7 @@ describe('recompile hold for clif and asm', () => {
 
     // If the active target changed away from arm64 before compiled, compiled clears rather than holding arm64.
     target = 'x86-64'
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: 3,
       statuses: {
@@ -1715,7 +1708,7 @@ describe('recompile hold for clif and asm', () => {
   })
 
   it('clears arm64 asm instead of holding when asm.wanted() is false at compiled', () => {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const asm = entry.legs.asm as LegState<AsmState>
     asm.status = { available: false, reason: '' }
     entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
@@ -1725,7 +1718,7 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'asm-0',
       kind: 'asm',
-      slot: new PaneSlot('asm', SOURCE),
+      slot: new PaneSlot('asm'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: fakePane(paneCalls) as never,
     })
@@ -1736,7 +1729,7 @@ describe('recompile hold for clif and asm', () => {
     })
 
     const base = compiled(null, [])
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: 2,
       statuses: {
@@ -1753,7 +1746,7 @@ describe('recompile hold for clif and asm', () => {
 
   it('clears held clif and asm programs and rings on unavailable compile statuses, no-session, and worker-error', () => {
     const setupHeld = () => {
-      const entry = sourceEntry()
+      const entry = freshSession()
       const clif = entry.legs.clif as LegState<ClifState>
       clif.status = { available: true, reason: '' }
       clif.gen = 1
@@ -1772,14 +1765,14 @@ describe('recompile hold for clif and asm', () => {
       panes.add({
         id: 'clif-0',
         kind: 'clif',
-        slot: new PaneSlot('clif', SOURCE),
+        slot: new PaneSlot('clif'),
         host: { isConnected: true } as unknown as HTMLElement,
         pane: fakePane(clifCalls) as never,
       })
       panes.add({
         id: 'asm-0',
         kind: 'asm',
-        slot: new PaneSlot('asm', SOURCE),
+        slot: new PaneSlot('asm'),
         host: { isConnected: true } as unknown as HTMLElement,
         pane: fakePane(asmCalls) as never,
       })
@@ -1794,7 +1787,7 @@ describe('recompile hold for clif and asm', () => {
     // Declined statuses clear held listings and frames.
     {
       const { entry, clif, asm, clifCalls, asmCalls, replies } = setupHeld()
-      replies.onReply(SOURCE, compiled(null, []))
+      replies.onReply(compiled(null, []))
       expect(entry.programs.clif).toBeNull()
       expect(entry.programs.asm).toBeNull()
       expect(clif.hist.length).toBe(0)
@@ -1807,7 +1800,7 @@ describe('recompile hold for clif and asm', () => {
 
     // Declined arm64 compile also clears held arm64 listing.
     {
-      const entry = sourceEntry()
+      const entry = freshSession()
       const asm = entry.legs.asm as LegState<AsmState>
       entry.programs.asm = { kind: 'listing', listing: OLD_ARM64, config: ARM64_CFG, executable: false }
       const asmCalls: unknown[] = []
@@ -1815,7 +1808,7 @@ describe('recompile hold for clif and asm', () => {
       panes.add({
         id: 'asm-0',
         kind: 'asm',
-        slot: new PaneSlot('asm', SOURCE),
+        slot: new PaneSlot('asm'),
         host: { isConnected: true } as unknown as HTMLElement,
         pane: fakePane(asmCalls) as never,
       })
@@ -1823,7 +1816,7 @@ describe('recompile hold for clif and asm', () => {
         panes,
         asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'arm64' },
       })
-      replies.onReply(SOURCE, compiled(null, []))
+      replies.onReply(compiled(null, []))
       expect(entry.programs.asm).toBeNull()
       expect(asm.asmHold).toBeUndefined()
       expect(asmCalls).toEqual([null])
@@ -1836,7 +1829,7 @@ describe('recompile hold for clif and asm', () => {
     ]) {
       const { entry, clif, asm, clifCalls, asmCalls, replies } = setupHeld()
       const base = compiled(null, [])
-      replies.onReply(SOURCE, {
+      replies.onReply({
         ...base,
         gen: 2,
         statuses: {
@@ -1849,7 +1842,7 @@ describe('recompile hold for clif and asm', () => {
       expect(clif.clifHold).toBeDefined()
       expect(asm.asmHold).toBeDefined()
 
-      replies.onReply(SOURCE, errReply)
+      replies.onReply(errReply)
       expect(entry.programs.clif).toBeNull()
       expect(entry.programs.asm).toBeNull()
       expect(clif.hist.length).toBe(0)
@@ -1863,8 +1856,8 @@ describe('recompile hold for clif and asm', () => {
 
   it('keeps — recompiling in legControlState across generations without surfacing not run or stale pending', () => {
     const port = fakePort()
-    const client = new SessionClient(port, () => undefined)
-    const entry = sourceEntry()
+    const client = new SessionClient(port, () => undefined, noRepaint)
+    const entry = freshSession()
     const clif = entry.legs.clif as LegState<ClifState>
     clif.status = { available: true, reason: '' }
     const gen1 = client.supersede()
@@ -1874,8 +1867,8 @@ describe('recompile hold for clif and asm', () => {
     clif.hist.push(FACT_95, clifFrameBytes(FACT_95))
     clif.pending = 42
     entry.programs.clif = { listing: OLD_CLIF, level: 'as-built' }
-    const withClient: SessionEntry = { ...entry, client }
-    const { reg, replies } = driver(withClient)
+    const withClient: Session = { ...entry, client }
+    const { replies } = driver(withClient)
 
     const gen2 = client.supersede()
     expect(client.awaitingRun).toBe(true)
@@ -1889,7 +1882,7 @@ describe('recompile hold for clif and asm', () => {
         clif: { available: true, reason: '', run: null, cap: null, total_steps: null },
       },
     })
-    replies.onReply(SOURCE, {
+    replies.onReply({
       ...base,
       gen: gen2,
       statuses: {
@@ -1900,7 +1893,7 @@ describe('recompile hold for clif and asm', () => {
     })
     expect(client.awaitingRun, 'precondition: compiled cleared awaitingRun').toBe(false)
 
-    const controls = legControlState(reg, { session: SOURCE, leg: 'clif' }, clif)
+    const controls = legControlState(client, clif)
     expect(controls.recompiling).toBe(true)
     expect(controls.stepText).toContain('— recompiling')
     expect(controls.stepText).not.toContain('not run')
@@ -1910,8 +1903,8 @@ describe('recompile hold for clif and asm', () => {
 
   it('suppresses cross-generation runningFocus in draw() while clif/asm are held across generations', () => {
     const port = fakePort()
-    const client = new SessionClient(port, () => undefined)
-    const entry = sourceEntry()
+    const client = new SessionClient(port, () => undefined, noRepaint)
+    const entry = freshSession()
     const clif = entry.legs.clif as LegState<ClifState>
     clif.status = { available: true, reason: '' }
     const gen1 = client.supersede()
@@ -1924,8 +1917,7 @@ describe('recompile hold for clif and asm', () => {
     const gen2 = client.supersede()
     port.deliver({ ...compiled(null, []), gen: gen2 })
 
-    const reg = new SessionRegistry()
-    reg.add({ ...entry, client })
+    const session: Session = { ...entry, client }
 
     const index = new LinkIndex({
       lambdaText: 'x',
@@ -1949,11 +1941,10 @@ describe('recompile hold for clif and asm', () => {
     panes.add({
       id: 'clif-0',
       kind: 'clif',
-      slot: new PaneSlot('clif', SOURCE),
+      slot: new PaneSlot('clif'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: {
         render: () => {},
-        setBindings: () => {},
         setLayoutControls: () => {},
         setStepsShown: () => {},
         setLink: () => {},
@@ -1971,16 +1962,15 @@ describe('recompile hold for clif and asm', () => {
 
     const draw = createDraw({
       view: () => ({ dispatch: () => {} }) as unknown as EditorView,
-      sessions: reg,
+      session,
       panes,
       links,
-      trees: new LambdaTrees(() => ({ gen: gen2, awaitingRun: false, tree: () => undefined })),
+      trees: new LambdaTrees({ gen: gen2, awaitingRun: false, tree: () => undefined }),
       unseen: new WeakSet(),
       seedPane: () => {},
       leaves: () => 1,
       sourceAvailable: () => true,
       arranged: () => true,
-      sourceSession: SOURCE,
       readout: { show: () => {} },
       program: () => null,
       stepsInView: () => true,
@@ -2013,16 +2003,16 @@ describe('an llvm module across a recompile', () => {
 
   /** The session with generation 1's module answered, an llvm view of it on the page, and the arms over both. */
   function moduleShown() {
-    const entry = sourceEntry()
+    const entry = freshSession()
     const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
-    ir.compiled(SOURCE, 1, true)
-    ir.answered(SOURCE, { kind: 'llvm', gen: 1, ir: MODULE, error: null, trapped: false })
+    ir.compiled(1, true)
+    ir.answered({ kind: 'llvm', gen: 1, ir: MODULE, error: null, trapped: false })
     const told: LlvmShown[] = []
     const panes = new PaneCollection()
     panes.add({
       id: 'llvm-0',
       kind: 'llvm',
-      slot: new PaneSlot('rxm', SOURCE, 'llvm'),
+      slot: new PaneSlot('rxm', 'llvm'),
       host: { isConnected: true } as unknown as HTMLElement,
       pane: { setAnswer: (a: LlvmShown) => told.push(a) } as never,
     })
@@ -2049,8 +2039,8 @@ describe('an llvm module across a recompile', () => {
 
   it('holds the module, and tells the view so, at a `compiled` whose rxm leg can run', () => {
     const { ir, told, replies } = moduleShown()
-    replies.onReply(SOURCE, recompiled(true))
-    expect(ir.shown(SOURCE)).toEqual({ held: MODULE })
+    replies.onReply(recompiled(true))
+    expect(ir.shown()).toEqual({ held: MODULE })
     expect(told).toEqual([{ held: MODULE }])
   })
 
@@ -2061,8 +2051,8 @@ describe('an llvm module across a recompile', () => {
       { kind: 'worker-error', gen: 2, message: 'boom' } as RunReply,
     ]) {
       const { ir, told, replies } = moduleShown()
-      replies.onReply(SOURCE, reply)
-      expect(ir.shown(SOURCE), reply.kind).toBeNull()
+      replies.onReply(reply)
+      expect(ir.shown(), reply.kind).toBeNull()
       expect(told, reply.kind).toEqual([null])
     }
   })

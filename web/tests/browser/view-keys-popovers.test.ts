@@ -219,7 +219,7 @@ describe('view keys under an open popover', () => {
       const button = host('tm-0')?.querySelector('button.view-more') as HTMLElement
       const menu = await press(button)
       const main = menu.querySelector('.view-menu-main') as HTMLElement
-      const list = menu.querySelector('.view-menu-pairs') as HTMLElement
+      const list = menu.querySelector('.view-menu-kinds') as HTMLElement
       const split = menu.querySelector('button.view-split[data-dir="row"]') as HTMLElement
       await userEvent.click(split)
       expect(sourceItem(list), 'precondition: the split’s list offers source').not.toBeNull()

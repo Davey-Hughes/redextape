@@ -95,7 +95,7 @@ const isGlyph = (s: string) => !/[\p{L}\p{N}]/u.test(s)
  * **THE CHECK IS BOUNDED TO `\p{So}` AND `\p{Sm}`, AND NAMING WHAT THAT EXCLUDES IS THE POINT OF THIS
  * PARAGRAPH.** Those two are Unicode's symbol-other and symbol-math categories; `·` (U+00B7, `Po`) and
  * `—` (U+2014, `Pd`) are PUNCTUATION and pass straight through. Deliberately, because this app produces
- * both on purpose and in quantity — `λ · program` from `view-header.ts`'s `pairLabel`, `reset preset — restores
+ * both on purpose and in quantity — `57 cells · 2 boxes` from `rxm-view.ts`'s heap count, `reset preset — restores
  * the default views` from the markup — where they separate clauses a reader runs together rather than standing in
  * for a word. So a green run here says no SYMBOL reached a name. It says nothing about punctuation, and widening the
  * class to catch `·` would fail on names the design asked for rather than on a defect.
@@ -283,8 +283,7 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
     eachView(tiled, (leaf) => {
       for (const sel of [`[data-leaf="${leaf}"] button.view-title`, `[data-leaf="${leaf}"] button.view-more`]) {
         const button = document.querySelector<HTMLButtonElement>(sel)
-        // A VIEW WITH ONE PAIR HAS A PLAIN-TEXT TITLE AND NO BUTTON (spec §7), and a view whose menu
-        // would be empty has no `⋯` (`viewMenu`'s own rule) — both are absences the rules ALLOW, so a
+        // A VIEW WHOSE MENU WOULD BE EMPTY HAS NO `⋯` (`viewMenu`'s own rule), an absence the rules ALLOW, so a
         // missing control is skipped rather than failed.
         if (button === null) continue
         button.click()
@@ -299,7 +298,7 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
 
   /**
    * **THE SPLIT SUBMENU IS A SECOND MENU INSIDE THE FIRST**, and the pass above never reaches it: `⋯`
-   * shows the main items, and choosing *split right* hides those and builds the pair list in their
+   * shows the main items, and choosing *split right* hides those and builds the list of kinds in their
    * place. Those items are built from their text alone, with no tooltip — the one class of control here
    * whose name has nothing else to fall back on.
    *
@@ -336,7 +335,7 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
       } else {
         expect(split, `${name}: ${leaf} offers no split`).not.toBeNull()
         split?.click()
-        expect(document.querySelectorAll(`[data-leaf="${leaf}"] .view-menu-pairs button`).length).toBeGreaterThan(0)
+        expect(document.querySelectorAll(`[data-leaf="${leaf}"] .view-menu-kinds button`).length).toBeGreaterThan(0)
         check(`${name}: ${leaf}'s split submenu`)
       }
       const menu = document.getElementById(more?.getAttribute('aria-controls') ?? '')

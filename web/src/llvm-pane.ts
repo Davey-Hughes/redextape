@@ -58,7 +58,7 @@ export class LlvmPane extends MachineViewChrome {
 
   /** `panels` is the view's stored panel state, read once here; a later toggle is reported through `on.panel`. */
   constructor(host: HTMLElement, on: PaneEvents, panels: LlvmPanels = {}) {
-    super(on)
+    super('llvm', on)
     this.#on = on
     this.#notice = document.createElement('p')
     this.#notice.className = 'clif-notice'

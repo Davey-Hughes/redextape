@@ -346,7 +346,7 @@ describe('notices', () => {
       n.rest(RESTING)
       for (const text of [
         'Explorer reset — the default views are back',
-        'view added — TM · program',
+        'view added — TM',
         'dark palette Night removed',
       ]) {
         n.notify(text)

@@ -7,8 +7,8 @@
  * to the λ leg's pace. **A MODULE OF ITS OWN, NOT `session-worker.ts`**: v8 coverage does not attach to a dedicated
  * worker's context, so the coverage gate cannot see the worker, and a branch written there moves none of its numbers.
  */
-import { COPY_LEGS, LEGS, perLeg } from './legs'
-import type { CopyLeg, FirstFrames, FramesReply, Leg, LegFrame, RecordEnd, RunReply } from './protocol'
+import { EAGER_LEGS, LEGS, perLeg } from './legs'
+import type { EagerLeg, FirstFrames, FramesReply, Leg, LegFrame, RecordEnd, RunReply } from './protocol'
 import { HISTORY_BYTES, LAMBDA_MEMORY_LIMIT, LOOKAHEAD_HIGH, LOOKAHEAD_LOW, RECORD_CHUNK } from './protocol'
 
 /**
@@ -185,9 +185,9 @@ export class Streams {
    * fill, and one `result` once every leg built has filled or ended. **THE λ LEG'S MARK IS READ BEFORE ITS STEP-0
    * FRAME** is built.
    */
-  async build<H extends { [K in CopyLeg]: unknown }>(
+  async build<H extends { [K in EagerLeg]: unknown }>(
     gen: number,
-    legs: { readonly [K in CopyLeg]: RecordLeg<K, H[K]> },
+    legs: { readonly [K in EagerLeg]: RecordLeg<K, H[K]> },
     announce: (first: FirstFrames) => void,
   ): Promise<void> {
     this.reset()
@@ -198,7 +198,7 @@ export class Streams {
       clif: null,
       asm: null,
     })
-    const built = COPY_LEGS.filter((leg) => this.#books[leg].filling)
+    const built = EAGER_LEGS.filter((leg) => this.#books[leg].filling)
     await this.#fill(gen, built, () => this.#host.owns(gen))
   }
 
@@ -276,7 +276,7 @@ export class Streams {
   }
 
   /** Opens `leg` in its first fill and reads its step-0 frame, charged; `null` for a leg with nothing to step. */
-  #begin<K extends CopyLeg>(gen: number, leg: RecordLeg<K, unknown>): LegFrame[K] | null {
+  #begin<K extends EagerLeg>(gen: number, leg: RecordLeg<K, unknown>): LegFrame[K] | null {
     const held = leg.handle(gen)
     if (held === null || !leg.available(held)) return null
     const b = this.#open(leg, gen, 0, false)

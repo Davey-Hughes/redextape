@@ -890,8 +890,8 @@ select option {
    gains the chrome border only on hover and focus, so a row of views reads as titled regions rather than as
    a row of controls, while the caret says it opens. */
 /* **THE TITLE IS A NAME, SO IT IS NOT UPPERCASED.** `.pane h2` carries the style's `--label-transform`,
-   which is right for a label. A title reads like `λ · program`, and uppercasing that gives `Λ · PROGRAM`:
-   a different letter, and in this app a different thing. The rest of the heading's voice — size,
+   which is right for a label. A title reads like `λ`, and uppercasing that gives `Λ`: a different
+   letter, and in this app a different thing. The rest of the heading's voice — size,
    tracking, colour — is unchanged. */
 .view-title {
   font: inherit;
@@ -1383,7 +1383,7 @@ button.view-title[aria-expanded="true"] {
 /* THE TITLE AND EVERY CONTROL ARE ONE LINE, AND IT WRAPS. A row that never wrapped would widen a phone's page or
    keep the width and squeeze the step text into a column a few characters wide. Its controls have no box of their
    own here (`.step-bar .controls` below), so each is an item of this row beside the title, and the title costs
-   the bar no row of its own: `λ · program ↺ ◀ ▶ ⏭ ⏵` on a 320px page, then the speed and the step text. A step text
+   the bar no row of its own: `λ ↺ ◀ ▶ ⏭ ⏵` on a 320px page, then the speed and the step text. A step text
    longer than the row ellipsises on a single line. The row's gap is `.controls`' own
    `var(--space-2)`, which the controls keep between each other and the title keeps before them. */
 .step-bar-inner {
@@ -1550,7 +1550,7 @@ button.view-title[aria-expanded="true"] {
   grid-column: 2;
 }
 .view-menu-choice::before,
-.view-menu-pairs button::before {
+.view-menu-kinds button::before {
   content: "";
 }
 /* A SETTING'S CHECKED CHOICE (`view-header.ts`'s `radioGroup`) OR CHECKBOX (`DisplayMenu.addCheck`),

@@ -11,7 +11,6 @@ import type { PaneChoice, PaneEvents, SplitChoices } from './pane-chrome'
 import { createPanel, type Panel } from './panel'
 import { PanelStack, type Shares } from './panel-stack'
 import type { LambdaTreeWire } from './protocol'
-import type { PaneOption, ViewBinding } from './sessions'
 import { stepControls } from './step-controls'
 import { type MapPick, TermMap } from './term-map'
 import type { LambdaState } from './types'
@@ -50,8 +49,6 @@ export class LambdaPane {
   #display: LambdaDisplay
   /** `PaneEvents.display`: record a changed display for this view, so a reload keeps it. */
   #onDisplay: ((d: LambdaDisplay) => void) | undefined
-  /** The session this view last drew — see `setBindings`. */
-  #bound: string | null = null
   /** The build this view's trees last came from — see `setBuild`. */
   #build: number | null = null
   /** The last layout and what produced it — a redraw with the same inputs reuses the lines. */
@@ -81,15 +78,14 @@ export class LambdaPane {
   #menu: ViewMenu
   #frame: LambdaState | null = null
   /**
-   * What this pane's split menus offer, last pushed by `setLayoutControls` — see `SplitChoices` for why
-   * the starting value is "nothing on offer, and no pair in force" rather than an invented binding, and
-   * `PaneView.setLayoutControls` for why the whole list arrives on the call that mounts the control.
+   * What this pane's split menus offer, last pushed by `setLayoutControls` — see `PaneView.setLayoutControls` for why
+   * it arrives on the call that mounts the control. NO SOURCE UNTIL TOLD: no menu can be opened before that call.
    *
-   * A FIELD READ THROUGH A THUNK RATHER THAN A LIST HANDED TO `viewMenu` ONCE. The split's pairs are built
-   * when a split is chosen (`viewMenu`'s doc), so what it needs is the CURRENT value at that moment; a list
+   * A FIELD READ THROUGH A THUNK RATHER THAN A VALUE HANDED TO `viewMenu` ONCE. The split's list is built
+   * when a split is chosen (`viewMenu`'s doc), so what it needs is the CURRENT value at that moment; a value
    * passed at construction would be the one thing a build-on-open cannot fix.
    */
-  #choices: SplitChoices = { options: [], sourceAvailable: false, current: null }
+  #choices: SplitChoices = { sourceAvailable: false }
   /** `PaneEvents.linkLambda`: link from a construct's id. Absent, a click on the term links nothing. */
   #onLinkNode: ((node: number) => void) | undefined
   /** The construct `draw()` says is pinned, or `null` — this view marks every node that carries it. */
@@ -119,7 +115,7 @@ export class LambdaPane {
     this.#onDisplay = on.display
     // THE HEADER CARRIES THE TITLE-SELECTOR AND THE STATUS — `view-header.ts`'s own doc has why the title
     // is the selector and why the status sits inside the heading.
-    this.#header = viewHeader(on.rebind)
+    this.#header = viewHeader('lambda', on.rebind)
     this.#body = new LambdaBody({
       toggle: (node) => this.#toggle(node),
       link: (node) => this.#linkFrom(node),
@@ -170,6 +166,7 @@ export class LambdaPane {
       ...(on.splitRow !== undefined && on.splitColumn !== undefined
         ? { split: (dir: Dir, c: PaneChoice) => (dir === 'row' ? on.splitRow?.(c) : on.splitColumn?.(c)) }
         : {}),
+      kind: 'lambda',
       ...(on.close !== undefined ? { close: on.close } : {}),
       ...(on.move !== undefined ? { move: on.move } : {}),
       display: {
@@ -374,43 +371,10 @@ export class LambdaPane {
   }
 
   /**
-   * Offer `options` in the pane selector and show `current` as the pair in force.
-   *
-   * A PUSH FROM THE SLOT RATHER THAN A PULL FROM A REGISTRY, which is what keeps 5d-i design §3.2b's
-   * "neither pane knows what it is bound to" true of the pane's TYPE while making it false of its
-   * chrome. This pane renders `(frame, controls) -> DOM`; beside that it has a control it reports
-   * a click from (`PaneEvents.rebind`) and a list it displays. It does not resolve a binding, hold a
-   * `Binding` of its own, or know that a registry exists — `PaneSlot.render` in `sessions.ts` is the
-   * one place those live.
-   *
-   * A `ViewBinding` RATHER THAN `Binding<'lambda'>`, THOUGH THIS IS THE λ PANE. The list is pairs for
-   * EVERY kind (`SessionRegistry.pairs()`), so the pair in force has to be spelled in the same
-   * vocabulary the list is — a `Binding<'lambda'>` here would say the current pair can only ever name
-   * this pane's own leg, which is a claim a control listing every kind must not make. The pane's
-   * frame type is what pins its renderer; this parameter pins nothing.
-   *
-   * NOT A PURE SETTER. The selector is chrome on the `<h2>`'s row and is unaffected by which text the body
-   * is showing, but a binding to another session is another term, so that change also starts the folds made
-   * by hand over (expand all stays, `Folds.newTerm`) and has the body follow the new term's redex.
-   */
-  setBindings(options: PaneOption[], current: ViewBinding): void {
-    this.#header.setBindings(options, current)
-    // A NEW BINDING IS A DIFFERENT TERM. Folds are keyed by path, and a path in one session's term names
-    // nothing in another's, so folds kept across a rebind would land on a tree they were not made on. Called
-    // every frame, so it acts only when the binding actually changed.
-    if (current.session !== this.#bound) {
-      this.#bound = current.session
-      this.#folds.newTerm()
-      this.#laidOut = null
-      this.#body.attach()
-    }
-  }
-
-  /**
-   * The build this view's trees come from (`LambdaTrees.buildOf`). A new build is a new program behind the
-   * same session, so `setBindings` sees nothing change — and a path in the old program's term names nothing
-   * in the new one's, so the folds made by hand start over (spec §5.2's "and so does a new compile"; expand all
-   * stays, `Folds.newTerm`). Called every frame, before `renderTree`; it acts only when the build changed.
+   * The build this view's trees come from (`LambdaTrees.buildOf`). A new build is a new program, and a path in the
+   * old program's term names nothing in the new one's, so the folds made by hand start over (spec §5.2's "and so
+   * does a new compile"; expand all stays, `Folds.newTerm`). Called every frame, before `renderTree`; it acts only
+   * when the build changed.
    */
   setBuild(build: number | null): void {
     if (build === this.#build) return
@@ -423,12 +387,11 @@ export class LambdaPane {
    * Which layout gestures this pane currently offers, and what a split may create.
    *
    * DRIVEN FROM THE DRAW PASS (`draw.ts`'s `createDraw`), not from the pane, because every answer is a
-   * fact about something the pane does not hold — whether this is the last leaf, whether this pane's
-   * kind may be duplicated, and which `(kind, session)` pairs exist to create. Same division as
-   * `setBindings`, which takes the options rather than computing them.
+   * fact about something the pane does not hold — whether this is the last leaf, whether the views are
+   * tiled, and whether the tree has a source leaf.
    *
    * `choices` IS STORED AND NOT PASSED ON, because `viewMenu` reads it through the thunk this
-   * pane gave it at construction — see `#choices`, and `PaneView.setLayoutControls` for why the list
+   * pane gave it at construction — see `#choices`, and `PaneView.setLayoutControls` for why it
    * arrives here rather than through a setter of its own.
    */
   setLayoutControls(canClose: boolean, tiled: boolean, choices: SplitChoices): void {

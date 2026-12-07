@@ -43,7 +43,7 @@ const of = (...kinds: PaneKind[]): LayoutNode => defaultArrangement(kinds, 'wide
 const FOUR_KINDS: PaneKind[] = ['source', 'lambda', 'rxm', 'tm']
 const FOUR = of(...FOUR_KINDS)
 const ALL = treeKey(FOUR)
-/** All four views after *TM · program* is picked in the rxm view's title: `rxm-0` is a TM view, under its own id. */
+/** All four views after *TM* is picked in the rxm view's title: `rxm-0` is a TM view, under its own id. */
 const PICKED = setLeafKind(FOUR, 'rxm-0', 'tm')
 
 /** Every combination: the sets of kinds that are not empty, each in `KIND_ORDER`. */

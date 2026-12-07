@@ -1,7 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
-import { bindingKey } from '../../src/view-header'
 import { parseWorkspace, type Workspace } from '../../src/workspace'
 import { drawn, mountAt, sourcePane, toggle } from './harness'
 import { userSplit } from './user-event-fixture'
@@ -41,7 +40,7 @@ describe('the source view’s own ✕', () => {
   it('remembers the tree it leaves, drops the one it enters, and its toggle brings the tree back', async () => {
     // A THIRD VIEW, SO THE TREE THE `✕` LEAVES IS NOT ITS COMBINATION'S DEFAULT: the toggle could build that from
     // nothing.
-    await userSplit('tm-0', bindingKey('lambda', 'source'))
+    await userSplit('tm-0', 'lambda')
     const before = drawn()
     expect(before).toBe('row[50](source row[50](tm-0 pane-1))')
     expect(remembered('after the split')).toEqual(['source+tm'])

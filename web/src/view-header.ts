@@ -2,17 +2,15 @@ import { handOff, nearest } from './focus-handoff'
 import { type IconName, icon } from './icons'
 import { type Dir, MOVE_DIRECTIONS, type MoveDirection } from './layout'
 import type { PaneChoice, SplitChoices } from './pane-chrome'
-import { VIEW_NAME, type ViewKind } from './panes'
-import type { SessionId } from './session-client'
-import type { PaneOption, ViewBinding } from './sessions'
+import { splitKinds, titleChoices, VIEW_NAME, type ViewKind } from './panes'
 
 /**
  * A VIEW'S HEADER — Plan 7 part 2 spec §7. Left to right: the title, which is the selector; the step controls; the
  * view's actions (`⋯`, `✕`).
  *
- * **THE TITLE IS THE SELECTOR.** It says what the view shows — `λ · program`, `TM · program` — and opening it is
- * how to show something else. A `shows` select listing `(kind, session)` pairs under optgroups would read as a
- * trivial choice while picking another kind rebuilds the whole view, with only an optgroup label saying so.
+ * **THE TITLE IS THE SELECTOR.** It says what the view shows — `λ`, `TM` — and opening it is how to show something
+ * else. A `shows` select listing the kinds would read as a trivial choice while picking another kind rebuilds the
+ * whole view.
  *
  * **THE `<h2>` IS THE TITLE'S CONTAINER.** A view is a section with a heading: the heading is what a
  * screen-reader user jumps between views by, and the title, which says what the view shows, is its text.
@@ -21,36 +19,12 @@ import type { PaneOption, ViewBinding } from './sessions'
  * pick across kinds does (it rebuilds the view in place). This module knows nothing about the tree.
  */
 
-/**
- * How a pair reads everywhere a menu names one: `λ · program`, `llvm · program` — the kind as `VIEW_NAME` says it.
- * **THE KIND, NOT ITS LEG**: an `llvm` view draws the rxm leg, and named by its leg it would read `rxm · program`.
- */
-export function pairLabel(o: { readonly kind: ViewKind; readonly label: string }): string {
-  return `${VIEW_NAME[o.kind]} · ${o.label}`
-}
-
-/**
- * The key a pair travels under — the menu items' `data-binding`, and the title's, which is what tests pick
- * and read by.
- *
- * **`:`, NOT `\x00`, BECAUSE THIS KEY IS MATCHED BY A CSS SELECTOR.**
- * CSS replaces U+0000 with U+FFFD when it parses a selector (and `CSS.escape` does the same), so
- * `button[data-binding="lambda\x00source"]` can never match the attribute it names. A kind never
- * contains `:` and comes first, so the first `:` splits the key exactly whatever the session id holds. **KEYED BY
- * THE KIND**, for `pairLabel`'s reason: an rxm and an `llvm` pair of one session are two items.
- */
-export function bindingKey(kind: ViewKind, session: SessionId): string {
-  return `${kind}:${session}`
-}
-
 export type ViewHeader = {
   readonly el: HTMLElement
   /** Where the step controls mount — each view's own, while the `steps` switch is `view`. */
   readonly steps: HTMLElement
   /** Where the view's actions mount: its own first, then `⋯` and `✕` — the umbrella's header order. */
   readonly actions: HTMLElement
-  /** The pairs on offer and the one in force. On the per-frame path: a repeat call changes nothing. */
-  setBindings(options: readonly PaneOption[], current: ViewBinding): void
   /**
    * Whether the step slot is in the header at all — spec §8's `steps` switch.
    *
@@ -81,7 +55,13 @@ function frame(): { el: HTMLElement; heading: HTMLElement; steps: HTMLElement; a
   return { el, heading, steps, actions }
 }
 
-export function viewHeader(onPick: (choice: ViewBinding) => void): ViewHeader {
+/**
+ * The header of a view of `kind`, whose title names that kind and whose menu lists every kind, `kind`'s marked.
+ *
+ * **THE TITLE IS FIXED AT CONSTRUCTION, BECAUSE A VIEW'S KIND IS.** A pick of another kind replaces the view
+ * (`pane-host.ts`'s `rebind`), so no title here ever has to change what it says, and nothing repaints it.
+ */
+export function viewHeader(kind: ViewKind, onPick: (kind: ViewKind) => void): ViewHeader {
   const { el, heading, steps, actions } = frame()
 
   const menu = document.createElement('div')
@@ -100,101 +80,49 @@ export function viewHeader(onPick: (choice: ViewBinding) => void): ViewHeader {
   // plain button to the reader who most needs to know it opens something.
   button.setAttribute('aria-expanded', 'false')
   button.popoverTargetElement = menu
+  // THE KIND UNDER THE KEY ITS MENU'S ITEMS CARRY ONE BY, which is what tests pick and read by.
+  button.dataset.binding = kind
   const buttonText = document.createElement('span')
   buttonText.className = 'view-title-text'
+  buttonText.textContent = VIEW_NAME[kind]
+  // THE FULL TITLE IN A `title` TOO, for the pointer user whose narrow view cuts it with an ellipsis (`style.css`'s
+  // `.view-title-text`); the text itself stays whole in the document, which is where the name comes from.
+  buttonText.title = VIEW_NAME[kind]
   const caret = icon('disclose')
   caret.classList.add('view-title-caret')
   button.append(buttonText, caret)
+  heading.append(button)
+  heading.after(menu)
 
-  const plain = document.createElement('span')
-  plain.className = 'view-title'
-
-  let options: readonly PaneOption[] = []
-  let current: ViewBinding | null = null
-  let rendered = ''
   let stepsShown = true
 
-  // BUILT ON OPEN, NOT PER FRAME: `draw()` repaints every view on every recorded frame during playback, and a
-  // menu that is closed has no state to keep fresh. The first item takes `autofocus`, which the popover's own show
-  // steps honour after it is visible; `.focus()` here would run while it is still `display: none`.
-  menu.addEventListener('beforetoggle', (e) => {
-    const open = e.newState === 'open'
-    button.setAttribute('aria-expanded', String(open))
-    if (!open) return
-    const items = options.map((o) => {
-      const b = document.createElement('button')
-      b.type = 'button'
-      b.textContent = pairLabel(o)
-      b.dataset.binding = bindingKey(o.kind, o.id)
-      if (current !== null && o.kind === current.kind && o.id === current.session)
-        b.setAttribute('aria-current', 'true')
-      b.addEventListener('click', () => {
-        menu.hidePopover()
-        onPick({ kind: o.kind, session: o.id })
-      })
-      return b
+  // BUILT ONCE: the list is every kind, and which is this view's never changes. The first item takes `autofocus`, which
+  // the popover's own show steps honour each time it opens; `.focus()` would run while it is still `display: none`.
+  const items = titleChoices(kind).map(({ kind: k, name, current }) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.textContent = name
+    b.dataset.binding = k
+    if (current) b.setAttribute('aria-current', 'true')
+    // **A PICK OF THIS VIEW'S OWN KIND IS STILL REPORTED**, and `pane-host.ts` answers it with nothing: the menu has
+    // closed, and the focus has gone back to the title that opened it.
+    b.addEventListener('click', () => {
+      menu.hidePopover()
+      onPick(k)
     })
-    menu.replaceChildren(...items)
-    const first = items[0]
-    if (first !== undefined) first.autofocus = true
+    return b
   })
-
-  /**
-   * Put the heading in the state the fields describe.
-   *
-   * **IT RECONCILES RATHER THAN REPLACING, AND THAT IS A FOCUS RULE, NOT A COST ONE.**
-   * `heading.replaceChildren(control, …)` would remove every child and re-insert it — including the title button,
-   * the same element, unchanged. **Removing the focused element from the document resets focus to `<body>`, and
-   * putting it back does not bring the focus with it.** So every repaint would blur a focused title: on the
-   * same-kind pick the title itself had just performed (the one rebind arm with no `focusPane` behind it, because
-   * the view stays exactly where it was).
-   *
-   * Spec §11 is categorical about it, and `pane-host.ts`'s same-kind arm relies on this function to keep
-   * the promise. `view-title.test.ts`'s "keeps the focus on the title it was picked from" holds it.
-   *
-   * **THE MENU IS LEFT ALONE UNLESS IT HAS TO MOVE**, for the same reason one step out: a popover taken
-   * out of the DOM is a popover closed, so rebuilding on a key change would shut the menu under a reader
-   * mid-choice — which the rendered-key guard only prevents for exact repeats.
-   */
-  const paint = (): void => {
-    const mine =
-      current === null ? undefined : options.find((o) => o.kind === current?.kind && o.id === current.session)
-    const text = mine === undefined ? '' : pairLabel(mine)
-    const control = options.length < 2 ? plain : button
-    // THE FULL TITLE IN A `title` TOO, for the pointer user whose narrow view cuts it with an ellipsis (`style.css`'s
-    // `.view-title-text`); the text itself stays whole in the document, which is where the name comes from.
-    if (control === button) {
-      buttonText.textContent = text
-      buttonText.title = text
-      if (current !== null) button.dataset.binding = bindingKey(current.kind, current.session)
-    } else {
-      plain.textContent = text
-      plain.title = text
-    }
-    const other = control === button ? plain : button
-    other.remove()
-    if (control.parentNode !== heading) heading.prepend(control)
-    if (control === button) {
-      if (menu.parentNode === null) heading.after(menu)
-    } else {
-      menu.remove()
-    }
-  }
+  menu.append(...items)
+  const first = items[0]
+  if (first !== undefined) first.autofocus = true
+  menu.addEventListener('beforetoggle', (e) => {
+    button.setAttribute('aria-expanded', String(e.newState === 'open'))
+  })
 
   return {
     el,
     steps,
     actions,
-    setBindings(next: readonly PaneOption[], now: ViewBinding): void {
-      // THE RENDERED KEY: a repeat call on the per-frame path is free, and an open menu is not torn out from under
-      // a reader mid-choice.
-      const key = `${next.map((o) => `${bindingKey(o.kind, o.id)}\x00${o.label}`).join('\x01')}\x02${bindingKey(now.kind, now.session)}`
-      if (key === rendered) return
-      rendered = key
-      options = next
-      current = now
-      paint()
-    },
     setStepsShown(shown: boolean): void {
       if (shown === stepsShown) return
       stepsShown = shown
@@ -362,8 +290,20 @@ export function radioGroup(
   return { el, sync }
 }
 
-export type ViewMenuOptions = {
-  readonly split?: (dir: Dir, choice: PaneChoice) => void
+/**
+ * A split with the two things its list is built from, or no split: a split without either would build no list at all,
+ * so the type asks for them together.
+ */
+type SplitOptions =
+  | { readonly split?: undefined; readonly kind?: ViewKind; readonly choices?: () => SplitChoices }
+  | {
+      readonly split: (dir: Dir, choice: PaneChoice) => void
+      /** The view's own kind, which a split's list offers first, as another view of this. */
+      readonly kind: ViewKind
+      readonly choices: () => SplitChoices
+    }
+
+export type ViewMenuOptions = SplitOptions & {
   readonly close?: () => void
   /**
    * Reformat this view's document.
@@ -375,7 +315,6 @@ export type ViewMenuOptions = {
   readonly format?: () => void
   /** A λ view's display settings — present only on a λ view. */
   readonly display?: DisplayMenu
-  readonly choices?: () => SplitChoices
   /** Moving this view a step in its layout — the view layouts spec §9. */
   readonly move?: ViewMove
 }
@@ -443,15 +382,15 @@ function checkItem(
  * of the view layouts spec). The popover hides them, nothing is built per frame, and an empty menu's `⋯` is removed.
  *
  * **A SPLIT IS TWO CHOICES IN ONE MENU.** Choosing *split right* or *split down* replaces the main items with
- * the pairs a new view could show, the view's own pair first and reading *another view of this*, then the
- * others, then *source* while the tree has none. The pair list is built at that moment from `choices()`,
+ * the kinds a new view could show, the view's own first and reading *another view of this*, then the
+ * others, then *source* while the tree has none. The list is built at that moment from `choices()`,
  * which is a thunk because the list is read when it is needed and never per frame.
  * Closing the menu puts the main items back.
  *
  * **EVERY ITEM CLOSES THE MENU BEFORE IT RUNS**, so no item is left on screen describing a view the action
  * just changed, and focus goes back to what held it before the menu opened — the popover's own behaviour on a
- * light dismiss or a `hidePopover` while focus is inside it. **A SPLIT'S PAIR IS WHERE THAT FAILS:** the focus
- * leaves with the pair list and nothing hands it back, so it falls to `<body>` unless the split puts it
+ * light dismiss or a `hidePopover` while focus is inside it. **A SPLIT'S CHOICE IS WHERE THAT FAILS:** the focus
+ * leaves with the list and nothing hands it back, so it falls to `<body>` unless the split puts it
  * somewhere — which `pane-host.ts`'s `split` does, in the view it made or, refused, in its own.
  * **A DISPLAY SETTING'S CHOICES ARE THE EXCEPTION:** a choice leaves the menu open
  * and the focus on it, because a setting is picked and then looked at, and the group itself says which
@@ -466,9 +405,9 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   menu.popover = 'auto'
   const main = document.createElement('div')
   main.className = 'view-menu-main'
-  const pairs = document.createElement('div')
-  pairs.className = 'view-menu-pairs'
-  menu.append(main, pairs)
+  const splitList = document.createElement('div')
+  splitList.className = 'view-menu-kinds'
+  menu.append(main, splitList)
 
   const more = document.createElement('button')
   more.type = 'button'
@@ -497,9 +436,10 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   }
 
   const splitItems: HTMLButtonElement[] = []
-  if (opts.split !== undefined && opts.choices !== undefined) {
+  if (opts.split !== undefined) {
     const split = opts.split
     const choices = opts.choices
+    const current = opts.kind
     for (const [dir, label] of [
       ['row', 'split right'],
       ['column', 'split down'],
@@ -507,7 +447,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       const b = item('view-split', label)
       b.dataset.dir = dir
       b.addEventListener('click', () => {
-        const { options, sourceAvailable, current } = choices()
+        const { sourceAvailable } = choices()
         const built: HTMLButtonElement[] = []
         const add = (text: string, choice: PaneChoice, mark: (el: HTMLButtonElement) => void) => {
           const p = document.createElement('button')
@@ -520,16 +460,11 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
           })
           built.push(p)
         }
-        const mine = options.find((o) => o.kind === current?.kind && o.id === current?.session)
-        if (mine !== undefined)
-          add('another view of this', { kind: mine.kind, session: mine.id }, (p) => {
-            p.dataset.same = ''
-            p.dataset.binding = bindingKey(mine.kind, mine.id)
-          })
-        for (const o of options) {
-          if (o === mine) continue
-          add(pairLabel(o), { kind: o.kind, session: o.id }, (p) => {
-            p.dataset.binding = bindingKey(o.kind, o.id)
+        for (const k of splitKinds(current)) {
+          const same = k === current
+          add(same ? 'another view of this' : VIEW_NAME[k], { kind: k }, (p) => {
+            if (same) p.dataset.same = ''
+            p.dataset.binding = k
           })
         }
         if (sourceAvailable)
@@ -537,7 +472,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
             p.dataset.source = ''
           })
         main.hidden = true
-        pairs.replaceChildren(...built)
+        splitList.replaceChildren(...built)
         built[0]?.focus()
       })
       splitItems.push(b)
@@ -639,7 +574,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       if (first !== null) first.autofocus = true
       return
     }
-    pairs.replaceChildren()
+    splitList.replaceChildren()
     main.hidden = false
   })
 

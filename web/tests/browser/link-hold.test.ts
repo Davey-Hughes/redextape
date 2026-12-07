@@ -187,7 +187,7 @@ function splitRow(leaf: string): void {
   more.click()
   const menu = document.getElementById(more.getAttribute('aria-controls') ?? '')
   menu?.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]')?.click()
-  menu?.querySelector<HTMLButtonElement>('.view-menu-pairs button[data-same]')?.click()
+  menu?.querySelector<HTMLButtonElement>('.view-menu-kinds button[data-same]')?.click()
 }
 
 /** Every leaf on the page right now, by `data-leaf` — read before and after a split to find the one it added. */

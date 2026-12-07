@@ -63,7 +63,7 @@ export class RxmPane extends MachineViewChrome {
    * `on.panel`. Every panel opens by default.
    */
   constructor(host: HTMLElement, on: PaneEvents, panels: RxmPanels = {}, sizes: Shares = {}) {
-    super(on)
+    super('rxm', on)
 
     // THE LISTING (spec §6.2). A row links the construct its instruction was lowered from (spec §6.6); a label row names
     // no instruction and links nothing.

@@ -1,19 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { ControlState } from '../../src/controls'
-import { PaneCollection, type PaneEntry, storedPanels } from '../../src/panes'
+import { PaneCollection, type PaneEntry, splitKinds, storedPanels, titleChoices } from '../../src/panes'
 import type { Leg } from '../../src/protocol'
-import type { SessionId } from '../../src/session-client'
-import type { PaneOption, PaneView, ViewBinding } from '../../src/sessions'
+import type { PaneView } from '../../src/sessions'
 import { PaneSlot } from '../../src/sessions'
 import type { LambdaState, RxmState, TmState } from '../../src/types'
 
 /**
  * THE COLLECTION, DRIVEN WITHOUT A DOM.
  *
- * The claim under test is that `of` and `ofSession` select by kind AND by binding, because that is
- * what lets a reply's `setProgram` loop reach every TM pane on the session whose worker sent the
- * reply and no others. A collection that returned everything would silently repaint the wrong
- * session's pane.
+ * The claim under test is that `of` selects by kind, because that is what lets a reply's `setProgram` loop
+ * reach every TM pane and no others. A collection that returned everything would silently repaint a pane of
+ * another kind.
  */
 
 function fakePane<T>(): PaneView<T> & { frames: (T | null)[] } {
@@ -23,8 +21,7 @@ function fakePane<T>(): PaneView<T> & { frames: (T | null)[] } {
     render(frame: T | null, _c: ControlState) {
       frames.push(frame)
     },
-    setBindings(_o: PaneOption[], _c: ViewBinding) {},
-    setLayoutControls(_canClose: boolean, _canSplit: boolean) {},
+    setLayoutControls() {},
     setStepsShown(_shown: boolean) {},
   }
 }
@@ -32,60 +29,39 @@ function fakePane<T>(): PaneView<T> & { frames: (T | null)[] } {
 /** A host with no document behind it — the collection stores the reference and never touches it. */
 const fakeHost = () => ({}) as HTMLElement
 
-function lambdaEntry(id: string, session: SessionId): PaneEntry<'lambda'> {
-  return { id, kind: 'lambda', slot: new PaneSlot('lambda', session), pane: fakePane<LambdaState>(), host: fakeHost() }
+function lambdaEntry(id: string): PaneEntry<'lambda'> {
+  return { id, kind: 'lambda', slot: new PaneSlot('lambda'), pane: fakePane<LambdaState>(), host: fakeHost() }
 }
 
-function tmEntry(id: string, session: SessionId): PaneEntry<'tm'> {
-  return { id, kind: 'tm', slot: new PaneSlot('tm', session), pane: fakePane<TmState>(), host: fakeHost() }
+function tmEntry(id: string): PaneEntry<'tm'> {
+  return { id, kind: 'tm', slot: new PaneSlot('tm'), pane: fakePane<TmState>(), host: fakeHost() }
 }
 
-function rxmEntry(id: string, session: SessionId): PaneEntry<'rxm'> {
-  return { id, kind: 'rxm', slot: new PaneSlot('rxm', session), pane: fakePane<RxmState>(), host: fakeHost() }
+function rxmEntry(id: string): PaneEntry<'rxm'> {
+  return { id, kind: 'rxm', slot: new PaneSlot('rxm'), pane: fakePane<RxmState>(), host: fakeHost() }
 }
 
 /** An llvm view's entry: a kind of its own, on the rxm leg. */
-function llvmEntry(id: string, session: SessionId): PaneEntry<'llvm'> {
-  return { id, kind: 'llvm', slot: new PaneSlot('rxm', session, 'llvm'), pane: fakePane<RxmState>(), host: fakeHost() }
+function llvmEntry(id: string): PaneEntry<'llvm'> {
+  return { id, kind: 'llvm', slot: new PaneSlot('rxm', 'llvm'), pane: fakePane<RxmState>(), host: fakeHost() }
 }
 
 describe('PaneCollection', () => {
   it('selects by kind', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
-    panes.add(tmEntry('c', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
+    panes.add(tmEntry('c'))
 
     expect(panes.of('lambda').map((p) => p.id)).toEqual(['a', 'b'])
     expect(panes.of('tm').map((p) => p.id)).toEqual(['c'])
-  })
-
-  it('selects by kind AND session, which is what stops one session repainting another', () => {
-    const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'second'))
-
-    expect(panes.ofSession('lambda', 'source').map((p) => p.id)).toEqual(['a'])
-    expect(panes.ofSession('lambda', 'second').map((p) => p.id)).toEqual(['b'])
-  })
-
-  it('follows a rebind rather than caching the binding it was added with', () => {
-    const panes = new PaneCollection()
-    const entry = lambdaEntry('a', 'source')
-    panes.add(entry)
-    expect(panes.ofSession('lambda', 'second')).toEqual([])
-
-    entry.slot.rebind('second')
-
-    expect(panes.ofSession('lambda', 'source')).toEqual([])
-    expect(panes.ofSession('lambda', 'second').map((p) => p.id)).toEqual(['a'])
   })
 
   // For a leg with no pane, the answer `active` has to give is `undefined` rather than a throw — see
   // the method's own doc.
   it('answers undefined for a leg with no pane rather than throwing', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     expect(panes.active('tm')).toBeUndefined()
     panes.remove('a')
     expect(panes.active('lambda')).toBeUndefined()
@@ -93,22 +69,22 @@ describe('PaneCollection', () => {
 
   it('answers first-in-insertion-order for a leg holding several', () => {
     const panes = new PaneCollection()
-    panes.add(tmEntry('c', 'source'))
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(tmEntry('c'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     expect(panes.active('lambda')?.id).toBe('a')
     expect(panes.active('tm')?.id).toBe('c')
   })
 
-  it('throws on a duplicate id, mirroring SessionRegistry.add', () => {
+  it('throws on a duplicate id', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    expect(() => panes.add(lambdaEntry('a', 'source'))).toThrow(/already/)
+    panes.add(lambdaEntry('a'))
+    expect(() => panes.add(lambdaEntry('a'))).toThrow(/already/)
   })
 
   it('is idempotent on remove', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     panes.remove('a')
     expect(() => panes.remove('a')).not.toThrow()
     expect(panes.size).toBe(0)
@@ -116,28 +92,28 @@ describe('PaneCollection', () => {
 
   it('iterates in insertion order', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('c', 'source'))
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('c'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     expect(panes.all().map((p) => p.id)).toEqual(['c', 'a', 'b'])
   })
 
   it('returns a registered pane by its id', () => {
     const panes = new PaneCollection()
-    const entry = lambdaEntry('a', 'source')
+    const entry = lambdaEntry('a')
     panes.add(entry)
     expect(panes.get('a')).toBe(entry)
   })
 
   it('returns undefined for an unknown id', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     expect(panes.get('unknown')).toBeUndefined()
   })
 
   it('stops returning a pane after remove', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     expect(panes.get('a')).toBeDefined()
     panes.remove('a')
     expect(panes.get('a')).toBeUndefined()
@@ -147,23 +123,23 @@ describe('PaneCollection', () => {
 describe('active', () => {
   it('falls back to insertion order when nothing is marked', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     expect(panes.active('lambda')?.id).toBe('a')
   })
 
   it('returns the marked pane', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('b')
     expect(panes.active('lambda')?.id).toBe('b')
   })
 
   it('falls back when the marked pane was removed', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('b')
     panes.remove('b')
     expect(panes.active('lambda')?.id).toBe('a')
@@ -173,24 +149,24 @@ describe('active', () => {
     // THE KIND CHANGE. `markActive` recorded lambda -> 'b'; 'b' is now a TM pane under the same id,
     // so it is no longer an answer to "which lambda pane is active". Design §4.2c.
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('b')
     panes.remove('b')
-    panes.add(tmEntry('b', 'source'))
+    panes.add(tmEntry('b'))
     expect(panes.active('lambda')?.id).toBe('a')
     expect(panes.active('tm')?.id).toBe('b')
   })
 
   it('is undefined for a leg with no pane', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     expect(panes.active('tm')).toBeUndefined()
   })
 
   it('ignores a mark for an id it does not hold', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
+    panes.add(lambdaEntry('a'))
     panes.markActive('ghost')
     expect(panes.active('lambda')?.id).toBe('a')
   })
@@ -203,9 +179,9 @@ describe('active', () => {
    */
   it('answers the most recently focused pane the reader accepts, passing over one it refuses', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
-    panes.add(lambdaEntry('c', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
+    panes.add(lambdaEntry('c'))
     const arranged = (e: PaneEntry<'lambda'>) => e.id !== 'c'
     panes.markActive('b')
     panes.markActive('c')
@@ -215,8 +191,8 @@ describe('active', () => {
 
   it('falls back to insertion order among the panes the reader accepts', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('a')
     expect(panes.active('lambda', (e) => e.id !== 'a')?.id).toBe('b')
     expect(panes.active('lambda', () => false)).toBeUndefined()
@@ -224,11 +200,11 @@ describe('active', () => {
 
   it('forgets a removed pane’s place in the focus order', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('b')
     panes.remove('b')
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('b'))
     expect(panes.active('lambda')?.id).toBe('a')
   })
 })
@@ -239,31 +215,21 @@ describe('active', () => {
  */
 /**
  * **AN LLVM VIEW IS ITS KIND'S, NOT ITS LEG'S.** It binds the rxm leg, and a reader of the rxm views takes each one as
- * an rxm view, its pane an `RxmPane`, so `of`, `ofSession` and `active` answer by the entry's kind.
+ * an rxm view, its pane an `RxmPane`, so `of` and `active` answer by the entry's kind.
  */
 describe('an llvm view, which binds the rxm leg', () => {
   it('is of llvm, and not of rxm', () => {
     const panes = new PaneCollection()
-    panes.add(llvmEntry('l', 'source'))
-    panes.add(rxmEntry('r', 'source'))
+    panes.add(llvmEntry('l'))
+    panes.add(rxmEntry('r'))
     expect(panes.of('rxm').map((p) => p.id)).toEqual(['r'])
     expect(panes.of('llvm').map((p) => p.id)).toEqual(['l'])
   })
 
-  it('is of llvm on its own session, and not of rxm there', () => {
-    const panes = new PaneCollection()
-    panes.add(llvmEntry('l', 'source'))
-    panes.add(rxmEntry('r', 'source'))
-    panes.add(llvmEntry('m', 'second'))
-    expect(panes.ofSession('rxm', 'source').map((p) => p.id)).toEqual(['r'])
-    expect(panes.ofSession('llvm', 'source').map((p) => p.id)).toEqual(['l'])
-    expect(panes.ofSession('llvm', 'second').map((p) => p.id)).toEqual(['m'])
-  })
-
   it('is the active llvm view, and never the active rxm one, focused last or not', () => {
     const panes = new PaneCollection()
-    panes.add(llvmEntry('l', 'source'))
-    panes.add(rxmEntry('r', 'source'))
+    panes.add(llvmEntry('l'))
+    panes.add(rxmEntry('r'))
     expect(panes.active('llvm')?.id).toBe('l')
     expect(panes.active('rxm')?.id).toBe('r')
     panes.markActive('l')
@@ -280,25 +246,25 @@ describe('shown', () => {
 
   it('is the active pane while it is on the page', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
     panes.markActive('b')
     expect(panes.shown('lambda', onPage('a', 'b'))?.id).toBe('b')
   })
 
   it('is the first pane on the page when the active one is not', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(lambdaEntry('b', 'source'))
-    panes.add(lambdaEntry('c', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(lambdaEntry('b'))
+    panes.add(lambdaEntry('c'))
     panes.markActive('a')
     expect(panes.shown('lambda', onPage('c'))?.id).toBe('c')
   })
 
   it('is undefined when no pane on the leg is on the page', () => {
     const panes = new PaneCollection()
-    panes.add(lambdaEntry('a', 'source'))
-    panes.add(tmEntry('b', 'source'))
+    panes.add(lambdaEntry('a'))
+    panes.add(tmEntry('b'))
     expect(panes.shown('lambda', onPage('b'))).toBeUndefined()
     expect(panes.shown('tm', onPage('a'))).toBeUndefined()
   })
@@ -314,5 +280,33 @@ describe('storedPanels', () => {
       listing: false,
       heap: true,
     })
+  })
+})
+
+/**
+ * **EVERY VIEW OFFERS EVERY KIND, BY ITS NAME ALONE**: the page's one session records every leg, so a title's menu lists
+ * the six kinds in `VIEW_KINDS`' order and a split offers them all, the view's own first. Written out rather than read
+ * off `VIEW_KINDS` and `VIEW_NAME`, so that a kind left out of either, or a name with more than the kind in it, fails.
+ */
+describe('what a view offers', () => {
+  it('lists every kind in its title menu, by name, its own marked current', () => {
+    expect(titleChoices('tm')).toEqual([
+      { kind: 'lambda', name: 'λ', current: false },
+      { kind: 'rxm', name: 'rxm', current: false },
+      { kind: 'tm', name: 'TM', current: true },
+      { kind: 'clif', name: 'clif', current: false },
+      { kind: 'asm', name: 'asm', current: false },
+      { kind: 'llvm', name: 'llvm', current: false },
+    ])
+    expect(
+      titleChoices('llvm')
+        .filter((c) => c.current)
+        .map((c) => c.kind),
+    ).toEqual(['llvm'])
+  })
+
+  it('offers every kind to split into, its own first', () => {
+    expect(splitKinds('lambda')).toEqual(['lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
+    expect(splitKinds('llvm')).toEqual(['llvm', 'lambda', 'rxm', 'tm', 'clif', 'asm'])
   })
 })

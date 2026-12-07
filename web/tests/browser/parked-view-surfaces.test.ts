@@ -96,7 +96,7 @@ function start(): void {
       b.click()
   expect(preset(), 'precondition: Explorer').toBe('Explorer')
   expect(mounted(), 'precondition: all four views').toEqual(FOUR)
-  expect(titleText('lambda-0'), 'precondition: the λ view shows the program').toBe('λ · program')
+  expect(titleText('lambda-0'), 'precondition: the λ view shows the program').toBe('λ')
 }
 
 describe('the surfaces the views share, with a view parked', () => {
@@ -121,14 +121,14 @@ describe('the surfaces the views share, with a view parked', () => {
     expect(preset(), 'precondition: Debugger').toBe('Debugger')
     expect(stepBar().hidden, 'precondition: the step controls are the one bar').toBe(false)
     focusLambda()
-    expect(barTitle(), 'precondition: the bar drives the focused λ view').toBe('λ · program')
+    expect(barTitle(), 'precondition: the bar drives the focused λ view').toBe('λ')
     barButton('back to step 0').click()
     barButton('one step forward').click()
     const left = barStep()
     expect(left, 'precondition: the λ leg is at step 1').toMatch(/^step 1 of /)
     view.focus()
     await until(() => view.hasFocus, 'the source editor to take the focus')
-    expect(barTitle(), 'precondition: with the caret in the source editor the bar keeps the λ view').toBe('λ · program')
+    expect(barTitle(), 'precondition: with the caret in the source editor the bar keeps the λ view').toBe('λ')
 
     await clickToggle('lambda')
     expect(host('lambda-0'), 'precondition: the λ view is parked').toBeNull()
@@ -140,7 +140,7 @@ describe('the surfaces the views share, with a view parked', () => {
     expect(barStep(), 'precondition: the press stepped the view the bar names').not.toBe(named)
     await clickToggle('lambda')
     focusLambda()
-    expect(barTitle(), 'precondition: the bar reads the λ view again').toBe('λ · program')
+    expect(barTitle(), 'precondition: the bar reads the λ view again').toBe('λ')
     expect.soft(barStep(), 'the bar’s step button moved the λ leg while its view was parked').toBe(left)
   })
 

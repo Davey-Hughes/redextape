@@ -80,7 +80,7 @@ describe.each(LINES)('the step bar, under $name', (line) => {
   /** At a phone's width the bar lies inside the page (`barInsidePage`), the bar driving the λ view. */
   it.each(CASES)('in %s at %i px, lies inside the page', async (preset, width, height) => {
     try {
-      await barAt(preset, width, height, 'λ · program', line.holds)
+      await barAt(preset, width, height, 'λ', line.holds)
       barInsidePage(stepBar())
     } finally {
       scrollTo(0, 0)
@@ -90,7 +90,7 @@ describe.each(LINES)('the step bar, under $name', (line) => {
   /** At a desktop's width the bar is one row, its boxes one gap apart (`barOneRow`). */
   it.each(PRESETS)('in %s at 1280 px, is one row, its boxes one gap apart', async (preset) => {
     try {
-      await barAt(preset, 1280, 800, 'λ · program', line.holds)
+      await barAt(preset, 1280, 800, 'λ', line.holds)
       barOneRow(stepBar())
     } finally {
       scrollTo(0, 0)
@@ -106,7 +106,7 @@ describe('the step bar’s layout stays fixed as its step text grows', () => {
     await document.fonts.ready
     let current = controlState(true, TEXTS[0])
     const bar = createStepBar({
-      target: () => ({ id: 'rxm-0', title: 'rxm · program', controls: current }),
+      target: () => ({ id: 'rxm-0', title: 'rxm', controls: current }),
       events: () => ({
         back: () => {},
         forward: () => {},

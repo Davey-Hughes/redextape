@@ -76,13 +76,12 @@ describe('the cost of the λ tree', () => {
       })
       vi.spyOn(LambdaTrees.prototype, 'store').mockImplementation(function (
         this: LambdaTrees,
-        session,
         gen,
         wire: LambdaTreeWire,
       ) {
         const t0 = asked.get(wire.step)
         if (t0 !== undefined) trips.push(performance.now() - t0)
-        store.call(this, session, gen, wire)
+        store.call(this, gen, wire)
       })
       const drawn = new WeakSet<LambdaTreeWire>()
       vi.spyOn(LambdaPane.prototype, 'renderTree').mockImplementation(function (this: LambdaPane, treeFor, pin) {

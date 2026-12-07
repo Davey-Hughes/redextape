@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { bindingKey } from '../../src/view-header'
 import { clifFilled, clifSteps, hearSessionWorkers, repliesOf, requestsOf } from './clif-fixture'
 import { focusProgram, host, mountAt, PREFIX, resultsText, stateIdle, toggle, until } from './harness'
 import { userSplit } from './user-event-fixture'
@@ -134,7 +133,7 @@ describe('a CLIF view shown and hidden', () => {
       'precondition: the run carried no listing',
     ).toBeNull()
     const mark = ear.heard.length
-    await userSplit('lambda-0', bindingKey('clif', 'source'))
+    await userSplit('lambda-0', 'clif')
     expect(clifShown(), 'precondition: the item showed a CLIF view').toBe(true)
     const shown = await nextClif(mark, 'the clif request the item posts')
     expect(shown.listing).toBe('as-built')

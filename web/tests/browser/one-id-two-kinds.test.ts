@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY, type LayoutNode, leaves } from '../../src/layout'
-import { bindingKey } from '../../src/view-header'
 import { parseWorkspace } from '../../src/workspace'
 import { focusInPage, host, hostKind, mountAt, mounted, resetToFourViews, titleText } from './harness'
 import { userSplit } from './user-event-fixture'
@@ -9,7 +8,7 @@ import { userSplit } from './user-event-fixture'
 /**
  * A SWITCH DOES NOT DESTROY THE VIEW THAT HOLDS AN ID ANOTHER TREE NAMES AS ANOTHER KIND — the view layouts spec §5.4.
  *
- * A pick in a view's title changes its kind and keeps its id. So with *TM · program* picked in the rxm view, `rxm-0` is
+ * A pick in a view's title changes its kind and keeps its id. So with *TM* picked in the rxm view, `rxm-0` is
  * a TM view, while the arrangement remembered for all four still names `rxm-0` as an rxm view, and so does the default
  * of every combination with rxm in it. Entered under that id, such a tree would have `pane-host.ts`'s `applyLayout`
  * build an rxm view over the TM one.
@@ -76,7 +75,7 @@ const pageIsTheStoredTree = (): void => {
 }
 
 /**
- * What every case starts with: *TM · program* picked in the rxm view's title. Answers the picked view's first element,
+ * What every case starts with: *TM* picked in the rxm view's title. Answers the picked view's first element,
  * which the view's constructor builds, so a view built again under `rxm-0` has another.
  */
 type PickedView = { inner: Element }
@@ -85,10 +84,10 @@ function pickTm(): PickedView {
   picker?.click()
   document
     .getElementById(picker?.getAttribute('aria-controls') ?? '')
-    ?.querySelector<HTMLButtonElement>(`button[data-binding="${bindingKey('tm', 'source')}"]`)
+    ?.querySelector<HTMLButtonElement>(`button[data-binding="tm"]`)
     ?.click()
   expect(hostKind('rxm-0'), 'precondition: the pick made the rxm view a TM view under its own id').toBe('tm')
-  expect(titleText('rxm-0')).toBe('TM · program')
+  expect(titleText('rxm-0')).toBe('TM')
   expect(storedTrees()[ALL], 'precondition: the tree before the pick is remembered, with rxm-0 an rxm view').toEqual([
     'source:source',
     'lambda-0:lambda',
@@ -103,7 +102,7 @@ function pickTm(): PickedView {
 
 /** The picked view is on the page as it was left: a TM view under `rxm-0`, its title, and its element. */
 function expectThePickedView(was: PickedView, when: string): void {
-  expect(titleText('rxm-0'), when).toBe('TM · program')
+  expect(titleText('rxm-0'), when).toBe('TM')
   expect(hostKind('rxm-0'), when).toBe('tm')
   expect(host('rxm-0')?.firstElementChild, `${when}: the picked view was built again`).toBe(was.inner)
 }
@@ -143,7 +142,7 @@ describe('a TM view picked in the rxm view’s title', () => {
     const fresh = built[0] as string
     expect(fresh).toMatch(/^pane-\d+$/)
     expect(mounted()).toEqual(['source', fresh, 'tm-0'])
-    expect(titleText(fresh)).toBe('rxm · program')
+    expect(titleText(fresh)).toBe('rxm')
     expect(storedTrees().screen).toEqual(['source:source', `${fresh}:rxm`, 'tm-0:tm'])
     pageIsTheStoredTree()
     expect(underTwoKinds(), 'neither tree that names rxm-0 was entered').toEqual(['rxm-0'])
@@ -188,7 +187,7 @@ describe('a TM view picked in the rxm view’s title', () => {
     const fresh = built[0] as string
     expect(fresh).toMatch(/^pane-\d+$/)
     expect(mounted()).toEqual(['source', 'lambda-0', fresh, 'tm-0'])
-    expect(titleText(fresh)).toBe('rxm · program')
+    expect(titleText(fresh)).toBe('rxm')
     pageIsTheStoredTree()
     expect(storedTrees()[PICKED], 'the picked tree is not remembered as it was left').toEqual([
       'source:source',
@@ -223,7 +222,7 @@ describe('a TM view picked in the rxm view’s title', () => {
     await press('lambda')
     expect(mounted(), 'precondition: the source beside the TM view').toEqual(['source', 'tm-0'])
 
-    await userSplit('tm-0', bindingKey('lambda', 'source'))
+    await userSplit('tm-0', 'lambda')
 
     const trees = storedTrees()
     expect(
@@ -237,7 +236,7 @@ describe('a TM view picked in the rxm view’s title', () => {
     await press('rxm')
     expect(mounted(), 'the rxm view was not built under rxm-0').toContain('rxm-0')
     expect(hostKind('rxm-0'), 'the view under rxm-0 is not the rxm view the tree names').toBe('rxm')
-    expect(titleText('rxm-0')).toBe('rxm · program')
+    expect(titleText('rxm-0')).toBe('rxm')
     pageIsTheStoredTree()
     expect(errors, 'a handler threw').toEqual([])
   })

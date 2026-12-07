@@ -108,11 +108,11 @@ export const userPickWorkspace = async (sel: string): Promise<void> => {
 }
 
 /**
- * Split `leaf` through its `⋯` menu with the pointer: `dir` is the direction, and `pick` the pair, `'same'` (another
- * view of this), `'source'`, or a `bindingKey(kind, session)`. It answers the id of the view the split made, or `null`
+ * Split `leaf` through its `⋯` menu with the pointer: `dir` is the direction, and `pick` the item, `'same'` (another
+ * view of this), `'source'`, or a view kind. It answers the id of the view the split made, or `null`
  * where it made none, a split refused.
  *
- * **IT THROWS WHERE THE MENU OFFERS NO `pick`, NAMING THE PAIRS IT OFFERS**: a click on an item that is not there is
+ * **IT THROWS WHERE THE MENU OFFERS NO `pick`, NAMING THE ITEMS IT OFFERS**: a click on an item that is not there is
  * no gesture, and every assertion after it would describe a page nothing happened on (`splitVia`'s doc).
  */
 export async function userSplit(leaf: string, pick: string, dir: 'row' | 'column' = 'row'): Promise<string | null> {
@@ -123,12 +123,12 @@ export async function userSplit(leaf: string, pick: string, dir: 'row' | 'column
   const menu = document.getElementById(more.getAttribute('aria-controls') ?? '') as HTMLElement
   await until(() => menu.matches(':popover-open'), `${leaf}'s view menu`)
   await userEvent.click(menu.querySelector(`button.view-split[data-dir="${dir}"]`) as HTMLButtonElement)
-  const pairs = () => [...menu.querySelectorAll<HTMLButtonElement>('.view-menu-pairs button')]
-  await until(() => pairs().length > 0, `${leaf}'s split pairs`)
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button')]
+  await until(() => items().length > 0, `${leaf}'s split kinds`)
   const which = pick === 'same' ? '[data-same]' : pick === 'source' ? '[data-source]' : `[data-binding="${pick}"]`
-  const item = menu.querySelector<HTMLButtonElement>(`.view-menu-pairs button${which}`)
+  const item = menu.querySelector<HTMLButtonElement>(`.view-menu-kinds button${which}`)
   if (item === null) {
-    const offered = pairs().map((b) => b.textContent)
+    const offered = items().map((b) => b.textContent)
     throw new Error(`[data-leaf="${leaf}"] offers no ${pick} to split into — offered: ${offered.join(' | ')}`)
   }
   await userEvent.click(item)

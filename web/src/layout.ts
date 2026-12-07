@@ -5,13 +5,10 @@ export type Dir = 'row' | 'column'
 /**
  * THE LAYOUT TREE — 5d-ii-a design §4.1.
  *
- * A LEAF CARRIES A `PaneKind`, NOT A `Leg`, AND NOT A SESSION. `'source'` is not a `Leg` — the source
- * pane renders an editor rather than a leg's frames — so a `Leg`-typed field could not name it. The
- * session is absent because the runtime pairing lives in `panes.ts`, keyed by `LeafId`, and that
- * absence is what keeps this module free of `SessionRegistry` and therefore testable as a value.
- *
- * **NOR IS A BINDING STORED HERE.** Every view opens on the program at a page load, so a stored or linked tree
- * names no session, and never one nothing can resolve.
+ * A LEAF CARRIES A `PaneKind`, NOT A `Leg`. `'source'` is not a `Leg` — the source pane renders an editor
+ * rather than a leg's frames — so a `Leg`-typed field could not name it. A leaf's live pane is in
+ * `panes.ts`, keyed by `LeafId`, which is what keeps this module free of the session and therefore testable
+ * as a value.
  *
  * EVERY OPERATION RETURNS A NEW TREE. Nothing here mutates its argument — the caller holds one tree
  * and replaces it, which is what makes an undo or a persistence write a matter of keeping the old

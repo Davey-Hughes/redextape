@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { commands } from 'vitest/browser'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import { COPY_LEGS } from '../../src/legs'
+import { EAGER_LEGS } from '../../src/legs'
 import type { FramesReply, Leg, Listing, RecordEnd, RunReply, RunRequest } from '../../src/protocol'
 import { CLIF_ABSENT } from '../../src/protocol'
 import { THROWN, throwing } from './clif-fixture'
@@ -235,7 +235,7 @@ describe('the CLIF pass', () => {
         ])
         const [compiledWithout] = ofKind(without.replies, 'compiled')
         const [compiledShown] = ofKind(shown.replies, 'compiled')
-        for (const leg of COPY_LEGS) {
+        for (const leg of EAGER_LEGS) {
           expect(compiledShown?.first[leg], leg).toEqual(compiledWithout?.first[leg])
           expect(chunksOf(shown.replies, leg), leg).toEqual(chunksOf(without.replies, leg))
         }

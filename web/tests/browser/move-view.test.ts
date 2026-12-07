@@ -160,7 +160,7 @@ describe('moving a view', () => {
     expect(mounted()).toEqual(leaves(want).map((l) => l.id))
     expect(document.activeElement?.closest('[data-leaf]')?.getAttribute('data-leaf')).toBe('tm-0')
     // WHAT MOVED AND WHICH WAY (§9.5), for a reader who does not see the views trade places.
-    expect(live()).toBe(`view moved ${d} — TM · program`)
+    expect(live()).toBe(`view moved ${d} — TM`)
   })
 
   it('moves the source view down, then greys the move it can no longer take, with its reason', async () => {
@@ -275,7 +275,7 @@ describe('moving a view', () => {
       await until(() => JSON.stringify(storedTree()) === JSON.stringify(example), 'the tree before to be stored')
       placedAs(was, 'the move back')
       expect(document.activeElement?.closest('[data-leaf]')?.getAttribute('data-leaf')).toBe(a)
-      expect(live()).toBe('view moved left — rxm · program')
+      expect(live()).toBe('view moved left — rxm')
     })
 
     it('takes the move back where the move left as §9.2 makes it is refused for room', async () => {
@@ -353,7 +353,7 @@ describe('moving a view', () => {
         await userEvent.keyboard('h')
         await until(() => JSON.stringify(storedTree()) === JSON.stringify(example), 'the tree before to be stored')
         placedAs(was, 'the move back')
-        expect(live()).toBe('view moved left — rxm · program')
+        expect(live()).toBe('view moved left — rxm')
       } finally {
         await viewsSized('height', height)
       }

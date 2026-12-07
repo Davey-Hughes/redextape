@@ -84,7 +84,7 @@ export function shortNotice(shorts: readonly Short[]): string {
 }
 
 export type PositionsDeps = {
-  /** The program session's leg. */
+  /** The session's leg. */
   readonly legOf: (leg: Leg) => LegState<unknown>
   /** Run the leg to step `to` as ⏭'s press runs it to its end (`sessions.ts`'s `startRun`). */
   readonly run: (leg: Leg, to: number) => void
@@ -147,7 +147,7 @@ export class LinkPositions {
   }
 
   /**
-   * The link's steps not yet reached, for the program session's generation `gen` — spec §5.1's note of 2026-10-01: held
+   * The link's steps not yet reached, for the session's generation `gen` — spec §5.1's note of 2026-10-01: held
    * while the link's compile runs, and pending on their legs after, until the frames reach them. **NONE FOR ANY OTHER
    * GENERATION**: an edit claims the next one at once, so a step still pending then is the earlier program's, until the
    * new compile's first reply drops it (`onReply`).

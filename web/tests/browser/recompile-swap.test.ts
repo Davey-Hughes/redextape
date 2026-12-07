@@ -142,7 +142,7 @@ async function pickFact(): Promise<void> {
   await userEvent.click(fact as HTMLElement)
 }
 
-/** The program session idle and no view recording. */
+/** The session idle and no view recording. */
 const settled = () =>
   until(() => stateIdle() && LEAVES.every((leaf) => !stepTextOf(leaf).includes('…')), 'the compile to settle')
 

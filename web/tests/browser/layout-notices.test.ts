@@ -1,7 +1,6 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
-import { bindingKey } from '../../src/view-header'
 import { mainLeafIds, noticeText, SHELL, stateIdle, until } from './harness'
 
 /** A looser copy of `harness.ts`'s `splitVia`: no throw and no `source` pick. */
@@ -11,7 +10,7 @@ function splitVia(leaf: string, dir: 'row' | 'column', pick: string): void {
   const menu = document.getElementById(more?.getAttribute('aria-controls') ?? '')
   menu?.querySelector<HTMLButtonElement>(`button.view-split[data-dir="${dir}"]`)?.click()
   const selector = pick === 'same' ? 'button[data-same]' : `button[data-binding="${pick}"]`
-  menu?.querySelector<HTMLButtonElement>(`.view-menu-pairs ${selector}`)?.click()
+  menu?.querySelector<HTMLButtonElement>(`.view-menu-kinds ${selector}`)?.click()
 }
 
 beforeAll(async () => {
@@ -26,31 +25,29 @@ beforeAll(async () => {
 
 describe('layout notices', () => {
   it('says a view was added', async () => {
-    splitVia('lambda-0', 'row', bindingKey('tm', 'source'))
+    splitVia('lambda-0', 'row', 'tm')
     // THE FOUR VIEWS `setup.ts` STORES AND THE ONE THE SPLIT ADDED.
     await until(() => mainLeafIds().length === 5, 'the split')
-    expect(noticeText()).toBe('view added — TM · program')
+    expect(noticeText()).toBe('view added — TM')
   })
 
   it('says a view now shows something else', async () => {
     const title = document.querySelector<HTMLButtonElement>('[data-leaf="pane-1"] button.view-title')
     title?.click()
     document
-      .querySelector<HTMLButtonElement>(
-        `#${title?.getAttribute('aria-controls')} button[data-binding="${bindingKey('lambda', 'source')}"]`,
-      )
+      .querySelector<HTMLButtonElement>(`#${title?.getAttribute('aria-controls')} button[data-binding="lambda"]`)
       ?.click()
     await until(
       () => document.querySelector('[data-leaf="pane-1"]')?.getAttribute('data-kind') === 'lambda',
       'the switch',
     )
-    expect(noticeText()).toBe('view now shows λ · program')
+    expect(noticeText()).toBe('view now shows λ')
   })
 
   it('says a view closed, and puts focus on the title of the view that grew', async () => {
     document.querySelector<HTMLButtonElement>('[data-leaf="pane-1"] button.view-close')?.click()
     await until(() => mainLeafIds().length === 4, 'the close')
-    expect(noticeText()).toBe('view closed — λ · program')
+    expect(noticeText()).toBe('view closed — λ')
     expect(document.activeElement?.matches('[data-leaf="lambda-0"] .view-title')).toBe(true)
   })
 })

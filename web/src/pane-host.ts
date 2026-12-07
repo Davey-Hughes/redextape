@@ -43,8 +43,7 @@ import {
 import type { ClifLoad, Leg, LegFrame, LegProgram, McTarget } from './protocol'
 import { RxmPane } from './rxm-pane'
 import { seedRxm } from './rxm-seed'
-import type { SessionId } from './session-client'
-import { PaneSlot, type PaneView, type ViewBinding } from './sessions'
+import { PaneSlot, type PaneView } from './sessions'
 import { restoreScroll } from './state-table'
 import { TmPane } from './tm-pane'
 import { seedTm } from './tm-seed'
@@ -62,19 +61,13 @@ import {
 /**
  * THE PANE LIFECYCLE — which panes exist, what element each one lives in, and what its controls do.
  *
- * `pendingBinding` (inside the factory below) never leaves this module, and that is this module's
- * point rather than a housekeeping preference: it answers "what session does a leaf with no pane yet
- * start on" — asked by a split or an add and, since panes can change kind, by a cross-kind pick on the
- * binding selector — and every reader of it is inside this module. `hosts` answers the sibling
- * question — "what element is the pane at this leaf mounted in", which outlives the pane so a closed
- * leaf comes back with its editor intact — but it is not private the same way: `applyLayout` hands it
- * to `layout-view.ts`'s `renderLayout` or `renderStage` on every call. Each only reads it, via `.get()`,
- * to place a leaf's host in what it paints; every write to `hosts` happens in exactly two
- * places, both in this module — `hostFor`'s generic branch below, and `seedHost`, which `main.ts` calls
- * once to seed the source pane's pre-built host before `applyLayout` first runs — and nowhere
- * else. A `Map` any of `main()`'s lines could write is a `Map` any of them could answer that question
- * differently, which is the property both preserve even though only `pendingBinding` stays unnamed
- * outside this module.
+ * `hosts` (inside the factory below) answers "what element is the pane at this leaf mounted in", which outlives the
+ * pane so a closed leaf comes back with its editor intact. `applyLayout` hands it to `layout-view.ts`'s `renderLayout`
+ * or `renderStage` on every call. Each only reads it, via `.get()`, to place a leaf's host in what it paints; every
+ * write to `hosts` happens in exactly two places, both in this module — `hostFor`'s generic branch below, and
+ * `seedHost`, which `main.ts` calls once to seed the source pane's pre-built host before `applyLayout` first runs — and
+ * nowhere else. A `Map` any of `main()`'s lines could write is a `Map` any of them could answer that question
+ * differently.
  *
  * **`applyLayout` IS THE ONLY THING IN THE APP THAT CREATES OR REMOVES A PANE** — it is why
  * `PaneCollection` can be handed to `link-wiring.ts`, `draw.ts` and `replies.ts` empty and read live by
@@ -88,9 +81,9 @@ import {
  * than an oversight. No caller outside this module reaches `hostFor` or `paneEvents`, because both are
  * used only from inside `applyLayout`.
  *
- * IT IS THE SAME ARGUMENT `deps` MAKES BELOW, POINTED THE OTHER WAY. That doc refuses a `SessionRegistry`
- * because a parameter carries the authority of its type: taking one would say this module could ask every
- * question a registry answers, a claim about this module's REACH that its body does not make. A member no
+ * IT IS THE SAME ARGUMENT `deps` MAKES BELOW, POINTED THE OTHER WAY. That doc refuses the `Session`
+ * because a parameter carries the authority of its type: taking it would say this module could do everything the
+ * session allows, a claim about this module's REACH that its body does not make. A member no
  * call site reaches is the mirror of it: a claim about this module's SURFACE that no call site makes.
  * Keeping one and refusing the other would be the inconsistency.
  *
@@ -124,8 +117,8 @@ export type PaneHost = {
    * words of what refused it, with nothing moved. See the implementation.
    */
   moveByKey(id: LeafId, direction: MoveDirection): string | null
-  /** Tell `entry`'s view what `session` holds for it, as `SEED` does every view this module moves or builds. */
-  seedPane(entry: PaneEntry<ViewKind>, session: SessionId): void
+  /** Tell `entry`'s view what the session holds for it, as `SEED` does every view this module builds. */
+  seedPane(entry: PaneEntry<ViewKind>): void
 }
 
 /**
@@ -180,9 +173,8 @@ type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane; a
  * would have to be pushed back on each of `main()`'s writers; an exported binding would put the current
  * tree in two modules at once. A getter read at every use is the shape with one answer.
  *
- * **`sourceSession`, `sourceLayout`, `persist`, `nextLeafId` AND `neighbourOf` ARE `main.ts`'S OWN
- * VALUES AND FUNCTIONS, LENT TO THIS MODULE.** `sourceSession` is `main()`'s one session-id constant;
- * `sourceLayout` sets whether the source view's menu offers its close and its move items, and `applyLayout` drives it
+ * **`sourceLayout`, `persist`, `nextLeafId` AND `neighbourOf` ARE `main.ts`'S OWN
+ * VALUES AND FUNCTIONS, LENT TO THIS MODULE.** `sourceLayout` sets whether the source view's menu offers its close and its move items, and `applyLayout` drives it
  * because `canClose` changes only at a structural change and the source leaf has no `PaneEntry` for
  * `draw()` to find; `persist` is `main.ts`'s `persistWorkspace`, which writes through the guarded
  * `localStorage` writer kept beside the guarded reader that restores the workspace rather than split
@@ -190,29 +182,21 @@ type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane; a
  * per-module rather than per-`main()` call and `main.ts`'s own source-pane close control is
  * `neighbourOf`'s other caller.
  *
- * `SessionRegistry` IS NOT A DEPENDENCY, AND THE ABSENCE IS EVIDENCE RATHER THAN AN OVERSIGHT. **NOT
- * BECAUSE NOTHING HERE WOULD READ ONE — `programOf` below is precisely a read a registry would
- * serve.** Because a registry serves EVERY read: handed one, this module could ask whether a session
- * exists, what legs it has and what it is called, and its dependency list would stop being able to say
- * that it does not. A parameter carries the authority of its TYPE, not of the call sites that happen to
- * exist today, so the absence is only evidence while the thing absent is the general instrument rather
- * than the one answer.
+ * THE `Session` IS NOT A DEPENDENCY, AND THE ABSENCE IS EVIDENCE RATHER THAN AN OVERSIGHT. **NOT
+ * BECAUSE NOTHING HERE WOULD READ IT — `programOf` below is precisely a read the session would
+ * serve.** Because the session serves EVERY use: handed it, this module could step its legs and post to its
+ * worker, and its dependency list would stop being able to say that it does not. A parameter carries the authority
+ * of its TYPE, not of the call sites that happen to exist today, so the absence is only evidence while the thing
+ * absent is the general instrument rather than the one answer.
  *
- * **WHICH IS WHY EACH QUESTION THE MODULE ASKS ABOUT A SESSION IS A DEPENDENCY OF ITS OWN —
- * `programOf` AND ITS TWINS BELOW — RATHER THAN A WAY TO ASK OTHERS.** Each is a function from a
- * `SessionId` (and a leg) to one retained value, so the body can ask nothing those functions do not answer.
- *
- * (Phrased as "this module" rather than as a count of MEMBERS, deliberately: a doc that restates an
- * arity has to be re-read every time the arity moves. The claim is about the body, not the list, and
- * the paragraph above counts no session questions for the same reason. What it keeps is the rule: a
- * session question is the thing that has to argue for itself, and each one's doc gives its reason or
- * names the twin whose reason it shares.)
+ * **WHICH IS WHY EACH QUESTION THE MODULE ASKS OF THE SESSION IS A DEPENDENCY OF ITS OWN —
+ * `programOf` AND ITS TWIN BELOW — RATHER THAN A WAY TO ASK OTHERS.** Each answers one retained value, so the body
+ * can ask nothing those functions do not answer.
  */
 export function createPaneHost(deps: {
   root: HTMLElement
   panes: PaneCollection
-  transport: { events<K extends Leg>(slot: PaneSlot<K>): PaneEvents }
-  sourceSession: SessionId
+  transport: { events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'> }
   sourceLayout: { update(canClose: boolean, tiled: boolean): void }
   nextLeafId(): LeafId
   neighbourOf(tree: LayoutNode, id: LeafId): LeafId | null
@@ -266,38 +250,32 @@ export function createPaneHost(deps: {
   refused(r: AddRefused): void
   draw(): void
   /**
-   * The program `session` last compiled for `leg`, or `null` if it has none — what a view built or moved here is
-   * seeded with, because the reply that told the others has already been and gone.
+   * The program the last compile gave `leg`, or `null` if it has none — what a view built here is seeded with, because
+   * the reply that told the others has already been and gone.
    *
-   * **A QUESTION, NOT A REGISTRY** — `createPaneHost`'s doc has the argument in full, and this signature
-   * is what makes it hold: one `SessionId` and a leg in, one retained value out, no way to ask anything else.
-   * `main.ts` answers it from `SessionEntry.programs`, through `entryOf`, which throws for a session the
-   * registry does not hold — the policy `SessionRegistry.entryOf` states — and that is unreachable from
-   * here: the id this is called with is the one a view is about to show, so a missing entry is a
-   * wiring bug that `PaneSlot.render` would raise on the very next frame anyway.
+   * **A QUESTION, NOT THE SESSION** — `createPaneHost`'s doc has the argument in full, and this signature
+   * is what makes it hold: a leg in, one retained value out, no way to ask anything else. `main.ts` answers it from
+   * `Session.programs`.
    *
    * NULLABLE RATHER THAN A PANE-SHAPED CALLBACK. "Seed this pane" would put the pane class in
    * `main.ts`'s call and give this module a dependency that DOES something rather than one that answers
    * something; the pane is built here, so the push belongs here too.
    */
-  programOf<K extends keyof LegProgram>(session: SessionId, leg: K): LegProgram[K] | null
+  programOf<K extends keyof LegProgram>(leg: K): LegProgram[K] | null
   /** Current leg-wide asm config and target load status used to seed newly mounted `AsmPane`s. */
   asmConfig?: () => AsmConfig
   asmLoad?: (target: McTarget) => { readonly state: ClifLoad; readonly error: string | null }
   /**
-   * `session`'s LLVM IR module, or why it has none, or the module held across a recompile, or `null` for none of them:
-   * what an llvm view built, picked or shown here is seeded with, for `programOf`'s reason, and a question of its own
-   * for the same one.
+   * The program's LLVM IR module, or why it has none, or the module held across a recompile, or `null` for none of
+   * them: what an llvm view built or shown here is seeded with, for `programOf`'s reason, and a question of its own for
+   * the same one.
    */
-  llvmAnswerOf(session: SessionId): LlvmShown
+  llvmAnswerOf(): LlvmShown
 }): PaneHost {
-  // THE SOURCE SESSION ID KEEPS ITS `main.ts` SPELLING THROUGH A RENAMING DESTRUCTURE: `SOURCE_SESSION` is the
-  // name the bodies below and their comments use for it.
   const {
     root,
     panes,
     transport,
-    sourceSession: SOURCE_SESSION,
     sourceLayout,
     nextLeafId,
     neighbourOf,
@@ -327,21 +305,21 @@ export function createPaneHost(deps: {
   } = deps
 
   /**
-   * Tell a view everything `session` holds for its leg, and that it holds nothing where it does not; `seedTm` and
-   * `seedRxm` list what. λ's entry does nothing: a λ view is told nothing of a session's program.
+   * Tell a view everything the session holds for its leg, and that it holds nothing where it does not; `seedTm` and
+   * `seedRxm` list what. λ's entry does nothing: a λ view is told nothing of the program.
    *
-   * **A VIEW COMES TO SHOW A SESSION IN THREE WAYS AFTER THE REPLIES HAVE GONE, AND EACH CALLER IS ONE OF THEM:** it
-   * is created (`applyLayout`'s creation pass), it is picked through its own selector (the same-kind `rebind` arm), or
-   * it is shown after compiles it missed off the page (`draw.ts`). A pick is what needs the `null`s: without them, a
-   * view picked onto a session with nothing compiled would keep the δ table it showed.
+   * **A VIEW COMES TO SHOW THE PROGRAM IN TWO WAYS AFTER THE REPLIES HAVE GONE, AND EACH CALLER IS ONE OF THEM:** it
+   * is created (`applyLayout`'s creation pass), or it is shown after compiles it missed off the page (`draw.ts`). The
+   * second is what needs the `null`s: without them, a view shown after a compile that gave its leg nothing would keep
+   * the δ table it showed.
    */
-  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K], session: SessionId) => void } = {
+  const SEED: { readonly [K in ViewKind]: (pane: LegPane[K]) => void } = {
     lambda: () => {},
-    rxm: (pane, session) => seedRxm(pane, programOf(session, 'rxm')),
-    tm: (pane, session) => seedTm(pane, programOf(session, 'tm')),
+    rxm: (pane) => seedRxm(pane, programOf('rxm')),
+    tm: (pane) => seedTm(pane, programOf('tm')),
     // THE CLIF THE SESSION KEPT, `null` until its listing or its reason came: the view says it is loading until then.
-    clif: (pane, session) => pane.setProgram(programOf(session, 'clif')),
-    asm: (pane, session) => {
+    clif: (pane) => pane.setProgram(programOf('clif')),
+    asm: (pane) => {
       if (asmConfig !== undefined) {
         const cfg = asmConfig()
         pane.setConfig(cfg)
@@ -350,9 +328,9 @@ export function createPaneHost(deps: {
           pane.setLoad(load.state, load.error)
         }
       }
-      pane.setProgram(programOf(session, 'asm'))
+      pane.setProgram(programOf('asm'))
     },
-    llvm: (pane, session) => pane.setAnswer(llvmAnswerOf(session)),
+    llvm: (pane) => pane.setAnswer(llvmAnswerOf()),
   }
 
   /**
@@ -361,9 +339,9 @@ export function createPaneHost(deps: {
    * `PANE_BUILD`'s entry for that kind, and no field changes after. An entry assembled by hand has no such tie, so every
    * caller passes one from `panes`.
    */
-  const seedPane = (entry: PaneEntry<ViewKind>, session: SessionId): void => seedLeg(entry.kind, entry.pane, session)
-  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[LegOf<K>]>, session: SessionId): void =>
-    SEED[kind](pane as unknown as LegPane[K], session)
+  const seedPane = (entry: PaneEntry<ViewKind>): void => seedLeg(entry.kind, entry.pane)
+  const seedLeg = <K extends ViewKind>(kind: K, pane: PaneView<LegFrame[LegOf<K>]>): void =>
+    SEED[kind](pane as unknown as LegPane[K])
 
   /**
    * What builds a view of each leg from its host, its events and its leaf. **A MAPPED TYPE, SO A NEW LEG WITH NO VIEW
@@ -422,19 +400,19 @@ export function createPaneHost(deps: {
   }
 
   /**
-   * Build `leaf`'s view of `kind` in `host`, bound to `session`, and enter it in `panes`: what `applyLayout`'s creation
+   * Build `leaf`'s view of `kind` in `host`, and enter it in `panes`: what `applyLayout`'s creation
    * pass does for each leaf that has no view.
    *
    * **THE ONE CAST CLAIMS THE VIEW `PANE_BUILD` MADE IS THE ONE `K`'S ENTRY HOLDS**, `seedLeg`'s claim in the other
    * direction, and that this `K`'s entry is one `PaneCollection.add` takes. Both follow from one class per kind, which
    * `tsc` cannot follow through a generic `K`. The `satisfies` before it checks every other field of the entry.
    */
-  const buildPane = <K extends ViewKind>(kind: K, leaf: LeafId, session: SessionId, host: HTMLElement): void => {
+  const buildPane = <K extends ViewKind>(kind: K, leaf: LeafId, host: HTMLElement): void => {
     // **ON THE KIND'S LEG**: an `llvm` view's slot binds the rxm leg, and keeps its own kind.
-    const slot = new PaneSlot(VIEW_LEG[kind], session, kind)
+    const slot = new PaneSlot(VIEW_LEG[kind], kind)
     const pane = PANE_BUILD[kind](host, paneEvents(leaf, slot), leaf)
-    // **A NEW TM PANE IS SEEDED FROM ITS SESSION, BECAUSE THE REPLY THAT WOULD HAVE TOLD IT HAS
-    // ALREADY BEEN AND GONE.** Unseeded, a pane created after its session's last `compiled` reply would
+    // **A NEW TM PANE IS SEEDED FROM THE SESSION, BECAUSE THE REPLY THAT WOULD HAVE TOLD IT HAS
+    // ALREADY BEEN AND GONE.** Unseeded, a pane created after the last `compiled` reply would
     // render no tapes, no status line and no δ-rows until something recompiled — the whole machine
     // missing from a pane the user just asked for. Seeded here rather than at the gesture because every
     // route to a new pane comes through this function — a split, a cross-kind pick (which drops the entry in
@@ -444,7 +422,7 @@ export function createPaneHost(deps: {
     // **`reset preset` IS A ROUTE ONLY WHERE THE TREE ACTUALLY LOST A TM PANE, WHICH IS NARROWER THAN "it
     // rebuilds the panes".** Pass 1 drops an entry when `live.get(p.id) !== p.kind`, so a `tm-0` that is still a
     // live TM pane survives the reset untouched and never reaches this line. Close that pane or point its leaf at
-    // another kind, and the reset re-mints `tm-0` — a leaf with no entry, arriving here long after the session's
+    // another kind, and the reset re-mints `tm-0` — a leaf with no entry, arriving here long after the
     // `compiled` reply, which is the same stale-blank state a split produces.
     //
     // A LAYOUT RESTORED FROM `localStorage` COMES THROUGH THIS FUNCTION TOO AND IS NOT ONE OF THOSE
@@ -454,35 +432,14 @@ export function createPaneHost(deps: {
     //
     // **A SESSION WITH NOTHING COMPILED PUSHES `null`.** A pane one statement old is already in that
     // state, so here the pushes redraw an empty table and change nothing. They are made anyway because
-    // `SEED.tm` is also the same-kind `rebind` arm's seed, where the pane is NOT fresh and a skipped
-    // `null` would leave the previous session's machine on screen; one function for every route is what keeps them
-    // from disagreeing about what a pane is told.
-    SEED[kind](pane, session)
+    // `SEED.tm` is also `draw.ts`'s seed for a view shown after compiles it missed, where the pane is NOT fresh and a
+    // skipped `null` would leave an earlier program's machine on screen; one function for every route is what keeps
+    // them from disagreeing about what a pane is told.
+    SEED[kind](pane)
     panes.add({ id: leaf, kind, slot, pane, host } satisfies Omit<PaneEntry<K>, 'pane'> & {
       readonly pane: LegPane[K]
     } as unknown as Parameters<PaneCollection['add']>[0])
   }
-
-  /**
-   * The session a leaf with no pane yet should be bound to, consulted once by `applyLayout`'s
-   * pane-creation loop and then discarded.
-   *
-   * **THE GESTURES THAT ASK THIS ASK THE SAME THING**: a SPLIT, about an id that did not exist a statement
-   * ago, and a cross-kind REBIND, about an id that did — the leaf survives a kind
-   * change, but its `PaneEntry` does not (`applyLayout`'s pass 1), so pass 2 reaches a leaf with no pane
-   * and no way to know which pair the user picked. Without an entry here the rebind would land on
-   * `SOURCE_SESSION`, which is the session the user was on only by coincidence.
-   *
-   * **A SPLIT CARRIES THE SESSION THAT WAS PICKED.** The control is a menu of `(kind, session)` pairs, so `split` below
-   * writes `choice.session`, and the inherited case is the menu's first entry. The map exists because the layout tree
-   * does not carry a binding (`layout.ts`'s own doc: "the runtime pairing lives in `panes.ts`, keyed by `LeafId`"), so
-   * this is what lets a gesture name a session before `applyLayout` constructs the `PaneSlot` that holds that fact for
-   * real. Without it every split would land on `SOURCE_SESSION` regardless of what was asked for.
-   *
-   * A `'source'` SPLIT WRITES NOTHING HERE, and `split`'s own doc says why: that leaf has no `PaneSlot`
-   * for a session to belong to.
-   */
-  const pendingBinding = new Map<LeafId, SessionId>()
 
   /**
    * The host element for `id`, created on first request and kept forever after.
@@ -618,8 +575,8 @@ export function createPaneHost(deps: {
 
     /**
      * Split `id` and create the pane `choice` names — the sibling of `rebind`'s cross-kind arm below, and
-     * the same statements in the same order: record what the new leaf starts on, rewrite the tree, let
-     * `applyLayout` build the pane the tree now names.
+     * the same statements in the same order: rewrite the tree, let `applyLayout` build the pane the tree now
+     * names.
      *
      * **IT ENDS IN `focusPane` TOO.** A split's own controls survive it — `viewMenu` builds its buttons once
      * and `renderLayout` MOVES hosts rather than rebuilding them — but surviving the gesture is not the same
@@ -634,12 +591,6 @@ export function createPaneHost(deps: {
      * `main.ts` seeded — see the paragraph below for why reusing that id is what makes the program come
      * back at all. Called AFTER `applyLayout`, because `focusPane` resolves through `hosts` and the leaf
      * has no host until that call has run.
-     *
-     * **A `'source'` CHOICE RECORDS NO PENDING BINDING, because the source leaf has no `PaneSlot`** — it
-     * is chrome around the one editor `main.ts` owns, which is the same statement `applyLayout`'s
-     * creation pass makes with `if (l.pane === 'source') continue`. An entry written for it would name a
-     * leaf that pass never reaches, and would sit in the map until some later leaf happened to be minted
-     * under the same id.
      *
      * **AND IT REUSES THE LITERAL LEAF ID `'source'` RATHER THAN MINTING ONE, WHICH IS WHAT MAKES THE
      * PROGRAM COME BACK.** `hostFor` returns the host already held under an id and builds a fresh empty
@@ -659,7 +610,7 @@ export function createPaneHost(deps: {
     const split = (dir: Dir, choice: PaneChoice): void => {
       // A HALF UNDER THE FLOOR, OR A 65TH LIVE VIEW, IS REFUSED BEFORE ANYTHING IS RECORDED — `admit`'s doc.
       //
-      // **AND THE FOCUS GOES BACK INTO THE VIEW IT WAS CHOSEN ON, OR IT FALLS TO `<body>`**: the pair the focus is
+      // **AND THE FOCUS GOES BACK INTO THE VIEW IT WAS CHOSEN ON, OR IT FALLS TO `<body>`**: the item the focus is
       // on leaves with the menu, and `hidePopover()` hands it back to nothing, so a successful split is saved only
       // by its own `focusPane(created)` below. A refused one creates nothing, and the view the user was working in
       // is where it still is.
@@ -675,7 +626,6 @@ export function createPaneHost(deps: {
         setTree(splitLeaf(getTree(), id, dir, SOURCE_LEAF, 'source'))
       } else {
         created = nextLeafId()
-        pendingBinding.set(created, choice.session)
         setTree(splitLeaf(getTree(), id, dir, created, choice.kind))
       }
       applyLayout()
@@ -695,29 +645,19 @@ export function createPaneHost(deps: {
       // **WHAT `shut()` LEAVES BEHIND IS THE PRE-OPEN ELEMENT, NOT THE INVOKER AND NOT THE ITEM.**
       // `hidePopover()` restores focus to whatever held it before the popover opened, so a menu item never strands
       // the focus by itself; what strands it is a handler rebuilding the tree underneath the element that restoration
-      // just targeted. That is also why the same-kind arm of `rebind` below needs no such call: it rebuilds no layout,
-      // so nothing detaches what the restoration targeted.
+      // just targeted.
       //
-      // **THE PICK, SPLIT BY ITS KIND — and the cross-kind arm is what makes a pane able to change what
-      // it shows at all.** The selector offers `pairs()`, every `(kind, session)` pair in the registry,
-      // to every pane (`PaneSlot.render`), so a pick can name a kind this pane does not render. The
-      // same-kind arm is `transport.ts`'s handler untouched: one field write on the slot and a draw,
-      // which is where that draw's own argument lives.
+      // **A PICK OF THE KIND THE PANE SHOWS ASKS FOR NOTHING:** the menu has closed, `hidePopover()` has put the focus
+      // back on the title, and the pane is left as it was. The menu offers every kind to every pane, so any other pick
+      // names a kind this pane does not render, and the cross-kind arm is what lets a pane change what it shows at all.
       //
       // **THE CROSS-KIND ARM REPLACES THE ENTRY RATHER THAN WIDENING THE SLOT, WHICH IS DECISION 1 AND
       // NOT AN IMPLEMENTATION CHOICE MADE HERE.** `PaneSlot<K>`'s leg has no writer anywhere in the app
-      // (see its own doc for what `Binding<K>`'s type property buys and what a writer would cost), and
-      // a `LambdaPane` cannot render `TmState` under any implementation — so the view is torn down and
-      // rebuilt whichever way this is done. `setLeafKind` keeps the leaf's id, its place among its
+      // (see its own doc for what a fixed `K` buys), and a `LambdaPane` cannot render `TmState` under any
+      // implementation — so the view is torn down and rebuilt whichever way this is done. `setLeafKind` keeps the leaf's id, its place among its
       // siblings and every size (its own doc: that is what makes a kind change different from
       // close-then-split), and `applyLayout`'s two passes below do the rest: pass 1 drops the entry
       // whose kind no longer matches its leaf, as a close does, and pass 2 builds the pane the leaf now names.
-      //
-      // `pendingBinding` ANSWERS THE SAME QUESTION IT WAS BUILT FOR, ONE GESTURE EARLIER. It exists to
-      // tell a freshly SPLIT leaf which session to start on; a leaf whose kind just changed is asking
-      // the identical question about an id that already exists, and without it pass 2's
-      // `?? SOURCE_SESSION` would land the new pane on the source session rather than on the session
-      // the user picked. Written and consumed by the very next pass, like every other entry in it.
       //
       // NO `draw()` ON THIS ARM: `applyLayout` ends in one, after the panes and the tree agree.
       //
@@ -725,7 +665,7 @@ export function createPaneHost(deps: {
       // `focusPane`'s own doc argues that a control which removes the clicked element UNCONDITIONALLY must
       // not be left stranding focus on `<body>`, "the list's worst instance". A cross-kind pick
       // is exactly that shape: `applyLayout` reaches the new pane's `host.replaceChildren(…)`, which
-      // destroys the title the user is picking with, and its menu — a keyboard user who arrows to a TM pair
+      // destroys the title the user is picking with, and its menu — a keyboard user who arrows to TM
       // and presses Enter loses the page. `renderLayout`'s own focus rescue does not cover it: that one
       // restores `.layout-divider` elements by `data-path`/`data-index` and nothing else.
       //
@@ -734,30 +674,19 @@ export function createPaneHost(deps: {
       // it is showing something else. `focusPane` takes the first enabled control in the host, which
       // for every view's pane class is the title-selector itself (first in the view's header, ahead of
       // every other button), so focus lands back on the control the pick was made with.
-      rebind: (choice: ViewBinding) => {
-        // **KINDS, NOT LEGS**: an rxm and an `llvm` view of one session bind one leg and are two views.
-        if (choice.kind === slot.kind) {
-          // **THE VIEW IS RESEEDED FROM THE SESSION IT IS PICKED ONTO**, for `SEED`'s reason, BEFORE `base.rebind`: the
-          // `draw()` inside it then renders the session's frame against the session's program. `panes.get(id)` rather
-          // than a captured pane, because `paneEvents` is built during `applyLayout`'s creation pass, before
-          // `panes.add` for this leaf has run.
-          const entry = panes.get(id)
-          if (entry !== undefined) seedPane(entry, choice.session)
-          base.rebind(choice)
-          return
-        }
-        pendingBinding.set(id, choice.session)
-        setTree(setLeafKind(getTree(), id, choice.kind))
+      rebind: (kind: ViewKind) => {
+        if (kind === slot.kind) return
+        setTree(setLeafKind(getTree(), id, kind))
         applyLayout()
         focusPane(id)
-        layoutChanged({ kind: 'switched', leaf: id, shows: choice })
+        layoutChanged({ kind: 'switched', leaf: id, shows: { kind } })
       },
       move: moveOf(id),
       splitRow: (choice: PaneChoice) => split('row', choice),
       splitColumn: (choice: PaneChoice) => split('column', choice),
       close: () => {
         const neighbour = neighbourOf(getTree(), id)
-        const showed: PaneChoice = slot.view
+        const showed: PaneChoice = { kind: slot.kind }
         setTree(closeLeaf(getTree(), id))
         focusView(neighbour)
         layoutChanged({ kind: 'closed', leaf: id, showed })
@@ -1175,8 +1104,8 @@ export function createPaneHost(deps: {
    * 3. **The source view's `✕` is offered where the tree has more than one leaf**, and withdrawn where it has one.
    * 4. **`laidOut` becomes the leaves of this tree.**
    * 5. **Pass 2 builds a pane for each leaf of the tree that has none**, the source's apart. The host is put in
-   *    `fresh` and given its kind, and the pane starts on the session `pendingBinding` holds for the leaf, or on the
-   *    program. A TM or rxm pane is told what that session has compiled. The source view's host, which no pass builds
+   *    `fresh` and given its kind, and the pane starts on the program. A TM or rxm pane is told what the session has
+   *    compiled. The source view's host, which no pass builds
    *    a pane into, is in `fresh` from before pass 1 where `rebuild` is `'every'`: an opened link gives that view
    *    another program (`keepScroll`'s doc).
    * 6. **Every leaf of the tree is given its host** (`hostFor`), **each scrolled element of each view on the page is
@@ -1219,7 +1148,7 @@ export function createPaneHost(deps: {
       const dropped = rebuild === 'every'
       // **TWO REASONS TO DROP AN ENTRY, AND THEY ARE ONE SITUATION FROM HERE.** The leaf left the tree
       // (a close), or the leaf is still there and no longer renders what this entry renders (a kind
-      // change through the binding selector — `paneEvents`' `rebind` above). `PaneSlot<K>`'s leg has no
+      // change through the title's menu — `paneEvents`' `rebind` above). `PaneSlot<K>`'s leg has no
       // writer and a `LambdaPane` cannot render `TmState`, so a leg change is the replacement of the
       // whole entry — slot, pane class and view — under an unchanged `LeafId`; the pane in hand is
       // about to stop existing either way, so one drop covers both without a branch. `live.get` answers `undefined`
@@ -1276,9 +1205,7 @@ export function createPaneHost(deps: {
       // teardown added here would run BEFORE that, against `hostFor`'s detach-not-destroy rule; nothing in the host
       // outlives its pane.
       host.dataset.kind = l.pane
-      const session = pendingBinding.get(l.id) ?? SOURCE_SESSION
-      pendingBinding.delete(l.id)
-      buildPane(l.pane, l.id, session, host)
+      buildPane(l.pane, l.id, host)
     }
 
     for (const l of leaves(getTree())) hostFor(l.id, l.pane)

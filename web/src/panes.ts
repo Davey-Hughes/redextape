@@ -1,6 +1,5 @@
 import { LEG_NAME } from './legs'
 import type { Leg, LegFrame } from './protocol'
-import type { SessionId } from './session-client'
 import type { PaneSlot, PaneView } from './sessions'
 
 /** A leaf's stable identity — the key shared by the layout tree, the DOM and persistence. */
@@ -38,16 +37,29 @@ export const VIEW_LEG: { readonly [K in ViewKind]: LegOf<K> } = {
 }
 
 /**
- * Every kind of view, in the order the app lists them: `LEGS`' order, then `llvm`, which the title-selector's groups
- * follow (`SessionRegistry.pairs`). Read off `VIEW_LEG`'s keys, `LEGS`' idiom, so the list cannot lack a kind.
+ * Every kind of view, in the order the app lists them: `LEGS`' order, then `llvm`, which a title's menu follows
+ * (`view-header.ts`'s `viewHeader`). Read off `VIEW_LEG`'s keys, `LEGS`' idiom, so the list cannot lack a kind.
  */
 export const VIEW_KINDS: readonly ViewKind[] = Object.keys(VIEW_LEG) as ViewKind[]
 
 /**
- * Each kind of view's name as a user reads it, in its title and the title-selector's pairs (`llvm · program`): its
- * leg's `LEG_NAME`, and for `llvm` the toggle's word, lowercase as `clif` is.
+ * Each kind of view's name as a user reads it, in its title and its title's menu: its leg's `LEG_NAME`, and for `llvm`
+ * the toggle's word, lowercase as `clif` is.
  */
 export const VIEW_NAME: Readonly<Record<ViewKind, string>> = { ...LEG_NAME, llvm: 'llvm' }
+
+/** One item of a view's title menu: a kind, its name, and whether it is the view's own. */
+export type TitleChoice = { readonly kind: ViewKind; readonly name: string; readonly current: boolean }
+
+/**
+ * A view of `kind`'s title menu: every kind in `VIEW_KINDS`' order, each by its `VIEW_NAME`, `kind`'s marked current.
+ * Every view offers every kind, because the page's one session records every leg.
+ */
+export const titleChoices = (kind: ViewKind): readonly TitleChoice[] =>
+  VIEW_KINDS.map((k) => ({ kind: k, name: VIEW_NAME[k], current: k === kind }))
+
+/** The kinds a split of a view of `kind` offers: `kind` first, as another view of this, then the rest in order. */
+export const splitKinds = (kind: ViewKind): readonly ViewKind[] => [kind, ...VIEW_KINDS.filter((k) => k !== kind)]
 
 /**
  * The panels a view of each kind reads back from a stored workspace, by the name `data-panel` and `Panels` know them
@@ -79,11 +91,11 @@ export function storedPanels<N extends string>(
 }
 
 /**
- * One live pane: its leaf identity, what it renders, the slot that resolves its binding, the view
+ * One live pane: its leaf identity, what it renders, the slot that resolves its leg, the view
  * itself and the element it is mounted in.
  *
  * PARAMETERISED BY THE KIND, so `of('lambda')` yields entries whose `kind` is `'lambda'`, whose `pane` is a
- * `PaneView<LambdaState>` and whose `slot` is a `PaneSlot<'lambda'>` — the property `Binding<K>` exists to protect
+ * `PaneView<LambdaState>` and whose `slot` is a `PaneSlot<'lambda'>` — the property `PaneSlot<K>` exists to protect
  * (its own doc in `sessions.ts`), carried through the collection rather than lost at its boundary. **THE SLOT IS ON
  * THE KIND'S LEG**, so an `llvm` entry holds a `PaneSlot<'rxm'>` and a view of `RxmState` frames.
  */
@@ -98,17 +110,10 @@ export type PaneEntry<K extends ViewKind> = {
 /**
  * THE PANE COLLECTION.
  *
- * The question a reply handler asks of it is "which panes should this reply repaint", and the answer is a
- * pair: the kind of view it repaints, and the session whose worker sent it. `ofSession` is that question; `of`
- * is its kind half.
+ * The question a reply handler asks of it is "which panes should this reply repaint", and the answer is the kind of
+ * view it repaints: `of`. The cost is a linear scan of a collection whose size is the number of panes on screen.
  *
- * IT READS THE BINDING THROUGH THE SLOT ON EVERY CALL RATHER THAN INDEXING BY SESSION. A
- * `Map<SessionId, …>` would be a second copy of a fact `PaneSlot` already owns, and `rebind` would
- * have to remember to update it — the two-places-to-be-wrong failure `sessions.ts`'s `LegState` doc
- * refuses. The cost is a linear scan of a collection whose size is the number of panes on screen.
- *
- * INSERTION ORDER IS ITERATION ORDER, matching `SessionRegistry`'s `Map` for the same reason: it
- * falls out without a comparator that would have to invent a rank.
+ * INSERTION ORDER IS ITERATION ORDER: it falls out without a comparator that would have to invent a rank.
  */
 export class PaneCollection {
   #entries = new Map<LeafId, PaneEntry<ViewKind>>()
@@ -129,7 +134,7 @@ export class PaneCollection {
   /**
    * Register a pane.
    *
-   * THROWS ON AN ID ALREADY HELD, mirroring `SessionRegistry.add` and `SessionPool.bind`. A pane owns
+   * THROWS ON AN ID ALREADY HELD. A pane owns
    * a mounted DOM subtree, so replacing one silently would strand an element nothing can reach.
    *
    * **ONE KIND'S ENTRY, NOT `PaneEntry<ViewKind>`**, so a kind that is not its pane's is a type error here: a generic
@@ -156,7 +161,7 @@ export class PaneCollection {
   }
 
   /**
-   * Every view of `kind`, in insertion order. **BY THE ENTRY'S KIND, NOT ITS BINDING'S LEG**: an `llvm` view binds the
+   * Every view of `kind`, in insertion order. **BY THE ENTRY'S KIND, NOT ITS SLOT'S LEG**: an `llvm` view binds the
    * rxm leg, and a reader of `of('rxm')` takes each entry as an rxm view, its pane an `RxmPane`.
    */
   of<K extends ViewKind>(kind: K): PaneEntry<K>[] {
@@ -231,7 +236,7 @@ export class PaneCollection {
    * hidden λ view's `linkState` would answer for an earlier pin: the λ link clause asks this. `undefined` is the
    * link clause's honest absence: no λ view on screen, so no term to explain.
    *
-   * **A READER OF A LEG'S LIVE HISTORY ASKS `active`.** The running focuses read the session a pane is
+   * **A READER OF A LEG'S LIVE HISTORY ASKS `active`.** The running focuses read the leg a pane is
    * bound to, which is current whether or not the pane is drawn, and part 2's spec §8 keeps the step bar
    * on "the last view that could" step — in Stage, a view off the page — so that leg can still move.
    *
@@ -240,15 +245,6 @@ export class PaneCollection {
    */
   shown<K extends ViewKind>(kind: K, onPage: (e: PaneEntry<K>) => boolean): PaneEntry<K> | undefined {
     return this.active(kind, onPage)
-  }
-
-  /** Every view of `kind` AND bound to `session` — the question a reply handler is asking. By kind, as `of` is. */
-  ofSession<K extends ViewKind>(kind: K, session: SessionId): PaneEntry<K>[] {
-    const out: PaneEntry<K>[] = []
-    for (const e of this.#entries.values()) {
-      if (e.kind === kind && e.slot.binding.session === session) out.push(e as PaneEntry<K>)
-    }
-    return out
   }
 
   all(): PaneEntry<ViewKind>[] {

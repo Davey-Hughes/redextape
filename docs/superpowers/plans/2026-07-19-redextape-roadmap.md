@@ -52484,3 +52484,121 @@ a log named `<…>.log` is the output of the command in the list above, kept out
 | 29 | `forge-commit-message.test.mjs`'s tests passed | its `ℹ pass` line |
 | 225; 22, 10 | `check-comments.mjs`'s self-test cases; its areas, and the files changed since `ca88ec1` | `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
 | v26.13.1 | Node | `node --version` |
+
+#### THE PAGE HOLDS ONE SESSION, AND A VIEW'S TITLE IS ITS KIND'S NAME ALONE (PR 3 of three; 2026-12-07 UTC, branch `remove-copies-pr3` rebased onto #256)
+
+PR 3 of the remove-copies design (`docs/superpowers/specs/2026-11-23-remove-copies-design.md`, *PR 3*). PR 1 (#196)
+took copies out of the web app and PR 2 (#243) the Rust and wasm code only they used; #243's *WHAT THIS DID NOT CLOSE*
+left this one the narrowing to one session and `follow`'s doc in `editor-keymap.ts`. With copies gone the page only
+ever had one session, but the plumbing for several stayed: a registry keyed by session id, a (kind, session) pair for
+each item of a view's title menu, a binding on every view, a pool of one worker per session, and caches keyed by
+session in the λ trees, the LLVM module store, the replies and the pane host. Each was a map with one key, and every
+title read `λ · program` to tell apart sessions that no longer existed. Stored layouts and share links already carry
+no session id, so they need no migration.
+
+##### WHAT A PERSON SEES
+
+- **A view's title is its kind's name alone**: `λ`, `rxm`, `TM`, `clif`, `asm` or `llvm`, without ` · program`. So
+  are the step bar's prefix, a Stage tab's label and the layout notices (`view added — TM`, `view now shows λ`).
+- **A λ or machine view's title is always a button.** Its menu lists the six kinds in the app's order, its own marked
+  current. A pick of another kind changes the view's kind, as before; a pick of its own closes the menu, keeps the
+  focus on the title and changes nothing, where before it rebound the view to the pair it already had.
+- **A split offers the view's own kind first**, as another view of this, then every other kind in order.
+- **A λ view's folds** are cleared by a new build alone, since there is no other session for it to be moved to.
+
+##### DECISIONS
+
+- **The user, 2026-12-05, on the handoff's six questions**, each as the handoff recommended: how far it reaches, "All
+  the way" (every map and parameter keyed by a session, #241's LLVM module store and `SessionId` included, and the
+  program's client, five legs and programs in one record with every leg required); the pool, "Drop the pool"; the
+  memory probe's three-session case and `DROP_HISTORY_ON_UNFOCUS`, the user's call by the handoff, "do what you
+  recommend", so both go; the same-kind pick, already built as recommended when asked, "Change nothing"; the keymap
+  setting, "One editor"; and #243's comment sweep, "Reword and rename".
+- **Names:** `data-binding` keeps its name and holds the kind alone, and
+  `bindingKey` goes; the title's plain arm, which the app never took, goes with its case; the split menu's list is
+  `.view-menu-kinds`. `web/src`'s comment budget is lowered, never raised, to the share it now has.
+- **`DROP_HISTORY_ON_UNFOCUS` recorded a decision, not a behaviour**: nothing in the app read it, and the case behind
+  it built three sessions, which the page can no longer hold. The decision and its numbers stay in the 5d-i design and
+  the history notes.
+
+##### WHAT THE BRANCH DOES
+
+- **One session** (`sessions.ts`, `main.ts`): `Session` holds the client, the five legs, each required, and the
+  programs. `SessionRegistry`, `SessionEntry`, `Binding`, `ViewBinding`, `PaneOption` and `BindingOption` go, with
+  `legOf`'s throw on a missing leg and `resetLegs`' arm for one. A view's slot is its leg and its kind, and resolves
+  against the session. `panes.ts`'s `titleChoices` and `splitKinds` say what a view offers.
+- **Titles** (`view-header.ts`): the header is built once for its kind; `pairLabel` goes. `PaneSlot.rebind` and
+  `transport.ts`'s `rebind` go, and `pane-host.ts` answers a pick of the view's own kind with nothing.
+- **One worker and client** (`main.ts`, `session-client.ts`): `SessionPool` and `SessionId` go. `main.ts` builds the
+  worker, attaches its load-failure banner and hands it to a `SessionClient`, whose repaint argument is now required,
+  since the pool had been the only route to a client and always passed one.
+- **Caches of one** (`lambda-trees.ts`, `llvm-ir.ts`, `replies.ts`, `pane-host.ts`, `draw.ts`, `compile.ts`,
+  `lambda-pane.ts`): each keeps one entry, or none keyed by session.
+- **The keymap setting** (`editor-keymap.ts`) holds the one source editor: `follow` stores it and dispatches nothing,
+  since the editor is built in the keymap in force and joins in the same task, and `set` reconfigures it.
+- **The sweep**: `CopyLeg` and `COPY_LEGS` become `EagerLeg` and `EAGER_LEGS`, the legs a compile records at once.
+  clif and asm still record only while shown. Comments now describe kinds and the one session.
+
+##### THE TESTS
+
+- **Gone with what they tested:** the session-pool and pool-isolation cases, the three-session memory case, and
+  fixtures and cases for a second session, a duplicate add, a cross-leg pick and the plain title.
+- **Node:** `panes.test.ts` pins a view's title menu (every kind by name, its own marked) and its split (its own
+  first); `sessions.test.ts`'s slot cases resolve against one session; `lambda-trees`, `replies` and
+  `session-client` keep their cases with the session parameter gone, and `llvm-ir` drops its case on two sessions'
+  answers.
+- **Browser:** title, notice, step bar and Stage tab cases expect the view kind alone. The own-kind pick checks that
+  focus returns to the same title element and no layout notice appears. The narrow-title case checks that a cut title
+  keeps its whole name in its tooltip. The remaining session-memory cases each use one client and check that a TM
+  round fills its ring.
+- **Across recompiles:** the closed LLVM title menu now always contains an own-kind item marked `aria-current`. The
+  recompile case checks for marks inside the held listing rows, where a run or pin could mark them incorrectly,
+  rather than also checking the title menu.
+- **Open menus:** the kind-pick helper checks that the menu opened before clicking a button that already exists in
+  the closed popover. The spacing tests measure open popover items outside the pane's overflow clip, as the browser
+  draws them, while still checking their own scroll box.
+
+##### THE SABOTAGES
+
+Run during the port and its review, before the final rebase, with each edited file restored and compared with `cmp`.
+
+| Broken | Files | Failed |
+| --- | --- | --- |
+| `llvm` dropped from `VIEW_KINDS` | `panes.test.ts` | 2 of 26 |
+| ` · program` appended to each title choice's name | `panes.test.ts` | 1 of 26 |
+| `splitKinds` in `VIEW_KINDS`' order, its own not first | `panes.test.ts` | 1 of 26 |
+| `LambdaTrees.store` without its generation check | `lambda-trees.test.ts` | 1 of 7 |
+| `PaneSlot.resolve` answering the λ leg for every slot | `sessions.test.ts`, `panes.test.ts` | 28 of 77 |
+| `LlvmIr` keeping an answer of an older generation | `llvm-ir.test.ts` | 1 of 10 |
+| `supersede` not calling its repaint | `session-client.test.ts` | 1 of 29 |
+| `main.ts` building its client without `() => draw()` | `pnpm run typecheck` | TS2554, expected 3 arguments |
+
+The browser review also verified that the own-kind case fails when the pick rebuilds the view or posts a notice, the
+tooltip case fails when the title loses its tooltip, the Vim cases fail if `KeymapSetting.follow` stops storing the
+editor, and the memory case fails if the TM ring stops at half its budget. The updated narrow-layout cases catch
+restoring ` · program` to the titles, disabling wrap on the rxm controls and losing the menu's ability to open above
+its button.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Two names are kept though what they carry changed**: `data-binding` holds a kind, and `PaneEvents.rebind` reports
+  a kind picked. Renaming either touches every browser file that picks by it.
+- **The README image** still shows the old view titles. Retake it after landing this change.
+- **Not run locally after rebasing:** the Rust tiers, the Docker image, Firefox and an app walkthrough by hand.
+
+##### VERIFICATION
+
+After rebasing onto #256, `node scripts/check-comments.mjs --base origin/main` passed in all 22 areas.
+`pnpm exec vitest run --project browser tests/browser/llvm-recompile.test.ts` found the title-menu item in one case
+before scoping the assertions to listing rows; after the change, all six cases passed.
+
+On Node v26.13.1, `pnpm exec biome ci --error-on-warnings` checked 559 files. `pnpm run typecheck` and
+`pnpm run build:app` both completed successfully.
+
+The first full Chromium coverage run found one failure in `edge-spacing.test.ts`: the measured Stage menu had no
+items even though browser hit-testing reached its unary button above the pane. After correcting the measurement of
+top-layer popovers, all 60 spacing cases passed with their original placement checks. The three Chromium files
+`llvm-title`, `pane-kind-switch` and `menu-focus` passed all 11 tests after the title-menu helper was changed.
+
+`VITEST_MAX_WORKERS=8 pnpm run test:coverage` passed all 373 files: 4,532 tests passed and two were expected to fail.
+The `All files` row was 98.23% statements, 93.1% branches, 98.47% functions and 99.45% lines, above all four floors.
