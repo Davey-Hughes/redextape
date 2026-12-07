@@ -110,6 +110,10 @@ describe('the rxm listing', () => {
         ['skip1', 2],
       ],
     })
+    // EVERY COLOUR APART, so no check passes because two palette colours agree: in every built-in palette the name
+    // colour is the text colour, and in the default one the punctuation grey is the dim text's.
+    const apart = ['--fg-dim', '--tok-ident', '--tok-punct', '--tok-operator', '--tok-nat', '--tok-keyword']
+    for (const [i, name] of apart.entries()) host.style.setProperty(name, `rgb(${i + 1}, ${i + 1}, ${i + 1})`)
     const box = listing(host)
     const tokenColor = (varName: string) => {
       const probe = document.createElement('span')
@@ -119,14 +123,15 @@ describe('the rxm listing', () => {
       probe.remove()
       return colour
     }
+    expect(new Set(apart.map(tokenColor)).size, 'precondition: the colours apart').toBe(apart.length)
 
     expect(rows(host).map(rowText)).toEqual(['pc0li r0, #40', 'fact.0:', 'pc1mov r0, a0', 'skip1:', 'pc2jmp skip1'])
 
     const liRow = rowOfPc(host, 0) as HTMLElement
-    const mnem = liRow.querySelector<HTMLElement>('.rxm-mnemonic') as HTMLElement
-    const reg = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-reg') as HTMLElement
-    const punct = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-punct') as HTMLElement
-    const imm = liRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-imm') as HTMLElement
+    const mnem = liRow.querySelector<HTMLElement>('.rxm-mnemonic.listing-tok-mnemonic') as HTMLElement
+    const reg = liRow.querySelector<HTMLElement>('.rxm-operands .listing-tok-reg') as HTMLElement
+    const punct = liRow.querySelector<HTMLElement>('.rxm-operands .listing-tok-punct') as HTMLElement
+    const imm = liRow.querySelector<HTMLElement>('.rxm-operands .listing-tok-imm') as HTMLElement
 
     expect(mnem).not.toBeNull()
     expect(reg).not.toBeNull()
@@ -140,15 +145,15 @@ describe('the rxm listing', () => {
     expect(getComputedStyle(punct).color).toBe(tokenColor('--tok-punct'))
 
     const jmpRow = rowOfPc(host, 2) as HTMLElement
-    const opSym = jmpRow.querySelector<HTMLElement>('.rxm-operands .rxm-tok-sym') as HTMLElement
+    const opSym = jmpRow.querySelector<HTMLElement>('.rxm-operands .listing-tok-sym') as HTMLElement
     expect(opSym).not.toBeNull()
     expect(opSym.textContent).toBe('skip1')
     expect(getComputedStyle(opSym).color).toBe(tokenColor('--tok-ident'))
-    expect(getComputedStyle(opSym).fontWeight).toBe('500')
+    expect(getComputedStyle(opSym).fontWeight).toBe('600')
 
     const labelRow = rows(host).find((r) => rowText(r) === 'fact.0:') as HTMLElement
-    const labelSym = labelRow.querySelector<HTMLElement>('.rxm-label .rxm-tok-sym') as HTMLElement
-    const labelPunct = labelRow.querySelector<HTMLElement>('.rxm-label .rxm-tok-punct') as HTMLElement
+    const labelSym = labelRow.querySelector<HTMLElement>('.rxm-label .listing-tok-sym') as HTMLElement
+    const labelPunct = labelRow.querySelector<HTMLElement>('.rxm-label .listing-tok-punct') as HTMLElement
     expect(labelSym).not.toBeNull()
     expect(labelPunct).not.toBeNull()
     expect(labelSym.textContent).toBe('fact.0')

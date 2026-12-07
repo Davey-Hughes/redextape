@@ -727,6 +727,20 @@ describe('AsmPane column alignment and syntax colouring', () => {
     await frames()
 
     const box = listingBox(host)
+    // EVERY COLOUR APART, so no check passes because two palette colours agree: in every built-in palette the name
+    // colour is the text colour, and in the default one the punctuation grey is the dim text's.
+    const apart = ['--fg-dim', '--tok-ident', '--tok-punct', '--tok-operator', '--tok-nat', '--tok-keyword']
+    for (const [i, name] of apart.entries()) host.style.setProperty(name, `rgb(${i + 1}, ${i + 1}, ${i + 1})`)
+    /** The colour `var(name)` draws in the listing, read off a probe there. */
+    const colour = (name: string) => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${name})`
+      box.append(probe)
+      const c = getComputedStyle(probe).color
+      probe.remove()
+      return c
+    }
+    expect(new Set(apart.map(colour)).size, 'precondition: the colours apart').toBe(apart.length)
     const movlRow = instRows(host).find((r) => r.querySelector('.mc-instr')?.textContent === 'movl $0x5, %r12d')
     expect(movlRow).toBeDefined()
     expect(movlRow?.querySelector('.asm-cell')?.textContent).toContain('movl $0x5, %r12d')
@@ -735,20 +749,11 @@ describe('AsmPane column alignment and syntax colouring', () => {
     expect(callSymRow).toBeDefined()
     expect(callSymRow?.querySelector('.asm-cell')?.textContent).toContain('callq sum_to.0')
 
-    const probe = document.createElement('span')
-    probe.style.color = 'var(--tok-ident)'
-    box.append(probe)
-    const tokIdent = getComputedStyle(probe).color
-    probe.remove()
-
-    const cellEl = movlRow?.querySelector<HTMLElement>('.asm-cell') as HTMLElement
-    const plainFg = getComputedStyle(cellEl).color
-
-    const mnem = movlRow?.querySelector<HTMLElement>('.mc-mnemonic') as HTMLElement
-    const reg = movlRow?.querySelector<HTMLElement>('.mc-tok-reg') as HTMLElement
-    const imm = movlRow?.querySelector<HTMLElement>('.mc-tok-imm') as HTMLElement
-    const punct = movlRow?.querySelector<HTMLElement>('.mc-tok-punct') as HTMLElement
-    const sym = callSymRow?.querySelector<HTMLElement>('.mc-tok-sym') as HTMLElement
+    const mnem = movlRow?.querySelector<HTMLElement>('.mc-mnemonic.listing-tok-mnemonic') as HTMLElement
+    const reg = movlRow?.querySelector<HTMLElement>('.mc-operands .listing-tok-reg') as HTMLElement
+    const imm = movlRow?.querySelector<HTMLElement>('.mc-operands .listing-tok-imm') as HTMLElement
+    const punct = movlRow?.querySelector<HTMLElement>('.mc-operands .listing-tok-punct') as HTMLElement
+    const sym = callSymRow?.querySelector<HTMLElement>('.mc-operands .listing-tok-sym') as HTMLElement
 
     expect(mnem).not.toBeNull()
     expect(reg).not.toBeNull()
@@ -756,14 +761,13 @@ describe('AsmPane column alignment and syntax colouring', () => {
     expect(punct).not.toBeNull()
     expect(sym).not.toBeNull()
 
-    expect(getComputedStyle(mnem).color).not.toBe(plainFg)
+    expect(getComputedStyle(mnem).color).toBe(colour('--tok-keyword'))
     expect(Number(getComputedStyle(mnem).fontWeight)).toBeGreaterThanOrEqual(600)
-    expect(getComputedStyle(reg).color).not.toBe(plainFg)
-    expect(getComputedStyle(imm).color).not.toBe(plainFg)
-    expect(getComputedStyle(punct).color).not.toBe(plainFg)
-    expect(getComputedStyle(sym).color).toBe(tokIdent)
-    expect(getComputedStyle(sym).fontWeight).toBe('500')
-    expect(new Set([mnem, reg, imm].map((el) => getComputedStyle(el).color)).size).toBe(3)
+    expect(getComputedStyle(reg).color).toBe(colour('--tok-operator'))
+    expect(getComputedStyle(imm).color).toBe(colour('--tok-nat'))
+    expect(getComputedStyle(punct).color).toBe(colour('--tok-punct'))
+    expect(getComputedStyle(sym).color).toBe(colour('--tok-ident'))
+    expect(getComputedStyle(sym).fontWeight).toBe('600')
 
     // Verify arm64 renders aligned operands and syntax token classes too.
     pane.setConfig({ ...DEFAULT_ASM_CONFIG, target: 'arm64' })
@@ -778,10 +782,10 @@ describe('AsmPane column alignment and syntax colouring', () => {
     const armRows = instRows(host)
     const armOperandLefts = ['stp', 'mov', 'bl'].map((m) => operandLeftOf(armRows, m))
     for (const left of armOperandLefts) expect(Math.abs(left - (armOperandLefts[0] as number))).toBeLessThanOrEqual(0.5)
-    expect(host.querySelector('.asm-row .mc-tok-reg')).not.toBeNull()
-    expect(host.querySelector('.asm-row .mc-tok-imm')).not.toBeNull()
-    expect(host.querySelector('.asm-row .mc-tok-punct')).not.toBeNull()
-    expect(host.querySelector('.asm-row .mc-tok-sym')?.textContent).toBe('sum_to.0')
+    expect(host.querySelector('.asm-row .mc-operands .listing-tok-reg')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-operands .listing-tok-imm')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-operands .listing-tok-punct')).not.toBeNull()
+    expect(host.querySelector('.asm-row .mc-operands .listing-tok-sym')?.textContent).toBe('sum_to.0')
   })
 
   it('keeps a trailing gap after .rxm-pc when pc >= 100 with bytes off and on', async () => {

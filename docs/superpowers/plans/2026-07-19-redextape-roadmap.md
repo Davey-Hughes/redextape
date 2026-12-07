@@ -52158,3 +52158,148 @@ list above, kept outside the tree.
 | 29; 225; 22, 9 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and changed files | its `ℹ tests` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
 | each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` line and its `AssertionError` or `Error` lines |
 | v26.13.1 | Node | `node --version` |
+
+#### THE LLVM LISTING COLOURS EVERY LINE, ITS `define` ROWS TOO, AS THE RXM AND ASM LISTINGS DO, AND THE THREE LISTINGS SHARE ONE SET OF TOKEN CLASSES (2026-12-05 and 2026-12-06 UTC, branch `llvm-ir-colouring` on `main` at `ca88ec1`; `ca88ec1..9cbf686`, 15 commits by `git rev-list --count`, six of which, `bd2e662`, `4c4dd6f`, `9dc9f3d`, `c2eb5f9`, `9046488` and `6bf3bfe`, write or change this entry; plus this update of the entry and of the three designs' amendments to the user's rulings of 2026-12-06)
+
+#241 shipped the llvm listing plain and left its colouring to a follow-up, as the user decided on 2026-12-04 (its entry
+above, *WHAT THIS DID NOT CLOSE*). This branch is that follow-up. It changes no file under `crates/`, `pkg*`, Cargo,
+`scripts/`, `.forgejo/` or `Dockerfile`.
+
+##### WHAT A PERSON SEES
+
+- **Every line of the llvm listing is coloured**, the header, the declarations and `attributes` too, with the rxm
+  listing's mapping: an opcode, with `icmp`'s predicate, in the keyword colour and bold; a value or parameter (`%r0`,
+  `%0`) in the operator colour; a function or block (`@"$main"`, the `i0` of `i0:`, the `%i0` of `label %i0`) in the
+  name colour and bold; an integer in the number colour; punctuation in the punctuation colour; a comment (`; preds =
+  %i0`, `; No predecessors!`) in the dim text colour; and types and every other word (`i64`, `ptr`, `label`, `align`,
+  `private`, `#0`, the header's strings) plain.
+- **A `define` row** stays dimmed and bold, as #241 drew it, and its function, parameters and punctuation take their
+  colours, as the rxm view colours its labels.
+- **The text is the writer's**, character for character: a line's tokens sit in one span, so a copied row and a cut
+  row's tooltip read the line as before.
+- **The rxm and asm listings keep their colours**, now through the shared classes, `.listing-tok-*`
+  (`listing-tokens.ts`), which replace `.rxm-tok-*` and `.mc-tok-*`, **and their operands' names turn bold**: a name
+  (`jmp skip1`'s `skip1`, a call's target) takes weight 600 in the three listings, where an rxm or asm operand's name
+  took 500 (an rxm label's name took 600 already).
+
+##### DECISIONS
+
+- **Three choices, the user's of 2026-12-05, which the user confirmed on 2026-12-06:** rxm's mapping carried over,
+  with functions and blocks bold; the `define` rows coloured too; and one set of classes for the three listings, not an
+  llvm block of its own.
+- **A name at 600 in the three listings**, the user's decision of 2026-12-06. The default code face, Hack, has regular
+  and bold only and draws 500 as regular, so an operand's name, at the 500 rxm and asm gave it, read as plain text
+  there, while an llvm name was bold. One `.listing-tok-sym` rule carries the weight, with no llvm or rxm-label rule of
+  its own.
+- **No grammar.** One writer (`crates/redextape-native/src/ll_text.rs`) prints a closed set of forms, so `llvmTokens`
+  (`llvm-view.ts`) reads a word's or a `%` name's kind from where it stands: an indented line is an instruction whose
+  first word is its opcode, the word after `icmp` its predicate, a name before a line's `:` a block, a `%` name after
+  `label` a block, any other `%` name a value. Spelling alone would mislead, since a block may be named `i1` or `i64`,
+  as the types are.
+- **One span to a line**, as rxm's operands are one span: the cut-text tooltip puts a space where an element meets
+  another part of the cell with none between them.
+- **A comment takes `--fg-dim`**, as the asm design gives comments, and no palette gains a colour.
+
+##### THE TESTS
+
+- **Node:** `llvm-view.test.ts`, 71 tests: hand-written lines of the forms the writer prints, each held to its kinds and
+  to losing nothing, an `icmp` line for each of the six predicates the writer prints among them; for each of the eight
+  examples, every line losing nothing, an instruction's first word its opcode and one of the ten the writer uses, no
+  opcode outside an instruction, and every `%` name after `label` a block its own function labels while no other `%`
+  name is one; and over all examples, the ten opcodes, the predicates `eq`, `ne`, `ugt` and `ule`, and the plain words
+  equal to a named list, so that a form new to the writer shows up. `listing-tokens.test.ts`, 7 tests: each kind has one
+  rule of its own with a palette colour, and no other token class is left in the stylesheet.
+- **Browser:** in `llvm-pane.test.ts`, the colours and weights of a `define`, a block label, a `store` and a `br`, one
+  span to a line, and each drawn row reading a line of the module; in `cut-text.test.ts`, a cut llvm row's tooltip equal
+  to its line; in `rxm-pane.test.ts` and `asm-pane.test.ts`, the colour cases on the shared classes, each token held to
+  its own colour and a name to 600. The three colour cases set each listing colour apart on the view first, so that no
+  check passes because two palette colours agree.
+
+##### THE SABOTAGES
+
+Run at `9cbf686`. Each: the file copied, broken as the row says, the tests run, the file restored from the copy and
+compared with `cmp`, equal every time, and `git diff --quiet` on `web/` before the first and after the last. Browser
+rows ran `llvm-pane`, `cut-text`, `rxm-pane` and `asm-pane` in Chromium, 86 tests; node rows ran `llvm-view.test.ts`,
+71. Every one failed a test.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| `llvmLine` lays the tokens in the cell, with no `.llvm-line` span | `llvm-pane.ts` | 2: cut-text's llvm case and llvm-pane's colour case |
+| `.listing-tok-sym` at 500 | `style.css` | 3: the three colour cases |
+| rxm's and asm's names at 500 again, an llvm name and an rxm label's name at 600 | `style.css` | 2: rxm-pane's and asm-pane's colour cases |
+| `#fillLabel` sets the `define` row's `textContent` | `llvm-pane.ts` | 2: the same two as the first row |
+| rxm's mnemonic without `listing-tok-mnemonic` | `rxm-pane.ts` | 1: rxm-pane's colour case |
+| asm's mnemonic without `listing-tok-mnemonic` | `asm-pane.ts` | 1: asm-pane's colour case |
+| `.listing-tok-reg` in `--tok-ident` | `style.css` | 3: the three colour cases |
+| `.listing-tok-comment` in `--tok-punct` | `style.css` | 1: llvm-pane's colour case |
+| `.listing-tok-sym`'s colour `inherit` | `style.css` | 3: the three colour cases |
+| `.listing-tok-punct` in `--fg-dim` | `style.css` | 3: the three colour cases |
+| `-?` dropped from the integer pattern | `llvm-view.ts` | 2: the multiply's `select` and the plain-word list |
+| `ult` and `uge` after `icmp` left plain | `llvm-view.ts` | 1: the instruction case |
+| a `%i<n>` name after `label` read as a value | `llvm-view.ts` | 10: each example's branch-target case and two hand-written cases |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The user had not looked at the colours in a browser** on 2026-12-05; on 2026-12-06 the user chose to judge them
+  by eye in a local preview. The asm listing's were confirmed by the user after a visual review (the asm listing format
+  design, G5). In the default palette a name is the plain text's colour, set apart by its weight alone, and a comment
+  takes punctuation's grey; both follow from the mapping above.
+- **On a marked row text falls below WCAG AA**, left for a palette pass, the user's decision of 2026-12-06. On the
+  "runs next" row's tinted ground, in the light default palette every kind, plain text too, is 3.73 to 3.75:1, and in
+  the dark default a comment or punctuation is 3.61:1, an opcode 4.39:1 and an integer 4.49:1, against AA's 4.5:1 for
+  text. This branch changes no mark and no palette colour, so rxm's and asm's text on that row is as on `main`.
+- **A module held across a recompile** keeps #251's `opacity: 0.95` on the listing's rows, so the dimming applies to
+  every token even though each token has its own colour.
+- The clif listing stays plain.
+
+##### VERIFICATION
+
+Run at `9cbf686` on this machine: Linux, Node v26.13.1, Chromium, and Playwright's Firefox; `pnpm` commands from `web/`,
+the rest from the root. After `9cbf686` and before the rebase, the remaining commits changed only this file and the
+three designs.
+
+After rebasing onto `c239e7b`, the two token and llvm-view node files passed all 79 tests at `11c988e`. The four changed
+browser files plus `llvm-recompile.test.ts` passed all 101 tests in Chromium.
+
+- `pnpm exec biome ci --error-on-warnings`, 556 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0. `pnpm exec
+  vitest run --project node`: 102 files, 2243 tests passed.
+- `VITEST_MAX_WORKERS=8 pnpm run test:coverage`, CI's web test step: 371 of 371 files, 4472 tests passed and 2 expected
+  to fail of 4474; its `All files` row 98.22 statements, 93.03 branches, 98.47 functions and 99.45 lines, against floors
+  of 95, 89, 97 and 97.
+- Firefox, `REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=6 pnpm exec vitest run --project firefox --project firefox-capture`
+  on the four browser files this branch changes: 4 files, 86 tests passed. No other browser file ran in Firefox.
+- CI's scans, on this update's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`, 29 tests; `scripts/ci-docs-only.sh --self-test`, and `scripts/ci-docs-only.sh
+  ca88ec1 HEAD` printing `false`; and `check-comments.mjs`, 225 self-test cases, and against `ca88ec1` 22 areas within
+  their budget and no history and no grown block in 12 changed files.
+- `scripts/check-all.sh --no-browser`, its LLVM legs against the LLVM 23 at `/usr`, and `scripts/check-all.sh
+  --browser-only` ran at `9046488`: exit 0 each. `75db4c8`, `2604984` and `9cbf686` change only web test files and
+  `web/src/style.css`, which neither reads.
+- Not run: `scripts/check-slow.sh` and `cargo llvm-cov`, since no Rust file changes; the Docker image's build.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `9cbf686`; a log named `<…>.log` is the
+output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 15, 0 merges; `ca88ec1` (#241) | the commits in `ca88ec1..9cbf686`; `main`, the base | `git rev-list --count ca88ec1..9cbf686`, and with `--merges`; `git log -1 --format="%h %s" ca88ec1` |
+| six | the commits in that range that change this file | `git log --format=%h ca88ec1..9cbf686 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 0 | files under `crates/`, `pkg*`, Cargo, `scripts/`, `.forgejo/` and `Dockerfile` the branch changes | `git diff --name-only ca88ec1 9cbf686 -- crates 'pkg*' Cargo.toml Cargo.lock scripts .forgejo Dockerfile \| wc -l` |
+| 600 | a name's weight in the three listings | `grep -n -A2 '^\.listing-tok-sym' web/src/style.css` |
+| regular and bold | Hack's faces | `sed -n 5,9p web/src/fonts.css` |
+| 71; 7 | the tests of `llvm-view.test.ts` and of `listing-tokens.test.ts` | `pnpm exec vitest run --project node tests/node/llvm-view.test.ts`, and the same with `listing-tokens.test.ts`: each `Tests` line |
+| six | the predicates the writer prints | `grep -c 'self.cmp("' crates/redextape-native/src/ll_text.rs` |
+| ten; `eq`, `ne`, `ugt`, `ule` | the opcodes the writer uses; the predicates the examples reach | `grep -n '^const OPCODES' web/tests/node/llvm-view.test.ts`; `grep -n "'eq', 'ne', 'ugt', 'ule'" web/tests/node/llvm-view.test.ts` |
+| eight | the examples | the last sabotage's log: one `FAIL` line per example's branch-target case |
+| 86 | the four browser files' tests | the unbroken browser run's `Tests` line |
+| each row of the sabotage table | each sabotage's failed tests | its log's `Tests` line and its `FAIL` lines |
+| the name colour the text colour, punctuation's grey the comment's | the default palette, light and dark | `grep -nE "^ +(fg\|'fg-dim'\|'tok-ident'\|'tok-punct'):" web/src/palettes.ts \| head -8` |
+| 3.73 to 3.75:1; 3.61:1, 4.39:1, 4.49:1; 4.5:1 | every kind's contrast on the "runs next" row, light default palette; a comment's or punctuation's, an opcode's and an integer's there, dark default; WCAG AA for text | WCAG 2's formula over `palettes.ts`'s colours and the row's `color-mix` in `style.css`, by a script outside the tree |
+| 556; 102, 2243 | Biome's files; the node tier's files and tests | `grep Checked <…>.log`; `grep -E 'Test Files\|Tests ' <…>.log` |
+| 371, 4472, 2, 4474; 98.22, 93.03, 98.47, 99.45; 95, 89, 97, 97 | the coverage run's files and tests; its `All files` row; the floors | `grep -aE 'Test Files\|Tests  \|^All files' <…>.log`; `grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts` |
+| 4, 86 | Firefox's files and tests | `grep -aE 'Test Files\|Tests  ' <…>.log` |
+| 29; 225; 22, 12 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the changed files it reads since `ca88ec1` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| 23 | the LLVM `check-all.sh` ran against | `llvm-config --version` |
+| v26.13.1 | Node | `node --version` |

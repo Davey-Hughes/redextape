@@ -1,5 +1,6 @@
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
+import { appendTokens } from './listing-tokens'
 import {
   LLVM_COPY,
   type LlvmNotice,
@@ -9,6 +10,7 @@ import {
   llvmMarks,
   llvmNotice,
   llvmRows,
+  llvmTokens,
 } from './llvm-view'
 import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
@@ -192,20 +194,23 @@ export class LlvmPane extends MachineViewChrome {
     }
   }
 
-  /** A line of the module, as LLVM prints it, marked current while its pc is about to run. */
+  /**
+   * A line of the module, as LLVM prints it, coloured as the rxm and asm listings are (`llvmTokens`), and marked
+   * current while its pc is about to run.
+   */
   #fillInstr(ordinal: number, cell: HTMLElement, row: HTMLElement): void {
     const shown = this.#shown
     const line = shown === null ? undefined : shown.ir.lines[shown.rows.lineOf[ordinal] ?? -1]
-    cell.textContent = line?.text ?? ''
+    cell.append(llvmLine(line?.text ?? ''))
     if (this.#current.has(ordinal)) row.classList.add('is-current')
   }
 
-  /** A function's `define`, named by its line's index, drawn as the clif view's function row is. */
+  /** A function's `define`, named by its line's index, drawn as the clif view's function row is, and coloured. */
   #fillLabel(name: string, cell: HTMLElement): void {
     const line = this.#shown?.ir.lines[Number(name)]
     if (line === undefined) return
     cell.classList.add('is-function')
-    cell.textContent = line.text
+    cell.append(llvmLine(line.text))
   }
 
   /**
@@ -255,4 +260,17 @@ function noticeContent(n: LlvmNotice, retry: () => void): (string | HTMLElement)
     case 'trapped':
       return [LLVM_COPY.trapped]
   }
+}
+
+/**
+ * A line of the module as one span of its coloured tokens. **ONE SPAN, NOT THE TOKENS LAID IN THE CELL**: the cut-text
+ * tooltip reads a cell's parts and puts a space where an element meets another part with none between them
+ * (`cut-text.ts`'s `reads`), so a cell of bare token spans would read `store i64 0, ptr %r1` as
+ * `store i64 0 , ptr %r1`.
+ */
+function llvmLine(text: string): HTMLElement {
+  const span = document.createElement('span')
+  span.className = 'llvm-line'
+  appendTokens(span, llvmTokens(text))
+  return span
 }

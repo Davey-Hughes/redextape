@@ -97,6 +97,14 @@ Three visual and ergonomic roughness points remain across the workspace views:
   - `.rxm-tok-punct { color: var(--tok-punct); }`
   - `.rxm-tok-sym { color: var(--tok-ident); font-weight: 500; }` (and `.rxm-row.is-label .rxm-tok-sym { font-weight: 600; }`).
 
+*Amended 2026-12-05, the user's decision: the rxm, asm and llvm listings share one set of token classes,
+`.listing-tok-*` (`listing-tokens.ts`). The spans above take `listing-tok-${tok.kind}`, the mnemonic's `<b>` takes
+`listing-tok-mnemonic` beside `rxm-mnemonic`, which keeps only its column, and the colours are unchanged.*
+
+*Amended 2026-12-06, the user's decision: a name (`.listing-tok-sym`) takes weight 600 in every row, as in the asm and
+llvm listings, so the label row needs no rule of its own: the default code face, Hack, has regular and bold only and
+draws 500 as regular, so a name at 500 read as plain text.*
+
 ## What's left to the builder
 
 - Exact placement of CSS selectors in `web/src/style.css` to satisfy Biome `noDescendingSpecificity`.

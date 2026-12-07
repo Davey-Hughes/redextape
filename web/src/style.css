@@ -3220,28 +3220,34 @@ main {
 .rxm-mnemonic {
   display: inline-block;
   min-width: 7ch;
-  color: var(--tok-keyword);
-  font-weight: 600;
-}
-.rxm-tok-reg {
-  color: var(--tok-operator);
-}
-.rxm-tok-imm {
-  color: var(--tok-nat);
-}
-.rxm-tok-punct {
-  color: var(--tok-punct);
-}
-.rxm-tok-sym {
-  color: var(--tok-ident);
-  font-weight: 500;
 }
 .rxm-row.is-label {
   color: var(--fg-dim);
   font-weight: 600;
 }
-.rxm-row.is-label .rxm-tok-sym {
+/* THE RXM, ASM AND LLVM LISTINGS' SYNTAX COLOURS (`listing-tokens.ts`), one class for each token kind, so the three
+   read alike; palette tokens only, so no palette needs a colour of its own. A name takes the name colour, which most
+   palettes make the text colour, so only its weight can set it apart: 600, as the default code face has regular
+   and bold only and draws 500 as regular, so a name at 500 would read as plain text. */
+.listing-tok-mnemonic {
+  color: var(--tok-keyword);
   font-weight: 600;
+}
+.listing-tok-reg {
+  color: var(--tok-operator);
+}
+.listing-tok-imm {
+  color: var(--tok-nat);
+}
+.listing-tok-punct {
+  color: var(--tok-punct);
+}
+.listing-tok-sym {
+  color: var(--tok-ident);
+  font-weight: 600;
+}
+.listing-tok-comment {
+  color: var(--fg-dim);
 }
 /* A CLIF ROW THAT SHOWS NO INSTRUCTION, as Cranelift prints it, dimmed as the rxm view's labels are; the two that head
    what follows them, a function's and a block's, bold. */
@@ -3294,28 +3300,10 @@ main {
 .mc-mnemonic {
   display: inline-block;
   min-width: var(--mc-mnemonic, 8ch);
-  font-weight: 600;
 }
 .mc-callee {
   margin-inline-start: 2ch;
   color: var(--fg-dim);
-}
-/* Asm listing syntax colouring (palette tokens only; drop this block to revert to monochrome). */
-.mc-mnemonic {
-  color: var(--tok-keyword);
-}
-.mc-tok-reg {
-  color: var(--tok-operator);
-}
-.mc-tok-imm {
-  color: var(--tok-nat);
-}
-.mc-tok-punct {
-  color: var(--tok-punct);
-}
-.mc-tok-sym {
-  color: var(--tok-ident);
-  font-weight: 500;
 }
 /* WHAT A CLIF OR ASM VIEW'S LISTING SAYS WHILE IT HAS NONE, at the top of its body: words, so in the page's face. */
 .clif-notice,

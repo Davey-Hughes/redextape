@@ -4,6 +4,7 @@
  * is, so a node test reads every row the view marks and every word it draws, over every example's module.
  */
 import type { Labels } from './label-rows'
+import type { ListingToken, ListingTokenKind } from './listing-tokens'
 import type { ClifLoad } from './protocol'
 import type { LlvmListing } from './types'
 
@@ -162,4 +163,68 @@ export function llvmNotice(load: ClifLoad, answer: LlvmShown, reason: string): L
   if (reason !== '') return null
   if (load === 'failed') return { kind: 'failed' }
   return load === 'ready' ? { kind: 'writing' } : { kind: 'loading' }
+}
+
+/** An LLVM name after its `@` or `%`, or a block's before its `:`: bare, quoted, or a number. */
+const NAME = String.raw`(?:"[^"]*"|[-a-zA-Z$._][-a-zA-Z$._0-9]*|\d+)`
+/** A block's label, which opens its line. */
+const BLOCK_LABEL = new RegExp(`^${NAME}(?=:)`)
+/**
+ * One token, tried at the scan's place in this order: a comment to the line's end, spaces, an `@` or `%` name, an
+ * attribute group's `#0`, a string, an integer, a word, a punctuation mark, and any other character alone.
+ */
+const TOKEN = new RegExp(
+  String.raw`(;.*)|(\s+)|([@%]${NAME})|(#\d+)|("[^"]*")|(-?\d+)|([a-zA-Z_$.][-a-zA-Z$._0-9]*)|([=,(){}:*[\]<>!])|([\s\S])`,
+  'y',
+)
+
+/**
+ * `line` cut into tokens that join back into it, character for character, since the view never rewrites the module's
+ * text (LLVM IR view design §1), each of the kind the rxm and asm listings colour alike: an opcode and `icmp`'s
+ * predicate a `'mnemonic'`, a value a `'reg'`, a function or block a `'sym'`, an integer an `'imm'`, and a comment
+ * whole. Every other word, the types among them, is `'plain'`.
+ *
+ * **IT READS THE ONE WRITER'S FORMS** (`ll_text.rs`), not LLVM's grammar, and **BY WHERE A WORD STANDS, NOT ITS
+ * SPELLING**, since a block may be named `i1` or `i64` as the types are: an instruction is the only indented line, so
+ * its first word is its opcode; a line that opens with a name and `:` is a block's label; a `%` name after `label` is a
+ * block, any other a value.
+ */
+export function llvmTokens(line: string): readonly ListingToken[] {
+  const out: ListingToken[] = []
+  const push = (kind: ListingTokenKind, text: string): void => {
+    const last = out.at(-1)
+    if (kind === 'plain' && last?.kind === 'plain') out[out.length - 1] = { kind, text: last.text + text }
+    else out.push({ kind, text })
+  }
+  const instruction = line.startsWith(' ')
+  let at = 0
+  const label = BLOCK_LABEL.exec(line)
+  if (label !== null) {
+    push('sym', label[0])
+    at = label[0].length
+  }
+  /** The last token that is not spaces, which decides a `%` name's kind and `icmp`'s predicate. */
+  let before = ''
+  let opcode = false
+  while (at < line.length) {
+    TOKEN.lastIndex = at
+    // TOKEN'S LAST ALTERNATIVE TAKES ANY CHARACTER, so the scan matches wherever the line has one left.
+    const m = TOKEN.exec(line) as RegExpExecArray
+    const text = m[0]
+    at += text.length
+    if (m[1] !== undefined) push('comment', text)
+    else if (m[2] !== undefined) {
+      push('plain', text)
+      continue
+    } else if (m[3] !== undefined) push(text.startsWith('@') || before === 'label' ? 'sym' : 'reg', text)
+    else if (m[6] !== undefined) push('imm', text)
+    else if (m[7] !== undefined) {
+      const first = instruction && !opcode
+      push(first || before === 'icmp' ? 'mnemonic' : 'plain', text)
+      if (first) opcode = true
+    } else if (m[8] !== undefined) push('punct', text)
+    else push('plain', text)
+    before = text
+  }
+  return out
 }

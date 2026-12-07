@@ -104,6 +104,65 @@ describe('the llvm listing', () => {
     expect(rowStarting(host, '; ModuleID')?.classList.contains('is-label'), 'a line with no pc is a row').toBe(false)
   })
 
+  it('colours every line as the rxm and asm listings, its define row too, one span to a line that loses nothing', () => {
+    const { host } = mount()
+    // EVERY COLOUR APART, so no check passes because two palette colours agree: in every built-in palette the name
+    // colour is the text colour, and in the default one the punctuation grey is the dim text's.
+    const apart = ['--fg-dim', '--tok-ident', '--tok-punct', '--tok-operator', '--tok-nat', '--tok-keyword']
+    for (const [i, name] of apart.entries()) host.style.setProperty(name, `rgb(${i + 1}, ${i + 1}, ${i + 1})`)
+    const box = listing(host)
+    /** The colour `var(name)` draws in the listing, read off a probe there. */
+    const colour = (name: string) => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${name})`
+      box.append(probe)
+      const c = getComputedStyle(probe).color
+      probe.remove()
+      return c
+    }
+    /** The token of `kind` in `r` that reads `text`. */
+    const token = (r: HTMLElement, kind: string, text: string) =>
+      [...r.querySelectorAll<HTMLElement>(`.listing-tok-${kind}`)].find((t) => t.textContent === text) as HTMLElement
+    expect(new Set(apart.map(colour)).size, 'precondition: the colours apart').toBe(apart.length)
+    const drawn = rows(host)
+    expect(drawn.length, 'precondition: rows drawn').toBeGreaterThan(5)
+    for (const r of drawn) {
+      const cell = cellOf(r)
+      expect(cell.children.length, 'one span to a line').toBe(1)
+      expect(cell.firstElementChild?.classList.contains('llvm-line')).toBe(true)
+      expect(MODULE.lines.some((l) => l.text === cell.textContent)).toBe(true)
+    }
+
+    const define = rowStarting(host, 'define i64') as HTMLElement
+    const fn = token(define, 'sym', '@"$main"')
+    expect(getComputedStyle(fn).color).toBe(colour('--tok-ident'))
+    expect(getComputedStyle(fn).fontWeight).toBe('600')
+    expect(getComputedStyle(token(define, 'reg', '%0')).color).toBe(colour('--tok-operator'))
+    expect(getComputedStyle(token(define, 'punct', '(')).color).toBe(colour('--tok-punct'))
+    expect(getComputedStyle(cellOf(define)).color, 'the rest of the define row dim').toBe(colour('--fg-dim'))
+
+    const head = rowStarting(host, 'i0:') as HTMLElement
+    const block = token(head, 'sym', 'i0')
+    expect(getComputedStyle(block).color).toBe(colour('--tok-ident'))
+    expect(getComputedStyle(block).fontWeight, 'a block bold, as a function').toBe('600')
+    expect(getComputedStyle(token(head, 'comment', '; preds = %prologue')).color).toBe(colour('--fg-dim'))
+
+    const store = rowStarting(host, '  store i64 0,') as HTMLElement
+    const opcode = token(store, 'mnemonic', 'store')
+    expect(getComputedStyle(opcode).color).toBe(colour('--tok-keyword'))
+    expect(Number(getComputedStyle(opcode).fontWeight)).toBeGreaterThanOrEqual(600)
+    expect(getComputedStyle(token(store, 'imm', '0')).color).toBe(colour('--tok-nat'))
+    expect(getComputedStyle(token(store, 'reg', '%r0')).color).toBe(colour('--tok-operator'))
+    expect(getComputedStyle(token(store, 'punct', ',')).color).toBe(colour('--tok-punct'))
+    const tokens = [...store.querySelectorAll('[class^="listing-tok-"]')].map((t) => t.textContent)
+    expect(tokens, 'the types and `align` plain').toEqual(['store', '0', ',', '%r0', ',', '8'])
+
+    const br = rowStarting(host, '  br label %i0') as HTMLElement
+    const target = token(br, 'sym', '%i0')
+    expect(getComputedStyle(target).color, 'a branch target a block, not a value').toBe(colour('--tok-ident'))
+    expect(getComputedStyle(target).fontWeight).toBe('600')
+  })
+
   it('marks every row of the pc about to run, its cont rows too, and reads runs next on its i<pc> row alone', async () => {
     const { host, pane } = mount()
     pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)

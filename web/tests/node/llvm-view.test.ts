@@ -5,7 +5,15 @@ import { compile, initSync as initPkg, type Session } from '../../../pkg/redexta
 import { initSync as initLlvm, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { EXAMPLES } from '../../src/examples'
 import { placeLabels } from '../../src/label-rows'
-import { LLVM_COPY, type LlvmAnswer, llvmHeldRows, llvmMarks, llvmNotice, llvmRows } from '../../src/llvm-view'
+import {
+  LLVM_COPY,
+  type LlvmAnswer,
+  llvmHeldRows,
+  llvmMarks,
+  llvmNotice,
+  llvmRows,
+  llvmTokens,
+} from '../../src/llvm-view'
 import { RXM_WINDOW } from '../../src/protocol'
 import type { LlvmLine, LlvmListing, RxmProgram, RxmState } from '../../src/types'
 
@@ -220,6 +228,226 @@ describe('what the view says while it has no rows', () => {
   })
 })
 
+/**
+ * `text`'s tokens that are not plain, as `kind text`, once they are seen to join back into `text`: with nothing lost,
+ * every character not listed is plain.
+ */
+function coloured(text: string): string[] {
+  const tokens = llvmTokens(text)
+  expect(tokens.map((t) => t.text).join(''), `${text} loses nothing`).toBe(text)
+  return tokens.filter((t) => t.kind !== 'plain').map((t) => `${t.kind} ${t.text}`)
+}
+
+describe('the tokens of a line', () => {
+  it('loses nothing of any line of a module written here', () => {
+    for (const l of MODULE.lines) coloured(l.text)
+  })
+
+  it('reads the header and the declarations: names and punctuation, the comments whole, the rest plain', () => {
+    expect(coloured("; ModuleID = 'redextape'")).toEqual(["comment ; ModuleID = 'redextape'"])
+    expect(coloured('source_filename = "redextape"')).toEqual(['punct ='])
+    expect(coloured('target triple = "x86_64-unknown-linux-gnu"')).toEqual(['punct ='])
+    expect(coloured('declare void @rt_box_set(ptr, i64, i64)')).toEqual([
+      'sym @rt_box_set',
+      'punct (',
+      'punct ,',
+      'punct ,',
+      'punct )',
+    ])
+    expect(coloured('; Function Attrs: nocallback nofree memory(none)')).toEqual([
+      'comment ; Function Attrs: nocallback nofree memory(none)',
+    ])
+    expect(coloured('declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64) #0')).toEqual([
+      'punct {',
+      'punct ,',
+      'punct }',
+      'sym @llvm.umul.with.overflow.i64',
+      'punct (',
+      'punct ,',
+      'punct )',
+    ])
+    expect(coloured('attributes #0 = { nocallback nofree memory(none) }')).toEqual([
+      'punct =',
+      'punct {',
+      'punct (',
+      'punct )',
+      'punct }',
+    ])
+  })
+
+  it("reads a function's define, its quoted name too, and its closing brace", () => {
+    expect(coloured('define i64 @"$main"(ptr %0) {')).toEqual([
+      'sym @"$main"',
+      'punct (',
+      'reg %0',
+      'punct )',
+      'punct {',
+    ])
+    expect(coloured('define private i64 @fact.0(ptr %0, i64 %1) {')).toEqual([
+      'sym @fact.0',
+      'punct (',
+      'reg %0',
+      'punct ,',
+      'reg %1',
+      'punct )',
+      'punct {',
+    ])
+    expect(coloured('}')).toEqual(['punct }'])
+    expect(coloured('')).toEqual([])
+  })
+
+  it("reads a block's label as a name, and its predecessors, or their absence, as a comment", () => {
+    expect(coloured('prologue:')).toEqual(['sym prologue', 'punct :'])
+    expect(coloured('i0:                                               ; preds = %prologue')).toEqual([
+      'sym i0',
+      'punct :',
+      'comment ; preds = %prologue',
+    ])
+    expect(coloured('exit:                                             ; No predecessors!')).toEqual([
+      'sym exit',
+      'punct :',
+      'comment ; No predecessors!',
+    ])
+  })
+
+  it("reads each instruction's opcode, icmp's predicate with it, its values, names and integers", () => {
+    expect(coloured('  %a0 = alloca i64, align 8')).toEqual([
+      'reg %a0',
+      'punct =',
+      'mnemonic alloca',
+      'punct ,',
+      'imm 8',
+    ])
+    expect(coloured('  store i64 %1, ptr %a0, align 8')).toEqual([
+      'mnemonic store',
+      'reg %1',
+      'punct ,',
+      'reg %a0',
+      'punct ,',
+      'imm 8',
+    ])
+    expect(coloured('  %r0.v = load i64, ptr %r0, align 8')).toEqual([
+      'reg %r0.v',
+      'punct =',
+      'mnemonic load',
+      'punct ,',
+      'reg %r0',
+      'punct ,',
+      'imm 8',
+    ])
+    expect(coloured('  br label %i0')).toEqual(['mnemonic br', 'sym %i0'])
+    expect(coloured('  %guard = call i64 @rt_enter(ptr %0)')).toEqual([
+      'reg %guard',
+      'punct =',
+      'mnemonic call',
+      'sym @rt_enter',
+      'punct (',
+      'reg %0',
+      'punct )',
+    ])
+    expect(coloured('  %trip = icmp ne i64 %guard, 0')).toEqual([
+      'reg %trip',
+      'punct =',
+      'mnemonic icmp',
+      'mnemonic ne',
+      'reg %guard',
+      'punct ,',
+      'imm 0',
+    ])
+    // EVERY PREDICATE THE WRITER PRINTS, not only those the examples reach (the every-example case below).
+    for (const predicate of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge'])
+      expect(coloured(`  %c = icmp ${predicate} i64 %a, %b`), predicate).toEqual([
+        'reg %c',
+        'punct =',
+        'mnemonic icmp',
+        `mnemonic ${predicate}`,
+        'reg %a',
+        'punct ,',
+        'reg %b',
+      ])
+    expect(coloured('  br i1 %trip, label %exit, label %cont')).toEqual([
+      'mnemonic br',
+      'reg %trip',
+      'punct ,',
+      'sym %exit',
+      'punct ,',
+      'sym %cont',
+    ])
+    expect(coloured('  %cmpw = zext i1 %cmp to i64')).toEqual(['reg %cmpw', 'punct =', 'mnemonic zext', 'reg %cmp'])
+    expect(coloured('  call void @rt_leave(ptr %0)')).toEqual([
+      'mnemonic call',
+      'sym @rt_leave',
+      'punct (',
+      'reg %0',
+      'punct )',
+    ])
+    expect(coloured('  ret i64 0')).toEqual(['mnemonic ret', 'imm 0'])
+  })
+
+  it("reads a multiply's overflow call, its extractvalues and its select, whose -1 is one integer", () => {
+    expect(coloured('  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r4.v, i64 %r5.v)')).toEqual([
+      'reg %mulo',
+      'punct =',
+      'mnemonic call',
+      'punct {',
+      'punct ,',
+      'punct }',
+      'sym @llvm.umul.with.overflow.i64',
+      'punct (',
+      'reg %r4.v',
+      'punct ,',
+      'reg %r5.v',
+      'punct )',
+    ])
+    expect(coloured('  %prod = extractvalue { i64, i1 } %mulo, 0')).toEqual([
+      'reg %prod',
+      'punct =',
+      'mnemonic extractvalue',
+      'punct {',
+      'punct ,',
+      'punct }',
+      'reg %mulo',
+      'punct ,',
+      'imm 0',
+    ])
+    expect(coloured('  %smul = select i1 %ovf, i64 -1, i64 %prod')).toEqual([
+      'reg %smul',
+      'punct =',
+      'mnemonic select',
+      'reg %ovf',
+      'punct ,',
+      'imm -1',
+      'punct ,',
+      'reg %prod',
+    ])
+  })
+
+  it('tells a block named as a type from the type by where it stands, not by its spelling', () => {
+    expect(coloured('i64:                                              ; preds = %i1')).toEqual([
+      'sym i64',
+      'punct :',
+      'comment ; preds = %i1',
+    ])
+    expect(coloured('i1:')).toEqual(['sym i1', 'punct :'])
+    expect(coloured('  br i1 %jz, label %i64, label %i1')).toEqual([
+      'mnemonic br',
+      'reg %jz',
+      'punct ,',
+      'sym %i64',
+      'punct ,',
+      'sym %i1',
+    ])
+    expect(coloured('  store i64 0, ptr %r1, align 8')).toEqual([
+      'mnemonic store',
+      'imm 0',
+      'punct ,',
+      'reg %r1',
+      'punct ,',
+      'imm 8',
+    ])
+  })
+})
+
 const ROOT = new URL('../../../', import.meta.url)
 const read = (path: string): Buffer => readFileSync(fileURLToPath(new URL(path, ROOT)))
 
@@ -236,6 +464,9 @@ function compiled(src: string): Session {
 
 /** A bound on the steps of an example's rxm run, far past every example's end, so a run that never ends fails. */
 const STEPS = 10_000
+
+/** The opcodes the writer prints at `O0`: the ten the `.ll` snapshots hold. */
+const OPCODES = ['alloca', 'store', 'load', 'br', 'call', 'icmp', 'zext', 'extractvalue', 'select', 'ret']
 
 describe.each(EXAMPLES)('example $id', ({ text: src }) => {
   const session = (): Session => compiled(src)
@@ -318,6 +549,47 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
     if (splitPcs.length > 0) expect(split, 'precondition: a step marks items past its block').toBeGreaterThan(0)
   })
 
+  it("cuts every line into tokens that lose nothing, an instruction's opcode its first word, icmp's its predicate too", () => {
+    for (const { text } of module(session()).lines) {
+      const tokens = llvmTokens(text)
+      expect(tokens.map((t) => t.text).join(''), `${text} loses nothing`).toBe(text)
+      const opcodes = tokens.filter((t) => t.kind === 'mnemonic').map((t) => t.text)
+      if (!text.startsWith('  ')) {
+        expect(opcodes, `${text} is no instruction`).toEqual([])
+        continue
+      }
+      const words = text.match(/(?<![%@#\w."-])[a-z][\w.]*/g) ?? []
+      expect(opcodes, text).toEqual(words[0] === 'icmp' ? words.slice(0, 2) : words.slice(0, 1))
+      expect(OPCODES, `${text}'s opcode`).toContain(opcodes[0])
+    }
+  })
+
+  it('reads every value after `label` as a block its own function labels, and no other value as a block', () => {
+    // A block's name is its own function's, so a branch is held to that function's blocks: a target only another
+    // function names fails. One to another function's `prologue` or `exit` would still pass, since every function
+    // has both.
+    const groups: ReturnType<typeof llvmTokens>[][] = [[]]
+    for (const { text } of module(session()).lines) {
+      if (text.startsWith('define ')) groups.push([])
+      groups.at(-1)?.push(llvmTokens(text))
+    }
+    expect(groups.length, 'precondition: the module has a function').toBeGreaterThan(1)
+    for (const lines of groups) {
+      const labels = new Set(
+        lines.filter((t) => t[0]?.kind === 'sym' && t[1]?.text === ':').map((t) => `%${t[0]?.text ?? ''}`),
+      )
+      if (lines !== groups[0]) expect(labels.size, 'precondition: a function has blocks').toBeGreaterThan(1)
+      for (const tokens of lines) {
+        tokens.forEach((tok, i) => {
+          if (!tok.text.startsWith('%')) return
+          const target = tokens[i - 1]?.kind === 'plain' && /\blabel $/.test(tokens[i - 1]?.text ?? '')
+          expect(tok.kind, `${tok.text} after ${tokens[i - 1]?.text}`).toBe(target ? 'sym' : 'reg')
+          if (target) expect(labels, `${tok.text} names a block of its function`).toContain(tok.text)
+        })
+      }
+    }
+  })
+
   it('has lines for every pc its rxm run stands on to its halt, and a block for each instruction about to run', () => {
     const s = session()
     const rows = llvmRows(module(s))
@@ -334,5 +606,61 @@ describe.each(EXAMPLES)('example $id', ({ text: src }) => {
     }
     expect(steps, 'precondition: the run stepped').toBeGreaterThan(0)
     expect((s.rxmStatus() as { run: unknown }).run, 'precondition: the run ended').toBe('Ended')
+  })
+})
+
+describe('the tokens of every example', () => {
+  /** Every example's lines, as `pkg-llvm/` writes them. */
+  const lines = (): string[] =>
+    EXAMPLES.flatMap(({ text }) => (llvmIr(compiled(text).clifInput()) as LlvmListing).lines.map((l) => l.text))
+
+  it('colours each of the ten opcodes the writer uses, and every icmp predicate the examples reach', () => {
+    const opcodes = new Set<string>()
+    const predicates = new Set<string>()
+    for (const text of lines()) {
+      const [opcode, predicate] = llvmTokens(text).filter((t) => t.kind === 'mnemonic')
+      if (opcode !== undefined) opcodes.add(opcode.text)
+      if (predicate !== undefined) predicates.add(predicate.text)
+    }
+    expect([...opcodes].sort()).toEqual([...OPCODES].sort())
+    expect([...predicates].sort()).toEqual(['eq', 'ne', 'ugt', 'ule'])
+  })
+
+  it('leaves plain only the words this list names, so a form new to the writer shows up here', () => {
+    const plain = new Set<string>()
+    for (const text of lines()) {
+      for (const t of llvmTokens(text))
+        if (t.kind === 'plain') for (const w of t.text.split(/\s+/)) if (w !== '') plain.add(w)
+    }
+    expect([...plain].sort()).toEqual([
+      '"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"',
+      '"redextape"',
+      '"x86_64-unknown-linux-gnu"',
+      '#0',
+      'align',
+      'attributes',
+      'datalayout',
+      'declare',
+      'define',
+      'i1',
+      'i64',
+      'label',
+      'memory',
+      'nocallback',
+      'nocreateundeforpoison',
+      'nofree',
+      'none',
+      'nosync',
+      'nounwind',
+      'private',
+      'ptr',
+      'source_filename',
+      'speculatable',
+      'target',
+      'to',
+      'triple',
+      'void',
+      'willreturn',
+    ])
   })
 })

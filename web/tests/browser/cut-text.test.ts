@@ -2,9 +2,10 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import type { ClifPane } from '../../src/clif-pane'
 import { CUT_TEXT, watchCutText } from '../../src/cut-text'
+import { LlvmPane } from '../../src/llvm-pane'
 import { ROW_HEIGHT } from '../../src/state-table'
 import { TmPane } from '../../src/tm-pane'
-import type { TmProgram } from '../../src/types'
+import type { LlvmListing, TmProgram } from '../../src/types'
 import { OVERSCAN } from '../../src/virtual-grid'
 import { frames, hearLoops, inertEvents, menuOf, moreOf, pick } from './harness'
 import {
@@ -23,10 +24,10 @@ import {
 /**
  * A CUT TEXT READS WHOLE IN THE BROWSER'S TOOLTIP WHILE THE POINTER RESTS ON IT, AND ONLY WHILE IT IS CUT (the cut-text
  * tooltips design, `cut-text.ts`): a value, a panel's name and a listing row in an rxm view and a clif view built by
- * hand, and an accept state in a TM view's rule table. A frame and a heap line go on below rather than cut
- * (`machine-room.test.ts`). A tooltip cannot be seen from here, so each case reads the `title` a real hover leaves, and
- * first holds the text cut or whole, so that no case passes because a text happened to fit. A view built by hand has
- * no app to add the watcher, so this file adds it.
+ * hand, a coloured row of an llvm view's listing, and an accept state in a TM view's rule table. A frame and a heap
+ * line go on below rather than cut (`machine-room.test.ts`). A tooltip cannot be seen from here, so each case reads the
+ * `title` a real hover leaves, and first holds the text cut or whole, so that no case passes because a text happened to
+ * fit. A view built by hand has no app to add the watcher, so this file adds it.
  */
 
 loadViews()
@@ -403,5 +404,51 @@ describe('in the TM rule table', () => {
     expect(c.scrollWidth, 'precondition: its ` · accept` runs past its box').toBeGreaterThan(c.clientWidth)
     await hover(c, 2)
     expect(c.title, 'the accept state').toBe(name)
+  })
+})
+
+/**
+ * Lines of a function in the llvm writer's shapes; each one long enough to be cut has a token that meets punctuation
+ * with no space between.
+ */
+const LLVM_LINES: readonly string[] = [
+  'define i64 @"$main"(ptr %0) {',
+  'prologue:',
+  '  %r0 = alloca i64, align 8',
+  '  store i64 0, ptr %r0, align 8',
+  '  %mulo = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %r0.v, i64 3)',
+  '  br i1 %jz, label %i1, label %exit',
+  'i1:                                               ; preds = %prologue',
+  '  ret i64 0',
+  'exit:                                             ; preds = %prologue',
+  '  ret i64 1',
+  '}',
+]
+
+describe('in the llvm listing', () => {
+  it('reads a cut row as the module prints it, with no space between its coloured tokens', async () => {
+    const host = document.createElement('section')
+    host.className = 'pane'
+    host.dataset.kind = 'llvm'
+    host.style.height = '600px'
+    host.style.width = '160px'
+    document.body.append(host)
+    const ir: LlvmListing = {
+      functions: [{ name: '"$main"', label: '$main', first_line: 0 }],
+      lines: LLVM_LINES.map((text) => ({ text, pc: null })),
+    }
+    new LlvmPane(host, inertEvents()).setAnswer({ ir })
+    await frames()
+    // THE LINES TOO LONG FOR THE VIEW, which each case checks first: a short one, such as `prologue:`, may fit.
+    for (const text of LLVM_LINES.filter((t) => t.length > 24)) {
+      const c = [...host.querySelectorAll<HTMLElement>('.llvm-listing .clif-cell')].find(
+        (e) => e.textContent === text,
+      ) as HTMLElement
+      expect(c, `precondition: a row reads ${text}`).toBeDefined()
+      expect(c.querySelector('[class^="listing-tok-"]'), `precondition: ${text} is coloured`).not.toBeNull()
+      expect(whole(c), `precondition: ${text} is cut`).toBe(false)
+      await hover(c, 4)
+      expect(c.title, text).toBe(text)
+    }
   })
 })

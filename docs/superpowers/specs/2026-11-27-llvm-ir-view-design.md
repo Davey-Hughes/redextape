@@ -32,6 +32,12 @@ pc. The site ships no LLVM, so the view lists the writer's text, which CI holds 
 optimised module. A technical page (later). LLVM's machine code. Copies of the module. Colouring the text, which would
 need an LLVM grammar.
 
+*Amended 2026-12-05, the user's decision: the listing is coloured, as the rxm and asm listings are, so colouring the
+text is no longer a non-goal. It needs no LLVM grammar: one writer prints a closed set of forms
+(`crates/redextape-native/src/ll_text.rs`), so `llvmTokens` (`llvm-view.ts`) reads a word's or a `%` name's kind from
+where it stands in its line, not from its spelling, since a block can be named `i64`. It keeps every character, so the
+view still never rewrites the text (the anti-goals below). §4, *The listing*, says which kind takes which colour.*
+
 **Anti-goals.** It fails even if it works if:
 
 - Loading the page, or opening, stepping or linking any view but `llvm`, fetches `pkg-llvm/`.
@@ -139,6 +145,17 @@ llvm                                                   ⋯  ✕
   (`arrangements.ts:95-96`).
 - **The listing.** Every line as `llvmIr` gave it. A function's `define` heads it, drawn as a label, dimmed and bold as
   the clif view's function row is; every other line is a row, and a row with no pc is one nothing marks.
+  *Amended 2026-12-05, the user's decisions: every line is coloured, the `define` row too, with the classes the rxm
+  and asm listings use (`listing-tokens.ts`), so a kind reads alike in the three. An opcode, with `icmp`'s predicate,
+  takes the keyword colour at 600; a value or parameter (`%r0`, `%0`) the operator colour; a function or block
+  (`@"$main"`, the `i0` of `i0:`, the `%i0` of `label %i0`) the name colour at 600: the name colour is the text
+  colour in every built-in palette, and the default code face has no 500, so a name at 500 would read as plain; an
+  integer the number colour; punctuation the punctuation grey; a comment (`; preds = %i0`) `--fg-dim`; and types and
+  every other word stay plain. The `define` row stays dimmed and bold, and its function, parameters and
+  punctuation take their colours, as the rxm view colours its labels.*
+
+  *Amended 2026-12-06, the user's decision: an operand's name in the rxm and asm listings takes 600 too, where it was
+  500 (an rxm label's was 600 already), so a name reads alike in the three.*
 - **Following the run.** While the run can move, the first row of the instruction about to run (`RxmState.next`), its
   `i<pc>` label, reads *runs next*, and every row of that pc is marked current, its `cont` rows after `exit` too.
   Following keeps the `i<pc>` block in view, not the span to the `cont` block, which can be the whole function. Once the

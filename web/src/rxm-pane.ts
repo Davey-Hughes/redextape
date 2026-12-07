@@ -1,5 +1,6 @@
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
+import { appendTokens, tokenClass } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -193,15 +194,13 @@ export class RxmPane extends MachineViewChrome {
     const { mnemonic, operands } = instrParts(this.#program?.listing[at] ?? '')
     const pc = this.#span('rxm-pc', `pc${at}`)
     const m = document.createElement('b')
-    m.className = 'rxm-mnemonic'
+    m.className = `rxm-mnemonic ${tokenClass('mnemonic')}`
     m.textContent = mnemonic
     cell.append(pc, m)
     if (operands !== '') {
       const ops = document.createElement('span')
       ops.className = 'rxm-operands'
-      for (const tok of rxmTokens(mnemonic, operands)) {
-        ops.append(tok.kind === 'plain' ? tok.text : this.#span(`rxm-tok-${tok.kind}`, tok.text))
-      }
+      appendTokens(ops, rxmTokens(mnemonic, operands))
       cell.append(' ', ops)
     }
   }
@@ -209,7 +208,10 @@ export class RxmPane extends MachineViewChrome {
   #fillLabel(name: string, cell: HTMLElement): void {
     const label = document.createElement('span')
     label.className = 'rxm-label'
-    label.append(this.#span('rxm-tok-sym', name), this.#span('rxm-tok-punct', ':'))
+    appendTokens(label, [
+      { kind: 'sym', text: name },
+      { kind: 'punct', text: ':' },
+    ])
     cell.append(label)
   }
 

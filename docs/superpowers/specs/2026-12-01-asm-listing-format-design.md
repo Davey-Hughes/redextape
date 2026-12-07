@@ -84,3 +84,10 @@ to see the listing with syntax colouring and decide whether to keep or drop the 
   - Style tokens via `--tok-keyword`, `--tok-operator`, `--tok-nat`, `--tok-punct`, `--tok-ident`, and `--fg-dim`.
   - Keep colouring cleanly isolated in a small block of `.mc-tok-*` CSS rules so reverting to monochrome (if the user
     prefers after seeing it) is a one-hunk change.
+    *Amended 2026-12-05, the user's decision: the rxm, asm and llvm listings share one set of token classes,
+    `.listing-tok-*` (`listing-tokens.ts`), so `.mc-tok-*` is gone and the mnemonic's colour and weight are
+    `.listing-tok-mnemonic`'s; `.mc-mnemonic` keeps only its column. The colours are unchanged, and the block is still
+    one hunk, now for all three listings.*
+    *Amended 2026-12-06, the user's decision: a name (`.listing-tok-sym`), a call's target among them, takes weight
+    600, as in the rxm and llvm listings: the default code face, Hack, has regular and bold only and draws 500 as
+    regular, so a name at 500 read as plain text.*

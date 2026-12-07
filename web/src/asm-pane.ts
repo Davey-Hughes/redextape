@@ -19,6 +19,7 @@ import { watchIntent } from './clif-intent'
 import type { ControlState } from './controls'
 import type { LinkedPane } from './linked-legs'
 import { ListingPanel } from './listing-panel'
+import { appendTokens, tokenClass } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -544,15 +545,13 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     const instr = document.createElement('span')
     instr.className = 'mc-instr'
     const mnemonic = document.createElement('b')
-    mnemonic.className = 'mc-mnemonic'
+    mnemonic.className = `mc-mnemonic ${tokenClass('mnemonic')}`
     mnemonic.textContent = line.mnemonic
     instr.append(mnemonic)
     if (line.operands !== '') {
       const operands = document.createElement('span')
       operands.className = 'mc-operands'
-      for (const tok of asmTokens(line.operands, shown.listing.target, syntax)) {
-        operands.append(tok.kind === 'plain' ? tok.text : part(`mc-tok-${tok.kind}`, tok.text))
-      }
+      appendTokens(operands, asmTokens(line.operands, shown.listing.target, syntax))
       instr.append(' ', operands)
     }
     cell.append(instr)
