@@ -2,9 +2,10 @@ import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
 import {
   LLVM_COPY,
-  type LlvmAnswer,
   type LlvmNotice,
   type LlvmRows,
+  type LlvmShown,
+  llvmHeldRows,
   llvmMarks,
   llvmNotice,
   llvmRows,
@@ -33,10 +34,16 @@ export class LlvmPane extends MachineViewChrome {
   #notice: HTMLElement
   /** What the notice says now, so a draw that says the same leaves it, and a reader hears it once. */
   #said: string | null = null
-  /** The module of the session this view shows, or why it has none, as the page's store last told it: `setAnswer`. */
-  #answer: LlvmAnswer | null = null
-  /** The module drawn, and its rows, or `null` while the view has none. */
-  #shown: { readonly ir: LlvmListing; readonly rows: LlvmRows } | null = null
+  /**
+   * The words said while a module is held (LLVM IR view design §4, *Across a recompile*), in the listing's header
+   * beside `follow`, where they cover no line. **HIDDEN FROM A READER**, since they would be read again at every
+   * compile; the listing is marked busy (`aria-busy`) instead.
+   */
+  #heldNote: HTMLElement
+  /** What the view shows of its session's module, as the page's store last told it: `setAnswer`. */
+  #answer: LlvmShown = null
+  /** The module drawn, its rows, and whether it is held across a recompile, or `null` while the view has none. */
+  #shown: { readonly ir: LlvmListing; readonly rows: LlvmRows; readonly held: boolean } | null = null
   /** The items of the instruction about to run, every one of its pc's, marked current. */
   #current: ReadonlySet<number> = new Set()
   #frame: RxmState | null = null
@@ -54,6 +61,11 @@ export class LlvmPane extends MachineViewChrome {
     this.#notice = document.createElement('p')
     this.#notice.className = 'clif-notice'
     this.#notice.setAttribute('role', 'status')
+    this.#heldNote = document.createElement('span')
+    this.#heldNote.className = 'llvm-held-note'
+    this.#heldNote.setAttribute('aria-hidden', 'true')
+    this.#heldNote.textContent = LLVM_COPY.writing
+    this.#heldNote.title = LLVM_COPY.writing
     this.#listing = new ListingPanel({
       name: 'listing',
       label: 'listing',
@@ -65,7 +77,8 @@ export class LlvmPane extends MachineViewChrome {
       fillInstr: (ordinal, cell, row) => this.#fillInstr(ordinal, cell, row),
       fillLabel: (name, cell) => this.#fillLabel(name, cell),
       // A ROW WITH NO PC LINKS NOTHING (LLVM IR view design §4, *Links*): it clears the pin and says nothing, as a CLIF
-      // row with no srcloc does (`link-wiring.ts`'s `linkInstr`).
+      // row with no srcloc does (`link-wiring.ts`'s `linkInstr`). **NOR DOES A HELD ROW** (*Across a recompile*): a
+      // line of a program the page no longer runs, held with no pc (`llvmHeldRows`).
       activate: (ordinal) => on.linkInstr?.(this.#shown?.rows.pcOf(ordinal) ?? null),
       onToggle: (open) => on.panel?.('listing', open),
     })
@@ -77,24 +90,38 @@ export class LlvmPane extends MachineViewChrome {
   }
 
   /**
-   * The module of the session this view shows, or why it has none, or `null` while it has no answer. **A NEW MODULE
-   * IS NEW ROWS**, drawn at the frame the view last drew; the same module again changes nothing. `null` drops the
-   * pin, each time it comes, as a new program does.
+   * The module of the session this view shows, or why it has none, or a module held across a recompile, or `null` for
+   * none of them. **A NEW MODULE IS NEW ROWS**, drawn at the frame the view last drew; the same module again changes
+   * nothing. **THE MODULE DRAWN, HELD, KEEPS ITS ROWS AND ITS SCROLL**, dimmed, and none of its rows is any pc's
+   * (`llvmHeldRows`), so nothing marks or follows them until the new module comes. `null` and a held module drop the
+   * pin, each time either comes, as a new program does.
    */
-  setAnswer(answer: LlvmAnswer | null): void {
+  setAnswer(answer: LlvmShown): void {
     this.#answer = answer
-    // **NO ANSWER IS A NEW PROGRAM**, which a pin on the old one does not outlive: a recompile with no edit, a width
-    // picked, drops the pin without telling the views. A pin made after it, before the module comes, is kept.
-    if (answer === null) this.#linked = []
-    const ir = answer !== null && 'ir' in answer ? answer.ir : null
-    if (ir !== (this.#shown?.ir ?? null)) {
-      this.#shown = ir === null ? null : { ir, rows: llvmRows(ir) }
+    const held = answer !== null && 'held' in answer
+    // **NO ANSWER IS A NEW PROGRAM**, and so is a held one: a pin on the old program does not outlive it, and a
+    // recompile with no edit, a width picked, drops the pin without telling the views. A pin made after it, before the
+    // module comes, is kept as its pcs, which name the new module's rows.
+    if (answer === null || held) this.#linked = []
+    const ir = answer === null ? null : 'ir' in answer ? answer.ir : 'held' in answer ? answer.held : null
+    const shown = this.#shown
+    if (shown !== null && ir === shown.ir && held && !shown.held) {
+      // ITS MARKS NAMED ITEMS OF THE RUN'S PCS, which are now another program's, and so does a pin's scroll still
+      // waiting for a draw, which an empty pin releases. **THE OLD RUN'S BLOCK GOES FIRST**: with the hold a pin's
+      // scroll left released, following would scroll the listing back to that block, away from where it stood.
+      this.#shown = { ir, rows: llvmHeldRows(shown.rows), held }
+      this.#listing.setFocus([])
+      this.#listing.show(null, this.#frame?.step ?? null, { follow: null })
+      this.#listing.setLink([], true)
+    } else if (ir !== (shown?.ir ?? null) || held !== (shown?.held ?? false)) {
+      this.#shown = ir === null ? null : { ir, rows: held ? llvmHeldRows(llvmRows(ir)) : llvmRows(ir), held }
       this.#listing.setSource(this.#shown?.rows.source ?? null)
       // `setSource` DROPS THE MARKS, WHICH NAMED THE OLD ITEMS: the pin's are given back unscrolled, since the run, not
       // the pin, is what a module arriving should show; the focus is a setter `#draw`'s `show` draws.
       this.#listing.setFocus(this.#ordinals(this.#focused))
       this.#listing.setLink(this.#ordinals(this.#linked), false)
     }
+    this.#drawHeld()
     this.#draw()
   }
 
@@ -120,7 +147,7 @@ export class LlvmPane extends MachineViewChrome {
   }
 
   /** What `setAnswer` last gave the view. */
-  get answer(): LlvmAnswer | null {
+  get answer(): LlvmShown {
     return this.#answer
   }
 
@@ -145,6 +172,24 @@ export class LlvmPane extends MachineViewChrome {
     const marks = llvmMarks(rows, frame.next, frame.pc)
     this.#current = new Set(marks.current)
     this.#listing.show(marks.next, frame.step, { follow: marks.follow, last: marks.last })
+  }
+
+  /**
+   * Dim a held module's lines and mark the listing busy, and put `#heldNote`'s words in the listing's header before
+   * `follow`, or undo all three. **IN THE HEADER, NOT ABOVE THE LINES OR OVER THEM**: words above the listing would push
+   * its rows down at every compile and back up as the module comes, and words over the lines cover a long line's end.
+   */
+  #drawHeld(): void {
+    const box = this.#listing.panel.body
+    if (this.#shown?.held === true) {
+      box.dataset.held = 'true'
+      box.setAttribute('aria-busy', 'true')
+      if (!this.#heldNote.isConnected) this.#listing.panel.actions.before(this.#heldNote)
+    } else {
+      delete box.dataset.held
+      box.removeAttribute('aria-busy')
+      this.#heldNote.remove()
+    }
   }
 
   /** A line of the module, as LLVM prints it, marked current while its pc is about to run. */

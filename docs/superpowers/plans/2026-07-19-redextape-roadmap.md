@@ -51644,3 +51644,148 @@ With this update in the tree, CI's scans, each with `--self-test` and then alone
 | 554; 101, 2210 | Biome's files; the node tier's files and tests | `grep Checked <…>.log`; `grep -E 'Test Files\|Tests ' <…>.log` |
 | 269, 2227, 2; 3 | the Chromium tier's files, tests passed and expected to fail; the tests its first run failed | `grep -aE 'Test Files\|Tests  ' <…>.log` for each run |
 | 29; 225; 22, 3 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the files it judges changed since `ca88ec1` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+
+#### AN LLVM VIEW KEEPS ITS MODULE ACROSS A RECOMPILE UNTIL THE NEW PROGRAM'S COMES: ITS LINES STAY WHERE THEY WERE, DIMMED AND BUSY, WITH `Writing llvm…` IN THE LISTING'S HEADER, AND NOTHING OF THE NEW RUN MARKS, FOLLOWS OR LINKS THEM (2026-12-05 UTC, branch `llvm-recompile-hold` on `main` at `ca88ec1` (#241); `ca88ec1..3b805c3`, 17 commits by `git rev-list --count`, two of which, `814000d` and `2f94bf3`, wrote this entry before; plus this rewriting of it)
+
+The first item of the "SEVENTH VIEW, `llvm`" entry's *What this did not close*, which it leaves to a follow-up PR, as
+the user decided on 2026-12-04. The design is the *Across a recompile* bullet this branch adds to §4 of
+`docs/superpowers/specs/2026-11-27-llvm-ir-view-design.md`.
+
+##### WHAT A PERSON SEES
+
+- **A recompile leaves the llvm view's lines where they were** until the new program's module comes, if the new
+  program's rxm leg can run. They are dimmed to an opacity of 0.95, the listing is marked busy (`aria-busy`), and
+  `Writing llvm…` is said in the listing's header, before `follow`, where it covers no line. The words take only the
+  room the header has to spare, so no line moves at the compile or when the module comes; where that room is short
+  they are cut with an ellipsis and read whole in their tooltip. The words are hidden from a screen reader.
+- **Nothing on the held lines is marked**: no line reads *runs next* or is current, linked or focused, and following
+  scrolls nothing. The pin on the old program goes at the compile; a pin made during the hold, and the running focus,
+  mark the new module when it comes. A listing a pin had scrolled stays where it stood.
+- **A click on the held listing clears the pin**, on a line or not.
+- **A view opened, split or shown during the hold** shows the held module the same way. With no llvm view on the page
+  nothing asks for a module, so one held stays through every compile until a view asks.
+- **After a refusal or a trap**, and for a program that does not compile, a compile the worker throws on or a program
+  the rxm leg cannot run, the view does as on `main`.
+
+##### THE USER'S DECISIONS
+
+- **2026-12-05**, four answers the patch author recorded and the user confirmed on 2026-12-06: a held module is dimmed
+  and marked busy, with `Writing llvm…` in a place that takes no row (the handoff had recommended dimming alone); only a
+  module is held, not a refusal or a trap; a press on a held row clears the pin (the handoff had recommended that
+  nothing happen); and a view opened, split or shown during the hold shows the held module the same way. The first
+  answer's place for the words, laid over the lines, is replaced by the next item.
+- **2026-12-06**: the words move from over the top right corner of the lines, where they covered a long line's end in
+  a narrow view, into the listing's header beside `follow`; the dim rises from 0.7 to 0.95, the lowest multiple of 0.05
+  at which every built-in palette's listing colours keep WCAG AA's 4.5:1; a recompile not announced to a screen reader,
+  the listing only marked busy, is accepted; the `follow` toggle stays pressable over a held listing, which follows
+  nothing; and a module held while no llvm view is on the page stays through every compile until a view asks.
+
+##### WHAT THE BRANCH DOES
+
+- **The store** (`llvm-ir.ts`): `LlvmIr` keeps each session's held module. `compiled(session, gen, rxmRuns)` holds the
+  last answer's module, or keeps the one already held, when the generation is above 0 and the rxm leg can run, and
+  drops it otherwise; the new generation's answer drops it; `shown(session)` gives the answer or `{ held }`. `answer()`
+  keeps its meaning, so `want` still asks once per generation.
+- **The replies** (`replies.ts`): the `compiled` arm passes `statuses.rxm.available`, `no-session` and `worker-error`
+  pass generation 0, and `tellLlvm` tells the views what `shown` gives, as `pane-host.ts` and `main.ts` seed a view.
+- **The view's logic** (`llvm-view.ts`): `LlvmShown` adds `{ held }`; `llvmHeldRows` gives the same items with no pcs,
+  so `llvmMarks` marks and follows nothing on them and a press on one pins no pc; `llvmNotice` says nothing over them.
+- **The pane** (`llvm-pane.ts`, `style.css`): a module becoming held keeps its rows and its scroll, drops the focus's
+  and the pin's marks and a pin's scroll still waiting for a draw, and drops the old run's followed block before it
+  releases that scroll, so the release does not follow the block back. `.llvm-listing[data-held] .clif-rows` dims the
+  lines. `.llvm-held-note`, the words, goes in the listing panel's header before its actions: a flex basis of 0 and a
+  start margin that takes back the header's column gap keep it from wrapping the header, an indent gives that gap back
+  to its text, and the pane titles it with its words, as `cut-text.test.ts` asks of a text cut with an ellipsis.
+- **The tests**: node cases in `llvm-ir.test.ts`, `llvm-view.test.ts` and `replies.test.ts`; in Chromium, cases in
+  `llvm-pane.test.ts` on the pane alone, and in `llvm-recompile.test.ts` on the page, one for the hold itself and one
+  for a view off the page at the compile and shown during the hold, which is given the held module (`LlvmIr.shown`
+  through `main.ts`'s seed). `llvm-pane.test.ts` holds where the words sit, that they cover no row, and that the
+  header does not wrap with a pixel to spare; `cut-text.test.ts` lists the words among the texts titled by their own
+  code. The counts are in the table at the end.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The hold lasts until the run's `result`**, as the module comes after it, so on a long run the old module is shown,
+  dimmed, for the whole run (the "SEVENTH VIEW" entry's second item).
+- **Not run:** any screen reader; the Docker image; `scripts/check-all.sh`, `check-slow.sh` and CI's Rust coverage, as
+  the branch changes no file under `crates/`; the Firefox project outside the `llvm-` files; and, after `f1e10b7`, the
+  whole Chromium tier with coverage: the commits after it change the llvm pane, its rules in `style.css`, their tests
+  and `cut-text.test.ts`, and each `llvm-` browser file ran again in Chromium and Firefox at `fc0c149`.
+
+##### VERIFICATION
+
+Run on this machine: Linux, Node v26.13.1, Chromium and Firefox; `pnpm` commands from `web/`, the rest from the root.
+Two commits are named: `fc0c149`, the last to change code, for what ran after the user's decisions of 2026-12-06, and
+`f1e10b7`, before them, for what was not run again. `3b805c3` and this rewriting of the entry change only Markdown.
+
+- At `fc0c149`: `pnpm exec biome ci --error-on-warnings`, 554 files; `pnpm run typecheck`; `pnpm run build:app`: exit
+  0. `pnpm exec vitest run --project node`: 101 files, 2216 tests passed. Every `tests/browser/llvm-` file in Chromium
+  (`--project browser`) and in Firefox (`REDEXTAPE_FIREFOX=1`, `--project firefox`): 19 files and 62 tests passed in
+  each.
+- At `fc0c149`, the dim: each of the 70 pairs of a listing colour (`--fg`, `--fg-dim` and five `--tok-*`) and a
+  built-in palette, light and dark, from `palettes.ts`, composited over `--bg` at the opacity, its contrast taken by
+  WCAG 2's formula: at 0.95 none is below 4.5:1, the lowest 4.69; at 0.90, 13 are.
+- At `f1e10b7`, not run again: `pnpm run test:coverage`, CI's web test step, the node and Chromium projects together:
+  exit 0, 370 of 370 files, 4454 tests passed and 2 expected to fail of 4456; its `All files` row 98.22 statements,
+  93.03 branches, 98.47 functions and 99.45 lines, against floors of 95, 89, 97 and 97.
+- At `fc0c149`: CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`, `check-grammar-wasm`, `check-lua`,
+  `check-licences` and `check-licence-editions`; `node --test scripts/forge-commit-message.test.mjs`, 29 tests;
+  `scripts/ci-docs-only.sh --self-test`, and `scripts/ci-docs-only.sh ca88ec1 fc0c149` printing `false`; and
+  `check-comments.mjs`, 225 self-test cases, and against `ca88ec1` 22 areas within their budget and no history and no
+  grown block in 14 changed files.
+
+**Sabotages at `fc0c149`.** Each as at `f1e10b7` below, in Chromium, the same three files and 35 tests. Every one failed
+a test.
+
+| Sabotage | File | Failed |
+|---|---|---|
+| the words laid over the lines, as before the decisions | `llvm-pane.ts` | 4 of 35, among them `llvm-recompile`'s hold case |
+| the words never put in the header | `llvm-pane.ts` | 5 of 35, among them both of `llvm-recompile`'s hold cases |
+| the words put after `follow`, not before | `llvm-pane.ts` | 1 of 35: "says its words in the listing’s header before follow, …" |
+| the words' flex basis `auto` | `style.css` | 1 of 35: the same case |
+| the header's column gap not taken back | `style.css` | 1 of 35: the same case |
+| no indent on the words | `style.css` | 1 of 35: the same case |
+| the words untitled | `llvm-pane.ts` | 1 of 35: the same case |
+| the words without `aria-hidden` | `llvm-pane.ts` | 1 of 35: "keeps a held module’s rows and scroll, dimmed and busy, …" |
+| the words left on after the hold | `llvm-pane.ts` | 3 of 35 |
+| the dim back at 0.7 | `style.css` | 3 of 35 |
+
+**Sabotages at `f1e10b7`.** The six whose code the user's decisions replaced (the words over the lines, their box, their
+`aria-hidden`, their removal, and the dim) are left out; the table above holds their successors. Each: the file copied,
+broken as the row says, `llvm-pane.test.ts`, `llvm-recompile.test.ts` and `llvm-link.test.ts` run in Chromium, 35
+tests, or the one node file the row names, restored from the copy and compared by SHA-256, equal every time. Every one
+failed a test.
+
+| Sabotage | File | Failed |
+|---|---|---|
+| a module becoming held keeps the old run's followed block | `llvm-pane.ts` | 1 of 35: "stays where a pin scrolled it as its module is held, …" |
+| a module becoming held keeps a pin's waiting scroll | `llvm-pane.ts` | 1 of 35: "does not scroll a held module to a pin made while its view was off the page" |
+| a press on a held row ignored | `llvm-pane.ts` | 1 of 35: "clears the pin on a press of a held row, …" |
+| no module ever held | `llvm-ir.ts` | 2 of 35: `llvm-recompile`'s two hold cases |
+| the pane's held rows keeping their pcs | `llvm-pane.ts` | 6 of 35 |
+| a module held whatever the rxm leg | `llvm-ir.ts` | 1 of 35: "lists no module once the program is one the rxm leg cannot run" |
+| no `aria-busy` on a held listing | `llvm-pane.ts` | 6 of 35 |
+| the `compiled` arm passing `true` for the rxm leg | `replies.ts` | 1 of 35: "lists no module once the program is one the rxm leg cannot run" |
+| a view seeded with `LlvmIr.answer`, not `shown` | `main.ts` | 1 of 35: "lists the held module in a view shown during the hold, one off the page at the compile" |
+| the pin kept as a module becomes held | `llvm-pane.ts` | 1 of 35: "drops the pin as its module is held, …" |
+| `llvmHeldRows` keeping the pcs | `llvm-view.ts` | node `llvm-view.test.ts`, 1 of 47: "lists the same items and labels, and marks, follows and links nothing at any frame" |
+| the `compiled` arm passing `true` for the rxm leg | `replies.ts` | node `replies.test.ts`, 1 of 56: "drops the module at a `compiled` whose rxm leg cannot run, …" |
+| a module held at generation 0 | `llvm-ir.ts` | node `llvm-ir.test.ts`, 1 of 11: "holds nothing at generation 0, or for a program whose rxm leg cannot run, …" |
+
+**Every count this entry quotes, with what produces it.** Run from the root at the commit each row names; a log named
+`<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 17, 0 merges | the commits in `ca88ec1..3b805c3` | `git rev-list --count ca88ec1..3b805c3`, and with `--merges` |
+| 16; 0 | the files the branch changes, this one among them; those under `crates/` | `git diff --name-only ca88ec1 3b805c3 \| wc -l`; the same with `-- crates` |
+| 0.95 | the held lines' opacity, at `fc0c149` | `grep -n -A1 'llvm-listing\[data-held\]' web/src/style.css` |
+| 9; 2; 3, 1, 2 | the cases added to `llvm-pane.test.ts`; to `llvm-recompile.test.ts`; to the node files `llvm-ir`, `llvm-view` and `replies` | `git diff ca88ec1 3b805c3 -- <file> \| grep -cE '^\+\s*it\('` |
+| 554; 101, 2216 | Biome's files; the node tier's files and tests passed, at `fc0c149` | Biome's `Checked` line; vitest's `Test Files` and `Tests` lines |
+| 370; 4454, 2, 4456; 98.22, 93.03, 98.47, 99.45; 95, 89, 97, 97 | the coverage run's files passed, at `f1e10b7`; its tests passed, expected to fail and run; its `All files` row; the floors | `coverage.log`'s `Test Files`, `Tests` and `All files` lines; `grep -n thresholds web/vite.config.ts` |
+| 29; 225; 22, 14 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the files changed since `ca88ec1`, at `fc0c149` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| 19, 62 | the `llvm-` browser files and their tests, in Chromium and in Firefox, at `fc0c149` | vitest's `Test Files` and `Tests` lines |
+| 0.95, 4.69; 0.90, 13 | the dim's opacity and its lowest contrast; an opacity below it and the pairs it leaves under 4.5:1 | a script kept outside the tree, run against `fc0c149`'s `palettes.ts` |
+| each row of the sabotage tables | each sabotage's failed and run tests | its log's `Tests` line and its `FAIL` lines |
+| v26.13.1 | Node | `node --version` |

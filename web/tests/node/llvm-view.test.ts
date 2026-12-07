@@ -5,7 +5,7 @@ import { compile, initSync as initPkg, type Session } from '../../../pkg/redexta
 import { initSync as initLlvm, llvmIr } from '../../../pkg-llvm/redextape_llvm_wasm.js'
 import { EXAMPLES } from '../../src/examples'
 import { placeLabels } from '../../src/label-rows'
-import { LLVM_COPY, type LlvmAnswer, llvmMarks, llvmNotice, llvmRows } from '../../src/llvm-view'
+import { LLVM_COPY, type LlvmAnswer, llvmHeldRows, llvmMarks, llvmNotice, llvmRows } from '../../src/llvm-view'
 import { RXM_WINDOW } from '../../src/protocol'
 import type { LlvmLine, LlvmListing, RxmProgram, RxmState } from '../../src/types'
 
@@ -135,11 +135,51 @@ describe('what the listing marks at a frame', () => {
   })
 })
 
+/**
+ * A module held across a recompile (LLVM IR view design §4, *Across a recompile*): its rows are listed, dimmed, while
+ * the rxm leg's frames, a pin and the running focus are the new program's, whose pcs name lines of another module.
+ */
+describe('what a module held across a recompile marks', () => {
+  it('lists the same items and labels, and marks, follows and links nothing at any frame', () => {
+    const rows = llvmRows(MODULE)
+    const held = llvmHeldRows(rows)
+    expect(held.source).toBe(rows.source)
+    expect(held.lineOf).toBe(rows.lineOf)
+    const frames = [
+      [0, 1],
+      [null, 1],
+      [1, 0],
+    ] as const
+    for (const [next, pc] of frames) {
+      expect(llvmMarks(rows, next, pc).follow, `precondition: the module itself marks pc ${pc}`).not.toBeNull()
+      expect(llvmMarks(held, next, pc)).toEqual({ next: null, follow: null, last: null, current: [] })
+    }
+    expect(rows.ordinalsOfPc(0), 'precondition: pc 0 has items').not.toEqual([])
+    expect(
+      [0, 1].map((pc) => held.ordinalsOfPc(pc)),
+      'a pin or the focus marks no item',
+    ).toEqual([[], []])
+    const items = rows.source.listing.map((_, ordinal) => ordinal)
+    expect(
+      items.map((o) => rows.pcOf(o)).filter((pc) => pc !== null),
+      'precondition: the module itself has items of pcs',
+    ).not.toEqual([])
+    expect(
+      items.map((o) => held.pcOf(o)).filter((pc) => pc !== null),
+      'a press on an item pins no pc, and so clears the pin',
+    ).toEqual([])
+  })
+})
+
 describe('what the view says while it has no rows', () => {
   const ir: LlvmAnswer = { ir: MODULE }
 
   it('says nothing over the rows, or while the leg cannot run', () => {
     expect(llvmNotice('ready', ir, '')).toBeNull()
+    expect(
+      llvmNotice('ready', { held: MODULE }, ''),
+      'nor over a held module, whose view lays its own words over its lines',
+    ).toBeNull()
     expect(llvmNotice('loading', null, 'not compiled')).toBeNull()
     expect(llvmNotice('failed', null, 'not compiled')).toBeNull()
   })

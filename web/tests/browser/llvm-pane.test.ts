@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LlvmPane } from '../../src/llvm-pane'
-import { LLVM_COPY } from '../../src/llvm-view'
+import { LLVM_COPY, type LlvmShown } from '../../src/llvm-view'
 import type { PaneEvents } from '../../src/pane-chrome'
 import type { LlvmLine, LlvmListing } from '../../src/types'
 import { frameOf } from '../node/rxm-fixtures'
@@ -51,8 +51,8 @@ const MODULE: LlvmListing = {
   ],
 }
 
-/** A view in a host 400 pixels tall, attached to the page, shown `MODULE`. */
-function mount(on: PaneEvents = inertEvents()) {
+/** A view in a host 400 pixels tall, attached to the page, shown `answer`: `MODULE` unless a case says otherwise. */
+function mount(on: PaneEvents = inertEvents(), answer: LlvmShown = { ir: MODULE }) {
   const host = document.createElement('section')
   host.className = 'pane'
   host.dataset.kind = 'llvm'
@@ -60,7 +60,7 @@ function mount(on: PaneEvents = inertEvents()) {
   host.style.width = '800px'
   document.body.append(host)
   const pane = new LlvmPane(host, on)
-  pane.setAnswer({ ir: MODULE })
+  pane.setAnswer(answer)
   return { host, pane }
 }
 
@@ -313,5 +313,214 @@ describe('the llvm notices', () => {
     pane.setAnswer({ ir: MODULE })
     expect(notice(host), 'a module says nothing').toBeNull()
     expect(rows(host).length).toBeGreaterThan(0)
+  })
+})
+
+/**
+ * A module held across a recompile (LLVM IR view design §4, *Across a recompile*): its rows and its scroll stay, dimmed
+ * and busy, with `Writing llvm…` in its header, until the new program's module comes. None of its rows is any
+ * pc's, so the new program's run, a pin and the focus mark nothing on them, and a press on one clears the pin. `NEXT`
+ * stands for the new program's module: a module of its own, with the same lines.
+ */
+describe('the llvm listing across a recompile', () => {
+  const NEXT: LlvmListing = { ...MODULE }
+  const MARKS = [
+    '.clif-row.is-next',
+    '.clif-row.is-current',
+    '.clif-row[aria-current]',
+    '.clif-row.is-linked',
+    '.clif-row.is-focus',
+  ].join(', ')
+  const held = (host: HTMLElement) =>
+    listing(host).getAttribute('aria-busy') === 'true' && listing(host).dataset.held === 'true'
+  const opacity = (host: HTMLElement) =>
+    getComputedStyle(listing(host).querySelector('.clif-rows') as HTMLElement).opacity
+  const words = (host: HTMLElement) => host.querySelector<HTMLElement>('.llvm-held-note')
+
+  it('keeps a held module’s rows and scroll, dimmed and busy, marks none of them, and says its words in its header', () => {
+    const { host, pane } = mount(inertEvents({ llvm: { load: () => 'ready', want: () => {}, retry: () => {} } }))
+    pane.render(frameOf({ step: 3, pc: 2, next: 3 }), CONTROLS)
+    expect(inView(host, rowStarting(host, 'i3:')), 'precondition: following the halt').toBe(true)
+    expect(words(host), 'precondition: no words over a module not held').toBeNull()
+    const top = listing(host).scrollTop
+    const rowTop = rowStarting(host, 'i3:')?.getBoundingClientRect().top
+    pane.setAnswer({ held: MODULE })
+    expect(held(host)).toBe(true)
+    expect(opacity(host), 'dimmed').toBe('0.95')
+    expect(rowStarting(host, 'i3:')?.getBoundingClientRect().top, 'its rows where they were').toBe(rowTop)
+    expect(host.querySelector(MARKS)).toBeNull()
+    expect(host.querySelector('p.clif-notice'), 'no notice above its lines').toBeNull()
+    expect(words(host)?.textContent).toBe(LLVM_COPY.writing)
+    expect(words(host)?.getAttribute('aria-hidden'), 'not said again at every compile').toBe('true')
+    // THE NEW PROGRAM'S STEP 0, which the page seeds at the compile: its pc 0 is another module's.
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(listing(host).scrollTop, 'the scroll stays').toBe(top)
+    expect(host.querySelector(MARKS)).toBeNull()
+    pane.setAnswer({ ir: NEXT })
+    expect(held(host)).toBe(false)
+    expect(listing(host).hasAttribute('aria-busy')).toBe(false)
+    expect(opacity(host)).toBe('1')
+    expect(words(host), 'the words gone with the hold').toBeNull()
+    expect(inView(host, rowStarting(host, 'i0:')), 'the new module follows the run').toBe(true)
+    expect(rowStarting(host, 'i0:')?.classList.contains('is-next')).toBe(true)
+  })
+
+  it('says its words in the listing’s header before follow, over no row, and wraps that header at no width', () => {
+    const { host, pane } = mount()
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    const box = listing(host)
+    const header = box.parentElement?.querySelector<HTMLElement>(':scope > .panel-header') as HTMLElement
+    const toggle = header.querySelector<HTMLElement>('.panel-toggle') as HTMLElement
+    const actions = header.querySelector<HTMLElement>('.panel-actions') as HTMLElement
+    expect(actions.querySelector('.follow-toggle'), 'precondition: follow in that header').not.toBeNull()
+    const at = () => ({ header: header.getBoundingClientRect().height, rows: box.getBoundingClientRect().top })
+    /** The room left on the header's line once a gap parts its toggle from its actions. */
+    const spare = () =>
+      actions.getBoundingClientRect().left -
+      toggle.getBoundingClientRect().right -
+      Number.parseFloat(getComputedStyle(header).columnGap)
+    const wide = at()
+    pane.setAnswer({ held: MODULE })
+    const note = words(host) as HTMLElement
+    expect(note.parentElement, 'in the listing’s header').toBe(header)
+    expect(note.nextElementSibling, 'just before follow').toBe(actions)
+    expect(note.getBoundingClientRect().bottom, 'over no row').toBeLessThanOrEqual(box.getBoundingClientRect().top)
+    expect(note.scrollWidth, 'said whole where the header has room').toBeLessThanOrEqual(note.clientWidth)
+    expect(at(), 'no row moves').toEqual(wide)
+    // ONE PIXEL TO SPARE on the header's line: no room for the words, nor for a gap before them.
+    pane.setAnswer({ ir: NEXT })
+    host.style.width = `${host.getBoundingClientRect().width - spare() + 1}px`
+    expect(spare(), 'precondition: a pixel to spare').toBeGreaterThan(0)
+    expect(spare(), 'precondition: a pixel to spare').toBeLessThan(2)
+    const narrow = at()
+    expect(narrow.header, 'precondition: the header still one line').toBe(wide.header)
+    pane.setAnswer({ held: MODULE })
+    expect(words(host)?.parentElement, 'precondition: held').toBe(header)
+    expect(at(), 'no row moves, as the header does not wrap').toEqual(narrow)
+    // ROOM FOR A FEW LETTERS: the words cut short, a gap clear of the panel's label.
+    host.style.width = `${host.getBoundingClientRect().width + 40}px`
+    expect(note.scrollWidth, 'precondition: cut short').toBeGreaterThan(note.clientWidth)
+    expect(note.title, 'read whole in its title').toBe(LLVM_COPY.writing)
+    const text = document.createRange()
+    text.selectNodeContents(note)
+    expect(
+      text.getBoundingClientRect().left - toggle.getBoundingClientRect().right,
+      'clear of the label',
+    ).toBeGreaterThanOrEqual(Number.parseFloat(getComputedStyle(header).columnGap) - 0.5)
+  })
+
+  it('drops the pin and the focus as its module is held, and marks those told in the hold on the new module alone', () => {
+    const { host, pane } = mount()
+    pane.setFocus([1])
+    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.setLink([1], false)
+    expect(rowStarting(host, 'i1:')?.classList.contains('is-linked'), 'precondition: pinned').toBe(true)
+    expect(rowStarting(host, 'i1:')?.classList.contains('is-focus'), 'precondition: the focus marked').toBe(true)
+    pane.setAnswer({ held: MODULE })
+    expect(held(host)).toBe(true)
+    expect(rowStarting(host, 'i1:'), 'precondition: the held rows drawn').toBeDefined()
+    expect(host.querySelector(MARKS), 'the pin and the focus named the old program’s pcs').toBeNull()
+    pane.setFocus([2])
+    pane.setLink([2], false)
+    pane.render(frameOf({ step: 2, pc: 1, next: 2 }), CONTROLS)
+    expect(rowStarting(host, 'i2:'), 'precondition: the rows those pcs name on the module drawn').toBeDefined()
+    expect(host.querySelector(MARKS), 'the new program’s pcs name none of the held rows').toBeNull()
+    pane.setAnswer({ ir: NEXT })
+    pane.render(frameOf({ step: 2, pc: 1, next: 2 }), CONTROLS)
+    expect(rowStarting(host, 'i2:')?.classList.contains('is-linked')).toBe(true)
+    expect(rowStarting(host, 'i2:')?.classList.contains('is-focus')).toBe(true)
+    const pinned = [...host.querySelectorAll<HTMLElement>('.clif-row.is-linked')].map(
+      (r) => cellOf(r).textContent ?? '',
+    )
+    expect(
+      pinned.every((t) => t.startsWith('i2:') || t.includes('%r2,')),
+      'pc 2’s rows alone',
+    ).toBe(true)
+  })
+
+  it('drops the pin as its module is held, so the new module is not marked with it', () => {
+    const { host, pane } = mount()
+    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.setLink([1], false)
+    expect(rowStarting(host, 'i1:')?.classList.contains('is-linked'), 'precondition: pinned').toBe(true)
+    pane.setAnswer({ held: MODULE })
+    pane.setAnswer({ ir: NEXT })
+    expect(rowStarting(host, 'i1:'), 'precondition: pc 1’s block drawn').toBeDefined()
+    expect(host.querySelector('.clif-row.is-linked')).toBeNull()
+  })
+
+  it('does not scroll a held module to a pin made while its view was off the page', () => {
+    // THE MECHANISM, on a view that holds nothing: a pin's scroll waits for the view to be drawn on the page.
+    const control = mount()
+    control.pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    control.host.remove()
+    control.pane.setLink([3], true)
+    document.body.append(control.host)
+    control.pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(inView(control.host, rowStarting(control.host, 'i3:')), 'precondition: scrolled to the pin once shown').toBe(
+      true,
+    )
+    const { host, pane } = mount()
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    host.remove()
+    pane.setLink([3], true)
+    pane.setAnswer({ held: MODULE })
+    document.body.append(host)
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(held(host)).toBe(true)
+    expect(rowStarting(host, 'i0:'), 'precondition: the held rows drawn').toBeDefined()
+    expect(rowStarting(host, 'i3:'), 'the old pin’s block not scrolled to').toBeUndefined()
+  })
+
+  it('stays where a pin scrolled it as its module is held, rather than following the old run back', () => {
+    const { host, pane } = mount()
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(rowStarting(host, 'i3:'), 'precondition: pc 3’s block off the page').toBeUndefined()
+    pane.setLink([3], true)
+    const top = listing(host).scrollTop
+    expect(inView(host, rowStarting(host, 'i3:')), 'precondition: scrolled to the pin').toBe(true)
+    // AN EDIT CLEARS THE PIN, NOT ITS SCROLL, which holds until the run moves.
+    pane.setLink([], false)
+    expect(listing(host).scrollTop, 'precondition: the scroll held').toBe(top)
+    pane.setAnswer({ held: MODULE })
+    expect(listing(host).scrollTop, 'not followed back to the old run’s block').toBe(top)
+    expect(inView(host, rowStarting(host, 'i3:'))).toBe(true)
+  })
+
+  it('clears the pin on a press of a held row, as on a row with no pc: a pc’s row pins nothing', async () => {
+    const linkInstr = vi.fn()
+    const { host, pane } = mount(inertEvents({ linkInstr }))
+    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    pane.setAnswer({ held: MODULE })
+    await userEvent.click(rowStarting(host, 'i1:') as HTMLElement)
+    expect(linkInstr, 'pc 1 names another line of the new program').toHaveBeenLastCalledWith(null)
+    await userEvent.click(rowStarting(host, '  br i1 %trip') as HTMLElement)
+    expect(linkInstr).toHaveBeenLastCalledWith(null)
+    expect(linkInstr).toHaveBeenCalledTimes(2)
+    pane.setAnswer({ ir: NEXT })
+    await userEvent.click(rowStarting(host, 'i1:') as HTMLElement)
+    expect(linkInstr, 'precondition: the new module’s row pins its pc').toHaveBeenLastCalledWith(1)
+  })
+
+  it('lists a held module in a view built during the hold, dimmed and busy, and marks nothing on it', () => {
+    const { host, pane } = mount(inertEvents(), { held: MODULE })
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(held(host)).toBe(true)
+    expect(opacity(host)).toBe('0.95')
+    expect(words(host)?.textContent).toBe(LLVM_COPY.writing)
+    expect(inView(host, rowStarting(host, '; ModuleID')), 'its first line, unscrolled').toBe(true)
+    expect(rowStarting(host, 'i0:'), 'precondition: a row step 0 would mark on the module unheld').toBeDefined()
+    expect(host.querySelector(MARKS)).toBeNull()
+  })
+
+  it('lets a held module go for no module, as a program that does not compile leaves none', () => {
+    const { host, pane } = mount(inertEvents(), { held: MODULE })
+    pane.render(frameOf({ step: 0, pc: 0, next: 0 }), CONTROLS)
+    expect(rows(host).length, 'precondition: held rows drawn').toBeGreaterThan(0)
+    pane.setAnswer(null)
+    expect(rows(host)).toEqual([])
+    expect(listing(host).hasAttribute('aria-busy')).toBe(false)
+    expect(listing(host).dataset.held).toBeUndefined()
+    expect(words(host)).toBeNull()
   })
 })

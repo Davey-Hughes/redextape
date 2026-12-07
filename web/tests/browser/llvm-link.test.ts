@@ -105,7 +105,11 @@ beforeAll(async () => {
   await mountAt(1600, 896)
   view = await (await import('../../src/main')).ready
   await compile(view, FACT)
-  await until(() => boxOf('llvm').getAttribute('aria-rowcount') !== null, 'the llvm view to list the module')
+  // NOT A MODULE HELD ACROSS THE COMPILE, which the startup program's may be: its rows link nothing.
+  await until(
+    () => boxOf('llvm').getAttribute('aria-rowcount') !== null && !boxOf('llvm').hasAttribute('aria-busy'),
+    'the llvm view to list fact’s module',
+  )
 
   // WHICH CONSTRUCT OWNS PC 13, AND WHERE A CARET LINKS IT, ARE READ OFF THE SAME LOWERING THE APP RAN, in the page,
   // as `clif-link.test.ts` reads them.

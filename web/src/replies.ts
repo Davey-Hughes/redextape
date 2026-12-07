@@ -9,7 +9,7 @@ import { LEGS, unhandled } from './legs'
 import { LinkIndex } from './link'
 import type { LinkWiring } from './link-wiring'
 import type { LlvmPane } from './llvm-pane'
-import type { LlvmAnswer } from './llvm-view'
+import type { LlvmShown } from './llvm-view'
 import type { PaneCollection } from './panes'
 import {
   type ClifCompiled,
@@ -114,15 +114,16 @@ export function createReplies(deps: {
     wanted?: () => boolean
   }
   /**
-   * The page's LLVM IR (`llvm-ir.ts`'s `LlvmIr`), by session: each `compiled`'s generation, or 0 for a program that
-   * no longer compiles, where each worker's `pkg-llvm` load stands, and each `llvm` answer, which every llvm view of
-   * the session is told. Optional, for `clif`'s reason.
+   * The page's LLVM IR (`llvm-ir.ts`'s `LlvmIr`), by session: each `compiled`'s generation and whether its rxm leg can
+   * run, or 0 for a program that no longer compiles, where each worker's `pkg-llvm` load stands, and each `llvm`
+   * answer, which every llvm view of the session is told, or the module it holds until one comes. Optional, for
+   * `clif`'s reason.
    */
   llvm?: {
-    compiled(session: SessionId, gen: number): void
+    compiled(session: SessionId, gen: number, rxmRuns: boolean): void
     loaded(session: SessionId, state: 'loading' | 'ready' | 'failed'): void
     answered(session: SessionId, reply: Extract<RunReply, { kind: 'llvm' }>): void
-    answer(session: SessionId): LlvmAnswer | null
+    shown(session: SessionId): LlvmShown
   }
   /**
    * The program's session, and its head reporter's `now` (`head-report.ts`), which a chunk calls when it moves the
@@ -152,12 +153,12 @@ export function createReplies(deps: {
   } = deps
 
   /**
-   * Tell every llvm view of `session` on the page the module the store now holds for it, or none; one off the page goes
-   * in `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
+   * Tell every llvm view of `session` on the page what the store now shows for it, or nothing; one off the page goes in
+   * `unseen`, and `draw()`'s seed tells it, as `storeAndSetProgram` leaves a view off the page.
    */
   const tellLlvm = (session: SessionId): void => {
     if (llvm === undefined) return
-    const answer = llvm.answer(session)
+    const answer = llvm.shown(session)
     for (const p of panes.ofSession('llvm', session)) {
       if (p.host.isConnected) (p.pane as LlvmPane).setAnswer(answer)
       else unseen.add(p.pane)
@@ -430,7 +431,7 @@ export function createReplies(deps: {
         // NOTHING TO SHOW, AND THE SESSION IS LEFT HOLDING NOTHING EITHER — one call, so a view shown
         // later, which `draw()` seeds from the entry, reads what the views on the page were just told.
         setLegPrograms(session, null)
-        llvm?.compiled(session, 0)
+        llvm?.compiled(session, 0, false)
         tellLlvm(session)
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })
@@ -462,8 +463,8 @@ export function createReplies(deps: {
         if (reply.lambdaTree !== null) trees.seed(session, reply.gen, reply.lambdaTree)
         // THE ONE REPLY THAT CARRIES A MACHINE, RETAINED AS IT IS FANNED OUT.
         setLegPrograms(session, reply.programs, hold)
-        // THE OLD PROGRAM'S MODULE GOES WITH ITS LEGS' FRAMES: the views ask for the new one as they draw.
-        llvm?.compiled(session, reply.gen)
+        // THE OLD PROGRAM'S MODULE IS HELD, UNMARKED, if the new program's rxm leg can run, for whose module it waits.
+        llvm?.compiled(session, reply.gen, reply.statuses.rxm.available)
         tellLlvm(session)
         linkWiring.setIndex(reply.linkIndex === null ? null : new LinkIndex(reply.linkIndex))
         // `setLink.of(null)` HERE TOO, NOT ONLY `setDecline`. `linkMark` clears its own decoration on
@@ -524,7 +525,7 @@ export function createReplies(deps: {
         resetLegs(legs, {}, 'not compiled')
         // NOTHING TO SHOW AND NOTHING RETAINED, same as the `no-session` arm above.
         setLegPrograms(session, null)
-        llvm?.compiled(session, 0)
+        llvm?.compiled(session, 0, false)
         tellLlvm(session)
         linkWiring.setIndex(null)
         view().dispatch({ effects: [setDecline.of(null), setLink.of(null)] })

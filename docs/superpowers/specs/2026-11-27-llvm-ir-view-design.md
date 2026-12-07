@@ -161,6 +161,26 @@ llvm                                                   ⋯  ✕
   `No llvm for this program: ` and the writer's reason for a refusal; and
   `llvm could not be written: the package stopped with an error.` for a trap. A module or a refusal already received is
   shown first.
+- **Across a recompile.** *Amended 2026-12-05 (branch `llvm-recompile-hold`), so that the view does not blink at every
+  keystroke, as #234 stopped the clif and asm views' listings from blinking; the dimming and the words' place are the
+  user's decision of 2026-12-06.* A module listed when the program is recompiled stays until the new program's module
+  comes, if the new program's rxm leg can run. Its rows and its scroll stay, dimmed to an opacity of 0.95, the lowest
+  multiple of 0.05 at which every built-in palette's listing colours keep WCAG AA's 4.5:1 over the page's ground, and
+  the listing is marked busy (`aria-busy`). `Writing llvm…` is said in the listing's header, before `follow`, where it
+  covers no line; it takes only the room the header has to spare, so the header does not wrap and no row moves for it,
+  and where that room is short it is cut with an ellipsis and reads whole in its tooltip. The words are hidden from a
+  reader, since they would be said again at every compile, so a recompile is not announced; the user accepted that on
+  2026-12-06. None of its rows is marked: the
+  new program's run, a pin and the running focus name the new program's pcs, which are other lines of another module, so
+  no row reads *runs next* or is marked current, linked or focused, and following scrolls nothing. The pin on the old
+  program is dropped at the compile, as before; one made during the hold, and the running focus, mark the new module's
+  rows once it comes. A click on the held listing clears the pin, on a row or not, as a click on a row with no pc does:
+  none of its rows links, since its pc would name another line of the new program. A view built or shown during the hold
+  shows the held module the same way. With no llvm view on the page nothing asks for a module, so one held stays through
+  every compile until a view asks: a view opened later shows it, dimmed, until its own program's comes. A refusal or a
+  trap is not held, so after either the view says `Writing llvm…` as before. Nothing is held for a program that does not
+  compile, a compile the worker throws on, or a program the rxm leg cannot run: the view lists nothing, as *With no
+  rows* says. The new program's module, refusal or trap replaces what is held.
 - **Workspaces and links.** A stored workspace and a share link carry an `llvm` view as a leaf of its kind; it adds no
   position, since rxm's serves it.
 - **Help.** The views paragraph names `llvm` with the gloss's words and links the writer's source,
@@ -176,7 +196,9 @@ llvm                                                   ⋯  ✕
   item, which is what a click links; `ordinalsOfPc(pc)`, a pc's items in listing order, `cont` items too, which the run
   and a pin mark; and `followOf(pc)`, the first item of the pc and the last of the items that follow it unbroken, its
   `i<pc>` block, which is what following keeps in view.
-- **`LlvmAnswer`** is the module, the writer's refusal, or a trap, as `McAnswer` is.
+- **`LlvmAnswer`** is the module, the writer's refusal, or a trap, as `McAnswer` is. **`LlvmHeld`** is a module held
+  across a recompile (§4, *Across a recompile*), and **`LlvmShown`**, what a view is given, is an `LlvmAnswer`, an
+  `LlvmHeld` or `null`: `llvm-ir.ts`'s `LlvmIr.shown` gives the session's answer, or while it has none the module held.
 - **`llvmNotice(load, answer, reason)`** and **`LLVM_COPY`** give §4's words in §4's order. `load` is a `ClifLoad`.
 - **`types.ts`** re-exports `LlvmFunction`, `LlvmLine` and `LlvmListing`, and its header names the LLVM IR shapes among
   those that cross another package's boundary.
@@ -198,7 +220,8 @@ Line numbers are `main`'s at `e77cd3a`; hidden-recording-b and move-a-view move 
   `RxmState` frames of the rxm leg; at the run's end it follows `RxmState.pc`'s block with no row marked (§4, *Following
   the run*), through `ListingPanel.show`. `PaneEntry` and `Binding` take a kind whose leg is another's (§9); `LegPane`
   and `PANE_BUILD` (`pane-host.ts:116`, `:298`) gain its class and builder, and `SEED` (`:276`) an entry that gives the
-  pane the answer its session's store holds, or `null`: the `rebind` arm re-seeds a view picked onto another session
+  pane the answer its session's store holds, or `null` (since the hold, `LlvmIr.shown`'s module held across a
+  recompile, §4): the `rebind` arm re-seeds a view picked onto another session
   through it (`:647-656`), and a pane told nothing would keep the previous session's module. Its title reads
   `llvm · program`; its title's menu offers an `llvm` pair for each session with an rxm leg and marks the view's own
   pair current, not the rxm one (§9). It has no display settings, so `LegDisplay` (`workspace.ts:113`) takes nothing.

@@ -1,6 +1,7 @@
-import type { LlvmAnswer } from './llvm-view'
+import type { LlvmAnswer, LlvmShown } from './llvm-view'
 import type { ClifLoad, RunReply } from './protocol'
 import type { SessionId } from './session-client'
+import type { LlvmListing } from './types'
 
 /** What the store asks a session's worker for (its `SessionClient`'s): its generation, a load, and an answer. */
 export type LlvmPort = {
@@ -25,6 +26,8 @@ export class LlvmIr {
   #compiled = new Map<SessionId, number>()
   /** Of `#compiled` alone: each session asked, and its answer, `null` until it comes. */
   #answers = new Map<SessionId, LlvmAnswer | null>()
+  /** Each session's module of an earlier generation, which its views show, held, until `#answers` has one: `shown`. */
+  #held = new Map<SessionId, LlvmListing>()
 
   constructor(port: LlvmPort) {
     this.#port = port
@@ -50,6 +53,12 @@ export class LlvmIr {
     return this.#answers.get(session) ?? null
   }
 
+  /** What `session`'s llvm views show: `answer`, or while it is `null`, the module held across a recompile, if any. */
+  shown(session: SessionId): LlvmShown {
+    const held = this.#held.get(session)
+    return this.answer(session) ?? (held === undefined ? null : { held })
+  }
+
   /**
    * Fetch the package if it is not, and once it is in, ask for `session`'s last compiled generation's module, unless it
    * has been asked for. **NOT WHILE A KEYSTROKE'S GENERATION WAITS FOR ITS `compiled`**: the worker, which may hold no
@@ -72,10 +81,20 @@ export class LlvmIr {
   }
 
   /**
-   * `session`'s `compiled` for `gen`, or with `gen` 0 its `no-session` or `worker-error`: from now its worker answers
-   * that generation's ask, and an older answer goes, so no view shows a module of a program the page no longer runs.
+   * `session`'s `compiled` for `gen`, and whether its rxm leg can run, or with `gen` 0 its `no-session` or
+   * `worker-error`: from now its worker answers that generation's ask, and an older answer goes.
+   *
+   * **ITS MODULE IS HELD ACROSS THE RECOMPILE** (LLVM IR view design §4, *Across a recompile*), or the one already
+   * held stays, **ONLY WHERE AN ANSWER CAN REPLACE IT**: not at generation 0, which has no session, nor while the rxm
+   * leg cannot run, which the worker answers nothing for. Held there, a module of a program the page no longer runs
+   * would stay on the views until the next compile. Where one can, it comes once a view asks, so with no llvm view on
+   * the page the module stays held through every compile until one does. A refusal or a trap is not held: the views
+   * say the module is being written, as they would with none.
    */
-  compiled(session: SessionId, gen: number): void {
+  compiled(session: SessionId, gen: number, rxmRuns: boolean): void {
+    const was = this.#answers.get(session)
+    if (gen === 0 || !rxmRuns) this.#held.delete(session)
+    else if (was !== undefined && was !== null && 'ir' in was) this.#held.set(session, was.ir)
     this.#compiled.set(session, gen)
     this.#answers.delete(session)
   }
@@ -85,10 +104,11 @@ export class LlvmIr {
     this.#load.set(session, state)
   }
 
-  /** An `llvm`'s answer, kept while its generation is `session`'s last compiled. */
+  /** An `llvm`'s answer, kept while its generation is `session`'s last compiled, in place of a held module. */
   answered(session: SessionId, reply: Extract<RunReply, { kind: 'llvm' }>): void {
     if (reply.gen !== (this.#compiled.get(session) ?? 0)) return
     this.#answers.set(session, answerOf(reply))
+    this.#held.delete(session)
   }
 }
 

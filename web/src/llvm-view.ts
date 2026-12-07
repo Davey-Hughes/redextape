@@ -13,6 +13,15 @@ import type { LlvmListing } from './types'
  */
 export type LlvmAnswer = { readonly ir: LlvmListing } | { readonly declined: string } | { readonly trapped: string }
 
+/**
+ * A module of an earlier generation, kept on the view until its session's last compiled generation answers (LLVM IR
+ * view design §4, *Across a recompile*), as the clif and asm views keep their listings.
+ */
+export type LlvmHeld = { readonly held: LlvmListing }
+
+/** What an llvm view is given: its session's answer, a module held across a recompile, or `null` for neither. */
+export type LlvmShown = LlvmAnswer | LlvmHeld | null
+
 /** The first and last item of the block following keeps in view. */
 export type LlvmFollow = { readonly first: number; readonly last: number }
 
@@ -76,6 +85,16 @@ export function llvmRows(ir: LlvmListing): LlvmRows {
 }
 
 /**
+ * `rows` held across a recompile: the same items, **NONE OF THEM ANY PC'S**. From the `compiled` on, the rxm leg's
+ * frames, a pin and the running focus are the new program's, whose pcs name other lines of another module, so
+ * `llvmMarks` marks and follows nothing on these, a pin or the focus marks no item, and a press on one clears the pin
+ * as a press on a line of no pc does.
+ */
+export function llvmHeldRows(rows: LlvmRows): LlvmRows {
+  return { source: rows.source, lineOf: rows.lineOf, pcOf: () => null, ordinalsOfPc: () => [], followOf: () => null }
+}
+
+/**
  * What the listing draws at a frame: `next`, the item that reads *runs next*, `follow` to `last`, the block kept in
  * view, and `current`, the items marked current.
  */
@@ -129,13 +148,15 @@ export type LlvmNotice =
  * What the view says instead of its lines, or `null` when it shows them or says nothing.
  *
  * **THE ANSWER COMES FIRST**, as the clif view's listing does: lines or a refusal already received are what the view
- * shows. **NOTHING WHILE THE RXM LEG CANNOT RUN**: `reason`, the leg's, is `''` while nothing stops it, and otherwise
- * says why no module is coming, as the view's step bar does, every view's way. Until an answer comes, a failed load
- * says so, a package not yet in says it loads, and one in says the module is being written.
+ * shows. **NONE OVER A HELD MODULE**, whose view puts its own words in its header: a notice above the lines would
+ * push them down at every compile and back up at every answer. **NOTHING WHILE THE RXM LEG CANNOT RUN**: `reason`, the
+ * leg's, is `''` while nothing stops it, and otherwise says why no module is coming, as the view's step bar does,
+ * every view's way. Until an answer comes, a failed load says so, a package not yet in says it loads, and one in says
+ * the module is being written.
  */
-export function llvmNotice(load: ClifLoad, answer: LlvmAnswer | null, reason: string): LlvmNotice | null {
+export function llvmNotice(load: ClifLoad, answer: LlvmShown, reason: string): LlvmNotice | null {
   if (answer !== null) {
-    if ('ir' in answer) return null
+    if ('ir' in answer || 'held' in answer) return null
     return 'declined' in answer ? { kind: 'declined', text: answer.declined } : { kind: 'trapped' }
   }
   if (reason !== '') return null

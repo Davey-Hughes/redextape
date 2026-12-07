@@ -7,6 +7,8 @@ import { LambdaTrees } from '../../src/lambda-trees'
 import { LEGS } from '../../src/legs'
 import { LinkIndex } from '../../src/link'
 import type { LinkWiring } from '../../src/link-wiring'
+import { LlvmIr } from '../../src/llvm-ir'
+import type { LlvmShown } from '../../src/llvm-view'
 import { PaneCollection } from '../../src/panes'
 import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
 import {
@@ -27,6 +29,7 @@ import type {
   ClifListing,
   ClifState,
   LambdaState,
+  LlvmListing,
   RxmProgram,
   RxmState,
   RxmStatus,
@@ -129,6 +132,7 @@ function driver(
     onDraw?: () => void
     clif?: NonNullable<Parameters<typeof createReplies>[0]['clif']>
     asm?: NonNullable<Parameters<typeof createReplies>[0]['asm']>
+    llvm?: NonNullable<Parameters<typeof createReplies>[0]['llvm']>
     heads?: NonNullable<Parameters<typeof createReplies>[0]['heads']>
     panes?: PaneCollection
     unseen?: UnseenViews
@@ -159,6 +163,7 @@ function driver(
     ...(opts.unseen === undefined ? {} : { unseen: opts.unseen }),
     ...(opts.clif === undefined ? {} : { clif: opts.clif }),
     ...(opts.asm === undefined ? {} : { asm: opts.asm }),
+    ...(opts.llvm === undefined ? {} : { llvm: opts.llvm }),
     ...(opts.heads === undefined ? {} : { heads: opts.heads }),
   })
   return { reg, replies, dispatched, indexed, drawn: () => drawn }
@@ -1787,5 +1792,70 @@ describe('recompile hold for clif and asm', () => {
     draw()
     expect(focusCalls).toEqual([[], [0]])
     expect(hereCalls.at(-1)?.clif).toBe(true)
+  })
+})
+
+/**
+ * **WHAT A RECOMPILE DOES TO THE SESSION'S LLVM MODULE** (LLVM IR view design §4, *Across a recompile*): through the
+ * arms that call the page's real `LlvmIr`, and what they tell an llvm view on the page. The store's own cases are
+ * `llvm-ir.test.ts`'s; these hold the arms to passing it the rxm leg's availability, which `compiled` alone carries.
+ */
+describe('an llvm module across a recompile', () => {
+  const MODULE: LlvmListing = { functions: [], lines: [{ text: 'define i64 @main() {', pc: null }] }
+
+  /** The session with generation 1's module answered, an llvm view of it on the page, and the arms over both. */
+  function moduleShown() {
+    const entry = sourceEntry()
+    const ir = new LlvmIr({ gen: () => 1, load: () => {}, ask: () => {} })
+    ir.compiled(SOURCE, 1, true)
+    ir.answered(SOURCE, { kind: 'llvm', gen: 1, ir: MODULE, error: null, trapped: false })
+    const told: LlvmShown[] = []
+    const panes = new PaneCollection()
+    panes.add({
+      id: 'llvm-0',
+      kind: 'llvm',
+      slot: new PaneSlot('rxm', SOURCE, 'llvm'),
+      host: { isConnected: true } as unknown as HTMLElement,
+      pane: { setAnswer: (a: LlvmShown) => told.push(a) } as never,
+    })
+    const { replies } = driver(entry, {
+      panes,
+      llvm: ir,
+      results: { results: { dataset: {} } as HTMLElement, setProgram: () => {} },
+    })
+    return { ir, told, replies }
+  }
+
+  /** Generation 2's `compiled`, its rxm leg able to run or not. */
+  const recompiled = (rxmRuns: boolean): RunReply => {
+    const base = compiled(null, [])
+    return {
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: rxmRuns ? { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 } : base.statuses.rxm,
+      },
+    }
+  }
+
+  it('holds the module, and tells the view so, at a `compiled` whose rxm leg can run', () => {
+    const { ir, told, replies } = moduleShown()
+    replies.onReply(SOURCE, recompiled(true))
+    expect(ir.shown(SOURCE)).toEqual({ held: MODULE })
+    expect(told).toEqual([{ held: MODULE }])
+  })
+
+  it('drops the module at a `compiled` whose rxm leg cannot run, a `no-session` and a `worker-error`', () => {
+    for (const reply of [
+      recompiled(false),
+      { kind: 'no-session', gen: 2, diagnostics: [] } as RunReply,
+      { kind: 'worker-error', gen: 2, message: 'boom' } as RunReply,
+    ]) {
+      const { ir, told, replies } = moduleShown()
+      replies.onReply(SOURCE, reply)
+      expect(ir.shown(SOURCE), reply.kind).toBeNull()
+      expect(told, reply.kind).toEqual([null])
+    }
   })
 })

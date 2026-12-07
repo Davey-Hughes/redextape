@@ -3106,6 +3106,29 @@ main {
   flex: 1 1 0;
   min-height: calc(5 * 24px);
 }
+/* A MODULE HELD ACROSS A RECOMPILE, until its program's comes (LLVM IR view design §4, *Across a recompile*): dimmed,
+   and `aria-busy` says why. The rows' box, so every row, a `define` too. DIMMED NO FURTHER THAN EVERY BUILT-IN
+   PALETTE'S LISTING COLOURS KEEP WCAG AA'S 4.5:1 ON THE GROUND: a held module is still there to be read. */
+.llvm-listing[data-held] .clif-rows {
+  opacity: 0.95;
+}
+/* ITS WORDS, IN THE LISTING'S HEADER BEFORE `follow`, where they cover no line. A FLEX BASIS OF 0, AND A START MARGIN
+   THAT TAKES BACK THE HEADER'S COLUMN GAP, so they fill only the room the header has to spare, cut short when it is
+   short, and never wrap the header onto another line, which would move every row down. The indent gives that gap back
+   to the words, so cut short they do not run into the panel's label. */
+.llvm-held-note {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-inline-start: calc(-1 * var(--space-2));
+  text-indent: var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--fg-dim);
+  font-family: var(--font-ui);
+  font-size: var(--step--2);
+}
 .rxm-registers,
 .rxm-stack,
 .rxm-heap {

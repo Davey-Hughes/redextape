@@ -1414,7 +1414,7 @@ async function main(): Promise<EditorView> {
     programOf: <K extends keyof LegProgram>(session: SessionId, leg: K) => sessions.entryOf(session).programs[leg],
     asmConfig: () => asmConfig,
     asmLoad: (target) => asmLoadState[target],
-    llvmAnswerOf: (session) => llvmIr.answer(session),
+    llvmAnswerOf: (session) => llvmIr.shown(session),
   })
 
   // `sourceHost`'s own doc above has the argument for why this file builds that host rather than leaving

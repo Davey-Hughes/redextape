@@ -26,7 +26,7 @@ import {
 } from './layout'
 import { DIVIDER_PX, renderLayout, renderStage, syncSizes } from './layout-view'
 import { LlvmPane } from './llvm-pane'
-import type { LlvmAnswer } from './llvm-view'
+import type { LlvmShown } from './llvm-view'
 import type { PaneChoice, PaneEvents } from './pane-chrome'
 import type { Shares } from './panel-stack'
 import {
@@ -285,10 +285,11 @@ export function createPaneHost(deps: {
   asmConfig?: () => AsmConfig
   asmLoad?: (target: McTarget) => { readonly state: ClifLoad; readonly error: string | null }
   /**
-   * `session`'s LLVM IR module, or why it has none, or `null` while it has no answer: what an llvm view built, picked
-   * or shown here is seeded with, for `programOf`'s reason, and a question of its own for the same one.
+   * `session`'s LLVM IR module, or why it has none, or the module held across a recompile, or `null` for none of them:
+   * what an llvm view built, picked or shown here is seeded with, for `programOf`'s reason, and a question of its own
+   * for the same one.
    */
-  llvmAnswerOf(session: SessionId): LlvmAnswer | null
+  llvmAnswerOf(session: SessionId): LlvmShown
 }): PaneHost {
   // THE SOURCE SESSION ID KEEPS ITS `main.ts` SPELLING THROUGH A RENAMING DESTRUCTURE: `SOURCE_SESSION` is the
   // name the bodies below and their comments use for it.
