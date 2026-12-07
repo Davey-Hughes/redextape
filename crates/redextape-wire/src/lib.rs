@@ -198,13 +198,13 @@ pub struct RxmStatus {
     /// `Ended` would name a stop that did not happen — and only `Some(RxmCap::Steps)` names one that
     /// `raise_rxm_cap` resumes.
     pub cap: Option<RxmCap>,
-    /// How long the WHOLE run is, in instructions, from `compile`'s run (Plan 7 part 5 spec amendment 13) or the cursor's.
+    /// How long the WHOLE run is, in steps, from `compile`'s run (Plan 7 part 5 spec amendment 13) or the cursor's.
     ///
-    /// **`compile` RUNS THE PROGRAM TO ITS END TO KNOW THIS, AS IT RUNS THE TM.** `run_rxm` returns no step
-    /// count, so `compile` drives an `RxmCursor` to the end and keeps the count and the outcome, and the
-    /// cursor a view records is a fresh one. It is a different number about a different thing than `run`,
-    /// for `TmStatus::total_steps`'s reason: "instruction 23 of 55" reads the cursor for the first number
-    /// and this for the second, and this does not move as the cursor does over ground `compile`'s run covered.
+    /// **`compile` RUNS THE PROGRAM TO ITS END TO KNOW THIS, AS IT RUNS THE TM.** `run_rxm` returns no step count, so
+    /// `compile` drives an `RxmCursor` to the end and keeps the count, a fault one step more, and the outcome; a view
+    /// records a fresh cursor. It is a different number about a different thing than `run`, for
+    /// `TmStatus::total_steps`'s reason: "instruction 23 of 55" reads the cursor for the first number and this for the
+    /// second, and this does not move as the cursor does over ground `compile`'s run covered.
     ///
     /// **FOR A CAPPED RUN IT IS WHERE THE CAP FIRED, NOT THE LENGTH OF A COMPLETED RUN**: 5,000,000 under
     /// `DEFAULT_CAPS`' step cap, and the instructions completed before the refused one under a stack, heap or

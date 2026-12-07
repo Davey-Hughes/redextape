@@ -750,7 +750,8 @@ describe('a recording chunk redraws once per frame', () => {
 
   /**
    * **AN END'S OWN FRAME TAKES THE NEWEST FRAME'S PLACE, AFTER THE CHUNK'S FRAMES** (`FramesReply`'s `endFrame`),
-   * whether that frame came in the same chunk or an earlier one, and adds no step: an rxm fault counts none.
+   * whether that frame came in the same chunk or an earlier one, and adds no step: a clif trap counts none. The arm is
+   * one for every leg, so the rxm leg's frames drive it here.
    */
   it.each([
     ['in the chunk that took its step', true],
@@ -872,6 +873,98 @@ describe('a recording chunk redraws once per frame', () => {
       expect(charged, leg).toEqual(ownCharge(leg, frames))
     }
   })
+})
+
+/**
+ * **A FULL STACK, HEAP OR FRAMES CAP ENDS AN RXM OR CLIF LEG WITH NOTHING NEXT.** The cap refuses an instruction before
+ * it changes anything and counts no step, so the leg's newest frame, read after the step before, still names that
+ * instruction as the one about to run, and the worker posts no frame of its own for these ends. The page puts a copy of
+ * the newest frame with `next` null in its place: every other field is the step's own, an rxm frame's `wrote` among
+ * them. A step cap, which a continue resumes, keeps its `next`, and so does the asm leg, whose pane hides the mark.
+ */
+describe('a chunk that ends a leg at a full cap', () => {
+  const FULL = ['stack-full', 'heap-full', 'memory-full'] as const
+  /** DIVE's last step before a stack cap of 3, as `full-cap-end.test.ts` reads it: `a0` written, pc12 about to run. */
+  const RXM_LAST = frameOf({ step: 33, pc: 12, next: 12, wrote: 'a0', depth: 3 })
+  const ASM_LAST: AsmState = {
+    step: 7,
+    func: 0,
+    offset: 4,
+    next: 5,
+    followRow: 5,
+    pc: 2,
+    regs: {} as AsmState['regs'],
+    flags: 0,
+    changedRegs: [],
+    depth: 3,
+    stack: [],
+    heap: { heap_len: 0, cells: [], box_len: 0, boxes: [], result: null },
+    rtNote: null,
+    returned: null,
+    fault: null,
+    error: null,
+  }
+  const LAST = {
+    rxm: [frameOf({ step: 32, pc: 11, next: 11, wrote: 'r4', depth: 3 }), RXM_LAST],
+    clif: [{ ...FACT_95, step: 94 }, FACT_95],
+    asm: [{ ...ASM_LAST, step: 6 }, ASM_LAST],
+  } as const
+  type Ended = keyof typeof LAST
+  const reply = (leg: Ended, frames: readonly unknown[], done: RecordEnd | null): RunReply =>
+    ({ kind: 'frames', leg, gen: 1, epoch: 0, frames: [...frames], done }) as RunReply
+  const ringOf = (entry: SessionEntry, leg: Ended): LegState<{ readonly next: unknown }> =>
+    entry.legs[leg] as LegState<{ readonly next: unknown }>
+
+  it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
+    '%s, %s: the newest frame is the last step with nothing next, the frame before it as it was',
+    (leg, done) => {
+      const entry = sourceEntry()
+      const { replies } = driver(entry)
+      const [before, last] = LAST[leg]
+      replies.onReply(SOURCE, reply(leg, [before, last], done))
+
+      const ring = ringOf(entry, leg)
+      expect({ length: ring.hist.length, newest: ring.hist.newestStep, done: ring.done }).toEqual({
+        length: 2,
+        newest: 1,
+        done,
+      })
+      ring.hist.seek(1)
+      expect(ring.hist.current).toEqual({ ...last, next: null })
+      ring.hist.seek(0)
+      expect(ring.hist.current).toBe(before)
+    },
+  )
+
+  it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
+    '%s, %s: a chunk with no frames ends the newest frame an earlier chunk brought',
+    (leg, done) => {
+      const entry = sourceEntry()
+      const { replies } = driver(entry)
+      replies.onReply(SOURCE, reply(leg, LAST[leg], null))
+      replies.onReply(SOURCE, reply(leg, [], done))
+
+      const ring = ringOf(entry, leg)
+      expect({ length: ring.hist.length, done: ring.done }).toEqual({ length: 2, done })
+      ring.hist.seek(1)
+      expect(ring.hist.current).toEqual({ ...LAST[leg][1], next: null })
+    },
+  )
+
+  it.each([['rxm', 'capped'], ['clif', 'capped'], ...FULL.map((done) => ['asm', done] as const)] as const)(
+    '%s, %s: the newest frame keeps its next',
+    (leg, done) => {
+      const entry = sourceEntry()
+      const { replies } = driver(entry)
+      const [before, last] = LAST[leg]
+      replies.onReply(SOURCE, reply(leg, [before, last], done))
+
+      const ring = ringOf(entry, leg)
+      ring.hist.seek(1)
+      expect({ done: ring.done, current: ring.hist.current }).toEqual({ done, current: last })
+      expect(ring.hist.current).toBe(last)
+    },
+  )
 })
 
 /**

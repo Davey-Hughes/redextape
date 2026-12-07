@@ -45,11 +45,12 @@ export type RecordLeg<K extends Leg, H> = {
   rewind(handle: H): void
   /**
    * The frame the cursor stands on once its run has `ended`, which replaces the leg's newest frame (`FramesReply`'s
-   * `endFrame`). **A LEG WHOSE CURSOR CAN END WITHOUT A STEP SAYS SO HERE**: an rxm fault and a clif trap or broken run
-   * count no step and leave the frame the last step's read took, which still names the instruction that failed as the
-   * one about to run, so without this frame a view marks that row "runs next" at the end. A leg whose every end
-   * completes a step leaves it out and posts its end with no frame: the λ and TM legs, and the asm leg, whose adapter
-   * counts a fault as a step of its own (`AsmSession.step`).
+   * `endFrame`). **A LEG WHOSE CURSOR CAN END WITHOUT A STEP SAYS SO HERE**: a clif trap or broken run counts no step,
+   * so the last step's frame still names the instruction that failed as next, which this frame corrects. The λ and TM
+   * legs, and the rxm and asm legs, which count a fault as a step of its own (`session.rs`'s `RxmLeg::step`,
+   * `AsmSession.step`), leave it out. **NOT READ AT A FULL STACK, HEAP OR FRAMES CAP**, which ends a leg without a
+   * step too: the cursor's state names the instruction the cap refused as next on purpose (`RxmState::next`), so the
+   * page makes that end's frame from the newest itself (`replies.ts`'s `AT_A_FULL_CAP`).
    */
   endFrame?(handle: H): LegFrame[K]
   /**

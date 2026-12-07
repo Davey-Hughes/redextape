@@ -278,7 +278,8 @@ pub(crate) struct RxmLeg {
     /// `build_tm_leg`'s rule: a cursor budgeted differently from the run whose outcome the session reports
     /// would stop somewhere that outcome never mentions.
     cursor: RxmCursor<Rc<Program>>,
-    /// Instructions `compile`'s run completed. `RxmStatus::total_steps` says what it means for a capped run.
+    /// Steps `compile`'s run took, as `steps_of` counts them. `RxmStatus::total_steps` says what it means for a capped
+    /// run.
     total_steps: u64,
     /// How `compile`'s run ended.
     end: RxmEnd,
@@ -319,7 +320,7 @@ impl RxmLeg {
     fn run(program: Rc<Program>, caps: tm::rxm::Caps) -> RxmLeg {
         let mut run = RxmCursor::new(Rc::clone(&program), caps);
         for _ in run.by_ref() {}
-        let total_steps = run.steps_taken();
+        let total_steps = steps_of(&run);
         let end = match run.status().cloned() {
             Some(trace::RxmStatus::Halted) => RxmEnd::Halted(run.into_outcome()),
             Some(trace::RxmStatus::Faulted(why)) => RxmEnd::Faulted { pc: run.pc(), why },
@@ -348,7 +349,7 @@ impl RxmLeg {
         // `Session::tm_status`'s rule: past where `compile`'s capped run stopped, to the halt or fault `value` reads
         // or to a later cap, the run has gone as far as the cursor.
         let total_steps = match &self.end {
-            RxmEnd::Capped(_) => self.total_steps.max(self.cursor.steps_taken()),
+            RxmEnd::Capped(_) => self.total_steps.max(self.steps()),
             RxmEnd::Halted(_) | RxmEnd::Faulted { .. } => self.total_steps,
         };
         RxmStatus { available: true, reason: String::new(), run: Some(run), cap, total_steps: Some(total_steps) }
@@ -359,23 +360,34 @@ impl RxmLeg {
         self.cursor = RxmCursor::new(Rc::clone(&self.source), self.caps);
     }
 
-    /// Advance one instruction; `false` once the run has halted, faulted or been capped.
+    /// Advance one step; `false` once the run has halted, faulted or been capped.
+    ///
+    /// **A FAULT IS A STEP OF ITS OWN**, the one call that meets it answering `true`, as the asm leg counts its fault.
+    /// The cursor counts no step there, since its instruction never completed, so the step before the fault would
+    /// otherwise be the run's last frame, still naming the faulting instruction as next, and a view would have to
+    /// replace that frame to show the end, losing what that step wrote. Counting it here and not in the cursor leaves
+    /// core's "instructions completed" as every other caller reads it.
     fn step(&mut self) -> bool {
-        self.cursor.next().is_some()
+        let running = self.cursor.status().is_none();
+        self.cursor.next().is_some() || (running && faulted(&self.cursor))
     }
 
-    /// The cursor's machine cut to `window`; `map` resolves `source_node`. The result's cells only where `ty`
-    /// decodes the result to a value `value` prints and holds no function, the one result a view lights cells for:
-    /// `ResultCells` and `cells_light` say why.
+    /// Steps taken, `step`'s count: `steps_of` the cursor.
+    fn steps(&self) -> u64 {
+        steps_of(&self.cursor)
+    }
+
+    /// The cursor's machine cut to `window`, at `steps`' count; `map` resolves `source_node`. The result's cells only
+    /// where `ty` decodes the result to a value `value` prints and holds no function, the one result a view lights
+    /// cells for: `ResultCells` and `cells_light` say why.
     fn state(&self, map: &SourceMap, window: RxmWindow, ty: &redextape_core::ty::Ty) -> RxmState {
-        let state = RxmState::window(&self.cursor, Some(map), window);
+        let at = |window| RxmState { step: self.steps(), ..RxmState::window(&self.cursor, Some(map), window) };
+        let state = at(window);
         // Only the halt's frame names result cells, so only it pays for `value`'s decode and capped print.
         if state.result.is_none() || (cells_light(ty) && matches!(self.value(ty), Decoded::Value { .. })) {
             return state;
         }
-        let mut state = RxmState::window(&self.cursor, Some(map), RxmWindow { result: 0, ..window });
-        state.result = None;
-        state
+        RxmState { result: None, ..at(RxmWindow { result: 0, ..window }) }
     }
 
     /// The run's answer: `rr` decoded by `ty` from the leg's own run, or from the cursor once a raised cap has
@@ -394,6 +406,17 @@ impl RxmLeg {
             },
         }
     }
+}
+
+/// Whether `c` has met a fault, the step `RxmLeg::step` counts that the cursor does not.
+fn faulted(c: &RxmCursor<Rc<Program>>) -> bool {
+    matches!(c.status(), Some(trace::RxmStatus::Faulted(_)))
+}
+
+/// Steps `c` has taken as the rxm leg counts them: the instructions it completed, and its fault if it has met one.
+/// `compile`'s run and the recording cursor both count this way, so a recording ends on the step its total names.
+fn steps_of(c: &RxmCursor<Rc<Program>>) -> u64 {
+    c.steps_taken() + u64::from(faulted(c))
 }
 
 /// What `rxm_status().reason` says for each way `tm::lower_program` refuses a program. One arm per variant,
@@ -1038,8 +1061,9 @@ impl Session {
         Ok(leg.program.clone())
     }
 
-    /// Advance one instruction. `false` once the run has halted, faulted or been capped — `rxm_status().run`
-    /// and `.cap` say which, and are the only thing that can.
+    /// Advance one instruction, or count the fault the cursor met as the step that ends the run (`RxmLeg::step`).
+    /// `false` once the run has halted, faulted or been capped — `rxm_status().run` and `.cap` say which, and are the
+    /// only thing that can.
     pub fn step_rxm(&mut self) -> Result<bool, SessionError> {
         let leg = self.rxm.as_mut().map_err(|_| SessionError::RxmAbsent)?;
         Ok(leg.step())
@@ -1047,7 +1071,8 @@ impl Session {
 
     /// The cursor's machine cut to `window` — `RxmState::window` with the session's map, so `source_node` resolves
     /// (`compile_at`'s doc says why this map indexes this cursor's program), and the result's cells only where the
-    /// program's type decodes the result to a value `rxm_value` prints.
+    /// program's type decodes the result to a value `rxm_value` prints. Its `step` is the leg's count, `RxmLeg::steps`,
+    /// one past the cursor's at a fault.
     pub fn rxm_state(&self, window: RxmWindow) -> Result<RxmState, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
         Ok(leg.state(&self.map, window, &self.ty))
@@ -2876,6 +2901,73 @@ mod tests {
         s.raise_rxm_cap(1_000_000).expect("rxm available");
         run_rxm_out(&mut s);
         assert_eq!(s.rxm_value(), Ok(fault), "the cursor's own fault, in the same words");
+    }
+
+    /// An rxm fault is a step of its own, as the asm leg counts one: `head([])`'s `nil` completes and its `head`
+    /// faults, so the cursor counts one instruction and the leg two. `step_rxm` answers `true` once for the fault,
+    /// whose frame is one step past the `nil`'s with nothing next and nothing written, and the run's length counts
+    /// it, from `compile`'s run, after a rewind, and after a raise carries the cursor to it.
+    #[test]
+    fn an_rxm_fault_is_a_step_of_its_own() {
+        let frame = |s: &Session| {
+            let st = s.rxm_state(RXM_WHOLE).expect("rxm available");
+            (st.step, st.pc, st.next, st.wrote)
+        };
+        let mut s = Session::compile("head([])", EncodingKind::Unary).session.expect("compiles");
+        assert!(s.step_rxm().expect("rxm available"));
+        assert_eq!(frame(&s), (1, 1, Some(1), Some("r0".to_string())), "the `nil`, with the `head` next");
+        assert!(s.step_rxm().expect("rxm available"), "the fault is a step");
+        assert_eq!(frame(&s), (2, 1, None, None), "the fault's own frame");
+        assert!(!s.step_rxm().expect("rxm available"), "and the run's last");
+        let cursor = &s.rxm.as_ref().expect("rxm available").cursor;
+        assert_eq!(cursor.steps_taken(), 1, "the premise: the cursor completed one instruction");
+        assert_eq!(s.rxm_status().total_steps, Some(2), "compile's run counts the fault");
+
+        s.rewind_rxm().expect("rxm available");
+        assert_eq!(frame(&s), (0, 0, Some(0), None), "rewound before the fault");
+        assert_eq!(run_rxm_out(&mut s), 2, "and the fault counted again");
+
+        let mut s = compile_rxm_capped("head([])", tm::rxm::Caps { steps: 1, ..tm::rxm::DEFAULT_CAPS });
+        assert_eq!(run_rxm_out(&mut s), 1, "the premise: the cap stopped compile's run before the fault");
+        s.raise_rxm_cap(1_000_000).expect("rxm available");
+        assert_eq!(run_rxm_out(&mut s), 1, "the fault, past the raised cap");
+        assert_eq!((frame(&s), s.rxm_status().total_steps), ((2, 1, None, None), Some(2)));
+    }
+
+    /// Only a fault adds a step: a halt and every cap end on the last instruction completed, where `step_rxm`'s
+    /// count, the last frame's step, `total_steps` and the cursor's own count agree.
+    #[test]
+    fn a_halt_or_a_cap_adds_no_rxm_step() {
+        let steps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
+        let cases = hard_cap_cases()
+            .map(|(src, caps, _)| (src, caps))
+            .into_iter()
+            .chain([("let x = 40; x + 2", tm::rxm::DEFAULT_CAPS), (FACT3, steps)]);
+        for (src, caps) in cases {
+            let mut s = compile_rxm_capped(src, caps);
+            let stepped = run_rxm_out(&mut s);
+            let st = s.rxm_state(RXM_WHOLE).expect("rxm available");
+            let cursor = &s.rxm.as_ref().expect("rxm available").cursor;
+            assert_eq!((st.step, s.rxm_status().total_steps), (stepped, Some(stepped)), "{src} under {caps:?}");
+            assert_eq!(cursor.steps_taken(), stepped, "the cursor's own count: {src} under {caps:?}");
+        }
+    }
+
+    /// A fault no instruction raised is a step too: a fetch past the end of the program, which leaves the cursor
+    /// on an index the listing does not have (`RxmCursor::pc`), counts as the leg's third step here.
+    #[test]
+    fn a_fetch_past_the_end_of_the_rxm_program_is_a_step_of_its_own() {
+        use redextape_core::tm::rxm::{Instr, Reg};
+        let code = vec![Instr::Li(Reg::Loc(0), 0), Instr::Li(Reg::Loc(1), 0)];
+        let mut leg = RxmLeg::run(Rc::new(Program { code, labels: vec![] }), tm::rxm::DEFAULT_CAPS);
+        assert_eq!(leg.status().total_steps, Some(3), "two instructions and the fetch past them");
+        let mut steps = 0;
+        while leg.step() {
+            steps += 1;
+        }
+        let past = Some(&trace::RxmStatus::Faulted("ran past end of program".to_string()));
+        assert_eq!((leg.cursor.status(), leg.cursor.steps_taken()), (past, 2), "the premise: the cursor's fault");
+        assert_eq!((steps, leg.status().total_steps), (3, Some(3)));
     }
 
     /// `|x| x + 1` types as a function, and the rxm leg lowers and runs it to a halt, so its value reads as

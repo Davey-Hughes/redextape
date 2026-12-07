@@ -17,10 +17,11 @@ import { type RecordLeg, type StreamHost, Streams } from '../../src/streams'
 import type { RxmState, RxmStatus } from '../../src/types'
 
 /**
- * **A RUN THAT ENDS IN AN RXM FAULT ENDS ON A FRAME THAT CALLS NOTHING NEXT**, on the real `pkg/`. The faulting
- * instruction does not complete, so the failed step counts no step and moves no `pc`: the frame read after the step
- * before still names that instruction as the one about to run, and only a frame read after the failed step says the
- * run is over. `bad` takes the tail of an empty list at pc52, its second `tail`, after pc51's.
+ * **AN RXM FAULT IS A STEP OF ITS OWN, AND THE RUN ENDS ON IT WITH NOTHING NEXT**, on the real `pkg/`. The faulting
+ * instruction does not complete and moves no `pc`, so the step before it still names that instruction as the one about
+ * to run, as it should: that step's frame keeps what it wrote and marks the faulting row next. The fault's own step,
+ * one further on the same `pc`, says the run is over. `bad` takes the tail of an empty list at pc52, its second
+ * `tail`, after pc51 writes `r2`.
  */
 
 const pkg = (file: string) => readFileSync(fileURLToPath(new URL(`../../../pkg/${file}`, import.meta.url)))
@@ -52,34 +53,39 @@ const status = (s: Session) => s.rxmStatus() as RxmStatus
 const state = (s: Session) => s.rxmState(RXM_WINDOW) as RxmState
 
 describe('an rxm run that faults', () => {
-  it('reads the same step and pc after its failed step, and nothing next only then', () => {
+  it('counts the fault as a step, one past the step before it, on the same pc with nothing next', () => {
     const s = compiled()
     expect(status(s).available, 'precondition: the rxm leg runs').toBe(true)
-    let before = state(s)
-    while (s.stepRxm()) before = state(s)
-    const after = state(s)
+    const frames = [state(s)]
+    while (s.stepRxm()) frames.push(state(s))
     expect(status(s).run, 'precondition: the run ended').toBe('Ended')
-    expect({ step: before.step, pc: before.pc, next: before.next }).toEqual({
-      step: status(s).total_steps,
-      pc: FAULT_PC,
-      next: FAULT_PC,
-    })
-    expect({ step: after.step, pc: after.pc, next: after.next }).toEqual({
-      step: before.step,
+    const [before, fault] = frames.slice(-2)
+    const total = status(s).total_steps
+    expect(total, "437 instructions and the fault, the count the browser tier's FAULTING shows").toBe(438)
+    expect({ step: fault?.step, pc: fault?.pc, next: fault?.next, wrote: fault?.wrote }).toEqual({
+      step: total,
       pc: FAULT_PC,
       next: null,
+      wrote: null,
     })
+    expect({ step: before?.step, pc: before?.pc, next: before?.next, wrote: before?.wrote }).toEqual({
+      step: (total ?? 0) - 1,
+      pc: FAULT_PC,
+      next: FAULT_PC,
+      wrote: 'r2',
+    })
+    expect(state(s), 'a step past the end moves nothing').toEqual(fault)
   })
 
   /**
    * The worker's rxm leg over the real session, recorded by `Streams` through a host that keeps its posts, and each
    * post pushed into a `History` as the page's `frames` arm does, after `compiled`'s step-0 frame. **THE LEG IS THE
-   * WORKER'S, WRITTEN OUT AGAIN**, since `session-worker.ts` runs only as a worker: its `endFrame` is what makes the
-   * ring's newest frame the end's. **SO IS THE PAGE'S ARM**, its push of each frame and its `replaceNewest`: this case
-   * holds the leg on the real cursor, and `replies.test.ts` holds the arm itself, `createReplies` over a stand-in
-   * session, which this file does not build again.
+   * WORKER'S, WRITTEN OUT AGAIN**, since `session-worker.ts` runs only as a worker, with no `endFrame`: the fault's
+   * own step is the ring's newest frame, and the step before keeps its place. **SO IS THE PAGE'S ARM**, its push of
+   * each frame and its `replaceNewest`: this case holds the leg on the real cursor, and `replies.test.ts` holds the
+   * arm itself, `createReplies` over a stand-in session, which this file does not build again.
    */
-  it('ends on a frame with nothing next, at the run’s last step, which reaches the page once', async () => {
+  it('ends on the fault’s own step, with nothing next, and keeps the step before it', async () => {
     const s = compiled()
     const posts: FramesReply[] = []
     const host: StreamHost = {
@@ -100,7 +106,6 @@ describe('an rxm run that faults', () => {
       handle: (gen) => (gen === GEN ? s : null),
       available: (x) => (x.rxmStatus() as RxmStatus).available,
       frame: (x) => x.rxmState(RXM_WINDOW) as RxmState,
-      endFrame: (x) => x.rxmState(RXM_WINDOW) as RxmState,
       bytes: rxmFrameBytes,
       step: (x) => x.stepRxm(),
       end: (x) => rxmRecordEnd(x.rxmStatus() as RxmStatus),
@@ -124,21 +129,32 @@ describe('an rxm run that faults', () => {
     }
 
     expect(posts.at(-1)?.done, 'precondition: the recording ended').toBe('ended')
+    expect(
+      posts.filter((p) => p.endFrame !== undefined),
+      'no post carries an end frame',
+    ).toEqual([])
     expect(hist.oldestStep, 'precondition: the ring kept the whole run').toBe(0)
     const total = status(s).total_steps
-    console.log(`the faulting run's rxm leg: ${total} steps, ${hist.length} frames`)
     hist.seek(hist.length - 1)
-    const newest = hist.current
+    const fault = hist.current
     expect({ newestStep: hist.newestStep, length: hist.length }).toEqual({
       newestStep: total,
       length: (total ?? 0) + 1,
     })
-    expect({ step: newest?.step, pc: newest?.pc, next: newest?.next }).toEqual({
+    expect({ step: fault?.step, pc: fault?.pc, next: fault?.next, wrote: fault?.wrote }).toEqual({
       step: total,
       pc: FAULT_PC,
       next: null,
+      wrote: null,
     })
     hist.back()
-    expect(hist.current?.next, 'the step before the end runs pc51 next').toBe(FAULT_PC - 1)
+    const before = hist.current
+    expect({ step: before?.step, next: before?.next, wrote: before?.wrote }, 'the step before runs pc52 next').toEqual({
+      step: (total ?? 0) - 1,
+      next: FAULT_PC,
+      wrote: 'r2',
+    })
+    hist.back()
+    expect(hist.current?.next, 'and the step before that, pc51').toBe(FAULT_PC - 1)
   })
 })

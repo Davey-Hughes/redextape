@@ -85,7 +85,8 @@ describe('the help page', () => {
         ' href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer\'s' +
         " source</a> is on GitHub. It draws the rxm run, so its step bar is the rxm view's, and a line that comes" +
         ' from an rxm instruction links it. At the end' +
-        ' of a run that halts or faults, where nothing runs next, the rxm, clif, asm and llvm listings and the state' +
+        ' of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs' +
+        ' next, the rxm, clif, asm and llvm listings and the state' +
         " diagram's program level show the row the run stopped on. In the TM, rxm, clif, asm and llvm views, a value," +
         ' an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +

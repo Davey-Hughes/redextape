@@ -94,7 +94,7 @@ const FULL: Readonly<Record<Exclude<RxmCap, 'Steps'>, string>> = {
 /**
  * A machine leg's rows (Plan 7 part 5 spec §5.5), under `leg`, the name the readout groups each leg's rows by: its
  * steps as instructions, and its value. The rxm leg's and the CLIF leg's, which count the same instructions to the same
- * ends.
+ * ends, but for the rxm leg's fault, which it counts as one step more (`session.rs`'s `RxmLeg::step`).
  *
  * **`total_steps` IS THE RUN'S END WHEN ONE EXISTS**, `compile`'s or a continued cursor's, so it is a length once a
  * run finished and how far the run has gone otherwise — `tmRows`' distinction, read the same way, off

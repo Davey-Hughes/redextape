@@ -44,7 +44,7 @@ type Cursor = {
   readonly throwAt: number | null
   readonly size: number
   /**
-   * Whether the run ends as an rxm fault does: the step that fails at its end counts none and moves nothing, but the
+   * Whether the run ends as a clif trap does: the step that fails at its end counts none and moves nothing, but the
    * cursor's frame says from then on that nothing runs next, and the leg reads that frame at its end (`endFrame`).
    */
   readonly faults: boolean
@@ -896,11 +896,11 @@ describe('Streams, forgetting below the oldest step', () => {
 })
 
 /**
- * **AN END THAT COUNTS NO STEP POSTS THE CURSOR'S FRAME AS IT ENDED, IN THE NEWEST FRAME'S PLACE.** A fake rxm leg
- * that `faults` ends the way an rxm fault does: its last step's frame still calls its own step next, the step that
- * fails moves nothing, and only a frame read after it says nothing runs next. Wherever that newest frame was posted,
- * in the ending chunk, an earlier one or as `compiled`'s step 0, the ring the page builds ends on the end's frame, at
- * the run's last step, with no step twice.
+ * **AN END THAT COUNTS NO STEP POSTS THE CURSOR'S FRAME AS IT ENDED, IN THE NEWEST FRAME'S PLACE.** A fake rxm leg,
+ * one `compiled` starts, that `faults` ends the way a clif trap does: its last step's frame still calls its own step
+ * next, the step that fails moves nothing, and only a frame read after it says nothing runs next. Wherever that newest
+ * frame was posted, in the ending chunk, an earlier one or as `compiled`'s step 0, the ring the page builds ends on the
+ * end's frame, at the run's last step, with no step twice.
  */
 describe('Streams, the end’s own frame', () => {
   /** Every step from 0 to `last`, each running itself next, the last running nothing. */

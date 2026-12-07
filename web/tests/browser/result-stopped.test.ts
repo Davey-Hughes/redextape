@@ -88,12 +88,12 @@ let cut: number | null = null
 const fates = new WeakMap<Event, Event | null>()
 
 /**
- * `e`, a chunk of the rxm leg's frames, as the cut delivers it, or `null` where it drops it. **WITHOUT THE CHUNK'S
- * `endFrame`**: the worker reads one only with the frames that reach the run's end (`FramesReply`), and the cut's
- * stop mid-run, so a cut that kept it would put the real end's frame, with nothing next, at a mid-run step.
+ * `e`, a chunk of the rxm leg's frames, as the cut delivers it, or `null` where it drops it. The cut keeps the rest of
+ * the chunk, which is safe because an rxm chunk carries frames and no `endFrame` (the rxm leg reads none:
+ * `session-worker.ts`'s `RECORDINGS`), so no end's frame lands at the mid-run step the cut stops on.
  */
 function cutShort(e: MessageEvent): Event | null {
-  const { endFrame: _, ...data } = e.data as { gen: number; frames: unknown[]; endFrame?: unknown }
+  const data = e.data as { gen: number; frames: unknown[] }
   if (data.gen === cut) return null
   cut = data.gen
   cutting = false

@@ -62,6 +62,13 @@ export class History<T> {
   }
 
   /**
+   * The newest frame kept, wherever the head is, or `undefined` in an empty ring: the frame `replaceNewest` replaces.
+   */
+  get newest(): T | undefined {
+    return this.length > 0 ? this.#frames[this.#frames.length - 1] : undefined
+  }
+
+  /**
    * The frame one step before the head, or `undefined` at the oldest frame kept, which an eviction moves past step 0.
    */
   get previous(): T | undefined {
@@ -111,10 +118,11 @@ export class History<T> {
   }
 
   /**
-   * Put `frame`, a `frames` reply's `endFrame` (`FramesReply`), in the newest frame's place: **NO STEP, SO THE HEAD,
-   * THE STEPS AND A STEP OWED ARE AS THEY WERE**, and a head on the newest frame now stands on `frame`. An empty ring
-   * has no newest frame, and takes none. **IT EVICTS NOTHING**: a push evicts to the bytes before the newest frame,
-   * which this keeps, and the ring's bytes count `frame`'s, so the next push evicts against what the ring holds.
+   * Put `frame`, a `frames` reply's `endFrame` (`FramesReply`) or the frame a full cap's end makes of the newest
+   * (`replies.ts`'s `AT_A_FULL_CAP`), in the newest frame's place: **NO STEP, SO THE HEAD, THE STEPS AND A STEP OWED
+   * ARE AS THEY WERE**, and a head on the newest frame now stands on `frame`. An empty ring has no newest frame, and
+   * takes none. **IT EVICTS NOTHING**: a push evicts to the bytes before the newest frame, which this keeps, and the
+   * ring's bytes count `frame`'s, so the next push evicts against what the ring holds.
    */
   replaceNewest(frame: T, bytes: number): void {
     if (this.length === 0) return

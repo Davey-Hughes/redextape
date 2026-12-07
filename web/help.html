@@ -71,7 +71,7 @@
           builds, before LLVM's passes, for x86-64 Linux, written by redextape and held in CI to LLVM's own print; the
           <a href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer's
           source</a> is on GitHub. It draws the rxm run, so its step bar is the rxm view's, and a line that comes from
-          an rxm instruction links it. At the end of a run that halts or faults, where nothing runs next, the rxm, clif, asm and llvm listings and the state diagram's program level show the row the run stopped on. In the TM, rxm, clif, asm and llvm views, a value, an instruction or a line cut short reads whole in a tooltip while the pointer rests
+          an rxm instruction links it. At the end of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs next, the rxm, clif, asm and llvm listings and the state diagram's program level show the row the run stopped on. In the TM, rxm, clif, asm and llvm views, a value, an instruction or a line cut short reads whole in a tooltip while the pointer rests
           on it. The rxm view gives its registers the room the run's widest value has needed, so a register is cut only
           where its panel is narrower than the value with its name, and the clif view gives its values the room of a
           20-digit value from the run's first step, so a longer value never moves them. A call stack or heap line too

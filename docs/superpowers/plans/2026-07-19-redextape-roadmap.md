@@ -51914,3 +51914,137 @@ the output of the command in the list above, kept outside the tree; `T` is a dir
 | 29 | the commit-message tests | `node --test scripts/forge-commit-message.test.mjs \| grep 'pass'` |
 | 225; 22, 9 | `check-comments.mjs`'s self-test cases; its areas and the files changed since the base | `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
 | v26.13.1 | Node | `node --version` |
+
+#### AT A FULL STACK, HEAP OR SAVED-FRAMES CAP THE RXM, CLIF AND LLVM LISTINGS END WITH NOTHING MARKED "RUNS NEXT"; AN RXM FAULT IS A STEP OF ITS OWN, SO THE STEP BEFORE IT KEEPS ITS WRITE AND MARKS THE FAULTING ROW NEXT; AND THE HELP PAGE NAMES FULL CAPS AMONG THE ENDS WHERE NOTHING RUNS NEXT (2026-12-05 UTC, branch `end-frame-marks` on `main` at `ca88ec1`; `ca88ec1..7a8ac18`, 20 commits by `git rev-list --count`, `95af619` and `b8207a4` among them this entry's first two writings, plus this update of it)
+
+Two items of #240's *WHAT THIS DID NOT CLOSE*: the "runs next" mark a full cap leaves on the instruction it refused, and
+the rxm fault that counted no step, so its end frame took the place of the step before it.
+
+##### DECISIONS
+
+- **The mark at a full cap** is hidden by a copy the page makes of the newest frame with nothing next. Core's
+  `RxmState::next` still names the refused instruction there, as its doc says, and the asm pane still hides its own mark
+  from its controls.
+- **An rxm fault is a step of its own**, counted in the wasm session's rxm leg, as the asm adapter counts its fault.
+  Core's cursor still counts instructions completed, the number every other caller reads.
+- **The help sentence** names full caps among the ends where nothing runs next.
+
+##### WHAT A PERSON SEES
+
+- **A run that fills its call stack, heap or saved call frames** ends in the rxm, clif and llvm listings with no row
+  marked "runs next", each following the instruction the cap refused, unmarked, as at a halt. Under a stack cap of 3,
+  which the browser tier's full-cap worker sets, `dive(10)` completes 33 steps and the cap refuses pc12, `call dive.0`:
+  at the end the rxm listing has pc12 in view and the llvm listing its block `i12:`, neither marked, and step 33's frame
+  keeps its write of `a0`. A step cap keeps its mark, since a continue runs that instruction, and the asm listing is as
+  it was.
+- **A run whose rxm leg faults** takes one step more than the instructions it completed. The faulting program of
+  `rxm-fault-end.test.ts` and `rxm-app.test.ts` completes 437 instructions and records 438 steps: step 437 shows pc51's
+  write of `r2` with pc52, the faulting `tail`, marked "runs next", and step 438, the fault, marks nothing and shows no
+  write. On `ca88ec1` the end frame took step 437's place, so that write and that mark showed at no step. The rxm
+  results row counts the fault as one of its instructions.
+- **A link made before this branch to a faulting run's rxm end** opens one step before the end, on the step that marks
+  the faulting row next, since that step number is no longer the last. The page does not move it.
+- **The help page** reads "At the end of a run that halts, faults, or finds its call stack, heap or saved call frames
+  full, where nothing runs next, the rxm, clif, asm and llvm listings and the state diagram's program level show the row
+  the run stopped on."
+
+##### WHAT THE BRANCH DOES
+
+- **The page copy** (`replies.ts`'s `AT_A_FULL_CAP` and `fullCapEnd`): when a `frames` chunk ends an rxm or clif leg as
+  `stack-full`, `heap-full` or `memory-full` and carries no end frame, `pushFrames` puts a copy of the ring's newest
+  frame with `next` null in its place, through `History.replaceNewest`, so no step is added and nothing is evicted; a
+  chunk with no frames ends the frame an earlier chunk brought. `History.newest` (`history.ts`) reads that frame, since
+  `current` and `previous` count from the head.
+- **The fault's step** (`session.rs`): `RxmLeg::step` answers `true` once at the fault, and `steps_of`, by which the
+  frame's step, the status's `total_steps` and `compile`'s run all count, adds the fault to the cursor's count. It reads
+  the cursor's latched status, so a rewind clears the fault's step with the cursor, a raised step cap that carries the
+  run on to a fault counts it, and a fetch past the end of the program counts as a fault does. The worker's rxm leg no
+  longer reads an end frame (`session-worker.ts`); the clif leg keeps its own for a trap.
+- **Tests.** In node, `full-cap-end.test.ts` (new) records each leg at each full cap on the real packages and hands each
+  post to `createReplies`; `replies.test.ts` checks the copy at each full cap, in the chunk that took the step and in a
+  later empty one, and a step cap's kept mark; `rxm-fault-end.test.ts` checks the 438 steps and the step before the
+  fault; `history.test.ts` checks `newest`; and `session.rs` adds `an_rxm_fault_is_a_step_of_its_own`,
+  `a_fetch_past_the_end_of_the_rxm_program_is_a_step_of_its_own` and `a_halt_or_a_cap_adds_no_rxm_step`. In the browser,
+  `share-open-full-caps.test.ts` checks the rxm, clif and llvm listings at each full cap, and `rxm-app.test.ts`'s fault
+  case the end and the step before it.
+- **Docs and comments** in `streams.ts`, `protocol.ts`, `results.ts`, `rxm-pane.ts`, `clif-pane.ts`, `replies.ts`,
+  `history.ts`, `session.rs`, `viewmodel.rs` and `redextape-wire`'s `lib.rs` say which ends carry an end frame, which
+  the page copies, and that the rxm leg counts its fault.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The asm pane still hides its own mark** from its controls (`asm-pane.ts`'s `terminalStop`), not through the page
+  copy.
+- **A clif trap or broken run still counts no step**, and its end frame still takes the place of the step before it
+  (`session-worker.ts`'s clif `endFrame`). #240's entry found by the code that no compiled program reaches a clif trap,
+  and left open whether one can break the stepper.
+- **Old links to a faulting run's rxm end** open one step early, with no notice.
+- **Not run here:** Firefox; the Docker image's build (the branch adds no build output and leaves the `Dockerfile` as it
+  was); CI.
+
+##### VERIFICATION
+
+Run on this machine (Linux, Node v26.13.1, Chromium) at `29b4426`, except the runs that name `7a8ac18`. After `29b4426`,
+`7a8ac18` is the one commit that changes code: it adds the worker's clif `endFrame` to `full-cap-end.test.ts`'s clif
+leg. The others change only this file. `pnpm` commands from `web/`, the rest from the root. The wasm package and the
+bindings were rebuilt at `29b4426` with `pnpm run build:wasm` and `pnpm run build:bindings`; the other five packages
+were built with `docs/development.md`'s commands at `95af619`, and after `95af619` the branch changes `crates/` only in
+`redextape-wasm`'s `session.rs` and in doc comments in `redextape-core` and `redextape-wire`.
+
+- `scripts/check-all.sh --no-browser`: exit 0, 13 nextest runs, 5365 tests passed and none failed, its LLVM legs against
+  the LLVM at `/usr`. CI runs it as two jobs, `--no-llvm --no-browser` and `--llvm-only`.
+- `scripts/check-all.sh --browser-only`: exit 0, the wasm tier in headless Chrome, 29 passed.
+- `scripts/check-slow.sh`: exit 0, "slow tier green", 37 passed.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, CI's Rust coverage step:
+  exit 0, 2140 tests passed, and 95.73% of lines covered against the floor of 90.
+- `pnpm exec biome ci --error-on-warnings`, 555 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0 each. `pnpm
+  exec vitest run --project node`: exit 0, 102 files, 2237 tests passed.
+- At `7a8ac18`, which changes only `full-cap-end.test.ts`: `pnpm exec biome ci --error-on-warnings`, 555 files, and
+  `pnpm run typecheck`, exit 0 each; `pnpm exec vitest run --project node`, exit 0, 102 files, 2237 tests passed; and
+  CI's scans below but the two licence scans, exit 0 with the figures the table gives. Nothing else ran at `7a8ac18`.
+- `VITEST_MAX_WORKERS=10 pnpm run test:coverage`, CI's web test step, under a 16 GiB memory cap: its first run failed
+  one test, `step-to-end.test.ts`'s "runs the TM leg past its first fill, named stop here with the focus, and Enter
+  stops it where it got to", on a click timeout that failed the case at 90,023 ms, at a load average of 118; that file
+  alone passed, and the second run passed: 371 of 371 files, 4467 tests passed and 2 expected to fail of 4469; its `All
+  files` row 98.22 statements, 93 branches, 98.47 functions and 99.45 lines, against floors of 95, 89, 97 and 97.
+- CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures` (51 figures), `check-shared-docs`, `check-colours`, `check-grammar-wasm` (4
+  `.wasm`), `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`, 29 tests passed; `scripts/ci-docs-only.sh --self-test`, exit 0, and
+  `scripts/ci-docs-only.sh ca88ec1 HEAD` printing `false`; `check-comments.mjs`, 225 self-test cases, and against
+  `ca88ec1` 22 areas within their budget and no history and no grown block in 21 changed files.
+
+**Sabotages.** Each: the file copied, broken as the row says, the tests named run, restored from the copy and compared
+with `cmp`, equal every time. Every one failed a test. The two `history.ts` rows ran on the tree `da793fd` commits,
+after which `29b4426` changes only `share-open-full-caps.test.ts`; the `streams.ts` row at `7a8ac18`; the rest at
+`29b4426`.
+
+| Sabotage | File | Run | Failed |
+|---|---|---|---|
+| `newest` returns the head's frame | `history.ts` | `history.test.ts` | 1 of 42: "gives the newest frame kept, wherever the head is, and none in an empty ring", with the head on step 0 |
+| `newest` indexes from the ring's length, past frames evicted and not yet cut off | `history.ts` | `history.test.ts` | 1 of 42: the same case, after an eviction |
+| `steps_of` counts no fault | `session.rs` | `cargo nextest run -p redextape-wasm --no-fail-fast` | 2 of 112: `an_rxm_fault_is_a_step_of_its_own`, `a_fetch_past_the_end_of_the_rxm_program_is_a_step_of_its_own` |
+| the rxm full-cap copy keeps `next` | `replies.ts` | `share-open-full-caps.test.ts` | 6 of 9: the rxm and llvm cases at each full cap |
+| the rxm listing marks no row next | `rxm-pane.ts` | `rxm-app.test.ts`'s fault case | 1 of 1, at the step before the fault: pc52 not marked |
+| no register marked written | `machine-panels.ts` | `rxm-app.test.ts`'s fault case | 1 of 1, at the step before the fault: `r2` not marked |
+| a leg's end frame read at every end, a full cap's too | `streams.ts` | `full-cap-end.test.ts` | 3 of 9: the clif case at each full cap, which passed under it without `7a8ac18`'s line |
+
+**Every count this entry quotes, with what produces it.** Run from the root at `29b4426`, or at the commit a row
+names; a log named `<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 20, 0 merges; `95af619`, `b8207a4` | the commits in `ca88ec1..7a8ac18`; the two of them that change this file | `git rev-list --count ca88ec1..7a8ac18`, and with `--merges`; `git log --format=%h ca88ec1..7a8ac18 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 3; 33, `a0`, pc12, `call dive.0`; 6; 13 | the stack cap the full-cap worker gets; DIVE's steps, last write and refused instruction under it; `[1, 2, 3]`'s steps under a heap cap of 2; DIVE's under a frames cap of 4 | `share-open-full-caps.test.ts`'s `FULL`; `full-cap-end.test.ts`'s `FULL` and the doc above it, which its cases check against the real package |
+| `i12:` | the llvm block of the refused pc12 | `share-open-full-caps.test.ts`'s llvm case |
+| 437, 438; pc51, pc52 | the faulting program's instructions completed and steps; the write before the fault and the faulting instruction | `rxm-fault-end.test.ts`'s cases and its doc; `rxm-app.test.ts`'s fault case |
+| 0; five | lines of `redextape-core` and `redextape-wire` changed after `95af619` outside doc comments; the packages built at `95af619` besides `pkg/` | `git diff 95af619 29b4426 -- crates/redextape-core crates/redextape-wire \| grep -E '^[-+][^-+]' \| grep -vcE '^[-+]\s*///'`; the setup log's `pnpm run build:*-wasm` steps |
+| 13; 5365 | `check-all.sh --no-browser`'s nextest runs and tests passed | `grep -ac 'Summary \[' <…>.log`; `grep -a 'Summary \[' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 29 | the wasm tier of `--browser-only` | `grep -a 'test result: ok. 29 passed' <…>.log` |
+| 37 | the slow tier | `grep -aE 'test result: ok\. [1-9][0-9]* passed' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 2140; 95.73%; 90 | `cargo llvm-cov`'s tests passed; its `TOTAL` row's line cover; CI's floor | `grep -aF 'Summary [' <…>.log`; `grep -a '^TOTAL' <…>.log`; `grep -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
+| 555; 102, 2237 | Biome's files; the node tier's files and tests | `grep Checked <…>.log`; `grep -E 'Test Files\|Tests ' <…>.log` |
+| 90,023 ms, 118; 371, 4467, 2, 4469; 98.22, 93, 98.47, 99.45; 95, 89, 97, 97 | the first coverage run's failed case and the load average at its start; the second run's files and tests; its `All files` row; the floors | the first run's `×` line and `/proc/loadavg`; `grep -aE 'Test Files\|Tests  \|^All files' <…>.log`; `grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts` |
+| 51; 4; 29; 225; 22, 21 | `check-doc-figures`' figures; `check-grammar-wasm`'s `.wasm`; the commit-message tests; `check-comments.mjs`'s self-test cases; its areas and the files changed since `ca88ec1` | each one's last line; its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` or `Summary` line and its `FAIL` lines |
+| v26.13.1 | Node | `node --version` |

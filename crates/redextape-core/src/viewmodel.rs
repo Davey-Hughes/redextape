@@ -408,9 +408,9 @@ pub struct RxmProgram {
 /// bound", and they are bounded too — see their docs.
 ///
 /// **`pc` IS WHERE THE MACHINE STANDS, `next` IS WHAT RUNS THERE, AND `source_node` IS ITS OWNER.** A frame
-/// is built between two steps, after `step` instructions have completed. While the run can go on, `pc` is
-/// the instruction about to run and `next` says so; once it has ended, `pc` is the instruction that halted
-/// or faulted — `RxmCursor::pc` says which two faults leave it elsewhere — and `next` is `None`.
+/// is built between two steps, after `step` of them (`RxmState::step` says what counts). While the run can
+/// go on, `pc` is the instruction about to run and `next` says so; once it has ended, `pc` is the instruction
+/// that halted or faulted — `RxmCursor::pc` says which two faults leave it elsewhere — and `next` is `None`.
 ///
 /// **ALL THREE REGISTER KINDS KEEP THEIR TAGS, AND THE LOCALS KEEP THEIR WRITTEN BITS.** A local whose bit is
 /// clear holds a word the current frame did not write: the caller's, which `call` leaves in place, or a `0`
@@ -419,7 +419,8 @@ pub struct RxmProgram {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct RxmState {
-    /// Instructions completed — `RxmCursor::steps_taken`.
+    /// Instructions completed — `RxmCursor::steps_taken` — as `RxmState::window` reads it. The web session's rxm
+    /// leg counts a fault as one step more, so the frame it reads at a fault is one past the cursor's count.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub step: u64,
     pub pc: usize,

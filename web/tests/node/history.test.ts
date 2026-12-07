@@ -386,6 +386,22 @@ describe('History', () => {
     expect(h.previous, 'none before the oldest frame kept, though step 0 was recorded').toBeUndefined()
   })
 
+  it('gives the newest frame kept, wherever the head is, and none in an empty ring', () => {
+    expect(h.newest, 'none in an empty ring').toBeUndefined()
+    for (let i = 0; i < 5; i++) h.push(`f${i}`, 210)
+    expect({ current: h.current, newest: h.newest }, 'the head behind it, on step 0').toEqual({
+      current: 'f0',
+      newest: 'f4',
+    })
+    h.seek(3)
+    h.push('f5', 210) // evicts f0, so the ring keeps steps 1 to 5
+    expect({ oldest: h.oldestStep, current: h.current, newest: h.newest }, 'after an eviction').toEqual({
+      oldest: 1,
+      current: 'f3',
+      newest: 'f5',
+    })
+  })
+
   it('keeps a parked head on its frame when one push evicts most of the ring', () => {
     // A HUNDRED FRAMES OF 10 FILL THE 1,000, ONE OF 900 PASSES IT AS THE NEWEST, AND ONE MORE OF 10 THEN EVICTS STEPS 0
     // TO 89 IN ONE PUSH: ninety evicted places against twelve frames kept, so the ring cuts its evicted places off

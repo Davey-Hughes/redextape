@@ -500,7 +500,6 @@ const RECORDINGS: { readonly [K in Leg]: RecordLeg<K, HandleOf[K]> } = {
     handle: (gen) => liveHandle(live, gen),
     available: (s) => s.rxmStatus().available,
     frame: (s) => s.rxmState(RXM_WINDOW),
-    endFrame: (s) => s.rxmState(RXM_WINDOW),
     bytes: LEG_FRAME_BYTES.rxm,
     step: (s) => s.stepRxm(),
     end: (s) => rxmRecordEnd(s.rxmStatus()),

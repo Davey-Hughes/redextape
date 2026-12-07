@@ -20,6 +20,7 @@ import {
   type LegFrame,
   type LegProgram,
   type McTarget,
+  type RecordEnd,
   type RunReply,
 } from './protocol'
 import type { ProgramResult } from './readout'
@@ -45,6 +46,30 @@ import { seedTm } from './tm-seed'
  * every program leg's views, so a view is put in without a cast and seeded because it is in the set, whatever its leg.
  */
 export type UnseenViews = WeakSet<PaneView<LegFrame[keyof LegProgram]>>
+
+/**
+ * What an rxm or clif leg's newest frame gives way to when its recording ends at a full stack, heap or frames cap: the
+ * newest with nothing next. **THE CAP REFUSED THE INSTRUCTION AT THE FRAME'S `pc` (rxm) OR `at` (clif) AND COUNTED NO
+ * STEP**, so the newest frame still names it as about to run, and no step will run it. Every other field is the last
+ * step's own, an rxm `wrote` among them. **HERE, NOT IN THE CURSOR**: core's `RxmState::next` names the refused
+ * instruction on purpose, as where the run stands, and here the coverage gate sees it, which it cannot in the worker. A
+ * step cap keeps its `next`, since a continue runs that instruction, and the asm leg its own, since its pane hides the
+ * mark from its controls.
+ */
+const AT_A_FULL_CAP: { readonly [K in Leg]?: (newest: LegFrame[K]) => LegFrame[K] } = {
+  rxm: (newest) => ({ ...newest, next: null }),
+  clif: (newest) => ({ ...newest, next: null }),
+}
+
+/** `AT_A_FULL_CAP`'s frame for `leg`'s `newest` when `done` is a full cap's end, else `undefined`. */
+function fullCapEnd<K extends Leg>(
+  leg: K,
+  done: RecordEnd | null,
+  newest: LegFrame[K] | undefined,
+): LegFrame[K] | undefined {
+  const full = done === 'stack-full' || done === 'heap-full' || done === 'memory-full'
+  return full && newest !== undefined ? AT_A_FULL_CAP[leg]?.(newest) : undefined
+}
 
 /**
  * `onReply`, the reply switch. See its own doc below for what it does; this one is only about the dependencies.
@@ -282,10 +307,10 @@ export function createReplies(deps: {
 
   /**
    * One `frames` chunk applied to its session's leg: its frames pushed, each sized by its leg's `LEG_FRAME_BYTES`, the
-   * newest replaced by its `endFrame` when it has one, its end and generation set, and a draw asked for as
-   * `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE LEG'S IS DROPPED WHOLE**: it is from a recording a
-   * rewind replaced, posted before the worker took the rewind, and the page emptied the ring for the rewound recording
-   * at the press.
+   * newest replaced by its `endFrame` when it has one or else at a full cap's end by `AT_A_FULL_CAP`'s frame, its end
+   * and generation set, and a draw asked for as `scheduleDraw`'s doc says. **A CHUNK OF ANOTHER EPOCH THAN THE LEG'S IS
+   * DROPPED WHOLE**: it is from a recording a rewind replaced, posted before the worker took the rewind, and the page
+   * emptied the ring for the rewound recording at the press.
    *
    * **AN END OF THE LEG ENDS `⏭`'S RUN AND ITS FOLLOWING** (`LegState.running`). A chunk of a run, its last
    * included, and a chunk that moves the ring's oldest step report the program's heads at once (`heads`): the worker
@@ -300,7 +325,8 @@ export function createReplies(deps: {
     const oldest = leg.hist.oldestStep
     const ran = leg.running
     for (const f of reply.frames) leg.hist.push(f, bytes(f))
-    if (reply.endFrame !== undefined) leg.hist.replaceNewest(reply.endFrame, bytes(reply.endFrame))
+    const end = reply.endFrame ?? fullCapEnd(reply.leg, reply.done, leg.hist.newest)
+    if (end !== undefined) leg.hist.replaceNewest(end, bytes(end))
     leg.done = reply.done
     if (leg.running && reply.done !== null) {
       leg.running = false
