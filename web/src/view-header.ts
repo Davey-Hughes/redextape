@@ -233,9 +233,10 @@ export type ViewMenu = {
   /**
    * Add a display setting that is on or off at the menu's end, built as "expand all" is, and mount `⋯` if it was not.
    * For a setting the view can read only once its own constructor has run: a `MachineViewChrome` view's, whose menu
-   * the chrome builds before the view's fields exist.
+   * the chrome builds before the view's fields exist. Opening the menu puts the check in step with `check.on()`; the
+   * `sync` returned does it at once, for a setting that can change from elsewhere while the menu is open.
    */
-  addCheck(className: string, label: string, check: DisplayCheck): void
+  addCheck(className: string, label: string, check: DisplayCheck): { readonly sync: () => void }
   /**
    * Add a mutually exclusive setting group at the menu's end, optionally gated by `visible` so inapplicable groups
    * leave the DOM when the view's config changes.
@@ -709,11 +710,12 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
       tiled = nextTiled
       sync()
     },
-    addCheck(className: string, label: string, check: DisplayCheck): void {
+    addCheck(className: string, label: string, check: DisplayCheck): { readonly sync: () => void } {
       const added = checkItem(className, label, check)
       syncs.push(added.sync)
       displayItems.push({ el: added.el })
       sync()
+      return { sync: added.sync }
     },
     addGroup(g: DisplayGroup, visible?: () => boolean): { readonly sync: () => void } {
       const added = addGroupItem(g, visible)

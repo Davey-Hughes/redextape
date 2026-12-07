@@ -52303,3 +52303,184 @@ output of the command in the list above, kept outside the tree.
 | 29; 225; 22, 12 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the changed files it reads since `ca88ec1` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
 | 23 | the LLVM `check-all.sh` ran against | `llvm-config --version` |
 | v26.13.1 | Node | `node --version` |
+
+#### A TM VIEW'S TAPE ROWS ARE KEPT FROM STEP TO STEP, CELLS AND SIDEWAYS SCROLL WITH THEM, SO A ROW STAYS WHERE IT WAS SCROLLED AND ITS SCROLL BOX IS NOT BUILT AGAIN; AND THEY FOLLOW THEIR HEADS UNDER A `follow tape heads` CHECK IN THE VIEW'S `⋯` MENU (2026-12-05 to 2026-12-06 UTC, branch `tm-tape-scroll-flash` on `main` at `ca88ec1`; `ca88ec1..10c013e`, 17 commits by `git rev-list --count`, `b3884ab` and `eb96d1b` among them this entry's first two writings; plus this entry)
+
+The open item #141's entry lists as "The TM tapes' scroll bar flashes on every step", noted by the user on 2026-10-12,
+whose cause #142's *WHAT THIS DID NOT CLOSE* gives: the TM view built every tape row again at each step, so a row
+scrolled sideways went back to its start, in a new scroll box whose bar was drawn again.
+
+##### WHAT A PERSON SEES
+
+- **A tape row stays where it was scrolled**, from one step to the next and across a rebuild of the layout, such as a
+  view added beside it, and its scroll box is the same element, not one built again. Whether the bar still blinks to the
+  eye is not measured here (*WHAT THIS DID NOT CLOSE*).
+- **The rows follow their heads.** While following, each row keeps its head's cell in the middle of its box, clamped at
+  the row's start and end, from the first frame on. Following is a check, *follow tape heads*, in the TM view's `⋯`
+  menu. A sideways scroll of any row by hand turns following off for every row, and unticks the check, in an open `⋯`
+  too; the rows then stay where they stand from step to step. Ticking the check centres every head at once; unticking it
+  leaves the rows where they stand.
+- **Following is on at first and on again under a new program**, as the rule table's is, and it is not saved. The check
+  stays enabled while the view has no tapes; unticked before the first frame, the rows are drawn at their first cell.
+- **A new program's tapes start at their first cell**, as its rule table starts at its top, and the old rows stay until
+  its first draw. A frame with another number of tapes builds every row anew.
+- **The view's header bar is as on `main`**: the check goes in the `⋯` menu the bar already has, and `style.css` is
+  unchanged.
+
+##### DECISIONS
+
+- **The user, 2026-12-06: following is a check in the view's `⋯` menu**, not a toggle on its header bar, so the bar
+  keeps the one row at 1280 px in Explorer that decisions 25 and 27 of
+  `docs/superpowers/specs/2026-11-16-tm-width-design.md` give it.
+- **The user, 2026-12-06, accepting the branch's calls on following:** on at first and on again under a new program; one
+  switch for every row, which a scroll by hand of any row turns off, since the heads, centred in rows as wide as each
+  other, stand in one column down the view; not saved.
+- **Taken on 2026-12-05, on the handoff's four questions:** the cells are kept too and updated in place, where the
+  handoff recommended keeping only the row and its scroll box; a new program's tapes start at their first cell; a frame
+  with another tape count builds every row anew; and following the heads is in this branch, where the handoff
+  recommended leaving it out.
+- **A step that boxes a result, or takes the box off, keeps the row's scroll box** and regroups the kept cells inside
+  it.
+- **The check stays enabled while no tape is drawn**, as the other checks in `⋯` are, whose `DisplayCheck` has no
+  disabled state. It is open (*WHAT THIS DID NOT CLOSE*).
+
+##### WHAT THE BRANCH DOES
+
+- **Kept rows** (`tm-pane.ts`): each row's element, label, scroll box and cell spans are kept from one draw to the next.
+  Each draw sets the row's `aria-label`, label text and `aria-description` (removed where the frame has none) and each
+  cell's class and symbol where they changed, adds or drops cell spans at the end where the window grew or shortened,
+  and regroups the spans with `withResult` only where the cell count or the result's boxes changed. `setProgram`, a draw
+  with no frame and a frame with another number of tapes drop the kept rows.
+- **Following** (`tape-follow.ts`, new): `TapeFollow` holds the one switch and, for each row, a `Follow` from
+  `state-table.ts`, whose echo bookkeeping tells the row's own centring writes from the user's scrolls. Each draw runs
+  inside its `update`, which announces a scroll the browser clamped as a shortened window lost cells, then centres the
+  heads, reading every position before writing any. A resize observer announces a row's clamp and centres again where a
+  row's width changes with no draw. `centredScrollLeft` is the centring, clamped and in whole pixels.
+- **The check** (`tm-pane.ts`, `view-header.ts`): `ViewMenu.addCheck` builds it, as it builds the clif view's *compact*
+  and the asm view's three checks. `addCheck` now returns the check's `sync`, which `TapeFollow` calls when following
+  turns on or off, so a row scrolled by hand unticks the check in an open `⋯`.
+- **A box that follows sideways** (`state-table.ts`): `ownScroll` takes the axis its `Follow` follows, and
+  `restoreScroll`, which `pane-host.ts` uses to give a view's scroll back after a rebuild of the layout, tells a row's
+  `Follow` the sideways position and where a clamped write landed.
+
+##### THE TESTS
+
+The branch adds 27 `it(` cases and removes none: 6 in node and 21 in the browser tier.
+
+- **Node:** `tape-follow.test.ts` (4), `centredScrollLeft` centring, clamping at both ends, a row that fits, and a whole
+  pixel; `state-table.test.ts` (2), `restoreScroll` telling a box that follows sideways its left position and where a
+  clamped write landed.
+- **Browser:** `tm-tape-scroll.test.ts` (5), the scroll box kept where it was scrolled, the cells kept with the next
+  step's symbols, nothing of the step before left on a kept row, among them a head moved on kept cells and a box taken
+  off, the rows built anew at the frame after a draw with no frame, and a new program at the first cell with the old
+  rows kept until its draw; `tm-tape-follow.test.ts` (14), following from the first frame with the check ticked, from
+  step to step, stopping on a scroll by hand, stopping on one after a resize with no draw, every head centred again
+  after a resize with no draw, a row at its end widened and clamped with following kept, a scroll event on a row whose
+  view was hidden before it came (in Chromium alone, as Firefox sends none), the check ticked and unticked, a new
+  program, an old row scrolled before a new program's first draw, the check kept while no tape is drawn, the check
+  unticked in an open `⋯`, and a head at its row's end as the window shortens; `scroll-kept.test.ts` (1), a row's
+  scroll kept across a split, where the row still overflows, to within a pixel; `follow-kept.test.ts` (1), the rows
+  still following after their view is toggled off and on.
+- **Unchanged from `main`, and passing in Chromium:** `field-width.test.ts`, `tm-status-line.test.ts`,
+  `tm-view-narrow.test.ts`, `view-strip-narrow.test.ts`, `edge-spacing.test.ts` and `default-views-gestures.test.ts`,
+  which hold the TM view's bar and layout.
+
+##### THE SABOTAGES
+
+The first fourteen rows run at `75de90b`, the next four at `c34f091` and the last at `10c013e`. Each: the file copied,
+broken as the row says, the files named run in Chromium (`pnpm exec vitest run --project browser`) or in node, then
+restored from the copy and compared with `cmp`, equal every time. Unbroken, the five browser files pass 57 of 57 tests
+at `75de90b` and the two node files 49 of 49; `tm-tape-follow`, `tm-tape-scroll`, `scroll-kept` and `follow-kept` pass
+42 of 42 at `10c013e`. Every one failed a test. The first row's break fails `scroll-kept`'s TM case in Firefox too, run
+alone at `c34f091`.
+
+| Broken | File | Run | Failed |
+| --- | --- | --- | --- |
+| every row built anew at each draw | `tm-pane.ts` | `tm-tape-scroll`, `scroll-kept`, `tm-tape-follow` | 6 of 22: `tm-tape-scroll`'s three step cases, `scroll-kept`'s TM case, and two in `tm-tape-follow` |
+| `setProgram` keeping the rows | `tm-pane.ts` | `tm-tape-scroll` | 1 of 4: the new-program case |
+| `aria-description` never removed | `tm-pane.ts` | `tm-tape-scroll`, `result-list` | 2 of 24: the step-before case, and `result-list`'s "boxes the list's cells on HEAP, the word on REG alone, and not at the step before" |
+| a head's class never cleared | `tm-pane.ts` | `tm-tape-scroll` | 1 of 4: the step-before case |
+| no regroup while the cell count holds | `tm-pane.ts` | `tm-tape-scroll` | 1 of 4: the step-before case |
+| the check turning following on whether ticked or unticked | `tm-pane.ts` | `tm-tape-follow` | 3 of 10 |
+| following's change not passed on to the check | `tm-pane.ts` | `tm-tape-follow` | 5 of 10 |
+| `addCheck`'s `sync` doing nothing | `view-header.ts` | `tm-tape-follow` | 5 of 10 |
+| a scroll by hand not turning following off | `tape-follow.ts` | `tm-tape-follow` | 4 of 10 |
+| a centring write not announced to its `Follow` | `tape-follow.ts` | `tm-tape-follow` | 8 of 10 |
+| the resize observer not recording a row's width | `tape-follow.ts` | `tm-tape-follow` | 1 of 10: the resize case |
+| `centredScrollLeft` with no clamp | `tape-follow.ts` | node `tape-follow.test.ts` | 2 of 4 |
+| `centredScrollLeft` with no `Math.round` | `tape-follow.ts` | node `tape-follow.test.ts` | 1 of 4 |
+| `restoreScroll` telling a sideways box `top` | `state-table.ts` | `follow-kept`; node `state-table.test.ts` | 1 of 15, the TM row's case; 2 of 45 |
+| the resize observer not centring | `tape-follow.ts` | `tm-tape-follow` | 1 of 14: every head centred again after a resize |
+| the resize observer not announcing a clamp | `tape-follow.ts` | `tm-tape-follow` | 1 of 14: the row at its end widened |
+| a scroll event heard on a row no longer followed | `tape-follow.ts` | `tm-tape-follow` | 1 of 14: the old row scrolled before the new program's draw |
+| a draw with no frame keeping the rows | `tm-pane.ts` | `tm-tape-scroll` | 1 of 5: the frame after a draw with none |
+| a scroll event heard on a row with no width | `tape-follow.ts` | `tm-tape-follow` | 1 of 14: the row whose view was hidden |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Whether the scroll bar still blinks to the eye**, in Firefox with following on, is the user's to judge in a preview.
+  The tests hold the kept scroll box and where it stands, not the bar.
+- **Firefox:** `scroll-kept.test.ts` and `tm-view-narrow.test.ts` fail there at `ca88ec1`, 5 and 11 tests, and the same
+  tests fail at `10c013e` with the same error lines. Firefox can land a sideways scroll write a fraction of a pixel off,
+  so the branch's own `scroll-kept` case waits for REG's row within a pixel of 40 px, not at 40 exactly, and passes
+  there. `main`'s five `scroll-kept` failures wait for or expect exact scroll positions, one reading 299.92 px where it
+  expects 300; making them tolerant is not this branch's.
+- **The check stays enabled while no tape is drawn** (*DECISIONS*); whether it should be disabled or hidden then is not
+  ruled on.
+- **The redraw cost** of cells kept in place, and of the layouts each draw can force by reading every row's scroll
+  before the rows are drawn and again after, is not measured.
+- **Not run at `10c013e`:** `scripts/check-all.sh`, `scripts/check-slow.sh` and the Rust coverage, as the branch changes
+  no file under `crates/`, `pkg*`, `scripts/` or `.forgejo/`, no Cargo file and no `Dockerfile`; the Docker image; the
+  app by hand; a screen reader.
+
+##### VERIFICATION
+
+Run at `10c013e` on this machine: Linux, Node v26.13.1, Chromium and Firefox in vitest's browser projects; `pnpm`
+commands from `web/`, the rest from the root. This entry's commit changes this file alone.
+
+- `pnpm exec biome ci --error-on-warnings`, 558 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0 each.
+- `pnpm exec vitest run --project node`: 102 files, 2217 tests passed.
+- `VITEST_MAX_WORKERS=10 pnpm run test:coverage --coverage.reportOnFailure=true`, CI's web test step with its coverage
+  table printed on a failure too: exit 0, 373 of 373 files, 4465 tests passed and 2 expected to fail of 4467; its
+  `All files` row 98.22 statements, 93.01 branches, 98.48 functions and 99.44 lines, against floors of 95, 89, 97 and
+  97; `tape-follow.ts`'s 98.66, 93.93, 100 and 100.
+  A run before it failed one `asm-fetch.test.ts` case at its precondition that the browser sent `pointerover`; that
+  file alone passed 3 of 3.
+- Firefox, `REDEXTAPE_FIREFOX=1 VITEST_MAX_WORKERS=1 pnpm exec vitest run --project firefox` on `tm-tape-follow`,
+  `tm-tape-scroll`, `scroll-kept`, `follow-kept`, `field-width`, `tm-status-line`, `tm-view-narrow`,
+  `view-strip-narrow`, `edge-spacing`, `view-menu` and `tm-encoding`: 9 of the 11 files passed, and 179 of 198 tests, 3
+  skipped; the 16 that failed are 5 in `scroll-kept.test.ts` and 11 in `tm-view-narrow.test.ts`. At `ca88ec1`, on the
+  nine of those files it has: 159 passed, 2 skipped and 16 failed of 177, the same 16 tests with the same error lines.
+  `default-views-gestures.test.ts` in `--project firefox-capture`: 22 of 22 at `75de90b` and at `ca88ec1`.
+- CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures` (51 figures), `check-shared-docs`, `check-colours`, `check-grammar-wasm` (4
+  `.wasm`), `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`, 29 tests passed; `scripts/ci-docs-only.sh --self-test`, and
+  `scripts/ci-docs-only.sh ca88ec1 HEAD` printing `false`; `check-comments.mjs`, 225 self-test cases, and against
+  `ca88ec1` 22 areas within their budget and no history and no grown block in 10 changed files; 0 merge commits.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `10c013e`, or at the commit a row names;
+a log named `<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 17, 0 merges; `eb96d1b`, `b3884ab`; 2026-12-05, 2026-12-06 | the commits in `ca88ec1..10c013e`; the two among them that change this file; the first and last commit dates, UTC | `git rev-list --count ca88ec1..10c013e`, and with `--merges`; `git log --format=%h ca88ec1..10c013e -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md`; `TZ=UTC git log --format=%cd --date=iso-local ca88ec1..10c013e` |
+| #141, #142; 2026-10-12 | the entries that list the flash and give its cause; when the user noted it | `git log --format='%h %s' ca88ec1 \| grep -F -e '(#141)' -e '(#142)'`; `git show ca88ec1:docs/superpowers/plans/2026-07-19-redextape-roadmap.md \| grep -n -e 'flashes on every step' -e 'the flash the user noted on 2026-10-12'` |
+| 1280 px; 25, 27 | the width at which the TM width design keeps the bar one row in Explorer; its decisions that do | `grep -nE '^2[57]\. \|1280px in' docs/superpowers/specs/2026-11-16-tm-width-design.md` |
+| 0; 0 | files under `crates/`, `pkg*`, `scripts/` and `.forgejo/`, Cargo's files and the `Dockerfile` the branch changes; `style.css` and the six browser files *THE TESTS* names as unchanged | `git diff --name-only ca88ec1 10c013e -- crates 'pkg*' Cargo.toml Cargo.lock scripts .forgejo Dockerfile \| wc -l`; the same over `web/src/style.css` and those six files |
+| 27, 0 | the `it(` cases the branch adds and removes | `git diff -U0 ca88ec1 10c013e -- web/tests \| grep -cE '^\+\s*it\('`, and `'^-\s*it\('` |
+| 6, 21; 4, 2; 5, 14, 1, 1 | the node and browser cases added; `tape-follow.test.ts`'s and `state-table.test.ts`'s; `tm-tape-scroll`'s, `tm-tape-follow`'s, `scroll-kept`'s and `follow-kept`'s | `git show <sha>:<file> \| grep -cE '^\s*it\('` for each file, at `10c013e` and at `ca88ec1` |
+| 57; 49; 42 | the tests of the unbroken runs: the five browser files and the two node files at `75de90b`; the four browser files at `10c013e` | their logs' `Tests` lines |
+| each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` line and its `FAIL` lines |
+| 558 | Biome's files | `grep Checked <…>.log` |
+| 102, 2217 | the node tier's files and tests | `grep -E 'Test Files\|Tests  ' <…>.log` |
+| 373, 4465, 2, 4467; 98.22, 93.01, 98.48, 99.44; 98.66, 93.93, 100, 100; 95, 89, 97, 97; 3 | the coverage run's files and tests; its `All files` row; `tape-follow.ts`'s row; the floors; `asm-fetch.test.ts`'s tests, run alone | `grep -aE 'Test Files\|Tests  \|^All files\|tape-follow.ts' <…>.log`; `grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts`; that run's `Tests` line |
+| 11, 9; 198, 179, 3, 16; 5, 11 | Firefox at `10c013e`: the files run and passed; the tests run, passed, skipped and failed; those failed in `scroll-kept` and in `tm-view-narrow` | `grep -aE 'Test Files\|Tests  ' <…>.log`; `grep -aE '^ +× ' <…>.log \| grep -oE 'tests/browser/[a-z-]+' \| sort \| uniq -c` |
+| 9; 177, 159, 2, 16; 5, 11 | Firefox at `ca88ec1`: the files run; the tests run, passed, skipped and failed; those failed in the same two files | the same, on a worktree at `ca88ec1` |
+| 16, the same error lines | the tests failing at both commits, and their errors | `diff` of the two runs' sorted `FAIL` lines, and of their sorted `^(AssertionError\|Error)` lines: no difference |
+| 40 px, a pixel; five; 299.92, 300 | the branch's `scroll-kept` case's scroll and how near it must hold; `main`'s `scroll-kept` cases failing in Firefox; the position one of them reads there and the one it expects | `grep -n 'scrollLeft - 40' web/tests/browser/scroll-kept.test.ts`; the Firefox log's `scroll-kept` `FAIL` lines, and its `AssertionError` line with "entering the Stage" |
+| 22 | `default-views-gestures.test.ts`'s tests in `firefox-capture`, passed at `75de90b` and at `ca88ec1` | its logs' `Tests` lines |
+| 51; 4 | the figures `check-doc-figures.sh` matches; the `.wasm` `check-grammar-wasm.sh` matches | their last lines |
+| 29 | `forge-commit-message.test.mjs`'s tests passed | its `ℹ pass` line |
+| 225; 22, 10 | `check-comments.mjs`'s self-test cases; its areas, and the files changed since `ca88ec1` | `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| v26.13.1 | Node | `node --version` |

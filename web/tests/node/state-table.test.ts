@@ -397,4 +397,41 @@ describe('restoreScroll', () => {
     f.onScroll(120)
     expect(f.following).toBe(false)
   })
+
+  // A TM TAPE ROW FOLLOWS SIDEWAYS: its `Follow` hears the left position, and a top of 0 told in its place would read
+  // the restored scroll as the user's.
+  describe('for a box that follows sideways', () => {
+    const sideways = (limit: number): Element => {
+      let left = 0
+      return {
+        scrollTop: 0,
+        get scrollLeft() {
+          return left
+        },
+        set scrollLeft(v: number) {
+          left = Math.min(v, limit)
+        },
+      } as unknown as Element
+    }
+
+    it('tells its Follow of the left position', () => {
+      const box = sideways(10_000)
+      const f = new Follow()
+      ownScroll(box, f, 'left')
+      restoreScroll(box, 0, 300)
+      expect(box.scrollLeft).toBe(300)
+      f.onScroll(300)
+      expect(f.following).toBe(true)
+    })
+
+    it('tells its Follow where a clamped write landed', () => {
+      const box = sideways(250)
+      const f = new Follow()
+      ownScroll(box, f, 'left')
+      restoreScroll(box, 0, 300)
+      expect(box.scrollLeft, 'precondition: the write was clamped by more than the echo’s tolerance').toBe(250)
+      f.onScroll(250)
+      expect(f.following).toBe(true)
+    })
+  })
 })

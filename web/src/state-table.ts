@@ -273,14 +273,18 @@ export class Follow {
 }
 
 /**
- * The `Follow` that owns each box's scroll — a `VirtualGrid`'s box, the λ view's body — for a write made from outside
- * the box's own class. Held weakly, so a box that is dropped takes its entry with it.
+ * The `Follow` that owns each box's scroll — a `VirtualGrid`'s box, the λ view's body, a TM tape row — and which way
+ * it follows, for a write made from outside the box's own class. Held weakly, so a box that is dropped takes its entry
+ * with it.
  */
-const owners = new WeakMap<Element, Follow>()
+const owners = new WeakMap<Element, { readonly follow: Follow; readonly axis: 'top' | 'left' }>()
 
-/** Record that `follow` owns `box`'s scroll, so `restoreScroll` tells it of a write there. */
-export function ownScroll(box: Element, follow: Follow): void {
-  owners.set(box, follow)
+/**
+ * Record that `follow` owns `box`'s scroll, so `restoreScroll` tells it of a write there: its `scrollTop`, or its
+ * `scrollLeft` for a box that follows sideways (`axis` `left`, a tape row).
+ */
+export function ownScroll(box: Element, follow: Follow, axis: 'top' | 'left' = 'top'): void {
+  owners.set(box, { follow, axis })
 }
 
 /**
@@ -299,14 +303,17 @@ export function ownScroll(box: Element, follow: Follow): void {
  *
  * **AND TOLD AGAIN WHERE THE BROWSER CLAMPED THE WRITE.** A view can come back at another size, in another
  * combination of views, and a box that grew cannot scroll as far as it had: it lands short of what `Follow` was
- * told, and its `scroll` would read as the user's. Reading `scrollTop` back forces the layout that clamps.
+ * told, and its `scroll` would read as the user's. Reading the position back forces the layout that clamps.
  *
  * `Follow`'s flag is not touched: a box the user scrolled comes back where they left it, still not following.
  */
 export function restoreScroll(box: Element, top: number, left: number): void {
-  const follow = owners.get(box)
-  follow?.onProgrammaticScroll(top)
+  const owner = owners.get(box)
+  const at = owner?.axis === 'left' ? left : top
+  owner?.follow.onProgrammaticScroll(at)
   box.scrollTop = top
   box.scrollLeft = left
-  if (follow !== undefined && box.scrollTop !== top) follow.onProgrammaticScroll(box.scrollTop)
+  if (owner === undefined) return
+  const landed = owner.axis === 'left' ? box.scrollLeft : box.scrollTop
+  if (landed !== at) owner.follow.onProgrammaticScroll(landed)
 }

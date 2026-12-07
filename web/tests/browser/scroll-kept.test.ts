@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser'
 import { encodeLink } from '../../src/share-link'
 import { defaultWorkspace, serializeWorkspace } from '../../src/workspace'
 import {
+  controlIn,
   host,
   pressTab,
   pressToggle,
@@ -12,9 +13,12 @@ import {
   scrollRange,
   stageTab,
   stateIdle,
+  tmPane,
   tmStateTable,
   tmViewHost,
+  tmWalk,
   until,
+  walkInParts,
   workspaceNameText,
 } from './harness'
 import { userPickWorkspace, userSplit } from './user-event-fixture'
@@ -30,9 +34,9 @@ import { userPickWorkspace, userSplit } from './user-event-fixture'
  *
  * **THREE SCROLLERS ARE HELD TO IT, EACH ONE OF A KIND**: the TM view's rule table, a box inside a view, with the
  * active row its keys move; the TM view's host, which is the view's own scroll box, scrolled where the view's tile
- * is shorter than the floors of what it shows; and the source editor, down and sideways, the one box here that holds
- * a `scrollLeft`. The program is `let x = 40; x + 2` with blank lines to make it longer than its view and trailing
- * spaces to make it wider, so every leg is what it is without them.
+ * is shorter than the floors of what it shows; and the source editor, down and sideways. A TM tape row has a case of
+ * its own. The program is `let x = 40; x + 2` with blank lines to make it longer than its view and trailing spaces
+ * to make it wider, so every leg is what it is without them.
  *
  * **THE SOURCE VIEW'S HOST IS NOT ONE OF THEM**: its editor takes a share of the view and scrolls inside it (the
  * view layouts spec §11.1), so a long program does not scroll the view, and its header stays where it is.
@@ -151,6 +155,48 @@ describe('a view’s scroll position, across a rebuild made by another view', ()
     await userEvent.click(host('rxm-0')?.querySelector('button.view-close') as HTMLElement)
     expect(host('rxm-0'), 'the rxm view is still on the page').toBeNull()
     heldTiles('closing the rxm view')
+  })
+
+  /**
+   * **A TAPE ROW'S BOX IS DRAWN AGAIN BY THE REBUILD ITSELF**: the draw that ends it (`applyLayout`'s step 9) runs
+   * after every position is given back, so a row built anew there would be at its start whatever the hold gave back.
+   * At step 41 of the run, REG's window is a whole radius each side of its head, 81 cells, wider than its row, and the
+   * row follows its head, well past 40 px; scrolled to 40 px by hand, it stops. **WRITTEN AGAIN UNTIL IT HOLDS**, for
+   * `scrollHeldAt`'s reason, sideways, **AND HELD TO A PIXEL**: a browser may land a write on a fraction of one.
+   * **A VIEW ADDED, NOT ONE CLOSED**: with the rxm view closed, the TM view is wide enough for all 81 cells, and a row
+   * that fits has no scroll to keep. **THE TAPES FOLLOW AGAIN AND THE RUN IS PUT BACK AT STEP 0 AFTER**, where every
+   * other case starts.
+   */
+  it('is kept for a TM tape row scrolled sideways when a view is added', async () => {
+    await walkInParts(tmWalk(tmPane, /\bstep 41 of /, 'at step 41', true), [])[0]?.()
+    const reg = (): HTMLElement => tmPane().querySelector('.tape .cells') as HTMLElement
+    const tapesFollow = (): HTMLButtonElement => tmPane().querySelector('.tapes-follow') as HTMLButtonElement
+    try {
+      expect(
+        reg().scrollWidth - reg().clientWidth,
+        'precondition: REG’s row overflows by more than 40 px',
+      ).toBeGreaterThan(40)
+      expect(reg().scrollLeft, 'precondition: REG’s row follows its head, well past 40 px').toBeGreaterThan(100)
+      await until(() => {
+        if (Math.abs(reg().scrollLeft - 40) > 1) reg().scrollLeft = 40
+        return Math.abs(reg().scrollLeft - 40) <= 1 && tapesFollow().getAttribute('aria-checked') === 'false'
+      }, 'REG’s row to hold its scroll, the tapes no longer following')
+      const before = reg()
+      const views = document.querySelectorAll('#views [data-leaf]').length
+      await userSplit('rxm-0', 'same')
+      expect(document.querySelectorAll('#views [data-leaf]').length, 'the split added a view').toBe(views + 1)
+      expect(
+        reg().scrollWidth - reg().clientWidth,
+        'precondition: REG’s row still overflows by more than 40 px',
+      ).toBeGreaterThan(40)
+      expect(
+        { same: reg() === before, left: Math.round(reg().scrollLeft) },
+        'REG’s row’s box that scrolls, and where it is, after the split of the rxm view',
+      ).toEqual({ same: true, left: 40 })
+    } finally {
+      if (tapesFollow().getAttribute('aria-checked') === 'false') tapesFollow().click()
+      controlIn(tmPane(), '↺')?.click()
+    }
   })
 
   it('is kept when a view is added', async () => {

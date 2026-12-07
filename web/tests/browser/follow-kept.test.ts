@@ -1,7 +1,20 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
-import { frames, host, pressTab, pressToggle, SHELL, scrollHeldAt, stageTab, stateIdle, toggle, until } from './harness'
+import {
+  frames,
+  host,
+  pressTab,
+  pressToggle,
+  SHELL,
+  scrollHeldAt,
+  stageTab,
+  stateIdle,
+  tmWalk,
+  toggle,
+  until,
+  walkInParts,
+} from './harness'
 import { lambdaSettled } from './lambda-text'
 import { userPickWorkspace } from './user-event-fixture'
 
@@ -40,11 +53,14 @@ const BOXES: readonly Box[] = [
 ]
 
 const box = (b: Box): HTMLElement => host(b.leaf)?.querySelector(b.box) as HTMLElement
-/** `b`'s control to follow again, which is offered exactly while the box does not follow. */
+/**
+ * `b`'s control to follow again, a toggle or the tapes' check in `⋯`, which is offered exactly while the box does not
+ * follow: unpressed or unticked.
+ */
 const again = (b: Box): HTMLButtonElement => host(b.leaf)?.querySelector(b.again) as HTMLButtonElement
 const offered = (b: Box): boolean => {
   const el = again(b)
-  return !el.disabled && el.getAttribute('aria-pressed') === 'false'
+  return !el.disabled && (el.getAttribute('aria-pressed') ?? el.getAttribute('aria-checked')) === 'false'
 }
 const control = (leaf: string, label: string): HTMLButtonElement | undefined =>
   [...(host(leaf)?.querySelectorAll<HTMLButtonElement>('.controls button') ?? [])].find((b) => b.textContent === label)
@@ -203,6 +219,50 @@ describe('a box that follows the run, across a rebuild of the layout', () => {
       expect(before.top - back.top, 'precondition: the restore was clamped').toBeGreaterThan(12)
       expect(back.offered, 'the clamp was read as the user scrolling').toBe(false)
       expect(offered(diagram), 'the diagram stopped following on the way back to four views').toBe(false)
+    })
+  })
+
+  /**
+   * **A TM TAPE ROW FOLLOWS SIDEWAYS** (`tape-follow.ts`), and the restore tells it the left position it puts back:
+   * told the top, 0, in its place, the row's `scroll` would read as the user's. The view comes back at the size it
+   * left, so the draw after the rebuild finds the head where the restore put it and writes nothing to announce. At
+   * step 41 of the run REG's head is 39 cells along a window of 80, centred past the row's start, where the run's last
+   * steps have every head on its tape's first cells. **THE TM IS PUT BACK ONE STEP SHORT OF ITS LAST AFTER**,
+   * where the file's other cases have it.
+   */
+  describe('sideways: a TM tape row', () => {
+    const reg = (): HTMLElement => host('tm-0')?.querySelector('.tapes .cells') as HTMLElement
+    const tapes: Box = { name: 'the tape rows', leaf: 'tm-0', kind: 'tm', box: '.tapes', again: '.tapes-follow' }
+
+    beforeAll(async () => {
+      startOn('explorer')
+      await walkInParts(
+        tmWalk(() => host('tm-0') as HTMLElement, /\bstep 41 of /, 'at step 41', true),
+        [],
+      )[0]?.()
+      await frames()
+    })
+
+    afterAll(async () => {
+      startOn('explorer')
+      host('tm-0')?.querySelector<HTMLButtonElement>('.controls button.to-newest')?.click()
+      await until(() => steps('tm-0')[0] === steps('tm-0')[1], 'the TM to reach its last step')
+      control('tm-0', '◀')?.click()
+      await until(() => steps('tm-0')[0] === (steps('tm-0')[1] as number) - 1, 'the TM to step back')
+      await frames()
+    })
+
+    it('is still following when its view’s toggle is pressed off and on', async () => {
+      await follow(tapes)
+      const before = reg().scrollLeft
+      expect(before, 'precondition: REG’s row is centred past its start').toBeGreaterThan(12)
+      await pressToggle('tm')
+      expect(host('tm-0'), 'the view is still on the page').toBeNull()
+      await frames()
+      await pressToggle('tm')
+      await frames()
+      expect(offered(tapes), 'the tape rows came back no longer following').toBe(false)
+      expect(reg().scrollLeft, 'REG’s row came back somewhere else').toBe(before)
     })
   })
 
