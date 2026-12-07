@@ -1,6 +1,6 @@
 {
   "crates/redextape-cli": 0.2627,
-  "crates/redextape-clif": 0.1668,
+  "crates/redextape-clif": 0.1756,
   "crates/redextape-clif-wasm": 0.3495,
   "crates/redextape-core": 0.3078,
   "crates/redextape-grammar-check": 0.4312,

@@ -2,16 +2,22 @@
 // deliberate here. The `allow-*-in-tests` keys in `clippy.toml` only reach `#[test]` functions and
 // `#[cfg(test)]` modules, not the free helpers below, so the exemption is stated per target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
-//! Caps that pause a run: a pause stands at the call a cap refused, a call whose frame would take the
-//! run's frames past `caps.mem` is refused before it pushes, and a paused run continued under raised caps
-//! ends where a fresh run under those caps does.
+//! Caps that pause a run: a pause stands at the call a cap refused, a call whose frame would take the run's frames past
+//! `caps.mem` is refused before it pushes, and a paused run continued under raised caps ends where a fresh run under
+//! those caps does. No mix of steps, raises and rewinds drawn below, with a scout run ahead, ends a corpus program or
+//! one of `BOTH_COUNTS` at a `ClifEnd::Trap` or a `ClifEnd::Broken`.
 
 // Each test target uses its own part of the shared helpers.
 #[allow(dead_code)]
 mod common;
 
+use std::sync::LazyLock;
+
 use common::{FRAME_MEMORY_LIST, TIGHT, agrees, corpus, program_of, short};
 use cranelift_codegen::ir::{ExternalName, Function, Inst, InstructionData};
+use proptest::prelude::*;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::TestRunner;
 use redextape_clif::{ClifAt, ClifEnd, ClifWindow, FRAME_BYTES_PER_VALUE, Stepper};
 use redextape_core::tm::{Caps, DEFAULT_CAPS, Program};
 use redextape_core::trace::RxmCap;
@@ -295,5 +301,214 @@ fn continuing_from_tight_caps_reaches_the_jits_default_end() {
                 assert!(agrees(end, &jit), "{name}: {}; the JIT {}", short(end), short(&jit));
             }
         }
+    }
+}
+
+/// Each corpus program and each of `BOTH_COUNTS`, with its listings in `LISTINGS`' order, built once for
+/// every case below.
+static LISTED: LazyLock<Vec<(String, [Vec<Function>; 2])>> = LazyLock::new(|| {
+    let listed = |prog: &Program| LISTINGS.map(|listing| build_listing(prog, listing).unwrap());
+    let both = BOTH_COUNTS.iter().map(|&(key, src, _)| (key.to_string(), program_of(key, src)));
+    corpus().into_iter().chain(both).map(|(key, prog)| (key, listed(&prog))).collect()
+});
+
+/// Caps that pause runs at each cap: all of them at or below `TIGHT`'s, or one of them so and the rest
+/// the defaults, so that a cap other runs meet first still pauses some. Frame memory runs from less than a
+/// frame up to `TIGHT`'s, and small raises pause a run again.
+fn arb_caps() -> impl Strategy<Value = Caps> {
+    let mem = prop::sample::select(&[1000, 2000, 4000, 8000, TIGHT.mem][..]);
+    let low = (1..=TIGHT.steps / 4, 1..=TIGHT.stack, 0..=TIGHT.heap, mem);
+    low.prop_flat_map(|(steps, stack, heap, mem)| {
+        prop::sample::select(vec![
+            Caps { steps, stack, heap, mem },
+            Caps { steps, ..DEFAULT_CAPS },
+            Caps { stack, ..DEFAULT_CAPS },
+            Caps { heap, ..DEFAULT_CAPS },
+            Caps { mem, ..DEFAULT_CAPS },
+        ])
+    })
+}
+
+/// Whether `funcs`' run under `caps` stops within 1000 instructions at a call of `import`, paused or `Broken`: a call
+/// that has lost its refusal breaks there, and its program stays among the cases below to meet that.
+fn stops_at(funcs: &[Function], caps: Caps, import: RtFn) -> bool {
+    let mut stepper = Stepper::new(funcs, caps);
+    stepper.run(1000);
+    let at = stepper.at();
+    matches!(stepper.status(), Some(ClifEnd::Capped(_) | ClifEnd::Broken(_)))
+        && matches!(funcs[at.function as usize].dfg.insts[Inst::from_u32(at.inst)], InstructionData::Call { .. })
+        && callee_index(funcs, at) == import as u32
+}
+
+/// The indices in `LISTED` of the programs whose as-built listing a steps cap of 1 stops at a tick. Few
+/// programs tick, so a fifth of the cases below draw one of these.
+static TICKING: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    let caps = Caps { steps: 1, ..DEFAULT_CAPS };
+    (0..LISTED.len()).filter(|&i| stops_at(&LISTED[i].1[0], caps, RtFn::Tick)).collect()
+});
+
+/// Each index in `LISTED` of a program with a heap cap at or below `TIGHT`'s that stops its as-built listing
+/// at a box. Few programs make one, so a fifth of the cases below start one of these under that cap alone.
+static BOXING: LazyLock<Vec<(usize, u64)>> = LazyLock::new(|| {
+    let pairs = (0..LISTED.len()).flat_map(|i| (0..=TIGHT.heap).map(move |heap| (i, heap)));
+    pairs.filter(|&(i, heap)| stops_at(&LISTED[i].1[0], Caps { heap, ..DEFAULT_CAPS }, RtFn::Box)).collect()
+});
+
+/// What the clif leg does to a run, and the one thing it does not: raise every cap.
+#[derive(Clone, Debug)]
+enum Move {
+    /// Steps the cursor this many instructions.
+    Step(u64),
+    /// Raises the cursor's steps cap by this many, only while it runs or stands at a steps pause, as
+    /// `ClifLeg::raise_cap` does.
+    RaiseSteps(u64),
+    /// Raises every cap by this many, and `mem` by a thousand times as many, which `Stepper::raise_caps`
+    /// takes at any pause and any end.
+    RaiseAll(u64),
+    /// Back to step 0 under the caps the run started under.
+    Rewind,
+    /// Steps the scout, a second run under those caps that is never raised, this many instructions.
+    FindEnd(u64),
+}
+
+fn arb_move() -> impl Strategy<Value = Move> {
+    prop_oneof![
+        6 => (1u64..128).prop_map(Move::Step),
+        2 => (1u64..16).prop_map(Move::RaiseSteps),
+        1 => (1u64..4).prop_map(Move::RaiseAll),
+        1 => Just(Move::Rewind),
+        1 => (1u64..64).prop_map(Move::FindEnd),
+    ]
+}
+
+/// A case: a program of `LISTED` by its index, one of its listings by its index in `LISTINGS`, the caps
+/// its runs start under, and the moves made on them.
+fn arb_case() -> impl Strategy<Value = (usize, usize, Caps, Vec<Move>)> {
+    let boxing = prop::sample::select(BOXING.as_slice()).prop_map(|(i, heap)| (i, Caps { heap, ..DEFAULT_CAPS }));
+    let start = prop_oneof![
+        3 => (0..LISTED.len(), arb_caps()),
+        1 => (prop::sample::select(TICKING.as_slice()), arb_caps()),
+        1 => boxing,
+    ];
+    let moves = prop::collection::vec(arb_move(), 1..32);
+    (start, 0..LISTINGS.len(), moves).prop_map(|((program, caps), listing, moves)| (program, listing, caps, moves))
+}
+
+/// Where a run can stand paused, as `Reach` counts them: each runtime call a cap refuses, by its cap and
+/// the import it calls, and a subroutine call the frames' memory cap refuses.
+const SITES: [(RxmCap, Option<RtFn>); 5] = [
+    (RxmCap::Steps, Some(RtFn::Tick)),
+    (RxmCap::Stack, Some(RtFn::Enter)),
+    (RxmCap::Heap, Some(RtFn::Cons)),
+    (RxmCap::Heap, Some(RtFn::Box)),
+    (RxmCap::Mem, None),
+];
+
+/// The index in `SITES` of where `stepper`, paused at `cap`, stands.
+fn site(funcs: &[Function], stepper: &Stepper, cap: RxmCap) -> usize {
+    let callee = (cap != RxmCap::Mem).then(|| callee_index(funcs, stepper.at()));
+    let at = |&(c, import): &(RxmCap, Option<RtFn>)| c == cap && import.map(|import| import as u32) == callee;
+    SITES.iter().position(at).unwrap_or_else(|| panic!("a pause at {cap:?} stands at a call of {callee:?}"))
+}
+
+/// Per site of `SITES`, whether the cursor stood paused there, and whether a raise let it go on from there
+/// and a step then made the refused call again.
+#[derive(Default)]
+struct Reach {
+    paused: [bool; 5],
+    resumed: [bool; 5],
+}
+
+/// The case's moves made on a cursor and a scout: what they reached, or the first trap or broken end
+/// either run met, with the moves made up to it.
+fn drive((program, listing, start, moves): &(usize, usize, Caps, Vec<Move>)) -> Result<Reach, String> {
+    let (key, funcs) = &LISTED[*program];
+    let funcs = &funcs[*listing];
+    let (mut cursor, mut scout) = (Stepper::new(funcs, *start), Stepper::new(funcs, *start));
+    let mut reach = Reach::default();
+    let mut raised_at = None;
+    for (i, made) in moves.iter().enumerate() {
+        let caps = cursor.runtime().caps;
+        let paused_at = match cursor.status() {
+            Some(&ClifEnd::Capped(cap)) => Some(site(funcs, &cursor, cap)),
+            _ => None,
+        };
+        match *made {
+            Move::Step(n) => {
+                if cursor.run(n) > 0
+                    && let Some(cap) = raised_at.take()
+                {
+                    reach.resumed[cap] = true;
+                }
+            }
+            Move::RaiseSteps(n) => {
+                if matches!(cursor.status(), None | Some(ClifEnd::Capped(RxmCap::Steps))) {
+                    cursor.raise_caps(Caps { steps: caps.steps.saturating_add(n), ..caps });
+                }
+            }
+            Move::RaiseAll(n) => cursor.raise_caps(Caps {
+                steps: caps.steps.saturating_add(n),
+                stack: caps.stack.saturating_add(n),
+                heap: caps.heap.saturating_add(n),
+                mem: caps.mem.saturating_add(1000 * n),
+            }),
+            Move::Rewind => {
+                cursor = Stepper::new(funcs, *start);
+                raised_at = None;
+            }
+            Move::FindEnd(n) => {
+                scout.run(n);
+            }
+        }
+        if let Some(cap) = paused_at {
+            reach.paused[cap] = true;
+            if matches!(made, Move::RaiseSteps(_) | Move::RaiseAll(_)) && cursor.status().is_none() {
+                raised_at = Some(cap);
+            }
+        }
+        for (run, stepper) in [("cursor", &cursor), ("scout", &scout)] {
+            if let Some(end @ (ClifEnd::Trap(_) | ClifEnd::Broken(_))) = stepper.status() {
+                let name = LISTINGS[*listing].name();
+                let so_far = &moves[..=i];
+                return Err(format!("{key} {name} from {start:?}: the {run} after {so_far:?}: {}", short(end)));
+            }
+        }
+    }
+    Ok(reach)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 1024, ..ProptestConfig::default() })]
+
+    /// Under caps low enough to pause a run at each kind of runtime call a cap refuses, a call with no
+    /// refusal to name would end the run `Broken`; a raise makes the refused call again, so the stepper's
+    /// other guards meet resumed runs too.
+    #[test]
+    fn no_raise_or_rewind_traps_or_breaks_a_run(case in arb_case()) {
+        if let Err(why) = drive(&case) {
+            prop_assert!(false, "{why}");
+        }
+    }
+}
+
+/// `arb_case`'s cases under proptest's fixed seed pause at each site of `SITES` and go on from each after a
+/// raise, so a change to the strategies that lost one fails here. The proptest draws its cases afresh each
+/// run, and a green one says nothing of what it drew. A program added to the corpus re-draws every case here, as a
+/// proptest release can, so there are enough cases that each count stays well clear of the floor.
+#[test]
+fn the_raise_and_rewind_cases_go_on_from_every_call_a_cap_refuses() {
+    let mut runner = TestRunner::deterministic();
+    let strategy = arb_case();
+    let (mut paused, mut resumed) = ([0; 5], [0; 5]);
+    for _ in 0..2048 {
+        let reach = drive(&strategy.new_tree(&mut runner).unwrap().current()).unwrap();
+        for at in 0..SITES.len() {
+            paused[at] += usize::from(reach.paused[at]);
+            resumed[at] += usize::from(reach.resumed[at]);
+        }
+    }
+    for ((cap, import), (paused, resumed)) in SITES.iter().zip(paused.into_iter().zip(resumed)) {
+        let counts = format!("{paused} cases paused there and {resumed} went on");
+        assert!(paused >= 10 && resumed >= 10, "{cap:?} at {import:?}: {counts}");
     }
 }

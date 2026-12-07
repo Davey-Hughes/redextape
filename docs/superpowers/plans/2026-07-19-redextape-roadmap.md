@@ -51311,3 +51311,207 @@ row names; a log named `<…>.log` is the output of the command in the list abov
 | 22, 4 | `check-comments.mjs`'s areas and the files it judges since `ca88ec1` | `node scripts/check-comments.mjs --base ca88ec1` |
 | 95.72%; 90 | `cargo llvm-cov`'s `TOTAL` row's line cover at `3a60101`; CI's floor | `grep -a '^TOTAL' <…>.log`; `grep -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
 | 1.100.1; v26.13.1 | rustc; Node | `rustc --version`; `node --version` |
+
+#### NO PROGRAM THE APP COMPILES ENDS A CLIF RUN AT A TRAP OR A BROKEN END: A CENSUS OF BOTH LISTINGS FINDS ONLY OPCODES CRANELIFT'S INTERPRETER STEPS WITHOUT A TRAP AND ONLY CALLS THE STEPPER CAN MAKE, AND A PROPTEST OF STEPS, CAP RAISES AND REWINDS FINDS NO MIX THAT BREAKS A RUN (2026-12-05 UTC, branch `clif-trap-reachability` on `main` at `ca88ec1`; `ca88ec1..7033b6f`, 19 commits by `git rev-list --count`, six of them this entry's earlier writings, `be00e42`, `a8a0cc8`, `b30544c`, `f478509`, `415cd56` and `5e8dc76`; plus the commits after `7033b6f`, which change this file alone)
+
+The entry for #240 above left open, in its *WHAT THIS DID NOT CLOSE*: "Whether a compiled program can break the stepper
+was not established. So no test drives a clif trap or broken end through the worker, none was driven in the app, and
+the page's replace for a clif leg is tested with a stand-in frame." This branch settles it: no program the app compiles
+reaches `ClifEnd::Trap` or `ClifEnd::Broken`, and tests now say so and fail naming the program when a lowering change
+or a Cranelift release brings an opcode or a call they do not allow into a listing they build. No end was reached, so
+there is no program to drive through the worker. The branch changes `crates/redextape-clif` (two test files and a doc),
+`scripts/comment-budget.json` and this file, and nothing under `web/`.
+
+##### WHAT THE BRANCH DOES
+
+1. **The census**, `crates/redextape-clif/tests/census.rs`, new. It builds the as-built and the optimised listing of the
+   73 snapshot corpus programs, of three programs that bring out the optimiser's own opcodes, and of 256 random
+   programs, and fails naming the program and listing when a listing does not build; when it holds an opcode outside
+   that listing's allowed set; when a function fails Cranelift's verifier; when main does not take and return one
+   word; when two functions share a name, a function has no entry block or a block is empty; when a call names no
+   function of the program, or names a runtime import or a subroutine with another count of words or results; when a
+   call passes or takes anything but a word; and when an allowed opcode is never seen in a listing. A listing that
+   does not build is one problem among the others rather than the end of the census: the optimised build runs the
+   verifier first, so a function that fails it is named by the as-built listing's check, and the census goes on to
+   the programs after it. The corpus with the three programs, and the sample, are two censuses: the first is held to
+   see every opcode each listing may hold, and the sample each lowered opcode in both, so that neither can go blind to
+   a lowered opcode behind the other. The sample is not held to the optimiser's own three, which come from patterns
+   random programs seldom hold; the test fails naming every problem of both. The random programs come from a generator
+   local to the test, with `*`, all six comparisons, `let`, `while`, functions and calls, lists, closures and a mutable
+   variable a closure may read; `arb_expr_below`, which other tests draw from, is unchanged. The module doc says why
+   none of the allowed opcodes traps in `cranelift-interpreter` 0.137.2 and why no `Broken` end comes from the CLIF,
+   and a test fails when `Cargo.lock` locks the interpreter at another release, asking for that reading of `step` to
+   be redone in the new one.
+2. **Two tests of the optimiser's opcodes**, in the same file. One holds that each of the three programs makes its
+   opcode in the optimised listing and not in the as-built one. The other runs each program's optimised listing to the
+   end its as-built listing reaches, since no corpus program's optimised listing holds `ineg`, `bnot` or `iadd` and the
+   census never steps.
+3. **The raise-and-rewind proptest**, in `crates/redextape-clif/tests/caps.rs`. Over 1,024 cases it takes a corpus
+   program or one of three that `TIGHT` pauses at the steps, the stack and the heap cap with both the steps and the
+   depth count non-zero, in either listing, under caps drawn low enough to pause runs at each cap, and steps a cursor,
+   raises its steps cap as `ClifLeg::raise_cap` does, raises every cap as `Stepper::raise_caps` allows, rewinds it, and
+   runs a scout ahead. It fails naming the program, the caps and the moves when either run ends at `Trap` or `Broken`. A
+   fifth of the cases start a program whose as-built listing a steps cap of 1 stops at a tick, as few corpus programs
+   tick, and a fifth one whose as-built listing a heap cap stops at a box, under that cap. A run that stops at the call
+   broken counts as well as one that pauses there, so a call that loses its refusal still leaves the cases programs that
+   meet the end it leaves. The proptest draws its cases afresh each run. A second test draws 2,048 cases from the same
+   strategy under proptest's fixed seed and fails unless at least 10 pause at each of five sites, and at least 10 go on
+   from each after a raise: the steps cap at `tick`, the stack cap at `enter`, the heap cap at `cons` and at `box`, and
+   the frames' memory cap at a subroutine call. So a change to the strategies that loses a site fails; a green proptest
+   says nothing of what it drew. A program added to the corpus re-draws those cases too, as a proptest release can, so
+   there are enough of them that each count stays well clear of the floor.
+4. **`ClifEnd`'s doc.** `Trap` says its being unreachable rests on the lowering and the optimiser, and names the census
+   as where it is checked. `Broken` says the census finds no call or instruction the stepper cannot step in the listings
+   it builds, and that `caps.rs` meets every runtime call a cap refuses. So a reader who finds no test reaching either
+   knows why.
+   The two variants, their arms and clif's `endFrame` stay.
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+Nothing. No code path changes: the branch adds tests and changes one doc.
+
+##### DECISIONS
+
+- **`Trap`, `Broken`, their arms and clif's `endFrame` stay**, the user's decision of 2026-12-06. A lowering change or
+  a Cranelift release can make either reachable. The census fails naming the program when one brings an opcode or a call
+  it does not allow into a listing it builds; a release that makes an allowed opcode trap passes it, as
+  *WHAT THIS DID NOT CLOSE* says.
+- **Each listing has its own allowed set.** The 12 opcodes the lowering emits are all an as-built listing may hold. The
+  optimised listing also holds `ineg`, `bnot` and `iadd`, which the optimiser makes from `isub` and `icmp` (`ineg` from
+  `0 - b`, `bnot` from `18446744073709551615 - m` and `iadd` from `(a - b) == (c - d)`); none traps, so the optimised
+  set has 15. The corpus alone never shows `bnot`, `iadd`, `ineg` or `uextend` in the optimised listing.
+- **The proptest drives the stepper, not `ClifLeg`.** `ClifLeg` gives no `ClifEnd`: its status reads every end but a
+  pause as ended, and its value prefers the scout's end, so a trap of the cursor would show only as a fault's text. The
+  moves are the leg's: a steps-only raise while running or paused at the steps cap, a rewind, and a scout run ahead;
+  and one the leg never makes, a raise of every cap, which `Stepper::raise_caps` takes at any pause or end, so that
+  runs go on from the stack, heap and memory caps too.
+- **The guard at a cap rests on every runtime method that sets `hit_cap` having a refusal**, not on `raise_cap`
+  clearing `hit_cap`: a runtime `raise_cap` that keeps `hit_cap` leaves the run paused again at the same call, never
+  `Broken`, as the sabotage that keeps it shows. The proptest meets the guard by stepping into each refused runtime
+  call under low caps; a raise only makes the refused call again.
+- **A search stays out of the tree.** Stepping programs finds only what it samples; the census is the test.
+- **The census's release is tied to the lockfile**, the user's decision of 2026-12-06: *the lockfile holds the
+  interpreter release the doc reads* fails when `Cargo.lock` locks `cranelift-interpreter` at another release than the
+  0.137.2 the census's doc reads, or at none.
+- **The clif crate's comment budget rises from 0.1668 to 0.1756**, in `scripts/comment-budget.json`, for the two test
+  files' docs and `ClifEnd`'s, the user's decision of 2026-12-06.
+- **The user's decision of 2026-12-06 also accepts** the proptest driving the stepper, the optimised listing's 15
+  opcodes, the `rxm-backward-jz` snapshot in the census's corpus, the reach test's 2,048 cases, and no test through
+  the worker, as no program reaches a trap or a broken end.
+
+##### THE TESTS
+
+- **`census.rs`:** *every listing holds only opcodes and calls the stepper steps*; *the optimiser makes each of its
+  opcodes from the lowerings*; *each optimiser opcode steps to the as-built listing's end*; *the lockfile holds the
+  interpreter release the doc reads*.
+- **`caps.rs`:** *no raise or rewind traps or breaks a run*, 1,024 cases; *the raise and rewind cases go on from every
+  call a cap refuses*: of its 2,048 cases, 59 pause at the steps cap at `tick` and 38 go on from it, 81 and 38 at the
+  stack cap at `enter`, 209 and 73 at the heap cap at `cons`, 381 and 199 at `box`, and 146 and 77 at the memory cap.
+
+##### THE SABOTAGES
+
+Each at `991fbc1`, in a copy of the tree with its own target directory: the file copied, broken as the row says,
+`cargo nextest run -p redextape-clif --features ts --no-fail-fast` run, the file restored from the copy and compared
+with `cmp`, equal every time. The proptest draws afresh each run, so what a row says of it is that run's; the reach
+test's cases are fixed.
+
+| Sabotage | File | Failed, of 68 |
+|---|---|---|
+| a `udiv` by the constant 1 after `BinOp::Sub`'s `isub` | `codegen.rs` | 10: the census, 530 problems, each an as-built listing holding the `udiv` and none an optimised one, which folds the division away; and nine other tests |
+| a subroutine's own signature one word longer than its callers pass | `module_free.rs` | 44: the census, 7327 problems, 664 of them "main is (i64, i64) -> i64 system_v" and 6663 a call that does not fit its callee; and 43 other tests, their runs ending `Broken("u0:11 takes 2 arguments, not 1")` among others |
+| `emit_cmp` widens its word operand in place of the `icmp`'s result | `codegen.rs` | 36: the census, 1485 problems, 1183 of them a function that fails the verifier and 300 an optimised listing that does not build; and 35 other tests |
+| `ineg` not allowed | `census.rs` | 1: the census, 6 problems |
+| the corpus's half without `OPTIMISED`'s programs | `census.rs` | 1: "no optimised listing of the corpus and `OPTIMISED` holds ["bnot", "iadd", "ineg", "uextend"]" |
+| the sample's half with no program | `census.rs` | 1: "no as-built listing of the sample holds" each of the 12, and the same of the optimised |
+| the stepper traps at `ineg` | `stepper.rs` | 1: *each optimiser opcode steps*, "the optimised listing, which holds ineg" |
+| `Box` with no refusal | `stepper.rs` | 3: the proptest, naming `lambda-limitation-02` under a heap cap of 0 and its moves, `Broken("Box stopped the run at a cap")`; the reach test, the same end of `lambda-limitation-03`; a state test |
+| `Tick` with no refusal | `stepper.rs` | 12: the proptest, naming `spin` under a steps cap of 1 and its moves, `Broken("Tick stopped the run at a cap")`; the reach test, the same end of `spin`; and ten others |
+| `Enter` with no refusal | `stepper.rs` | 7: the proptest, naming `first-order-23` under a stack cap of 1 and its moves, `Broken("Enter stopped the run at a cap")`; the reach test; and five others |
+| the frames' memory cap never refuses a call | `stepper.rs` | 4: the reach test, "Mem at None: 0 cases paused there and 0 went on", and three others; the proptest passed |
+| the runtime's `raise_cap` keeps `hit_cap` | `redextape-native-rt`'s `lib.rs` | 7: the reach test, "Steps at Some(Tick): 59 cases paused there and 0 went on", and six others; the proptest passed |
+| the proptest's raise of every cap removed | `caps.rs` | 1: the reach test, "Stack at Some(Enter): 89 cases paused there and 0 went on" |
+| `raise_caps` clears any end, not only a pause | `stepper.rs` | 1: *raising caps elsewhere changes only the caps*; the proptest passed |
+
+At `7033b6f`, the same way but in the branch's own tree, two sabotages of `census.rs` each failed 1 of 69, *the
+lockfile holds the interpreter release the doc reads*: `INTERPRETER` set to 0.137.3, with "Cargo.lock holds
+cranelift-interpreter ["0.137.2"], not 0.137.3: re-read the new release's `step` against this file's doc, ..."; and
+the package name it looks for misspelt, finding `[]`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A Cranelift release that makes an allowed opcode trap passes the census**, which checks opcodes against those
+  0.137.2 steps without a trap. Only a run that steps the opcode notices, and only for the operands it gives it: the
+  agreement tests step the corpus, which holds the 12 lowered opcodes, and one test steps a program holding each of the
+  optimiser's three. A test fails when `Cargo.lock` moves the interpreter off the release the census's doc names,
+  asking for the doc's reading of `step` to be redone; it cannot check that it was.
+- **The claim for every program rests on reading the lowering and the optimiser.** The census reads 332 programs'
+  listings. An opcode the optimiser makes only from a pattern none of them holds goes unseen until a program does; by
+  the optimiser's rules in 0.137.2 it would not trap, as the census's doc says.
+- **Some of the census's checks have never fired.** The sabotages fired the build check, the verifier, the opcode
+  check, the check that each opcode is seen, main's signature and a subroutine call's fit. The unique names, the entry
+  block, the empty block, the callee that names no function of the program or none of the listing, the word types of a
+  call's arguments and results, and a runtime import's count of words have fired on no program and no sabotage.
+- **The proptest samples its mixes.** It shows that the guard at a cap holds and that raises and rewinds break no run in
+  the mixes it draws, 1,024 a run; what covers every program is the census, and it covers the CLIF the stepper is given,
+  not the moves made on it.
+- **The stepper's guards of its own state.** The census shows the CLIF gives them nothing to meet, not that the
+  stepper's state cannot go wrong.
+- **The page's replace for a clif leg is still tested with a stand-in frame.** With no program that reaches a trap or a
+  broken end, a stand-in is the only way to drive one through the worker.
+- **Not run:** at `7033b6f`, `check-all.sh`, `check-slow.sh` and llvm-cov, which ran at `991fbc1`, and the web legs,
+  which ran at `a8a0cc8`, as VERIFICATION says; `pnpm run test:coverage`; Firefox; the `opt_report` example; the docker
+  image (the branch adds no artefact); CI; the app by hand.
+
+##### VERIFICATION
+
+On this machine, with rustc 1.100.1, cargo-nextest 0.9.152, Node 26.13.1 and LLVM 23.1.5, each long run written to a
+log outside the tree and read from its summary lines. The runs below were made at `991fbc1` but the web legs and
+those at `7033b6f`, the last commit that changes code. The commits after `7033b6f` change this file alone.
+
+**At `991fbc1`:** `scripts/check-all.sh --no-browser`, the base and LLVM tiers, exit 0, 70 legs, its `cargo nextest run
+--workspace` 2132 passed and 37 skipped and its clif row 68 passed and 2 skipped; `scripts/check-slow.sh`, exit 0,
+37 tests ok; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, exit 0,
+2142 passed and 37 skipped, lines 95.73%; `check-comments.mjs`, its self-test's 225 cases, and `--base ca88ec1`,
+22 areas within budget and no history and no grown block in 3 changed files; the eight scans `check-text-bytes`,
+`check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+`check-grammar-wasm` and `check-lua`, each with its self-test, each exit 0; `scripts/ci-docs-only.sh --self-test`, exit
+0, and against `ca88ec1` printing `false`; `node --test scripts/forge-commit-message.test.mjs`, 29 tests passed; 0 merge
+commits in `ca88ec1..991fbc1`; the sabotages in the table above; and the reach test alone with its counts printed.
+
+**At `7033b6f`**, whose code differs from `991fbc1`'s only in `census.rs`, by the lockfile test: `cargo nextest run -p
+redextape-clif --features ts --locked`, 69 passed and 2 skipped; the pre-commit hook's `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets -- -D warnings`, passed; `check-comments.mjs`, its self-test's 225 cases, and
+`--base ca88ec1`, 22 areas within budget and no history and no grown block in 3 changed files; the eight scans, each
+with its self-test, each exit 0; `scripts/ci-docs-only.sh --self-test`, exit 0, and against `ca88ec1` printing `false`;
+`node --test scripts/forge-commit-message.test.mjs`, 29 tests passed; 0 merge commits in `ca88ec1..7033b6f`; and the two
+sabotages above.
+
+**At `a8a0cc8`**, whose tree differs from `991fbc1`'s only in `census.rs` and `caps.rs`, which no wasm build and no file
+under `web/` reads: the six wasm builds and `pnpm run build:bindings`, `check-licences` and `check-licence-editions`
+each with its self-test, `pnpm exec biome ci --error-on-warnings`, `pnpm run typecheck`, `pnpm run test:node`, `pnpm
+run build:app` and `scripts/check-all.sh --browser-only`, each exit 0; and `pnpm run test:browser` in Chromium, whose
+one failure, a timeout in `step-to-end.test.ts`'s TM case, passed when that file ran alone.
+
+**Every count this entry quotes, with what produces it.** Commands run from the worktree's root under zsh, with
+`B=ca88ec1` and `H=7033b6f`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 19 | the commits from `ca88ec1` to `7033b6f` | `git rev-list --count $B..$H` |
+| six | the commits from `ca88ec1` to `7033b6f` that change this file | `git log --format=%h $B..$H -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 73 | the snapshot corpus | `git ls-tree --name-only $H crates/redextape-native/snapshots/ \| grep -c '\.clif$'` |
+| 256; 1,024; 2,048; 10 | the census's sample; the proptest's cases; the reach test's cases; its floor | `grep -n 'const SAMPLE' crates/redextape-clif/tests/census.rs`; `grep -nE 'cases: 1024\|0\.\.2048\|>= 10' crates/redextape-clif/tests/caps.rs` |
+| 12; 15; three | the as-built allowed set; the optimised; `OPTIMISED`'s programs | `grep -nE 'LOWERED: \[\|OPTIMISED: \[' crates/redextape-clif/tests/census.rs`, 12 + 3 |
+| 332 | the programs the census reads | 73 + 3 + 256 |
+| 0.137.2 | `cranelift-interpreter`'s locked release, and `INTERPRETER` | `grep -A1 'name = "cranelift-interpreter"' Cargo.lock`; `grep -n 'const INTERPRETER' crates/redextape-clif/tests/census.rs` |
+| 69, 2 | the clif crate's tests passed and skipped at `7033b6f` | `cargo nextest run -p redextape-clif --features ts --locked`, its `Summary` line |
+| 59, 38; 81, 38; 209, 73; 381, 199; 146, 77 | the reach test's cases that pause at each site and go on from it | the reach test run alone, its counts printed by a probe edit before its assertion, restored and compared with `cmp` |
+| each row of the sabotage table, and the two sabotages after it | its failed tests, problems and messages | its log's `Summary` and `FAIL` lines, the census's `problems:` line, and its problems of each kind counted with `grep -c` |
+| 0.1668; 0.1756 | the clif crate's comment budget at the base and here | `git diff $B $H -- scripts/comment-budget.json` |
+| 70; 2132, 37; 68, 2 | `check-all.sh --no-browser`'s legs; its workspace tests passed and skipped; its clif row's | its log: `grep -c '^==> '`, and the `Summary` lines after `==> cargo nextest run --workspace` and `==> cargo nextest run -p redextape-clif --features ts` |
+| 37 | the slow tier's tests | `scripts/check-slow.sh`: its lines ending `... ok`, counted |
+| 2142, 37, 95.73% | llvm-cov's tests passed and skipped, and its lines | its `Summary` and `TOTAL` lines |
+| 225; 22; 3 | `check-comments.mjs`'s self-test cases; its areas; the files it read as changed | `node scripts/check-comments.mjs --self-test \| tail -1; node scripts/check-comments.mjs --base $B \| tail -2` |
+| 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
+| 0 | merge commits on the branch | `git rev-list --merges --count $B..$H` |
+| 1.100.1; 0.9.152; 26.13.1; 23.1.5 | rustc; cargo-nextest; Node; LLVM | `rustc --version; cargo nextest --version; node --version; llvm-config --version` |

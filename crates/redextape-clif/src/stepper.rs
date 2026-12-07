@@ -36,9 +36,13 @@ pub enum ClifEnd {
     /// subroutine whose frame would take the frames past `caps.mem`. It did not complete, and the run
     /// stands at it, paused until `Stepper::raise_caps`.
     Capped(RxmCap),
-    /// Cranelift's interpreter trapped, with this text.
+    /// Cranelift's interpreter trapped, with this text. No program the app compiles reaches it: the lowering
+    /// emits no opcode that traps in the interpreter's release and the optimiser makes none, and the census
+    /// in `tests/census.rs` fails naming the program when a listing it builds holds another opcode.
     Trap(String),
-    /// The CLIF could not be stepped, for this reason.
+    /// The CLIF could not be stepped, for this reason. The same census finds no call or instruction in the
+    /// listings it builds that the stepper cannot step, and `tests/caps.rs` meets every runtime call a cap
+    /// refuses, where one with no refusal to name would end the run here.
     Broken(String),
 }
 
