@@ -989,7 +989,7 @@ struct DecodeCx<'a> {
 ///   `a_nested_type_over_a_shared_spine_decodes_instead_of_refusing`'s doc for the increasing-order case
 ///   it also closes.
 ///
-/// Both matter because `tm::decode::decode_tape_ty_reason` reads a heap AND a type that can come from
+/// Both matter because `redextape run`'s `tm::decode::decode_tape_ty_file_reason` reads a heap AND a type from
 /// a `.tm` FILE, where neither acyclicity nor a small size is something the compiler guaranteed. Only
 /// `.tm` can actually present a cyclic heap: the `.rxm` heap is built exclusively by `Instr::Cons`,
 /// which only ever appends a new cell and never mutates an existing one (see its match arm above), so

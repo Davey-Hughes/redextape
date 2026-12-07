@@ -61,7 +61,9 @@ export class History<T> {
     return this.#frames[this.#start + this.#head]
   }
 
-  /** The frame one step before the head, or `undefined` at the oldest frame kept, which an eviction moves past step 0. */
+  /**
+   * The frame one step before the head, or `undefined` at the oldest frame kept, which an eviction moves past step 0.
+   */
   get previous(): T | undefined {
     return this.#head > 0 ? this.#frames[this.#start + this.#head - 1] : undefined
   }
@@ -195,12 +197,12 @@ export class History<T> {
   }
 
   /**
-   * After a forward move of the head, evict past the budget and ONE RACE'S SLACK: the worker's high mark and `#largest`,
-   * which may be larger than any frame still kept. Until it hears of a head moved back, the worker records to its high
-   * mark past the reply of the head it last heard of, which the ring holds whole, and checks before each step, so one
-   * race lands less than that past the newest frame the ring held, and a forward move after it drops nothing. A second
-   * race in a row is walked back to here, so the frames before the newest stay within two slacks past the budget (spec
-   * §5.3).
+   * After a forward move of the head, evict past the budget and ONE RACE'S SLACK: the worker's high mark and
+   * `#largest`, which may be larger than any frame still kept. Until it hears of a head moved back, the worker records
+   * to its high mark past the reply of the head it last heard of, which the ring holds whole, and checks before each
+   * step, so one race lands less than that past the newest frame the ring held, and a forward move after it drops
+   * nothing. A second race in a row is walked back to here, so the frames before the newest stay within two slacks past
+   * the budget (spec §5.3).
    */
   #movedOn(): void {
     this.#evict(this.#ahead + this.#largest)

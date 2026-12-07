@@ -1,6 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { NARROW_WINDOW_REM } from '../../src/app-header'
 import { EXAMPLES } from '../../src/examples'
 import { SECOND_CLICK_MS } from '../../src/notice'
 import { PROGRAM_STORAGE_KEY } from '../../src/program-store'
@@ -18,6 +19,7 @@ import {
   stateIdle,
   undoButton,
   until,
+  workspaceMenu,
 } from './harness'
 
 /**
@@ -199,6 +201,20 @@ function placed(at: string, where: Where): void {
 
 let view: EditorView
 
+/**
+ * `page.viewport`, then a wait until the views toggles are where the new width puts them: in the workspace menu in a
+ * window `NARROW_WINDOW` matches, in the header otherwise. `page.viewport` resolving does not say that the window's
+ * `matchMedia` listener has moved them, and the header's run, where a notice is placed, is wider with them in the menu.
+ */
+async function resize(width: number, height: number): Promise<void> {
+  await page.viewport(width, height)
+  const narrow = width <= NARROW_WINDOW_REM * 16
+  await until(
+    () => workspaceMenu().contains(document.querySelector('#views-shown')) === narrow,
+    `the views toggles to ${narrow ? 'move into' : 'leave'} the workspace menu at ${width} px`,
+  )
+}
+
 beforeAll(async () => {
   await page.viewport(1280, 800)
   document.body.innerHTML = SHELL
@@ -269,7 +285,7 @@ describe('a notice floats over the page', () => {
     { timeout: 30_000 },
     async (p) => {
       const at = `${p.preset} at ${p.width}×${p.height}`
-      await page.viewport(p.width, p.height)
+      await resize(p.width, p.height)
       presetOf(p.preset)
       await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
       await frames()
@@ -327,7 +343,7 @@ describe('a notice floats over the page', () => {
       { width: 350, height: 800, preset: 'stage', where: 'band' },
       { width: 1280, height: 800, preset: 'debugger', where: 'end' },
     ] as const) {
-      await page.viewport(p.width, p.height)
+      await resize(p.width, p.height)
       presetOf(p.preset)
       // A PRESET THE WINDOW CANNOT HOLD SAYS SO in a notice of its own, over the resting sentence for its 8 s.
       await until(() => noticeElText().includes('not being saved'), 'the resting sentence on the line')
@@ -345,7 +361,7 @@ describe('a notice floats over the page', () => {
     expect(noticeEl().getBoundingClientRect().toJSON(), 'scrolled to the page’s end').toEqual(unscrolled)
     scrollTo(0, 0)
     presetOf('explorer')
-    await page.viewport(1280, 800)
+    await resize(1280, 800)
     await write(null)
     await until(() => noticeEl().hidden === true, 'the resting sentence to go')
   }, 90_000)
@@ -360,7 +376,7 @@ describe('a notice floats over the page', () => {
     const gap = Number.parseFloat(getComputedStyle(header()).columnGap)
     const wanted = noticeEl().getBoundingClientRect().width + gap / 2
     try {
-      await page.viewport(Math.round(1280 + wanted - run().getBoundingClientRect().width), 800)
+      await resize(Math.round(1280 + wanted - run().getBoundingClientRect().width), 800)
       await until(
         () => Math.abs(run().getBoundingClientRect().width - wanted) < 1,
         'the run half a gap wider than the notice',
@@ -376,7 +392,7 @@ describe('a notice floats over the page', () => {
         gap - 0.5,
       )
     } finally {
-      await page.viewport(1280, 800)
+      await resize(1280, 800)
     }
   })
 
@@ -410,7 +426,7 @@ describe('a notice floats over the page', () => {
     { width: 1920, height: 1080, where: 'run' },
     { width: 1100, height: 800, where: 'end' },
   ] as const)('centres a notice with no action on the row at $width×$height ($where)', async (p) => {
-    await page.viewport(p.width, p.height)
+    await resize(p.width, p.height)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     await frames()
     await userEvent.click(document.querySelector('#workspace') as HTMLElement)
@@ -428,7 +444,7 @@ describe('a notice floats over the page', () => {
    * press at the right end of `examples ▾` opens its menu and leaves the example as it is.
    */
   it('lets a real click at the right end of examples ▾ reach it at 1030 px, where the run is narrower than the undo', async () => {
-    await page.viewport(1030, 800)
+    await resize(1030, 800)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     await pick('fact')
     await until(stateIdle, 'the pick’s run to end')
@@ -482,7 +498,7 @@ describe('a notice floats over the page', () => {
     'reaches its action by Tab where it is drawn at $width×$height ($where)',
     { timeout: 30_000 },
     async (p) => {
-      await page.viewport(p.width, p.height)
+      await resize(p.width, p.height)
       await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
       await pick('fact')
       placed(`the example’s notice at ${p.width}×${p.height}`, p.where)
@@ -511,7 +527,7 @@ describe('a notice floats over the page', () => {
    * 1100 PX** the run is narrower than the undo's own notice, so that notice ends over `settings` as the pick's does.
    */
   it('swallows a double-click’s second click on the undo’s own notice at 1100 px, then lets clicks through', async () => {
-    await page.viewport(1100, 800)
+    await resize(1100, 800)
     await until(() => noticeEl().hidden === true && stateIdle(), 'any notice before to end')
     const text = view.state.doc.toString()
     await pick('fact')
@@ -558,7 +574,7 @@ describe('a notice floats over the page', () => {
     [375, 800],
   ] as const)('at %i×%i px', (width, height) => {
     it('runs its undo with a real click', async () => {
-      await page.viewport(width, height)
+      await resize(width, height)
       await until(() => noticeEl().hidden === true, 'any notice before to end')
       const text = view.state.doc.toString()
       await pick('fact')
@@ -568,7 +584,7 @@ describe('a notice floats over the page', () => {
     }, 30_000)
 
     it('passes a real click on its words to the header control under them', async () => {
-      await page.viewport(width, height)
+      await resize(width, height)
       await frames()
       await pick('fact')
       await until(stateIdle, 'the pick’s run to end')
@@ -612,7 +628,7 @@ describe('a notice floats over the page', () => {
   ] as const)(
     'keeps the strip one height across a run at %i×%i px, in each preset',
     async (width, height) => {
-      await page.viewport(width, height)
+      await resize(width, height)
       const strip = document.querySelector<HTMLElement>('footer.strip') as HTMLElement
       for (const preset of ['explorer', 'debugger', 'stage']) {
         presetOf(preset)
@@ -647,7 +663,7 @@ describe('a notice floats over the page', () => {
         expect([...heights], `${preset} at ${width}×${height}: the strip’s heights`).toHaveLength(1)
       }
       presetOf('explorer')
-      await page.viewport(1280, 800)
+      await resize(1280, 800)
     },
     40_000,
   )

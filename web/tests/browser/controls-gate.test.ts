@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
 import { HEADER_ORDER, KIND_WORD } from '../../src/layout'
 import { DAY, EMBER, legacyLayout } from '../node/base16-fixtures'
-import { base16Dialog, SHELL, selectedTab, stageTab, stateIdle, tabLeaves, until } from './harness'
+import { base16Dialog, SHELL, selectedTab, stageTab, stateIdle, tabLeaves, until, workspaceMenu } from './harness'
 
 /**
  * **EVERY CONTROL, AS A CLASS** — umbrella §8.1, Plan 7 part 2 spec §14. Rather than one test per control,
@@ -464,8 +464,14 @@ describe('every control in Explorer, in the settings menu and the import dialog'
  */
 describe('every control in Explorer, in a window wide enough for the views toggles', () => {
   const toggles = (): HTMLButtonElement[] => [...document.querySelectorAll<HTMLButtonElement>('#views-shown button')]
+  // **THE WALK WAITS FOR THE TOGGLES TO LEAVE THE WORKSPACE MENU**: `page.viewport` resolving does not say that the
+  // window's `matchMedia` listener has moved them into the header, and a walk before it skips them in the closed menu.
   beforeAll(async () => {
     await page.viewport(1280, 896)
+    await until(
+      () => !workspaceMenu().contains(document.querySelector('#views-shown')),
+      'the views toggles to leave the workspace menu at 1280 px',
+    )
   })
   afterAll(async () => {
     for (const b of toggles()) if (b.getAttribute('aria-pressed') === 'false') b.click()

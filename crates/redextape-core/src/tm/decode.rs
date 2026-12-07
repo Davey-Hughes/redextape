@@ -97,8 +97,8 @@ pub fn decode_tape_reason(tapes: &[Tape], expected: &Value, enc: &dyn Encoding) 
 /// both come from a `.tm` FILE here, so both the heap's acyclicity (the spine loop's job) and its
 /// decoded SIZE under nested types (the budget's job) are file-supplied and unchecked before this call.
 ///
-/// `decode_tape_ty_reason`'s `.ok()` — see that function and `rxm::DecodeFailure` for why a caller
-/// (`redextape-cli::run`) might want the reason a decode failed instead of just that it did.
+/// `decode_tape_ty_reason`'s `.ok()` — see that function and `rxm::DecodeFailure` for why a caller might want the
+/// reason a decode failed instead of just that it did, as `redextape run` does through `decode_tape_ty_file_reason`.
 pub fn decode_tape_ty(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Option<Value> {
     decode_tape_ty_reason(tapes, ty, enc).ok()
 }

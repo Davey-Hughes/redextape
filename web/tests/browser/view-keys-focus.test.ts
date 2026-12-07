@@ -46,6 +46,9 @@ async function preset(name: 'explorer' | 'stage'): Promise<void> {
 
 async function start(): Promise<void> {
   await page.viewport(1280, 896)
+  // **THE TOGGLES ARE WAITED FOR IN THE HEADER**: a case before may have left the window narrow, and `page.viewport`
+  // resolving does not say that the window's `matchMedia` listener has moved them back out of the workspace menu.
+  await until(() => !togglesInMenu(), 'the toggles to come back to the header')
   if (document.querySelector('#views [role="tab"]') !== null) await preset('explorer')
   // EVERY TOGGLE BUT CLIF'S, ASM'S AND LLVM'S PRESSED, as `view-keys.test.ts`'s `start` has it.
   for (const b of document.querySelectorAll<HTMLButtonElement>('#views-shown button'))

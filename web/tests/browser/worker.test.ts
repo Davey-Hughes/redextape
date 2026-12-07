@@ -518,9 +518,9 @@ const stopped = (replies: readonly RunReply[], leg: Leg, epoch: number): boolean
   (chunks(replies, leg, epoch).at(-1)?.done ?? null) !== null
 
 /**
- * `leg`'s frames under `epoch` up to its fill's end, and how that ended: an end of the leg, or `null` at its window. **A
- * BUILD'S FILL STARTS WITH THE STEP-0 FRAME ITS `compiled` REPLY CARRIED**, its chunks recording on from step 1, and is
- * charged from it; a rewind's chunks carry their step 0 themselves.
+ * `leg`'s frames under `epoch` up to its fill's end, and how that ended: an end of the leg, or `null` at its window.
+ * **A BUILD'S FILL STARTS WITH THE STEP-0 FRAME ITS `compiled` REPLY CARRIED**, its chunks recording on from step 1,
+ * and is charged from it; a rewind's chunks carry their step 0 themselves.
  */
 const fill = (
   replies: readonly RunReply[],
@@ -570,9 +570,9 @@ describe('session-worker streams', () => {
   }, 90_000)
 
   /**
-   * **A HEAD AT A LEG'S FRONTIER BRINGS MORE FRAMES, TO THE HIGH MARK** (spec §5.3): with no lookahead past the head the
-   * leg records on until the charge past the head's chunk reaches `LOOKAHEAD_HIGH`, and pauses there. The control is a
-   * round trip before the head, which brings no frame.
+   * **A HEAD AT A LEG'S FRONTIER BRINGS MORE FRAMES, TO THE HIGH MARK** (spec §5.3): with no lookahead past the head
+   * the leg records on until the charge past the head's chunk reaches `LOOKAHEAD_HIGH`, and pauses there. The control
+   * is a round trip before the head, which brings no frame.
    */
   it('a head at a leg’s frontier brings more frames', async () => {
     const w = watch({ light: true })
@@ -775,7 +775,10 @@ describe('session-worker rewind', () => {
     }
   }, 90_000)
 
-  /** **A RUN TO A LEG'S END POSTS A `result`** (plan call P3): the rxm leg's, then the TM leg's, each where one is wanted. */
+  /**
+   * **A RUN TO A LEG'S END POSTS A `result`** (plan call P3): the rxm leg's, then the TM leg's, each where one is
+   * wanted.
+   */
   it('drops an unfinished λ count back to the rewound recording’s in the next result', async () => {
     const w = watch({ light: true })
     try {
@@ -935,8 +938,8 @@ describe('session-worker run and stop', () => {
   /**
    * **THE STOP IS READ OFF THE RECORDING**, not off a page, whose own end of following holds the step it shows whatever
    * the worker does. After the stop the leg follows the last head its run was paced by (spec §5.1), so it stops at the
-   * high mark past it: it posts no end and no `result`, and round trips that bring no frame show it settled. A head at the settled newest
-   * step then brings frames to its high mark past it, and no further.
+   * high mark past it: it posts no end and no `result`, and round trips that bring no frame show it settled. A head at
+   * the settled newest step then brings frames to its high mark past it, and no further.
    */
   it('a stop ends a TM run of EXAMPLE short of its cap', async () => {
     const w = watch({ light: true })
@@ -989,8 +992,8 @@ describe('session-worker run and stop', () => {
   }, 90_000)
 
   /**
-   * **THE RUN TAKES OVER THE FILL IN FLIGHT**: a fill on its own ends at its window short of `LONG_SRC`'s binary TM end,
-   * so an `ended` fill is one the run lifted. A round trip closes the case.
+   * **THE RUN TAKES OVER THE FILL IN FLIGHT**: a fill on its own ends at its window short of `LONG_SRC`'s binary TM
+   * end, so an `ended` fill is one the run lifted. A round trip closes the case.
    */
   it('a run during a rewind’s fill records the leg on to its end, and a result follows', async () => {
     const w = watch({ light: true })

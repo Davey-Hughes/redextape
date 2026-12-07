@@ -498,15 +498,14 @@ describe('a CLIF leg held for a listing chosen', () => {
  */
 describe("a `result` reply's rxm steps row", () => {
   const declined = { available: false, reason: 'declined', run: null }
-  const stepsRow = (compiled: { total: number; capped: boolean }, total: number): string | undefined => {
+  const stepsRow = (compiled: number, total: number): string | undefined => {
     const entry = sourceEntry()
     const stored: ProgramResult[] = []
     const { replies } = driver(entry, {
       results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
     })
     const rxm = entry.legs.rxm as LegState<RxmState>
-    rxm.total = compiled.total
-    rxm.totalCapped = compiled.capped
+    rxm.total = compiled
     const status: RxmStatus = { available: true, reason: '', run: 'Running', cap: null, total_steps: total }
     const legs = {
       lambda: { status: { ...declined, node: null }, state: null, value: null, declinedSpan: null },
@@ -520,14 +519,12 @@ describe("a `result` reply's rxm steps row", () => {
   }
 
   it('reads a count a stack, heap or frames cap stopped compile at as stopped at a cap, the recording short of it', () => {
-    expect(stepsRow({ total: 1_234, capped: false }, 1_234)).toBe('stopped after 1,234 instructions at a cap')
+    expect(stepsRow(1_234, 1_234)).toBe('stopped after 1,234 instructions at a cap')
   })
 
   it('reads the step cap compile stopped at as a cap, and a count a raised cap carried past it as so far', () => {
-    expect(stepsRow({ total: 5_000_000, capped: true }, 5_000_000)).toBe(
-      'stopped after 5,000,000 instructions at a cap',
-    )
-    expect(stepsRow({ total: 5_000_000, capped: true }, 5_100_000)).toBe('5,100,000 instructions so far')
+    expect(stepsRow(5_000_000, 5_000_000)).toBe('stopped after 5,000,000 instructions at a cap')
+    expect(stepsRow(5_000_000, 5_100_000)).toBe('5,100,000 instructions so far')
   })
 })
 
@@ -801,8 +798,8 @@ describe('a recording chunk redraws once per frame', () => {
 })
 
 /**
- * **`⏭`'S RUN IS THE PAGE'S FLAG, ENDED BY A REPLY ONLY AT THE LEG'S END** (hidden-recording plan call P1): a chunk that
- * ends the leg ends the run and its following, and a chunk posted before the page's `stop` does not set it again.
+ * **`⏭`'S RUN IS THE PAGE'S FLAG, ENDED BY A REPLY ONLY AT THE LEG'S END** (hidden-recording plan call P1): a chunk
+ * that ends the leg ends the run and its following, and a chunk posted before the page's `stop` does not set it again.
  */
 describe("a frames reply and ⏭'s run", () => {
   const tmChunk = (from: number, done: RecordEnd | null): RunReply => ({
@@ -862,8 +859,9 @@ describe("a frames reply and ⏭'s run", () => {
 })
 
 /**
- * **A CHUNK THAT MOVES A LEG'S OLDEST KEPT STEP REPORTS THE HEADS AT ONCE** (spec §5.5, call 26): the worker forgets the
- * λ checkpoints below the oldest step a head post names, and a background tab paints no frame for the draw's report.
+ * **A CHUNK THAT MOVES A LEG'S OLDEST KEPT STEP REPORTS THE HEADS AT ONCE** (spec §5.5, call 26): the worker forgets
+ * the λ checkpoints below the oldest step a head post names, and a background tab paints no frame for the draw's
+ * report.
  */
 describe("a frames reply that moves a leg's oldest step", () => {
   it('posts the heads with no draw, the λ head carrying its new oldest step', () => {
@@ -1782,7 +1780,8 @@ describe('recompile hold for clif and asm', () => {
     expect(focusCalls).toEqual([[]])
     expect(hereCalls.at(-1)?.clif).toBe(false)
 
-    // Once the replacement frames land (hold cleared, leg.gen === client.gen), focus resolves against the new LinkIndex.
+    // Once the replacement frames land (hold cleared, leg.gen === client.gen), focus resolves against the new
+    // LinkIndex.
     delete clif.clifHold
     clif.gen = gen2
     draw()

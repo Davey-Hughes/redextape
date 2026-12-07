@@ -664,7 +664,9 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
     },
   )
 
-  /** **↺ ENDS A RUN ON ITS SEEK TOO** (spec §6), where step 0 is still kept and no rewind would end it in the worker. */
+  /**
+   * **↺ ENDS A RUN ON ITS SEEK TOO** (spec §6), where step 0 is still kept and no rewind would end it in the worker.
+   */
   it('↺ during a run with step 0 kept posts a stop, ends the run and seeks to step 0', () => {
     const { port, tm, on, chunk, state } = setup(null)
     on.toNewest()
@@ -718,8 +720,8 @@ describe('▶, ⏭, ⏵, ◀ and ↺ on a leg', () => {
 })
 
 /**
- * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it waits, reading as running, to run
- * when the hold ends (`replies.test.ts` has that end), and a second press drops the wait; `▶` at its newest step,
+ * **A HELD CLIF RING IS POSTED NOTHING** (hidden-recording spec §6): `⏭` pressed on it waits, reading as running, to
+ * run when the hold ends (`replies.test.ts` has that end), and a second press drops the wait; `▶` at its newest step,
  * where `done` is `null`, owes the step and waits as `⏭` does.
  */
 describe('⏭ and ▶ on a held CLIF leg', () => {
@@ -820,7 +822,9 @@ describe('startRun', () => {
     return { client, clif, gen, runs, reports, report }
   }
 
-  /** **THE HEADS ARE REPORTED WITH THE RUN** (spec §5.7): the worker paces the run to the head now on the newest frame. */
+  /**
+   * **THE HEADS ARE REPORTED WITH THE RUN** (spec §5.7): the worker paces the run to the head now on the newest frame.
+   */
   it('runs the leg to `to`: `running` set, the ring following, the `run` posted, and the heads reported', () => {
     const { client, clif, gen, runs, reports, report } = setup()
     expect(startRun(clif, 'clif', client, 7, report)).toBe(true)
@@ -857,7 +861,9 @@ describe('startRun', () => {
 })
 
 describe('freshLeg', () => {
-  /** The ring's budget is `bytes`: three 6-byte frames under 10 keep the newest two, which a larger budget would not. */
+  /**
+   * The ring's budget is `bytes`: three 6-byte frames under 10 keep the newest two, which a larger budget would not.
+   */
   it('builds each leg empty, unplayed, unshown, at epoch and generation 0, with a copy of the status given', () => {
     const status = { available: false, reason: 'building…' }
     for (const leg of LEGS) {
@@ -944,8 +950,8 @@ describe('rewindLeg', () => {
 })
 
 /**
- * **A LEG'S RUN LENGTH IS ITS COMPILE'S**: a rewind, which records the same run again, and a clif hold keep it, and only
- * a compile's reset clears it, before the `compiled` arm sets the new one.
+ * **A LEG'S RUN LENGTH IS ITS COMPILE'S**: a rewind, which records the same run again, and a clif hold keep it, and
+ * only a compile's reset clears it, before the `compiled` arm sets the new one.
  */
 describe("a leg's `total` and `totalCapped`", () => {
   const known = <T>(): LegState<T> => {
@@ -1001,7 +1007,9 @@ describe('holdClifLeg', () => {
     return { client, clif, line, answered }
   }
 
-  /** As the `clif` request does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it. */
+  /**
+   * As the `clif` request does in the worker, the hold ends `⏭`'s run, and the run of the new recording waits on it.
+   */
   it('ends a run and its following, and keeps a ⏭ waiting on the hold it replaces', () => {
     const { client, clif, answered } = setup()
     clif.gen = answered()
