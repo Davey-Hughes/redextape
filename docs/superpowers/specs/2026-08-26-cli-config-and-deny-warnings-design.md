@@ -110,6 +110,16 @@ keeps `Emit` a plain struct with no `Option` whose `None` means something differ
 its first instance. The `emit.field-width` range is core's own `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`
 read from the constants rather than written out, so it cannot drift from them.
 
+**AMENDED 2026-12-05: the pinned range is `1..=64`.** Davey said yes to the CLI taking widths 1, 2
+and 3, as the app's width box does. `emit.field-width`, and `--field-width` with it, now check core's
+`PINNED_FIELD_WIDTHS` (`1..=MAX_FIELD_WIDTH`) in place of the range above, so the `4..=64` in this
+section and in the file shown above it reads `1..=64`. That is the range the `.tm` header reader
+takes, and, since the TM width design's decision 31 (`2026-11-16-tm-width-design.md`) named it, the
+app's width box. It reaches below `MIN_FIELD_WIDTH` because a pin too narrow for a
+program's numbers halts the machine in `overflow`, which `emit` refuses at exit 2 naming the pin; it
+never computes a wrong value. `0` still means auto-fit, and auto-fit still starts at
+`MIN_FIELD_WIDTH`. Bounds are still refused, never clamped.
+
 **`fmt.width` is a budget, not a bound, and the file's own documentation must say so.** §1.6's three
 constructs already overrun 120 and are asserted to. A narrower configured width makes all three bite
 more often, and the third — indentation at 4 columns per level — bites at ten levels deep with
@@ -258,6 +268,15 @@ pinned refusal names the width that was tried and the setting — flag or config
 width from a caller removed that bound. `--field-width` is range-checked in `main` for the same
 reason, at the same `0 | MIN..=MAX` the config key already used — a flag that overrides a validated
 key has to be validated too, or it writes a `.tm` whose own reader refuses the header it carries.
+
+**AMENDED 2026-12-05: both ranges in the paragraph above, and the reason it gives for the flag's
+check, are out of date.** `run_tm_described_at`
+has checked `PINNED_FIELD_WIDTHS` (`1..=MAX_FIELD_WIDTH`), not `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`,
+since the TM width design's decision 31, and `--field-width` and `emit.field-width` now check that
+same range (§3's amendment of this date). The flag's check does not stand between a bad width and a
+written file: without it, `emit`'s pinned path hands the width to `run_tm_described_at`, which
+refuses it as `TooLarge`, a message that blames the state ceiling and names neither the flag nor the
+range. What the check buys is a refusal that names both, before any input is read.
 
 **Skipping the search needs a new core entry point, because nothing exported can express it.**
 `attempt` and `lower_and_size` are private, so the CLI cannot build a machine at a chosen width and

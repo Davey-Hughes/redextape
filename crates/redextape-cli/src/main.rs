@@ -108,18 +108,17 @@ fn main() -> ExitCode {
         }
         cli::Command::Emit { path, lang, encoding, field_width, reduce, out: dest } => {
             // **THE FLAG IS RANGE-CHECKED HERE, BECAUSE THE CONFIG KEY IT OVERRIDES ALREADY IS.**
-            // `config::validate` refuses `emit.field-width` outside `0 | MIN..=MAX` at exit 2. Without
-            // this check, `--field-width 65` would write a `.tm` carrying `width 65`, at exit 0, which
-            // this tool's own reader then refuses — and a width past what a `usize` can allocate a
-            // bank for would panic inside the encoding. Both bounds are read from core's constants rather
-            // than written out, for the reason `validate` gives: a copy drifts the first time either
-            // constant moves.
+            // `config::validate` refuses `emit.field-width` outside `0 | PINNED_FIELD_WIDTHS` at exit 2.
+            // Without this check core's pinned entry point still refuses such a width, but as `TooLarge`,
+            // whose message blames the state ceiling and names neither the flag nor the range. The range
+            // is the one the `.tm` reader takes, read from core rather than written out, for the reason
+            // `validate` gives: a copy drifts the first time the constant moves.
             //
             // BEFORE the `--lang tm` guard rather than after, and that ordering is a choice: a width
             // outside the range is never valid on any target, so it is refused wherever it is typed.
             // The guard still tests flag PRESENCE only, so a config-set width cannot reach here at
             // all — design §7 is about the guard, not about this check.
-            let (lo, hi) = (redextape_core::tm::MIN_FIELD_WIDTH, redextape_core::tm::MAX_FIELD_WIDTH);
+            let (lo, hi) = redextape_core::tm::PINNED_FIELD_WIDTHS.into_inner();
             if let Some(w) = field_width
                 && w != 0
                 && !(lo..=hi).contains(&w)

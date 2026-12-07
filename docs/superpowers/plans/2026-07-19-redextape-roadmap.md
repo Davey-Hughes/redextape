@@ -51180,3 +51180,134 @@ a log named `<…>.log` is the output of the command in the list above, kept out
 | 1 of 62 | the `rebind` sabotage at `6d782dd` | its log's `Tests` line and its `FAIL` line |
 | each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` line and its `FAIL` lines |
 | v26.13.1 | Node | `node --version` |
+
+#### THE CLI'S `--field-width` AND `emit.field-width` PIN A TM FIELD WIDTH FROM 1 TO 64, THE RANGE THE APP'S WIDTH BOX AND THE `.tm` READER TAKE, SO `emit` WRITES THE NARROW FILES `run` ALREADY READ (2026-12-05 UTC, branch `cli-field-width-floor` on `main` at `ca88ec1`; `ca88ec1..5e094df`, 10 commits by `git rev-list --count`, among them `3a60101`, this entry's first writing, and `70db5be` and `eb6fde2`, its updates; plus this update of it, the commit after `5e094df`)
+
+This closes one item of `#### TM FIELD WIDTH`'s *What this did not close*: "The CLI pins 4 to 64 only:
+`--field-width` and `emit.field-width` still check `MIN_FIELD_WIDTH`, the CLI being a non-goal of this lane, where the
+app pins down to 1 (D31)." On `ca88ec1` both checks read `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`, 4 to 64, so the CLI
+refused a pin of 1, 2 or 3, while the `.tm` header reader `run` uses already took any width from 1 to 64.
+`MIN_FIELD_WIDTH` stays 4, and with it auto-fit's ladder and the overflow refusal's "auto-fit starts at 4 cells". The
+CLI config design and the TM width design keep their old sentences and gain dated amendments.
+
+##### THE CHANGE
+
+- **Both checks read core's `PINNED_FIELD_WIDTHS`, `1..=MAX_FIELD_WIDTH`.** `main.rs`'s check of `--field-width` and
+  `config::validate`'s of `emit.field-width` read it in place of `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`. It is the range
+  core's pinned entry points, `run_tm_described_at` and `run_tm_described_program_at`, and the `.tm` header reader
+  check, and wasm's `FIELD_WIDTHS`, which the app's width box reads through `fieldWidths()`, is it. A width outside it
+  is still refused at exit 2, and the message says `1..=64`. `0` is still the auto-fit sentinel.
+- **A narrow pin that does not fit is the pinned overflow refusal**, as at any width: exit 2, no file written, and a
+  message naming the width and the setting that chose it, "does not fit a 3-cell tape field, which is where
+  `--field-width 3` pinned it", or "does not fit a 2-cell tape field, which is where the config file's
+  `emit.field-width = 2` pinned it".
+- **The flag's check stays, for its message.** Without it, core's pinned entry point still refuses a width outside the
+  range, with no file written, but as `TooLarge`: "this program lowers to more than 1000000 TM states", which names
+  neither the flag nor the range. The check names both, before the input is read. The comment over the check, its
+  test's doc and the CLI README's paragraph on it give that as its reason.
+- **What says the range:** the flag's doc, so `emit --help`, and the CLI README's sample config say `1..=64`. The CLI
+  config design gains a dated amendment in §3, on the key's range, and one in §7, on the pinned path's two ranges; the
+  TM width design gains one on decision 31's CLI bullet and one in its non-goals.
+
+##### THE TESTS
+
+- **`config.rs`'s unit tests:** `a_field_width_between_zero_and_the_floor_is_refused` is replaced by
+  `a_field_width_below_the_search_floor_is_a_pin`, which parses 1, 2 and 3;
+  `the_field_width_bounds_themselves_are_accepted` takes 1 as the lower bound; and
+  `a_field_width_above_max_field_width_is_refused` also holds its message to the key's name and to `1..=64`.
+- **`tests/config_cli.rs`:** the refused-flag loop drops `3` and asserts `1..=64`.
+  `a_field_width_below_the_search_floor_emits_a_file_that_reads_back` emits `0` under unary at width 1 and `1 + 2` under
+  binary at widths 2 and 3, each set by the flags, and `0` under unary at width 1 set by `emit.encoding` and
+  `emit.field-width` with no flag; each header carries `width N`, and `redextape run` on the file prints `0`, `3`, `3`
+  and `0`.
+  `a_narrow_pin_that_does_not_fit_is_the_overflow_refusal_and_writes_nothing` refuses `40 + 2` at `--field-width 3` and
+  at `emit.field-width = 2` with the overflow message naming the width and the setting, not the range message, and
+  leaves no file.
+- **`tests/cmd/emit_help.stdout`:** the flag's line.
+
+A probe from the CLI at `4c9f330`, not made a test: the eight `web/src/examples/*.rxt` and `[0]`, `[0, 0]` and `true`,
+each emitted at widths 1, 2 and 3 under both encodings, 66 emits. 15 wrote a file that `redextape run` reads back as the
+value `run` gives on the source, and the other 51 were the pinned overflow refusal at exit 2 with no file.
+
+##### THE SABOTAGES
+
+Six, the first five at `4c9f330` and the last at `5e094df`: the file copied, broken as the row says,
+`cargo nextest run -p redextape-cli --no-fail-fast` run, the file restored from the copy and `cmp` found equal. Every
+one failed a test; the clean run passes 205 at both commits.
+
+| Sabotage | File | Failed |
+|---|---|---|
+| `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH` back in the flag's check | `main.rs` | 3: `config_cli`'s refused-flag loop, narrow emits and narrow overflow |
+| the same back in `config::validate` | `config.rs` | 4: the three unit tests above and the narrow overflow |
+| the flag's check never refusing | `main.rs` | 1: the refused-flag loop. `--field-width 65`, `18446744073709551615`, and `65` with `--reduce fold` each exit 2 with core's `TooLarge` message and no file |
+| the pinned width passed to core as `n.max(MIN_FIELD_WIDTH)` | `emit.rs` | 1: the narrow emits, at "the header must carry the pin" |
+| `4..=64` back in the flag's doc | `cli.rs` | 1: the help golden, `cli_transcripts` |
+| the key's pin alone passed to core as `n.max(MIN_FIELD_WIDTH)`, the flag's as it is | `emit.rs` | 1: the narrow emits' key case, at "the header must carry the pin" |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`emit --reduce` at a narrow pin has no test.** At `4c9f330`, at width 1 under both encodings, `0` through `fold`,
+  `single-tape`, `two-symbol` and all three wrote a file `redextape run` reads back as `0`, and `1 + 2` gave the 1-cell
+  pinned overflow refusal at exit 2 each way.
+- **`tm_header_proptest` draws a header's width from `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`**, where the reader takes
+  `PINNED_FIELD_WIDTHS`, so no generated header names 1 to 3. The test is core's, and this branch changes no file
+  under `crates/redextape-core`.
+- **The CLI's tests make four narrow emits**, not one per example. Core's
+  `every_example_pinned_below_the_search_gives_its_answer_or_overflows` runs every example at 1 to 3 through
+  `run_tm_described_program_at`, which `run_tm_described_at`, the CLI's pinned path, calls after its range check.
+- **Not run on this machine:** Firefox; the web job's `pnpm run test:coverage`, in whose place the node and Chromium
+  tiers ran; `rust-scoped`, which runs on a draft PR; the Docker image's build.
+
+##### VERIFICATION
+
+Run on this machine, Linux with rustc 1.100.1 and Node v26.13.1, from the root, `pnpm` commands from `web/`.
+
+At `5e094df`:
+
+- `cargo nextest run -p redextape-cli --no-fail-fast`: exit 0, 205 passed and 2 skipped.
+- The last sabotage above, with the CLI's debug build.
+- CI's `linear-history` scans, each `--self-test` then alone, exit 0, with this update in the tree: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm` and `check-lua`; `node --test scripts/forge-commit-message.test.mjs`; and `check-comments.mjs`,
+  its self-test, then against `ca88ec1`: 22 areas within their budget, and no history and no grown block in 4 changed
+  files.
+- CI's `detect` job: `scripts/ci-docs-only.sh --self-test`, and `scripts/ci-docs-only.sh ca88ec1 5e094df` printing
+  `false`; exit 0 each.
+
+At `4c9f330`:
+
+- `cargo nextest run -p redextape-cli --no-fail-fast`: exit 0, 205 passed and 2 skipped.
+- The probes and the first five sabotages above, with the CLI's debug build.
+
+At `3a60101`. The commits after it, up to `5e094df`, change only the CLI config design's §7 amendment, `config_cli.rs`
+and this entry.
+
+- `scripts/check-all.sh --no-browser`: exit 0, its LLVM legs against the LLVM at `/usr`. CI runs it as two jobs,
+  `--no-llvm --no-browser` and `--llvm-only`.
+- `scripts/check-all.sh --browser-only`: exit 0, the wasm tier in headless Chrome.
+- `scripts/check-slow.sh`: exit 0, "slow tier green".
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, CI's Rust coverage step:
+  exit 0, 95.72% of lines covered against the floor of 90.
+- The web job's licence scans, each `--self-test` then alone; `pnpm exec biome ci --error-on-warnings`; `pnpm run
+  typecheck`; `pnpm exec vitest run --project node`; `pnpm run build:app`: exit 0 each. The Chromium tier,
+  `VITEST_MAX_WORKERS=10 pnpm exec vitest run --project browser --project browser-scrollbars --project browser-timing`:
+  exit 0 on its second whole run; each file its first run failed passed alone. The branch changes no file under `web/`
+  and no crate the wasm packages build.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `5e094df`, or on the log of the run a
+row names; a log named `<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 10, 0 merges; `ca88ec1` (#241) | the commits in `ca88ec1..5e094df`; `main`, the base | `git rev-list --count ca88ec1..5e094df`, and with `--merges`; `git log -1 --format='%h %s' ca88ec1` |
+| the CLI config design, `config_cli.rs`, this entry | what the commits after `3a60101`, up to `5e094df`, change | `git diff --stat 3a60101..5e094df` |
+| 4, 64, `1..=MAX_FIELD_WIDTH` | `MIN_FIELD_WIDTH`, `MAX_FIELD_WIDTH`, `PINNED_FIELD_WIDTHS` | `grep -nE 'pub const (MIN_FIELD_WIDTH\|MAX_FIELD_WIDTH\|PINNED_FIELD_WIDTHS)' crates/redextape-core/src/tm/build.rs` |
+| 3-cell, 2-cell; 1000000 | the overflow messages for `40 + 2`; core's `TooLarge` message | `redextape --no-config emit <40 + 2> --lang tm --field-width 3 -o <f>`; `redextape emit <40 + 2> --lang tm -o <f>` with the input and a `redextape.toml` holding `[emit] field-width = 2` in the working directory; the third sabotage's build on `--field-width 65` |
+| 66; 15; 51 | the probe's emits; those read back equal; the overflow refusals | `grep -c ' w='`, `grep -c ' SAME '` and `grep -c ' overflow nofile'` on the probe's log, a script outside the tree |
+| eight | the examples | `ls web/src/examples/*.rxt \| wc -l` |
+| 205, 2 | the CLI's tests passed and skipped, clean, at `4c9f330` and at `5e094df` | `grep -aF 'Summary [' <…>.log` |
+| 3, 4, 1, 1, 1, 1 | each sabotage's failed tests, of 205 | `grep -aE 'Summary \[\|^ +FAIL ' <…>.log` for each |
+| four | the CLI's narrow emits | the tuples in `a_field_width_below_the_search_floor_emits_a_file_that_reads_back` |
+| 22, 4 | `check-comments.mjs`'s areas and the files it judges since `ca88ec1` | `node scripts/check-comments.mjs --base ca88ec1` |
+| 95.72%; 90 | `cargo llvm-cov`'s `TOTAL` row's line cover at `3a60101`; CI's floor | `grep -a '^TOTAL' <…>.log`; `grep -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
+| 1.100.1; v26.13.1 | rustc; Node | `rustc --version`; `node --version` |

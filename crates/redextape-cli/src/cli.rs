@@ -82,7 +82,7 @@ pub enum Command {
         #[arg(long, value_enum)]
         encoding: Option<crate::emit::EncodingArg>,
         /// TM tape field width in cells, overriding `emit.field-width` in `redextape.toml`. The same
-        /// values that key accepts: 4..=64 to pin a width, or 0 to auto-fit — which is also what
+        /// values that key accepts: 1..=64 to pin a width, or 0 to auto-fit — which is also what
         /// omitting the flag means, a search that starts narrow and widens until the values fit.
         /// Anything else exits 2. `--lang tm` only: passing it with any other target is an error
         /// rather than a silent no-op.

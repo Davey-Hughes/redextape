@@ -84,7 +84,7 @@ flag, so precedence is the same everywhere: **flag > config file > built-in defa
 
     [emit]
     encoding = "unary"        # unary | binary; applies to --lang tm only
-    field-width = 0           # 0 = auto-fit (the default); otherwise 4..=64
+    field-width = 0           # 0 = auto-fit (the default); otherwise 1..=64
 
 `--deny-warnings` / `--no-deny-warnings` on `lint`, `--width` on `fmt`, and `--encoding` and
 `--field-width` on `emit` each override the matching key for one invocation. `emit`'s two keys
@@ -137,12 +137,12 @@ the person who typed it, and refusing it would protect nobody who was not alread
 mistake. `--width 0`, `--width 1` and `--width 18446744073709551615` all exit `0` and print
 degenerate but valid output — every construct over budget, or none of them.
 
-**`--field-width` is range-checked, at the same `0` or `4..=64` its config key uses and the same
-exit `2`, and the difference is what a bad value would leave behind.** A bad `--width` prints ugly
-output once and the invocation is over. A bad `--field-width` would write a *file*: a `.tm` whose
-header says `width 65` is one this tool's own reader refuses, so the mistake would outlive the
-command as an artifact on disk that nothing downstream can open, long after the person who typed it
-has stopped looking. The check runs before any input is read, and no file is written.
+**`--field-width` is range-checked, at the same `0` or `1..=64` its config key uses and the same
+exit `2`, and the difference is what a bad value would be told.** A bad `--width` prints degenerate
+output once, and what it did is plain to see. Without the check a bad `--field-width` would still be
+refused, with no file written, but by core's own range check, as a program too large for the state
+ceiling: a message that names neither the flag nor the range, and sends the person who typed it to
+look at their program. The check runs before any input is read and names both.
 
 ## `run` — one verb, three input kinds
 

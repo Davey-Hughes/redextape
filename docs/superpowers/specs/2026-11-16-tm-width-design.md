@@ -443,6 +443,9 @@ Davey's, from three controls shown to him; three calls on it are the controller'
       ladder and the headerless machine are unchanged (decision 4).
     - **The CLI keeps 4 to 64** for `--field-width` and `emit.field-width`: the CLI is a non-goal of this lane, and
       its checks read `MIN_FIELD_WIDTH`. Widening them is a change to each check and its refusal test, left open.
+      *Amended 2026-12-05: Davey said yes to the CLI taking 1, 2 and 3 as the box does. Both checks now read
+      `PINNED_FIELD_WIDTHS`, so the CLI, the app and the `.tm` reader share one range, and `MIN_FIELD_WIDTH`, auto's
+      ladder and the remedy's "auto-fit starts at 4 cells" are unchanged.*
     - **↓ past the floor is auto, and that auto is the rung below 1 until it applies**: ↓ there keeps auto and ↑ goes
       back to 1. Left to the empty box's rule, a step would start from `fitted`, still the pinned width the program
       runs at, and ↓↓↓ from 2 would go 1, auto, 1. Once auto applies, ↑/↓ step from the width auto fitted (decision
@@ -561,7 +564,8 @@ part is decision 12's pinned half.
 
 - A width of 0, or an entry that is not a listed width (decision 29 puts it back).
 - Any change to auto: its ladder, its retry rule, its decline.
-- The CLI (`emit --field-width` already pins, at 4 to 64; decision 31).
+- The CLI (`emit --field-width` already pins, at 4 to 64; decision 31). *Amended 2026-12-05: it pins at 1 to 64
+  now, outside this lane; see decision 31's CLI bullet.*
 - Showing the fitted width inside the box's `auto`; the status line under the bar says it.
 
 ## Left to the builder

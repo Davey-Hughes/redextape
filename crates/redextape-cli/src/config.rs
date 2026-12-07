@@ -163,11 +163,11 @@ fn validate(config: &Config, path: &Path) -> Result<(), Error> {
         )));
     }
 
-    // 0 is the auto-fit sentinel and is always legal. Any other value is a pinned width and must be
-    // one the encodings can actually build, so the bound is read from core's own constants rather
-    // than written out here — a copy would drift the first time either constant moved.
+    // 0 is the auto-fit sentinel and is always legal. Any other value is a pinned width and must be one
+    // the `.tm` reader takes back, so the range is core's own `PINNED_FIELD_WIDTHS` rather than written
+    // out here — a copy would drift the first time the constant moved.
     let fw = config.emit.field_width;
-    let (lo, hi) = (redextape_core::tm::MIN_FIELD_WIDTH, redextape_core::tm::MAX_FIELD_WIDTH);
+    let (lo, hi) = redextape_core::tm::PINNED_FIELD_WIDTHS.into_inner();
     if fw != 0 && !(lo..=hi).contains(&fw) {
         return Err(invalid(format!("`emit.field-width` must be 0 (auto-fit) or in {lo}..={hi}, got {fw}")));
     }
@@ -337,22 +337,24 @@ mod tests {
     }
 
     #[test]
-    fn a_field_width_between_zero_and_the_floor_is_refused() {
-        // 2 is the interesting value: non-zero, so not the sentinel, and below MIN_FIELD_WIDTH's 4.
-        let err = parse("[emit]\nfield-width = 2\n", p()).unwrap_err();
-        assert!(matches!(err, Error::Invalid { .. }), "got {err:?}");
-        assert!(err.to_string().contains("emit.field-width"), "must name the key: {err}");
+    fn a_field_width_below_the_search_floor_is_a_pin() {
+        // Below MIN_FIELD_WIDTH's 4, where auto-fit never goes, yet inside what the `.tm` reader takes.
+        for w in 1..=3 {
+            assert_eq!(parse(&format!("[emit]\nfield-width = {w}\n"), p()).unwrap().emit.field_width, w);
+        }
     }
 
     #[test]
     fn a_field_width_above_max_field_width_is_refused() {
         let err = parse("[emit]\nfield-width = 65\n", p()).unwrap_err();
         assert!(matches!(err, Error::Invalid { .. }), "got {err:?}");
+        assert!(err.to_string().contains("emit.field-width"), "must name the key: {err}");
+        assert!(err.to_string().contains("1..=64"), "and the range it broke: {err}");
     }
 
     #[test]
     fn the_field_width_bounds_themselves_are_accepted() {
-        assert_eq!(parse("[emit]\nfield-width = 4\n", p()).unwrap().emit.field_width, 4);
+        assert_eq!(parse("[emit]\nfield-width = 1\n", p()).unwrap().emit.field_width, 1);
         assert_eq!(parse("[emit]\nfield-width = 64\n", p()).unwrap().emit.field_width, 64);
     }
 

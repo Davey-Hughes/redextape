@@ -308,20 +308,18 @@ fn a_configured_field_width_reaches_the_emitted_header_and_the_flag_beats_it() {
 }
 
 /// **THE FLAG THAT OVERRIDES A VALIDATED KEY IS VALIDATED TOO.** `config::validate` refuses
-/// `emit.field-width` outside `0` or `4..=64` at exit 2, and so does `--field-width`: unchecked, `65`
-/// would write a `.tm` carrying `width 65` at exit 0 — a header this tool's own `parse_tm_full` then
-/// refuses, so the mistake would outlive the invocation as a file on disk — and `usize::MAX` would
-/// reach `Unary::init_reg` and abort the process on a capacity overflow.
+/// `emit.field-width` outside `0` or `1..=64` at exit 2, and so does `--field-width`, naming the flag
+/// and the range: unchecked, core's pinned entry point would refuse `65` and `usize::MAX` as
+/// `TooLarge`, whose message blames the state ceiling instead.
 ///
 /// **`-o` IS PASSED ON EVERY REFUSED CASE ON PURPOSE.** Exit 2 alone does not say the artifact was
-/// not written, and "writes a file its own reader refuses" is what exit codes cannot see; asserting
-/// the destination does not exist is what pins it.
+/// not written; asserting the destination does not exist is what pins it.
 #[test]
 fn an_out_of_range_field_width_flag_is_refused_and_writes_nothing() {
     let root = tree("emit-fw-range", "");
     std::fs::write(root.join("p.rxt"), "1 + 2\n").unwrap();
-    // Below the floor, above the ceiling, and `usize::MAX`.
-    for bad in ["3", "65", "18446744073709551615"] {
+    // Above the ceiling, and `usize::MAX`: below 1 there is only 0, the auto-fit sentinel.
+    for bad in ["65", "18446744073709551615"] {
         let dest = root.join(format!("p-{bad}.tm"));
         let out = Command::cargo_bin("redextape")
             .unwrap()
@@ -333,12 +331,12 @@ fn an_out_of_range_field_width_flag_is_refused_and_writes_nothing() {
         assert_eq!(out.status.code(), Some(2), "`--field-width {bad}` must exit 2, never 0 and never 101");
         let text = String::from_utf8(out.stderr).unwrap();
         assert!(text.contains("--field-width"), "the message must name the flag: {text}");
-        assert!(text.contains("4..=64"), "and the bounds it broke: {text}");
+        assert!(text.contains("1..=64"), "and the bounds it broke: {text}");
         assert!(text.contains(bad), "and the value it got: {text}");
         assert!(!dest.exists(), "`--field-width {bad}` must leave no file behind");
     }
-    // The sentinel and both bounds still work, and the file each writes still reads back — the
-    // property `65` would break. A guard that refused these would pass the loop above and be useless.
+    // The sentinel, auto's first rung and the ceiling still work, and each file reads back; the narrow
+    // test below holds the floor, 1, which `1 + 2` overflows. A guard refusing these would be useless.
     for good in ["0", "4", "64"] {
         let dest = root.join(format!("ok-{good}.tm"));
         let out = Command::cargo_bin("redextape")
@@ -362,6 +360,82 @@ fn an_out_of_range_field_width_flag_is_refused_and_writes_nothing() {
             String::from_utf8_lossy(&back.stderr)
         );
         assert_eq!(String::from_utf8(back.stdout).unwrap().trim(), "3");
+    }
+}
+
+/// **A PIN BELOW THE SEARCH'S FLOOR IS A WIDTH LIKE ANY OTHER.** 1 to 3 are under `MIN_FIELD_WIDTH`,
+/// where auto-fit never goes, and inside what the `.tm` reader takes, so each file must carry its
+/// width and read back to the program's value. Each program is one that fits its field there. The
+/// last case sets the encoding and the width in the config file and passes no flag: the key's pin
+/// travels to core as `Width::Config`, not the flag's `Width::Flag`, so a clamp on the key's path
+/// alone would otherwise pass.
+#[test]
+fn a_field_width_below_the_search_floor_emits_a_file_that_reads_back() {
+    for (config, src, encoding, width, value) in [
+        ("", "0", "unary", "1", "0"),
+        ("", "1 + 2", "binary", "2", "3"),
+        ("", "1 + 2", "binary", "3", "3"),
+        ("[emit]\nencoding = \"unary\"\nfield-width = 1\n", "0", "unary", "1", "0"),
+    ] {
+        let from_key = !config.is_empty();
+        let setting = if from_key {
+            format!("`emit.encoding = \"{encoding}\"` and `emit.field-width = {width}`")
+        } else {
+            format!("`--encoding {encoding} --field-width {width}`")
+        };
+        let root =
+            tree(&format!("emit-fw-narrow-{encoding}-{width}-{}", if from_key { "key" } else { "flag" }), config);
+        std::fs::write(root.join("p.rxt"), format!("{src}\n")).unwrap();
+        let dest = root.join("p.tm");
+        let mut cmd = Command::cargo_bin("redextape").unwrap();
+        cmd.current_dir(&root).args(["emit", "p.rxt", "--lang", "tm"]);
+        if !from_key {
+            cmd.args(["--encoding", encoding, "--field-width", width]);
+        }
+        let out = cmd.arg("-o").arg(&dest).output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "`{src}` at {setting} must emit; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let file = std::fs::read_to_string(&dest).unwrap();
+        assert!(file.contains(&format!("\nwidth {width}\n")), "the header must carry the pin {setting}:\n{file}");
+        let back = Command::cargo_bin("redextape").unwrap().current_dir(&root).arg("run").arg(&dest).output().unwrap();
+        assert_eq!(
+            back.status.code(),
+            Some(0),
+            "`{src}` written at width {width} must read back; stderr: {}",
+            String::from_utf8_lossy(&back.stderr)
+        );
+        assert_eq!(String::from_utf8(back.stdout).unwrap().trim(), value);
+    }
+}
+
+/// **A NARROW PIN THAT DOES NOT FIT REACHES THE OVERFLOW ARM, FROM EITHER SETTING.** `40 + 2` fits no
+/// field of 1 to 3 cells in either encoding. The refusal must be the pinned overflow, naming the width
+/// and the setting that chose it, not `TooLarge`, which `run_tm_described_at` also answers for a width
+/// outside its range and which `a_pinned_field_width_can_refuse_what_auto_fit_accepts` guards against.
+#[test]
+fn a_narrow_pin_that_does_not_fit_is_the_overflow_refusal_and_writes_nothing() {
+    for (config, flag, width, setting) in
+        [("", Some("3"), "3", "`--field-width 3`"), ("[emit]\nfield-width = 2\n", None, "2", "`emit.field-width = 2`")]
+    {
+        let root = tree(&format!("emit-fw-narrow-overflow-{width}"), config);
+        std::fs::write(root.join("p.rxt"), "40 + 2\n").unwrap();
+        let dest = root.join("p.tm");
+        let mut cmd = Command::cargo_bin("redextape").unwrap();
+        cmd.current_dir(&root).args(["emit", "p.rxt", "--lang", "tm"]);
+        if let Some(flag) = flag {
+            cmd.args(["--field-width", flag]);
+        }
+        let out = cmd.arg("-o").arg(&dest).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{setting} on `40 + 2` must exit 2");
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert!(text.contains(&format!("does not fit a {width}-cell tape field")), "the overflow, at {width}: {text}");
+        assert!(text.contains(&format!("{setting} pinned it")), "naming the setting: {text}");
+        assert!(!text.contains("must be 0 (auto-fit)"), "a narrow pin is not a bad width: {text}");
+        assert!(!dest.exists(), "{setting} must leave no file behind");
     }
 }
 
