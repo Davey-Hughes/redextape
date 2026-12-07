@@ -130,8 +130,8 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, Vec<Diagnost
 ///
 /// **FOR THE COUNTS THE APP WRITES INTO A MESSAGE A PANE SHOWS**, beside lines the pane composes itself with
 /// `web/src/format.ts`'s `n`, which groups the same way; a raw `11571215` next to `241,666 steps` reads as a
-/// different kind of number. It lives in the core so a reason the core composes, such as the λ lowering's, groups
-/// its counts as the wasm layer's do; `redextape-wire` re-exports it.
+/// different kind of number. It lives in the core so a count the core writes into a reason, such as the λ lowering's
+/// ceiling, is grouped as that `n` groups.
 #[must_use]
 pub fn grouped(n: u64) -> String {
     let digits = n.to_string();

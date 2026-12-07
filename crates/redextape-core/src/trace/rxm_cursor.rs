@@ -345,11 +345,6 @@ impl<P: Borrow<Program>> RxmCursor<P> {
         RxmCursor { prog, vm: Vm::default(), caps, status }
     }
 
-    /// The program being stepped.
-    pub fn program(&self) -> &Program {
-        self.prog.borrow()
-    }
-
     /// The instruction about to run — or, once the run has ended, the one that halted, faulted or was
     /// capped. The two faults no instruction raised leave it elsewhere, as `RxmStatus::Faulted` says: a
     /// fetch past the end of `code` leaves the index it tried, and the `MAX_REGISTERS` guard leaves 0.

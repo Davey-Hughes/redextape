@@ -397,8 +397,8 @@ fn a_lambda_frame_puts_its_spans_on_the_wire_as_one_byte_string() {
 /// TM leg a frame a step. The Rust type keeps a cell a `Symbol`; only what serde writes is one string.
 ///
 /// A SYMBOL OUTSIDE THE BASIC PLANE, ON PURPOSE: `𝟙` is one `char` and two UTF-16 units, so a reader that indexed the
-/// string by unit would find two cells where the tape has one. The text form accepts it (`symbol_representable`), so a
-/// copy's machine can write it.
+/// string by unit would find two cells where the tape has one. The text form accepts it (`symbol_representable`), and a
+/// frame must carry any symbol a machine can hold.
 #[cfg(feature = "serde")]
 #[test]
 fn a_tm_frame_puts_each_tapes_window_on_the_wire_as_one_string() {

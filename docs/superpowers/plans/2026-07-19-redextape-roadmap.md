@@ -51515,3 +51515,132 @@ one failure, a timeout in `step-to-end.test.ts`'s TM case, passed when that file
 | 29 | the commit-message test's tests passed | `node --test scripts/forge-commit-message.test.mjs \| grep '^ℹ pass'` |
 | 0 | merge commits on the branch | `git rev-list --merges --count $B..$H` |
 | 1.100.1; 0.9.152; 26.13.1; 23.1.5 | rustc; cargo-nextest; Node; LLVM | `rustc --version; cargo nextest --version; node --version; llvm-config --version` |
+
+#### CORE'S `RxmCursor::program`, WHICH NOTHING HAD CALLED SINCE #243, IS GONE; `grouped`'S DOC NO LONGER SAYS THE WASM LAYER OR THE WIRE USES IT; A COMMENT IN `crates/` ABOUT THE REMOVED COPIES IS RE-SAID; AND CORE FUNCTIONS THAT TWO SCANS FIND ONLY TESTS OR EXAMPLES CALLING ARE LISTED (2026-12-05 UTC, branch `core-dead-pub-sweep` on `main` at `ca88ec1`; `ca88ec1..ebb2357`, 6 commits by `git rev-list --count`, one of which, `8547bc3`, wrote this entry first; the commits after `ebb2357` change only this entry)
+
+Two items of #243's *What this did not close*: "Core's public functions that lost their last caller outside tests,
+other than `ty::is_decodable`, were not listed", and, of its comment sweep, "A comment that speaks of a copy and names
+nothing removed is outside it". This branch takes the first, and the second's `crates/` half. At `ca88ec1`,
+`rg -t rust '\.program\(\)|RxmCursor::program' crates` matched nothing; `grouped`'s doc said it groups "as the wasm
+layer's do; `redextape-wire` re-exports it", where #243 had taken out both; and `rg -n '\b(copy|copies)\b' crates -g
+'*.rs'` gave 273 lines in 10 crates, 228 of them in core.
+
+##### THE CHANGE
+
+- **`RxmCursor::program` is removed.** At `4212c68`, #243's parent, its one caller, tests included, was wasm's
+  `rxm_text_within`, behind the `rxmText` export #243 removed. No caller changes.
+- **`grouped`'s doc** keeps the reason it lives in core, now said as "a count the core writes into a reason, such as
+  the λ lowering's ceiling, is grouped as that `n` groups", and no longer names the wasm layer or the wire. It stays
+  `pub`; its one caller outside its unit test is that ceiling, in `lambda/lower.rs`'s message refusing a literal
+  above it.
+- **A comment re-said.** The doc of core's test `a_tm_frame_puts_each_tapes_window_on_the_wire_as_one_string` said
+  the text form accepts its symbol outside the basic plane, "so a copy's machine can write it". It now says the text
+  form accepts it "and a frame must carry any symbol a machine can hold". Of the 273 copy lines at `ca88ec1`, it is the
+  one about the removed copies; none of the 272 left at `ebb2357` speaks of them.
+- **Left as they are:** `tm::print_rxm`, which the `tm_demo` example and tests in core and native call;
+  `ty::is_decodable`, which #243's entry records the user chose on 2026-12-02 to keep; `Stage::kind` and
+  `StageKind::name`, which core's `tm/header.rs` still calls outside its tests.
+
+##### THE PROBES
+
+No test is added: a removal pins no behaviour. Each probe saved a copy of one file, edited the file, ran
+`cargo check --workspace --all-targets --keep-going` at `ebb2357`, restored the file from its copy and found it equal
+with `cmp`.
+
+| Probe | What the compiler said |
+|---|---|
+| `RxmCursor::program` put back, `pub(crate)` | exit 0; core warns that method `program` is never used, so nothing in the workspace, tests and examples included, calls it |
+| control: `ty::is_decodable_ground` `pub(crate)` | exit 101; E0603 in the CLI's `emit.rs`, so the probe sees a caller in another crate |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Core's functions that only tests or examples call.** Two scans, run outside the tree, found the functions below;
+  none is removed. The first is by name: each `pub fn` in core's `src/` outside `#[cfg(test)]` items, against every
+  word match of its name in `crates/**/*.rs` outside comments, `use` statements, its own definition and `#[cfg(test)]`
+  items, the `tests/` and `examples/` directories counted apart. At `ebb2357` it finds these. Tests only:
+  `attribute_tm_spans`, `capture_class`, `check_literal_agreement`, `decode_guest`, `decode_rxm_ty`, `encode_guest`,
+  `is_decodable`, `lambda_path`, `list_of_nats`, `literal_steps`, `normalize`, `overflow_state`, `parse_recovering`,
+  `parse_tm`, `print_tm`, `run_accelerated`, `run_literal`, `run_rxm`, `run_tm_at`, `rxm_block`, `saved_steps`,
+  `simulate_watched`, `states_per_original` (in `one_way.rs`, `single_tape.rs` and `two_symbol.rs`), `tm_block` and
+  `universal_machine`. Examples and tests: `build_from_program`, `decode_rxm`, `decode_tape`, `format_value`,
+  `max_shared_logical_size`, `n_slots_of`, `print_rxm`, `reduce_trace`, `run_tm`, `simulate` and `simulate_trace`. At
+  `4212c68` the same scan finds each of them but `decode_rxm_ty`, `is_decodable`, `print_rxm` and `run_rxm`, which had
+  a caller outside tests and examples there. It cannot see a function whose name another item shares, nor a recursive
+  function, whose calls to itself read as callers. The second is a compiler probe: core's `pub fn`s whose names no
+  other crate's code outside tests and examples uses, nor a core `pub use`, made `pub(crate)`; then
+  `cargo check -p redextape-core --lib --features ts`, whose never-used warnings name the demoted functions that
+  nothing outside tests and examples reaches; then core's `src/` restored from a copy and found equal with `diff -r`.
+  At `60319b3`, whose `crates/` is `ebb2357`'s, its warnings include six functions that only tests or examples call
+  and the first scan does not list. Tests only: `NodeGen::exhausted` and `Nat::limbs`, whose names a field shares;
+  `counter::godel::encode`, whose name a module shares; and `Value::observable`, which calls itself. Examples and
+  tests: `lambda::term::subst`, which calls itself and whose name a field shares, and `ZipperCursor::climbs`, whose
+  name a field shares. The probe cannot see a function whose name another crate's code outside tests and examples, or
+  a core `pub use`, also uses: it leaves those `pub`. Its warnings also name functions whose one caller outside tests
+  is a listed function, such as `to_one_way` (in `one_way.rs`'s `states_per_original`) and `move_steps` (in
+  `literal_steps`), so removing a listed function can leave others with no caller outside tests. Whether any of them
+  goes is not decided here.
+- **The comment sweep is by word.** It read the lines `rg` gives for `copy` and `copies`; a comment in `crates/`
+  that speaks of the removed copies in other words is outside it.
+- **Not run on this machine:** Firefox; CI's web coverage step, `pnpm run test:coverage` (the node and Chromium tiers
+  ran without coverage); the Docker build. The branch changes no file under `web/` and none in a wasm crate.
+
+##### VERIFICATION
+
+Run on this machine: Linux, Node v26.13.1, LLVM 23.1.5 at `/usr`, and Chromium; `pnpm` commands from `web/`, the
+rest from the root. `8547bc3` and `ebb2357` differ only in two comment lines of
+`crates/redextape-core/tests/viewmodel_contract.rs`.
+
+At `ebb2357`:
+
+- `scripts/check-all.sh --no-browser`, its LLVM legs included: exit 0, 13 nextest runs, 5362 tests passed and none
+  failed.
+- `cargo nextest run -p redextape-core --features serde --test viewmodel_contract`: exit 0, 39 passed.
+- The probes above.
+
+At `60319b3`, whose `crates/` is `ebb2357`'s:
+
+- The compiler probe of WHAT THIS DID NOT CLOSE: `cargo check` exit 0, and `diff -r` found core's `src/` equal to its
+  copy.
+
+At `8547bc3`:
+
+- `scripts/check-all.sh --browser-only`: exit 0, the wasm tier in headless Chrome, 29 passed.
+- `scripts/check-slow.sh`: exit 0, 37 passed.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`, CI's Rust coverage step:
+  exit 0, 2137 tests passed, and 95.73% of lines covered against the floor of 90.
+- `pnpm exec biome ci --error-on-warnings`, 554 files; `pnpm run typecheck`; `pnpm run build:app`;
+  `pnpm run test:node`, 101 files and 2210 tests passed: exit 0 each.
+- `VITEST_MAX_WORKERS=6 pnpm run test:browser` (Chromium): exit 0, 269 of 269 files, 2227 tests passed and 2 expected
+  to fail. Its first run failed 3 tests in `step-cap.test.ts` and `worker.test.ts`, which passed with each file
+  alone and in the second run.
+
+With this update in the tree, CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+`check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+`check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+`node --test scripts/forge-commit-message.test.mjs`, 29 tests; `scripts/ci-docs-only.sh --self-test`, and
+`scripts/ci-docs-only.sh ca88ec1 HEAD` printing `false`; and `check-comments.mjs`, 225 self-test cases, and against
+`ca88ec1` 22 areas within their budget and no history and no grown block in the 3 changed files it judges.
+
+**Every count this entry quotes, with what produces it.** Run from the root at the commit the text names; a log named
+`<…>.log` is the output of the command in the list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 6, 0 merges; `8547bc3` | the commits in `ca88ec1..ebb2357`; the one that wrote this entry first | `git rev-list --count ca88ec1..ebb2357`, and with `--merges`; `git log --format=%h ca88ec1..ebb2357 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| this entry only | what the commits after `ebb2357` change | `git diff --name-only ebb2357 HEAD`; `git diff -U0 ebb2357 HEAD \| grep '^@@'`, each hunk at or below this entry's heading |
+| 273, 10, 228; 272 | the copy lines at `ca88ec1`, their crates, those in core; the copy lines at `ebb2357` | `git grep -n -E '\b(copy\|copies)\b' ca88ec1 -- 'crates/**/*.rs' \| wc -l`, then `\| cut -d: -f2 \| cut -d/ -f2 \| sort -u \| wc -l`, and over `'crates/redextape-core/**/*.rs'`; `rg -n '\b(copy\|copies)\b' crates -g '*.rs' \| wc -l` |
+| one | `RxmCursor::program`'s callers at `4212c68` | `git grep -n -E '\.program\(\)\|RxmCursor::program' 4212c68 -- 'crates/**/*.rs'` |
+| one | `grouped`'s callers outside its unit test | `rg -n -w grouped crates` |
+| two | the comment lines between `8547bc3` and `ebb2357` | `git diff --stat 8547bc3 ebb2357` |
+| 0; 11 | files under `web/` or in a wasm crate the branch changes; the same at #243, `4212c68..1b72622`, a check that the command sees such files | `git diff --name-only ca88ec1 ebb2357 -- web 'crates/*-wasm/*' \| wc -l`, and with `4212c68 1b72622` |
+| the two lists, and the four | functions only tests call, and functions examples and tests call; those the scan does not find at `4212c68` | the scan above, outside the tree, at `ebb2357` and on `git archive 4212c68 crates` |
+| six; `to_one_way`, `move_steps` | the functions the compiler probe adds to the lists; two of the six it warns on whose one caller outside tests is a listed function | the probe above, at `60319b3`: its `never used` warnings; then `rg -n -w <name> crates` for each name's callers |
+| v26.13.1; 23.1.5 | Node; LLVM | `node --version`; `llvm-config --version` |
+| 13; 5362 | `check-all.sh --no-browser`'s nextest runs and tests passed | `grep -ac 'Summary \[' <…>.log`; `grep -a 'Summary \[' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 39 | `viewmodel_contract`'s tests | its `Summary` line |
+| 29 | the wasm tier of `--browser-only` | `grep -a 'test result: ok. 29 passed' <…>.log` |
+| 37 | the slow tier | `grep -aE 'test result: ok\. [1-9][0-9]* passed' <…>.log \| grep -oE '[0-9]+ passed' \| awk '{s+=$1} END {print s}'` |
+| 2137; 95.73%; 90 | `cargo llvm-cov`'s tests passed; its `TOTAL` row's line cover; CI's floor | `grep -aF 'Summary [' <…>.log`; `grep -a '^TOTAL' <…>.log`; `grep -n 'fail-under-lines' .forgejo/workflows/ci.yml` |
+| 554; 101, 2210 | Biome's files; the node tier's files and tests | `grep Checked <…>.log`; `grep -E 'Test Files\|Tests ' <…>.log` |
+| 269, 2227, 2; 3 | the Chromium tier's files, tests passed and expected to fail; the tests its first run failed | `grep -aE 'Test Files\|Tests  ' <…>.log` for each run |
+| 29; 225; 22, 3 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and the files it judges changed since `ca88ec1` | its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
