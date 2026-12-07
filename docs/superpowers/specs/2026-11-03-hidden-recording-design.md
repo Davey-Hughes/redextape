@@ -176,7 +176,7 @@ What existed before PR A, read at `a9ee98b` and `3953d49`. Each bullet but the c
 | ◀ | one step back | One step back, as today, and stops ⏵. At the oldest kept step it is greyed and the step line adds ` — earlier steps dropped` (Q4, §11 call 23). |
 | ▶ | one step forward | One step forward, and stops ⏵. When the next step is not recorded yet it waits, greyed with its focus kept, and takes exactly that one step when it arrives (§5.7, §11 call 22). At a cap stop it records further, as `continue` does (today's ▶ at the frontier). |
 | ⏭ | to the end; stop here while it runs (Q-b) | Runs to the program's end or the step cap, dropping old steps as it goes, with the view following. While it runs it waits greyed with its focus kept, named `stop here`; a second press stops it where it got to (Q5), and its name goes back to `to the end`. Stops ⏵. At the cap: `stopped at the step cap` and `continue`. |
-| ⏵ / ⏸ | play / pause | Plays at the chosen speed. At the recorded frontier it holds, with `…` on the step line, until the next step arrives, and then goes on at its own speed (§5.7, §11 call 22). It plays past the step cap while some view shows its leg (Q6, Q-a); a leg playing in no view stops at the cap, as ▶ does, and its view shows `stopped at the step cap` and `continue` when it comes back. A clif view on a Stage tab not selected keeps its leg but does not show it, so a clif leg playing there stops at the cap as any unseen leg does; hiding the last clif view drops the leg and stops it, and the view comes back paused at step 0 (§11 call 18). It stops at the program's end, a depth refusal, an rxm or clif stack, heap or frame cap, or the λ memory limit (§5.5). |
+| ⏵ / ⏸ | play / pause | Plays at the chosen speed. At the recorded frontier it holds, with `…` on the step line, until the next step arrives, and then goes on at its own speed (§5.7, §11 call 22). It plays past the step cap while some view shows its leg (Q6, Q-a); a leg playing in no view stops at the cap, as ▶ does, and its view shows `stopped at the step cap` and `continue` when it comes back. A clif view on a Stage tab not selected keeps its leg but does not show it, so a clif leg playing there stops at the cap as any unseen leg does; hiding the last clif view drops the leg and stops it, and the view comes back paused at step 0 (§11 call 18). It stops at the program's end, a depth refusal, an rxm or clif stack, heap or frame cap, or the λ memory limit (§5.5). *Amended 2026-12-05, the user's decision:* it stops at once when the leg's stepper is dropped, as when a clif or asm stepper throws or cannot be built, since no frame is to come; a clif listing chosen after a throw comes in paused (§6, §13). |
 | `continue` | continue | Shown only when the step cap stopped ▶, ⏭, the lookahead, or ⏵ on a leg no view showed. Raises the cap by `EXTEND_STEPS` and the view goes on. The only user-facing `extend` left (§5.2). |
 
 The speed select is unchanged (1/s to 5,000/s, default 8, `web/src/workspace.ts:34-37`).
@@ -638,7 +638,10 @@ own speed. The worker's mode `follow` (§5.1) is not `History`'s following; noth
   so it runs to its end paced to the page, and the λ worker forgets its checkpoints as in a visible tab.
 - **A `clif-listing` with no listing**, as when the clif stepper throws, ends ⏭'s run on the page: `running` and the
   ring's following go, as an end does, since no `done` comes for a run whose stepper threw (`replies.ts`). A link's
-  clif position goes there too, with no notice (§5.6).
+  clif position goes there too, with no notice (§5.6). *Amended 2026-12-05, the user's decision:* ⏵ goes too, at once,
+  where an end lets it play on to the frontier. Left on, a ring the throw kept played to its frontier with every control
+  off, its values and heap stepping on under the notice, and held there; a listing chosen next then played with no
+  press, since a switch within one generation keeps ⏵ on (`replies.ts`'s `stepperDropped`).
 - **A ⏭ stopped by its second press:** the page stops following at the step shown, and frames already in flight join
   the lookahead ahead of the head.
 - **A `head` or frames reply from an older epoch** is dropped by the side that receives it (§5.2).
@@ -1163,7 +1166,7 @@ was not chosen.
 - **Q-e.** The design adds no setting, so 5d-i's conclusion stands and only its premise changes (§10, item 4).
 - **Q-f.** The compile request is renamed `compile` (§5.2, §11 call 1).
 
-## §13 Amendments, 2026-11-24, 2026-11-25, 2026-11-27, 2026-11-29 and 2026-11-30
+## §13 Amendments, 2026-11-24, 2026-11-25, 2026-11-27, 2026-11-29, 2026-11-30, 2026-12-02 and 2026-12-05
 
 **Why.** PR B was never planned or built, and is planned from this spec. Since its code facts were read, `main` gained
 a fourth leg, clif (#189, #190), and lost copies (#196), and PR A merged (#165). The record's
@@ -1288,3 +1291,11 @@ gone, and a clamp's reason is the leg's own `RecordEnd` (§5.6, and the 6a spec'
 **2026-12-02, in branch `link-notice-wording`, on the asm leg `main` gained after the 2026-11-30 decision
 (#224, #227).** An asm full cap names its stop through the same table (§5.6, and the 6a spec's §5.4 amendment of
 2026-12-02).
+
+**2026-12-05, the user's decision, in branch `clif-throw-stops-play`.** A dropped stepper stops ⏵ at once: a
+`clif-listing` with no listing and an `asm-listing` that cannot run each clear the leg's `playing` with its `running`
+and following, where ⏵ had stayed on (§4.1's ⏵ row, §6), and so does a failed `asm-load` for the active target while
+the leg holds or has a program, under the same rule. A clif leg that threw played on with every control off, and a
+listing chosen next played with no press; an asm leg whose stepper threw kept the player waking on every frame and
+reported a playing head. No playing leg is known to meet a failed `asm-load`: the worker keeps a package it has loaded,
+and a switch of target stops play as it rewinds the leg.

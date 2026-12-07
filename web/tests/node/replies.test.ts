@@ -10,6 +10,7 @@ import type { LinkWiring } from '../../src/link-wiring'
 import { LlvmIr } from '../../src/llvm-ir'
 import type { LlvmShown } from '../../src/llvm-view'
 import { PaneCollection } from '../../src/panes'
+import { createPlayer } from '../../src/player'
 import type { FramesReply, RecordEnd, RunReply } from '../../src/protocol'
 import {
   ASM_ABSENT,
@@ -37,6 +38,7 @@ import type {
   TmState,
 } from '../../src/types'
 import { FACT_95 } from './clif-frames'
+import { clock } from './frame-clock'
 import { legState } from './leg-fixture'
 import { frameOf } from './rxm-fixtures'
 import { fakeClient, fakePort, lambdaFrame } from './session-fixtures'
@@ -232,6 +234,9 @@ describe('a session retains its last compiled machine', () => {
  * result it stored: a stepper that throws is dropped with no `result` after it to say so.
  */
 describe('a `clif-listing` reply with no listing', () => {
+  /** The reply `session-worker.ts`'s `clifThrew` posts for a stepper that threw, at the leg's epoch. */
+  const THREW: RunReply = { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' }
+
   it("tells the page the CLIF leg has no stepper, at the leg's epoch alone, and draws", () => {
     const entry = sourceEntry()
     let absent = 0
@@ -257,7 +262,7 @@ describe('a `clif-listing` reply with no listing', () => {
     expect(absent, "another epoch's").toBe(0)
     expect(drawn()).toBe(1)
 
-    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' })
+    replies.onReply(SOURCE, THREW)
     expect(absent, "none, at the leg's epoch").toBe(1)
     expect(entry.legs.clif?.status).toEqual({ available: false, reason: 'the stepper threw' })
     expect(drawn()).toBe(2)
@@ -272,7 +277,7 @@ describe('a `clif-listing` reply with no listing', () => {
     leg.hist.push(FACT_95, 1)
     leg.hist.push(FACT_95, 1)
 
-    replies.onReply(SOURCE, { kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' })
+    replies.onReply(SOURCE, THREW)
     expect(leg.running, 'running').toBe(false)
     leg.hist.push(FACT_95, 1)
     expect(leg.hist.head, 'the head once a frame lands after it, the ring not following').toBe(1)
@@ -301,8 +306,75 @@ describe('a `clif-listing` reply with no listing', () => {
     positions.onReply({ kind: 'result', gen: 1 } as unknown as RunReply)
     expect(run.mock.calls, 'precondition: no run while the CLIF leg runs').toEqual([])
 
-    hear({ kind: 'clif-listing', gen: 1, epoch: 0, listing: null, error: 'the stepper threw' })
+    hear(THREW)
     expect(run.mock.calls).toEqual([['lambda', 50]])
+  })
+
+  it("stops the CLIF leg's play", () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const leg = entry.legs.clif as LegState<ClifState>
+    leg.hist.push(FACT_95, 1)
+    leg.hist.push(FACT_95, 1)
+    leg.playing = true
+
+    replies.onReply(SOURCE, THREW)
+    expect(leg.playing).toBe(false)
+  })
+
+  it('stops the player waking for the CLIF leg after its next frame', () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const leg = entry.legs.clif as LegState<ClifState>
+    leg.hist.push(FACT_95, 1)
+    leg.hist.push(FACT_95, 1)
+    const c = clock()
+    const player = createPlayer({ speed: () => 1000, draw: () => undefined, frame: c.frame })
+    player.toggle(leg)
+    c.run(0)
+    expect(c.pending, 'precondition: the player schedules a frame for a leg it plays').toBe(1)
+
+    replies.onReply(SOURCE, THREW)
+    c.run(16)
+    expect(c.pending).toBe(0)
+  })
+
+  /**
+   * **THE WHOLE PATH: A THROW, THEN A LISTING CHOSEN, IN ONE GENERATION.** `popHeld` stops play itself on a switch to
+   * another generation's frames, so the leg's frames are generation 1's, the listing's own: at 0 the switch would stop
+   * play whatever the throw did.
+   */
+  it("plays none of a later listing's frames unprompted", () => {
+    const entry = sourceEntry()
+    const { replies } = driver(entry)
+    const leg = entry.legs.clif as LegState<ClifState>
+    leg.gen = 1
+    leg.hist.push(FACT_95, 1)
+    leg.hist.push(FACT_95, 1)
+    const c = clock()
+    const player = createPlayer({ speed: () => 1000, draw: () => undefined, frame: c.frame })
+    player.toggle(leg)
+    c.run(0)
+
+    replies.onReply(SOURCE, THREW)
+    // A LISTING CHOSEN, AS `main.ts`'s `clifSync` POSTS ONE: the leg held, then the listing and its first chunks.
+    holdClifLeg(leg, undefined)
+    replies.onReply(SOURCE, {
+      kind: 'clif-listing',
+      gen: 1,
+      epoch: leg.epoch,
+      listing: { functions: [], rows: [] },
+      level: 'optimised',
+      error: null,
+    })
+    for (let i = 0; i < 2; i++) {
+      replies.onReply(SOURCE, { kind: 'frames', leg: 'clif', gen: 1, epoch: leg.epoch, frames: [FACT_95], done: null })
+    }
+    expect(leg.hist.length, "precondition: the new listing's two frames").toBe(2)
+    c.run(16)
+    c.run(32)
+    expect(leg.hist.head).toBe(0)
+    expect(leg.playing).toBe(false)
   })
 })
 
@@ -1191,6 +1263,49 @@ describe('asm replies and hold wiring', () => {
       ['program', null],
       ['load', 'failed', 'retry failed'],
     ])
+  })
+
+  /** The asm leg holding one frame, played, beside the listing it plays: what each arm below takes the stepper from. */
+  function playingAsm() {
+    const entry = sourceEntry()
+    const asm = legState<typeof SAMPLE_ASM_FRAME>(true, 1_000_000)
+    asm.hist.push(SAMPLE_ASM_FRAME, 256)
+    asm.playing = true
+    const program = { kind: 'listing', listing: SAMPLE_MC, config: X86_CFG, executable: true } as const
+    const withAsm: SessionEntry = {
+      ...entry,
+      legs: { ...entry.legs, asm },
+      programs: { ...entry.programs, asm: program },
+    }
+    const { replies } = driver(withAsm, {
+      asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'x86-64' },
+    })
+    return { asm, replies }
+  }
+
+  it("stops the asm leg's play when its stepper throws", () => {
+    const { asm, replies } = playingAsm()
+    // `session-worker.ts`'s `asmThrew`.
+    replies.onReply(SOURCE, {
+      kind: 'asm-listing',
+      gen: 1,
+      epoch: 0,
+      listing: null,
+      config: X86_CFG,
+      executable: false,
+      error: 'the stepper threw',
+    })
+    expect(asm.playing).toBe(false)
+  })
+
+  /**
+   * **NO PLAYING LEG IS KNOWN TO MEET THIS FAILURE**: the worker keeps a package it has loaded, and a switch of target
+   * stops play as it rewinds the leg. The case holds the arm to the rule the other two follow, should one ever meet it.
+   */
+  it("stops the asm leg's play when its target's package fails to load", () => {
+    const { asm, replies } = playingAsm()
+    replies.onReply(SOURCE, { kind: 'asm-load', target: 'x86-64', state: 'failed', error: 'offline' })
+    expect(asm.playing).toBe(false)
   })
 })
 

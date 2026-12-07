@@ -1,6 +1,6 @@
 import { commands } from 'vitest/browser'
 import type { ClifHandle } from '../../src/clif-loader'
-import type { FramesReply, RunReply, RunRequest } from '../../src/protocol'
+import type { FramesReply, Listing, RunReply, RunRequest } from '../../src/protocol'
 import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
 import { chargedOf, fillEndIn, host } from './harness'
 
@@ -34,14 +34,17 @@ export const clifNotice = (): string =>
  * A module to answer the request for `pkg-clif`'s with (`vite.config.ts`'s `stubRequest`): the package itself, loaded
  * under another URL, whose `ClifSession` is the real stepper until its `method` has answered `after` calls, and throws
  * `THROWN` from then on. **THE REAL STEPPER'S ANSWERS LEAD UP TO THE THROW**, since no program is known to make a
- * stepper throw. **EACH STEPPER COUNTS ITS OWN CALLS**, so one built for another listing or run starts again.
+ * stepper throw. **EACH STEPPER COUNTS ITS OWN CALLS**, so one built for another listing or run starts again. Given
+ * `only`, it throws from that listing's steppers alone and builds every other listing's as the package does.
  */
-export const throwing = (method: keyof ClifHandle, after: number): string => `
+export const throwing = (method: keyof ClifHandle, after: number, only?: Listing): string => `
 const real = await import(new URL('?real', import.meta.url).href)
 export default real.default
 export class ClifSession {
   constructor(input, listing) {
     const stepper = new real.ClifSession(input, listing)
+    const only = ${JSON.stringify(only ?? null)}
+    if (only !== null && listing !== only) return stepper
     let left = ${after}
     return new Proxy(stepper, {
       get: (target, key) => (...args) => {

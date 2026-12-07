@@ -340,6 +340,20 @@ export function createReplies(deps: {
     delete leg.runAfterHold
   }
 
+  /**
+   * End `⏭`'s run, the ring's following and `⏵` on a leg whose stepper is gone: the CLIF stepper threw or could not be
+   * built, the asm one threw or its listing cannot run, or the machine code package failed to load. **ALL THREE AT
+   * ONCE, IN THE REPLY THAT SAYS SO**, since no `done` follows it. A leg left running would hold up a link's next
+   * position. A leg left playing would keep the player waking on every frame and report a playing head to the worker,
+   * and a CLIF ring the throw kept would hold at its frontier, then play the frames of a listing chosen next with no
+   * press: a switch within one generation keeps play on (`popHeld`).
+   */
+  const stepperDropped = (leg: LegState<unknown>): void => {
+    leg.running = false
+    leg.playing = false
+    leg.hist.follow(false)
+  }
+
   const popHeld = <K extends 'clif' | 'asm', C>(
     session: SessionId,
     legKey: K,
@@ -565,11 +579,9 @@ export function createReplies(deps: {
         showClif(session, compiled)
         // **A LEG TOLD WHY IT HAS NO LISTING HAS NO STEPPER**, and a stepper dropped for what it threw as a
         // `[continue]` or a rewind began is followed by no `result` to say so: the readout would keep its rows beside
-        // the view's reason. **IT ENDS `⏭`'S RUN AND ITS FOLLOWING**, as an end does in `pushFrames`: no `done` comes
-        // for a run whose stepper threw, and a leg left running would hold up a link's next position.
+        // the view's reason.
         if (reply.listing === null) {
-          leg.running = false
-          leg.hist.follow(false)
+          stepperDropped(leg)
           clif?.absent()
         }
         draw()
@@ -584,8 +596,7 @@ export function createReplies(deps: {
           // and the readout drops stale asm results.
           if (leg.asmHold !== undefined || sessions.entryOf(session).programs.asm !== null) {
             dropHeld(leg)
-            leg.running = false
-            leg.hist.follow(false)
+            stepperDropped(leg)
             if (leg.status.available) leg.status = { available: false, reason: '' }
             setLegProgram(session, 'asm', null)
           }
@@ -614,8 +625,7 @@ export function createReplies(deps: {
         if (leg.asmHold !== undefined || !reply.executable) dropHeld(leg)
         showAsm(session, compiled)
         if (!reply.executable) {
-          leg.running = false
-          leg.hist.follow(false)
+          stepperDropped(leg)
           asm?.absent()
         }
         draw()

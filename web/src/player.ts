@@ -7,9 +7,10 @@
  * paint once — `advance` is that arithmetic, kept pure so a node test can hold it.
  *
  * **THE FLAG ON THE LEG IS THE TRUTH, AND THE PLAYER ONLY FOLLOWS IT.** `LegState.playing` is what the step
- * control reads to show `⏸`, and `sessions.ts`'s `resetLegs` clears it when a recompile replaces the
- * history. The player therefore checks the flag on every frame and lets go of a leg whose flag something
- * else cleared, rather than keeping a second copy of "is this playing" that could disagree.
+ * control reads to show `⏸`; `sessions.ts`'s `resetLegs` clears it when a recompile replaces the history, and
+ * `replies.ts` does when a reply drops the leg's stepper. The player therefore checks the flag on every frame
+ * and lets go of a leg whose flag something else cleared, rather than keeping a second copy of "is this
+ * playing" that could disagree.
  *
  * Play walks recorded frames and asks the worker for nothing: its `head` reports are what the worker follows, and one
  * from a leg that plays and is shown makes the worker raise a cap the leg reaches (hidden-recording spec §5.1). **IT

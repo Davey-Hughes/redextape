@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createHeadReporter, type HeadOf } from '../../src/head-report'
 import type { Leg } from '../../src/protocol'
 
-/** A frame scheduler the test drives by hand, as `player.test.ts`'s is: `run()` fires every queued callback. */
+/** A frame scheduler the test drives by hand, as `frame-clock.ts`'s is: `run()` fires every queued callback. */
 const clock = () => {
   let queued: (() => void)[] = []
   return {

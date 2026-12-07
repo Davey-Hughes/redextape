@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { advance, createPlayer, MAX_FRAME_MS, type Playable } from '../../src/player'
 import type { RecordEnd } from '../../src/protocol'
 import { SPEEDS } from '../../src/workspace'
+import { clock } from './frame-clock'
 
 /**
  * A leg whose history holds `length` frames, with `frames` steps left to take, whose recording stopped `done`, shown by
@@ -30,24 +31,6 @@ const leg = (
     },
   }
   return l
-}
-
-/** A frame scheduler the test drives by hand: `run(t)` fires every queued callback at time `t`. */
-const clock = () => {
-  let queued: ((now: number) => void)[] = []
-  return {
-    frame: (cb: (now: number) => void) => {
-      queued.push(cb)
-    },
-    run(t: number) {
-      const now = queued
-      queued = []
-      for (const cb of now) cb(t)
-    },
-    get pending() {
-      return queued.length
-    },
-  }
 }
 
 describe('advance', () => {

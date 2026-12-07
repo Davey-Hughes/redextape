@@ -27,8 +27,8 @@ export type LegState<T> = {
   status: { available: boolean; reason: string }
   done: RecordEnd | null
   /**
-   * Whether the play button is on for this leg — `player.ts`'s flag, which the player follows and
-   * `resetLegs` clears.
+   * Whether the play button is on for this leg — `player.ts`'s flag, which the player follows. Among those that clear
+   * it, `resetLegs` does as a compile answers or a worker errs, and `replies.ts` does as a reply drops the leg's stepper.
    */
   playing: boolean
   /**

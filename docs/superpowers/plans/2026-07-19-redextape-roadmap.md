@@ -51789,3 +51789,128 @@ failed a test.
 | 0.95, 4.69; 0.90, 13 | the dim's opacity and its lowest contrast; an opacity below it and the pairs it leaves under 4.5:1 | a script kept outside the tree, run against `fc0c149`'s `palettes.ts` |
 | each row of the sabotage tables | each sabotage's failed and run tests | its log's `Tests` line and its `FAIL` lines |
 | v26.13.1 | Node | `node --version` |
+
+#### A CLIF OR ASM VIEW WHOSE STEPPER IS DROPPED STOPS ⏵ AT ONCE, SO A CLIF VIEW THAT THREW NO LONGER STEPS ON UNDER ITS NOTICE AND A LISTING CHOSEN NEXT WAITS FOR A PRESS (2026-12-05 UTC, branch `clif-throw-stops-play` on `main` at `ca88ec1` (#241); `ca88ec1..7ac2eac`, 8 commits by `git rev-list --count`, one of which, `8da79f2`, first wrote this entry; plus this update of it)
+
+An item #223's whole-branch review left open, carried in that entry's *WHAT THIS DID NOT CLOSE*: "A clif leg playing
+when its stepper throws keeps `playing` with `done` `null`: the player idles at the frontier, and a later listing's
+frames play on unprompted; the spec is silent on it." This branch closes it, as the user decided on 2026-12-05.
+
+##### WHAT CHANGED FOR A PERSON USING REDEXTAPE
+
+- **A clif view playing when its stepper throws stops playing as its notice appears.** Before, the leg played on with
+  every control off: its head stepped on under `No clif for this program: …`, and with it the values and heap panels,
+  which draw the head's frame.
+- **A clif listing picked after such a throw opens paused at step 0.** Before, its frames played with no press, since a
+  switch within one generation keeps ⏵ on.
+- **An asm view whose stepper throws, or whose listing cannot run, stops playing too.** Nothing on screen changes, since
+  its ring is emptied as before; what goes is the player waking on every frame for the leg and a head report that says
+  it plays.
+
+##### WHAT THE BRANCH DOES
+
+- `replies.ts` gains `stepperDropped`, which clears a leg's `running`, its `playing` and its ring's following
+  together. Three arms call it: a `clif-listing` with no listing, as when the clif stepper throws or cannot be built; an
+  `asm-listing` that cannot run; and a failed `asm-load` for the active target while the leg holds or has an asm
+  program. Each cleared `running` and following before and left `playing` on, and no `done` follows such a reply.
+- The hidden-recording spec's ⏵ row (§4.1) and its edge case for a `clif-listing` with no listing (§6) gain amendments
+  dated 2026-12-05, §13 records the decision, and §13's heading lists 2026-12-02 and 2026-12-05 among its dates.
+  `LegState.playing`'s doc and `player.ts`'s module doc name a reply that drops the stepper among what clears the flag.
+
+##### DECISIONS
+
+- **The user, 2026-12-05:** play stops at once, in the reply that drops the stepper, rather than playing on to the
+  frontier as at an end, through a `done` or an availability the player reads. Played on, the values and heap would
+  step on with no control to pause them, a `done` would claim an end the run did not reach, and a held throw empties
+  the ring, so its frontier is never reached.
+- **The user, 2026-12-05:** the two asm arms follow the same rule, through one helper; and the spec gains dated
+  amendments where it lists what stops ⏵ and in the clif edge case.
+- **The failed `asm-load` arm is under the rule too**, though no playing leg is known to meet it; its case and the spec
+  claim no harm seen there.
+
+##### THE TESTS
+
+- **`replies.test.ts`, for a `clif-listing` with no listing:** "stops the CLIF leg's play"; "stops the player waking
+  for the CLIF leg after its next frame"; and "plays none of a later listing's frames unprompted", which drives
+  `createPlayer` over the real leg through a throw and a listing switch made as `main.ts` makes one, at generation 1
+  so that `popHeld` does not clear the flag itself. The player's hand clock moved to `web/tests/node/frame-clock.ts`
+  for it.
+- **`replies.test.ts`, asm:** "stops the asm leg's play when its stepper throws" and "stops the asm leg's play when its
+  target's package fails to load".
+- **`clif-app-threw.test.ts`, a third case:** it compiles `LOOP_SHORT`, plays the clif view at 5,000 steps a second
+  until the stub's stepper throws, and expects the clif head reports from the throw on to be one, not playing; then it
+  picks "optimised" and, ten frames after that listing's first fill, expects the step line at step 0 and the play
+  button named `play`. The file's stub, `clif-fixture.ts`'s `throwing`, now takes a listing and throws from as-built
+  steppers alone, so the optimised stepper is the package's own and its first fill runs to the program's end.
+- **Seen red without the change:** over the base's `replies.ts`, the node files `replies.test.ts`, `player.test.ts`
+  and `head-report.test.ts` fail 5 of 87, the five cases above, and `clif-app-threw.test.ts` fails 1 of 3, its third
+  case, at the head reports.
+
+##### THE SABOTAGES
+
+At `7ac2eac`, each with `replies.ts` copied aside, broken as the row says, the three node files above run, 87 tests,
+and the file restored from the copy and compared with `cmp`, equal every time. Every one fired.
+
+| Broken | Failed |
+|---|---|
+| `stepperDropped` leaves ⏵ on | 5: every new node case |
+| the clif arm clears `running` and following itself, without the helper | 3: the three clif cases |
+| the failed `asm-load` arm the same | 1: its case |
+| the `asm-listing` arm the same | 1: its case |
+| `stepperDropped` leaves `running` on | 2: "ends the CLIF leg's ⏭ run and its following" and "runs a link's next position once the CLIF leg's ⏭ run has thrown" |
+| `stepperDropped` leaves the ring following | 1: "ends the CLIF leg's ⏭ run and its following" |
+
+In Chromium, `clif-app-threw.test.ts` alone with `stepperDropped` leaving ⏵ on fails 1 of 3, its third case, at the
+head reports: `expected [ true, true, true ] to deeply equal [ false ]`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The ring an unheld throw keeps.** A held throw empties the ring; an unheld one keeps it, so the clif view's values
+  and heap still show the head's frame under the notice, now standing still. Whether a throw should empty it too is
+  the user's call.
+- **Neither asm arm has a browser case**; the node cases hold both.
+- **Holding at the frontier** while a leg still records, and a listing switch while playing keeping ⏵ on, are by
+  design; this branch changes neither.
+- **Not run:** Firefox; `check-slow.sh` and `cargo llvm-cov`, since the branch changes no file under `crates/`,
+  Cargo or `scripts/`; the Docker image, with no Dockerfile change and no new build output.
+
+##### VERIFICATION
+
+On this machine, with Node v26.13.1; `pnpm` commands from `web/`, the rest from the root; every run at `7ac2eac`
+but the last.
+
+- `pnpm run test:coverage`, the node and Chromium tiers: 370 files passed; 4443 tests passed and 2 expected to fail,
+  of 4445; `All files` 98.22 statements, 93.01 branches, 98.47 functions and 99.45 lines, over the floors of 95, 89,
+  97 and 97.
+- `clif-app-threw.test.ts` alone in Chromium: 3 passed, in each of two runs.
+- `pnpm exec vitest run --project node`: 101 files and 2215 tests, all passed.
+- `pnpm exec biome ci --error-on-warnings`, 555 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0 each.
+- CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures` (51 figures), `check-shared-docs`, `check-colours`, `check-grammar-wasm`
+  (4 `.wasm`), `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`, 29 tests; `scripts/ci-docs-only.sh --self-test`, and
+  `scripts/ci-docs-only.sh ca88ec1 HEAD` printing `false`; `check-comments.mjs`, 225 self-test cases, and against
+  `ca88ec1` 22 areas within their budget and no history and no grown block in 9 changed files.
+- `scripts/check-all.sh --no-browser` and `scripts/check-all.sh --browser-only` passed at `8da79f2`; no file under
+  `crates/`, Cargo or `scripts/` changes between it and `7ac2eac`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `7ac2eac`; a log named `<…>.log` is
+the output of the command in the list above, kept outside the tree; `T` is a directory outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 8; 0 | the commits in `ca88ec1..7ac2eac`; its merges | `git rev-list --count ca88ec1..7ac2eac`, and with `--merges` |
+| `8da79f2` | the commit in that range that changes this file | `git log --format=%h ca88ec1..7ac2eac -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 0, 0 | files under `crates/`, Cargo and `scripts/` changed since the base, and since `8da79f2` | `git diff --name-only ca88ec1 7ac2eac -- crates Cargo.toml Cargo.lock scripts \| wc -l`, and from `8da79f2` |
+| 5,000; ten | the browser case's speed and frames | `grep -nE "'5000'\|i < 10" web/tests/browser/clif-app-threw.test.ts` |
+| 5, 82, 87 | the three node files over the base's `replies.ts` | `cp web/src/replies.ts $T/ && git show ca88ec1:web/src/replies.ts > web/src/replies.ts`, then `(cd web && pnpm exec vitest run --project node tests/node/replies.test.ts tests/node/player.test.ts tests/node/head-report.test.ts) 2>&1 \| grep 'Tests  '`, then `cp $T/replies.ts web/src/ && cmp $T/replies.ts web/src/replies.ts` |
+| 1, 2, 3 | `clif-app-threw.test.ts` over the base's `replies.ts`, and with `stepperDropped` leaving ⏵ on: failed, passed, run | the same copy and restore, with `(cd web && pnpm exec vitest run --project browser tests/browser/clif-app-threw.test.ts)`: its `Tests` and `AssertionError` lines |
+| each sabotage row | the failed tests | the same copy and restore per row, the three node files above: their `Tests` and `×` lines |
+| 370; 4443, 2, 4445; 98.22, 93.01, 98.47, 99.45; 95, 89, 97, 97 | the coverage run's files; its tests; its `All files` row; the floors | `grep -aE 'Test Files\|Tests  \|^All files' <…>.log`; `grep -oE '(lines\|functions\|branches\|statements): [0-9]+' web/vite.config.ts` |
+| 3; two | `clif-app-threw.test.ts`'s tests passed alone; the runs | each run's `Tests` line |
+| 101, 2215 | the node tier's files and tests | `grep -E 'Test Files\|Tests  ' <…>.log` |
+| 555 | Biome's files | `grep Checked <…>.log` |
+| 51; 4 | `check-doc-figures.sh`'s figures; `check-grammar-wasm.sh`'s `.wasm` | `scripts/check-doc-figures.sh \| tail -1`; `scripts/check-grammar-wasm.sh \| tail -1` |
+| 29 | the commit-message tests | `node --test scripts/forge-commit-message.test.mjs \| grep 'pass'` |
+| 225; 22, 9 | `check-comments.mjs`'s self-test cases; its areas and the files changed since the base | `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| v26.13.1 | Node | `node --version` |
