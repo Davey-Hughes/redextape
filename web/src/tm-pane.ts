@@ -199,6 +199,10 @@ export class TmPane extends MachineViewChrome {
         current: () => encoding.current(),
         sync: this.menu.addGroup({
           label: 'encoding',
+          // WHAT THE VISIBLE WORD LEAVES OUT, DESCRIBED TO A SCREEN READER, as the width box says what it sets: the
+          // choice is the program's, in every TM view (spec §4.5's note of 2026-12-05).
+          // No encoding is named, as the names come from the wasm module.
+          description: 'number encoding for the program’s TM, shared by every TM view; a choice recompiles the program',
           choices: encoding.names.map((name) => ({ value: name, label: name })),
           current: () => encoding.current(),
           pick: (name) => encoding.choose(name),
@@ -510,8 +514,9 @@ export class TmPane extends MachineViewChrome {
    *
    *   * THE PER-FRAME PARTS — the state's name and `` `width ${n(width)}` `` — absent whenever there is no frame or
    *     no program to name a state in, the condition `render`'s own frame-null branch tests.
-   *   * THE STEP READOUT between them (`stepControls`' `step`), alone before the first frame, as the strip shows it,
-   *     and absent while the `steps` switch puts the steps on the one bar (`#stepsShown`).
+   *   * THE STEP READOUT between them (`stepControls`' `step`), alone before the first frame, cut there to one line
+   *     with its whole text as its tooltip, as the strip shows it, and absent while the `steps` switch puts the steps
+   *     on the one bar (`#stepsShown`).
    */
   #drawStatus(): void {
     const frame = this.#frame
@@ -547,7 +552,19 @@ export class TmPane extends MachineViewChrome {
       this.#stateName.title = name
       parts.push(this.#stateName)
     }
-    if (this.#stepsShown && this.steps.step.textContent !== '') part(this.steps.step, this.#stepWidest)
+    const step = this.steps.step
+    const drawn = this.#stepsShown && step.textContent !== ''
+    // THE READOUT ALONE IS CUT TO ONE LINE, ITS WHOLE TEXT ITS TOOLTIP (the TM width design, decision 34): before a
+    // frame it is the whole line, and a sentence such as a decline's would otherwise make the line taller. Beside a
+    // state it is never cut (decision 25), so it has no tooltip to repeat what is shown. Set here, at every draw, as
+    // `stepControls` gives one only to a readout in its strip and takes it off this one at each `update`.
+    const alone = drawn && !named
+    if (drawn) {
+      const el = part(step, this.#stepWidest)
+      if (alone) el.classList.add('tm-alone')
+    }
+    if (alone) step.title = step.textContent ?? ''
+    else step.removeAttribute('title')
     if (named) part(`width ${n(program.width)}`)
     this.#endian = named && this.#result && this.#littleEndian ? part('little-endian') : null
     this.#endian?.classList.add('tm-endian')

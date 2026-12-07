@@ -249,7 +249,8 @@ Davey's, from three layouts measured and shown to him; two calls on it are the c
       never under `1ch`, the ellipsis. The step and the width are never cut: where the two alone outgrow the line (a
       TM view narrower than about 250px, as in Explorer's two columns at 320 and 390px, or a long ending at 320px),
       the width takes another row, and the readout wraps inside itself only where it alone outgrows the line. The
-      headerless and reduced sentences follow the row as text, beside it while they fit.
+      headerless and reduced sentences follow the row as text, beside it while they fit. (Narrowed by decision 34:
+      with no state on the line, the readout alone is cut to one line instead, its whole text in its tooltip.)
     - **The step text takes the status line's size and colour** (`--step--1`, dim), not the strip's `--step--2`.
 26. **In every TM view, a copy's too, the status line sits directly under the header bar** (the controller's call,
     2026-11-17, following Davey's decision 25). Decision 25 as built kept the body's order, a copy's text panel first,
@@ -521,6 +522,36 @@ Davey's, from three controls shown to him; three calls on it are the controller'
       both (`r10/sab-s2.log`); the modifier guard taken out failed the Ctrl/Alt/Meta case in both, and
       the case after it, whose entry of 1 started no compile, the sabotaged Ctrl+↑ having pinned 1 already
       (`r10/sab-s3.log`).
+
+Davey's, on #245's follow-up; how it is built is mine:
+
+34. **The step text alone on the status line is cut to one line, its whole text in its tooltip** (Davey's decisions,
+    2026-12-05. Of two choices he answered "do your rec" to the recommended one, put as: "Only when it stands alone: a
+    decline reason, `not run`, or `step 0 of N` while ↺ refills. A step beside a state stays whole, as the TM width
+    design's decision 25 says." Of two more he chose "The TM view", put as: "adds the tooltip while the step line
+    stands alone and removes it when a state joins the line, since a line with a state is never cut."). Before the
+    first frame the line holds the readout alone (decision 25), and a long reason, such as the 59-character sentence
+    of a program too deep for the rxm lowering, wrapped there onto rows of its own, at a phone's width at least, where
+    the λ, rxm, clif, asm and llvm views cut their step line to one line (`.controls .step`), its title whole. Decision
+    25 holds beside a state: the step and the width are never cut there, and the readout has no tooltip. The other
+    choice, cutting every TM step text, would have reversed that point and cut a long ending such as ` — going to step N
+    from the link` on a phone.
+    Mine, each for its reason, and kept by the user's decision of 2026-12-06:
+    - **`.tm-alone` on the step part, the reserve kept.** `TmPane` marks the part when no state precedes it. It stays
+      `.tm-reserved`, with its `data-reserve` (decision 28), which `restart-rewind.test.ts` samples from a ↺ on. Cut,
+      the part sets its text on one line (`white-space: pre`, the cut form of the parts' `pre-wrap`), and both the
+      shown readout and the unseen reserve are clipped (`overflow: hidden`): unclipped, on one line the reserve would
+      hold the cell at its own width, and the readout would be cut by nothing.
+    - **The tooltip is set at each draw.** `stepControls`' `update` titles the readout only in its strip and takes the
+      title off a moved one, and `render` calls it before `#drawStatus`, so `#drawStatus` gives the title on the alone
+      form and takes it off otherwise. `setStepsShown`, which draws with no `update`, gets the same.
+    - **Tests.** In the browser tier, in Chromium and in Firefox: `tm-status-line.test.ts` renders a TM view 320px wide
+      with no frame and the sentence, and asks for one line, a cut, an ellipsis, a right edge inside the view and the
+      title; then a frame, and neither the cut form nor the title; then no frame again, with `not run`, which fits,
+      and the cut form and the title back; then the `steps` switch at one bar, which drops the readout and its title,
+      and back, which gives both. `too-deep-line.test.ts` puts `tm-0` in its one-line case at 1280 and 390px, which
+      asks of each view that the box cutting its step line end inside the view. In the node tier `cut-text.test.ts`
+      names the new cut selector as titled by its own code, and fails without the entry.
 
 ## How the pinned path threads through
 

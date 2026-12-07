@@ -14,6 +14,7 @@ import {
   isShown,
   leafEl,
   legView,
+  linesOf,
   menuOfId,
   presetOf,
   pressed,
@@ -28,8 +29,9 @@ import { mountTmFixture } from './tm-fixture'
  * **THE TM VIEW'S BAR KEEPS ONE ROW, AND ITS STEP COUNT IS ON THE LINE UNDER IT** (the TM width design, decisions 25
  * to 28): the bar one row at 1280px in Explorer in each style at any count; the λ and rxm views' step text on their
  * bars; the line without it while the steps are on the one bar; in Explorer's two columns on a phone, the line's
- * height held while a run plays; and in a view as wide as a phone, the line one row under a state name too long for
- * it, only the name cut. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * height held while a run plays; in a view as wide as a phone, the line one row under a state name too long for
+ * it, only the name cut; and the step text alone before a frame cut to one line, its title whole (decision 34). ONE
+ * MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
 const bar = (leaf: string) => leafEl(leaf).querySelector(':scope > .view-header') as HTMLElement
@@ -369,5 +371,87 @@ describe('the TM view’s status line as the head moves between the oldest kept 
       'step 1,099 of 5,000,000 …',
     ])
     expect({ height: newest.height, width: newest.width }).toEqual({ height: oldest.height, width: oldest.width })
+  })
+})
+
+describe('the TM view’s step text alone on its line, before a frame', () => {
+  /**
+   * A TM view of its own on `MACHINE`, 320px wide, a phone's narrowest, rendered by hand: with no frame, as a leg that
+   * is not available is drawn, and then at step 0.
+   */
+  const SENTENCE = "the program nests deeper than the rxm lowering's 580 levels"
+  const FRAME = {
+    state: 0,
+    step: 0,
+    heads: [0, 0, 0, 0, 0],
+    window_start: [0, 0, 0, 0, 0],
+    window: ['_', '_', '_', '_', '_'],
+    source_node: null,
+    rule: 0,
+    result: null,
+  }
+  let host: HTMLElement
+  let pane: ReturnType<typeof mountTmFixture>['pane']
+  const status = () => host.querySelector('.tm-status') as HTMLElement
+  const step = () => status().querySelector<HTMLElement>('.step') as HTMLElement
+  beforeAll(async () => {
+    await page.viewport(1280, 800)
+    const fixture = mountTmFixture(MACHINE, ['0', '1', '2', '3', '4'], { width: 320, height: 400 })
+    host = fixture.host
+    pane = fixture.pane
+  })
+
+  /**
+   * **THE READOUT ALONE IS ONE LINE, CUT WITH AN ELLIPSIS, ITS TITLE THE WHOLE SENTENCE** (the TM width design,
+   * decision 34), as the λ, rxm, clif, asm and llvm views' step lines are: a decline's sentence, whose text is far
+   * wider than the view.
+   */
+  it('sets a sentence too long for the view on one line, cut with an ellipsis, its title the sentence', () => {
+    pane.render(null, controlState(false, SENTENCE))
+    const shown = status().querySelector<HTMLElement>('.tm-alone > .tm-shown') as HTMLElement
+    expect(step().textContent, 'precondition: the sentence').toBe(SENTENCE)
+    expect(shown, 'the line’s part alone, cut').not.toBeNull()
+    expect(shown.contains(step()), 'the step text, in that part').toBe(true)
+    expect(linesOf(step()), 'precondition: the step text is drawn').toBeGreaterThan(0)
+    expect.soft(linesOf(step()), 'the step text, in lines').toBe(1)
+    expect.soft(shown.scrollWidth, 'the step text is cut').toBeGreaterThan(shown.clientWidth)
+    expect.soft(shown.clientWidth, 'and still drawn').toBeGreaterThan(0)
+    expect
+      .soft(shown.getBoundingClientRect().right, 'inside the view')
+      .toBeLessThanOrEqual(host.getBoundingClientRect().right + 0.5)
+    expect.soft(getComputedStyle(shown).textOverflow, 'with an ellipsis').toBe('ellipsis')
+    expect.soft(step().title, 'its title').toBe(SENTENCE)
+  })
+
+  /**
+   * **BESIDE A STATE THE STEP TEXT IS NEVER CUT, AND HAS NO TITLE** (decision 25): a frame takes the readout out of the
+   * alone form, and the title with it; a draw with no frame again gives both back.
+   */
+  it('drops the cut and the title at a frame, and gives both back without one', () => {
+    pane.render(null, controlState(false, SENTENCE))
+    expect(step().title, 'precondition: titled alone').toBe(SENTENCE)
+    pane.render(FRAME, controlState(false, 'step 0 of 1'))
+    expect(status().textContent, 'precondition: the state, the step, the width').toBe(`${LONG} · step 0 of 1 · width 4`)
+    expect.soft(status().querySelector('.tm-alone'), 'the step text beside the state is not cut').toBeNull()
+    expect.soft(step().hasAttribute('title'), 'and has no title').toBe(false)
+    pane.render(null, controlState(false, 'not run'))
+    expect.soft(status().querySelector('.tm-alone')?.contains(step()), 'alone again').toBe(true)
+    expect.soft(step().title, 'titled again').toBe('not run')
+  })
+
+  /**
+   * **THE `steps` SWITCH DRAWS THE LINE WITHOUT `stepControls`' `update`**, so the line itself takes the title off the
+   * readout it drops and gives it back with the cut (decision 34).
+   */
+  it('takes the title off when the steps go to one bar, and gives back the cut and the title on their return', () => {
+    pane.render(null, controlState(false, SENTENCE))
+    const el = step()
+    expect(el.title, 'precondition: titled alone').toBe(SENTENCE)
+    pane.setStepsShown(false)
+    expect(status().querySelector('.step'), 'precondition: no step text on the line').toBeNull()
+    expect.soft(el.hasAttribute('title'), 'the dropped readout has no title').toBe(false)
+    pane.setStepsShown(true)
+    expect.soft(status().querySelector('.tm-alone')?.contains(step()), 'alone again').toBe(true)
+    expect.soft(step().title, 'titled again').toBe(SENTENCE)
   })
 })

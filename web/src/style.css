@@ -1163,6 +1163,7 @@ button.view-title[aria-expanded="true"] {
    decision 25): the step and the width are never cut, and the name is, with an ellipsis, its tooltip whole. The name's
    flex basis is 0 so it never sends the step or the width to a second row; it grows into the room they leave, up to
    its own width. Only a step and width that outgrow the line on their own go on to another row, rather than be cut.
+   The readout alone on the line, with no state to give way, is cut instead (`.tm-alone`, decision 34).
    Inline and no wider than the line, so the sentences after it run on beside it while they fit, as text does. */
 .tm-line {
   display: inline-flex;
@@ -1208,6 +1209,21 @@ button.view-title[aria-expanded="true"] {
 .tm-line > .tm-reserved::after {
   content: attr(data-reserve);
   visibility: hidden;
+}
+/* THE READOUT ALONE ON THE LINE IS ONE LINE, CUT WITH AN ELLIPSIS (the TM width design, decision 34), as the λ, rxm,
+   clif, asm and llvm views' step lines are (`.controls .step`): before the first frame it is the whole line, and a
+   sentence such as why the leg is unavailable would otherwise make the line taller. `TmPane` gives it its whole text
+   as a tooltip. The unseen reserve beside the readout is clipped with it: unclipped, on one line it would hold the
+   cell at its own width, and the readout would be cut by nothing. */
+.tm-line > .tm-alone {
+  white-space: pre;
+}
+.tm-line > .tm-alone > .tm-shown,
+.tm-line > .tm-alone::after {
+  overflow: hidden;
+}
+.tm-line > .tm-alone > .tm-shown {
+  text-overflow: ellipsis;
 }
 
 /* Tape rows scroll horizontally INSIDE the pane. A wide tape must never make the page scroll. */

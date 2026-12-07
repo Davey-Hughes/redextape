@@ -8,10 +8,10 @@ import { viewKey } from './user-event-fixture'
 /**
  * **A PROGRAM TOO DEEP TO LOWER, IN THE VIEWS THAT SAY SO.** The λ, TM, rxm, clif and asm views each show the
  * lowering's own sentence as their step line, with no words of the page's before it, and the results line shows it
- * after the leg's name alone, so the sentence names its own subject. The λ, rxm, clif and asm views keep their step
- * line to one line, cut where it runs past its room, so that no sentence makes a header taller; its title holds the
- * whole. Explorer with clif and asm open is the workspace measured, so all five are on the page. ONE MOUNT FOR THE
- * FILE, for the reason `app.test.ts` gives.
+ * after the leg's name alone, so the sentence names its own subject. All five keep their step line to one line, cut
+ * where it runs past its room, so that no sentence makes a header, or the TM view's status line under its bar, taller
+ * (the TM width design, decision 34); its title holds the whole. Explorer with clif and asm open is the workspace
+ * measured, so all five are on the page. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
 const RXM = "the program nests deeper than the rxm lowering's 580 levels"
@@ -20,12 +20,15 @@ const LAMBDA = "the program nests deeper than the λ lowering's 700 levels"
 /** Each view whose step line is a lowering's sentence cut to one line, with the sentence. */
 const LINES = [
   ['lambda-0', LAMBDA],
+  ['tm-0', RXM],
   ['rxm-0', RXM],
   ['clif-0', RXM],
   ['asm-0', RXM],
 ] as const
 
 const stepOf = (leaf: string) => (host(leaf) as HTMLElement).querySelector<HTMLElement>('.step') as HTMLElement
+/** The box that cuts `leaf`'s step line: the TM view's shown part on its status line, or the step text in a strip. */
+const cutOf = (leaf: string) => stepOf(leaf).closest<HTMLElement>('.tm-shown') ?? stepOf(leaf)
 const noticeOf = (leaf: string, cls: string) => host(leaf)?.querySelector(`p.${cls}`)?.textContent ?? ''
 
 /** How many lines `el`'s text is set on: the distinct tops of the boxes its glyphs are drawn in. */
@@ -56,7 +59,6 @@ beforeAll(async () => {
 describe('a program too deep to lower', () => {
   it('names the program and the lowering’s limit wherever the sentence is shown', () => {
     for (const [leaf, line] of LINES) expect.soft(stepOf(leaf).textContent, `${leaf}’s step line`).toBe(line)
-    expect.soft(stepOf('tm-0').textContent, 'tm-0’s step line').toBe(RXM)
     expect.soft(noticeOf('clif-0', 'clif-notice')).toBe(`No clif for this program: ${RXM}`)
     expect.soft(noticeOf('asm-0', 'asm-notice')).toBe(`No machine code for this program: ${RXM}`)
     expect.soft(segments()).toContain(`λ declined — ${LAMBDA}`)
@@ -65,8 +67,9 @@ describe('a program too deep to lower', () => {
   })
 
   /**
-   * **THE STEP LINE IS ONE LINE AT A DESKTOP'S WIDTH AND A PHONE'S**, with the whole sentence in its title for a
-   * reader to hover. A precondition first, since a view that is not drawn has no lines to count.
+   * **THE STEP LINE IS ONE LINE AT A DESKTOP'S WIDTH AND A PHONE'S**, cut inside its view, with the whole sentence in
+   * its title for a reader to hover: a line set on one row that runs past the view is not cut. A precondition first,
+   * since a view that is not drawn has no lines to count.
    */
   it.each([
     [1280, 1400],
@@ -81,6 +84,9 @@ describe('a program too deep to lower', () => {
         expect(lines, `precondition: ${leaf}’s step line is drawn`).toBeGreaterThan(0)
         expect.soft(lines, `${leaf}’s step line, in lines`).toBe(1)
         expect.soft(stepOf(leaf).title, `${leaf}’s step line’s title`).toBe(line)
+        expect
+          .soft(cutOf(leaf).getBoundingClientRect().right, `${leaf}’s step line ends inside its view`)
+          .toBeLessThanOrEqual((host(leaf) as HTMLElement).getBoundingClientRect().right + 0.5)
       }
     } finally {
       await page.viewport(1280, 1400)

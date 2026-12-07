@@ -38,7 +38,8 @@ export function stepControls(
   /**
    * The step readout, a child of `el` until a view moves it: the TM view shows it on its status line, under its header
    * bar, so that the bar keeps one row at every step count (the TM width design, decision 25). `update` writes it
-   * wherever it is.
+   * wherever it is, and titles it only in the strip; `TmPane` titles it while it stands alone on its status line
+   * (decision 34).
    */
   readonly step: HTMLElement
   update(c: ControlState): void
@@ -209,7 +210,8 @@ export function stepControls(
       const want = String(on.speed())
       if (speed.value !== want) speed.value = want
       step.textContent = c.stepText
-      // Only `.controls .step` ellipsises; a TM view moves `step` onto its unwrapped status line.
+      // Only `.controls .step` ellipsises here. Out of the strip the title is its holder's to give: a TM view's status
+      // line, which cuts the readout only while it stands alone there (`TmPane`).
       if (step.parentElement === el && c.stepText !== '') step.title = c.stepText
       else step.removeAttribute('title')
       if (c.continueLabel === null) {

@@ -64,8 +64,13 @@ beforeEach(async () => {
   }
 })
 
+/**
+ * **EVERY CASE ENDS WITH ITS `⋯` MENU SHUT**, so a case that fails with a menu open fails alone, and the case after it
+ * does not time out waiting for a menu to open.
+ */
 afterEach(() => {
   vi.restoreAllMocks()
+  for (const menu of document.querySelectorAll<HTMLElement>('.view-menu:popover-open')) menu.hidePopover()
 })
 
 /** The choice `name` of the encoding group in `pane`'s `⋯` menu. */
@@ -81,6 +86,26 @@ describe('the TM view’s encoding group', () => {
   it('offers the encodings the wasm module lists, with the program’s checked', () => {
     expect(encodingChoices()).toEqual(encodings())
     expect(encodingShown()).toBe('unary')
+  })
+
+  /**
+   * **THE VISIBLE WORD IS THE NAME; WHAT THE GROUP SETS, THAT EVERY TM VIEW SHARES IT AND THAT A CHOICE RECOMPILES, IS
+   * DESCRIBED ONLY TO A SCREEN READER** (spec §4.5's note of 2026-12-05), as the width box says what it sets. No
+   * encoding is named in it: the choices come from the wasm module.
+   */
+  it('names the group encoding and describes what a choice in it sets', async () => {
+    // OPEN, as a reader meets it: a group in a closed popover is hidden, and a hidden element has no accessible name.
+    const pane = paneOrThrow(tmLeaves()[0] as string)
+    const menu = viewMenu(pane)
+    await userEvent.click(moreOf(pane))
+    await until(() => menu.matches(':popover-open'), 'the menu to open')
+    const group = menu.querySelector<HTMLElement>('.view-menu-group[aria-label="encoding"]')
+    expect(group, 'precondition: the TM view’s encoding group').not.toBeNull()
+    expect(group).toHaveAccessibleName('encoding')
+    expect(group).toHaveAccessibleDescription(
+      'number encoding for the program’s TM, shared by every TM view; a choice recompiles the program',
+    )
+    await userEvent.keyboard('{Escape}')
   })
 
   it('recompiles at a choice, stores it for a reload, and every TM view shows it', async () => {

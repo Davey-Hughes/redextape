@@ -52048,3 +52048,113 @@ names; a log named `<…>.log` is the output of the command in the list above, k
 | 51; 4; 29; 225; 22, 21 | `check-doc-figures`' figures; `check-grammar-wasm`'s `.wasm`; the commit-message tests; `check-comments.mjs`'s self-test cases; its areas and the files changed since `ca88ec1` | each one's last line; its `ℹ pass` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
 | each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` or `Summary` line and its `FAIL` lines |
 | v26.13.1 | Node | `node --version` |
+
+#### A TM VIEW'S STEP TEXT ALONE ON ITS STATUS LINE IS CUT TO ONE LINE, ITS WHOLE TEXT IN ITS TOOLTIP, AS THE λ, RXM, CLIF, ASM AND LLVM VIEWS' STEP LINES ARE; AND THE ENCODING GROUP IN A TM VIEW'S `⋯` MENU IS DESCRIBED TO A SCREEN READER AS THE PROGRAM'S, SHARED BY EVERY TM VIEW (2026-12-05 to 2026-12-06 UTC, branch `tm-view-followups` on `main` at `ca88ec1`; `ca88ec1..40d43fa`, 19 commits by `git rev-list --count`, `c93ecec` and `1ea22d7` among them this entry's earlier writings, plus this entry's two commits, `76b79a9` and the one after it)
+
+Two items of earlier entries' *What this did not close*, which the user made follow-ups: the `function-results-web`
+entry's "The TM view's step line is not cut to one line, with the whole sentence in its title, as the λ, rxm, clif and
+asm views' are", and the `examples-encoding` entry's "No screen-reader hint says that a choice in the group is the whole
+program's". The user's four decisions of 2026-12-05 are decision 34 of
+`docs/superpowers/specs/2026-11-16-tm-width-design.md` and the note of that date in §4.5 of
+`docs/superpowers/specs/2026-09-29-plan7-part6a-examples-and-links-design.md`. On 2026-12-06 the user confirmed those
+four and kept the calls decision 34 lists as its designer's own.
+
+##### WHAT A PERSON SEES
+
+- **The step text alone on a TM view's status line is set on one line.** Before the first frame, or with no program,
+  the line holds the step readout alone: a decline's reason, `not run`, or `step 0 of N` while ↺ refills. Where it is
+  wider than the view it is cut with an ellipsis, and its whole text is its tooltip, as the λ, rxm, clif, asm and llvm
+  views cut their step line. Beside a state the step text is never cut and has no tooltip, as decision 25 says.
+- **The encoding group in a TM view's `⋯` menu is described to a screen reader**, as the `radiogroup`'s
+  `aria-description`: "number encoding for the program’s TM, shared by every TM view; a choice recompiles the program",
+  in the width box's form. The user chose those words of two put to them; the other left out the recompile.
+  The user kept them on 2026-12-06.
+
+##### WHAT THE BRANCH DOES
+
+- **`TmPane`'s one writer of the status line** marks the step part `.tm-alone` when no state precedes it and sets the
+  readout's title to its text; otherwise it takes the title off. It runs at every draw: in `render`, after
+  `stepControls`' `update`, which titles a readout only in its strip and takes the title off this one, and at the
+  `steps` switch, which draws with no `update`.
+- **`style.css`**: under `.tm-line > .tm-alone` the part sets its text on one line (`white-space: pre`), its shown
+  readout and the unseen reserve beside it are both clipped (`overflow: hidden`), and the shown readout ends in an
+  ellipsis. An unclipped reserve would hold the grid cell at its own width, and the readout would not be cut. The part
+  stays `.tm-reserved` with its `data-reserve` (decision 28), which `restart-rewind.test.ts` samples.
+- **`view-header.ts`**: `DisplayGroup` takes an optional `description`, which `radioGroup` sets as the group's
+  `aria-description`; the user chose that the menu write it, rather than the TM view on the group's element. The TM
+  view's encoding group passes the words. `step-controls.ts` changes only comments, which say that `TmPane` titles the
+  readout while it stands alone on its status line.
+- **Tests.** `tm-status-line.test.ts` renders a TM view 320 px wide with no frame and the too-deep sentence, and asks
+  for one line, a cut, an ellipsis, a right edge inside the view and the title; then the drop of the cut and the title
+  at a frame and their return; then the `steps` switch. `too-deep-line.test.ts` puts `tm-0` in its one-line case at
+  1280 and 390 px, and asks of each of its five views that the box cutting the step line end inside the view.
+  `tm-encoding.test.ts` asks for the group's name and description, and shuts any open view menu after each case, so a
+  case that fails with one open fails alone. `view-menu.test.ts` builds a group with a description and one without.
+  `cut-text.test.ts` names `.tm-line > .tm-alone > .tm-shown` among the selectors titled by their own code.
+- **The designs**: decision 34 in the TM width design, with decision 25 marked as narrowed by it; the 2026-12-05 note
+  in §4.5 of the examples and links design.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No screen reader was run** on the group; the browser cases ask for the accessible description that Chromium and
+  Firefox compute. Touch devices, where a `title` never shows, and WebKit were not tried.
+- **No node test of `ViewMenu.addGroup`**: the node tier has no DOM, so the group's description is held in the browser
+  tier alone.
+- **`too-deep-line.test.ts` has no llvm row**, as before this branch: the llvm view's step line, a `.controls .step`
+  like the others', is not measured on a program too deep to lower.
+- **Not run:** `scripts/check-all.sh`, `scripts/check-slow.sh`, the Rust coverage and the Docker image's build, as the
+  branch changes no file under `crates/`, `pkg*`, Cargo, `scripts/`, `.forgejo/` or `Dockerfile`; and the Firefox
+  tier beyond the four browser files the branch changes.
+
+##### VERIFICATION
+
+Run on this machine: Linux, Node v26.13.1, Chromium, and Playwright's Firefox; `pnpm` commands from `web/`, the rest
+from the root. Biome, the typecheck, the node tier, the app build, CI's scans, the four browser files in both engines
+and the sabotages ran at `9826bf0`. The coverage run and `inspector-phone.test.ts` alone ran at `a465f25`, which
+changes only the TM width design after it. Then `57037ec` deletes a clause of one comment in `tm-pane.ts`, and
+`40d43fa` changes only the TM width design; at `40d43fa`, Biome, the typecheck, the node tier and CI's scans ran
+again, exit 0, giving the same 554, 101, 2210, 29, 225, 22 and 9 as below. The app build and the browser files were
+not run again: the commits after `a465f25` change a comment and the docs, and no test reads the deleted clause.
+
+- `pnpm exec biome ci --error-on-warnings`, 554 files; `pnpm run typecheck`; `pnpm run build:app`: exit 0. `pnpm exec
+  vitest run --project node`: 101 files, 2210 tests passed.
+- `pnpm run test:coverage`, CI's web test step, in Chromium: exit 0, 370 of 370 files, 4442 tests passed and 2 expected
+  to fail of 4444; its `All files` row 98.21 statements, 92.97 branches, 98.47 functions and 99.44 lines, against
+  floors of 95, 89, 97 and 97. Its first run, at `9826bf0` under load, failed one file, `inspector-phone.test.ts`, on
+  a 10 s wait for a notice line to go; that file alone then passed, 45 tests.
+- The four browser files the branch changes, `tm-status-line`, `too-deep-line`, `tm-encoding` and `view-menu`: in
+  Chromium, `pnpm exec vitest run --project browser`, and in Firefox, `REDEXTAPE_FIREFOX=1
+  VITEST_MAX_WORKERS=2 pnpm exec vitest run --project firefox`, 4 files and 47 tests passed in each.
+- CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`, `check-citations`,
+  `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`, `check-grammar-wasm`, `check-lua`,
+  `check-licences` and `check-licence-editions`; `node --test scripts/forge-commit-message.test.mjs`, 29 tests;
+  `scripts/ci-docs-only.sh --self-test`, and `scripts/ci-docs-only.sh` against `ca88ec1` printing `false`; and
+  `check-comments.mjs`, 225 self-test cases, and against `ca88ec1` 22 areas within their budget and no history and no
+  grown block in 9 changed files. No merge commit is in the range.
+
+**Sabotages at `9826bf0`.** Each: the file copied, broken as the row says, the files named run, restored from the copy
+and compared with `cmp`, equal every time. Each failed.
+
+| Sabotage | File | Run | Failed |
+|---|---|---|---|
+| the new `TITLED` entry removed | `cut-text.test.ts` | node `cut-text.test.ts` | 1 of 2: "cut with an ellipsis, and neither watched nor titled" |
+| the `.tm-alone > .tm-shown` ellipsis rule removed | `style.css` | node `cut-text.test.ts` | 1 of 2: "precondition: the stylesheet cuts" |
+| the reserve taken out of the alone form's `overflow: hidden` | `style.css` | Chromium `too-deep-line`, `tm-status-line` | 2 of 17: at 390 px `tm-0`'s step line ends past its view; at 320 px the readout is not cut and ends past the view |
+| the TM encoding group's `description` removed | `tm-pane.ts` | Chromium `tm-encoding` | 1 of 8: "names the group encoding and describes what a choice in it sets" |
+
+**Every count this entry quotes, with what produces it.** Run from the root; a log is the output of the command in the
+list above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 19, 0 merges | the commits from `main` at `ca88ec1` to `40d43fa`; merges among them | `git rev-list --count ca88ec1..40d43fa`, and with `--merges` |
+| 0 | files under `crates/`, `pkg*`, Cargo, `scripts/`, `.forgejo/` and `Dockerfile` the branch changes | `git diff --name-only ca88ec1 40d43fa -- crates 'pkg*' Cargo.toml Cargo.lock scripts .forgejo Dockerfile \| wc -l` |
+| 320 px; 1280 and 390 px; five | the TM view's width in the new status-line cases; the windows `too-deep-line.test.ts`'s one-line case runs at; its views | `grep -n 'width: 320' web/tests/browser/tm-status-line.test.ts`; `grep -nE '\[(1280\|390),' web/tests/browser/too-deep-line.test.ts`; the rows of its `LINES` |
+| 554 | Biome's files | `grep Checked <…>.log` |
+| 101; 2210 | the node tier's files and tests, all passed | `grep -E 'Test Files\|Tests ' <…>.log` |
+| 370; 4442, 2, 4444; 98.21, 92.97, 98.47, 99.44; 95, 89, 97, 97 | the coverage run's files; its tests passed, expected to fail, and all; its `All files` row; the floors | `grep -E 'Test Files\|Tests \|All files' <…>.log`; `thresholds` in `web/vite.config.ts` |
+| 10 s; 45 | the wait `inspector-phone.test.ts` timed out on in the first run; its tests, passed alone | its `FAIL` line; `grep 'Tests ' <…>.log` |
+| 4, 47 | the browser files the branch changes, and their tests, passed in each engine | `git diff --name-only ca88ec1 40d43fa -- web/tests/browser`; `grep 'Tests ' <…>.log` |
+| 29; 225; 22, 9 | `forge-commit-message.test.mjs`'s tests; `check-comments.mjs`'s self-test cases; its areas and changed files | its `ℹ tests` line; `node scripts/check-comments.mjs --self-test`; `node scripts/check-comments.mjs --base ca88ec1` |
+| each row of the sabotage table | each sabotage's failed and run tests | its log's `Tests` line and its `AssertionError` or `Error` lines |
+| v26.13.1 | Node | `node --version` |

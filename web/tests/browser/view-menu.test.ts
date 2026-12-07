@@ -272,6 +272,38 @@ describe('the view menu’s separator', () => {
 })
 
 /**
+ * **A GROUP'S DESCRIPTION IS ITS `radiogroup`'S** (`DisplayGroup.description`): what the group sets, described to a
+ * screen reader where its visible label says too little, as the TM view's encoding group says it. A group given none
+ * has none.
+ */
+describe('the view menu’s setting groups', () => {
+  const group = (label: string, description?: string) => ({
+    label,
+    choices: [
+      { value: 'a', label: 'a' },
+      { value: 'b', label: 'b' },
+    ],
+    current: () => 'a',
+    pick: () => {},
+    ...(description === undefined ? {} : { description }),
+  })
+
+  it('describes a group by its description, and a group given none not at all', () => {
+    const { actions, menu } = build()
+    menu.addGroup(group('mode', 'what the mode sets, in every view'))
+    menu.addGroup(group('plain'))
+    menu.setLayout(true, true)
+    // OPEN, as a reader meets them: a group in a closed popover is hidden, and a hidden element has no accessible name.
+    moreOf(actions)?.click()
+    const [described, plain] = [...actions.querySelectorAll<HTMLElement>('.view-menu-group')]
+    expect(described).toHaveAccessibleName('mode')
+    expect(described).toHaveAccessibleDescription('what the mode sets, in every view')
+    expect(plain).toHaveAccessibleName('plain')
+    expect(plain?.hasAttribute('aria-description'), 'no description on a group given none').toBe(false)
+  })
+})
+
+/**
  * **ONE COLUMN OF LABELS IN EVERY VIEW'S MENU**: an item with no glyph keeps the glyph's place, so its label starts where
  * *format*'s does after its `≡`, whatever builds the item. Measured on the stylesheet the app ships, as below.
  */

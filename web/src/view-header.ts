@@ -258,6 +258,11 @@ export type DisplayGroup = {
   readonly pick: (value: string) => void
   /** Why no choice in the group can be made now — every choice disabled, with this reason — or `null`. */
   readonly disabled?: () => string | null
+  /**
+   * What the group sets, described to a screen reader alone where its visible label says too little: the group's
+   * `aria-description`. Fixed for the group's life.
+   */
+  readonly description?: string
 }
 
 /**
@@ -300,6 +305,7 @@ export function radioGroup(
   const el = document.createElement('div')
   el.setAttribute('role', 'radiogroup')
   el.setAttribute('aria-label', g.label)
+  if (g.description !== undefined) el.setAttribute('aria-description', g.description)
   const radios = g.choices.map((c) => {
     const b = document.createElement('button')
     b.type = 'button'

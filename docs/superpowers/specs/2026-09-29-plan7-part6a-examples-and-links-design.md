@@ -326,6 +326,14 @@ nothing; and the reason given for the group's place, that an encoding is chosen 
 the header had no room to give.*
 *Amended 2026-12-04, the user's decision: choosing the encoding already in force still does nothing, the choice the
 added note above credits to the branch author. The reason it gives for the group's place is still the author's.*
+*Added 2026-12-05, the user's decisions: the group is described to a screen reader as "number encoding for the
+program’s TM, shared by every TM view; a choice recompiles the program", the `radiogroup`'s `aria-description`, as the
+width box says what it sets. Of two wordings put to the user, they chose the one that says a choice recompiles. No
+encoding is named in it, the names coming from the wasm module. Choosing the encoding in force still recompiles nothing
+(the note above). The description rides on an optional `description` of a menu's
+setting group (`DisplayGroup` in `view-header.ts`), which `radioGroup` sets on the group; of two ways put to the user,
+that one, rather than the TM view setting it on the group's element itself. No other group has one.
+`tm-encoding.test.ts` and `view-menu.test.ts` check the description in the browser tier.*
 
 ### §4.6 The examples test — amending umbrella §5
 
