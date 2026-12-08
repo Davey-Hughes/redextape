@@ -52671,3 +52671,72 @@ Each was applied to the final tests, both focused commands run, and the tree res
 held widths 1, 2 and 3, and the drawn width took all 64 values, 245 of them from 4 to 64.
 `scripts/check-all.sh --no-llvm --no-browser` passed, its LLVM and browser tiers skipped; its workspace leg ran 2,140
 tests. rustc 1.100.1; Node v22 here, not used by either test.
+
+#### THE BASE TIER READS WHICH BARE `rt_*` NAMES THE NATIVE RUNTIME'S STATICLIB DEFINES WITH AND WITHOUT `link-names`, AND LINTS THE RUNTIME WITHOUT IT (2026-12-08 UTC, branch `native-runtime-symbol-check` on `main` at #258)
+
+`native-rt-hygiene` (#211) made `link-names` a default feature of `redextape-native-rt`, so AOT keeps the bare
+runtime names it links by while `redextape-clif`'s wasm build turns them off. Its *WHAT THIS DID NOT CLOSE* left two
+holes: no Rust-side check held the exports, and no clippy row read the runtime without the feature. This closes both.
+
+##### WHAT THE BRANCH DOES
+
+- **`scripts/check-native-rt-symbols.sh`.** It builds `redextape-native-rt` alone, for the host target, once with its
+  defaults and once with `--no-default-features`, each in its own fresh scratch target directory, so no other
+  member's features and no other configuration's archive can reach the result. It reads each
+  `libredextape_native_rt.a` with `nm -g -P` and the nm's defined-only flag (GNU's `--defined-only`, Apple's `-U`).
+  Portable output keeps the name and type of Mach-O indirect symbols even when LLVM nm leaves their value blank.
+  The check keeps the defined globals named `rt_*`, on macOS after the one leading underscore Mach-O puts before a
+  C name. With defaults they must be exactly the functions of the `rt_imports!` table in
+  `crates/redextape-native/src/rt_imports.rs` (11) plus `rt_run` (12); without, none. Each missing or unexpected
+  name is printed.
+- **Fails closed.** A failed build, an nm that fails, and an archive with no defined global all fail the check, so an
+  unreadable archive cannot pass as the empty set. The table reader requires a closing brace and rejects unreadable
+  rows, including split identifiers. Only an exact match of the sorted lists passes, even if the difference
+  diagnostics fail.
+- **`--self-test`** drives the table reader, the comparison and the archive reader on fixtures and stand-ins for nm.
+- **`check-all.sh`** runs it, self-test first, as `base|rtsymbols|`, beside a new
+  `base|clippy|-p redextape-native-rt --no-default-features --all-targets` row, both after the runtime's wasm32 row.
+  The clippy row has no test row: the feature changes each function's link name and none of its code.
+
+##### DECISIONS
+
+- **The expected names are read from the `rt_imports!` table**, not listed again in the script, so a new import is
+  held to the table both backends declare from. `rt_run`, which only AOT imports, is named in the script.
+- **Linux and macOS.** Its handoff asked for a Linux check; Davey then asked for macOS's symbols to be read too, not
+  skipped. Linux takes GNU nm alone. macOS takes its own nm or GNU nm, and a Mach-O symbol counts only as one
+  underscore and the bare name, so `__rt_x` and an unprefixed `rt_x`, which a link of `rt_x` does not resolve, are
+  not counted. Any other host, or another nm on Linux, fails the check. `NATIVE_RT_NM` names another nm.
+- **Fresh `mktemp -d` target directories**, removed on exit: both builds together take about 10 s on the machine it
+  was written on.
+
+##### THE SABOTAGES
+
+Each was made on the final code, run, and restored (`git diff --quiet` after each).
+
+| Broken | Failed with |
+| --- | --- |
+| `rt_tick` loses its `no_mangle` with defaults | `missing: rt_tick` |
+| `rt_run` loses its `no_mangle` with defaults | `missing: rt_run` |
+| `rt_head` made `no_mangle` without the feature | `not expected: rt_head`, in the no-default build |
+| a new `rt_stray` export beside the runtime | `not expected: rt_stray` |
+| the table loses its `rt_faulted` row | `not expected: rt_faulted` |
+| a new table row with a trailing comment, its function with no link name | `missing: rt_extra` |
+| `compile_error!` in the no-default build | cargo's error, exit 101 |
+| an nm that fails on the no-default archive | `could not read` |
+| an nm that lists nothing for the no-default archive | `listed no defined global symbol` |
+| a function defined only without `link-names` | the new clippy row, `never used`; the workspace row passes |
+| `rtsymbols` left out of `check_legs`' kinds | `leg tagged with unknown kind` |
+| the comparison, the archive reader's three guards, `-g`, the table reader's strictness | `--self-test`, each |
+| a Mach-O listing read with no underscore dropped or every one dropped, or a member path with spaces read as a symbol | `--self-test`, each |
+| on macOS, nm given `--defined-only` in place of `-U` | the stand-in for Apple's nm refuses it, and the check fails |
+| `rt_tick` loses its `no_mangle`; `rt_head` made `no_mangle` without the feature (macOS stand-ins) | `missing: rt_tick`; `not expected: rt_head` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`check-scoped.sh` does not run the check** when only `crates/redextape-native-rt/src` changes; the merge gate
+  does.
+- **Not run on a macOS host.** On Linux, a simulated Darwin host used LLVM nm on real arm64 Mach-O fixture
+  archives: 12 names with defaults, none without, and an unexpected indirect `rt_alias` correctly failed the
+  no-default check. The self-test also covers cctools' portable indirect form. The base tier needs GNU `find`
+  for `check-grammar-wasm.sh`, so it does not yet run whole on a stock Mac.
+- **Not run here:** the LLVM and browser tiers.

@@ -55,7 +55,8 @@
 `scripts/check-all.sh` runs the full feature matrix — `cargo fmt` once, then clippy *and* tests for
 each configuration in its leg table, among them the workspace at default features (`cranelift`),
 `redextape-native` at `--no-default-features`, `--features llvm` and `--no-default-features
---features llvm`, plus wasm32 builds, the grammars and a browser leg; `scripts/check-all.sh --list`
+--features llvm`, plus wasm32 builds, the grammars, the native runtime's exported `rt_*` names with and without
+`link-names` (`scripts/check-native-rt-symbols.sh`) and a browser leg; `scripts/check-all.sh --list`
 prints every leg. CI runs this same script. Pass `--no-llvm` to skip the LLVM configurations when no
 LLVM 23 toolchain is installed, and `--no-browser` to skip the browser leg.
 

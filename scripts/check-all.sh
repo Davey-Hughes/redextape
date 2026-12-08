@@ -201,6 +201,9 @@ LEGS=(
   "base|test|-p redextape-native --no-default-features --features ll"
   "base|wasm|-p redextape-native --lib --no-default-features --features ll"
   "base|wasm|-p redextape-native-rt --lib"
+  # The runtime as the browser builds link it, without `link-names`, which `--workspace` turns on.
+  "base|clippy|-p redextape-native-rt --no-default-features --all-targets"
+  "base|rtsymbols|"
   "base|wasm|-p redextape-clif --lib"
   "base|wasm|-p redextape-clif-wasm --lib"
   "base|wasm|-p redextape-mc-wasm --lib"
@@ -239,7 +242,7 @@ check_legs() {
       *) echo "error: leg tagged with unknown tier '$tier': $row" >&2; exit 1 ;;
     esac
     case "$kind" in
-      fmt|clippy|build|test|probe|wasmprobe|wasm|browserprobe|browser|grammar|grammarwasm) ;;
+      fmt|clippy|build|test|probe|wasmprobe|wasm|browserprobe|browser|grammar|grammarwasm|rtsymbols) ;;
       *) echo "error: leg tagged with unknown kind '$kind': $row" >&2; exit 1 ;;
     esac
   done
@@ -656,6 +659,9 @@ do_leg() {
     # grammar's `parser.c` and `.wasm` and compares them to a manifest. Cheap enough to sit beside the
     # other grammar leg at the top of the tier.
     grammarwasm) run scripts/check-grammar-wasm.sh --self-test && run scripts/check-grammar-wasm.sh ;;
+    # NOT a `cargo` leg of its own: the script builds the runtime twice, each in a scratch target directory,
+    # and reads which bare `rt_*` names each staticlib defines.
+    rtsymbols) run scripts/check-native-rt-symbols.sh --self-test && run scripts/check-native-rt-symbols.sh ;;
     browserprobe) ensure_browser ;;
     # NOT a `cargo` leg, and the only row in this table that is not: `wasm-pack test` takes a crate
     # DIRECTORY, not cargo arguments, so the row supplies `crates/redextape-wasm` rather than a `-p`
