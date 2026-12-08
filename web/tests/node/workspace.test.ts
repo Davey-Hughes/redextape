@@ -533,6 +533,46 @@ describe('the remembered arrangements', () => {
     expect(parsed({})?.arrangements).toEqual({})
   })
 
+  /**
+   * **A RECORD STORED BEFORE LLVM MOVED BETWEEN CLIF AND ASM IN THE HEADER OPENS AS IT WAS STORED.** A key is spelled
+   * in `KIND_ORDER`, where asm comes before llvm, and the header's order is free to differ. Written out and not built
+   * with `serializeWorkspace`, since a record built by the code under test would follow any change to how a key is
+   * spelled, and the record a returning visitor's browser holds cannot.
+   */
+  it('reads a record stored with asm+llvm keys back as stored: its tree, each remembered tree and their order', () => {
+    const leaf = (id: string, pane: string) => ({ kind: 'leaf', id, pane })
+    const split = (dir: string, sizes: number[], children: unknown[]) => ({ kind: 'split', dir, sizes, children })
+    const tree = split('row', [0.3, 0.7], [leaf('source', 'source'), leaf('tm-0', 'tm')])
+    const arrangements = {
+      'asm+llvm': split('row', [0.25, 0.75], [leaf('asm-0', 'asm'), leaf('llvm-0', 'llvm')]),
+      'source+clif+asm+llvm': split(
+        'row',
+        [0.4, 0.6],
+        [
+          leaf('source', 'source'),
+          split('column', [0.2, 0.3, 0.5], [leaf('llvm-0', 'llvm'), leaf('clif-0', 'clif'), leaf('asm-0', 'asm')]),
+        ],
+      ),
+      'source+asm': split('column', [0.6, 0.4], [leaf('source', 'source'), leaf('asm-0', 'asm')]),
+    }
+    const raw =
+      '{"version":2,"tree":' +
+      JSON.stringify(tree) +
+      ',"switches":{"steps":"view","views":"tiles","readout":"strip"},"speed":8,"focused":"tm-0","panels":{},' +
+      '"inspector":true,"display":{},"tmDisplay":{},"arrangements":' +
+      JSON.stringify(arrangements) +
+      '}'
+    const ws = parseWorkspace(raw)
+    expect(ws?.tree).toEqual(tree)
+    expect(ws?.arrangements).toEqual(arrangements)
+    expect(Object.keys(ws?.arrangements ?? {})).toEqual(['asm+llvm', 'source+clif+asm+llvm', 'source+asm'])
+    // AND WRITTEN BACK UNDER THE SAME KEYS, IN THE SAME ORDER: a write that respelled a key would lose its tree.
+    const written = JSON.parse(serializeWorkspace(ws as NonNullable<typeof ws>))
+    expect(written.tree).toEqual(tree)
+    expect(Object.keys(written.arrangements)).toEqual(['asm+llvm', 'source+clif+asm+llvm', 'source+asm'])
+    expect(written.arrangements).toEqual(arrangements)
+  })
+
   const one = (id: string): LayoutNode => ({ kind: 'leaf', id, pane: 'lambda' })
   it.each([
     ['a list', [PAIR]],
@@ -540,6 +580,21 @@ describe('the remembered arrangements', () => {
     ['null', null],
     ['a key that is no combination', { 'source+lisp': PAIR }],
     ['a key out of KIND_ORDER', { 'tm+source': PAIR }],
+    // THE HEADER'S ORDER IS NO KEY'S: the header has llvm before asm, and a key spells asm first.
+    [
+      'llvm before asm in a key',
+      {
+        'llvm+asm': {
+          kind: 'split',
+          dir: 'row',
+          sizes: [0.5, 0.5],
+          children: [
+            { kind: 'leaf', id: 'llvm-0', pane: 'llvm' },
+            { kind: 'leaf', id: 'asm-0', pane: 'asm' },
+          ],
+        },
+      },
+    ],
     ['a tree under another combination’s key', { 'source+lambda': PAIR }],
     ['an entry under the key of the tree on screen', { [treeKey(FOUR)]: FOUR }],
     ['a tree parseTree refuses', { 'source+tm': { kind: 'split', dir: 'row', children: [PAIR], sizes: [1] } }],

@@ -44,7 +44,7 @@ beforeAll(async () => {
   const view: EditorView = await (await import('../../src/main')).ready
   await until(stateIdle, 'the first compile')
   await viewKey('5')
-  await viewKey('6')
+  await viewKey('7')
   await until(() => host('clif-0') !== null && host('asm-0') !== null, 'the clif and asm views to open')
   await compile(view, LIST_DECLINED)
   await until(

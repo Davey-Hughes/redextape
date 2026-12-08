@@ -498,10 +498,26 @@ describe('the cycle', () => {
 })
 
 describe('the header’s order', () => {
-  it('is source, λ, TM, rxm, CLIF, asm, llvm: every kind of KIND_ORDER, each once', () => {
-    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm', 'llvm'])
+  it('is source, λ, TM, rxm, CLIF, llvm, asm: every kind of KIND_ORDER, each once', () => {
+    expect(HEADER_ORDER).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'llvm', 'asm'])
     expect([...HEADER_ORDER].sort()).toEqual([...KIND_ORDER].sort())
     expect(new Set(HEADER_ORDER).size).toBe(KIND_ORDER.length)
+  })
+
+  /**
+   * **MOVING LLVM BETWEEN CLIF AND ASM IN THE HEADER LEAVES EVERY STORED KEY AS IT WAS.** A key is spelled in
+   * `KIND_ORDER`, where asm comes before llvm, so a record stored before the move names the same combinations after it.
+   * Each key is written out, so a change that moved `KIND_ORDER` with the header fails here.
+   */
+  it('leaves KIND_ORDER, and so every key with asm and llvm in it, as it was', () => {
+    expect(KIND_ORDER).toEqual(['source', 'lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
+    expect(treeKey(of('llvm', 'asm'))).toBe('asm+llvm')
+    expect(treeKey(of('source', 'llvm', 'clif', 'asm'))).toBe('source+clif+asm+llvm')
+    expect(toggled(['source', 'asm'], 'llvm')).toEqual(['source', 'asm', 'llvm'])
+    expect(parseKey('asm+llvm')).toEqual(['asm', 'llvm'])
+    expect(parseKey('source+clif+asm+llvm')).toEqual(['source', 'clif', 'asm', 'llvm'])
+    expect(parseKey('llvm+asm')).toBeNull()
+    expect(parseKey('source+clif+llvm+asm')).toBeNull()
   })
 })
 

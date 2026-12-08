@@ -73,7 +73,7 @@ it(
     expect(loadsBefore, 'precondition: no asm-load before arming Blink failure').toEqual([])
 
     await commands.failRequests(BLINK_JS_WATCH, 1)
-    await viewKey('6')
+    await viewKey('7')
     await until(
       () => host('asm-0') !== null && notice()?.textContent?.startsWith(ASM_COPY.failed) === true,
       'asm load failure notice',

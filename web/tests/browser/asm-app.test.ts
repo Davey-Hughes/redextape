@@ -22,7 +22,7 @@ import {
 import { dropStart, userPickWorkspace, viewKey } from './user-event-fixture'
 
 /**
- * End-to-end browser verification of the `asm` pane wired into the full app: opening via `Ctrl+. 6`,
+ * End-to-end browser verification of the `asm` pane wired into the full app: opening via `Ctrl+. 7`,
  * single-stepping mapped/unmapped x86-64 rows and atomic `rt_tick` calls, running to halt with readout strip &
  * inspector updates, list heap/register result marks, scrubbing/rewinding on `LOOP`, in-place `AT&T | Intel` + bytes
  * toggles, and declined/uncompiled notices.
@@ -77,11 +77,11 @@ afterAll(() => {
 })
 
 describe('asm view end-to-end in the app', () => {
-  it('opens with Ctrl+. 6 and sets toggle aria-pressed', async () => {
+  it('opens with Ctrl+. 7 and sets toggle aria-pressed', async () => {
     expect(toggle('asm').getAttribute('aria-pressed'), 'precondition: asm closed').toBe('false')
     expect(host('asm-0'), 'precondition: no asm-0 host yet').toBeNull()
 
-    await viewKey('6')
+    await viewKey('7')
     await until(() => host('asm-0') !== null && /^step 0 of \d+$/.test(stepOf(asm())), 'asm-0 to open and record')
 
     expect(toggle('asm').getAttribute('aria-pressed')).toBe('true')

@@ -54,18 +54,18 @@ describe('a first load, in a window wider than it is tall', () => {
     expect(Math.abs(source.height - tm.height)).toBeLessThan(1)
   })
 
-  it('presses the source and TM toggles and leaves λ, rxm, CLIF, asm and llvm unpressed', () => {
+  it('presses the source and TM toggles and leaves λ, rxm, CLIF, llvm and asm unpressed', () => {
     expect(pressed()).toEqual(['source', 'tm'])
     const all = [...document.querySelectorAll<HTMLButtonElement>('#views-shown button')]
-    expect(all.map((b) => b.textContent)).toEqual(['source', 'λ', 'TM', 'rxm', 'clif', 'asm', 'llvm'])
+    expect(all.map((b) => b.textContent)).toEqual(['source', 'λ', 'TM', 'rxm', 'clif', 'llvm', 'asm'])
     expect(all.map((b) => b.title)).toEqual([
       'hide the source view',
       'show the λ view',
       'hide the TM view',
       `show the rxm view\n${KIND_GLOSS.rxm}`,
       `show the clif view\n${KIND_GLOSS.clif}`,
-      `show the asm view\n${KIND_GLOSS.asm}`,
       `show the llvm view\n${KIND_GLOSS.llvm}`,
+      `show the asm view\n${KIND_GLOSS.asm}`,
     ])
     // `aria-disabled` IS HOW A TOGGLE IS DISABLED (`app-header.ts`'s `viewToggles`): the `disabled` property is
     // false of every toggle whatever the page shows.
@@ -76,11 +76,11 @@ describe('a first load, in a window wider than it is tall', () => {
    * **WHERE THE TOGGLES ARE DRAWN, AND NOT THE ORDER THE MARKUP LISTS THEM IN**: a stylesheet can lay a row out in
    * another order than its document's, and the order a reader goes by is the one across the header.
    */
-  it('draws the toggles left to right as source, λ, TM, rxm, CLIF, asm and llvm, on one line', () => {
+  it('draws the toggles left to right as source, λ, TM, rxm, CLIF, llvm and asm, on one line', () => {
     const onScreen = [...document.querySelectorAll<HTMLButtonElement>('#views-shown button')]
       .map((b) => ({ word: b.textContent, box: b.getBoundingClientRect() }))
       .sort((a, b) => a.box.left - b.box.left)
-    expect(onScreen.map((toggle) => toggle.word)).toEqual(['source', 'λ', 'TM', 'rxm', 'clif', 'asm', 'llvm'])
+    expect(onScreen.map((toggle) => toggle.word)).toEqual(['source', 'λ', 'TM', 'rxm', 'clif', 'llvm', 'asm'])
     for (const [i, { word, box }] of onScreen.entries()) {
       expect(box.width, `the ${word} toggle has no width`).toBeGreaterThan(0)
       const before = onScreen[i - 1]
@@ -126,8 +126,8 @@ describe('a first load, in a window wider than it is tall', () => {
       ['tm', 'true', ['solid accent']],
       ['rxm', 'false', ['solid rule']],
       ['clif', 'false', ['solid rule']],
-      ['asm', 'false', ['solid rule']],
       ['llvm', 'false', ['solid rule']],
+      ['asm', 'false', ['solid rule']],
     ])
   })
 
@@ -139,8 +139,8 @@ describe('a first load, in a window wider than it is tall', () => {
       ['tm', `${accent} 0px -2px 0px 0px inset`],
       ['rxm', 'none'],
       ['clif', 'none'],
-      ['asm', 'none'],
       ['llvm', 'none'],
+      ['asm', 'none'],
     ])
   })
 
@@ -177,8 +177,8 @@ describe('a first load, in a window wider than it is tall', () => {
         ['tm', 'true', ['solid Highlight']],
         ['rxm', 'false', ['dashed a button’s']],
         ['clif', 'false', ['dashed a button’s']],
-        ['asm', 'false', ['dashed a button’s']],
         ['llvm', 'false', ['dashed a button’s']],
+        ['asm', 'false', ['dashed a button’s']],
       ])
     } finally {
       await cdp().send('Emulation.setEmulatedMedia', { features: [] })

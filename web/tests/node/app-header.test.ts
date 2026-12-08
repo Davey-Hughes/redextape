@@ -8,6 +8,7 @@ import {
   toggleSentence,
   toggleTitle,
 } from '../../src/app-header'
+import { HEADER_ORDER, KIND_WORD } from '../../src/layout'
 import { LLVM_COPY } from '../../src/llvm-view'
 import { readRelative } from './read-fixture'
 
@@ -69,7 +70,7 @@ describe('the llvm toggle', () => {
 describe('the help page', () => {
   it('says what the rxm, CLIF and asm views are where it names the views', () => {
     expect(readRelative('../../help.html').replace(/\s+/g, ' ')).toContain(
-      '<strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong>, <strong>asm</strong> and <strong>llvm</strong>.' +
+      '<strong>TM</strong>, <strong>rxm</strong>, <strong>clif</strong>, <strong>llvm</strong> and <strong>asm</strong>.' +
         " The rxm view shows redextape's register" +
         " machine, the IR between the source and the Turing machine: its control flow becomes the machine's states," +
         " and its registers, stack and heap become the machine's tapes. A software interpreter steps it, and it is" +
@@ -172,6 +173,10 @@ describe('the help page', () => {
     const sentence = help.match(/[^.]*choose which views are shown[^.]*/)?.[0] ?? ''
     expect(sentence, 'the sentence that lists the toggles').toContain('<strong>clif</strong>')
     expect(sentence, 'the sentence that lists the toggles').toContain('<strong>asm</strong>')
+    // IN THE HEADER'S ORDER, EVERY TOGGLE BY ITS WORD: what the page says runs left to right as the buttons do.
+    expect([...sentence.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual(
+      HEADER_ORDER.map((kind) => KIND_WORD[kind]),
+    )
     const label = SWITCH_ROWS.find((r) => r.key === 'views')?.label
     expect(label).toBe('views')
     expect(sentence).not.toContain(`<strong>${label}</strong>`)

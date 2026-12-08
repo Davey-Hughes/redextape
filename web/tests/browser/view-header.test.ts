@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { VIEW_KINDS, VIEW_NAME, type ViewKind } from '../../src/panes'
+import { MENU_ORDER, VIEW_NAME, type ViewKind } from '../../src/panes'
 import { sourceViewHeader, viewHeader } from '../../src/view-header'
 
 afterEach(() => {
@@ -27,8 +27,8 @@ describe('the title-selector', () => {
     const h = mount('lambda', (k) => picks.push(k))
     h.el.querySelector<HTMLButtonElement>('button.view-title')?.click()
     const items = [...document.querySelectorAll<HTMLButtonElement>('.view-title-menu button')]
-    expect(items.map((b) => b.textContent)).toEqual(VIEW_KINDS.map((k) => VIEW_NAME[k]))
-    expect(items.map((b) => b.dataset.binding)).toEqual([...VIEW_KINDS])
+    expect(items.map((b) => b.textContent)).toEqual(MENU_ORDER.map((k) => VIEW_NAME[k]))
+    expect(items.map((b) => b.dataset.binding)).toEqual([...MENU_ORDER])
     expect(items.filter((b) => b.getAttribute('aria-current') === 'true').map((b) => b.dataset.binding)).toEqual([
       'lambda',
     ])

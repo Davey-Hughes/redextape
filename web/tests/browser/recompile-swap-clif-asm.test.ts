@@ -251,7 +251,7 @@ describe('recompile-hold browser swaps for clif and asm', () => {
     await until(stateIdle, 'initial compile settled')
     await compile(view, LIST_A)
     await viewKey('5')
-    await viewKey('6')
+    await viewKey('7')
     await until(() => host('clif-0') !== null && host('asm-0') !== null, 'clif-0 and asm-0 mounted')
     await settledReady()
     for (const leaf of ['clif-0', 'asm-0']) {

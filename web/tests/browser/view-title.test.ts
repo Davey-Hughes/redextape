@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { AsmState } from '../../src/asm-view'
 import { LambdaPane } from '../../src/lambda-pane'
 import type { PaneEvents } from '../../src/pane-chrome'
-import { VIEW_KINDS, VIEW_NAME, type ViewKind } from '../../src/panes'
+import { MENU_ORDER, VIEW_KINDS, VIEW_NAME, type ViewKind } from '../../src/panes'
 import type { Session } from '../../src/sessions'
 import { PaneSlot } from '../../src/sessions'
 import type { ClifState, LambdaState, RxmState, TmState } from '../../src/types'
@@ -91,7 +91,7 @@ describe('the title-selector', () => {
 
     expect(el.querySelector('h2')?.textContent).toBe('λ')
     expect(viewTitleOf(el)?.dataset.binding).toBe('lambda')
-    expect(offered(el)).toEqual(VIEW_KINDS.map((k) => [k, VIEW_NAME[k], k === 'lambda']))
+    expect(offered(el)).toEqual(MENU_ORDER.map((k) => [k, VIEW_NAME[k], k === 'lambda']))
     // A DISCLOSURE, NOT A MENU BUTTON: it names the popover it opens and claims no menu, whose arrow keys it has not.
     expect(viewTitleOf(el)?.hasAttribute('aria-haspopup')).toBe(false)
     expect(viewTitleOf(el)?.getAttribute('aria-controls')).toMatch(/^view-title-menu-/)

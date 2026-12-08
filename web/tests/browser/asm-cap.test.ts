@@ -87,7 +87,7 @@ describe('asm step cap and terminal stack/heap caps', () => {
     async () => {
       const compiledMark = ear.heard.length
       await compile(view, CAPPED_LOOP)
-      await viewKey('6')
+      await viewKey('7')
       await until(
         () =>
           host('asm-0') !== null &&

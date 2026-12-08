@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { ControlState } from '../../src/controls'
-import { PaneCollection, type PaneEntry, splitKinds, storedPanels, titleChoices } from '../../src/panes'
+import {
+  MENU_ORDER,
+  PaneCollection,
+  type PaneEntry,
+  splitKinds,
+  storedPanels,
+  titleChoices,
+  VIEW_KINDS,
+} from '../../src/panes'
 import type { Leg } from '../../src/protocol'
 import type { PaneView } from '../../src/sessions'
 import { PaneSlot } from '../../src/sessions'
@@ -285,18 +293,19 @@ describe('storedPanels', () => {
 
 /**
  * **EVERY VIEW OFFERS EVERY KIND, BY ITS NAME ALONE**: the page's one session records every leg, so a title's menu lists
- * the six kinds in `VIEW_KINDS`' order and a split offers them all, the view's own first. Written out rather than read
- * off `VIEW_KINDS` and `VIEW_NAME`, so that a kind left out of either, or a name with more than the kind in it, fails.
+ * the six kinds in `MENU_ORDER`, where llvm comes between CLIF and asm as it does in the header, and a split offers them
+ * all, the view's own first. Written out rather than read off `MENU_ORDER` and `VIEW_NAME`, so that a kind left out of
+ * either, a kind out of its place, or a name with more than the kind in it, fails.
  */
 describe('what a view offers', () => {
-  it('lists every kind in its title menu, by name, its own marked current', () => {
+  it('lists every kind in its title menu, by name, llvm between CLIF and asm, its own marked current', () => {
     expect(titleChoices('tm')).toEqual([
       { kind: 'lambda', name: 'λ', current: false },
       { kind: 'rxm', name: 'rxm', current: false },
       { kind: 'tm', name: 'TM', current: true },
       { kind: 'clif', name: 'clif', current: false },
-      { kind: 'asm', name: 'asm', current: false },
       { kind: 'llvm', name: 'llvm', current: false },
+      { kind: 'asm', name: 'asm', current: false },
     ])
     expect(
       titleChoices('llvm')
@@ -305,8 +314,16 @@ describe('what a view offers', () => {
     ).toEqual(['llvm'])
   })
 
-  it('offers every kind to split into, its own first', () => {
-    expect(splitKinds('lambda')).toEqual(['lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
+  it('offers every kind to split into, its own first and the rest with llvm between CLIF and asm', () => {
+    expect(splitKinds('lambda')).toEqual(['lambda', 'rxm', 'tm', 'clif', 'llvm', 'asm'])
     expect(splitKinds('llvm')).toEqual(['llvm', 'lambda', 'rxm', 'tm', 'clif', 'asm'])
+    expect(splitKinds('asm')).toEqual(['asm', 'lambda', 'rxm', 'tm', 'clif', 'llvm'])
+    expect(splitKinds('clif')).toEqual(['clif', 'lambda', 'rxm', 'tm', 'llvm', 'asm'])
+  })
+
+  /** **THE ORDER IS THE MENUS' OWN**: the kinds of view, which the linked legs are listed in, keep theirs. */
+  it('leaves VIEW_KINDS in LEGS’ order, then llvm', () => {
+    expect(VIEW_KINDS).toEqual(['lambda', 'rxm', 'tm', 'clif', 'asm', 'llvm'])
+    expect([...MENU_ORDER].sort()).toEqual([...VIEW_KINDS].sort())
   })
 })

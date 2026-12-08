@@ -46,7 +46,7 @@ function holdsTheToggles(preset: (typeof PRESETS)[number], style: string): void 
   expect(
     toggles().map((b) => b.dataset.shows),
     'precondition: the toggles',
-  ).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'asm', 'llvm'])
+  ).toEqual(['source', 'lambda', 'tm', 'rxm', 'clif', 'llvm', 'asm'])
   const first = (toggles()[0] as HTMLButtonElement).getBoundingClientRect().top
   for (const b of toggles())
     expect(Math.abs(b.getBoundingClientRect().top - first), `the ${b.dataset.shows} toggle`).toBeLessThanOrEqual(1)

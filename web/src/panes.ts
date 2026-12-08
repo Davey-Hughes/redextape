@@ -37,10 +37,29 @@ export const VIEW_LEG: { readonly [K in ViewKind]: LegOf<K> } = {
 }
 
 /**
- * Every kind of view, in the order the app lists them: `LEGS`' order, then `llvm`, which a title's menu follows
- * (`view-header.ts`'s `viewHeader`). Read off `VIEW_LEG`'s keys, `LEGS`' idiom, so the list cannot lack a kind.
+ * Every kind of view: `LEGS`' order, then `llvm`. Read off `VIEW_LEG`'s keys, `LEGS`' idiom, so the list cannot lack
+ * a kind. The linked legs are listed in this order (`linked-legs.ts`); a view's menus are in `MENU_ORDER`'s.
  */
 export const VIEW_KINDS: readonly ViewKind[] = Object.keys(VIEW_LEG) as ViewKind[]
+
+/**
+ * The kinds of view in the order a view's title menu and its split's choices present them (`view-header.ts`): λ, rxm
+ * and TM in `LEGS`' order, then CLIF, llvm and asm in the order the header's toggles give them (`layout.ts`'s
+ * `HEADER_ORDER`).
+ *
+ * **ITS OWN LIST, AND NOT `VIEW_KINDS`**, as the header's order is not `KIND_ORDER`: moving what a reader is shown must
+ * not move the linked legs, which are listed in `VIEW_KINDS`' order.
+ *
+ * **KEYED BY `ViewKind` AND THEN LISTED**, as `HEADER_ORDER` is: a kind left out is a type error here.
+ */
+export const MENU_ORDER: readonly ViewKind[] = Object.keys({
+  lambda: 0,
+  rxm: 0,
+  tm: 0,
+  clif: 0,
+  llvm: 0,
+  asm: 0,
+} satisfies Record<ViewKind, 0>) as ViewKind[]
 
 /**
  * Each kind of view's name as a user reads it, in its title and its title's menu: its leg's `LEG_NAME`, and for `llvm`
@@ -52,14 +71,17 @@ export const VIEW_NAME: Readonly<Record<ViewKind, string>> = { ...LEG_NAME, llvm
 export type TitleChoice = { readonly kind: ViewKind; readonly name: string; readonly current: boolean }
 
 /**
- * A view of `kind`'s title menu: every kind in `VIEW_KINDS`' order, each by its `VIEW_NAME`, `kind`'s marked current.
- * Every view offers every kind, because the page's one session records every leg.
+ * A view of `kind`'s title menu: every kind in `MENU_ORDER`, each by its `VIEW_NAME`, `kind`'s marked current. Every
+ * view offers every kind, because the page's one session records every leg.
  */
 export const titleChoices = (kind: ViewKind): readonly TitleChoice[] =>
-  VIEW_KINDS.map((k) => ({ kind: k, name: VIEW_NAME[k], current: k === kind }))
+  MENU_ORDER.map((k) => ({ kind: k, name: VIEW_NAME[k], current: k === kind }))
 
-/** The kinds a split of a view of `kind` offers: `kind` first, as another view of this, then the rest in order. */
-export const splitKinds = (kind: ViewKind): readonly ViewKind[] => [kind, ...VIEW_KINDS.filter((k) => k !== kind)]
+/**
+ * The kinds a split of a view of `kind` offers: `kind` first, as another view of this, then the rest in `MENU_ORDER`.
+ * **THE VIEW'S OWN KIND STAYS FIRST WHEREVER `MENU_ORDER` PUTS IT**, and the menu focuses it when it opens.
+ */
+export const splitKinds = (kind: ViewKind): readonly ViewKind[] => [kind, ...MENU_ORDER.filter((k) => k !== kind)]
 
 /**
  * The panels a view of each kind reads back from a stored workspace, by the name `data-panel` and `Panels` know them

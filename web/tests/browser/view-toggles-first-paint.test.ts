@@ -52,7 +52,18 @@ const markup = {
   narrow: { hidden: true, display: '' },
   wide: new Map<StyleId, ReturnType<typeof places>>(),
   pressed: [...HEADER_ORDER] as string[],
+  order: [] as (string | undefined)[],
 }
+
+/** The kinds the group's toggles show, in the order the page has them. */
+const order = (): (string | undefined)[] =>
+  [...document.querySelectorAll<HTMLElement>('#views-shown button')].map((b) => b.dataset.shows)
+
+/**
+ * **THE ORDER, WRITTEN OUT**: llvm between CLIF and asm, so its key is `6` and asm's `7`. Read off `HEADER_ORDER` as
+ * well, so that the markup, the app and the list the keys follow are one order.
+ */
+const ORDER = ['source', 'lambda', 'tm', 'rxm', 'clif', 'llvm', 'asm']
 
 beforeAll(async () => {
   const root = document.documentElement
@@ -76,6 +87,7 @@ beforeAll(async () => {
   if (shipped === null) root.removeAttribute('data-style')
   else root.setAttribute('data-style', shipped)
   markup.pressed = pressed()
+  markup.order = order()
 })
 
 beforeAll(async () => {
@@ -94,6 +106,11 @@ describe('the views toggles, in the page’s markup before the app is up', () =>
       expect(markup.wide.get(style)?.toggles, `${style}: one for each kind`).toHaveLength(HEADER_ORDER.length)
     expect(markup.pressed).toEqual([])
   })
+
+  it('are in the header’s order, llvm between CLIF and asm', () => {
+    expect(markup.order).toEqual(ORDER)
+    expect(markup.order).toEqual([...HEADER_ORDER])
+  })
 })
 
 describe('the views toggles, once the app is up', () => {
@@ -108,6 +125,7 @@ describe('the views toggles, once the app is up', () => {
     await document.fonts.ready
     await frames()
     expect(places(), 'the app moved or resized what the markup had placed').toEqual(markup.wide.get(style))
+    expect(order(), 'the app reordered the toggles').toEqual(ORDER)
   })
 
   it('are in the workspace menu in a narrow window, and not in the header', async () => {
@@ -117,5 +135,7 @@ describe('the views toggles, once the app is up', () => {
       'the group to follow the window to 390 px',
     )
     expect(document.querySelector('header.bar > .views-shown'), 'a group in the header').toBeNull()
+    // THE SAME BUTTONS IN THE SAME ORDER: the group moves whole, so the menu's show row reads as the header did.
+    expect(order(), 'the order in the workspace menu').toEqual(ORDER)
   })
 })

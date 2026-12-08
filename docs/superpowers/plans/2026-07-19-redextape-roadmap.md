@@ -52740,3 +52740,70 @@ Each was made on the final code, run, and restored (`git diff --quiet` after eac
   no-default check. The self-test also covers cctools' portable indirect form. The base tier needs GNU `find`
   for `check-grammar-wasm.sh`, so it does not yet run whole on a stock Mac.
 - **Not run here:** the LLVM and browser tiers.
+
+#### LLVM SITS BETWEEN CLIF AND ASM: IN THE HEADER'S TOGGLES, ON KEY `6` WITH ASM ON `7`, AND IN A VIEW'S TITLE AND SPLIT MENUS, WHILE A STORED WORKSPACE KEEPS ITS KEYS (2026-12-08 UTC, branch `llvm-view-order` on `main` at #258)
+
+In the batch 5 preview the user asked for llvm to come after clif and before asm. That batch landed with the request
+open, and this branch is its handoff. It reverses the asm view design's "`asm` sits at the right end of
+`HEADER_ORDER`". It was built in a cloud sandbox with Node 22 and no browser, so the browser tier did not run.
+
+##### WHAT A PERSON SEES
+
+- The header's `views` toggles read source, λ, TM, rxm, clif, llvm, asm, from the first paint and in a narrow window's
+  workspace menu alike.
+- `Ctrl+.` then `6` shows or hides llvm, and `7` asm. The key hint, the live region's sentences and the help page's
+  key table say so.
+- A view's title menu reads λ, rxm, TM, clif, llvm, asm, and a split offers the view's own kind first, then the rest
+  in that order.
+- The help page lists the toggles in the header's order.
+- A layout stored before the change opens as it was left, with every remembered arrangement.
+
+##### DECISIONS
+
+- **`KIND_ORDER` stays as it is**, as the handoff recommended: a stored combination's key is spelled in it, so
+  `asm+llvm` stays a key and `llvm+asm` is none. The default grid stays as it is too, so a combination with clif, asm
+  and llvm lays them out in that order.
+- **The menus have an order of their own, `MENU_ORDER` in `panes.ts`**, rather than reordering `VIEW_KINDS`. The
+  linked legs are listed in `VIEW_KINDS`' order and are not a presented list. λ, rxm and TM keep their place in the
+  menus, which is not the header's TM, rxm.
+- **The help page changes only its two lists of the header's order**: the sentence that names the toggles, and the key
+  table. Its other lists of views are prose that the `llvm-step-unit` lane may also edit.
+
+##### THE TESTS
+
+- **Node:** `arrangements.test.ts` pins the header's order and `KIND_ORDER`, spelled out, with the keys
+  `asm+llvm` and `source+clif+asm+llvm` and the refusal of `llvm+asm`. `workspace.test.ts` reads a record written
+  out by hand with `asm+llvm` keys and writes it back under the same keys in the same order, and refuses `llvm+asm`.
+  `panes.test.ts` pins the title menu, four splits with their own kind first, and `VIEW_KINDS`. `view-keys.test.ts`
+  pins `6` and `7` and the hint's sentence. `app-header.test.ts` holds the help page's list of toggles to
+  `HEADER_ORDER`.
+- **Browser:** `view-keys.test.ts` toggles llvm on `6` and asm on `7`. The asm files that pressed `6` press `7`.
+  `view-toggles-first-paint.test.ts` pins the order in the markup before the app is up, once it is up, and in the
+  workspace menu. `first-load-views`, `clif-header`, `view-menu`, `view-title`, `view-header` and `llvm-title` expect
+  the new order.
+
+##### THE SABOTAGES
+
+Each was run against the node tier's six files for this lane, with the file restored after.
+
+| Broken | Failed |
+| --- | --- |
+| `HEADER_ORDER` with asm before llvm again | 5 of 245 |
+| `MENU_ORDER` with asm before llvm again | 2 of 245 |
+| `KIND_ORDER` moved with the header | 3 of 245 |
+| `splitKinds` in `MENU_ORDER`'s order, its own kind not first | 1 of 245 |
+| the help page's key rows for `6` and `7` swapped back | 1 of 245 |
+| the help page's list of toggles with asm before llvm again | 2 of 245 |
+| `titleChoices` read off `VIEW_KINDS` again | 1 of 245 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run**: the sandbox could not download Chromium.
+- **The default grid** puts asm before llvm, as `KIND_ORDER` does. Moving it would need a decision about layouts
+  already stored.
+- **The help page's prose** still names the listings and views as rxm, clif, asm and llvm.
+
+##### VERIFICATION
+
+On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed. The node tier passed
+but for three cases of `share-link.test.ts`, which fail the same way on `main` under Node 22.

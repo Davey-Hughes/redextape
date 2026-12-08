@@ -99,7 +99,7 @@ beforeAll(async () => {
   await viewKey('2')
   await viewKey('3')
   await viewKey('5')
-  await viewKey('6')
+  await viewKey('7')
   await until(
     () =>
       host('rxm-0') !== null &&

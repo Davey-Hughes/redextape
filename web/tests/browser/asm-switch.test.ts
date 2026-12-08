@@ -84,7 +84,7 @@ beforeAll(async () => {
   view = await mount()
   await compile(view, FACT)
   await viewKey('5')
-  await viewKey('6')
+  await viewKey('7')
   await until(
     () =>
       host('clif-0') !== null &&

@@ -54,7 +54,8 @@ export const SOURCE_LEAF: LeafId = 'source'
 
 /**
  * The kinds, in the order a combination's key spells them and a default arrangement places them: source, λ, rxm, TM
- * (the view layouts spec §4.1), then CLIF, asm and llvm — the order the views have on the page.
+ * (the view layouts spec §4.1), then CLIF, asm and llvm. **A STORED WORKSPACE'S KEYS ARE SPELLED IN THIS ORDER**, so
+ * it stays as it is when a toggle moves in the header: `asm+llvm` is a key, and `llvm+asm` is none.
  *
  * **KEYED BY `PaneKind` AND THEN LISTED**: a kind left out is a type error here, and the keys are the list.
  *
@@ -72,9 +73,12 @@ export const KIND_ORDER: readonly PaneKind[] = Object.keys({
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**
- * The kinds in the order the header's `views` toggles have them: source, λ, TM, rxm (the user's decision), then CLIF,
- * asm and llvm. The toggle keys `1` to `N`, the cycle and the sentence the live region reads follow it, so what is
- * said and pressed runs left to right across the header.
+ * The kinds in the order the header's `views` toggles have them: source, λ, TM, rxm, then CLIF, llvm and asm, both
+ * orders the user's decisions. The toggle keys `1` to `N`, the cycle and the sentence the live region reads follow it,
+ * so what is said and pressed runs left to right across the header.
+ *
+ * **LLVM SITS BETWEEN CLIF AND ASM HERE AND NOT IN `KIND_ORDER`**: a stored combination's key is spelled in
+ * `KIND_ORDER`, so moving a toggle here cannot change a key a stored workspace was written under.
  *
  * **KEYED BY `PaneKind` AND THEN LISTED, AS `KIND_ORDER` IS**: a kind left out is a type error here, and the keys are
  * the list. Only the order is this list's own, and `tests/node/arrangements.test.ts` asserts it.
@@ -85,8 +89,8 @@ export const HEADER_ORDER: readonly PaneKind[] = Object.keys({
   tm: 0,
   rxm: 0,
   clif: 0,
-  asm: 0,
   llvm: 0,
+  asm: 0,
 } satisfies Record<PaneKind, 0>) as PaneKind[]
 
 /**

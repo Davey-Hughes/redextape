@@ -373,7 +373,7 @@ describe('the runs that end without a mark', () => {
       expect(clif.querySelectorAll('.rxm-cell-line.is-result'), 'a lit clif heap cell').toHaveLength(0)
 
       // THE asm VIEW OPENED AFTER THE RUN, so its leg starts on this program with no earlier one's readout part.
-      await viewKey('6')
+      await viewKey('7')
       try {
         await until(() => host('asm-0') !== null && recorded(pane('asm-0')), 'asm-0 to open and record its run')
         await until(() => segments().length === WITH_ASM.length, "the readout's asm segment")
@@ -415,7 +415,7 @@ describe('the runs that end without a mark', () => {
         expect(asm.querySelectorAll('.rxm-cell-line'), "precondition: asm's heap, the list").not.toHaveLength(0)
         expect(asm.querySelectorAll('.rxm-cell-line.is-result'), 'a lit asm heap cell of the list').toHaveLength(0)
       } finally {
-        await viewKey('6')
+        await viewKey('7')
         await until(() => host('asm-0') === null && segments().length === LEAVES.length, 'asm-0 to close')
       }
     },

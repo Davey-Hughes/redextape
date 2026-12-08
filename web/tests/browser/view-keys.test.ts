@@ -277,15 +277,19 @@ describe('view keys', () => {
     caretKept()
   })
 
-  it('toggles llvm on 7', async () => {
+  // LLVM ON 6 AND ASM ON 7: the toggle keys are the header's places, where llvm sits between CLIF and asm.
+  it.each([
+    ['6', 'llvm'],
+    ['7', 'asm'],
+  ] as const)('toggles the view on %s: %s', async (digit, kind) => {
     await start()
     await prefix()
-    await userEvent.keyboard('7')
-    expect([...mounted()].sort(), 'after 7').toEqual(['lambda-0', 'llvm-0', 'rxm-0', 'source', 'tm-0'])
-    expect(titleText('llvm-0'), 'the view 7 showed is not an llvm view').toBe('llvm')
+    await userEvent.keyboard(digit)
+    expect([...mounted()].sort(), `after ${digit}`).toEqual(['lambda-0', `${kind}-0`, 'rxm-0', 'source', 'tm-0'].sort())
+    expect(titleText(`${kind}-0`), `the view ${digit} showed is not an ${kind} view`).toBe(kind)
     await prefix()
-    await userEvent.keyboard('7')
-    expect(mounted(), 'after 7 again').toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
+    await userEvent.keyboard(digit)
+    expect(mounted(), `after ${digit} again`).toEqual(['source', 'lambda-0', 'rxm-0', 'tm-0'])
     expect(view.state.doc.toString(), 'a digit was typed').toBe(SOURCE)
     caretKept()
   })

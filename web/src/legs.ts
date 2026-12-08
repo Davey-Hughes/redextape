@@ -38,7 +38,7 @@ export const LEG_NAME: Readonly<Record<Leg, string>> = {
 }
 
 /**
- * Every leg, in the order the app lists them — a title's menu (`panes.ts`'s `VIEW_KINDS`) and the readout's
+ * Every leg, in the order the app lists them — the kinds of view (`panes.ts`'s `VIEW_KINDS`) and the readout's
  * segments (`readout.ts`'s `programSegments`).
  *
  * **READ OFF `LEG_NAME`'s KEYS RATHER THAN WRITTEN OUT**, the idiom `editor-prefs.ts`'s `KEYMAP_MODES` already

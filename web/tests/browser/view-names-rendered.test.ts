@@ -18,7 +18,7 @@ const STYLES = ['instrument', 'paper', 'terminal'] as const
 const HEADING_CASE = { instrument: 'uppercase', paper: 'none', terminal: 'none' } as const
 
 /** The toggles' words in `HEADER_ORDER`, and each view's title, as the page writes them. */
-const TOGGLES = { source: 'source', lambda: 'λ', tm: 'TM', rxm: 'rxm', clif: 'clif', asm: 'asm', llvm: 'llvm' } as const
+const TOGGLES = { source: 'source', lambda: 'λ', tm: 'TM', rxm: 'rxm', clif: 'clif', llvm: 'llvm', asm: 'asm' } as const
 const TITLES = {
   source: 'source',
   'lambda-0': 'λ',
