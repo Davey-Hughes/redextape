@@ -36,8 +36,14 @@ import { userSplit } from './user-event-fixture'
  * from the app until it lets it go. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
  */
 
-const posted: { readonly kind?: unknown; readonly leg?: unknown; readonly to?: unknown }[] = []
-const heard: { readonly kind?: unknown }[] = []
+const posted: {
+  readonly kind?: unknown
+  readonly gen?: unknown
+  readonly src?: unknown
+  readonly leg?: unknown
+  readonly to?: unknown
+}[] = []
+const heard: { readonly kind?: unknown; readonly gen?: unknown }[] = []
 const post = Worker.prototype.postMessage
 Worker.prototype.postMessage = function (this: Worker, message: unknown, ...rest: unknown[]): void {
   posted.push(message as (typeof posted)[number])
@@ -184,9 +190,18 @@ describe("fact(4)'s λ at 9,000, past its end", () => {
   })
 
   it('puts back the program the link replaced, on that undo', async () => {
+    const sent = posted.length
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(SUM_TO)
     expect(noticeText()).toBe('put back the program and the workspace')
+    // **THE CASE ENDS ON ITS OWN `result`**: the next case counts from what was heard when it opens, and holds every
+    // `result` until it lets them go, so a `result` of this undo still on its way would be counted as the next link's.
+    // The wait is for the undo's compile, the newest posted since the click, and a `result` of that generation: one
+    // the app drops as stale is counted all the same, so another generation's must not end it.
+    await until(() => {
+      const compile = posted.slice(sent).findLast((m) => m.kind === 'compile')
+      return compile?.src === SUM_TO && heard.some((m) => m.kind === 'result' && m.gen === compile.gen)
+    }, "the undo's own result")
   })
 })
 
