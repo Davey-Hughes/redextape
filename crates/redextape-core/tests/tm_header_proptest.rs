@@ -13,7 +13,7 @@
 
 use proptest::prelude::*;
 use redextape_core::tm::{
-    EncodingKind, MAX_FIELD_WIDTH, MIN_FIELD_WIDTH, Machine, Move, Rule, State, StateId, TmHeader, parse_tm_full,
+    EncodingKind, MIN_FIELD_WIDTH, Machine, Move, PINNED_FIELD_WIDTHS, Rule, State, StateId, TmHeader, parse_tm_full,
     print_tm_with,
 };
 use redextape_core::ty::Ty;
@@ -110,13 +110,16 @@ fn arb_tape_indices(tapes: usize) -> impl Strategy<Value = Vec<usize>> {
 
 /// A `(Machine, TmHeader)` pair whose header's tape indices are always `< machine.tapes` — the
 /// constraint `TmHeader::finish`'s out-of-range check enforces on a real file, and without which the
-/// generated header could never legitimately describe the generated machine.
-fn arb_machine_and_header() -> impl Strategy<Value = (Machine, TmHeader)> {
-    (1usize..=3, 1u32..=4).prop_flat_map(|(tapes, n_states)| {
+/// generated header could never legitimately describe the generated machine. The header's field width
+/// is drawn from `widths`.
+fn arb_machine_and_header(
+    widths: impl Strategy<Value = usize> + Clone + 'static,
+) -> impl Strategy<Value = (Machine, TmHeader)> {
+    (1usize..=3, 1u32..=4).prop_flat_map(move |(tapes, n_states)| {
         (
             arb_machine(tapes, n_states),
             arb_encoding(),
-            MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH,
+            widths.clone(),
             0u32..8,
             arb_result_ty(),
             arb_tape_indices(tapes),
@@ -132,20 +135,47 @@ fn arb_machine_and_header() -> impl Strategy<Value = (Machine, TmHeader)> {
     })
 }
 
+/// The pinned widths under the auto-fit search's floor, which a generator that keeps to the search's
+/// range never draws.
+fn narrow_widths() -> std::ops::Range<usize> {
+    *PINNED_FIELD_WIDTHS.start()..MIN_FIELD_WIDTH
+}
+
+/// One `(Machine, TmHeader)` pair at EACH narrow width, then one at a width drawn from all of
+/// `PINNED_FIELD_WIDTHS`. Each narrow width is a pair of its own in every case rather than a value the
+/// draw might land on, because a draw from 64 widths misses one of the three in some runs.
+fn arb_pairs_at_every_narrow_width() -> impl Strategy<Value = Vec<(Machine, TmHeader)>> {
+    let mut pairs: Vec<BoxedStrategy<(Machine, TmHeader)>> =
+        narrow_widths().map(|w| arb_machine_and_header(Just(w)).boxed()).collect();
+    pairs.push(arb_machine_and_header(PINNED_FIELD_WIDTHS).boxed());
+    pairs
+}
+
 proptest! {
     /// PROPERTY 2, over generated machines and headers rather than the hand-built/corpus ones
     /// `tests/tm_header.rs` and `tm/syntax.rs` already pin: a header printed alongside its machine is a
-    /// header (and machine) parsed back, equal, with no diagnostics.
+    /// header (and machine) parsed back, equal, with no diagnostics. Every case covers the pinned
+    /// widths 1, 2 and 3, under the auto-fit floor, and one width from the whole pinned range.
     #[test]
-    fn a_generated_header_round_trips_through_the_text_form((m, h) in arb_machine_and_header()) {
-        prop_assert!(m.validate().is_empty(), "generated machine must be validate()-clean: {:?}", m.validate());
-        let text = print_tm_with(&m, &h);
-        let doc = parse_tm_full(&text);
-        prop_assert_eq!(
-            (doc.machine, doc.header, doc.diagnostics),
-            (Some(m), Some(h), Vec::new()),
-            "round-trip over:\n{}",
-            text
+    fn a_generated_header_round_trips_through_the_text_form(pairs in arb_pairs_at_every_narrow_width()) {
+        let widths: Vec<usize> = pairs.iter().map(|(_, h)| h.width).collect();
+        // Written out, not read from `narrow_widths()`: a check derived from the generator would follow
+        // it to any floor and could never fail.
+        prop_assert!(
+            [1, 2, 3].iter().all(|w| widths.contains(w)),
+            "every case must hold a header at each of the widths 1, 2 and 3; got {:?}",
+            widths
         );
+        for (m, h) in pairs {
+            prop_assert!(m.validate().is_empty(), "generated machine must be validate()-clean: {:?}", m.validate());
+            let text = print_tm_with(&m, &h);
+            let doc = parse_tm_full(&text);
+            prop_assert_eq!(
+                (doc.machine, doc.header, doc.diagnostics),
+                (Some(m), Some(h), Vec::new()),
+                "round-trip over:\n{}",
+                text
+            );
+        }
     }
 }

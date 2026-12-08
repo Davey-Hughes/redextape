@@ -52602,3 +52602,72 @@ top-layer popovers, all 60 spacing cases passed with their original placement ch
 
 `VITEST_MAX_WORKERS=8 pnpm run test:coverage` passed all 373 files: 4,532 tests passed and two were expected to fail.
 The `All files` row was 98.23% statements, 93.1% branches, 98.47% functions and 99.45% lines, above all four floors.
+
+#### THE GENERATED TM HEADER ROUND-TRIP NAMES THE PINNED WIDTHS 1, 2 AND 3 IN EVERY CASE, AND A REDUCED `emit` AT A PIN OF 1 IS TESTED: IT KEEPS THE WIDTH AND RUNS BACK, OR REFUSES WHAT DOES NOT FIT (2026-12-08 UTC, branch `tm-narrow-field-width-tests` on `main` at #258; two test commits and this entry)
+
+This closes two items of the `--field-width` entry's (#247's) *WHAT THIS DID NOT CLOSE*: "`emit --reduce` at a narrow
+pin has no test", and "`tm_header_proptest` draws a header's width from `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH`, where the
+reader takes `PINNED_FIELD_WIDTHS`, so no generated header names 1 to 3". The branch changes two test files and this
+file, and no code path.
+
+##### WHAT A PERSON SEES
+
+Nothing. No code path changes.
+
+##### WHAT THE BRANCH DOES
+
+1. **`tm_header_proptest`**, in `crates/redextape-core`. `arb_machine_and_header` takes the strategy its header's
+   width is drawn from. Each case of `a_generated_header_round_trips_through_the_text_form` now holds a machine and a
+   header at each of the widths under the search's floor, `PINNED_FIELD_WIDTHS`' start up to `MIN_FIELD_WIDTH`, so 1,
+   2 and 3, and one more at a width drawn from all of `PINNED_FIELD_WIDTHS`, and round-trips each as before. The case
+   asserts that 1, 2 and 3 are among its widths, written out rather than read from the generator, so a generator moved
+   back to the old floor fails the test instead of passing it with fewer widths.
+2. **Two `roundtrip` tests**, in `crates/redextape-cli`, through the real binary, at `--reduce fold --field-width 1`
+   under `--encoding unary` and `--encoding binary`. `0` must emit a version 2 file with the requested `encoding unary`
+   or `encoding binary` line, plus `reduced fold` and `width 1`, that `redextape run` reads back as `0`. `1 + 2` must
+   exit 2 with nothing on stdout, with the pinned overflow refusal naming the 1-cell field and `--field-width 1`, and
+   leave no file at a fresh path. The function-valued table's closure that ran the binary is now the file's helper,
+   shared with these tests.
+
+##### DECISIONS
+
+- **Every case holds every narrow width**, rather than drawing the width from `PINNED_FIELD_WIDTHS` alone. Over 256
+  cases a draw from 64 widths misses one of the three in some runs, and the handoff asked for coverage that does not
+  rest on a draw. The cost is four round-trips a case where there was one: the test took 0.10 s before and 0.38 s
+  after in a debug build here.
+- **The narrow widths' coverage is asserted in the test**, so that moving the generator's floor is a failure, not a
+  quieter test.
+- **The reduced file's `width` line is asserted, and not only its answer**: under a reduced path that raised the pin
+  to 4, `0` still emits and runs back as `0` in both encodings, and only the header shows the change.
+- **One stage, `fold`**, as the handoff named it. #247 probed `single-tape`, `two-symbol` and all three by hand at
+  width 1; the three-stage `roundtrip` tests are in the slow tier, and the narrow pin rides on the same `emit_reduced`
+  path whatever the list.
+
+##### THE SABOTAGES
+
+Each was applied to the final tests, both focused commands run, and the tree restored.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| the reduced path passes a pin to core as `n.max(MIN_FIELD_WIDTH)` | `emit.rs` | both new `roundtrip` tests: the header reads `width 4`, and `1 + 2` emits at exit 0 |
+| the reduced path ignores a pin and auto-fits | `emit.rs` | both new `roundtrip` tests, the same way |
+| `reduce` writes the reduced header's width as at least `MIN_FIELD_WIDTH` | `reduced_file.rs` | the kept-width `roundtrip` test, at the `width 1` assertion |
+| the generator's narrow widths start at `MIN_FIELD_WIDTH` and its draw is `MIN_FIELD_WIDTH..=MAX_FIELD_WIDTH` | `tm_header_proptest.rs` | the proptest, at the narrow-width assertion: got `[4]` |
+| no narrow width forced, the width left to the draw from `PINNED_FIELD_WIDTHS` | `tm_header_proptest.rs` | the proptest, at the narrow-width assertion: got `[1]` |
+| the `.tm` header reader refuses a width under `MIN_FIELD_WIDTH` | `header.rs` | the proptest at its round-trip, and the kept-width `roundtrip` test at its run |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The CLI tests pin width 1 only**, the narrowest; 2 and 3 through `--reduce` are not tested. `config_cli` emits at
+  2 and 3 without `--reduce`.
+- **Not run on this machine:** the LLVM tier (LLVM 18 here, the repository needs 23) and the browser tier. Neither
+  builds either test file.
+
+##### VERIFICATION
+
+`cargo test -p redextape-core --test tm_header_proptest a_generated_header_round_trips_through_the_text_form` and
+`cargo test -p redextape-cli --test roundtrip` pass, 1 and 10 tests (2 slow ones skipped).
+`scripts/check-scoped.sh 279fcb5..HEAD` ran both binaries' 11 tests and passed. Over one run of 256 cases every case
+held widths 1, 2 and 3, and the drawn width took all 64 values, 245 of them from 4 to 64.
+`scripts/check-all.sh --no-llvm --no-browser` passed, its LLVM and browser tiers skipped; its workspace leg ran 2,140
+tests. rustc 1.100.1; Node v22 here, not used by either test.

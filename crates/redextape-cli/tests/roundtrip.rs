@@ -87,6 +87,92 @@ fn a_function_valued_file_reduced_through_all_three_stages_runs_to_the_reference
     assert_eq!((reduced.as_str(), reference.as_str()), ("<fn>\n", "<fn>\n"));
 }
 
+/// `redextape <args>` run for real: the exit code, stdout and stderr. Shared with the function-valued
+/// table below, which compares whole outcomes rather than asserting a success.
+#[allow(clippy::unwrap_used)]
+fn redextape(args: &[&str]) -> (Option<i32>, String, String) {
+    let o = assert_cmd::Command::cargo_bin("redextape").unwrap().args(args).output().unwrap();
+    (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+}
+
+/// `emit <src> --lang tm --reduce fold --encoding <encoding> --field-width 1 -o <art>`, run for real.
+#[allow(clippy::unwrap_used)]
+fn emit_reduced_at_width_1(
+    src: &std::path::Path,
+    art: &std::path::Path,
+    encoding: &str,
+) -> (Option<i32>, String, String) {
+    let (src, art) = (src.to_str().unwrap(), art.to_str().unwrap());
+    redextape(&[
+        "emit",
+        src,
+        "--lang",
+        "tm",
+        "--reduce",
+        "fold",
+        "--encoding",
+        encoding,
+        "--field-width",
+        "1",
+        "-o",
+        art,
+    ])
+}
+
+/// **A NARROW PIN SURVIVES `--reduce`.** Width 1 is under the auto-fit search's floor, so only the pin
+/// can put it on the file. `0` fits a 1-cell field in both encodings, and the reduced file must keep
+/// that width on its header and run back to `0`: a reduced path that ignored the pin, or raised it to
+/// the search's floor, would still run back to `0`, so the header's `width` line is what tells them
+/// apart.
+#[test]
+fn a_reduced_file_keeps_a_narrow_pinned_width_and_runs_back() {
+    for encoding in ["unary", "binary"] {
+        let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-reduced-width-1-{encoding}")).unwrap();
+        let (src, art) = (dir.join("p.rxt"), dir.join("p.tm"));
+        std::fs::write(&src, "0").unwrap();
+        let emitted = emit_reduced_at_width_1(&src, &art, encoding);
+        assert_eq!(emitted.0, Some(0), "`0` at --encoding {encoding} --field-width 1 must emit: {}", emitted.2);
+        let text = std::fs::read_to_string(&art).unwrap();
+        assert!(text.contains("\nversion 2\n"), "--encoding {encoding}: a reduced file is version 2:\n{text}");
+        let expected_encoding = format!("encoding {encoding}");
+        assert!(
+            text.lines().any(|l| l == expected_encoding),
+            "--encoding {encoding}: the reduced header must say `{expected_encoding}`:\n{text}"
+        );
+        assert!(
+            text.lines().any(|l| l == "reduced fold"),
+            "--encoding {encoding}: the reduced header must say `reduced fold`:\n{text}"
+        );
+        assert!(
+            text.lines().any(|l| l == "width 1"),
+            "--encoding {encoding}: the reduced header must keep the pinned width 1:\n{text}"
+        );
+        let ran = redextape(&["run", art.to_str().unwrap()]);
+        assert_eq!((ran.0, ran.1.as_str()), (Some(0), "0\n"), "--encoding {encoding}: {}", ran.2);
+    }
+}
+
+/// **A NARROW PIN THAT DOES NOT FIT IS REFUSED UNDER `--reduce` AS IT IS WITHOUT.** `1 + 2` fits no
+/// 1-cell field in either encoding, so the emit must be the pinned overflow, naming the width and the
+/// flag, at exit 2, and must write nothing at a path no earlier run has written to.
+#[test]
+fn a_reduced_emit_at_a_narrow_pin_that_does_not_fit_is_the_pinned_overflow_and_writes_nothing() {
+    for encoding in ["unary", "binary"] {
+        let dir =
+            redextape_test_support::ScratchDir::new(&format!("roundtrip-reduced-width-1-overflow-{encoding}")).unwrap();
+        let (src, art) = (dir.join("p.rxt"), dir.join("refused.tm"));
+        std::fs::write(&src, "1 + 2").unwrap();
+        assert!(!art.exists(), "the refusal's output path must be fresh");
+        let (code, stdout, stderr) = emit_reduced_at_width_1(&src, &art, encoding);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""), "--encoding {encoding}: `1 + 2` at width 1: {stderr}");
+        assert!(
+            stderr.contains("does not fit a 1-cell tape field, which is where `--field-width 1` pinned it"),
+            "--encoding {encoding}: the pinned overflow, naming the width and the flag: {stderr}"
+        );
+        assert!(!art.exists(), "--encoding {encoding}: the refusal must leave no file behind");
+    }
+}
+
 /// The same oracle, the second of the two artifact forms `run` executes (`.tm`'s, above, is the
 /// first): `emit --lang rxm` then `run` on the emitted `.rxm` file, compiled to the register
 /// machine rather than a Turing machine.
@@ -154,10 +240,6 @@ fn emit_then_run_rxm_of_a_higher_order_program_reproduces_the_reference_answer()
 fn emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints() {
     let forms: [(&str, &[&str]); 3] =
         [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];
-    let redextape = |args: &[&str]| {
-        let o = assert_cmd::Command::cargo_bin("redextape").unwrap().args(args).output().unwrap();
-        (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
-    };
     let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
     let programs = [("|x| x + 1", "<fn>\n"), ("[|x| x + 1]", "[<fn>]\n"), ("|f| f(1)", "<fn>\n"), ("|| 1", "<fn>\n")];
     for (i, (program, printed)) in programs.into_iter().enumerate() {
