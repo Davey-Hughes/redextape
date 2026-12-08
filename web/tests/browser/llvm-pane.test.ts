@@ -1,3 +1,4 @@
+import { computeAccessibleDescription } from 'dom-accessibility-api'
 import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { LlvmPane } from '../../src/llvm-pane'
@@ -237,6 +238,72 @@ describe('the llvm listing', () => {
     pane.setAnswer(null)
     expect(toggle.disabled, 'no module: nothing to follow').toBe(true)
     expect(toggle.title).toBe('nothing to follow')
+  })
+})
+
+/**
+ * **WHAT A STEP IS, SAID OF THE LISTING'S DISCLOSURE**: a description its button carries on the keyboard path it
+ * already has, and its tooltip, the same whatever the listing holds, with no stop of its own in the Tab order.
+ */
+describe('the llvm listing’s description', () => {
+  const toggleOf = (host: HTMLElement) =>
+    host.querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .panel-toggle') as HTMLButtonElement
+  /**
+   * The toggle's description WITHOUT ITS TOOLTIP: `computeAccessibleDescription` falls back to `title` when
+   * `aria-describedby` names nothing on the page, so with the title the measure could not tell a lost note from one
+   * that is there.
+   */
+  const said = (host: HTMLElement) => {
+    const toggle = toggleOf(host)
+    const title = toggle.getAttribute('title')
+    toggle.removeAttribute('title')
+    try {
+      return computeAccessibleDescription(toggle)
+    } finally {
+      if (title !== null) toggle.setAttribute('title', title)
+    }
+  }
+
+  it('says that a step is one rxm instruction, not one line, as the listing toggle’s description and tooltip', () => {
+    const { host } = mount()
+    const toggle = toggleOf(host)
+    toggle.focus()
+    expect(document.activeElement, 'precondition: the toggle takes the focus').toBe(toggle)
+    expect(toggle.tabIndex, 'precondition: the toggle is on the Tab path').toBe(0)
+    expect(said(host)).toBe(LLVM_COPY.steps)
+    expect(said(host)).toMatch(/one rxm instruction, not one line/)
+    expect(said(host), 'the outline is the one about to run').toMatch(/outlined label is the instruction about to run/)
+    expect(toggle.title, 'read by the pointer too').toBe(LLVM_COPY.steps)
+    const note = document.getElementById(toggle.getAttribute('aria-describedby') ?? '') as HTMLElement
+    expect(note.hidden, 'not drawn, and so no stop in the Tab order').toBe(true)
+    expect(note.querySelector('a, button, input, select, textarea, [tabindex]'), 'nothing in it to focus').toBeNull()
+  })
+
+  it('says it with no module, a module, a refusal, a held module and the listing closed', async () => {
+    const { host, pane } = mount(inertEvents({ llvm: { load: () => 'loading', want: () => {}, retry: () => {} } }))
+    pane.render(frameOf({ step: 1, pc: 0, next: 1 }), CONTROLS)
+    expect(said(host), 'a module').toBe(LLVM_COPY.steps)
+    pane.setAnswer(null)
+    expect(host.querySelector('p.clif-notice')?.textContent, 'precondition: a notice instead of lines').toBe(
+      LLVM_COPY.loading,
+    )
+    expect(said(host), 'no module').toBe(LLVM_COPY.steps)
+    pane.setAnswer({ declined: 'no reason' })
+    expect(said(host), 'a refusal').toBe(LLVM_COPY.steps)
+    pane.setAnswer({ ir: MODULE })
+    pane.setAnswer({ held: MODULE })
+    expect(said(host), 'a held module').toBe(LLVM_COPY.steps)
+    await userEvent.click(toggleOf(host))
+    expect(toggleOf(host).getAttribute('aria-expanded'), 'precondition: closed').toBe('false')
+    expect(said(host), 'the listing closed').toBe(LLVM_COPY.steps)
+  })
+
+  it('gives each view its own description', () => {
+    const a = mount().host
+    const b = mount().host
+    const id = (host: HTMLElement) => toggleOf(host).getAttribute('aria-describedby')
+    expect(id(a)).not.toBe(id(b))
+    expect(document.querySelectorAll(`[id="${id(a)}"]`)).toHaveLength(1)
   })
 })
 

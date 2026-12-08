@@ -136,6 +136,19 @@ export const LLVM_COPY = {
   retryName: 'Retry loading llvm',
   declined: (why: string): string => `No llvm for this program: ${why}`,
   trapped: 'llvm could not be written: the package stopped with an error.',
+  /**
+   * What a step and the listing's marks are, said of the listing's disclosure while the view is on the page, whatever
+   * the listing holds. **A STEP IS ONE RXM INSTRUCTION, NOT ONE LINE**: the view draws the rxm leg's frames, and an
+   * instruction is its `i<pc>` block and every `cont` block its guards open (`llvmRows`). **THE TINT IS THE RUNNING
+   * FOCUS**, every rxm instruction of the construct the run is in, which can be several instructions' blocks, some run
+   * and some not; the rows `llvmMarks` marks current have no tint of their own. The next row's outline is what a
+   * sighted reader sees of *runs next*, which is the cell's clipped generated content, so the copy names the outline.
+   * The help page says the same at length.
+   */
+  steps:
+    'A step runs one rxm instruction, not one line: its block, such as i10:, and any cont block. The outlined label' +
+    ' is the instruction about to run; the tinted lines are those of every rxm instruction written for the same part' +
+    ' of the source as that instruction.',
 } as const
 
 export type LlvmNotice =

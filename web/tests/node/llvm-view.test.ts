@@ -223,8 +223,25 @@ describe('what the view says while it has no rows', () => {
       retryName: 'Retry loading llvm',
       declined: expect.any(Function),
       trapped: 'llvm could not be written: the package stopped with an error.',
+      steps: expect.any(String),
     })
     expect(LLVM_COPY.declined('the reason')).toBe('No llvm for this program: the reason')
+  })
+
+  /**
+   * **A STEP IS ONE RXM INSTRUCTION, ITS BLOCK AND ITS `cont` BLOCKS** (`llvmMarks`): the description says so, ties
+   * the outline to the instruction about to run, since the words *runs next* are for a screen reader alone, and says
+   * the tint is a part of the source's instructions, with no word that every tinted line has run or is a step of its
+   * own.
+   */
+  it('says that a step is one rxm instruction, what is outlined and what is tinted', () => {
+    const steps = LLVM_COPY.steps
+    expect(steps).toMatch(/\ba step runs one rxm instruction, not one line\b/i)
+    expect(steps).toMatch(/\bcont block/)
+    expect(steps).toMatch(/the outlined label is the instruction about to run/i)
+    expect(steps).toMatch(/tinted lines are those of every rxm instruction written for the same part of the source/)
+    expect(steps, 'a sighted reader sees no words runs next').not.toMatch(/reads runs next/i)
+    expect(steps).not.toMatch(/each line|every line is|have run|has run|already|register|heap|stack/i)
   })
 })
 

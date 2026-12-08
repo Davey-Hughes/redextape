@@ -16,7 +16,10 @@ import { MachineViewChrome } from './machine-view-chrome'
 import type { PaneEvents } from './pane-chrome'
 import type { LlvmListing, RxmState } from './types'
 
-/** Mints each view's listing a prefix for its cells' ids, which `aria-activedescendant` names. */
+/**
+ * Mints each view a number for its ids: its listing's prefix for its cells' ids, which `aria-activedescendant` names,
+ * and its description's id, which `aria-describedby` names.
+ */
 let listingsMinted = 0
 
 /** Which panels a view has, by the name each is stored under in the workspace (`workspace.ts`'s `Panels`). */
@@ -60,6 +63,7 @@ export class LlvmPane extends MachineViewChrome {
   constructor(host: HTMLElement, on: PaneEvents, panels: LlvmPanels = {}) {
     super('llvm', on)
     this.#on = on
+    const minted = listingsMinted++
     this.#notice = document.createElement('p')
     this.#notice.className = 'clif-notice'
     this.#notice.setAttribute('role', 'status')
@@ -75,7 +79,7 @@ export class LlvmPane extends MachineViewChrome {
       reattachText: 'follow current instruction',
       classes: { box: 'clif-listing llvm-listing', spacer: 'clif-spacer', rows: 'clif-rows', row: 'clif-row' },
       cellClass: 'clif-cell',
-      idPrefix: `llvm-grid-${listingsMinted++}`,
+      idPrefix: `llvm-grid-${minted}`,
       fillInstr: (ordinal, cell, row) => this.#fillInstr(ordinal, cell, row),
       fillLabel: (name, cell) => this.#fillLabel(name, cell),
       // A ROW WITH NO PC LINKS NOTHING (LLVM IR view design §4, *Links*): it clears the pin and says nothing, as a CLIF
@@ -84,6 +88,19 @@ export class LlvmPane extends MachineViewChrome {
       activate: (ordinal) => on.linkInstr?.(this.#shown?.rows.pcOf(ordinal) ?? null),
       onToggle: (open) => on.panel?.('listing', open),
     })
+    // **WHAT A STEP IS, A DESCRIPTION OF THE LISTING'S DISCLOSURE**, on its keyboard path and in its tooltip, so the
+    // view says it whatever its listing holds and adds no stop to the Tab order. HIDDEN, NOT VISUALLY HIDDEN, for
+    // `editor-tab.ts`'s reason: `aria-describedby` reads a hidden element all the same. NOT THE NOTICE OR THE HELD
+    // NOTE, which come and go with the module, nor `follow`'s tooltip, which is about following.
+    const steps = document.createElement('p')
+    steps.id = `llvm-steps-${minted}`
+    steps.className = 'llvm-steps'
+    steps.hidden = true
+    steps.textContent = LLVM_COPY.steps
+    const toggle = this.#listing.panel.toggle
+    toggle.after(steps)
+    toggle.setAttribute('aria-describedby', steps.id)
+    toggle.title = LLVM_COPY.steps
     const body = document.createElement('div')
     body.className = 'llvm-pane'
     body.append(this.#listing.panel.el)
