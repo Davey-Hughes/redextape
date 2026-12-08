@@ -5,6 +5,7 @@ import { EditorView, highlightActiveLine, keymap, lineNumbers } from '@codemirro
 import init, { captureClasses, encodings, fieldWidths, tokenClasses } from '../../pkg/redextape_wasm.js'
 import {
   exampleItems,
+  hiddenViewsList,
   NARROW_WINDOW,
   presetName,
   shownSentence,
@@ -59,6 +60,7 @@ import { editorTab } from './editor-tab'
 import { DEFAULT_ENCODING, EXAMPLES, type Example, FIRST_LOAD, pickedProgram } from './examples'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
+import { hiddenViews } from './hidden-views'
 import { declineMark, focusMark, linkMark } from './highlight'
 import { icon } from './icons'
 import { LambdaTrees } from './lambda-trees'
@@ -263,6 +265,8 @@ async function main(): Promise<EditorView> {
   const headerRun = document.querySelector<HTMLElement>('header.bar .bar-spacer')
   const liveHost = document.querySelector<HTMLElement>('#live')
   const viewsShown = document.querySelector<HTMLElement>('#views-shown')
+  const hiddenViewsButton = document.querySelector<HTMLButtonElement>('#hidden-views')
+  const hiddenViewsMenu = document.querySelector<HTMLElement>('#hidden-views-menu')
   const viewKeysHint = document.querySelector<HTMLElement>('#view-keys')
   // **`#views`, NOT `<main>` — spec §9.** `renderLayout` opens with `root.replaceChildren()`, and the inspector
   // column lives in `<main>` beside the layout tree: an inspector directly under the layout's root would be
@@ -300,6 +304,8 @@ async function main(): Promise<EditorView> {
     !strip ||
     !liveHost ||
     !viewsShown ||
+    !hiddenViewsButton ||
+    !hiddenViewsMenu ||
     !viewKeysHint ||
     !root
   ) {
@@ -1308,6 +1314,9 @@ async function main(): Promise<EditorView> {
     liveLeaves: () => liveLeaves(tree, ws.arrangements),
     applied: () => {
       viewsToggles.sync(combinationOf(tree), viewsOfKind)
+      // **`hidden ▾`'s LIST, WHERE IT IS OPEN, IS BROUGHT UP TO THE TREE TOO**, as the toggles are; shut, it is filled
+      // as it opens.
+      if (hiddenViewsMenu.matches(':popover-open')) fillHiddenViews()
       // **THE CLIF AND ASM LEGS FOLLOW THE TREE**, so views shown or hidden by any route notify the worker here.
       clifSync.want(clifWanted())
       asmSync.want(asmWanted())
@@ -1359,6 +1368,19 @@ async function main(): Promise<EditorView> {
   // it to `hostFor`'s generic branch, and for why the seeding has to happen before `applyLayout` first
   // runs, with the whole tail of `main()` between this line and that call.
   paneHost.seedHost(SOURCE_LEAF, sourceHost)
+
+  /**
+   * `hidden ▾` — what the `views` toggles keep off the screen, beside them in a wide window and beside the workspace
+   * menu's button in a narrow one, where the toggles are in that menu. Filled as it opens and, while open, each time a
+   * tree is put on the page (`applied` above).
+   *
+   * **IT ONLY READS**: the tree, what is remembered and which views `pane-host.ts` keeps parked. It writes no tree, no
+   * focus and no storage, and fetches no view's package, so opening it, reading it and closing it leave the workspace
+   * as they found it.
+   */
+  const fillHiddenViews = (): void =>
+    hiddenViewsList(hiddenViewsMenu, hiddenViews(tree, ws.arrangements, paneHost.parked()))
+  wireMenu(hiddenViewsButton, hiddenViewsMenu, fillHiddenViews)
 
   // THE WORKSPACE MENU — the presets, the switches, and `reset preset` (spec §4, §6).
 

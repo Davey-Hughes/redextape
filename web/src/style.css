@@ -41,6 +41,7 @@
      and Terminal's system fonts. */
   --leading: 1.5;
   --control-pad-block: 0.15em;
+  --control-pad-inline: 0.6em;
   --control-border: 1px;
 
   /* palette:fallback:begin */
@@ -214,7 +215,7 @@ body {
 .skin select {
   font: inherit;
   block-size: calc(var(--leading) * 1em + 2 * (var(--control-pad-block) + var(--control-border)));
-  padding: var(--control-pad-block) 0.6em;
+  padding: var(--control-pad-block) var(--control-pad-inline);
   border-radius: var(--radius);
   border: var(--control-border) solid var(--fg-dim);
   background: transparent;
@@ -242,6 +243,7 @@ select option {
 /* THE HEADER'S BUTTONS: `#appearance`'s chrome, shared, so the header reads as one row of controls — and not
    the browser's default dark button. */
 #workspace,
+#hidden-views,
 #examples,
 #share,
 #appearance,
@@ -252,13 +254,63 @@ select option {
   align-items: center;
   gap: 0.35em;
   font: inherit;
-  padding: var(--control-pad-block) 0.6em;
+  padding: var(--control-pad-block) var(--control-pad-inline);
   border-radius: var(--radius);
   border: var(--control-border) solid var(--fg-dim);
   background: transparent;
   color: inherit;
   cursor: pointer;
   white-space: nowrap;
+}
+/* Keep room for notices when the toggles and Hidden Views share the header. Only the gaps beside
+   Hidden Views close up; the spacer still gives back the header's full gap. */
+@media (40rem < width <= 85rem) {
+  .bar {
+    --control-pad-inline: 0.25em;
+  }
+  #hidden-views {
+    margin-inline: min(0px, calc(var(--space-1) - var(--bar-column-gap)));
+  }
+}
+/* Just above the toggle breakpoint, keep `examples` and the notice spacer on the row above `share`. */
+@media (40rem < width <= 45rem) {
+  #workspace,
+  #examples,
+  #settings-menu {
+    --control-pad-inline: 0.15em;
+  }
+}
+/* Keep the header to two rows at phone widths. At 20rem and below, keep the gaps that place About and Settings. */
+@media (20rem < width <= 25rem) {
+  .bar {
+    --bar-column-gap: 0.25rem;
+  }
+  #workspace,
+  #examples,
+  #settings-menu {
+    --control-pad-inline: 0.45em;
+  }
+}
+#hidden-views .hidden-views-icon {
+  display: none;
+}
+#hidden-views .hidden-views-label {
+  display: contents;
+}
+@media (width <= 25rem), (40rem < width <= 45rem) {
+  #hidden-views {
+    gap: 0;
+    inline-size: 1.75rem;
+    block-size: calc(var(--leading) * 1em + 2 * (var(--control-pad-block) + var(--control-border)));
+    justify-content: center;
+    padding-inline: 0;
+  }
+  #hidden-views .hidden-views-label {
+    display: none;
+  }
+  #hidden-views .hidden-views-icon {
+    display: inline;
+  }
 }
 /* THE `views` TOGGLES (the view layouts spec §6; their look, the view switcher style design): the header's buttons
    for the kinds of view, one each, apart.
@@ -558,6 +610,58 @@ select option {
 }
 #examples-menu .example-description {
   font-size: var(--step--2);
+  color: var(--fg-dim);
+}
+/* `hidden ▾`'S LIST (`app-header.ts`'s `hiddenViewsList`): a dim title over each group, as the workspace menu's rows
+   are labelled, and its rows as plain text, a row's place under its name in the dim, smaller type of
+   `.example-description`. **NO ROW LOOKS PRESSABLE**: there is nothing to press. */
+.header-menu.hidden-views {
+  padding: var(--space-2) var(--space-3);
+  min-width: min(12rem, calc(100vw - 2rem));
+  max-width: min(24rem, calc(100vw - 2rem));
+}
+/* Cap the minimum as well as the maximum so the list can fit between the gutters. On narrow screens,
+   use the room below the button across the viewport so the browser cannot shift the list flush to an edge. */
+@supports (position-area: block-end) {
+  #hidden-views-menu {
+    margin-inline: var(--space-2);
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline,
+      --menu-between-gutters;
+  }
+  @media (width <= 40rem) {
+    #hidden-views-menu {
+      position-area: block-end span-all;
+      justify-self: start;
+    }
+  }
+}
+.hidden-views-title {
+  margin: 0;
+  font-size: var(--step--2);
+  color: var(--fg-dim);
+  text-transform: var(--label-transform);
+  letter-spacing: var(--label-tracking);
+}
+.hidden-views-list {
+  list-style: none;
+  margin: var(--space-1) 0 var(--space-2);
+  padding: 0;
+}
+.hidden-views-list:last-child {
+  margin-bottom: 0;
+}
+.hidden-views-list > li {
+  padding: 0.15em 0;
+}
+.hidden-views-where {
+  display: block;
+  font-size: var(--step--2);
+  color: var(--fg-dim);
+}
+.hidden-views-none {
   color: var(--fg-dim);
 }
 /* THE SHARE POPOVER (Plan 7 part 6a spec §5.2): the link in a read-only field, `copy link` under it, and a line under

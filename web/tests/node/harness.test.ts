@@ -28,6 +28,8 @@ describe('SHELL', () => {
       '#appearance-choice',
       '#workspace-menu',
       '#settings-menu',
+      '#hidden-views',
+      '#hidden-views-menu',
     ]) {
       // `id="…"`, NOT THE BARE WORD: a substring test is satisfied by a NEIGHBOUR's id — `#share` by
       // `id="share-menu"`, `#settings` by `id="settings-menu"`, `#appearance` by the settings label's

@@ -58,6 +58,8 @@ export const SHELL = `
     <div id="views-shown" class="views-shown" role="group" aria-label="show">
       ${viewToggleButtons()}
     </div>
+    <button type="button" id="hidden-views" aria-label="Hidden views" aria-controls="hidden-views-menu" aria-expanded="false" title="Hidden views"><span class="hidden-views-label">hidden <span aria-hidden="true">▾</span></span><span class="hidden-views-icon" aria-hidden="true">◫</span></button>
+    <div id="hidden-views-menu" class="header-menu hidden-views" popover></div>
     <button type="button" id="examples" aria-controls="examples-menu" aria-expanded="false">examples <span aria-hidden="true">▾</span></button>
     <div id="examples-menu" class="header-menu" popover></div>
     <span class="bar-spacer"></span>

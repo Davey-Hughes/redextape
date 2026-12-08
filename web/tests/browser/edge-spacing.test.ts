@@ -440,7 +440,7 @@ describe('a panel header’s rules', () => {
 })
 
 /** Every header button that opens a popover, by id: the menus `index.html` declares. */
-const HEADER_MENUS = ['workspace', 'examples', 'share', 'about', 'settings'] as const
+const HEADER_MENUS = ['workspace', 'hidden-views', 'examples', 'share', 'about', 'settings'] as const
 
 /** `HEADER_MENUS` is kept by hand, so a menu added to the header later would go unmeasured unless held to the header. */
 describe('the header menus measured', () => {

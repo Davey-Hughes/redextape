@@ -184,10 +184,28 @@ describe('the header’s popover buttons', () => {
   it('claim no menu, and each names its popover and says whether it is open', () => {
     const page = readRelative('../../index.html')
     expect(page).not.toContain('aria-haspopup')
-    for (const id of ['workspace', 'examples', 'share', 'about', 'settings']) {
+    for (const id of ['workspace', 'hidden-views', 'examples', 'share', 'about', 'settings']) {
       const button = new RegExp(`<button[^>]*\\bid="${id}"[^>]*>`).exec(page)?.[0] ?? ''
       expect(button, `#${id}`).toContain(`aria-controls="${id}-menu"`)
       expect(button, `#${id}`).toContain('aria-expanded="false"')
     }
+  })
+})
+
+/**
+ * **`hidden ▾` STANDS RIGHT AFTER THE `views` TOGGLES' GROUP, OUTSIDE IT**. In a wide window that is beside the
+ * toggles; in a narrow one `main.ts`'s `placeToggles` moves the group into the workspace menu, which leaves `hidden ▾`
+ * beside the workspace menu's button, in the header, where no other popover has to be open to reach it. Each id once,
+ * in the page's order.
+ */
+describe('hidden ▾', () => {
+  it('follows the toggles’ group in the header, after the workspace menu, and before examples', () => {
+    const page = readRelative('../../index.html')
+    const at = (id: string): number => page.indexOf(`id="${id}"`)
+    const order = ['workspace', 'workspace-menu', 'views-shown', 'hidden-views', 'hidden-views-menu', 'examples']
+    for (const id of order) expect(page.split(`id="${id}"`).length - 1, `#${id} once`).toBe(1)
+    expect([...order].sort((a, b) => at(a) - at(b))).toEqual(order)
+    const group = /<div id="views-shown"[^>]*>([\s\S]*?)<\/div>/.exec(page)?.[1] ?? ''
+    expect(group, 'hidden ▾ is outside the group that moves').not.toContain('hidden-views')
   })
 })

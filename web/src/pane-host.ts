@@ -119,6 +119,11 @@ export type PaneHost = {
   moveByKey(id: LeafId, direction: MoveDirection): string | null
   /** Tell `entry`'s view what the session holds for it, as `SEED` does every view this module builds. */
   seedPane(entry: PaneEntry<ViewKind>): void
+  /**
+   * Every view a switch parked and this module still keeps, by its leaf and the kind it is: the header's `hidden ▾`
+   * lists them (`hidden-views.ts`). It asks; nothing changes.
+   */
+  parked(): ReadonlyMap<LeafId, PaneKind>
 }
 
 /**
@@ -1075,6 +1080,17 @@ export function createPaneHost(deps: {
   let laidOut: ReadonlySet<LeafId> = new Set()
 
   /**
+   * Whether the source view is parked: a switch took it off the screen, and a remembered arrangement still holds it.
+   *
+   * **THE SOURCE VIEW HAS NO PANE ENTRY, SO PASS 1 CANNOT SAY THIS OF IT**, and its host is no evidence: `main.ts`'s
+   * editor survives a `✕` in it as it survives a switch (`applyLayout`'s doc). So `applyLayout` keeps this by pass 1's
+   * own rule for a pane: a switch parks it, a `✕` or any other edit that takes it out of the tree closes it, it stays
+   * parked through every later gesture while it is live, and a rebuild of every view finds it closed, as a reload
+   * does: the first layout has laid nothing out before it.
+   */
+  let sourceParked = false
+
+  /**
    * Bring the panes into step with the tree, draw the tree, and store it. `panes.add` and `panes.remove` are called
    * here and nowhere else.
    *
@@ -1184,6 +1200,14 @@ export function createPaneHost(deps: {
     // `!stage()`: THE STAGE REMOVES THE SOURCE VIEW'S MOVE ITEMS, and a `views` switch reaches this function.
     sourceLayout.update(live.size > 1, !stage())
 
+    // PASS 1'S RULE, FOR THE ONE VIEW IT DOES NOT SEE (`sourceParked`'s doc): kept off the screen while live as the
+    // source, by a switch where it left the tree in this call, and as it was where it was already off the screen.
+    sourceParked =
+      !live.has(SOURCE_LEAF) &&
+      remembered.get(SOURCE_LEAF) === 'source' &&
+      rebuild !== 'every' &&
+      (laidOut.has(SOURCE_LEAF) ? parks : sourceParked)
+
     laidOut = new Set(live.keys())
 
     for (const l of leaves(getTree())) {
@@ -1251,8 +1275,25 @@ export function createPaneHost(deps: {
     draw()
   }
 
+  /**
+   * The views off the screen that `applyLayout` keeps, by their leaves: each entry whose leaf the tree on screen does
+   * not hold, which pass 1 drops unless a switch parked it, and the source view where `sourceParked` says so.
+   *
+   * **OF THE TREE ON SCREEN, NOT OF THE PAGE**: a Stage tab that is not selected is in the tree, so it is not parked.
+   * A view that storage remembers has no entry until its arrangement is entered (the view layouts spec §5.1), so after
+   * a reload nothing is parked.
+   */
+  const parked = (): ReadonlyMap<LeafId, PaneKind> => {
+    const onScreen = new Set(leaves(getTree()).map((l) => l.id))
+    const off = new Map<LeafId, PaneKind>()
+    if (sourceParked && !onScreen.has(SOURCE_LEAF)) off.set(SOURCE_LEAF, 'source')
+    for (const p of panes.all()) if (!onScreen.has(p.id)) off.set(p.id, p.kind)
+    return off
+  }
+
   return {
     applyLayout: () => applyLayout(),
+    parked,
     moveOf,
     moveByKey,
     seedPane,

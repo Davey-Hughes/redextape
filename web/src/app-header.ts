@@ -1,4 +1,5 @@
 import type { Example } from './examples'
+import { HIDDEN_EMPTY, type HiddenRow, type HiddenViews } from './hidden-views'
 import { HEADER_ORDER, KIND_WORD } from './layout'
 import type { PaneKind } from './panes'
 import { PRESETS, type Preset, presetOf, type Switches } from './workspace'
@@ -28,6 +29,51 @@ export function wireMenu(button: HTMLButtonElement, menu: HTMLElement, onOpen?: 
     const first = menu.querySelector<HTMLElement>('a[href], button:not([disabled]), select')
     if (first !== null) first.autofocus = true
   })
+}
+
+/**
+ * Fill `hidden ▾`'s popover with `views`: a title over a list for each group, **PARKED VIEWS** and **REMEMBERED
+ * ARRANGEMENTS**, each list named by its title, and a group with no row saying so in a row of its own (`HIDDEN_EMPTY`),
+ * so the list never opens on a title over nothing.
+ *
+ * **TEXT, AND NOTHING TO PRESS**: the list says what is kept, and showing a view stays the toggles' work. So the
+ * popover holds no control, `wireMenu` finds none to give the focus to, and the focus stays on `hidden ▾` while it is
+ * open; Escape or a press elsewhere closes it, as it closes every header popover.
+ */
+export function hiddenViewsList(menu: HTMLElement, views: HiddenViews): void {
+  const group = (key: keyof HiddenViews, title: string): HTMLElement[] => {
+    const heading = document.createElement('p')
+    heading.className = 'hidden-views-title'
+    heading.id = `hidden-views-${key}`
+    heading.textContent = title
+    const list = document.createElement('ul')
+    list.className = 'hidden-views-list'
+    list.dataset.group = key
+    list.setAttribute('aria-labelledby', heading.id)
+    const rows: readonly HiddenRow[] = views[key]
+    if (rows.length === 0) {
+      const none = document.createElement('li')
+      none.className = 'hidden-views-none'
+      none.textContent = HIDDEN_EMPTY[key]
+      list.append(none)
+    }
+    for (const row of rows) {
+      const item = document.createElement('li')
+      const name = document.createElement('span')
+      name.className = 'hidden-views-name'
+      name.textContent = row.name
+      item.append(name)
+      if (row.where !== null) {
+        const where = document.createElement('span')
+        where.className = 'hidden-views-where'
+        where.textContent = row.where
+        item.append(' ', where)
+      }
+      list.append(item)
+    }
+    return [heading, list]
+  }
+  menu.replaceChildren(...group('parked', 'parked views'), ...group('remembered', 'remembered arrangements'))
 }
 
 /** The workspace menu's name for a preset — and `custom` when the switches match none (spec §4). */
