@@ -54,8 +54,8 @@ function offered(pane: HTMLElement): [string, string, boolean][] {
 }
 
 /**
- * `PaneEvents`'s nine required members. `rebind` is the only one any test here fires, and it does what
- * `pane-host.ts`'s `rebind` does for a pick of the view's own kind: nothing. A pick of another kind rebuilds the view
+ * `PaneEvents`'s nine required members. `pick` is the only one any test here fires, and it does what
+ * `pane-host.ts`'s `pick` does for a pick of the view's own kind: nothing. A pick of another kind rebuilds the view
  * in the layout tree, which these hand-built panes have none of; `pane-kind-switch.test.ts` drives that through the
  * mounted app.
  */
@@ -68,7 +68,7 @@ const events = (picks: ViewKind[]): PaneEvents => ({
   extend: () => undefined,
   speed: () => 8,
   setSpeed: () => undefined,
-  rebind: (kind: ViewKind) => {
+  pick: (kind: ViewKind) => {
     picks.push(kind)
   },
 })

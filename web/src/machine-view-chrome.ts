@@ -25,7 +25,7 @@ export abstract class MachineViewChrome {
 
   /** `kind` is the view's own, which its title names. */
   constructor(kind: ViewKind, on: PaneEvents) {
-    this.header = viewHeader(kind, on.rebind)
+    this.header = viewHeader(kind, on.pick)
     this.steps = stepControls(on)
     this.menu = viewMenu(this.header.actions, {
       ...(on.splitRow !== undefined && on.splitColumn !== undefined

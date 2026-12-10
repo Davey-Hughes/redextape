@@ -201,7 +201,7 @@ type LegPane = { lambda: LambdaPane; rxm: RxmPane; tm: TmPane; clif: ClifPane; a
 export function createPaneHost(deps: {
   root: HTMLElement
   panes: PaneCollection
-  transport: { events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'> }
+  transport: { events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'> }
   sourceLayout: { update(canClose: boolean, tiled: boolean): void }
   nextLeafId(): LeafId
   neighbourOf(tree: LayoutNode, id: LeafId): LeafId | null
@@ -579,7 +579,7 @@ export function createPaneHost(deps: {
     const base = transport.events(slot)
 
     /**
-     * Split `id` and create the pane `choice` names — the sibling of `rebind`'s cross-kind arm below, and
+     * Split `id` and create the pane `choice` names — the sibling of `pick`'s cross-kind arm below, and
      * the same statements in the same order: rewrite the tree, let `applyLayout` build the pane the tree now
      * names.
      *
@@ -588,7 +588,7 @@ export function createPaneHost(deps: {
      * as answering it.
      *
      * Every other gesture in this closure ends with focus somewhere the user asked to be: `close` names the
-     * view `neighbourOf` answers, `rebind`'s cross-kind arm names the leaf itself. Without its `focusPane`, a
+     * view `neighbourOf` answers, `pick`'s cross-kind arm names the leaf itself. Without its `focusPane`, a
      * split would drop the user on `<body>`, one Tab from the top of the document, having just asked for a pane.
      *
      * **IT NAMES WHAT IT CREATED, WHICHEVER ARM RAN.** The minting arm passes `newId`; the source arm
@@ -644,7 +644,7 @@ export function createPaneHost(deps: {
       // `root.replaceChildren()` detaches every child of `root`, and detaching the subtree holding
       // `document.activeElement` drops focus to `<body>`; its one rescue matches `.layout-divider` by
       // `data-path`/`data-index`, which no control inside a host has. That is why `split`, `close`, the cross-kind
-      // rebind arm and `main.ts`'s source-view close all end by moving the focus into a view (`focusPane`, or
+      // pick arm and `main.ts`'s source-view close all end by moving the focus into a view (`focusPane`, or
       // `focusView`, which ends in it). Spec §11's "Focus never falls to `<body>`" is categorical.
       //
       // **WHAT `shut()` LEAVES BEHIND IS THE PRE-OPEN ELEMENT, NOT THE INVOKER AND NOT THE ITEM.**
@@ -679,7 +679,7 @@ export function createPaneHost(deps: {
       // it is showing something else. `focusPane` takes the first enabled control in the host, which
       // for every view's pane class is the title-selector itself (first in the view's header, ahead of
       // every other button), so focus lands back on the control the pick was made with.
-      rebind: (kind: ViewKind) => {
+      pick: (kind: ViewKind) => {
         if (kind === slot.kind) return
         setTree(setLeafKind(getTree(), id, kind))
         applyLayout()
@@ -771,7 +771,7 @@ export function createPaneHost(deps: {
    *
    * **EVERY CALLER NAMES A DIFFERENT LEAF, FOR THE SAME REASON.** `close` passes the view BEFORE the closed one in the
    * tree's order, or the one after it where the closed one was the first (`main.ts`'s `neighbourOf`, whose doc has
-   * where that is not the view that took its space), because the pane the user clicked in is gone; `rebind`'s
+   * where that is not the view that took its space), because the pane the user clicked in is gone; `pick`'s
    * cross-kind arm passes the leaf ITSELF, because that pane is still exactly where it was and only its contents were
    * replaced; `split` passes what it CREATED, which is the thing the gesture was asking for — or, refused, the view
    * it was chosen on, since nothing was created and that view did not move. Each is resolved from what the gesture
@@ -1164,7 +1164,7 @@ export function createPaneHost(deps: {
       const dropped = rebuild === 'every'
       // **TWO REASONS TO DROP AN ENTRY, AND THEY ARE ONE SITUATION FROM HERE.** The leaf left the tree
       // (a close), or the leaf is still there and no longer renders what this entry renders (a kind
-      // change through the title's menu — `paneEvents`' `rebind` above). `PaneSlot<K>`'s leg has no
+      // change through the title's menu — `paneEvents`' `pick` above). `PaneSlot<K>`'s leg has no
       // writer and a `LambdaPane` cannot render `TmState`, so a leg change is the replacement of the
       // whole entry — slot, pane class and view — under an unchanged `LeafId`; the pane in hand is
       // about to stop existing either way, so one drop covers both without a branch. `live.get` answers `undefined`

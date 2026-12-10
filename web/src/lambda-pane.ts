@@ -115,7 +115,7 @@ export class LambdaPane {
     this.#onDisplay = on.display
     // THE HEADER CARRIES THE TITLE-SELECTOR AND THE STATUS — `view-header.ts`'s own doc has why the title
     // is the selector and why the status sits inside the heading.
-    this.#header = viewHeader('lambda', on.rebind)
+    this.#header = viewHeader('lambda', on.pick)
     this.#body = new LambdaBody({
       toggle: (node) => this.#toggle(node),
       link: (node) => this.#linkFrom(node),

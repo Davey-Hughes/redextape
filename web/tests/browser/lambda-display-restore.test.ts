@@ -7,9 +7,9 @@ import { fourViewWorkspace, lambdaTerm, SHELL, stateIdle, until } from './harnes
  * **A λ VIEW IS BUILT WITH THE DISPLAY ITS WORKSPACE STORED** (Plan 7 part 4a, spec §5.1). Seeded before
  * `main.ts` is imported, as `workspace-restore.test.ts` is, because `main()` reads storage once.
  *
- * **SEEDED RATHER THAN REACHED BY A CROSS-LEG REBIND, BECAUSE ONLY THE SEED CROSSES ALL THREE PLACES THE
+ * **SEEDED RATHER THAN REACHED BY A CROSS-LEG PICK, BECAUSE ONLY THE SEED CROSSES ALL THREE PLACES THE
  * DISPLAY DOES ON ITS WAY BACK:** `main.ts` restoring it into the workspace, `displayOf` answering for the
- * leaf, and `pane-host.ts` building the view with it. A rebind from TM back to λ rebuilds the view from
+ * leaf, and `pane-host.ts` building the view with it. A pick from TM back to λ rebuilds the view from
  * the same `displayOf`, but reads a display this page wrote a moment earlier, never one it loaded — so it
  * cannot see the restore drop the field. It is also a reload, which is the case a user meets.
  */

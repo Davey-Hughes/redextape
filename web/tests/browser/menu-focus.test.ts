@@ -103,7 +103,7 @@ describe('a menu item hands the focus on', () => {
   })
 
   /**
-   * **PICKING THE VIEW'S OWN KIND SWITCHES NOTHING AND SAYS NOTHING** — `pane-host.ts`'s `rebind` returns at
+   * **PICKING THE VIEW'S OWN KIND SWITCHES NOTHING AND SAYS NOTHING** — `pane-host.ts`'s `pick` returns at
    * once on it — but the menu still opened and still shut, so it is still a gesture that has to leave the focus
    * somewhere. Nothing rebuilds the layout, so `hidePopover()`'s restoration to the title button is the whole
    * story.

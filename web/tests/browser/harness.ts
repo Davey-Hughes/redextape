@@ -1678,7 +1678,7 @@ export const inertEvents = (over: Partial<PaneEvents> = {}): PaneEvents => ({
   extend: vi.fn(),
   speed: () => 8,
   setSpeed: vi.fn(),
-  rebind: vi.fn(),
+  pick: vi.fn(),
   ...over,
 })
 
@@ -1695,7 +1695,7 @@ export const paneEvents = (): PaneEvents => ({
   extend: vi.fn(),
   speed: () => 8,
   setSpeed: vi.fn(),
-  rebind: vi.fn(),
+  pick: vi.fn(),
 })
 
 /** A new `section.pane` at the end of `<body>`, to build a pane in by hand. */

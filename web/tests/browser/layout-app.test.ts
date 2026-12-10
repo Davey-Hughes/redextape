@@ -113,7 +113,7 @@ describe('the layout tree in the app', () => {
   })
 
   /**
-   * **THE OTHER GESTURE THAT ENDS SOMEWHERE.** `close` (above) and `rebind`'s cross-kind arm
+   * **THE OTHER GESTURE THAT ENDS SOMEWHERE.** `close` (above) and `pick`'s cross-kind arm
    * (`pane-kind-switch.test.ts`) both end in `focusPane`, and so must a split: the `root.replaceChildren()`
    * in `layout-view.ts` detaches the subtree the clicked control is in, so the browser blurs it, and a split
    * that ended nowhere would leave the user on `<body>` — one Tab from the top of the document, having just

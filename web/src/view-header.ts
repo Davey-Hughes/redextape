@@ -15,7 +15,7 @@ import { splitKinds, titleChoices, VIEW_NAME, type ViewKind } from './panes'
  * **THE `<h2>` IS THE TITLE'S CONTAINER.** A view is a section with a heading: the heading is what a
  * screen-reader user jumps between views by, and the title, which says what the view shows, is its text.
  *
- * **A PICK IS REPORTED, NOT PERFORMED.** `onPick` is `PaneEvents.rebind`, and `pane-host.ts` decides what a
+ * **A PICK IS REPORTED, NOT PERFORMED.** `onPick` is `PaneEvents.pick`, and `pane-host.ts` decides what a
  * pick across kinds does (it rebuilds the view in place). This module knows nothing about the tree.
  */
 
@@ -59,7 +59,7 @@ function frame(): { el: HTMLElement; heading: HTMLElement; steps: HTMLElement; a
  * The header of a view of `kind`, whose title names that kind and whose menu lists every kind, `kind`'s marked.
  *
  * **THE TITLE IS FIXED AT CONSTRUCTION, BECAUSE A VIEW'S KIND IS.** A pick of another kind replaces the view
- * (`pane-host.ts`'s `rebind`), so no title here ever has to change what it says, and nothing repaints it.
+ * (`pane-host.ts`'s `pick`), so no title here ever has to change what it says, and nothing repaints it.
  */
 export function viewHeader(kind: ViewKind, onPick: (kind: ViewKind) => void): ViewHeader {
   const { el, heading, steps, actions } = frame()

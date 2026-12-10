@@ -399,7 +399,7 @@ export function legControlState<K extends Leg>(client: SessionClient, leg: LegSt
  * there is no second renderer in the slot to swap to.
  *
  * **A PICK NAMING ANOTHER KIND IS ACTED ON BY REPLACING THE PANE, NOT BY MOVING THIS SLOT.**
- * `pane-host.ts`'s `paneEvents.rebind` answers a pick of another kind by changing the LEAF's kind — `setLeafKind`,
+ * `pane-host.ts`'s `paneEvents.pick` answers a pick of another kind by changing the LEAF's kind — `setLeafKind`,
  * keeping its place and size — and letting `applyLayout` build a fresh entry: a different `PaneSlot`, on the picked
  * kind's leg, a different pane class and the same host. A kind change is a new slot rather than a mutated one, so `K`
  * never has to change: the pane and the slot are replaced together.

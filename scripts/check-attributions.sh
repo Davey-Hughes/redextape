@@ -23,7 +23,7 @@
 # declaration rule below rests on that convention.
 #
 # **THE TWO DISCRIMINATORS THAT DO NOT WORK, BECAUSE BOTH ARE THE OBVIOUS DESIGN.** Symbol *shape*
-# cannot split declaration from use: `pane-host.ts`'s `paneEvents.rebind` is declared in the cited
+# cannot split declaration from use: `pane-host.ts`'s `paneEvents.pick` is declared in the cited
 # file and `run.rs`'s `form.is_artifact()` is only called there, and the two citations have the same
 # shape. A following role noun (`the handler`, `the constant`) gets roughly 70%: it misses a citation
 # that carries none, and it accepts `types.ts`'s `Owner` doc, which is drift.

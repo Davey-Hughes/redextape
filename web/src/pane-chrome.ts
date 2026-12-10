@@ -15,7 +15,7 @@ export type PaneEvents = {
   restart(): void
   extend(): void
   /**
-   * The workspace's one playback speed, in steps a second — Plan 7 part 2 spec §8. REQUIRED, like `rebind`:
+   * The workspace's one playback speed, in steps a second — Plan 7 part 2 spec §8. REQUIRED, like `pick`:
    * every view that steps shows it, and one global setting has no view that could lack it.
    */
   speed(): Speed
@@ -32,7 +32,7 @@ export type PaneEvents = {
    * the view in place — `PaneSlot<K>`'s leg has no writer anywhere in the app, so following a pick across legs is the
    * replacement of a whole `PaneEntry` rather than a field write.
    */
-  rebind(kind: ViewKind): void
+  pick(kind: ViewKind): void
   /**
    * One of this view's own panels was opened or closed — Plan 7 part 2 spec §3. `pane-host.ts` records it
    * per view in the workspace. OPTIONAL: a test builds a pane with only the handlers it drives, and `pane-host.ts`
@@ -99,7 +99,7 @@ export type PaneEvents = {
   /**
    * This pane's split and close gestures.
    *
-   * OPTIONAL, LIKE `linkState` AND UNLIKE `rebind`, and the same test applies: a pane has these handlers
+   * OPTIONAL, LIKE `linkState` AND UNLIKE `pick`, and the same test applies: a pane has these handlers
    * when it has the affordance. A pane rendered outside a layout tree — which is every pane in
    * `view-title.test.ts` and in `tests/node/sessions.test.ts` — has no tree to split.
    *

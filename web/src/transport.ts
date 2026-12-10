@@ -51,7 +51,7 @@ export function createTransport(deps: {
   heads: () => void
 }): {
   play<T>(leg: LegState<T>): void
-  events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'>
+  events<K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'>
 } {
   const { session, draw, linkWiring } = deps
   const player = createPlayer({ speed: deps.speed, draw })
@@ -147,9 +147,9 @@ export function createTransport(deps: {
    * and a separate leg parameter would be a way for the two to disagree.
    *
    * **A PICK IS NOT ANSWERED HERE.** Every pick that changes anything replaces the pane, which needs the layout tree,
-   * and this file has none: `pane-host.ts` adds `rebind` to what this returns.
+   * and this file has none: `pane-host.ts` adds `pick` to what this returns.
    */
-  const events = <K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'rebind'> => ({
+  const events = <K extends Leg>(slot: PaneSlot<K>): Omit<PaneEvents, 'pick'> => ({
     // ONE SPEED FOR THE WORKSPACE, NOT PER VIEW — every view's step controls read and set the same value.
     speed: deps.speed,
     setSpeed: deps.setSpeed,

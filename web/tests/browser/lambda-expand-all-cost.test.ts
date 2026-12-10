@@ -145,7 +145,7 @@ async function measure(name: string, before: LambdaTreeWire, wire: LambdaTreeWir
     extend: vi.fn(),
     speed: () => 8,
     setSpeed: vi.fn(),
-    rebind: vi.fn(),
+    pick: vi.fn(),
     display: vi.fn(),
   })
   pane.render(lambdaFrame('λx. x'), CONTROLS)

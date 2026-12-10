@@ -24,7 +24,7 @@ const events = (display = vi.fn()): PaneEvents => ({
   extend: vi.fn(),
   speed: () => 8,
   setSpeed: vi.fn(),
-  rebind: vi.fn(),
+  pick: vi.fn(),
   display,
 })
 

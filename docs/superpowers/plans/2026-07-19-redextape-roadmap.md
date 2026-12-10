@@ -53082,3 +53082,53 @@ Each was run against the node tier's six files for this lane, with the tree rest
 
 On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed. The node tier passed
 but for three cases of `share-link.test.ts`, which fail the same way on `main` under Node 22.
+
+#### `PaneEvents.rebind` IS NOW `pick`, THE NAME OF WHAT IT REPORTS: A KIND PICKED IN A VIEW'S TITLE MENU; `data-binding` STAYS (2026-12-09 UTC, sandbox base #264, intake base #269)
+
+Since #257 this member reports a kind picked in a view's title menu, and it binds no session. #257's entry left the old
+name under "WHAT THIS DID NOT CLOSE". On 2026-12-09 the user answered: rename it `pick`, and keep `data-binding`.
+Nothing a person sees changes. It was built in a cloud sandbox with Node 22 and no browser, so the browser tier did not
+run.
+
+##### WHAT CHANGED
+
+- **The code, 13 lines:** the declaration in `pane-chrome.ts`; the handler in `pane-host.ts`; the three
+  `Omit<PaneEvents, 'pick'>` annotations, two in `transport.ts` and one in `pane-host.ts`; the two views that hand
+  it to `viewHeader` (`lambda-pane.ts`, `machine-view-chrome.ts`); and the six `PaneEvents` stubs in the browser
+  tests.
+- **The comments, 18 lines,** in `sessions.ts`, `pane-chrome.ts`, `view-header.ts`, `transport.ts`, `pane-host.ts`,
+  four browser tests and `check-attributions.sh`'s own example.
+- `rg -n -i rebind web/src web/tests scripts` printed 32 lines before and prints 1 after: `asm-elf.test.ts`'s
+  `DataView`s over WASM memory, which is another sense of the word.
+
+##### DECISIONS
+
+- **`data-binding` stays**, by the user's answer, and so does every `dataset.binding` read. `viewHeader`'s `onPick`
+  and the browser harness's `pickBinding` already said pick and are unchanged.
+- **"rebind" in its other senses stays:** the asm ELF test, and the λ grammar, `lints.rs` and the λ lowering, where it
+  means binding a name again.
+- **History under `docs/` stays**, #257's entry included.
+
+##### THE SABOTAGES
+
+Each was run on the branch and the file restored from a saved copy, checked with `cmp`.
+
+| Broken | Caught by |
+| --- | --- |
+| `inertEvents` in the browser harness back to `rebind: vi.fn()` | `pnpm run typecheck` |
+| `'rebind'` back in both of `transport.ts`'s `Omit`s | `pnpm run typecheck` |
+| `sessions.ts`'s doc still naming `pane-host.ts`'s `paneEvents.rebind` | `scripts/check-attributions.sh`, 1 violation |
+
+`Omit` does not check its key, so a stale `'rebind'` there fails only where `pick` is then missing from what
+`transport.ts` returns.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run**: the sandbox could not download Chromium. `view-title.test.ts` is the one browser
+  test that records the member's argument, and `pane-kind-switch.test.ts` fires the real handler through the app.
+
+##### VERIFICATION
+
+On Node 22.23.5, `pnpm run typecheck`, `pnpm exec biome ci --error-on-warnings`, `scripts/check-attributions.sh` and
+`node scripts/check-comments.mjs` passed. The node tier passed but for three cases of `share-link.test.ts`, which fail
+the same way on `main` under Node 22.
