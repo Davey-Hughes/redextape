@@ -3329,9 +3329,9 @@ main {
   color: var(--fg-dim);
   font-weight: 600;
 }
-/* THE RXM, ASM AND LLVM LISTINGS' SYNTAX COLOURS (`listing-tokens.ts`), one class for each token kind, so the three
-   read alike; palette tokens only, so no palette needs a colour of its own. A name takes the name colour, which most
-   palettes make the text colour, so only its weight can set it apart: 600, as the default code face has regular
+/* THE RXM, CLIF, ASM AND LLVM LISTINGS' SYNTAX COLOURS (`listing-tokens.ts`), one class for each token kind, so the
+   four read alike; palette tokens only, so no palette needs a colour of its own. A name takes the name colour, which
+   most palettes make the text colour, so only its weight can set it apart: 600, as the default code face has regular
    and bold only and draws 500 as regular, so a name at 500 would read as plain text. */
 .listing-tok-mnemonic {
   color: var(--tok-keyword);

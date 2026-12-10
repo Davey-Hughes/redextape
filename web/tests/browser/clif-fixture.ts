@@ -278,15 +278,17 @@ export const clifFilled = (heard: readonly Heard[], epoch: number): boolean => {
 
 /**
  * Where the text of the CLIF listing's row `row` starts, in columns right of `pc`, the pc column's right edge, a column
- * being `ch` wide. **READ WITH A `Range` OVER ITS FIRST CHARACTER**, past the spaces before it, which are one text node
- * with it.
+ * being `ch` wide. **READ WITH A `Range` OVER ITS FIRST CHARACTER**, the first of the span that holds its line's
+ * tokens, after the spaces its layout puts before that span.
  */
 export function textColumn(row: HTMLElement, pc: number, ch: number): number {
-  const cell = row.querySelector('.clif-cell') as HTMLElement
-  const text = [...cell.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).at(-1) as Text
-  const at = (text.data.match(/^ */)?.[0] ?? '').length
+  const line = row.querySelector('.clif-cell > .clif-line') as HTMLElement
+  const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+  let text = texts.nextNode() as Text | null
+  while (text !== null && text.data === '') text = texts.nextNode() as Text | null
+  if (text === null) throw new Error('a row with no text to read')
   const range = document.createRange()
-  range.setStart(text, at)
-  range.setEnd(text, at + 1)
+  range.setStart(text, 0)
+  range.setEnd(text, 1)
   return Math.round((range.getBoundingClientRect().left - pc) / ch)
 }

@@ -29,6 +29,12 @@ view mostly table entries; this piece adds the first one.
 listing rows are coloured by CSS classes, as rxm's are (`rxm-pane.ts:224-235`); the grammar moves to piece 2, whose
 copy editor is its first user. Two listings shown side by side (§10).
 
+*Amended 2026-12-09, the user's decision: the listing is coloured with the rxm, asm and llvm listings' token classes
+(`listing-tokens.ts`). It still needs no CLIF grammar: `clifTokens` (`clif-view.ts`) reads one writer's rows, told
+apart by their row kind, so an opcode is an Inst row's first word after its results, and every other name by the
+prefix the writer spells it with. It keeps every character, so a row's text is unchanged. §4, *Listing*, says which
+kind takes which colour.*
+
 **Anti-goals** — it fails even if it works if:
 
 - Loading the page, with the default workspace, fetches any CLIF file, or the main module (`pkg/`) gains any
@@ -143,6 +149,14 @@ CLIF  [as built | optimised]                     ⋯  ✕
   column, while *compact*, a checkbox in the view's `⋯` menu, is checked, as it is by default; unchecking it shows
   Cranelift's own columns instead. The choice is each view's, stored with the workspace as a λ view's display settings
   are; it moves a row's text and never changes it.
+  *Amended 2026-12-09, the user's decisions: every row is coloured, its labels too, and an opcode with a type suffix
+  (`iconst.i64`) is coloured whole, as asm's `b.eq` is. The kinds take the llvm listing's colours: an Inst row's opcode
+  and `icmp`'s condition the keyword colour at 600; a value (`v4`) the operator colour; a function, block, function
+  reference or signature (`u0:11`, `block3`, `fn8`, `sig0`) the name colour at 600; an integer, `-1` and Cranelift's hex
+  among them, the number colour; punctuation, `->` among it, the punctuation grey; the trailing comment (`; v7 = 4`)
+  `--fg-dim`; and types and every other word stay plain. A label row stays dimmed, and a function's and a block's bold,
+  while its tokens take their colours. Each row's tokens sit in one span after the spaces its layout gives it, so a
+  copied row and a cut row's tooltip read as before.*
 - **The switch.** *as built* and *optimised* on each CLIF view's bar. Its labelling says that optimised is Cranelift's
   actual output for O1 and up, the same for every target, and that as built is redextape's lowering before
   Cranelift's passes. Changing it re-records the CLIF leg alone from step 0.

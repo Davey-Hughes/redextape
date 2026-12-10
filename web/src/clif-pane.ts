@@ -8,12 +8,14 @@ import {
   clifNotice,
   clifRows,
   clifStack,
+  clifTokens,
   clifValues,
   pcColumn,
   widestPc,
 } from './clif-view'
 import type { ControlState } from './controls'
 import { ListingPanel } from './listing-panel'
+import { appendTokens } from './listing-tokens'
 import {
   callStackPanel,
   type HeapView,
@@ -300,23 +302,29 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
     return rows === undefined ? [] : pcs.flatMap((pc) => rows.ordinalsOfPc(pc))
   }
 
-  /** An instruction's row, which reads `pc13`, the spaces its layout leaves after that, and the line as printed. */
+  /**
+   * An instruction's row, which reads `pc13`, the spaces its layout leaves after that, and the line as printed,
+   * coloured as the other listings are (`clifTokens`).
+   */
   #fillInstr(ordinal: number, cell: HTMLElement): void {
     const row = this.#shown?.rows.rowOf[ordinal]
     const r = this.#instRow(ordinal)
     const pc = document.createElement('span')
     pc.className = 'rxm-pc'
     pc.textContent = pcColumn(r?.pc ?? null)
-    cell.append(pc, `${' '.repeat(this.#lead(row))}${r?.text ?? ''}`)
+    cell.append(pc, ' '.repeat(this.#lead(row)), clifLine(r?.text ?? '', 'Inst'))
   }
 
-  /** A row that shows no instruction, named by its index in the listing: the spaces its layout gives it, its line. */
+  /**
+   * A row that shows no instruction, named by its index in the listing: the spaces its layout gives it, and its line,
+   * coloured, while its kind's class dims it.
+   */
   #fillLabel(name: string, cell: HTMLElement): void {
     const row = Number(name)
     const r = this.#shown?.listing.rows[row]
     if (r === undefined) return
     if (r.kind !== 'Inst') cell.classList.add(LABEL_CLASS[r.kind])
-    cell.textContent = `${' '.repeat(this.#lead(row))}${r.text}`
+    cell.append(' '.repeat(this.#lead(row)), clifLine(r.text, r.kind))
   }
 
   /** The spaces before listing row `row`'s text in the layout shown, `clifLeads`'s; none for a row it does not have. */
@@ -349,6 +357,18 @@ function listingSwitch(on: NonNullable<PaneEvents['clifListing']>): { readonly e
   group.el.className = 'clif-switch'
   group.sync()
   return group
+}
+
+/**
+ * A row's text as one span of its coloured tokens. **ONE SPAN, NOT THE TOKENS LAID IN THE CELL**: the cut-text tooltip
+ * reads a cell's parts and puts a space where an element meets another part with none between them (`cut-text.ts`'s
+ * `reads`), so a cell of bare token spans would read `call fn8(v0)` as `call fn8 ( v0 )`.
+ */
+function clifLine(text: string, kind: ClifRowKind): HTMLElement {
+  const span = document.createElement('span')
+  span.className = 'clif-line'
+  appendTokens(span, clifTokens(text, kind))
+  return span
 }
 
 /** What tells one notice's words from another's. */

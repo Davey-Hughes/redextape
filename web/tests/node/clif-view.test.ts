@@ -10,14 +10,16 @@ import {
   clifNotice,
   clifRows,
   clifStack,
+  clifTokens,
   clifValues,
   PC_COLUMNS,
   pcColumn,
   widestPc,
 } from '../../src/clif-view'
+import { EXAMPLES } from '../../src/examples'
 import { CLIF_WINDOW } from '../../src/protocol'
 import { frames } from '../../src/rxm-view'
-import type { ClifListing, ClifRow, ClifState } from '../../src/types'
+import type { ClifListing, ClifRow, ClifRowKind, ClifState } from '../../src/types'
 import { FACT_95 } from './clif-frames'
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -338,5 +340,307 @@ describe('the notice', () => {
   it('says it is loading until it has a listing or a reason', () => {
     expect(clifNotice('loading', null, '')).toEqual({ kind: 'loading' })
     expect(clifNotice('ready', null, '')).toEqual({ kind: 'loading' })
+  })
+})
+
+/**
+ * `text`'s tokens as a row of `kind`, each but a plain one as its kind and its text, once they are held to join back
+ * into it: every character not listed is plain.
+ */
+function coloured(text: string, kind: ClifRowKind): string[] {
+  const tokens = clifTokens(text, kind)
+  expect(tokens.map((t) => t.text).join(''), `${text} loses nothing`).toBe(text)
+  return tokens.filter((t) => t.kind !== 'plain').map((t) => `${t.kind} ${t.text}`)
+}
+
+/** A program with a positive integer above Cranelift's decimal display range. */
+const HEX = 'let a = 100000; a'
+
+/** The rows the cases below read, each as the writer prints it, which the first case checks. */
+const FORMS: readonly (readonly [ClifRowKind, string])[] = [
+  ['Function', 'function u0:11(i64) -> i64 system_v {'],
+  ['Decl', 'sig0 = (i64, i64, i64) -> i64 system_v'],
+  ['Decl', 'sig6 = (i64, i64, i64) system_v'],
+  ['Decl', 'fn0 = u0:0 sig0'],
+  ['Decl', 'fn11 = colocated u0:11 sig11'],
+  ['Blank', ''],
+  ['Block', 'block0(v0: i64):'],
+  ['Block', 'block1:'],
+  ['Block', 'block3(v18: i64, v48: i64):'],
+  ['Alias', 'v5 -> v4'],
+  ['Close', '}'],
+  ['Inst', 'v4 = iconst.i64 4'],
+  ['Inst', 'v12 = iconst.i64 -1'],
+  ['Inst', 'v13 = select v11, v12, v10  ; v12 = -1'],
+  ['Inst', 'v35, v36 = umul_overflow.i64 v33, v34'],
+  ['Inst', 'v10, v11 = uadd_overflow v5, v7  ; v5 = 40, v7 = 2'],
+  ['Inst', 'v17 = icmp.i64 eq v15, v16  ; v16 = 0'],
+  ['Inst', 'brif v6, block6, block7'],
+  ['Inst', 'brif.i64 v17, block6, block8'],
+  ['Inst', 'jump block3(v16, v17)  ; v17 = 0'],
+  ['Inst', 'v8 = call fn12(v0, v7)  ; v7 = 4'],
+  ['Inst', 'call fn9(v0)'],
+  ['Inst', 'return v10  ; v10 = 0'],
+]
+
+/** Every example's two listings, as `pkg-clif/` writes them, built once. */
+let everyListing: { readonly name: string; readonly listing: ClifListing }[] | null = null
+function listings(): { readonly name: string; readonly listing: ClifListing }[] {
+  everyListing ??= EXAMPLES.flatMap(({ id, text }) =>
+    ['as-built', 'optimised'].map((level) => ({ name: `${id} ${level}`, listing: listingOf(text, level) })),
+  )
+  return everyListing
+}
+
+describe('the tokens of a row', () => {
+  it("reads only rows the writer prints: each form below is a row of an example's listing, of its kind", () => {
+    const rows = listings().flatMap(({ listing }) => listing.rows.map((r) => `${r.kind} ${r.text}`))
+    for (const [kind, text] of FORMS) expect(rows, `${kind} ${text}`).toContain(`${kind} ${text}`)
+    const hex = listingOf(HEX, 'as-built').rows.map((r) => `${r.kind} ${r.text}`)
+    expect(hex, 'an integer of 10,000 or more is in hex').toContain('Inst v3 = iconst.i64 0x0001_86a0')
+  })
+
+  it('reads the function line, the declarations and the brace: names and punctuation, the rest plain', () => {
+    expect(coloured('function u0:11(i64) -> i64 system_v {', 'Function')).toEqual([
+      'sym u0:11',
+      'punct (',
+      'punct )',
+      'punct ->',
+      'punct {',
+    ])
+    expect(coloured('sig0 = (i64, i64, i64) -> i64 system_v', 'Decl')).toEqual([
+      'sym sig0',
+      'punct =',
+      'punct (',
+      'punct ,',
+      'punct ,',
+      'punct )',
+      'punct ->',
+    ])
+    expect(coloured('sig6 = (i64, i64, i64) system_v', 'Decl')).toEqual([
+      'sym sig6',
+      'punct =',
+      'punct (',
+      'punct ,',
+      'punct ,',
+      'punct )',
+    ])
+    expect(coloured('fn0 = u0:0 sig0', 'Decl'), 'a declaration has no opcode').toEqual([
+      'sym fn0',
+      'punct =',
+      'sym u0:0',
+      'sym sig0',
+    ])
+    expect(coloured('fn11 = colocated u0:11 sig11', 'Decl')).toEqual(['sym fn11', 'punct =', 'sym u0:11', 'sym sig11'])
+    expect(coloured('}', 'Close')).toEqual(['punct }'])
+    expect(coloured('', 'Blank')).toEqual([])
+  })
+
+  it("reads a block's header, its parameters values, and an alias's two values", () => {
+    expect(coloured('block1:', 'Block')).toEqual(['sym block1', 'punct :'])
+    expect(coloured('block0(v0: i64):', 'Block')).toEqual([
+      'sym block0',
+      'punct (',
+      'reg v0',
+      'punct :',
+      'punct )',
+      'punct :',
+    ])
+    expect(coloured('block3(v18: i64, v48: i64):', 'Block')).toEqual([
+      'sym block3',
+      'punct (',
+      'reg v18',
+      'punct :',
+      'punct ,',
+      'reg v48',
+      'punct :',
+      'punct )',
+      'punct :',
+    ])
+    expect(coloured('v5 -> v4', 'Alias'), 'an alias has no opcode').toEqual(['reg v5', 'punct ->', 'reg v4'])
+  })
+
+  it('reads an opcode whole with its type, after one result or two, its integers, -1 and hex among them', () => {
+    expect(coloured('v4 = iconst.i64 4', 'Inst')).toEqual(['reg v4', 'punct =', 'mnemonic iconst.i64', 'imm 4'])
+    expect(coloured('v12 = iconst.i64 -1', 'Inst')).toEqual(['reg v12', 'punct =', 'mnemonic iconst.i64', 'imm -1'])
+    expect(coloured('v3 = iconst.i64 0x0001_86a0', 'Inst')).toEqual([
+      'reg v3',
+      'punct =',
+      'mnemonic iconst.i64',
+      'imm 0x0001_86a0',
+    ])
+    expect(coloured('v35, v36 = umul_overflow.i64 v33, v34', 'Inst')).toEqual([
+      'reg v35',
+      'punct ,',
+      'reg v36',
+      'punct =',
+      'mnemonic umul_overflow.i64',
+      'reg v33',
+      'punct ,',
+      'reg v34',
+    ])
+    expect(coloured('v10, v11 = uadd_overflow v5, v7  ; v5 = 40, v7 = 2', 'Inst')).toEqual([
+      'reg v10',
+      'punct ,',
+      'reg v11',
+      'punct =',
+      'mnemonic uadd_overflow',
+      'reg v5',
+      'punct ,',
+      'reg v7',
+      'comment ; v5 = 40, v7 = 2',
+    ])
+    expect(coloured('v13 = select v11, v12, v10  ; v12 = -1', 'Inst'), 'the comment whole').toEqual([
+      'reg v13',
+      'punct =',
+      'mnemonic select',
+      'reg v11',
+      'punct ,',
+      'reg v12',
+      'punct ,',
+      'reg v10',
+      'comment ; v12 = -1',
+    ])
+  })
+
+  it("reads icmp's condition as part of its opcode, every condition the lowering writes", () => {
+    expect(coloured('v17 = icmp.i64 eq v15, v16  ; v16 = 0', 'Inst')).toEqual([
+      'reg v17',
+      'punct =',
+      'mnemonic icmp.i64',
+      'mnemonic eq',
+      'reg v15',
+      'punct ,',
+      'reg v16',
+      'comment ; v16 = 0',
+    ])
+    // EVERY CONDITION `codegen.rs` WRITES, not only those the examples reach (the every-example case below).
+    for (const condition of ['eq', 'ne', 'ult', 'ule', 'ugt', 'uge'])
+      expect(coloured(`v3 = icmp.i64 ${condition} v1, v2`, 'Inst'), condition).toEqual([
+        'reg v3',
+        'punct =',
+        'mnemonic icmp.i64',
+        `mnemonic ${condition}`,
+        'reg v1',
+        'punct ,',
+        'reg v2',
+      ])
+  })
+
+  it("reads a branch's targets as blocks, a call's callee as a name, and their arguments as values", () => {
+    expect(coloured('brif v6, block6, block7', 'Inst')).toEqual([
+      'mnemonic brif',
+      'reg v6',
+      'punct ,',
+      'sym block6',
+      'punct ,',
+      'sym block7',
+    ])
+    expect(coloured('brif.i64 v17, block6, block8', 'Inst')).toEqual([
+      'mnemonic brif.i64',
+      'reg v17',
+      'punct ,',
+      'sym block6',
+      'punct ,',
+      'sym block8',
+    ])
+    expect(coloured('jump block3(v16, v17)  ; v17 = 0', 'Inst')).toEqual([
+      'mnemonic jump',
+      'sym block3',
+      'punct (',
+      'reg v16',
+      'punct ,',
+      'reg v17',
+      'punct )',
+      'comment ; v17 = 0',
+    ])
+    expect(coloured('v8 = call fn12(v0, v7)  ; v7 = 4', 'Inst')).toEqual([
+      'reg v8',
+      'punct =',
+      'mnemonic call',
+      'sym fn12',
+      'punct (',
+      'reg v0',
+      'punct ,',
+      'reg v7',
+      'punct )',
+      'comment ; v7 = 4',
+    ])
+    expect(coloured('call fn9(v0)', 'Inst')).toEqual(['mnemonic call', 'sym fn9', 'punct (', 'reg v0', 'punct )'])
+    expect(coloured('return v10  ; v10 = 0', 'Inst')).toEqual(['mnemonic return', 'reg v10', 'comment ; v10 = 0'])
+  })
+})
+
+describe('the tokens of every example', () => {
+  /** Every row of every listing, with the listing's name. */
+  const rows = (): { readonly name: string; readonly row: ClifRow }[] =>
+    listings().flatMap(({ name, listing }) => listing.rows.map((row) => ({ name, row })))
+
+  it('has each example as built and optimised, and loses nothing of any row', () => {
+    expect(listings().length, 'precondition: every example, both listings').toBe(16)
+    for (const { name, listing } of listings())
+      expect(listing.rows.length, `precondition: ${name} has rows`).toBeGreaterThan(0)
+    for (const { name, row } of rows()) {
+      const joined = clifTokens(row.text, row.kind)
+        .map((t) => t.text)
+        .join('')
+      expect(joined, `${name}: ${row.text}`).toBe(row.text)
+    }
+  })
+
+  it('colours an opcode on each Inst row and on no other, and each opcode and condition the lowering uses', () => {
+    const opcodes = new Set<string>()
+    const conditions = new Set<string>()
+    for (const { name, row } of rows()) {
+      const [opcode, condition, ...more] = clifTokens(row.text, row.kind).filter((t) => t.kind === 'mnemonic')
+      if (row.kind !== 'Inst') {
+        expect(opcode, `${name}: ${row.kind} ${row.text} has no opcode`).toBeUndefined()
+        continue
+      }
+      expect(opcode, `${name}: ${row.text} has an opcode`).toBeDefined()
+      expect(more, `${name}: ${row.text}`).toEqual([])
+      if (opcode !== undefined) opcodes.add(opcode.text)
+      if (condition !== undefined) conditions.add(condition.text)
+    }
+    expect([...opcodes].sort()).toEqual([
+      'brif',
+      'brif.i64',
+      'call',
+      'icmp.i64',
+      'iconst.i64',
+      'isub.i64',
+      'jump',
+      'return',
+      'select',
+      'uadd_overflow',
+      'uadd_overflow.i64',
+      'uextend.i64',
+      'umin.i64',
+      'umul_overflow.i64',
+    ])
+    expect([...conditions].sort()).toEqual(['eq', 'ugt', 'ule'])
+  })
+
+  it('reads every value, every name and every integer by its spelling, and nothing else as one', () => {
+    const spelt: Partial<Record<string, RegExp>> = {
+      reg: /^v\d+$/,
+      sym: /^(?:block\d+|fn\d+|sig\d+|u0:\d+)$/,
+      imm: /^-?\d+$/,
+      punct: /^(?:[=,():{}]|->)$/,
+      comment: /^; v\d+ = -?\d+(?:, v\d+ = -?\d+)*$/,
+    }
+    for (const { name, row } of rows())
+      for (const t of clifTokens(row.text, row.kind)) {
+        const pattern = spelt[t.kind]
+        if (pattern !== undefined) expect(t.text, `${name}: ${row.text}: ${t.kind}`).toMatch(pattern)
+      }
+  })
+
+  it('leaves plain only the words this list names, so a form new to the writer shows up here', () => {
+    const plain = new Set<string>()
+    for (const { row } of rows())
+      for (const t of clifTokens(row.text, row.kind))
+        if (t.kind === 'plain') for (const w of t.text.split(/\s+/)) if (w !== '') plain.add(w)
+    expect([...plain].sort()).toEqual(['colocated', 'function', 'i64', 'system_v'])
   })
 })

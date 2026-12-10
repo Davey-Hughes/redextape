@@ -1,13 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import type { ClifPane } from '../../src/clif-pane'
+import { ClifPane } from '../../src/clif-pane'
 import { CUT_TEXT, watchCutText } from '../../src/cut-text'
 import { LlvmPane } from '../../src/llvm-pane'
 import { ROW_HEIGHT } from '../../src/state-table'
 import { TmPane } from '../../src/tm-pane'
 import type { LlvmListing, TmProgram } from '../../src/types'
 import { OVERSCAN } from '../../src/virtual-grid'
-import { frames, hearLoops, inertEvents, menuOf, moreOf, pick } from './harness'
+import { controlState, frames, hearLoops, inertEvents, menuOf, moreOf, pick, until } from './harness'
 import {
   type Counts,
   factClif,
@@ -24,10 +24,10 @@ import {
 /**
  * A CUT TEXT READS WHOLE IN THE BROWSER'S TOOLTIP WHILE THE POINTER RESTS ON IT, AND ONLY WHILE IT IS CUT (the cut-text
  * tooltips design, `cut-text.ts`): a value, a panel's name and a listing row in an rxm view and a clif view built by
- * hand, a coloured row of an llvm view's listing, and an accept state in a TM view's rule table. A frame and a heap
- * line go on below rather than cut (`machine-room.test.ts`). A tooltip cannot be seen from here, so each case reads the
- * `title` a real hover leaves, and first holds the text cut or whole, so that no case passes because a text happened to
- * fit. A view built by hand has no app to add the watcher, so this file adds it.
+ * hand, a coloured row of a clif view's listing and of an llvm view's, and an accept state in a TM view's rule table. A
+ * frame and a heap line go on below rather than cut (`machine-room.test.ts`). A tooltip cannot be seen from here, so
+ * each case reads the `title` a real hover leaves, and first holds the text cut or whole, so that no case passes
+ * because a text happened to fit. A view built by hand has no app to add the watcher, so this file adds it.
  */
 
 loadViews()
@@ -449,6 +449,50 @@ describe('in the llvm listing', () => {
       expect(whole(c), `precondition: ${text} is cut`).toBe(false)
       await hover(c, 4)
       expect(c.title, text).toBe(text)
+    }
+  })
+})
+
+/**
+ * Rows of `fact.rxt`'s clif listing as built, each long enough to be cut, whose coloured tokens meet punctuation with
+ * no space between.
+ */
+const CLIF_LINES: readonly string[] = [
+  'function u0:11(i64) -> i64 system_v {',
+  'sig0 = (i64, i64, i64) -> i64 system_v',
+  'block0(v0: i64):',
+  'v8 = call fn12(v0, v7)  ; v7 = 4',
+]
+
+describe('in the clif listing', () => {
+  it('reads a cut row as Cranelift prints it, with no space between its coloured tokens', async () => {
+    const host = document.createElement('section')
+    host.className = 'pane'
+    host.dataset.kind = 'clif'
+    host.style.height = '600px'
+    host.style.width = '160px'
+    document.body.append(host)
+    const listing = factClif()
+    const pane = new ClifPane(host, inertEvents(), {}, {})
+    pane.setProgram({ listing, level: 'as-built' })
+    pane.render(null, controlState(false, ''))
+    await frames()
+    const box = host.querySelector('.clif-listing') as HTMLElement
+    for (const text of CLIF_LINES) {
+      const row = listing.rows.findIndex((r) => r.text === text)
+      expect(row, `precondition: the listing has a row ${text}`).toBeGreaterThanOrEqual(0)
+      box.scrollTop = row * ROW_HEIGHT
+      const cell = () => host.querySelector<HTMLElement>(`.clif-row[aria-rowindex="${row + 1}"] .clif-cell`)
+      await until(() => cell() !== null, `row ${row} to draw`)
+      await frames()
+      const c = cell() as HTMLElement
+      expect(c.textContent?.endsWith(text), `precondition: the row reads ${text}`).toBe(true)
+      expect(c.querySelector('[class^="listing-tok-"]'), `precondition: ${text} is coloured`).not.toBeNull()
+      expect(whole(c), `precondition: ${text} is cut`).toBe(false)
+      await hover(c, 4)
+      // THE SPACES BEFORE THE LINE, AND ANY PC COLUMN BEFORE THEM, ARE THE ROW'S TOO, and the line follows them whole.
+      expect(c.title, text).toBe(c.textContent)
+      expect(c.title.endsWith(text), text).toBe(true)
     }
   })
 })

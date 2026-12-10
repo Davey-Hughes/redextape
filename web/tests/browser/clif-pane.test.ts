@@ -6,8 +6,9 @@ import initClif, { ClifSession } from '../../../pkg-clif/redextape_clif_wasm.js'
 import { ClifPane } from '../../src/clif-pane'
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import type { ClifCompiled, ClifLoad } from '../../src/protocol'
+import { ROW_HEIGHT } from '../../src/state-table'
 import type { ClifAt, ClifListing, ClifState } from '../../src/types'
-import { controlState, fixtureHost, paneEvents } from './harness'
+import { controlState, fixtureHost, paneEvents, until } from './harness'
 
 /**
  * The CLIF view on its own (CLIF view design §4, *Listing* and *Loading and failure*): a host built by hand, the pane's
@@ -131,6 +132,104 @@ describe('the CLIF view with a listing', () => {
     const first = host.querySelector<HTMLElement>('.clif-row[aria-rowindex="1"] .clif-cell')
     // COMPACT, THE DEFAULT: the gutter's 6 columns, the pc column and the space after it, before the line.
     expect(first?.textContent).toBe(`${' '.repeat(6)}function u0:11(i64) -> i64 system_v {`)
+  })
+})
+
+describe('the CLIF listing’s colours', () => {
+  it('colours every row as the other listings, its labels too, one span to a line that loses nothing', async () => {
+    const { host } = mount('ready', { listing, level: 'as-built' })
+    // EVERY COLOUR APART, so no check passes because two palette colours agree: in every built-in palette the name
+    // colour is the text colour, and in the default one the punctuation grey is the dim text's.
+    const apart = ['--fg-dim', '--tok-ident', '--tok-punct', '--tok-operator', '--tok-nat', '--tok-keyword']
+    for (const [i, name] of apart.entries()) host.style.setProperty(name, `rgb(${i + 1}, ${i + 1}, ${i + 1})`)
+    const box = host.querySelector<HTMLElement>('.clif-listing') as HTMLElement
+    /** The colour `var(name)` draws in the listing, read off a probe there. */
+    const colour = (name: string) => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${name})`
+      box.append(probe)
+      const c = getComputedStyle(probe).color
+      probe.remove()
+      return c
+    }
+    expect(new Set(apart.map(colour)).size, 'precondition: the colours apart').toBe(apart.length)
+    /** The cell of the listing's row that reads `text`, scrolled into view and drawn. */
+    const cellOf = async (text: string) => {
+      const row = listing.rows.findIndex((r) => r.text === text)
+      expect(row, `precondition: the listing has a row ${text}`).toBeGreaterThanOrEqual(0)
+      box.scrollTop = row * ROW_HEIGHT
+      const cell = () => host.querySelector<HTMLElement>(`.clif-row[aria-rowindex="${row + 1}"] .clif-cell`)
+      await until(() => cell() !== null, `row ${row} to draw`)
+      const c = cell() as HTMLElement
+      const r = listing.rows[row]
+      // AN INST CELL IS ITS PC COLUMN AND ONE SPAN, ANY OTHER ONE SPAN, after the spaces its layout puts first.
+      const spans = [...c.children].map((e) => e.className)
+      expect(spans, `${text}: one span to a line`).toEqual(r?.kind === 'Inst' ? ['rxm-pc', 'clif-line'] : ['clif-line'])
+      expect(c.querySelector('.clif-line')?.textContent, `${text}: the line, all of it`).toBe(text)
+      return c
+    }
+    /** The token of `kind` in `cell` that reads `text`. */
+    const token = (cell: HTMLElement, kind: string, text: string) => {
+      const t = [...cell.querySelectorAll<HTMLElement>(`.listing-tok-${kind}`)].find((e) => e.textContent === text)
+      expect(t, `a ${kind} token ${text}`).toBeDefined()
+      return t as HTMLElement
+    }
+    const drawn = (t: HTMLElement) => getComputedStyle(t)
+
+    const fn = await cellOf('function u0:11(i64) -> i64 system_v {')
+    expect(drawn(token(fn, 'sym', 'u0:11')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(fn, 'sym', 'u0:11')).fontWeight).toBe('600')
+    expect(drawn(token(fn, 'punct', '->')).color).toBe(colour('--tok-punct'))
+    expect(drawn(fn).color, "the label's plain words dim").toBe(colour('--fg-dim'))
+    expect(drawn(fn.querySelector('.clif-line') as HTMLElement).color, 'its line dim too').toBe(colour('--fg-dim'))
+    expect(Number(drawn(fn).fontWeight), 'a function row bold').toBeGreaterThanOrEqual(600)
+
+    const decl = await cellOf('fn0 = u0:0 sig0')
+    expect(drawn(token(decl, 'sym', 'fn0')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(decl, 'sym', 'sig0')).fontWeight).toBe('600')
+    expect(drawn(token(decl, 'punct', '=')).color).toBe(colour('--tok-punct'))
+    expect(drawn(decl).color, "a declaration's plain words dim").toBe(colour('--fg-dim'))
+
+    const block = await cellOf('block0(v0: i64):')
+    expect(drawn(token(block, 'sym', 'block0')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(block, 'reg', 'v0')).color).toBe(colour('--tok-operator'))
+    expect(drawn(block).color, "a block's `i64` dim").toBe(colour('--fg-dim'))
+    expect(Number(drawn(block).fontWeight), 'a block row bold').toBeGreaterThanOrEqual(600)
+
+    const iconst = await cellOf('v4 = iconst.i64 4')
+    const opcode = token(iconst, 'mnemonic', 'iconst.i64')
+    expect(drawn(opcode).color, 'the opcode coloured whole, its type with it').toBe(colour('--tok-keyword'))
+    expect(Number(drawn(opcode).fontWeight)).toBeGreaterThanOrEqual(600)
+    expect(drawn(token(iconst, 'imm', '4')).color).toBe(colour('--tok-nat'))
+    expect(drawn(token(iconst, 'reg', 'v4')).color).toBe(colour('--tok-operator'))
+
+    const call = await cellOf('v8 = call fn12(v0, v7)  ; v7 = 4')
+    expect(drawn(token(call, 'sym', 'fn12')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(call, 'sym', 'fn12')).fontWeight).toBe('600')
+    expect(drawn(token(call, 'punct', '(')).color).toBe(colour('--tok-punct'))
+    expect(drawn(token(call, 'comment', '; v7 = 4')).color).toBe(colour('--fg-dim'))
+    const tokens = [...call.querySelectorAll('[class^="listing-tok-"]')].map((t) => t.textContent)
+    expect(tokens, 'every part of an instruction coloured').toEqual([
+      'v8',
+      '=',
+      'call',
+      'fn12',
+      '(',
+      'v0',
+      ',',
+      'v7',
+      ')',
+      '; v7 = 4',
+    ])
+
+    const brif = await cellOf('brif v6, block6, block7')
+    const target = token(brif, 'sym', 'block6')
+    expect(drawn(target).color, 'a branch target a block, not a value').toBe(colour('--tok-ident'))
+    expect(drawn(target).fontWeight).toBe('600')
+
+    const alias = await cellOf('v5 -> v4')
+    expect(drawn(token(alias, 'reg', 'v5')).color).toBe(colour('--tok-operator'))
+    expect(drawn(alias).color, 'an alias row dim').toBe(colour('--fg-dim'))
   })
 })
 

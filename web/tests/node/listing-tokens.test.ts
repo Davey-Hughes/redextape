@@ -5,7 +5,7 @@ import { LISTING_TOKEN_KINDS, tokenClass } from '../../src/listing-tokens'
 
 /**
  * THE STYLESHEET COLOURS EVERY LISTING TOKEN KIND, AND ONLY THOSE (`listing-tokens.ts`): a kind a tokenizer emits with no
- * rule would draw as plain text in all three listings, and a rule for a kind no tokenizer emits colours nothing.
+ * rule would draw as plain text in all four listings, and a rule for a kind no tokenizer emits colours nothing.
  */
 
 const css = readFileSync(fileURLToPath(new URL('../../src/style.css', import.meta.url)), 'utf8').replace(

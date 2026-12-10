@@ -52941,3 +52941,77 @@ Each was run against `replies.test.ts` and `full-cap-end.test.ts`, with the file
 
 On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed, and so did the node
 tier's four files for this lane.
+
+#### THE CLIF LISTING IS COLOURED WITH THE SHARED TOKEN CLASSES, EVERY ROW, ITS LABELS TOO, AS THE RXM, ASM AND LLVM LISTINGS ARE (2026-12-09 UTC, sandbox base #264, intake base #267)
+
+The llvm listing's entry left "The clif listing stays plain." The user asked for it to be coloured too, and this
+branch is that lane's handoff. It reverses the clif view design's §1 non-goal that the listing has no colouring, with
+dated amendments to §1 and §4 *Listing*. It was built in a cloud sandbox with Node 22 and no browser, so the browser
+tier did not run.
+
+##### WHAT A PERSON SEES
+
+- Each row of the clif listing reads in the colours the llvm listing uses: an instruction's opcode and `icmp`'s
+  condition as opcodes, `vN` as registers, `blockN`, `fnN`, `sigN` and `u0:11` as names, integers as numbers,
+  `= , ( ) : { } ->` as punctuation, and the trailing `; v7 = 4` as a comment.
+- The function, declaration, block, alias and closing rows are coloured too. A label row keeps its dimming, and the
+  function and block rows their weight.
+- A cut row's tooltip reads the row as printed, as before.
+
+##### DECISIONS
+
+- **The user's, on 2026-12-09:** a type-suffixed opcode such as `iconst.i64` is one opcode token, as asm's `b.eq` is.
+- **The opcode is found by where it stands**: the first word after an instruction row's results (`v1, v2 = `), or its
+  first word when it has none. No list of opcodes is kept, so an opcode the lowering does not yet emit is still one.
+  Only an `Inst` row has an opcode, so `function` and a block's name are not taken for one.
+- **Cranelift prints an integer of 10,000 or more in hex** (`0x0001_86a0`), so the integer pattern takes hex with
+  underscores as well as decimal and `-1`. No example's listing holds one, so a test row builds one.
+- **Both fills draw the lead spaces, then the row as one `.clif-line` span of tokens**, as the llvm listing does, so
+  the cut-text tooltip, which puts a space where an element meets another, still reads `call fn8(v0)`.
+- **`textColumn` in `web/tests/browser/clif-fixture.ts` reads the first character of the line span**, not the cell's
+  last text node, since the lead spaces are now a text node of their own. The handoff did not name this file;
+  `clif-layout.test.ts` and `clif-layout-stored.test.ts` use it.
+- No new token kind, class or colour; no Rust change; row text and layouts as they were.
+
+##### THE TESTS
+
+- **Node:** `clif-view.test.ts` holds 23 real rows of each form against their tokens, `icmp`'s six conditions, a hex
+  row, and every example's listing as built and optimised (16 listings): the tokens join back to the row, only an
+  `Inst` row has an opcode, the opcodes and conditions seen are pinned, and each kind's spelling is held.
+  `listing-tokens.test.ts` passes with its assertions unchanged.
+- **Browser (not run here):** `clif-pane.test.ts` reads a cell's children and the computed colour and weight of each
+  kind on fact's listing, with the label rows' dimming and weight. `cut-text.test.ts` adds a clif twin of the llvm
+  listing's coloured-row case. The existing case where a row's address meets its text is unchanged.
+
+##### THE SABOTAGES
+
+Each was run against `clif-view.test.ts` and `listing-tokens.test.ts` (48 tests), with the file restored after.
+
+| Broken | Failed |
+| --- | --- |
+| `u0:11` cut at its colon | 2 of 48 |
+| a branch's `blockN` read as a register | 3 of 48 |
+| an instruction row's first word, `v17`, taken as its opcode | 5 of 48 |
+| `-1` read without its sign | 2 of 48 |
+| `icmp`'s condition left plain | 3 of 48 |
+| an opcode looked for on every row kind | 4 of 48 |
+| hex integers not read as numbers | 1 of 48 |
+| `->` not read as punctuation | 3 of 48 |
+| an opcode's type suffix cut off | 5 of 48 |
+
+The browser sabotages the handoff names, the tokens laid straight into the cell and only `Inst` rows coloured, were
+not run.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run**: the sandbox could not download Chromium. The user is to look at both listings in
+  a local preview.
+- **On a marked row text falls below WCAG AA**, as for the other three listings, left for the palette pass.
+
+##### VERIFICATION
+
+On Node 22.23.5, with the six wasm packages built by `wasm-pack build --release --no-opt`, since wasm-opt's download
+was refused: `pnpm exec biome ci --error-on-warnings`, 566 files, `pnpm typecheck` and `pnpm run build:app` passed. The
+node tier passed 2294 tests and skipped one, but for three cases of `share-link.test.ts`, which fail the same way on
+`main` under Node 22. `scripts/check-all.sh --no-llvm --no-browser` passed, with cargo-nextest 0.9.152 and
+tree-sitter 0.25.10 installed for it. `node scripts/check-comments.mjs --base 14ff791` found every area within budget.

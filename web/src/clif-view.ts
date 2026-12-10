@@ -1,5 +1,6 @@
 import { n } from './format'
 import type { Labels } from './label-rows'
+import type { ListingToken, ListingTokenKind } from './listing-tokens'
 import type { HeapView, StackView, ValuesView } from './machine-panels'
 import type { ClifCompiled, ClifLoad } from './protocol'
 import { frames, heapView, resultFirst, wordText } from './rxm-view'
@@ -139,6 +140,69 @@ export function clifLeads(l: ClifListing, layout: ClifLayout): number[] {
     const column = gutter + (AT_INSTRUCTION_INDENT.has(r.kind) ? r.indent - (left[i] ?? 0) : r.indent)
     return hasPcColumn(r) ? column - pcWidth(r) : column
   })
+}
+
+/** The results an Inst row's text opens with, `v8, v9 = `, before its opcode. */
+const RESULTS = /^v\d+(?:, v\d+)* = /
+/** A value, which Cranelift's writer names `v` and its number. */
+const VALUE = /^v\d+$/
+/** A block, a function reference or a signature, each named by its prefix and its number. */
+const ENTITY = /^(?:block|fn|sig)\d+$/
+/**
+ * One token, tried at the scan's place in this order: a comment to the line's end, spaces, `->`, a function's name
+ * (`u0:11`) whole, an integer in decimal or in Cranelift's hex (`0x0001_86a0`), a word with any type suffix
+ * (`iconst.i64`), a punctuation mark, and any other character alone.
+ */
+const CLIF_TOKEN =
+  /(;.*)|(\s+)|(->)|(u\d+:\d+)|(-?(?:0x[0-9a-f_]+|\d+))|([a-zA-Z_][a-zA-Z0-9_.]*)|([=,(){}:])|([\s\S])/y
+
+/**
+ * The text of a row of `kind` cut into tokens that join back into it, character for character, since the view never
+ * rewrites a row (CLIF view design §4, *Listing*), each of the kind the other listings colour alike: an Inst row's
+ * opcode, its type suffix with it, and `icmp`'s condition a `'mnemonic'`, a value a `'reg'`, a block, function,
+ * function reference or signature a `'sym'`, an integer an `'imm'`, and a comment whole. Every other word, the types
+ * among them, is `'plain'`.
+ *
+ * **THE OPCODE IS FOUND BY WHERE IT STANDS**: an Inst row's first word after its results, and on no other kind of row,
+ * whose text has no indent to tell an instruction by. Every other name is told by its spelling, as the writer spells
+ * each kind of entity with a prefix of its own.
+ */
+export function clifTokens(text: string, kind: ClifRowKind): readonly ListingToken[] {
+  const out: ListingToken[] = []
+  const push = (k: ListingTokenKind, t: string): void => {
+    const last = out.at(-1)
+    if (k === 'plain' && last?.kind === 'plain') out[out.length - 1] = { kind: k, text: last.text + t }
+    else out.push({ kind: k, text: t })
+  }
+  const opcodeAt = kind === 'Inst' ? (RESULTS.exec(text)?.[0].length ?? 0) : -1
+  /** Whether the token before, spaces aside, was `icmp`'s opcode, so that this one is its condition. */
+  let condition = false
+  let at = 0
+  while (at < text.length) {
+    CLIF_TOKEN.lastIndex = at
+    // CLIF_TOKEN'S LAST ALTERNATIVE TAKES ANY CHARACTER, so the scan matches wherever the text has one left.
+    const m = CLIF_TOKEN.exec(text) as RegExpExecArray
+    const t = m[0]
+    const start = at
+    at += t.length
+    if (m[2] !== undefined) {
+      push('plain', t)
+      continue
+    }
+    const after = condition
+    condition = false
+    if (m[1] !== undefined) push('comment', t)
+    else if (m[3] !== undefined || m[7] !== undefined) push('punct', t)
+    else if (m[4] !== undefined) push('sym', t)
+    else if (m[5] !== undefined) push('imm', t)
+    else if (m[6] === undefined) push('plain', t)
+    else if (start === opcodeAt) {
+      push('mnemonic', t)
+      condition = t.split('.')[0] === 'icmp'
+    } else if (after) push('mnemonic', t)
+    else push(VALUE.test(t) ? 'reg' : ENTITY.test(t) ? 'sym' : 'plain', t)
+  }
+  return out
 }
 
 /**
