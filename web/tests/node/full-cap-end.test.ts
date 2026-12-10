@@ -4,11 +4,16 @@ import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { compileWithCaps, initSync as initPkg, type Session } from '../../../pkg/redextape_wasm.js'
 import { ClifSession, initSync as initClif } from '../../../pkg-clif/redextape_clif_wasm.js'
+import { initSync as initMc, machineCodeExecutable, NativeRuntime } from '../../../pkg-mc-x86-64/redextape_mc_wasm.js'
+import type { McExecutable } from '../../bindings/McExecutable'
+import { AsmStepper, type BlinkFactory, type NativeRuntimeLike } from '../../src/asm-exec'
+import { AsmSession } from '../../src/asm-session'
 import type { AsmState } from '../../src/asm-view'
 import { LambdaTrees } from '../../src/lambda-trees'
 import type { LinkWiring } from '../../src/link-wiring'
 import { PaneCollection } from '../../src/panes'
 import {
+  asmFrameBytes,
   CLIF_WINDOW,
   clifFrameBytes,
   type FirstFrames,
@@ -24,15 +29,17 @@ import { createReplies } from '../../src/replies'
 import type { Session as PageSession } from '../../src/sessions'
 import { type RecordLeg, type StreamHost, Streams } from '../../src/streams'
 import type { ClifState, ClifStatus, LambdaState, RxmState, RxmStatus, TmState } from '../../src/types'
+import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 import { legState } from './leg-fixture'
 import { fakeClient } from './session-fixtures'
 
 /**
- * **A RUN A FULL STACK, HEAP OR FRAMES CAP STOPS ENDS ON A FRAME THAT CALLS NOTHING NEXT**, on the real `pkg/` and
- * `pkg-clif/`. The cap refuses an instruction before it changes anything and counts no step, so the frame read after
- * the step before still names that instruction as the one about to run, and so does a frame read after the refusal: the
- * cursor's state answers `next` at a cap on purpose (`RxmState::next`), and the page is what puts nothing next at these
- * ends. Each leg is recorded by `Streams` and each post is handed to the page's own `frames` arm, `createReplies`.
+ * **A RUN A FULL STACK, HEAP OR FRAMES CAP STOPS ENDS ON A FRAME THAT CALLS NOTHING NEXT**, on the real `pkg/`,
+ * `pkg-clif/` and `pkg-mc-x86-64/` with the vendored Blink. The cap refuses an instruction before it changes anything
+ * and counts no step, so the frame read after the step before still names that instruction as the one about to run, and
+ * for rxm and clif so does a frame read after the refusal: the cursor's state answers `next` at a cap on purpose
+ * (`RxmState::next`), and the page is what puts nothing next at these ends. Each leg is recorded by `Streams` and each
+ * post is handed to the page's own `frames` arm, `createReplies`.
  */
 
 const ROOT = new URL('../../../', import.meta.url)
@@ -55,6 +62,7 @@ const GEN = 1
 beforeAll(() => {
   initPkg({ module: read('pkg/redextape_wasm_bg.wasm') })
   initClif({ module: read('pkg-clif/redextape_clif_wasm_bg.wasm') })
+  initMc({ module: read('pkg-mc-x86-64/redextape_mc_wasm_bg.wasm') })
 })
 
 function compiled(full: (typeof FULL)[number]): Session {
@@ -109,6 +117,43 @@ function clifLeg(c: ClifSession): RecordLeg<'clif', ClifSession> {
     raise: () => undefined,
     rewind: (x) => x.rewind(),
   }
+}
+
+/** The worker's asm leg over `a`, written out again for `rxmLeg`'s reason. */
+function asmLeg(a: AsmSession): RecordLeg<'asm', AsmSession> {
+  return {
+    leg: 'asm',
+    handle: (gen) => (gen === GEN ? a : null),
+    available: () => true,
+    frame: (x) => x.state(),
+    bytes: asmFrameBytes,
+    step: (x) => x.step(),
+    end: (x) => x.end(),
+    raise: (x) => x.raise(),
+    rewind: (x) => x.rewind(),
+  }
+}
+
+const BLINK_WASM = read('web/vendor/blink/blinkenlib.wasm')
+/** The vendored Blink, loaded as `asm-session.test.ts` loads it in Node. */
+const blink: BlinkFactory = async (moduleArg) => {
+  const g = globalThis as { importScripts?: () => void }
+  if (typeof g.importScripts !== 'function') g.importScripts = () => {}
+  return blinkenlibFactory({
+    noInitialRun: true,
+    wasmBinary: BLINK_WASM,
+    print: () => {},
+    printErr: () => {},
+    ...moduleArg,
+  }) as ReturnType<BlinkFactory>
+}
+
+/** An asm session over `full`'s compiled program, as `asm-session.test.ts`'s `openSession` builds one. */
+async function asmSession(full: (typeof FULL)[number]): Promise<AsmSession> {
+  const input = compiled(full).clifInput()
+  const exec = machineCodeExecutable(input, 'as-built') as McExecutable
+  const makeRuntime = (): NativeRuntimeLike => new NativeRuntime(input, exec.safe_depth)
+  return new AsmSession(await AsmStepper.create(blink, exec, makeRuntime()), makeRuntime)
 }
 
 /** The program's session, every leg empty, as `main.ts` builds it. */
@@ -223,6 +268,39 @@ describe('a clif run a full cap stops', () => {
     })
     clif.hist.seek(clif.hist.length - 1)
     expect(clif.hist.current).toEqual({ ...before, next: null })
+  })
+})
+
+/** The native runtime trips only a steps, stack or heap cap (`redextape-mc`'s `runtime.rs`), so no asm run is `Mem`. */
+const ASM_FULL = FULL.filter((full) => full.cap !== 'Mem')
+
+describe('an asm run a full cap stops', () => {
+  it.each(ASM_FULL)('$cap: ends, through the page, on its last posted frame with nothing next', async (full) => {
+    const a = await asmSession(full)
+    try {
+      const posts: FramesReply[] = []
+      await new Streams(host(posts)).fresh(GEN, asmLeg(a), 0)
+      const last = posts.flatMap((post) => post.frames as AsmState[]).at(-1)
+      expect(a.end(), 'precondition: the cap stopped the run').toBe(full.done)
+      if (last === undefined) throw new Error('Expected at least one posted asm frame')
+      expect(last.next, 'the premise: the last posted frame names the refused instruction next').toBe(last.followRow)
+      expect(last.next, 'and it names one').not.toBeNull()
+
+      const entry = freshSession()
+      const asm = entry.legs.asm
+      if (asm === undefined) throw new Error('Expected an asm leg in the page session')
+      const replies = page(entry)
+      for (const reply of posts) replies.onReply(reply)
+
+      expect({ done: asm.done, newest: asm.hist.newestStep }).toEqual({
+        done: full.done as RecordEnd,
+        newest: last.step,
+      })
+      asm.hist.seek(asm.hist.length - 1)
+      expect(asm.hist.current).toEqual({ ...last, next: null })
+    } finally {
+      a.free()
+    }
   })
 })
 

@@ -52890,3 +52890,54 @@ compared with `cmp`.
 `cargo test -p redextape-clif --test census` passes 12 tests, the 4 that were there unchanged.
 `cargo test -p redextape-cli --test roundtrip` passes 10 (2 slow ones skipped), and `--test config_cli` passes.
 `scripts/check-all.sh --no-llvm --no-browser` passed, its LLVM and browser tiers skipped. rustc 1.100.1.
+
+#### AT A FULL STACK OR HEAP CAP THE ASM LISTING ENDS WITH NOTHING MARKED "RUNS NEXT", RECOMPILING OR NOT, AS THE RXM, CLIF AND LLVM LISTINGS DO: THE PAGE COPIES ITS NEWEST FRAME AND THE PANE READS THE MARK FROM THE FRAME ALONE (2026-12-09 UTC, sandbox base #264, intake base #266)
+
+#253 put the rxm and clif legs' full-cap ends on a page copy of the newest frame with `next` null, and left the asm leg
+out: its pane hid the mark itself, from its controls (`terminalStop`). This branch closes that item of #253's entry. It
+was built in a cloud sandbox with Node 22 and no browser, so the browser tier did not run.
+
+##### WHAT A PERSON SEES
+
+- After an asm run ends at a full stack or heap cap, an edit no longer marks the refused instruction "runs next" in the
+  asm listing while the new program compiles. The listing marks nothing there, as the rxm, clif and llvm listings do.
+- Nothing else changes: at the cap, with the run ended and not recompiling, the asm listing already marked nothing.
+
+##### DECISIONS
+
+- **One visible change, approved by the user on 2026-12-09**: the asm listing matches the other listings after a full
+  cap, recompiling or not.
+- **`AT_A_FULL_CAP` gains `asm`**, and `AsmPane` drops `terminalStop` and the controls it kept for it. Every other asm
+  end already reaches the pane with `next` null: `asmStateFrom` sets `next` only while running or at a steps cap, and a
+  halt, fault or error is a step whose frame is read after it.
+
+##### THE TESTS
+
+- **Node:** `replies.test.ts` checks the asm copy at each of the three full caps, in the chunk that took the step and
+  in a later empty one, and that an asm steps cap keeps its `next`. `full-cap-end.test.ts` records a real asm run on
+  `pkg-mc-x86-64` and the vendored Blink at the stack and heap caps, checks that the last posted frame names its
+  `followRow` next, and hands each post to `createReplies`.
+- **No asm run reaches `memory-full`**: the native runtime trips only a steps, stack or heap cap (`redextape-mc`'s
+  `runtime.rs`), so the real-run case covers stack and heap, and `replies.test.ts` alone covers `memory-full`.
+- **Browser:** `asm-pane.test.ts` marks a frame with `next` set under terminal controls and not one with `next` null.
+  `asm-cap.test.ts` edits to the heap program after the stack cap and checks that the held listing marks nothing.
+
+##### THE SABOTAGES
+
+Each was run against `replies.test.ts` and `full-cap-end.test.ts`, with the file restored after.
+
+| Broken | Failed |
+| --- | --- |
+| `AT_A_FULL_CAP` without `asm` | 8 of 93 |
+| `fullCapEnd` copying a steps cap too | 3 of 93 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run**: the sandbox could not download Chromium.
+- **A clif trap or broken run still counts no step**, and **old links to a faulting run's rxm end** open one step early,
+  as #253's entry says.
+
+##### VERIFICATION
+
+On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed, and so did the node
+tier's four files for this lane.

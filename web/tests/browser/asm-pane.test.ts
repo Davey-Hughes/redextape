@@ -427,16 +427,16 @@ describe('AsmPane listing, panels, linking, and marks', () => {
     expect(host.querySelector('.asm-row.is-next')).toBeNull()
     expect(host.querySelector('.asm-row[aria-current]')).toBeNull()
 
-    // Terminal cap stops keep followRow visible while clearing .is-next even if the recorded snapshot carried `next`.
-    pane.render(
-      sampleState({ next: lastRow, followRow: lastRow, step: 11 }),
-      controlState(true, 'step 11 of 11 — the call stack is full', false, false, false),
-    )
+    // The mark comes from the frame's `next` alone, under terminal controls too: set, it is marked; null, it is not.
+    const terminal = controlState(true, 'step 11 of 11 — the call stack is full', false, false, false)
+    pane.render(sampleState({ next: lastRow, followRow: lastRow, step: 11 }), terminal)
+    expect(host.querySelector('.asm-row.is-next')?.getAttribute('aria-rowindex')).toBe(String(lastRow + 1))
+    pane.render(sampleState({ next: null, followRow: lastRow, step: 11 }), terminal)
     expect(rowInView(host, lastRow)).toBe(true)
     expect(host.querySelector('.asm-row.is-next')).toBeNull()
     expect(host.querySelector('.asm-row[aria-current]')).toBeNull()
 
-    // While `recompiling` is true, .is-next stays painted regardless of stepText formatting.
+    // Held while the edit recompiles, a frame with `next` set is still marked.
     pane.render(
       sampleState({ next: firstRow, followRow: firstRow, step: 0 }),
       controlState(true, 'step 0', false, false, false, true),

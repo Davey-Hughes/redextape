@@ -66,7 +66,6 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   } | null = null
   #frame: AsmState | null = null
   #before: AsmState | null = null
-  #controls: ControlState | null = null
   #focusPcs: readonly number[] = []
   #result = false
   #stepsWanted = true
@@ -309,7 +308,6 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     this.#focusPcs = []
     this.#frame = null
     this.#before = null
-    this.#controls = null
     this.#draw()
   }
 
@@ -329,7 +327,6 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
   render(frame: AsmState | null, controls: ControlState, before: AsmState | null = null): void {
     this.#frame = frame
     this.#before = before
-    this.#controls = controls
     this.steps.update(controls)
     this.#draw()
   }
@@ -398,17 +395,8 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
     this.#drawNotice()
     const frame = this.#frame
     const shown = this.#shown
-    // Streams capture the last frame before step() returns false on a terminal cap, so suppress .is-next at terminal stops.
-    const terminalStop =
-      this.#controls !== null &&
-      !this.#controls.canForward &&
-      !this.#controls.waiting &&
-      this.#controls.continueLabel === null &&
-      !this.#controls.recompiling
     const next =
-      frame === null || frame.next === null || shown === null || terminalStop
-        ? null
-        : (shown.ordinalOfRow.get(frame.next) ?? null)
+      frame === null || frame.next === null || shown === null ? null : (shown.ordinalOfRow.get(frame.next) ?? null)
     const follow =
       frame === null || frame.followRow === null || shown === null
         ? null

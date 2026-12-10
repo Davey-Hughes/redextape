@@ -677,8 +677,8 @@ export function keepInFlight(held: HeldLegs, next: ResultLegs, filling: Readonly
  * an `ended` chunk of a leg whose cursor can end without a step (`RecordLeg.endFrame`): the machine as the end left it,
  * at the newest frame's step, with nothing next. The frame it replaces may be this chunk's last, an earlier chunk's or
  * the step-0 frame `compiled` carried, so a page that pushed it as a frame would show one step twice. A chunk that ends
- * an rxm or clif leg at a full stack, heap or frames cap carries none, and the page puts the newest frame with nothing
- * next in that frame's place (`replies.ts`'s `AT_A_FULL_CAP`).
+ * an rxm, clif or asm leg at a full stack, heap or frames cap carries none, and the page puts the newest frame with
+ * nothing next in that frame's place (`replies.ts`'s `AT_A_FULL_CAP`).
  */
 export type FramesReply<L extends Leg = Leg> = {
   [K in L]: {

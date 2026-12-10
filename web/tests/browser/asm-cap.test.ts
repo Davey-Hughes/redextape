@@ -156,7 +156,10 @@ describe('asm step cap and terminal stack/heap caps', () => {
       expect(resultsText()).toContain('the call stack is full')
 
       const heapMark = ear.heard.length
-      await compile(view, HEAP_ALLOC)
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: HEAP_ALLOC } })
+      await until(() => stepTextOf('asm-0').includes('— recompiling'), 'asm-0 held while the edit recompiles')
+      expect(nextRow(), 'the Stack-capped frame marks nothing next while held').toBeNull()
+      await until(stateIdle, 'the Heap compile to finish')
       await until(
         () =>
           repliesOf(ear.heard.slice(heapMark), 'frames').some((r) => r.leg === 'asm' && r.done === 'heap-full') &&

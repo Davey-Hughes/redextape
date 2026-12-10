@@ -870,11 +870,11 @@ describe('a recording chunk redraws once per frame', () => {
 })
 
 /**
- * **A FULL STACK, HEAP OR FRAMES CAP ENDS AN RXM OR CLIF LEG WITH NOTHING NEXT.** The cap refuses an instruction before
- * it changes anything and counts no step, so the leg's newest frame, read after the step before, still names that
- * instruction as the one about to run, and the worker posts no frame of its own for these ends. The page puts a copy of
- * the newest frame with `next` null in its place: every other field is the step's own, an rxm frame's `wrote` among
- * them. A step cap, which a continue resumes, keeps its `next`, and so does the asm leg, whose pane hides the mark.
+ * **A FULL STACK, HEAP OR FRAMES CAP ENDS AN RXM, CLIF OR ASM LEG WITH NOTHING NEXT.** The cap refuses an instruction
+ * before it changes anything and counts no step, so the leg's newest frame, read after the step before, still names
+ * that instruction as the one about to run, and the worker posts no frame of its own for these ends. The page puts a
+ * copy of the newest frame with `next` null in its place: every other field is the step's own, an rxm frame's `wrote`
+ * among them. A step cap, which a continue resumes, keeps its `next`.
  */
 describe('a chunk that ends a leg at a full cap', () => {
   const FULL = ['stack-full', 'heap-full', 'memory-full'] as const
@@ -909,7 +909,7 @@ describe('a chunk that ends a leg at a full cap', () => {
   const ringOf = (entry: Session, leg: Ended): LegState<{ readonly next: unknown }> =>
     entry.legs[leg] as LegState<{ readonly next: unknown }>
 
-  it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
+  it.each((['rxm', 'clif', 'asm'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
     '%s, %s: the newest frame is the last step with nothing next, the frame before it as it was',
     (leg, done) => {
       const entry = freshSession()
@@ -930,7 +930,7 @@ describe('a chunk that ends a leg at a full cap', () => {
     },
   )
 
-  it.each((['rxm', 'clif'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
+  it.each((['rxm', 'clif', 'asm'] as const).flatMap((leg) => FULL.map((done) => [leg, done] as const)))(
     '%s, %s: a chunk with no frames ends the newest frame an earlier chunk brought',
     (leg, done) => {
       const entry = freshSession()
@@ -945,7 +945,7 @@ describe('a chunk that ends a leg at a full cap', () => {
     },
   )
 
-  it.each([['rxm', 'capped'], ['clif', 'capped'], ...FULL.map((done) => ['asm', done] as const)] as const)(
+  it.each((['rxm', 'clif', 'asm'] as const).map((leg) => [leg, 'capped'] as const))(
     '%s, %s: the newest frame keeps its next',
     (leg, done) => {
       const entry = freshSession()

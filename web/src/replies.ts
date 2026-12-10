@@ -38,17 +38,18 @@ import { seedTm } from './tm-seed'
 export type UnseenViews = WeakSet<PaneView<LegFrame[keyof LegProgram]>>
 
 /**
- * What an rxm or clif leg's newest frame gives way to when its recording ends at a full stack, heap or frames cap: the
- * newest with nothing next. **THE CAP REFUSED THE INSTRUCTION AT THE FRAME'S `pc` (rxm) OR `at` (clif) AND COUNTED NO
- * STEP**, so the newest frame still names it as about to run, and no step will run it. Every other field is the last
- * step's own, an rxm `wrote` among them. **HERE, NOT IN THE CURSOR**: core's `RxmState::next` names the refused
- * instruction on purpose, as where the run stands, and here the coverage gate sees it, which it cannot in the worker. A
- * step cap keeps its `next`, since a continue runs that instruction, and the asm leg its own, since its pane hides the
- * mark from its controls.
+ * What a leg's newest frame gives way to when its recording ends at a full stack, heap or frames cap: the newest with
+ * nothing next. **THE CAP REFUSED THE INSTRUCTION AT THE FRAME'S `pc` (rxm), `at` (clif) OR `followRow` (asm) AND
+ * COUNTED NO STEP**, so the newest frame still names it as about to run, and no step will run it. Every other field is
+ * the last step's own, an rxm `wrote` among them. **HERE, NOT IN THE CURSOR**: core's `RxmState::next` names the
+ * refused instruction on purpose, as where the run stands, an asm leg posts no frame after the refusal, and here the
+ * coverage gate sees it, which it cannot in the worker. A step cap keeps its `next`, since a continue runs that
+ * instruction. So every listing marks what runs next from its frame's `next` alone, whatever its controls show.
  */
 const AT_A_FULL_CAP: { readonly [K in Leg]?: (newest: LegFrame[K]) => LegFrame[K] } = {
   rxm: (newest) => ({ ...newest, next: null }),
   clif: (newest) => ({ ...newest, next: null }),
+  asm: (newest) => ({ ...newest, next: null }),
 }
 
 /** `AT_A_FULL_CAP`'s frame for `leg`'s `newest` when `done` is a full cap's end, else `undefined`. */
