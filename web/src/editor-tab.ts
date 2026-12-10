@@ -91,8 +91,8 @@ const setMoving = StateEffect.define<boolean>()
 const setEntered = StateEffect.define<boolean>()
 
 /**
- * The sentence Ctrl+M says, for the mode it has just switched to. Said rather than only shown, because a screen
- * reader would otherwise hear nothing of the change; it names the way back.
+ * The sentence Ctrl+M says, for the mode it has just switched to. Said rather than only shown, because otherwise
+ * nothing of the change would be described to a screen reader; it names the way back.
  */
 export const switchSentence = (moves: boolean, mac: boolean): string =>
   moves

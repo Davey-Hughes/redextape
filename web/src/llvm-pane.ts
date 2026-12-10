@@ -37,7 +37,7 @@ export class LlvmPane extends MachineViewChrome {
   #listing: ListingPanel
   /** What the listing says instead of its lines: a `status` region, so a change of what it says is read out. */
   #notice: HTMLElement
-  /** What the notice says now, so a draw that says the same leaves it, and a reader hears it once. */
+  /** What the notice says now, so a draw that says the same leaves it, and it is described to a screen reader once. */
   #said: string | null = null
   /**
    * The words said while a module is held (LLVM IR view design §4, *Across a recompile*), in the listing's header
@@ -266,7 +266,7 @@ function noticeContent(n: LlvmNotice, retry: () => void): (string | HTMLElement)
       button.type = 'button'
       button.className = 'llvm-retry'
       button.textContent = LLVM_COPY.retry
-      // THE TOOLTIP IS THE NAME, so the name a reader hears is one a sighted user can find on the button too.
+      // THE TOOLTIP IS THE NAME, so the name described to a screen reader is one a sighted user sees on the button too.
       button.setAttribute('aria-label', LLVM_COPY.retryName)
       button.title = LLVM_COPY.retryName
       button.addEventListener('click', retry)

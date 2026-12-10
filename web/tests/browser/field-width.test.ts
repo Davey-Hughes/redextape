@@ -221,7 +221,7 @@ describe('the width box', () => {
     const dim = getComputedStyle(tmPane().querySelector('.tm-status') as Element).color
     expect(getComputedStyle(label).color).toBe(dim)
 
-    // EMPTY IS AUTO: ITS PLACEHOLDER, IN THE DIM WORD'S COLOUR AT FULL OPACITY, AND THE VALUE TEXT A SCREEN READER HEARS.
+    // EMPTY IS AUTO: the dim placeholder is fully opaque, and the input sets the same text in `aria-valuetext`.
     expect(box.value).toBe('')
     expect(box.placeholder).toBe('auto')
     const placeholder = getComputedStyle(box, '::placeholder')
@@ -403,7 +403,7 @@ describe('the width box', () => {
   })
 
   /**
-   * **A SCREEN READER IN CHROMIUM HEARS THAT EMPTY IS AUTO, AND THE WIDTH FROM A SET BOX** (decision 33). Read from
+   * **CHROMIUM DESCRIBES EMPTY AS AUTO TO A SCREEN READER, AND THE WIDTH FROM A SET BOX** (decision 33). Read from
    * Chromium's own accessibility node by CDP, not from the DOM: Chromium hands on no native input's `aria-valuetext`,
    * so the empty box's `auto` reaches a reader there only in its description. Firefox has no CDP; the design doc says
    * how its node was read.

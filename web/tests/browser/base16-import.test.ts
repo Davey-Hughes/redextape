@@ -32,12 +32,12 @@ const text = () => inDialog<HTMLTextAreaElement>('textarea')
 const applyButton = () => inDialog<HTMLButtonElement>('button.base16-apply')
 const adjustedButton = () => inDialog<HTMLButtonElement>('button.base16-apply-adjusted')
 const said = (selector: string) => [...base16Dialog().querySelectorAll(selector)].map((el) => el.textContent)
-/** The dialog's own live region: what a screen reader hears of a check. */
+/** The dialog's own live region: what of a check is described to a screen reader. */
 const heard = () => base16Dialog().querySelector('[role="status"]')?.textContent
 
 /**
  * Every sentence written to the app's live region, `#live`, from now until `stop`, each with whether a modal dialog
- * was open as it was written — which makes `#live`, outside it, inert, so a screen reader would not hear it.
+ * was open as it was written — which makes `#live`, outside it, inert, so it would not be described to a screen reader.
  */
 function listenToLive(): { readonly said: { readonly text: string; readonly underModal: boolean }[]; stop(): void } {
   const live = document.querySelector('#live') as HTMLElement
@@ -107,7 +107,7 @@ describe('the base16 import dialog', () => {
 
   /**
    * **THE CHECK IS SAID INSIDE THE DIALOG.** The app's one live region, `#live`, sits outside it, and a modal makes
-   * everything outside it inert, so a screen reader hears nothing there while the dialog is open.
+   * everything outside it inert, so nothing there is described to a screen reader while the dialog is open.
    */
   it('says the check in a live region of its own, inside the dialog, and says a second check again', async () => {
     const region = base16Dialog().querySelector('[role="status"]') as HTMLElement
@@ -268,8 +268,8 @@ describe('the base16 import dialog', () => {
    * reload would draw its first frame in the import storage lost, and read `custom` over a built-in choice with an
    * older import behind it. Here the page is on Terminal when the write is refused.
    *
-   * **SAID WHERE A SCREEN READER HEARS IT**: the dialog closes before the apply, so the notice reaches `#live` once the
-   * modal no longer makes it inert, as a removal's does.
+   * **SAID WHERE IT IS DESCRIBED TO A SCREEN READER**: the dialog closes before the apply, so the notice reaches
+   * `#live` once the modal no longer makes it inert, as a removal's does.
    */
   it('applies a palette storage refuses for this page load, says so, and saves neither the choice nor the first paint', async () => {
     await choosePalette('terminal')

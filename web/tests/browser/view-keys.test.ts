@@ -173,7 +173,7 @@ describe('view keys', () => {
     expect(box.top, 'the hint is above the window').toBeGreaterThanOrEqual(0)
     expect(box.bottom, 'the hint is below the window').toBeLessThanOrEqual(window.innerHeight)
     // THE HINT'S ROWS ARE THE TABLE'S, EACH A KEY AND WHAT IT DOES, AND THE LIVE REGION SAYS THEM AS ONE SENTENCE
-    // (`tests/node/view-keys.test.ts` holds the sentence's words): a reader who does not see the hint hears it.
+    // (`tests/node/view-keys.test.ts` holds the sentence's words): the hint is described to a screen reader too.
     expect([...hint().querySelectorAll('kbd')].map((k) => k.textContent)).toEqual([
       ']',
       '[',

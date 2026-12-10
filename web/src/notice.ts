@@ -2,8 +2,8 @@
  * THE NOTICE LINE AND THE LIVE REGION — Plan 7 part 2 spec §11, and the notice float design for where it is drawn.
  *
  * **ONE VISIBLE NOTICE AT A TIME, AND ONE POLITE LIVE REGION FOR THE WHOLE APP.** Every refusal, every gesture's
- * result and every layout change is said here, once, in words: shown floating over the header (`floatInRun`), where
- * it moves nothing on the page, and written to a visually hidden `role="status"` element so a screen reader hears it.
+ * result and every layout change is said here, once, in words: shown floating over the header (`floatInRun`), where it
+ * moves nothing, and written to a visually hidden `role="status"` element, which describes it to a screen reader.
  *
  * **A NEW NOTICE REPLACES THE OLD ONE, ACTION AND ALL.** A notice lasts `NOTICE_MS`, or until the next one;
  * an undo offered by a notice that has been replaced is gone with it (spec §10), unless the new one offers the
@@ -270,9 +270,8 @@ export function createNotices(line: HTMLElement, live: HTMLElement, fallback?: (
   /** The notice on the line now, until it ends: the one whose own `dismiss` still acts. */
   let current: Notice | null = null
 
-  // THE TRANSIENT NOTICE ENDS AND THE RESTING ONE COMES BACK — silently: it is the same sentence the user
-  // has already been told and already heard, so re-announcing it on every expiry would say it again and
-  // again while nothing changed.
+  // WHEN THE TRANSIENT NOTICE ENDS, PAINT THE RESTING ONE SILENTLY. `rest` sends a new sentence to the live region
+  // when the condition begins, even if a transient notice is still on the line.
   const dismiss = (): void => {
     if (timer !== null) clearTimeout(timer)
     timer = null
@@ -304,10 +303,10 @@ export function createNotices(line: HTMLElement, live: HTMLElement, fallback?: (
       // **SAID ONCE A PAGE LOAD, NOT ONCE A CYCLE.** `resting` alone suppresses only a repeat while the condition
       // still holds — and it does not hold continuously: `localStorage` refuses a write by SIZE, so a user typing
       // near the quota gets writes that succeed and fail by turns. Each failure after a success would be a fresh
-      // announcement of a sentence the user has already heard, which is the per-keystroke chatter §11's link rule
-      // exists to forbid. The line still tracks the condition exactly; only the announcement is once.
-      // **SAID AT ONCE, SHOWN WHEN THE LINE IS FREE.** A condition that has just begun is worth hearing
-      // when it begins, so it goes to the live region whatever is on screen; the line itself is not
+      // announcement of a sentence already described to a screen reader, which is the per-keystroke chatter §11's
+      // link rule exists to forbid. The line still tracks the condition exactly; only the announcement is once.
+      // **SAID AT ONCE, SHOWN WHEN THE LINE IS FREE.** A condition that has just begun is worth describing to a
+      // screen reader when it begins, so it goes to the live region whatever is on screen; the line itself is not
       // taken from under a notice the user may be reading, and `dismiss` paints this when that notice
       // ends. Without the split, a gesture that both fails to save AND says something of its own — an
       // example picked, whose program is written and which then says so — would leave the condition unsaid for

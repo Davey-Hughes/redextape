@@ -663,9 +663,9 @@ do_leg() {
     # and reads which bare `rt_*` names each staticlib defines.
     rtsymbols) run scripts/check-native-rt-symbols.sh --self-test && run scripts/check-native-rt-symbols.sh ;;
     browserprobe) ensure_browser ;;
-    # NOT a `cargo` leg, and the only row in this table that is not: `wasm-pack test` takes a crate
-    # DIRECTORY, not cargo arguments, so the row supplies `crates/redextape-wasm` rather than a `-p`
-    # flag. `--headless` keeps it CI-shaped; `--chrome` picks the engine the boundary was measured
+    # NOT a `cargo` leg, and the only `LEGS` row whose arguments are not cargo's: `wasm-pack test` takes
+    # a crate DIRECTORY, so the row supplies `crates/redextape-wasm` rather than a `-p` flag.
+    # `--headless` keeps it CI-shaped; `--chrome` picks the engine the boundary was measured
     # against — Firefox and Safari would be different measurements, not the same one twice.
     browser) ensure_browser; run wasm-pack test --headless --chrome "$@" ;;
     *)      echo "error: unknown leg kind: $kind" >&2; exit 1 ;;

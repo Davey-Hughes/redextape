@@ -304,7 +304,7 @@ describe('share', () => {
 
   /**
    * **SAID FOR THE OPEN ON SHOW ALONE.** Each open builds its own field, so a link that arrives after share was opened
-   * again fills a field no longer on the page; said, a reader who opened share twice would hear the line twice.
+   * again fills a field no longer on the page; said, a second open would describe the line to a screen reader again.
    */
   it('says the line once when share is opened again before the first open’s link arrives', async () => {
     await write(LONG_PROGRAM, 'the long program’s compile')

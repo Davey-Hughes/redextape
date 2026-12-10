@@ -79,7 +79,7 @@ export type BodyEvents = {
 }
 
 /**
- * The class a mark adds, and the words a screen reader hears where its node starts — once, on the node's first row.
+ * The class a mark adds, and the words described to a screen reader where its node starts — once, on its first row.
  *
  * **THE WORDS ARE CSS GENERATED CONTENT, NOT TEXT NODES** (`[data-marks]::before { content: attr(…) }`,
  * visually hidden). Generated content is part of what a screen reader reads, and it is not part of
@@ -794,8 +794,8 @@ export class LambdaBody {
       case 'ArrowLeft': {
         // ← FOLDS THE INNERMOST OPEN THING ON THE ROW FIRST, undoing → in reverse: an open chip, then the head
         // the application took the row from, then the row's own node. On a row the layout gives no node, the
-        // chip is also the row's disclosure. On the first ← of a broken head the row's `aria-expanded`, which is
-        // the application's, does not change: a screen-reader user hears the head's rows go, not the row collapse.
+        // chip is also the row's disclosure. On the first ← of a broken head the row's `aria-expanded`, which is the
+        // application's, stays: folding the head removes its rows without collapsing the application.
         if (line === undefined) return
         const d = disclosure(tree, line)
         const head = line.inner

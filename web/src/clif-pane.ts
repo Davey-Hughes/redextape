@@ -368,7 +368,7 @@ function noticeContent(n: ClifNotice, retry: () => void): (string | HTMLElement)
       button.type = 'button'
       button.className = 'clif-retry'
       button.textContent = CLIF_COPY.retry
-      // THE TOOLTIP IS THE NAME, so the name a reader hears is one a sighted user can find on the button too.
+      // THE TOOLTIP IS THE NAME, so the name described to a screen reader is one a sighted user sees on the button too.
       button.setAttribute('aria-label', CLIF_COPY.retryName)
       button.title = CLIF_COPY.retryName
       button.addEventListener('click', retry)

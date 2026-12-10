@@ -449,9 +449,9 @@ select option {
 }
 
 /* A SECTION OF THE WORKSPACE MENU — the preset choice, and one per switch (spec §4, §6). The group is a
-   `role="group"` with an `aria-label`, so a reader hears which choice a row of values belongs to, and the
-   label is DRAWN FROM THAT SAME ATTRIBUTE rather than from a second element holding a second copy of the
-   word — one string, so the visible label and the spoken one cannot drift.
+   `role="group"` with an `aria-label`, so the choice a row of values belongs to is described to a screen
+   reader, and the label is DRAWN FROM THAT SAME ATTRIBUTE rather than from a second element holding a second
+   copy of the word — one string, so the visible label and the spoken one cannot drift.
 
    `.header-menu > button` IS A DIRECT-CHILD SELECTOR, so nothing in here inherits it; these items need their own
    rules, which is the cost of grouping and is cheaper than flattening the choices into one undifferentiated list.
@@ -2191,7 +2191,7 @@ button.view-title[aria-expanded="true"] {
   outline-offset: -1px;
 }
 /* The word, in `.result-word`'s size and colour. Its alternative text is empty: `data-marks` already says `result:`
-   where the run starts, and a reader would hear it twice. */
+   where the run starts, and it would be described to a screen reader twice. */
 .term .is-result::after {
   content: "result" / "";
   padding-inline: 0.5ch;

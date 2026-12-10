@@ -20,7 +20,7 @@ import { base16Dialog, SHELL, selectedTab, stageTab, stateIdle, tabLeaves, until
  * accname spec as a function, and it is a dev dependency of `web/` for this gate.
  *
  * **NOT AN APPROXIMATION OF MY OWN.** One that read `aria-label`, then a wrapping `<label>`, then
- * `textContent`, then `title` would pass two things a reader would actually hear as wrong, because it
+ * `textContent`, then `title` would pass two controls whose names are described to a screen reader wrongly, because it
  * compares text content with itself: an appearance toggle named `◐system` (the glyph a text node beside
  * the word), and a menu item whose label and second line, two spans, run together into one word. A
  * name computed independently of the visible-label check below is what makes the comparison a check
@@ -150,8 +150,8 @@ function check(where: string): HTMLElement[] {
     if (el.matches(':disabled')) {
       // **A DISABLED CONTROL IS UNREACHABLE ON PURPOSE, SO IT IS NOT HELD TO REACHABILITY.** The
       // transport buttons are disabled whenever their leg has no history to walk, which is the project's
-      // own rule. What this gate still holds a disabled control to is its NAME, asserted above — a control a
-      // reader cannot act on is still a control they will hear.
+      // own rule. What this gate still holds a disabled control to is its NAME, asserted above — a control no
+      // one can act on is still described to a screen reader by its name.
     } else if (el.tabIndex === -1 && el.closest('[role="row"]') !== null) {
       // **A CONTROL OUT OF THE TAB ORDER IN A GRID'S ROW IS NEVER FOCUSED BY A USER, SO IT IS HELD TO ITS NAME
       // ALONE.** The grid is its level's one tab stop, a mousedown on its rows is cancelled (`VirtualGrid`), and

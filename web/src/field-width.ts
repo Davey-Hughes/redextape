@@ -53,7 +53,7 @@ export function fieldWidthControl(on: FieldWidth): { readonly el: HTMLLabelEleme
   box.setAttribute('aria-valuemin', String(min))
   box.setAttribute('aria-valuemax', String(max))
   // `auto` IS IN THE DESCRIPTION AS WELL AS IN THE VALUE TEXT: Chromium hands on no native input's `aria-valuetext`, so
-  // there a screen reader would hear the empty box as blank (decision 33).
+  // there the empty box would be described to a screen reader as blank (decision 33).
   box.setAttribute(
     'aria-description',
     'tape field width in cells for the program’s TM, shared by every TM view; empty for auto',
@@ -67,7 +67,7 @@ export function fieldWidthControl(on: FieldWidth): { readonly el: HTMLLabelEleme
     return text === '' ? null : NUMBER.test(text) ? Number(text) : Number.NaN
   }
 
-  /** What a screen reader hears: `auto` for the empty box, else its text, and its value when that is a width. */
+  /** Use `auto` as the empty box's `aria-valuetext`; only a supported width gets `aria-valuenow`. */
   const mark = (): void => {
     const n = read()
     box.setAttribute('aria-valuetext', n === null ? 'auto' : box.value)

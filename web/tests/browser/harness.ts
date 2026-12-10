@@ -874,9 +874,9 @@ export const liveText = () => document.querySelector('#live')?.textContent ?? ''
  *
  * **A NOTICE IS COUNTED BY ITS ELEMENT, AND A SENTENCE BY ITS WRITE.** `notice.ts`'s `paint` builds a new
  * `.notice-text` for each notice without an action, and its `say` writes the live region once per notice, so a notice
- * said again in the same words is counted again: what the user sees drawn and what a screen reader hears. **IT WATCHES
- * THE WHOLE BODY**, so a remount's fresh `SHELL` goes on being counted, and the page it replaced, whose elements are
- * gone from the body, is not.
+ * said again in the same words is counted again: what the user sees drawn and what is described to a screen reader.
+ * **IT WATCHES THE WHOLE BODY**, so a remount's fresh `SHELL` goes on being counted, and the page it replaced, whose
+ * elements are gone from the body, is not.
  *
  * **A SENTENCE IS READ FROM THE NODE ITS WRITE ADDED, NOT FROM THE REGION.** The observer is called once the code
  * that wrote has run, so two writes in one task would both read the region's last words; each `textContent` write
@@ -1599,10 +1599,10 @@ export async function resetToFourViews(): Promise<void> {
  * all, which is what `resetToFourViews` does. **IN STAGE THE PAGE DRAWS NO TREE**, and what is held there is the
  * tabs' order.
  *
- * **NOTHING HERE WAITS AFTER THE SECOND RESIZE, AND NOTHING WAS SEEN TO ARRIVE LATE.** `page.viewport` resolves a
- * frame after the tester's frame is resized (Vitest 4.1.12's `setIframeViewport`), and the app's `ResizeObserver`s
- * and its narrow-window listener had run by then, in the probe that
- * `docs/superpowers/notes/2026-10-17-code-history-web-tests.md`'s entry above `showFourViews` gives.
+ * **NOTHING HERE WAITS AFTER THE SECOND RESIZE, AND NOTHING NEEDS TO.** The toggles are pressed before it; after it,
+ * this reads the drawn tree, which the window's size does not change, and focuses the λ view, which the narrow-window
+ * listener leaves alone: it moves the focus only off a toggle or back to one. A caller that reads where the toggles
+ * are waits for them, as `controls-gate.test.ts`, `view-keys-focus.test.ts` and `notice-float.test.ts` do.
  *
  * **THE FOCUS ENDS IN THE λ VIEW**, on its first control: several files' cases start from "the λ view is the focused
  * view".

@@ -215,9 +215,8 @@ describe('treePlaces', () => {
 
   /**
    * **NO LAYOUT WRITES A ROW MORE THAN ONE LEVEL PAST THE ROW ABOVE IT**, so a row's parent is always the nearest row
-   * one level up, and `aria-level` never skips a level a reader would hear as missing. Held over every width a term
-   * can break at, both ways of writing variables, and three fold patterns; and the places are checked against
-   * counting the siblings out by hand.
+   * one level up, and `aria-level` never skips a level. Held over every width a term can break at, both ways of
+   * writing variables, and three fold patterns; the places are checked against counting siblings out by hand.
    */
   it('agrees with the siblings counted out by hand, over layouts that never skip a level', () => {
     const sources = [
