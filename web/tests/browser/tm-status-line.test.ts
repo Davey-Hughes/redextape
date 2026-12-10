@@ -403,7 +403,7 @@ describe('the TM view’s step text alone on its line, before a frame', () => {
 
   /**
    * **THE READOUT ALONE IS ONE LINE, CUT WITH AN ELLIPSIS, ITS TITLE THE WHOLE SENTENCE** (the TM width design,
-   * decision 34), as the λ, rxm, clif, asm and llvm views' step lines are: a decline's sentence, whose text is far
+   * decision 34), as the λ, rxm, clif, llvm and asm views' step lines are: a decline's sentence, whose text is far
    * wider than the view.
    */
   it('sets a sentence too long for the view on one line, cut with an ellipsis, its title the sentence', () => {

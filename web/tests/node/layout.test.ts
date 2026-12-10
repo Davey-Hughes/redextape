@@ -160,13 +160,40 @@ describe('defaultArrangement', () => {
     ])
   })
 
-  it('lays the kinds out from KIND_ORDER whatever order they are handed in', () => {
+  it('lays the kinds out in the grid’s own order whatever order they are handed in', () => {
     expect(defaultArrangement(['tm', 'source'], 'wide')).toEqual(defaultArrangement(['source', 'tm'], 'wide'))
     expect(defaultArrangement(['tm', 'rxm', 'lambda', 'source'], 'wide')).toEqual(defaultArrangement(FOUR, 'wide'))
-    // A WIDE AREA'S LEAVES RUN DOWN EACH COLUMN IN TURN, and a tall one's are in `KIND_ORDER`. Spelled out and not read
-    // from `HEADER_ORDER`: where a view sits in the grid is its own decision, so moving a toggle cannot move a view.
+    // A WIDE AREA'S LEAVES RUN DOWN EACH COLUMN IN TURN, and a tall one's are in the grid's order. Spelled out and not
+    // read from `HEADER_ORDER`, where TM comes before rxm: the four views keep their corners in a fresh grid.
     expect(leaves(defaultArrangement(FOUR, 'wide')).map((l) => l.pane)).toEqual(['source', 'rxm', 'lambda', 'tm'])
     expect(leaves(defaultArrangement(FOUR, 'tall')).map((l) => l.pane)).toEqual([...FOUR])
+  })
+
+  /**
+   * **A FRESH GRID LAYS LLVM OUT BEFORE ASM**, as the header's toggles have them, though a key spells asm first
+   * (`KIND_ORDER`). Each combination is handed in every order its kinds can come in, and its leaves are written out.
+   */
+  it('lays llvm out before asm in both shapes, whatever order the kinds are handed in', () => {
+    const orders = (kinds: readonly PaneKind[]): PaneKind[][] =>
+      kinds.length <= 1
+        ? [[...kinds]]
+        : kinds.flatMap((k, i) => orders([...kinds.slice(0, i), ...kinds.slice(i + 1)]).map((rest) => [k, ...rest]))
+    const ids = (kinds: readonly PaneKind[], shape: 'wide' | 'tall'): string[][] =>
+      orders(kinds).map((order) => leaves(defaultArrangement(order, shape)).map((l) => l.id))
+    expect(ids(['asm', 'llvm'], 'wide')).toEqual([
+      ['llvm-0', 'asm-0'],
+      ['llvm-0', 'asm-0'],
+    ])
+    expect(ids(['asm', 'llvm'], 'tall')).toEqual([
+      ['llvm-0', 'asm-0'],
+      ['llvm-0', 'asm-0'],
+    ])
+    // FOUR VIEWS ARE TWO LINES OF TWO: a wide area's leaves run down each column in turn, a tall one's along each row.
+    const wide = ids(['source', 'clif', 'asm', 'llvm'], 'wide')
+    const tall = ids(['source', 'clif', 'asm', 'llvm'], 'tall')
+    expect(wide).toHaveLength(24)
+    expect(new Set(wide.map((l) => l.join(' ')))).toEqual(new Set(['source llvm-0 clif-0 asm-0']))
+    expect(new Set(tall.map((l) => l.join(' ')))).toEqual(new Set(['source clif-0 llvm-0 asm-0']))
   })
 
   it('makes a tree parseTree takes, holding the kinds asked, for every combination and both shapes', () => {

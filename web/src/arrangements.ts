@@ -91,7 +91,7 @@ const ASKED_FOR: ReadonlySet<PaneKind> = new Set<PaneKind>(['clif', 'asm', 'llvm
  * The stops the cycle keys walk, in order: the source beside each other kind in turn, in the header's order, then all
  * four (spec §7.4). Each stop is a combination, so its kinds are in `KIND_ORDER`, where the source comes first too.
  *
- * **NO STOP HOLDS CLIF, ASM OR LLVM.** A cycle key rearranges the views on screen, and each of those views' package is
+ * **NO STOP HOLDS CLIF, LLVM OR ASM.** A cycle key rearranges the views on screen, and each of those views' package is
  * fetched only when a user asks for that view, so each is shown by its own toggle and key alone.
  */
 export const CYCLE: readonly Combination[] = [

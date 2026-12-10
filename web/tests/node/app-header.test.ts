@@ -79,9 +79,7 @@ describe('the help page', () => {
         " by. Its <strong>as built</strong> and <strong>optimised</strong> buttons switch between redextape's" +
         " lowering before Cranelift's passes and Cranelift's output at every opt level from O1 up, the same for every" +
         ' target. Its step cap' +
-        " counts loop iterations, as the compiled program's does, not instructions. The asm view shows the emitted" +
-        ' machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the machine' +
-        ' code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. The llvm' +
+        " counts loop iterations, as the compiled program's does, not instructions. The llvm" +
         " view shows the module the LLVM backend builds, before LLVM's passes, for x86-64 Linux, written by" +
         " redextape and held in CI to LLVM's own print; the <a" +
         ' href="https://github.com/Davey-Hughes/redextape/blob/main/crates/redextape-native/src/ll_text.rs">writer\'s' +
@@ -94,12 +92,15 @@ describe('the help page', () => {
         ' The tinted lines are those of every rxm instruction written for the same part of the source as that' +
         ' instruction, as the rxm view tints them: some of them may have run already and some not yet. Following' +
         ' keeps the block of the instruction about to run in view, not its cont blocks. The view has no registers,' +
-        " call stack or heap of its own: the run is rxm's, and the rxm view shows its state. At the end" +
+        " call stack or heap of its own: the run is rxm's, and the rxm view shows its state. The asm view shows the" +
+        ' emitted machine code, stepped one CPU instruction at a time: on x86-64, an instruction stepper runs the' +
+        ' machine code Cranelift emits, with calls into the runtime atomic, and arm64 shows linked disassembly. At' +
+        ' the end' +
         ' of a run that halts, faults, or finds its call stack, heap or saved call frames full, where nothing runs' +
-        ' next, the rxm, clif, asm and llvm listings and the state' +
+        ' next, the rxm, clif, llvm and asm listings and the state' +
         " diagram's program level show the row the run stopped on. In the llvm view that row is the block of the" +
         ' instruction the run stopped on, where it has one, kept in view with no label outlined as runs next, though' +
-        ' the lines written for its part of the source can stay tinted. In the TM, rxm, clif, asm and llvm views,' +
+        ' the lines written for its part of the source can stay tinted. In the TM, rxm, clif, llvm and asm views,' +
         ' a value,' +
         ' an instruction or a line cut' +
         " short reads whole in a tooltip while the pointer rests on it. The rxm view gives its registers the room the run's widest value" +
@@ -140,10 +141,12 @@ describe('the help page', () => {
     const text = readRelative('../../help.html')
       .replace(/<[^>]+>/g, '')
       .replace(/\s+/g, ' ')
-    const llvm = text.slice(
-      text.indexOf('The llvm view shows'),
-      text.indexOf('In the TM, rxm, clif, asm and llvm views'),
-    )
+    const start = text.indexOf('The llvm view shows')
+    // THE END FOUND, OR THE SLICE IS NOT THE PARAGRAPH: an end not found is -1, and the slice then runs to the page's
+    // end, where every assertion below can still pass.
+    const end = text.indexOf('In the TM, rxm, clif, llvm and asm views')
+    expect(end, 'precondition: the sentence after the llvm paragraph found').toBeGreaterThan(start)
+    const llvm = text.slice(start, end)
     expect(llvm, 'precondition: the llvm paragraph found').toMatch(/^The llvm view shows .* In the llvm view /)
     for (const said of [
       'a step runs one rxm instruction, not one line',

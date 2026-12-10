@@ -1,3 +1,4 @@
+import { HEADER_ORDER } from './layout'
 import { LEG_NAME } from './legs'
 import type { Leg, LegFrame } from './protocol'
 import type { PaneSlot, PaneView } from './sessions'
@@ -43,23 +44,15 @@ export const VIEW_LEG: { readonly [K in ViewKind]: LegOf<K> } = {
 export const VIEW_KINDS: readonly ViewKind[] = Object.keys(VIEW_LEG) as ViewKind[]
 
 /**
- * The kinds of view in the order a view's title menu and its split's choices present them (`view-header.ts`): λ, rxm
- * and TM in `LEGS`' order, then CLIF, llvm and asm in the order the header's toggles give them (`layout.ts`'s
- * `HEADER_ORDER`).
+ * The kinds of view in the order a view's title menu and its split's choices present them (`view-header.ts`): the
+ * header's toggles' order (`layout.ts`'s `HEADER_ORDER`) without the source, so a menu names the views in the order the
+ * header shows them.
  *
- * **ITS OWN LIST, AND NOT `VIEW_KINDS`**, as the header's order is not `KIND_ORDER`: moving what a reader is shown must
- * not move the linked legs, which are listed in `VIEW_KINDS`' order.
- *
- * **KEYED BY `ViewKind` AND THEN LISTED**, as `HEADER_ORDER` is: a kind left out is a type error here.
+ * **READ OFF `HEADER_ORDER` AND NOT WRITTEN OUT**, so a toggle moved in the header moves in the menus too, and a kind
+ * left out of the header is a type error there. **NOT `VIEW_KINDS`**: the linked legs are listed in its order, and
+ * moving what a reader is shown must not move them.
  */
-export const MENU_ORDER: readonly ViewKind[] = Object.keys({
-  lambda: 0,
-  rxm: 0,
-  tm: 0,
-  clif: 0,
-  llvm: 0,
-  asm: 0,
-} satisfies Record<ViewKind, 0>) as ViewKind[]
+export const MENU_ORDER: readonly ViewKind[] = HEADER_ORDER.filter((k): k is ViewKind => k !== 'source')
 
 /**
  * Each kind of view's name as a user reads it, in its title and its title's menu: its leg's `LEG_NAME`, and for `llvm`

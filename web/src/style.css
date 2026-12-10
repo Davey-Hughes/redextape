@@ -1315,7 +1315,7 @@ button.view-title[aria-expanded="true"] {
   visibility: hidden;
 }
 /* THE READOUT ALONE ON THE LINE IS ONE LINE, CUT WITH AN ELLIPSIS (the TM width design, decision 34), as the λ, rxm,
-   clif, asm and llvm views' step lines are (`.controls .step`): before the first frame it is the whole line, and a
+   clif, llvm and asm views' step lines are (`.controls .step`): before the first frame it is the whole line, and a
    sentence such as why the leg is unavailable would otherwise make the line taller. `TmPane` gives it its whole text
    as a tooltip. The unseen reserve beside the readout is clipped with it: unclipped, on one line it would hold the
    cell at its own width, and the readout would be cut by nothing. */
@@ -1941,7 +1941,7 @@ button.view-title[aria-expanded="true"] {
 
 /* MUST equal ROW_HEIGHT in state-table.ts. virtual-list.ts's offset arithmetic assumes it exactly, and
    a mismatch drifts the rows out from under the scrollbar without any test noticing. `tm-pane.ts`
-   re-exports the constant; it does not define it. The rxm, CLIF, asm and llvm listings' rows are the same
+   re-exports the constant; it does not define it. The rxm, CLIF, llvm and asm listings' rows are the same
    grid's (`virtual-grid.ts`), so the same height and the same marks. */
 .state-row,
 .rxm-row,
@@ -3329,7 +3329,7 @@ main {
   color: var(--fg-dim);
   font-weight: 600;
 }
-/* THE RXM, CLIF, ASM AND LLVM LISTINGS' SYNTAX COLOURS (`listing-tokens.ts`), one class for each token kind, so the
+/* THE RXM, CLIF, LLVM AND ASM LISTINGS' SYNTAX COLOURS (`listing-tokens.ts`), one class for each token kind, so the
    four read alike; palette tokens only, so no palette needs a colour of its own. A name takes the name colour, which
    most palettes make the text colour, so only its weight can set it apart: 600, as the default code face has regular
    and bold only and draws 500 as regular, so a name at 500 would read as plain text. */

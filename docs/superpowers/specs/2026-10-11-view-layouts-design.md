@@ -22,6 +22,9 @@ and which lines here describe the app before the removal.
 **§7.3 and §9 are as amended on 2026-11-26, 27 and 28**, while the third pull request was built: §21 lists what the
 user decided with its branch open, and what each decision changed.
 
+**§22 says where a fresh grid's views come from since 2026-12-09**, when llvm came before asm there: a default
+arrangement no longer places its kinds by `KIND_ORDER`, which still spells stored keys.
+
 ## §1 Scope
 
 In:
@@ -1345,3 +1348,23 @@ decided the rest with the branch open, on 2026-11-26, 27 and 28. This is what ch
 
 §10.3 gives a drop on the workspace `moveLeaf`'s case 4, so as written such a drop now keeps every view's area too,
 where a drop on a view still gives the two views a half each of the target's size. Neither is built.
+
+## §22 A fresh grid's own order (2026-12-09)
+
+Since the help page, a view's menus and a fresh grid put llvm before asm (#264 and the lane after it), the orders are
+three, and `layout.ts` holds each:
+
+- **`KIND_ORDER`** spells each combination's key and orders the kinds of the last cycle stop. It keeps asm before
+  llvm, so `asm+llvm` stays the key a stored workspace was saved with.
+- **`HEADER_ORDER`** is source, λ, TM, rxm, clif, llvm, asm. The toggles, toggle keys and title menus follow it.
+  A split offers its own kind first, then the others in title-menu order. The cycle visits source beside each other
+  eligible view in header order, then all four; none of the cycle stops includes clif, llvm or asm.
+- **`GRID_ORDER`**, private to `layout.ts`, is source, λ, rxm, TM, clif, llvm, asm. `defaultArrangement` places a
+  combination's kinds by it, so a fresh grid reads clif, llvm, asm as the header does. It is not `HEADER_ORDER`, since
+  rxm and TM keep the corners they had; nor `KIND_ORDER`, since a key cannot move.
+
+A remembered arrangement is a stored tree, and comes back as it was left, asm first where it was stored so.
+
+**These lines describe the app before 2026-12-09 and stay as written:** §4.1's `KIND_ORDER` and `HEADER_ORDER`, with
+their four kinds and the clause that a default arrangement places its kinds by `KIND_ORDER`, and §4.1's last paragraph,
+that the two orders are two decisions.

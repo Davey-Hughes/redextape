@@ -1,4 +1,4 @@
-/** The rxm, clif, asm and llvm listings share these kinds so equivalent tokens read alike. */
+/** The rxm, clif, llvm and asm listings share these kinds so equivalent tokens read alike. */
 export const LISTING_TOKEN_KINDS = ['mnemonic', 'reg', 'imm', 'sym', 'punct', 'comment', 'plain'] as const
 
 export type ListingTokenKind = (typeof LISTING_TOKEN_KINDS)[number]

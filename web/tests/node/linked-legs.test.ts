@@ -42,7 +42,7 @@ describe('the linked legs', () => {
 describe('the rows of a pin with a pc', () => {
   const l: Link = { source: null, states: [10, 11], instrs: [12, 13, 14] }
 
-  it('the rxm rows of a CLIF, asm or llvm row’s pin are its pc alone, and of any other pin the construct’s instructions', () => {
+  it('the rxm rows of a CLIF, llvm or asm row’s pin are its pc alone, and of any other pin the construct’s instructions', () => {
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'clif', pc: 13 })).toEqual([13])
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'asm', pc: 13 })).toEqual([13])
     expect(LINKED.rxm.rows(l, { node: 13, origin: 'llvm', pc: 13 })).toEqual([13])
@@ -52,7 +52,7 @@ describe('the rows of a pin with a pc', () => {
   })
 
   it.each<Pin['origin']>(['rxm', 'clif', 'asm', 'llvm'])(
-    'the CLIF, asm and llvm rows of a pin from a row of the %s view are its pc alone',
+    'the CLIF, llvm and asm rows of a pin from a row of the %s view are its pc alone',
     (origin) => {
       expect(LINKED.clif.rows(l, { node: 13, origin, pc: 13 })).toEqual([13])
       expect(LINKED.asm.rows(l, { node: 13, origin, pc: 13 })).toEqual([13])
@@ -60,7 +60,7 @@ describe('the rows of a pin with a pc', () => {
     },
   )
 
-  it('the CLIF, asm and llvm rows of a construct pinned elsewhere, or of a running focus, are its instructions', () => {
+  it('the CLIF, llvm and asm rows of a construct pinned elsewhere, or of a running focus, are its instructions', () => {
     for (const leg of ['clif', 'asm', 'llvm'] as const) {
       expect(LINKED[leg].rows(l, { node: 13, origin: 'source' })).toBe(l.instrs)
       expect(LINKED[leg].rows(l, { node: 13, origin: 'tm' })).toBe(l.instrs)

@@ -519,6 +519,17 @@ describe('the header’s order', () => {
     expect(parseKey('llvm+asm')).toBeNull()
     expect(parseKey('source+clif+llvm+asm')).toBeNull()
   })
+
+  /**
+   * **A FRESH GRID LAYS LLVM OUT FIRST, AND ITS KEY STILL SPELLS ASM FIRST**: where a view sits in a default grid is
+   * `layout.ts`'s grid order, and the key is `KIND_ORDER`'s, so a tree laid out anew is remembered under the key a
+   * stored workspace already holds.
+   */
+  it('lays llvm out before asm in a fresh grid, and keys it as asm+llvm', () => {
+    expect(leaves(of('asm', 'llvm')).map((l) => l.pane)).toEqual(['llvm', 'asm'])
+    expect(treeKey(of('asm', 'llvm'))).toBe('asm+llvm')
+    expect(combinationOf(of('asm', 'llvm'))).toEqual(['asm', 'llvm'])
+  })
 })
 
 describe('liveLeaves', () => {

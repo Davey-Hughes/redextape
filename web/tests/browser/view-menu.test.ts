@@ -83,15 +83,16 @@ describe('the view menu', () => {
     const kinds = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button')]
     expect(kinds.map((b) => b.textContent)).toEqual([
       'another view of this',
-      'rxm',
       'TM',
+      'rxm',
       'clif',
       'llvm',
       'asm',
       'source',
     ])
     expect(document.activeElement).toBe(kinds[0])
-    kinds[2]?.click()
+    // BY ITS NAME AND NOT ITS PLACE, so the case still splits into TM wherever the menus' order puts it.
+    kinds.find((b) => b.textContent === 'TM')?.click()
     expect(log).toEqual([`split row tm`])
     expect(actions.querySelector('.view-menu-kinds')?.children.length).toBe(0)
   })
@@ -108,7 +109,7 @@ describe('the view menu', () => {
     moreOf(actions)?.click()
     actions.querySelector<HTMLButtonElement>('button.view-split[data-dir="row"]')?.click()
     const kinds = [...actions.querySelectorAll<HTMLButtonElement>('.view-menu-kinds button')]
-    expect(kinds.map((b) => b.textContent)).toEqual(['another view of this', 'rxm', 'TM', 'clif', 'llvm', 'asm'])
+    expect(kinds.map((b) => b.textContent)).toEqual(['another view of this', 'TM', 'rxm', 'clif', 'llvm', 'asm'])
     expect(actions.querySelector('.view-menu-kinds button[data-source]')).toBeNull()
   })
 

@@ -53015,3 +53015,70 @@ was refused: `pnpm exec biome ci --error-on-warnings`, 566 files, `pnpm typechec
 node tier passed 2294 tests and skipped one, but for three cases of `share-link.test.ts`, which fail the same way on
 `main` under Node 22. `scripts/check-all.sh --no-llvm --no-browser` passed, with cargo-nextest 0.9.152 and
 tree-sitter 0.25.10 installed for it. `node scripts/check-comments.mjs --base 14ff791` found every area within budget.
+
+#### LLVM COMES BEFORE ASM IN THE HELP PAGE, A VIEW'S MENUS AND A FRESH GRID, WHILE A STORED ARRANGEMENT KEEPS ITS ORDER (2026-12-09 UTC, sandbox base #264, intake base #268)
+
+#264 left three things open: the help page's prose lists, the menus' λ, rxm, TM, and the default grid. On
+2026-12-09 the user said yes to all three, and to rewording the help page's click sentence and reordering its view
+descriptions. This branch is that handoff. It was built in a cloud sandbox with Node 22 and no browser, so the browser
+tier did not run.
+
+##### WHAT A PERSON SEES
+
+- The help page names the listings and views rxm, clif, llvm, asm wherever it lists them: the end of a run, the
+  tooltips, the key table's listings row and the click sentence. It describes the llvm view before the asm view.
+- A view's title menu reads λ, TM, rxm, clif, llvm, asm, as the header does. A split offers the view's own kind first,
+  then the rest in that order.
+- A combination with nothing remembered lays llvm out before asm. That changes the default of the 32 of the 127
+  combinations that hold both. The four views of the last cycle stop keep their corners.
+- A layout stored before the change opens as it was left. A remembered `asm+llvm` with asm on the left comes back so.
+
+##### DECISIONS
+
+- **`MENU_ORDER` is read off `HEADER_ORDER`, without the source**, so the header and the menus cannot disagree again.
+  `layout.ts` imports only types from `panes.ts`, so the import adds no cycle at run time. `VIEW_KINDS` keeps its order.
+- **The grid has its own list, `GRID_ORDER` in `layout.ts`**: source, λ, rxm, TM, clif, llvm, asm. It is not
+  `HEADER_ORDER`, whose TM before rxm would swap those two views' corners, and not `KIND_ORDER`, which spells every
+  stored key and stays as it is.
+- **The new browser case has its own file**, `workspace-stored-asm-llvm.test.ts`, and is not a second `describe` in
+  `workspace-stored-views-order.test.ts`: `main()` reads storage once a page, so one file holds one stored record.
+
+##### THE TESTS
+
+- **Node:** `pages.test.ts` holds every list of the views' words on the help page to `HEADER_ORDER` and counts them
+  (eight), holds the view descriptions to rxm, clif, llvm, asm, and the click sentence to source, λ, rxm, clif, llvm,
+  asm. `app-header.test.ts`'s llvm paragraph case now fails when the sentence that ends it is not found. `panes.test.ts`
+  pins the menus' new order and five splits. `layout.test.ts` writes out the leaves of `asm+llvm` and
+  `source+clif+asm+llvm` in both shapes, from every order the kinds can be handed in. `arrangements.test.ts` holds a
+  fresh `asm+llvm` tree to llvm first under the key `asm+llvm`. `workspace.test.ts`'s written-out record gains
+  `clif+asm+llvm` with the old default, read and written back unchanged.
+- **Browser:** `view-menu` and `llvm-title` expect the new menus; `view-menu` splits into TM by its name, not its place.
+  The new file restores a stored `asm+llvm` with asm on the left and lays `clif+asm+llvm` out fresh with llvm first.
+
+##### THE SABOTAGES
+
+Each was run against the node tier's six files for this lane, with the tree restored after.
+
+| Broken | Failed |
+| --- | --- |
+| `MENU_ORDER` with rxm before TM again | 2 of 338 |
+| `splitKinds` without its own kind first | 1 of 338 |
+| the grid laid out in `KIND_ORDER` | 2 of 338 |
+| the grid laid out in `HEADER_ORDER` | 9 of 338 |
+| `KIND_ORDER` with llvm before asm | 4 of 338 |
+| the key table's listings row with asm before llvm again | 1 of 338 |
+| llvm's description after asm's again | 2 of 338 |
+| the tooltip sentence reworded, the llvm case's end left as it was | 2 of 338 |
+| the click sentence as it was | 1 of 338 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run**: the sandbox could not download Chromium.
+- **Dated specs other than the view layouts spec** still list asm before llvm where they record a decision of their
+  time. Code comments, test names, `architecture.md` and the view layouts spec (its §22) now read clif, llvm, asm;
+  keys, and code that only names the legs, are as they were.
+
+##### VERIFICATION
+
+On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed. The node tier passed
+but for three cases of `share-link.test.ts`, which fail the same way on `main` under Node 22.

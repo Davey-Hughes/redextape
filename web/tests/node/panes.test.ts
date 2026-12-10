@@ -293,16 +293,16 @@ describe('storedPanels', () => {
 
 /**
  * **EVERY VIEW OFFERS EVERY KIND, BY ITS NAME ALONE**: the page's one session records every leg, so a title's menu lists
- * the six kinds in `MENU_ORDER`, where llvm comes between CLIF and asm as it does in the header, and a split offers them
- * all, the view's own first. Written out rather than read off `MENU_ORDER` and `VIEW_NAME`, so that a kind left out of
- * either, a kind out of its place, or a name with more than the kind in it, fails.
+ * the six kinds in `MENU_ORDER`, which is the header's order: λ, TM, rxm, then llvm between CLIF and asm. A split
+ * offers them all, the view's own first. Written out rather than read off `MENU_ORDER` and `VIEW_NAME`, so that a kind
+ * left out of either, a kind out of its place, or a name with more than the kind in it, fails.
  */
 describe('what a view offers', () => {
-  it('lists every kind in its title menu, by name, llvm between CLIF and asm, its own marked current', () => {
+  it('lists every kind in its title menu, by name, in the header’s order, its own marked current', () => {
     expect(titleChoices('tm')).toEqual([
       { kind: 'lambda', name: 'λ', current: false },
-      { kind: 'rxm', name: 'rxm', current: false },
       { kind: 'tm', name: 'TM', current: true },
+      { kind: 'rxm', name: 'rxm', current: false },
       { kind: 'clif', name: 'clif', current: false },
       { kind: 'llvm', name: 'llvm', current: false },
       { kind: 'asm', name: 'asm', current: false },
@@ -314,11 +314,12 @@ describe('what a view offers', () => {
     ).toEqual(['llvm'])
   })
 
-  it('offers every kind to split into, its own first and the rest with llvm between CLIF and asm', () => {
-    expect(splitKinds('lambda')).toEqual(['lambda', 'rxm', 'tm', 'clif', 'llvm', 'asm'])
-    expect(splitKinds('llvm')).toEqual(['llvm', 'lambda', 'rxm', 'tm', 'clif', 'asm'])
-    expect(splitKinds('asm')).toEqual(['asm', 'lambda', 'rxm', 'tm', 'clif', 'llvm'])
-    expect(splitKinds('clif')).toEqual(['clif', 'lambda', 'rxm', 'tm', 'llvm', 'asm'])
+  it('offers every kind to split into, its own first and the rest in the header’s order', () => {
+    expect(splitKinds('lambda')).toEqual(['lambda', 'tm', 'rxm', 'clif', 'llvm', 'asm'])
+    expect(splitKinds('llvm')).toEqual(['llvm', 'lambda', 'tm', 'rxm', 'clif', 'asm'])
+    expect(splitKinds('asm')).toEqual(['asm', 'lambda', 'tm', 'rxm', 'clif', 'llvm'])
+    expect(splitKinds('clif')).toEqual(['clif', 'lambda', 'tm', 'rxm', 'llvm', 'asm'])
+    expect(splitKinds('rxm')).toEqual(['rxm', 'lambda', 'tm', 'clif', 'llvm', 'asm'])
   })
 
   /** **THE ORDER IS THE MENUS' OWN**: the kinds of view, which the linked legs are listed in, keep theirs. */

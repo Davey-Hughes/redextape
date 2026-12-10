@@ -3,7 +3,7 @@
 ## Status
 
 **The compiler is built, and the thing you watch it run in has seven kinds of pane: source, λ, rxm,
-Turing machine, clif, asm and llvm.** The front end and three backends — λ, Turing machine, and native — all work,
+Turing machine, clif, llvm and asm.** The front end and three backends — λ, Turing machine, and native — all work,
 and each is checked against the others on every commit. `crates/redextape-wasm` compiles the
 compiler to WASM through **eight exported functions** — the eighth, `tapeNames()`, labels the five
 Turing-machine tape rows from the lowering's own constants (`build.rs`) rather than a hand-copied

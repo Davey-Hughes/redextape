@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { CYCLE } from '../../src/arrangements'
 import { switchKey, tabKeymap } from '../../src/editor-tab'
 import { EXAMPLE_ENCODINGS } from '../../src/examples'
-import { KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
+import { HEADER_ORDER, KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
 import { HINT_ROWS, PREFIX, PREFIX_LABEL, VIEW_KEYS } from '../../src/view-keys'
@@ -166,6 +166,51 @@ describe('the help page', () => {
     const said = /A TM view's ⋯ menu chooses the encoding, ([^.]+), for the whole program\./.exec(page)?.[1]
     expect(said, 'the sentence').toBeDefined()
     expect(said?.split(/, | or /)).toEqual([...EXAMPLE_ENCODINGS])
+  })
+
+  /**
+   * **A LIST OF VIEWS NAMES THEM IN THE HEADER'S ORDER**: every run of the kinds' words, tags gone, joined by commas
+   * and a last "and" or "or", reads them in `HEADER_ORDER`'s order, whichever kinds it leaves out. **THE COUNT IS HELD
+   * TOO**, so a list reworded out of the pattern is noticed and not passed over unread.
+   */
+  it('names the views in every list in the order the header’s toggles have them', () => {
+    const text = html('help')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+    const word = `(?:${HEADER_ORDER.map((k) => KIND_WORD[k]).join('|')})`
+    const list = new RegExp(`(?<![\\p{L}\\p{N}_-])${word}(?:, ${word})* (?:and|or) ${word}(?![\\p{L}\\p{N}_-])`, 'gu')
+    const lists = [...text.matchAll(list)].map((m) => m[0])
+    const place = (w: string): number => HEADER_ORDER.findIndex((k) => KIND_WORD[k] === w)
+    const outOfOrder = lists.filter((l) =>
+      l
+        .split(/, | and | or /)
+        .map(place)
+        .some((at, i, all) => i > 0 && at < (all[i - 1] ?? -1)),
+    )
+    expect(outOfOrder).toEqual([])
+    expect(lists).toHaveLength(8)
+  })
+
+  /** **THE VIEWS ARE DESCRIBED IN THE HEADER'S ORDER**, llvm's description before asm's, as their toggles stand. */
+  it('describes the rxm, clif, llvm and asm views in that order', () => {
+    const text = html('help')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+    expect([...text.matchAll(/The (\S+) view shows/g)].map((m) => m[1])).toEqual(['rxm', 'clif', 'llvm', 'asm'])
+  })
+
+  /**
+   * **THE CLICK SENTENCE NAMES WHAT A CLICK LINKS FROM IN THE HEADER'S ORDER**: each view's word in the order it first
+   * comes, llvm's line before asm's instruction. It names TM as a machine rule, so TM has no word in it.
+   */
+  it('names what a click links from in the header’s order', () => {
+    const text = html('help')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+    const sentence = /Click a token in the source, [^.]*\./.exec(text)?.[0] ?? ''
+    const words = Object.values(KIND_WORD)
+    const named = [...sentence.matchAll(/[^\s,.]+/g)].map((m) => m[0]).filter((w) => words.includes(w))
+    expect(named).toEqual(['source', 'λ', 'rxm', 'clif', 'llvm', 'asm'])
   })
 })
 

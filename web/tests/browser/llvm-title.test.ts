@@ -67,14 +67,15 @@ describe('an llvm view’s title', () => {
     const items = offered('llvm-0')
     expect(items.map(([key]) => key)).toContain('rxm')
     expect(items.filter(([, , current]) => current)).toEqual([['llvm', 'llvm', true]])
-    // THE KINDS IN THE ORDER THE HEADER GIVES THEM, LLVM BETWEEN CLIF AND ASM (`panes.ts`'s `MENU_ORDER`).
-    expect(items.map(([key]) => key)).toEqual(['lambda', 'rxm', 'tm', 'clif', 'llvm', 'asm'])
+    // THE KINDS IN THE ORDER THE HEADER GIVES THEM: λ, TM, rxm, then llvm between CLIF and asm (`panes.ts`'s
+    // `MENU_ORDER`).
+    expect(items.map(([key]) => key)).toEqual(['lambda', 'tm', 'rxm', 'clif', 'llvm', 'asm'])
   })
 
   it('offers another view of this in its ⋯ menu as llvm, first, then the rest in the menus’ order', () => {
     const { same, offered } = splitKinds('llvm-0')
     expect(same).toBe('llvm')
-    expect(offered).toEqual(['llvm', 'lambda', 'rxm', 'tm', 'clif', 'asm'])
+    expect(offered).toEqual(['llvm', 'lambda', 'tm', 'rxm', 'clif', 'asm'])
   })
 
   it('makes an rxm view of the llvm view when rxm is picked, and an llvm view again from there', async () => {

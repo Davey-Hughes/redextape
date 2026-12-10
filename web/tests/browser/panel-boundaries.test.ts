@@ -1096,7 +1096,7 @@ describe('vertical space under .view-header', () => {
     return first.getBoundingClientRect().top - viewHeader.getBoundingClientRect().bottom
   }
 
-  it('keeps an 8px gap above the first panel in source, rxm, clif, asm and llvm, and above tm and lambda bodies', async () => {
+  it('keeps an 8px gap above the first panel in source, rxm, clif, llvm and asm, and above tm and lambda bodies', async () => {
     const sourceHost = paneHost('source')
     const sourceHeader = sourceViewHeader()
     const outlineBody = document.createElement('div')

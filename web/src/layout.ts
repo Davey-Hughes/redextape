@@ -53,14 +53,15 @@ export const MIN_PANE_FRACTION = 0.1
 export const SOURCE_LEAF: LeafId = 'source'
 
 /**
- * The kinds, in the order a combination's key spells them and a default arrangement places them: source, λ, rxm, TM
- * (the view layouts spec §4.1), then CLIF, asm and llvm. **A STORED WORKSPACE'S KEYS ARE SPELLED IN THIS ORDER**, so
- * it stays as it is when a toggle moves in the header: `asm+llvm` is a key, and `llvm+asm` is none.
+ * The kinds, in the order a combination's key spells them: source, λ, rxm, TM (the view layouts spec §4.1), then CLIF,
+ * asm and llvm. **A STORED WORKSPACE'S KEYS ARE SPELLED IN THIS ORDER**, so it stays as it is when a view moves in the
+ * header or the grid: `asm+llvm` is a key, and `llvm+asm` is none.
  *
  * **KEYED BY `PaneKind` AND THEN LISTED**: a kind left out is a type error here, and the keys are the list.
  *
- * **NOT THE HEADER'S ORDER**, which is `HEADER_ORDER` below: where a view sits in the default grid and where its
- * toggle sits in the header are two decisions, and the user made the second one differently.
+ * **NOT THE ORDER A READER IS SHOWN**: the header's toggles are in `HEADER_ORDER` and a default grid's views in
+ * `GRID_ORDER`, both below. A key is written into every stored workspace, so it cannot follow either of them, while
+ * they can move with nothing stored changing.
  */
 export const KIND_ORDER: readonly PaneKind[] = Object.keys({
   source: 0,
@@ -74,8 +75,8 @@ export const KIND_ORDER: readonly PaneKind[] = Object.keys({
 
 /**
  * The kinds in the order the header's `views` toggles have them: source, λ, TM, rxm, then CLIF, llvm and asm, both
- * orders the user's decisions. The toggle keys `1` to `N`, the cycle and the sentence the live region reads follow it,
- * so what is said and pressed runs left to right across the header.
+ * orders the user's decisions. The toggle keys `1` to `N`, the cycle, the sentence the live region reads and a view's
+ * menus (`panes.ts`'s `MENU_ORDER`) follow it, so what is said and pressed runs left to right across the header.
  *
  * **LLVM SITS BETWEEN CLIF AND ASM HERE AND NOT IN `KIND_ORDER`**: a stored combination's key is spelled in
  * `KIND_ORDER`, so moving a toggle here cannot change a key a stored workspace was written under.
@@ -88,6 +89,26 @@ export const HEADER_ORDER: readonly PaneKind[] = Object.keys({
   lambda: 0,
   tm: 0,
   rxm: 0,
+  clif: 0,
+  llvm: 0,
+  asm: 0,
+} satisfies Record<PaneKind, 0>) as PaneKind[]
+
+/**
+ * The kinds in the order a default arrangement places them (`defaultArrangement`): source, λ, rxm, TM, then CLIF, llvm
+ * and asm. CLIF, llvm and asm are in the header's order, so a fresh grid reads them as the toggles do.
+ *
+ * **NOT `HEADER_ORDER`**: there TM comes before rxm, and a grid of the four in that order would put rxm and TM in each
+ * other's corners. **NOT `KIND_ORDER`**: a key is spelled there, so asm stays before llvm in it. This list moves only
+ * where a combination with nothing remembered is laid out; a remembered arrangement is a stored tree and keeps its own.
+ *
+ * **KEYED BY `PaneKind` AND THEN LISTED, AS `KIND_ORDER` IS**: a kind left out is a type error here.
+ */
+const GRID_ORDER: readonly PaneKind[] = Object.keys({
+  source: 0,
+  lambda: 0,
+  rxm: 0,
+  tm: 0,
   clif: 0,
   llvm: 0,
   asm: 0,
@@ -174,7 +195,7 @@ export function gridArrangement(views: readonly LayoutNode[], shape: Shape): Lay
 
 /**
  * The tree a combination of kinds shows the first time it is visited — the view layouts spec §4.4. Its leaves are
- * `kinds` in `KIND_ORDER`, whatever order they are handed in, under the default ids.
+ * `kinds` in `GRID_ORDER`, whatever order they are handed in, under the default ids.
  *
  * | kinds | `wide` | `tall` |
  * | --- | --- | --- |
@@ -194,7 +215,7 @@ export function gridArrangement(views: readonly LayoutNode[], shape: Shape): Lay
  * **IT THROWS FOR NO KINDS**: a tree has a leaf or more, and every caller holds a combination, which is not empty.
  */
 export function defaultArrangement(kinds: readonly PaneKind[], shape: Shape): LayoutNode {
-  const views = KIND_ORDER.filter((k) => kinds.includes(k)).map(
+  const views = GRID_ORDER.filter((k) => kinds.includes(k)).map(
     (k): LayoutNode => ({ kind: 'leaf', id: DEFAULT_LEAF[k], pane: k }),
   )
   return gridArrangement(views, shape)

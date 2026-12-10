@@ -538,6 +538,9 @@ describe('the remembered arrangements', () => {
    * in `KIND_ORDER`, where asm comes before llvm, and the header's order is free to differ. Written out and not built
    * with `serializeWorkspace`, since a record built by the code under test would follow any change to how a key is
    * spelled, and the record a returning visitor's browser holds cannot.
+   *
+   * **`clif+asm+llvm` HOLDS THE DEFAULT A WIDE AREA GAVE THAT COMBINATION BEFORE A FRESH GRID PUT LLVM BEFORE
+   * ASM**: asm over llvm beside the clif view. Remembered, it is a stored tree like any other, and comes back with asm first.
    */
   it('reads a record stored with asm+llvm keys back as stored: its tree, each remembered tree and their order', () => {
     const leaf = (id: string, pane: string) => ({ kind: 'leaf', id, pane })
@@ -554,6 +557,11 @@ describe('the remembered arrangements', () => {
         ],
       ),
       'source+asm': split('column', [0.6, 0.4], [leaf('source', 'source'), leaf('asm-0', 'asm')]),
+      'clif+asm+llvm': split(
+        'row',
+        [0.5, 0.5],
+        [leaf('clif-0', 'clif'), split('column', [0.5, 0.5], [leaf('asm-0', 'asm'), leaf('llvm-0', 'llvm')])],
+      ),
     }
     const raw =
       '{"version":2,"tree":' +
@@ -565,11 +573,21 @@ describe('the remembered arrangements', () => {
     const ws = parseWorkspace(raw)
     expect(ws?.tree).toEqual(tree)
     expect(ws?.arrangements).toEqual(arrangements)
-    expect(Object.keys(ws?.arrangements ?? {})).toEqual(['asm+llvm', 'source+clif+asm+llvm', 'source+asm'])
+    expect(Object.keys(ws?.arrangements ?? {})).toEqual([
+      'asm+llvm',
+      'source+clif+asm+llvm',
+      'source+asm',
+      'clif+asm+llvm',
+    ])
     // AND WRITTEN BACK UNDER THE SAME KEYS, IN THE SAME ORDER: a write that respelled a key would lose its tree.
     const written = JSON.parse(serializeWorkspace(ws as NonNullable<typeof ws>))
     expect(written.tree).toEqual(tree)
-    expect(Object.keys(written.arrangements)).toEqual(['asm+llvm', 'source+clif+asm+llvm', 'source+asm'])
+    expect(Object.keys(written.arrangements)).toEqual([
+      'asm+llvm',
+      'source+clif+asm+llvm',
+      'source+asm',
+      'clif+asm+llvm',
+    ])
     expect(written.arrangements).toEqual(arrangements)
   })
 
