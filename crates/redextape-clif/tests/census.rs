@@ -49,8 +49,9 @@ mod common;
 use std::collections::{BTreeSet, HashSet};
 
 use common::corpus;
-use cranelift_codegen::ir::types::I64;
-use cranelift_codegen::ir::{AbiParam, ExternalName, Function, Inst, InstructionData, Opcode};
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
+use cranelift_codegen::ir::types::{I32, I64};
+use cranelift_codegen::ir::{AbiParam, ExternalName, Function, Inst, InstBuilder, InstructionData, Opcode};
 use cranelift_codegen::settings::{self, Flags};
 use cranelift_codegen::verify_function;
 use proptest::prelude::*;
@@ -394,4 +395,135 @@ fn each_optimiser_opcode_steps_to_the_as_built_listings_end() {
         assert!(matches!(built, Some(ClifEnd::Ran(_))), "{src}: the as-built listing ends {built:?}");
         assert_eq!(optimised, built, "{src}: the optimised listing, which holds {opcode}");
     }
+}
+
+/// The as-built listing of `OPTIMISED`'s `neg`: main, which calls the runtime and the subroutine `neg`, then
+/// `neg`. Each case below changes one thing in it by hand, so it must have no fault to begin with.
+fn clean_listing() -> Vec<Function> {
+    let funcs = build_listing(&compiled(OPTIMISED[0].1), Listing::AsBuilt).unwrap();
+    assert_eq!(funcs.len(), 2, "main and `neg`");
+    assert_eq!(faults_of(&funcs), Vec::<String>::new(), "the listing before any change");
+    funcs
+}
+
+/// What the census finds in `funcs` as an as-built listing.
+fn faults_of(funcs: &[Function]) -> Vec<String> {
+    listing_faults(funcs, &Flags::new(settings::builder()), &allowed(Listing::AsBuilt), &mut BTreeSet::new())
+}
+
+/// Panics unless the census finds `fault`, word for word, in `funcs`.
+fn assert_finds(funcs: &[Function], fault: &str) {
+    let faults = faults_of(funcs);
+    assert!(faults.iter().any(|f| f == fault), "the census must find `{fault}`; it found {faults:#?}");
+}
+
+/// The first call in `func` of the import that displays as `name`.
+fn call_of(func: &Function, name: &str) -> Inst {
+    let mut insts = func.layout.blocks().flat_map(|block| func.layout.block_insts(block));
+    insts
+        .find(|&inst| match func.dfg.insts[inst] {
+            InstructionData::Call { func_ref, .. } => {
+                func.dfg.ext_funcs[func_ref].name.display(Some(&func.params)).to_string() == name
+            }
+            _ => false,
+        })
+        .unwrap_or_else(|| panic!("{} calls no {name}", func.name))
+}
+
+/// What the census says of `inst`, a call in `func`, when `call_fault` answers `fault`.
+fn call_message(func: &Function, inst: Inst, fault: &str) -> String {
+    format!("{}'s {}: {fault}", func.name, func.dfg.display_inst(inst))
+}
+
+/// A listing with no function has no main for `Stepper::start` to enter.
+#[test]
+fn the_census_finds_a_listing_with_no_main_function() {
+    let mut funcs = clean_listing();
+    funcs.clear();
+    assert_finds(&funcs, "there is no main function");
+}
+
+/// `neg` twice: the interpreter's store finds a function by its name, so the second could never be called.
+#[test]
+fn the_census_finds_two_functions_of_one_name() {
+    let mut funcs = clean_listing();
+    funcs.push(funcs[1].clone());
+    assert_finds(&funcs, &format!("two functions are named {}", funcs[1].name));
+}
+
+/// `neg` with every block taken out of its layout: a call to it would find no instruction to step.
+#[test]
+fn the_census_finds_a_function_with_no_blocks() {
+    let mut funcs = clean_listing();
+    let neg = &mut funcs[1];
+    let blocks: Vec<_> = neg.layout.blocks().collect();
+    for block in blocks {
+        neg.layout.remove_block_and_insts(block);
+    }
+    assert_finds(&funcs, &format!("{} has no blocks", funcs[1].name));
+}
+
+/// `neg` with a block that holds no instruction, so a step into it would find none. The verifier refuses the
+/// same listing in its own words, so the case asks for the census's.
+#[test]
+fn the_census_finds_an_empty_block() {
+    let mut funcs = clean_listing();
+    let neg = &mut funcs[1];
+    let block = neg.dfg.make_block();
+    neg.layout.append_block(block);
+    assert_finds(&funcs, &format!("{}'s {block} is empty", funcs[1].name));
+}
+
+/// Main's call of `neg` passing a 32-bit value where the stepper reads and writes only words.
+#[test]
+fn the_census_finds_a_call_of_a_value_that_is_no_word() {
+    let mut funcs = clean_listing();
+    let neg = funcs[1].name.to_string();
+    let main = &mut funcs[0];
+    let call = call_of(main, &neg);
+    let narrow = FuncCursor::new(main).at_inst(call).ins().iconst(I32, 5);
+    main.dfg.inst_args_mut(call)[1] = narrow;
+    let fault = call_message(main, call, &format!("{narrow} is no word"));
+    assert_finds(&funcs, &fault);
+}
+
+/// Main's call of `neg` made by a name that is no user name, so the interpreter finds no function of the
+/// program by it.
+#[test]
+fn the_census_finds_a_call_of_no_function_of_the_program() {
+    let mut funcs = clean_listing();
+    let neg = funcs[1].name.to_string();
+    let main = &mut funcs[0];
+    let call = call_of(main, &neg);
+    let InstructionData::Call { func_ref, .. } = main.dfg.insts[call] else { unreachable!() };
+    main.dfg.ext_funcs[func_ref].name = ExternalName::testcase("neg");
+    let name = main.dfg.ext_funcs[func_ref].name.display(Some(&main.params)).to_string();
+    let fault = call_message(main, call, &format!("{name} is no function of the program"));
+    assert_finds(&funcs, &fault);
+}
+
+/// Main's call of `Leave`, which takes no word after the runtime, passing one: the stepper answers a runtime
+/// call with the words its `Runtime` method takes.
+#[test]
+fn the_census_finds_a_runtime_call_with_the_wrong_count_of_words() {
+    let mut funcs = clean_listing();
+    let main = &mut funcs[0];
+    let leave = RtFn::ALL.iter().position(|&import| import == RtFn::Leave).unwrap();
+    let old = call_of(main, &format!("u0:{leave}"));
+    let InstructionData::Call { func_ref, .. } = main.dfg.insts[old] else { unreachable!() };
+    let runtime = main.dfg.inst_args(old)[0];
+    let mut cursor = FuncCursor::new(main).at_inst(old);
+    let call = cursor.ins().call(func_ref, &[runtime, runtime]);
+    cursor.remove_inst();
+    let fault = call_message(main, call, "Leave takes 0 words");
+    assert_finds(&funcs, &fault);
+}
+
+/// Main's call of `neg` with `neg` left out of the listing, so the interpreter has no function by that name.
+#[test]
+fn the_census_finds_a_call_of_a_function_not_in_the_listing() {
+    let mut funcs = clean_listing();
+    let neg = funcs.pop().unwrap().name.to_string();
+    let call = call_of(&funcs[0], &neg);
+    assert_finds(&funcs, &call_message(&funcs[0], call, &format!("{neg} is not in the listing")));
 }

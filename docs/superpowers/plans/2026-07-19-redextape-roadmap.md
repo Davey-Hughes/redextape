@@ -52807,3 +52807,86 @@ Each was run against the node tier's six files for this lane, with the file rest
 
 On Node 22.23.5, `pnpm exec biome ci --error-on-warnings` and `pnpm exec tsc --noEmit` passed. The node tier passed
 but for three cases of `share-link.test.ts`, which fail the same way on `main` under Node 22.
+
+#### EACH OF EIGHT CLIF CENSUS CHECKS THAT NO PROGRAM REACHED NOW HAS A TEST THAT MAKES IT FIRE, AND A REDUCED `emit` IS TESTED AT PINNED WIDTHS 2 AND 3 AS WELL AS 1 (2026-12-09 UTC, branch `rust-test-gaps` on `main` at #264; two test commits and this entry)
+
+This closes two test gaps. The census entry's (#248's) *WHAT THIS DID NOT CLOSE* says "some of the census's checks
+have never fired" and lists seven of them; an eighth, `there is no main function`, was on neither its fired nor its
+unfired list. The narrow-width entry's (#260's) says "the CLI tests pin width 1 only". The branch changes two test
+files and this file, and no code path.
+
+##### WHAT A PERSON SEES
+
+Nothing. No code path changes.
+
+##### WHAT THE BRANCH DOES
+
+1. **Eight `census` tests**, in `crates/redextape-clif`, one per check. Each starts from the as-built listing of
+   `OPTIMISED`'s `neg`, whose main calls the runtime (`Enter`, `Leave`) and the subroutine, asserts that the census
+   finds nothing in it, changes one thing through `cranelift-codegen`, and asserts the census's own message word for
+   word:
+
+   | Check | The change |
+   | --- | --- |
+   | `there is no main function` | the listing emptied |
+   | `two functions are named` | `neg` appended a second time |
+   | `has no blocks` | every block of `neg` taken out of its layout |
+   | `is empty` | a new block with no instruction appended to `neg`'s layout |
+   | `is no word` | main's call of `neg` passed an `iconst.i32` made with a `FuncCursor` |
+   | `is no function of the program` | the import main calls `neg` by renamed to a test-case name, `%neg` |
+   | `takes {n} words` | main's call of `Leave` remade with a `FuncCursor` to pass the runtime pointer twice |
+   | `is not in the listing` | `neg` dropped from the listing |
+
+2. **The two narrow-pin `roundtrip` tests**, in `crates/redextape-cli`, now run at `--reduce fold --field-width` 1, 2
+   and 3 in both encodings. `0` at each width, and `1 + 2` in binary at 2 and 3, must emit a version 2 file whose
+   header keeps the encoding, `reduced fold` and the pinned width, and run back to the value. `1 + 2` at width 1, and
+   `40 + 2` at 2 and 3, must exit 2 with nothing on stdout, with the pinned overflow naming the width and
+   `--field-width`, and leave no file at a fresh path. Each case returns its first miss and each test asserts once
+   over all its cases, so a break at width 2 cannot hide one at width 3.
+
+##### DECISIONS
+
+- **Every check fired, and none changed.** The census's checks, messages and module doc are as they were.
+- **The empty-block case asks for the census's message, not any fault.** Cranelift's verifier refuses the same
+  listing as `block7 cannot be empty`, so a test that took any fault would pass with the census's check gone. The
+  same holds of the word and word-count cases, which the verifier also refuses in its own words. The verifier
+  refuses none of the other five listings: only the census finds a function of two names, one with no blocks, a
+  callee with no user name or not in the listing, and a listing with no main.
+- **The callee and word-count cases keep every value a word**, since the word check runs first and would answer for
+  them.
+- **The CLI cases are the handoff's**: the pairs `config_cli` emits without `--reduce`, and `40 + 2`, which fits no
+  field of 1 to 3 cells in either encoding. Run by hand first, they gave the same results
+  (`cli-reduced-widths-manual.log` in the lane's patch folder).
+
+##### THE SABOTAGES
+
+Each was applied to the final tests by a script, the focused command run, and the file restored from a saved copy and
+compared with `cmp`.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| the `there is no main function` arm does nothing | `census.rs` | its own case, 1 of 12 |
+| the duplicate-name `push` dropped | `census.rs` | its own case, 1 of 12 |
+| the no-blocks `push` dropped | `census.rs` | its own case, 1 of 12 |
+| the empty-block `push` dropped | `census.rs` | its own case, 1 of 12 |
+| `call_fault` answers `None` for a value that is no word | `census.rs` | its own case, 1 of 12 |
+| `call_fault` answers `None` for a name that is no user name | `census.rs` | its own case, 1 of 12 |
+| `call_fault` answers `None` for a runtime call's count of words | `census.rs` | its own case, 1 of 12 |
+| `call_fault` answers `None` for a callee not in the listing | `census.rs` | its own case, 1 of 12 |
+| the reduced header's width raised to `MIN_FIELD_WIDTH` for every width but 1 | `reduced_file.rs` | the kept-width test, 6 of its 8 cases, each at its `width` line; width 1 and the refusal test passed |
+| a pin of 2 or 3 sent to the auto-fit search when `stages` is `Some` | `emit.rs` | both tests: the kept-width test's 6 cases at 2 and 3 read `width 4`, and the refusal test's 4 cases at 2 and 3 emit `40 + 2` at exit 0; width 1 passed |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The census's checks fire on listings changed by hand**, not on any program the app compiles. A Cranelift release
+  or lowering change that brought one of these faults to a real listing is still caught only by the census over the
+  corpus and the sample.
+- **Only `fold` is tested at the narrow pins.** `single-tape` and `two-symbol` take the same `emit_reduced` path.
+- **Not run on this machine:** the LLVM tier (LLVM 18 here, the repository needs 23) and the browser tier. Neither
+  builds either test file.
+
+##### VERIFICATION
+
+`cargo test -p redextape-clif --test census` passes 12 tests, the 4 that were there unchanged.
+`cargo test -p redextape-cli --test roundtrip` passes 10 (2 slow ones skipped), and `--test config_cli` passes.
+`scripts/check-all.sh --no-llvm --no-browser` passed, its LLVM and browser tiers skipped. rustc 1.100.1.
