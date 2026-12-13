@@ -53350,3 +53350,105 @@ names; a run's lines are from the command in the list above.
 | 104; 2313; 2312 and 1 | the node tier's files; its cases on 26.15.0; passed and skipped on 22.17.0 and 24.18.0 | each run's `Test Files` and `Tests` lines |
 | 567 | Biome's files | its `Checked` line |
 | 275; 2295, 2, 2297 | the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
+
+#### `--reduce single-tape` AND `two-symbol` ARE TESTED AT PINNED WIDTHS 1 TO 3 AS `fold` IS, AND A FAILED HEADER CHECK PRINTS THE FILE'S HEADER ALONE (2026-12-13 UTC, branch `cli-reduce-widths` on `main` at `0d0903d` (#272), rebased onto it from `55c841e` (#270); `0d0903d..ef3891d`, 7 commits by `git rev-list --count`, among them `00db8ff`, this entry's first writing, and `3f7d9f5`, its rewrite; plus this entry's two updates after `ef3891d`)
+
+#265's entry (*A REDUCED `emit` IS TESTED AT PINNED WIDTHS 2 AND 3 AS WELL AS 1*) left "Only `fold` is tested at the
+narrow pins." Those tests' header checks also printed the whole emitted file when they failed: under #265's own
+sabotage, the test's output for its 6 misses ran to 253,785 bytes, with 1,730 `state ` lines. The branch changes one
+test file and this file, and no code path.
+
+##### WHAT A PERSON SEES
+
+Nothing. No code path changes.
+
+##### WHAT THE BRANCH DOES
+
+1. **A failed header check prints the header.** When a narrow-pin `roundtrip` case misses `version 2` or its
+   `encoding`, `reduced` or `width` line, its message carries the file's lines before the first `state ` line, in
+   place of the whole file: `tapes`, `start`, the header's directives and the `tape` lines.
+2. **Both narrow-pin tests run under each stage.** `emit_reduced_at_width` takes the `--reduce` list, and the
+   kept-width and refusal tests run their cases under `fold`, `single-tape` and `two-symbol`, one stage at a time: 24
+   kept-width cases and 18 refusals, every case under every stage. Each case's label and scratch directory name its
+   stage. Each test still asserts once over all its cases, so a miss under one stage cannot hide another.
+3. **A kept width must name the stage asked for and no other.** Under `fold` the header must hold the line
+   `reduced fold`. Under `single-tape` or `two-symbol` it must hold a line starting `reduced single-tape ` or
+   `reduced two-symbol ` with no `, ` in it. `write_reduced` puts `, ` between stages, and no symbol is whitespace, so
+   only a further stage puts `, ` on the line. A comma alone is allowed: a `two-symbol` symbol can be one.
+
+##### DECISIONS
+
+- **The data after a stage's name is not checked.** It describes the machine, and these tests are about the width.
+- **The `reduced` check refuses `, `**, where what was asked for was a line starting with the stage's name. A
+  line-start check alone passes `reduced single-tape 5, two-symbol _#01<>ABCDEabcde`, the line a `single-tape` emit in
+  binary writes when `stage_list` answers `single-tape, two-symbol` for it: with the `, ` clause taken out of the
+  test, the third sabotage below fails nothing. Only `single-tape`'s cases lean on the clause: `fold`'s line is
+  matched whole, and `two-symbol` is always last, so a further stage goes before it and changes the line's start (the
+  fourth and fifth sabotages).
+- **Stages run one at a time, not in combination.** `emit` hands every list `stage_list` admits to the one
+  `emit_reduced`, and `roundtrip.rs`'s other tests run the longer lists without a pin: `fold, single-tape` in the
+  function-valued test, `fold, single-tape, two-symbol` in the two slow-tier tests.
+- **The header ends at the first `state ` line**, not the first blank one, so it does not lean on the printer's
+  spacing.
+
+##### THE SABOTAGES
+
+Each was applied at `ef3891d` by a script, `cargo test -p redextape-cli --test roundtrip` run, and the file restored
+from a saved copy and compared with `cmp`. Under each, the test the row names was the one that failed.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| the reduced header's width set to `MIN_FIELD_WIDTH` unless the stages are `fold` alone | `reduced_file.rs` | the kept-width test, 16 of its 24 cases: every `single-tape` and `two-symbol` case, each at its `width` line and none at emit |
+| `stage_list` answering `fold` alone for every list it admits | `emit.rs` | the kept-width test, 16 of 24: every `single-tape` and `two-symbol` case, at its `reduced` line |
+| `stage_list` answering `single-tape, two-symbol` for `single-tape` | `emit.rs` | the kept-width test, 8 of 24: every `single-tape` case, at its `reduced` line, by the `, ` on it |
+| `stage_list` answering `single-tape, two-symbol` for `two-symbol` | `emit.rs` | the kept-width test, 8 of 24: every `two-symbol` case, at its `reduced` line, which starts `reduced single-tape ` |
+| `stage_list` answering `fold, single-tape` for `fold` | `emit.rs` | the kept-width test, 8 of 24: every `fold` case, at its `reduced` line, which is not `reduced fold` |
+| an overflow sent on to the reduction unless the stages are `fold` alone | `emit.rs` | the refusal test, 12 of its 18 cases: every `single-tape` and `two-symbol` case, with `the fitting run did not finish` in place of the pinned overflow |
+| #265's: the reduced header's width raised to `MIN_FIELD_WIDTH` for every width but 1 | `reduced_file.rs` | the kept-width test, 18 of 24: widths 2 and 3 under every stage, at the `width` line, each message holding its file's header and no `state ` line |
+
+Under the last, with the test file of `9195335`, the first commit, whose only change is the two messages and the
+`header` they call, the same 6 misses as with #265's test file printed 2,980 bytes and no `state ` line, against
+#265's 253,785; the branch's 18 misses print 6,281 bytes and no `state ` line. Each count is the test's captured
+output, timing text and the panicking thread's id included.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Stage combinations at the narrow pins** are not tested: `roundtrip.rs` runs the longer lists without a pin.
+- **The data after a stage's name** stays unchecked, by the decision above.
+- **Not run on this machine:** the browser tier and Firefox. Neither builds the test file.
+
+##### VERIFICATION
+
+At `ef3891d`: `cargo test -p redextape-cli --test roundtrip` passed 10 tests and ignored its 2 slow ones,
+`--test config_cli` passed 20, and `cargo clippy --workspace --all-targets -- -D warnings` passed. At `3a3501c`, before
+the rebase that made it `7067dfa`, whose tree differs from `ef3891d`'s only in this entry, in `roundtrip.rs`'s comma
+check and in the files #271 and #272 changed, a test file each under `web/tests/node/` and their roadmap entries:
+`scripts/check-all.sh --no-browser` exited 0, its LLVM tier run and its browser tier skipped; `scripts/check-slow.sh`
+exited 0, the 2 slow `roundtrip` tests among those it passed; and
+`cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` exited 0, at 95.75% of lines.
+rustc 1.100.1.
+
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+  `node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+  `check-comments.mjs --self-test` and `--base 0d0903d`.
+- Not run: the `web` job's Biome, typecheck, node tier and builds, the browser tier and Firefox. The branch changes no
+  file under `web/` and none under `crates/` but `roundtrip.rs`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `ef3891d`, the heavy gates' at `3a3501c`;
+under #265's sabotage, the test files of `0d0903d` and `9195335` were put in place of the branch's in turn. A log is the
+output of the command beside it, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 7; `0d0903d` (#272) | the commits in `0d0903d..ef3891d`; `main`, the base | `git rev-list --count 0d0903d..ef3891d`; `git log -1 --format="%h %s" 0d0903d` |
+| `9fae8d7` (#265) | the last commit to change `roundtrip.rs` before the branch, so the base's test file is #265's | `git log -1 --format="%h %s" 0d0903d -- crates/redextape-cli/tests/roundtrip.rs` |
+| 2 | the files `0d0903d..ef3891d` changes | `git diff --name-only 0d0903d ef3891d \| wc -l` |
+| 8, 6; 24, 18 | the kept-width and refusal tests' cases; each times the 3 of `STAGES` | the two tests' `cases` arrays and `STAGES` in `roundtrip.rs` |
+| 10, 2; 20 | `roundtrip`'s passed and ignored tests; `config_cli`'s passed | `cargo test -p redextape-cli --test roundtrip`, then `--test config_cli`: their `test result` lines |
+| each row of the sabotage table | the failed test, its misses and where each failed | its log's `test result` line, its `cases missed` line and the line naming each miss |
+| 6; 253,785, 1,730; 2,980, 0; 6,281, 0 | under #265's sabotage: the misses with #265's test file; the test's captured output with #265's, `9195335`'s and the branch's test file, in bytes and in lines starting `state ` | `cargo test -p redextape-cli --test roundtrip >out`, then `grep 'cases missed' out`, `wc -c <out` and `grep -c '^state ' out` |
+| 2 | the slow `roundtrip` tests `check-slow.sh` passed | its log's `test result` line under `tests/roundtrip.rs` |
+| 95.75% | the lines llvm-cov covered | its log's `TOTAL` line |
+| 1.100.1 | rustc | `rustc --version` |

@@ -95,11 +95,12 @@ fn redextape(args: &[&str]) -> (Option<i32>, String, String) {
     (o.status.code(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
 }
 
-/// `emit <src> --lang tm --reduce fold --encoding <encoding> --field-width <width> -o <art>`, run for real.
+/// `emit <src> --lang tm --reduce <list> --encoding <encoding> --field-width <width> -o <art>`, run for real.
 #[allow(clippy::unwrap_used)]
 fn emit_reduced_at_width(
     src: &std::path::Path,
     art: &std::path::Path,
+    list: &str,
     encoding: &str,
     width: u32,
 ) -> (Option<i32>, String, String) {
@@ -110,7 +111,7 @@ fn emit_reduced_at_width(
         "--lang",
         "tm",
         "--reduce",
-        "fold",
+        list,
         "--encoding",
         encoding,
         "--field-width",
@@ -132,22 +133,55 @@ fn assert_no_misses(cases: impl IntoIterator<Item = Result<(), String>>) {
     assert!(misses.is_empty(), "{} cases missed:\n{}", misses.len(), misses.join("\n"));
 }
 
-/// `program` reduced at `--encoding <encoding> --field-width <width>`: it must emit a version 2 file whose
-/// header keeps the encoding, the stage and the width, and which runs back to `value`.
+/// A TM file's lines before its first `state ` line: `tapes`, `start`, the header's directives and the `tape`
+/// lines. A miss prints this rather than the whole file: the header is all the checks read, and the states after
+/// it can be long. It ends at a `state ` line rather than a blank one so that it does not lean on the printer's
+/// spacing.
+fn header(text: &str) -> String {
+    text.lines().take_while(|l| !l.starts_with("state ")).flat_map(|l| [l, "\n"]).collect()
+}
+
+/// `--reduce`'s stages, each run alone rather than in combination: every list takes the same reduced path
+/// through `emit`, and the tests above run longer lists: `fold, single-tape` and, in the slow tier,
+/// `fold, single-tape, two-symbol`.
+const STAGES: [&str; 3] = ["fold", "single-tape", "two-symbol"];
+
+/// `program` reduced by `stage` at `--encoding <encoding> --field-width <width>`: it must emit a version 2
+/// file whose header keeps the encoding, the width and the stage alone, and which runs back to `value`.
 #[allow(clippy::unwrap_used)]
-fn reduced_at_width_keeps_it(width: u32, encoding: &str, program: &str, value: &str) -> Result<(), String> {
-    let case = format!("--encoding {encoding} --field-width {width}, `{program}`");
-    let dir =
-        redextape_test_support::ScratchDir::new(&format!("roundtrip-reduced-width-{width}-{encoding}-is-{value}"))
-            .unwrap();
+fn reduced_at_width_keeps_it(
+    stage: &str,
+    width: u32,
+    encoding: &str,
+    program: &str,
+    value: &str,
+) -> Result<(), String> {
+    let case = format!("--reduce {stage} --encoding {encoding} --field-width {width}, `{program}`");
+    let dir = redextape_test_support::ScratchDir::new(&format!(
+        "roundtrip-reduced-{stage}-width-{width}-{encoding}-is-{value}"
+    ))
+    .unwrap();
     let (src, art) = (dir.join("p.rxt"), dir.join("p.tm"));
     std::fs::write(&src, program).unwrap();
-    let emitted = emit_reduced_at_width(&src, &art, encoding, width);
+    let emitted = emit_reduced_at_width(&src, &art, stage, encoding, width);
     check(emitted.0 == Some(0), || format!("{case} must emit, but exits {:?}: {}", emitted.0, emitted.2))?;
     let text = std::fs::read_to_string(&art).unwrap();
-    check(text.contains("\nversion 2\n"), || format!("{case}: a reduced file is version 2:\n{text}"))?;
-    for line in [format!("encoding {encoding}"), "reduced fold".to_owned(), format!("width {width}")] {
-        check(text.lines().any(|l| l == line), || format!("{case}: the reduced header must say `{line}`:\n{text}"))?;
+    check(text.contains("\nversion 2\n"), || format!("{case}: a reduced file is version 2:\n{}", header(&text)))?;
+    // `fold` writes nothing after its name. What another stage writes after its name describes the machine,
+    // not the width, so only the name is held to: `fold`'s line is matched whole, another stage's by its start
+    // and by holding no `, `. `write_reduced` puts `, ` between stages, and no symbol is whitespace, so `, `
+    // names a stage `--reduce` was not given. A comma alone is not refused: a `two-symbol` symbol can be one.
+    let reduced =
+        if stage == "fold" { ("reduced fold".to_owned(), true) } else { (format!("reduced {stage} "), false) };
+    for (line, whole) in [(format!("encoding {encoding}"), true), reduced, (format!("width {width}"), true)] {
+        check(text.lines().any(|l| if whole { l == line } else { l.starts_with(&line) && !l.contains(", ") }), || {
+            let says = if whole {
+                format!("say `{line}`")
+            } else {
+                format!("have a line starting `{line}` and naming no other stage")
+            };
+            format!("{case}: the reduced header must {says}:\n{}", header(&text))
+        })?;
     }
     let ran = redextape(&["run", art.to_str().unwrap()]);
     let want = format!("{value}\n");
@@ -156,11 +190,12 @@ fn reduced_at_width_keeps_it(width: u32, encoding: &str, program: &str, value: &
     })
 }
 
-/// **A NARROW PIN SURVIVES `--reduce`.** Widths 1 to 3 are under the auto-fit search's floor, so only a pin
-/// can put one on the file. `0` fits a field of 1 to 3 cells in both encodings, and `1 + 2` one of 2 or 3 in
-/// binary, a value that needs more than one cell. Each reduced file must keep its width on its header and run
-/// back to the program's value: a reduced path that ignored the pin, or raised it to the search's floor, would
-/// still run back to the value, so the header's `width` line is what tells them apart.
+/// **A NARROW PIN SURVIVES `--reduce`, UNDER EVERY STAGE.** Widths 1 to 3 are under the auto-fit search's
+/// floor, so only a pin can put one on the file. `0` fits a field of 1 to 3 cells in both encodings, and `1 + 2`
+/// one of 2 or 3 in binary, a value that needs more than one cell. Each file, reduced by each stage of `STAGES`,
+/// must keep its width on its header and run back to the program's value: a reduced path that ignored the pin,
+/// or raised it to the search's floor, would still run back to the value, so the header's `width` line is what
+/// tells them apart.
 #[test]
 fn a_reduced_file_keeps_a_narrow_pinned_width_and_runs_back() {
     let cases = [
@@ -173,23 +208,25 @@ fn a_reduced_file_keeps_a_narrow_pinned_width_and_runs_back() {
         (3, "binary", "0", "0"),
         (3, "binary", "1 + 2", "3"),
     ];
-    assert_no_misses(
-        cases.map(|(width, encoding, program, value)| reduced_at_width_keeps_it(width, encoding, program, value)),
-    );
+    assert_no_misses(STAGES.into_iter().flat_map(|stage| {
+        cases.map(|(width, encoding, program, value)| reduced_at_width_keeps_it(stage, width, encoding, program, value))
+    }));
 }
 
-/// `program`, which fits no `width`-cell field, reduced at `--encoding <encoding> --field-width <width>`: it
-/// must be the pinned overflow, naming the width and the flag, at exit 2 with nothing on stdout, and must
-/// write nothing at a path no earlier run has written to.
+/// `program`, which fits no `width`-cell field, reduced by `stage` at `--encoding <encoding> --field-width
+/// <width>`: it must be the pinned overflow, naming the width and the flag, at exit 2 with nothing on stdout,
+/// and must write nothing at a path no earlier run has written to.
 #[allow(clippy::unwrap_used)]
-fn reduced_at_width_is_refused(width: u32, encoding: &str, program: &str) -> Result<(), String> {
-    let case = format!("--encoding {encoding} --field-width {width}, `{program}`");
-    let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-reduced-width-{width}-overflow-{encoding}"))
-        .unwrap();
+fn reduced_at_width_is_refused(stage: &str, width: u32, encoding: &str, program: &str) -> Result<(), String> {
+    let case = format!("--reduce {stage} --encoding {encoding} --field-width {width}, `{program}`");
+    let dir = redextape_test_support::ScratchDir::new(&format!(
+        "roundtrip-reduced-{stage}-width-{width}-overflow-{encoding}"
+    ))
+    .unwrap();
     let (src, art) = (dir.join("p.rxt"), dir.join("refused.tm"));
     std::fs::write(&src, program).unwrap();
     check(!art.exists(), || format!("{case}: the refusal's output path must be fresh"))?;
-    let (code, stdout, stderr) = emit_reduced_at_width(&src, &art, encoding, width);
+    let (code, stdout, stderr) = emit_reduced_at_width(&src, &art, stage, encoding, width);
     check((code, stdout.as_str()) == (Some(2), ""), || {
         format!("{case}: must exit 2 with nothing on stdout, not {code:?} and {stdout:?}: {stderr}")
     })?;
@@ -200,8 +237,9 @@ fn reduced_at_width_is_refused(width: u32, encoding: &str, program: &str) -> Res
     check(!art.exists(), || format!("{case}: the refusal must leave no file behind"))
 }
 
-/// **A NARROW PIN THAT DOES NOT FIT IS REFUSED UNDER `--reduce` AS IT IS WITHOUT.** `1 + 2` fits no 1-cell
-/// field in either encoding, and `40 + 2` no field of 2 or 3 cells.
+/// **A NARROW PIN THAT DOES NOT FIT IS REFUSED UNDER EVERY `--reduce` STAGE AS IT IS WITHOUT.** `1 + 2` fits no
+/// 1-cell field in either encoding, and `40 + 2` no field of 2 or 3 cells. Each case runs under each stage of
+/// `STAGES`.
 #[test]
 fn a_reduced_emit_at_a_narrow_pin_that_does_not_fit_is_the_pinned_overflow_and_writes_nothing() {
     let cases = [
@@ -212,7 +250,9 @@ fn a_reduced_emit_at_a_narrow_pin_that_does_not_fit_is_the_pinned_overflow_and_w
         (3, "unary", "40 + 2"),
         (3, "binary", "40 + 2"),
     ];
-    assert_no_misses(cases.map(|(width, encoding, program)| reduced_at_width_is_refused(width, encoding, program)));
+    assert_no_misses(STAGES.into_iter().flat_map(|stage| {
+        cases.map(|(width, encoding, program)| reduced_at_width_is_refused(stage, width, encoding, program))
+    }));
 }
 
 /// The same oracle, the second of the two artifact forms `run` executes (`.tm`'s, above, is the
