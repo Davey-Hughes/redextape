@@ -54847,3 +54847,276 @@ another commit; a log is the output of the command named, kept outside the tree.
 | 104, 2313; 567 | the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
 | 275; 2296, 2, 2298 | the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
 | v26.15.0 | Node | `node --version` |
+
+#### `==` AND `!=` COMPARE `Bool`S, `Char`S, STRINGS, LISTS AND TUPLES, NESTED TOO; `<`, `<=`, `>` AND `>=` STAY `Nat`-ONLY (2026-12-12 to 2026-12-13 UTC, branch `lang-typed-equality` on `main` at `df50a64` (#280), rebased onto it from `55c841e` (#270); `df50a64..9dc98a0`, 19 commits by `git rev-list --count`, four of which, `ac4b2ea`, `b22101c`, `e1d5cfd` and `c4e9886`, write or change this entry; plus this update of the entry)
+
+`true == false` was a type error: `==` and `!=` took two `Nat`s. Now they take two operands of one type that is
+`Nat`, `Bool`, `Char`, `String`, a list of such a type or a tuple of such types, nested to any depth. Desugar
+lowers each comparison of another type than `Nat` or `Char` to comparisons of numbers, so every backend still
+compares only numbers; the backends change only in taking a `$is_empty` alias of `is_empty`.
+
+##### WHAT A PERSON SEES
+
+- `true != false`, `[1, 2] == [1, 2, 3]`, `[[1], []] == [[1], []]` and `[] == []` typecheck, and `redextape run`
+  answers `true`, `false`, `true` and `true` with each of its three backends.
+- So do strings, `Char`s and tuples: `"12" == "12"`, `'1' != '2'`, `(1, [true]) == (1, [true])`,
+  `[(1, 2)] == [(1, 3)]` and `((1, "2"), ['3']) == ((1, "2"), ['3'])` answer `true`, `true`, `true`, `false` and
+  `true`. A tuple holding a function is refused as a function is: `let f = |x| x; (1, f) == (1, f)` is "cannot
+  compare values of type `(Nat, (Nat) -> Nat)` with `==`".
+- `1 == true` is still an error, now "type mismatch: expected `Nat`, found `Bool`" at the right operand, as the
+  operands are unified with each other. A comparison whose operands disagree gets that one error, also when one side
+  is a function: `(|x| x) == 1` is "type mismatch: expected `(t1) -> t1`, found `Nat`".
+- Comparing functions is "cannot compare values of type `(Nat) -> Nat` with `==`" (or `!=`) at the comparison,
+  also when the function type is only known after it: `fn g(x) { let b = x == x; x(1) } 0`.
+- `<`, `<=`, `>` and `>=` still take `Nat`s: `true < false` is "expected `Nat`, found `Bool`" at each operand,
+  and `'a' < 'b'`, `"a" > "b"` and `(1, 2) <= (1, 2)` are the same error naming `Char`, `String` and `(Nat, Nat)`.
+- A comparison whose operands nothing else types compares `Nat`s: `fn same(x, y) { x == y }` is
+  `(Nat, Nat) -> Bool`, and no function compares at two types. So `let eq = |a, b| a == b; eq(true, false)` and
+  `fn is_nil(xs) { xs == [] } is_nil([true])` are "type mismatch: expected `Nat`, found `Bool`" at the call, while
+  `let mut eq = |a, b| a == b; eq(true, false)` answers `false`.
+- A program that compares lists, strings or tuples has `$eq0`, `$eq1`, … helpers at its root, one for each such
+  type it compares, the types inside it counting too: six comparisons of `List<Nat>`, `List<List<Nat>>` and
+  `List<Bool>` have `$eq0` to `$eq2`, and `(1, [true]) == (1, [true])` has two, for `List<Bool>` and for the tuple.
+  A string shares the helper of `List<Nat>`: `"12" == "12" && [1] != [2]` has one. For `[1, 2] == [1, 2]`,
+  `redextape emit` shows its one helper in the λ text (`λ$eq0. λ$xs. λ$ys.`) and the rxm listing (`$eq0.0:`); its
+  `.tm` text has no `$` in it.
+- Comparisons of one type share their helper, so they cost a program's depth limits a fixed amount however many it
+  makes. `redextape run` runs 691 top-level `let b{i} = [i] == [i];` statements and then `0` with `reference` (698
+  of `let b{i} = i < i;`) and 696 with `lambda` (698), and `redextape emit --lang rxm` lowers 576 (578); of
+  `let b{i} = (i, [i]) == (i, [i]);`, which mints two helpers, 686, 693 and 573. After 50 list comparisons,
+  `count(n)`, one call per unit, runs to 214 with `reference`; after 50 `i < i`, to 215.
+
+##### DECISIONS
+
+- **Typeck records each comparison** by its span and operand type and checks it once the type has no variables.
+  `generalize` binds to `Nat` each variable it would quantify that a pending comparison holds, and after the
+  program's block every variable left in one becomes `Nat`. A variable still in the environment is left open, so in
+  `fn f(x) { let g = |y| x == y; g(true) } f(false)` the comparison is of `Bool`s and the program answers `false`.
+  In the `Binary` arm, `==` and `!=` take this path, `&&` and `||` take `Bool`s and every other operator `Nat`s.
+- **`typecheck`, `result_type` and the new `eq_types` share one driver**, so the three cannot disagree.
+  `eq_types` maps a comparison's span to its type; `Span` derives `Hash`.
+- **Desugar keeps its signatures.** It lowers as before, then, unless every comparison is of `Nat`s, rewrites each
+  other comparison, found by its span. A `Bool` operand becomes `if b { 1 } else { 0 }`, which runs it once, in
+  order, with no binder, and a `Char` compares as the code point it is at run time. A comparison of lists, strings
+  or tuples calls a `$eq{n}` helper minted once for its type, as the owner ruled on 2026-12-13: a helper is keyed by
+  its type, each type inside it named by how it compares (as a number, or by its own helper's index), so equal types
+  share one and no key walks a whole type. A `String`, at run time the list of its `Char`s, takes the helper of
+  `List<Nat>`. Each helper sits in a root `LetRec` of its own, a helper for a type inside another's outside that
+  one's, and it and its `LetRec` take the span of the earliest comparison that uses it; every other node a
+  comparison mints takes that comparison's span. The node that replaces a comparison keeps its id, `!=`'s `If`
+  included.
+- **A tuple's helper takes one `$tail` per part.** A tuple is the cons list of its parts. Its helper compares the
+  heads, rebinds `$xs` and `$ys` to their tails before the next part, as a tuple pattern rebinds `$tuple`, and
+  chains the parts with `if`, the last part's comparison giving the answer. Reading part `i` as `.i` does, `$head`
+  after `i` `$tail`s, would cost `n(n - 1)/2` a side for `n` parts.
+- **A root `LetRec` per helper, not one `LetRecGroup`,** though the ruling named one root group: the λ lowering's
+  `lower_group` repeats the whole group in each member's projection, and a list type nested 256 deep (nine doubling
+  `let`s, then `f8(1) == f8(1)`) mints 256 helpers. Built with one group, `redextape emit --lang lambda` on that
+  program was killed at a 6 GB memory cap, where the `LetRec`s print 126925 bytes. A program that compares k types
+  pays k levels where one group would pay one.
+- **`comparable` walks a type with a worklist, and the helper minting takes a type's `List` layers in a loop**, as
+  nothing bounds how deep an inferred type nests. The minting recurses into a tuple's parts, a frame per tuple layer,
+  which inference has already recursed through for the same type: a tuple type nested 4096 deep ends in each
+  backend's depth refusal, as a list type that deep does.
+- **The helpers call only `$is_empty`, `$head` and `$tail`**, as defunc peels root `LetRec`s into one namespace
+  where a user's `fn head` would win over the builtin, and `$` is unforgeable in source. Since tuples (#280) every
+  backend takes `$cons`, `$head`, `$tail` and `$nil`, which this branch's `e667ff5` also did; the rebase
+  dropped `e667ff5` as empty. `c72e029` adds `$is_empty` to the interpreter, the rxm lowering, defunc's
+  `BUILTIN_FNS` and the λ lowering's `resolve`.
+
+##### THE TESTS
+
+- **Core:** nine type checker tests (`Bool` and list comparisons, and the one error of `1 == true` at `true`;
+  strings, `Char`s and tuples; a tuple holding a function in its first or a later part; the ordering operators
+  refusing `Bool`s, lists, `Char`s, strings and tuples; functions; one error for a mismatch; a late function type;
+  defaulting in a `fn`; a variable still in scope); eleven desugar tests (the `Bool` lowering, the root helper's
+  shape and names, a tuple helper's one `$tail` per part, a string sharing the helper of `List<Nat>`, the minted
+  nodes' span, every demo's answer, a `Bool` operand run once and in order, one helper for each of three list types
+  over six comparisons and for a tuple type over two, a shared helper's span, 400 comparisons of one type inside the
+  reference interpreter's, the λ lowering's and the rxm lowering's depth limits, and `count(n)` after 50 list
+  comparisons running to within one call of where 50 `Nat` ones leave it) and a nested comparison in
+  `node_ids_are_unique`; defunc's `dollar_aliases_stay_direct_calls`, whose program now compares lists, checks
+  `$is_empty` with the other three; a `$is_empty` pair in `dollar_aliases_match_their_bare_builtins`.
+  `string_char.rs`'s `a_char_or_string_is_not_a_number_a_list_or_the_other` listed `"a" == "a"` as an error; it lists
+  `"a" == 'a'` and `"a" < "a"` instead.
+- **Across backends:** the 34 programs of `three_way_oracle.rs`'s `EQUALITY_DEMOS`, copied into `native_oracle.rs`,
+  `redextape-clif`'s `leg.rs` and `desugar.rs`'s tests and kept equal by
+  `equality_demos_stay_synced_with_every_copy`. `three_way_oracle_on_equality` runs them on the reference
+  interpreter, λ and both TM encodings, `four_way_oracle_on_equality` adds the native leg to each encoding,
+  `native_matches_rxm_interp_on_equality` runs them natively against the rxm interpreter,
+  `an_equality_demo_ends_with_the_references_value` steps them in the clif stepper's two listings to the reference's
+  value, and `typed_comparisons_run_to_their_answers` checks each one's value. They compare `Bool`s, flat and nested
+  lists and `[]`, and compare inside a `fn`, a `while` condition and body, a closure defunc lifts, each member of a
+  mutually recursive pair, an assignment's value, a `Bool` comparison's operands, a `then` and an `else` branch, and
+  a call's callee; one shadows `head`, `tail` and `is_empty`. Fourteen compare `Char`s, strings and tuples: a tuple
+  nested, holding a list or a string, and in a list; tuples whose parts differ first, in the middle and last; two
+  tuple types in one program; a string beside a list of `Nat`s; a tuple a `fn` returns; and a tuple compared in a
+  closure defunc lifts. Six of them join `llvm_oracle.rs`'s `CASES`, and three programs join
+  `sourcemap_coverage.rs`'s `BOTH_BACKENDS`.
+
+##### THE SABOTAGES
+
+The first two tables ran before the rebase. Each was run at `6833b7b` with `cargo nextest run -p redextape-core --no-fail-fast`, 1394 tests, and the row that
+names native tests also with `cargo nextest run -p redextape-native --lib --test native_oracle --no-fail-fast`. The
+broken file was restored after from a saved copy and checked with `cmp`.
+
+| Broken | Failed |
+| --- | --- |
+| `==` and `!=` expecting `Nat` operands again | 11 tests, `bools_and_lists_compare_with_eq_and_ne` and `three_way_oracle_on_equality` among them |
+| `<` and `>` taking the `==` path | `ordering_operators_stay_nat_only` |
+| a function type comparable | `functions_cannot_be_compared`, `a_function_type_that_arrives_after_the_comparison_is_refused` |
+| a comparison still open where it is written never checked later | the same two |
+| no defaulting in `generalize` | `a_comparison_inside_a_fn_defaults_its_operands_to_nat` |
+| `generalize` defaulting every variable a pending comparison holds, in scope or not | `a_comparison_over_a_variable_still_in_scope_is_not_defaulted`, `a_function_type_that_arrives_after_the_comparison_is_refused` |
+| no `Nat` for the variables a comparison still holds after the program's block | `functions_cannot_be_compared`, on its message: `(t3) -> t3` for `(Nat) -> Nat` |
+| `comparable` passing any list without looking at its elements | `functions_cannot_be_compared` |
+| the error naming `==` for a `!=` | `functions_cannot_be_compared` |
+| a comparison whose operands disagree also checked for comparability | `a_comparison_whose_operands_disagree_reports_once` |
+| a `Bool` comparison lowered as a bare `BinOp` | `a_bool_comparison_lowers_to_a_binop_over_two_ifs`, `a_bool_operand_runs_once_and_in_order`, `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality`, `a_comparison_over_a_variable_still_in_scope_is_not_defaulted` |
+| a `Bool` comparison's operands swapped | `a_bool_operand_runs_once_and_in_order` |
+| the helper taking the heads with bare `head` | `a_list_comparison_calls_a_root_helper_over_dollar_names`, `three_way_oracle_on_equality` |
+| the helper calling bare `head`, `tail` and `is_empty` | that desugar test, `three_way_oracle_on_equality`, `four_way_oracle_on_equality` and `native_matches_rxm_interp_on_equality`; on the program that shadows the three, the unary TM answered 9 and the reference 5 |
+| every node the rewrite mints taking the span `0..0` | `every_node_a_comparison_mints_takes_its_span` |
+| a helper's `LetRec` taking its `Lambda`'s id | `node_ids_are_unique`, `transparent_nodes_map_to_none` |
+| an empty left list equal to any right list | `typed_comparisons_run_to_their_answers` |
+| a head mismatch answering `true` | `typed_comparisons_run_to_their_answers` |
+| a list `!=` not negated | `typed_comparisons_run_to_their_answers` |
+| `push_children_mut` skipping one of its 19 child slots, one slot per run | `typed_comparisons_run_to_their_answers` and `three_way_oracle_on_equality` in each of the 19 runs |
+| `$is_empty` out of `lower_rxm`'s arity table | `dollar_aliases_match_their_bare_builtins`, `three_way_oracle_on_equality` and 3 `sourcemap_coverage` tests |
+| `$is_empty` out of `lower_rxm`'s instruction match, its arity kept | `dollar_aliases_match_their_bare_builtins`, `three_way_oracle_on_equality` and 4 `sourcemap_coverage` tests |
+| `$is_empty` out of defunc's `BUILTIN_FNS` | `dollar_aliases_are_kept_as_builtins`, `three_way_oracle_on_equality` |
+| `$tail` out of `BUILTIN_FNS` | the same two |
+| defunc refusing `$nil` as a value | `dollar_aliases_are_kept_as_builtins` |
+| `$is_empty` out of the λ lowering's `resolve` | `three_way_oracle_on_equality`, `every_core_node_maps_into_both_backends` |
+| one program changed in `native_oracle.rs`'s copy of `EQUALITY_DEMOS` | `equality_demos_stay_synced_with_every_copy` |
+| one program dropped from `desugar.rs`'s copy | `equality_demos_stay_synced_with_every_copy`, `typed_comparisons_run_to_their_answers` |
+
+For the slot row, `push_children_mut` was first written out with one arm per `Core` variant; that form, with no slot
+skipped, passed all 1394.
+
+After the whole-branch review, six more at `622bcbf`, with one helper per type, each with `cargo nextest run -p
+redextape-core --no-fail-fast`, 1398 tests, and two at `9c05331` on the type checker, each running
+`ordering_operators_stay_nat_only` alone; each restored the same way.
+
+| Broken | Failed |
+| --- | --- |
+| `<=` and `>=` taking the `==` path; `>=` alone taking it | `ordering_operators_stay_nat_only`, each time |
+| a helper minted per comparison again, the shape before `622bcbf` | `a_type_has_one_helper_however_many_comparisons_use_it`, `a_shared_helper_takes_the_span_of_the_first_comparison_that_uses_it`, `many_comparisons_of_one_type_nest_no_deeper_than_their_lets`, `list_comparisons_leave_a_recursion_the_depth_nat_comparisons_leave` |
+| a shared helper's span never moved to an earlier comparison's | `a_shared_helper_takes_the_span_of_the_first_comparison_that_uses_it` |
+| a helper's nodes keeping the span of the comparison that minted it | the same |
+| a helper's `LetRec` taking the span `0..0` | that test and `every_node_a_comparison_mints_takes_its_span` |
+| a helper's key ignoring how its elements compare | that test, `a_type_has_one_helper_however_many_comparisons_use_it`, `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality` |
+| the last helper minted bound outermost | those four and `every_core_node_maps_into_both_backends` |
+
+Their SHAs are from before the rebase: `9c05331` is now `5684277` and `622bcbf` `d10ffee`, and `6833b7b`, a rewrap
+of a comment, was dropped as empty. `dollar_aliases_are_kept_as_builtins`, named in three rows, went with `e667ff5`.
+
+After the rebase, 13 at `1916983`, each with `cargo nextest run -p redextape-core --no-fail-fast`, 1588 tests, each
+restored the same way.
+
+| Broken | Failed |
+| --- | --- |
+| `Char` not comparable in `comparable`; `String` not comparable | `strings_chars_and_tuples_compare_with_eq_and_ne`, `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality`, each time |
+| a tuple's parts not walked by `comparable` | `a_tuple_holding_a_function_cannot_be_compared` |
+| a `Char` compared as a `Bool` | `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality` |
+| a `String` compared as a `Nat` | `a_string_shares_the_helper_of_a_list_of_nats` and those two |
+| a tuple helper that never steps `$tail` | `a_tuple_comparison_steps_each_tail_once_per_part` and those two |
+| every tuple type taking the first tuple helper minted | `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality` |
+| a tuple part that differs answering `true` | `typed_comparisons_run_to_their_answers` |
+| every tuple part compared as a `Nat` | `typed_comparisons_run_to_their_answers`, `three_way_oracle_on_equality` |
+| `$cons` out of the λ lowering's `resolve`; `$nil` out of it | `every_core_node_maps_into_both_backends`, `three_way_oracle_on_equality`, `three_way_oracle_on_tuples` and three `tuples.rs` tests, each time |
+| `$is_empty` out of the λ lowering's `resolve` | `many_comparisons_of_one_type_nest_no_deeper_than_their_lets`, `every_core_node_maps_into_both_backends`, `three_way_oracle_on_equality` |
+| `$is_empty` out of defunc's `BUILTIN_FNS` | `dollar_aliases_stay_direct_calls`, `three_way_oracle_on_equality` |
+
+After the whole-branch review that followed the rebase, five more, each on the tree with the test it checks, before
+that test's commit, and each restored the same way: the first three with `cargo nextest run -p redextape-core
+--no-fail-fast`, 1588 tests, the fourth with `cargo nextest run -p redextape-clif --no-fail-fast`, 73, and the last
+with `equality_demos_stay_synced_with_every_copy` alone.
+
+| Broken | Failed |
+| --- | --- |
+| a tuple type minting a helper per comparison while list types share theirs | `a_type_has_one_helper_however_many_comparisons_use_it` |
+| `comparable` skipping a tuple's first part | `a_tuple_holding_a_function_cannot_be_compared` |
+| the operands' mismatch reported at the left operand | `bools_and_lists_compare_with_eq_and_ne` |
+| the clif stepper answering `is_empty` the wrong way round | `an_equality_demo_ends_with_the_references_value`, two `caps.rs` and two `agreement.rs` tests |
+| one program changed in `leg.rs`'s copy of `EQUALITY_DEMOS` | `equality_demos_stay_synced_with_every_copy` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Kept, for the owner to confirm:** a helper's root `LetRec` takes the span of the earliest comparison that uses the
+  helper, as the helper does, so the root node of a program that compares lists, strings or tuples carries a
+  comparison's span. Billing those wrappers to the span the root had before is the alternative.
+- **One root group for every helper, as the owner's ruling named,** waits on the owner: it would cost one level
+  whatever the types, but the λ lowering would first have to bind a group's tuple once rather than once per member
+  (DECISIONS).
+- **A comparison inside a function fixes its type to `Nat`**, and a call that passes something else, as
+  `fn is_nil(xs) { xs == [] } is_nil([true])` does, reads "type mismatch: expected `Nat`, found `Bool`" about a
+  `Nat` the program never wrote. A hint in that error is left for later; comparing at more than one type would need
+  an equality passed per type.
+- **Accepted as they are:** a web compile runs inference three times (`typecheck`, `result_type`, and `eq_types`
+  inside desugar); the `1 == true` wording above; and `generalize` reading every pending comparison at each `let`,
+  quadratic in a body with many `let`s and open comparisons.
+- **A new type** has to answer in `comparable` and in `EqLowering::how_to_compare`, which match every `Ty` with no
+  `_` arm; one compared by a helper of its own adds a `HelperKey` variant, and its helper joins the per-type set.
+- **Not looked at:** the app on a program that compares lists, strings or tuples (how its panes show the helpers, and
+  where source-map stepping starts and stops).
+
+##### VERIFICATION
+
+Run on this machine at `9dc98a0`, on `df50a64`, with rustc 1.100.1, cargo-nextest 0.9.152, LLVM 23.1.7, Node
+v26.15.0 and tree-sitter 0.25.10; a log is the output of the command named, kept outside the tree.
+
+- `scripts/check-all.sh --no-browser`, the base and LLVM tiers, exited 0. Its workspace nextest run passed 2404
+  tests with 37 skipped, `redextape-native --features llvm` passed 154, and the `.ll` snapshot tests
+  (`built_llvm_ir_matches_the_snapshots`, `optimised_llvm_ir_matches_the_snapshots_on_the_recorded_llvm`) and
+  `clif_matches_the_snapshots` passed; the branch changes no snapshot file.
+- `cargo nextest run -p redextape-native --features llvm --test llvm_oracle --test size_baseline` passed 10,
+  `--features llvm --lib codegen_snapshots` 11, and `--test native_oracle --test aot_oracle` 28.
+- On the tree with this update of the entry, CI's scans, each with `--self-test` and then alone, exit 0:
+  `check-text-bytes`, `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`,
+  `check-colours`, `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+  `node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+  `check-comments.mjs --self-test` and `--base df50a64`.
+- At `8f61030`, whose code `9dc98a0` changes only in tests and doc comments: `scripts/check-all.sh --browser-only`
+  exited 0, `wasm-pack test --headless --chrome` passing 29; `scripts/check-slow.sh` exited 0 with 37 tests ok;
+  `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` passed 2413 with 37
+  skipped, lines 95.97%; and from `web/`, the node tier passed, 104 files and 2313 tests,
+  `pnpm exec biome ci --error-on-warnings` (567 files), `pnpm run typecheck` and `pnpm run build:app` exited 0,
+  and `pnpm run test:browser`, the Chromium tier, passed 275 files: 2296 passed and 2 expected fail (2298).
+- At `1916983`, whose code `8f61030` keeps and adds one demo to: `cargo nextest run -p redextape-core` passed 1588
+  with 33 skipped. The debug CLI built there ran each complete program WHAT A PERSON SEES quotes with
+  `redextape lint` and with `redextape run` on `reference`, `lambda` and `tm`; `redextape emit` on the helper
+  programs it names; the depth bisections; the deep types DECISIONS names; and the 14 new demos under each
+  `--backend` and through emitted `.rxm` and binary `.tm` files.
+- Not run after the rebase: the Firefox tier, `pnpm run test:coverage`, the Docker image build, Node 22 and a Mac.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `9dc98a0`, or at the commit a row
+names; the web rows from `web/`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 19; `ac4b2ea`, `b22101c`, `e1d5cfd`, `c4e9886` | the commits in `df50a64..9dc98a0`; those among them that change this file | `git rev-list --count df50a64..9dc98a0`; `git log --format=%h df50a64..9dc98a0 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 3 | `redextape run`'s backends | `redextape run --help`: the values of `--backend` |
+| 9; 11 | the type checker and desugar tests this branch adds | `git diff df50a64 9dc98a0 -- crates/redextape-core/src/typeck.rs \| grep -cE '^\+[[:space:]]*fn [a-z_]+\(\)'`, and the same on `crates/redextape-core/src/desugar.rs` |
+| 34; 14 | the programs in `EQUALITY_DEMOS`; those the rebase added | `sed -n '/const EQUALITY_DEMOS/,/^];/p' crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^    "'`; `git diff e1d5cfd 8f61030 -- crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^+    "'` |
+| 6; 3 | the programs this branch adds to `llvm_oracle.rs`'s `CASES`; to `sourcemap_coverage.rs`'s `BOTH_BACKENDS` | `git diff df50a64 9dc98a0 -- crates/redextape-native/tests/llvm_oracle.rs \| grep -c '^+    "'`, and the same on `crates/redextape-core/tests/sourcemap_coverage.rs` |
+| 3 | the inference runs of a web compile | `typeck::typecheck` and `typeck::result_type` in `crates/redextape-wasm/src/session.rs`'s `compile_with_caps`, and `eq_types` in the `desugar_mapped` its `Prepared::new` calls |
+| 691, 698; 696, 698; 576, 578; 686, 693, 573 | at `1916983`, the most top-level `let b{i} = [i] == [i];` statements, then the most `let b{i} = i < i;`, followed by `0`, that `reference` runs, that `lambda` runs, and that `emit --lang rxm` lowers; the same three for `let b{i} = (i, [i]) == (i, [i]);` | `redextape run --backend reference`, `run --backend lambda` and `emit --lang rxm`, bisecting the count between 1 and 800 |
+| 214; 215; 50 | at `1916983`, the largest `n` for which `count(n)` runs with `reference` after the list comparisons; after the `i < i` ones; how many of each | the same bisection on `fn count(n) { if n == 0 { 0 } else { 1 + count(n - 1) } }`, the statements, then `count(n)` |
+| 400 | the comparisons of one type the depth test runs | `list_comparisons(400)` in `many_comparisons_of_one_type_nest_no_deeper_than_their_lets` |
+| `$eq0` to `$eq2`; six; two; one | the helpers of the six comparisons of three list types; those of `(1, [true]) == (1, [true])`; of `"12" == "12" && [1] != [2]` | `a_type_has_one_helper_however_many_comparisons_use_it`'s program and the other two, at `1916983`: `redextape emit --lang rxm`'s labels |
+| 60; 1770 | the parts of the tuple in `a_tuple_comparison_steps_each_tail_once_per_part`, whose helper takes `2(n - 1)` `$tail`s; the `$tail`s a side reading part `i` as `.i` does would take for it | that test; the sum of 0 to 59 |
+| 256; 126925 | the helpers `f8(1) == f8(1)` mints; the bytes `emit --lang lambda` printed for it at `622bcbf` | its type's 2^8 list layers; `redextape emit --lang lambda \| wc -c` |
+| 6 GB | the memory cap that killed `emit --lang lambda` on that program with one group | `systemd-run --user --scope -p MemoryMax=6G` |
+| 4096 | the depth of the list and the tuple type DECISIONS names | `f12`'s 2^12 layers: `let f0 = \|x\| [x];` (`(x, 1)` for the tuple) and twelve doubling `let`s, at `1916983` |
+| each sabotage row; 11, 3, 4, 19, two; 9, 5; `(t3) -> t3`; 13; five | the tests each sabotage failed; the counts in the rows; the unary TM's and the reference's answers; the type in the message; the sabotages after the rebase; those after the review that followed it | each run's `FAIL` lines, `Summary` line and assertion message |
+| 1394; 1398; 1588, 33; 1588; 73 | `redextape-core`'s tests at `6833b7b`; at `622bcbf`; passed and skipped at `1916983`; run in the last five sabotages' core runs; `redextape-clif`'s run in the stepper's | their `Summary` lines |
+| 2404, 37; 154 | the workspace nextest run's passed and skipped; `redextape-native --features llvm`'s passed | `scripts/check-all.sh --no-browser`: its nextest `Summary` lines |
+| 10; 11; 28 | the `llvm_oracle` and `size_baseline` run's passed; `codegen_snapshots`'; the `native_oracle` and `aot_oracle` run's | their `Summary` lines |
+| 23.1.7; 1.100.1; 0.9.152; 0.25.10 | LLVM; rustc; cargo-nextest; tree-sitter | `llvm-config --version`; `rustc --version`; `cargo nextest --version`; `.tools/tree-sitter --version` |
+| 29 | at `8f61030`, `wasm-pack test`'s passed | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 37 | at `8f61030`, the slow tier's tests | `grep -c ' ok$'` on `scripts/check-slow.sh`'s log |
+| 2413, 37; 95.97% | at `8f61030`, `llvm-cov`'s passed and skipped; its line coverage | its `Summary` and `TOTAL` lines |
+| 104, 2313; 567 | at `8f61030`, the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
+| 275; 2296, 2, 2298 | at `8f61030`, the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
+| v26.15.0 | Node | `node --version` |

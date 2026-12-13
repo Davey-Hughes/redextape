@@ -1,6 +1,7 @@
 //! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `&&`, `||` and
 //! `!` (each an `if`), `for` loops, and the block/statement structure. Assumes the program has
-//! already parsed and typechecked.
+//! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
+//! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
 //! A tuple is the cons list of its parts, built from the `$`-prefixed aliases `$cons`, `$head`,
 //! `$tail` and `$nil` rather than the bare builtin names: `$` is unforgeable in source, so a user
@@ -9,7 +10,10 @@
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::span::Span;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::ty::Ty;
+use crate::typeck::{EqTypes, eq_types};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 /// `desugar`, plus the span each minted `NodeId` came from — §5.4's third leg.
 ///
@@ -35,6 +39,11 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let mut g = NodeGen::default();
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
+    let eq = eq_types(program);
+    if eq.values().all(|ty| *ty == Ty::Nat) {
+        return (core, spans);
+    }
+    let core = lower_typed_eq(&mut g, core, &eq, &mut spans);
     (core, spans)
 }
 
@@ -895,6 +904,366 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
     }
 }
 
+/// Rewrite every `==`/`!=` whose operands `eq` types as other than `Nat`, which the backends compare
+/// as numbers. A `Core::BinOp`'s span is its comparison's, and `eq` is keyed by that span.
+///
+/// The comparison helpers sit at the root, as `tm::defunc` refuses a nested function, and call only
+/// `$`-named list operations, as defunc peels the root binders into one namespace, where a user's
+/// `fn head` would win over the builtin. `$` is unforgeable in source, so no user name collides.
+///
+/// ITERATIVE: an explicit worklist, as `Core::for_each_child` requires.
+fn lower_typed_eq(g: &mut NodeGen, mut core: Core, eq: &EqTypes, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+    let mut eqs = EqLowering { g, spans, span: Span::new(0, 0), helpers: Vec::new(), by_key: HashMap::new() };
+    {
+        let mut work: Vec<&mut Core> = vec![&mut core];
+        while let Some(node) = work.pop() {
+            let site = match node {
+                Core::BinOp(id, op @ (BinOp::Eq | BinOp::Ne), l, r) => span_of
+                    .get(id)
+                    .and_then(|span| eq.get(span).map(|ty| (*span, ty)))
+                    .map(|(span, ty)| (*id, *op, span, ty, take_core(l), take_core(r))),
+                _ => None,
+            };
+            if let Some((id, op, span, ty, l, r)) = site {
+                eqs.span = span;
+                *node = eqs.compare(ty, op, id, l, r);
+            }
+            push_children_mut(node, &mut work);
+        }
+    }
+    eqs.bind_helpers(core)
+}
+
+/// Move a child out of its box, leaving a placeholder that is dropped with the old node.
+fn take_core(slot: &mut Box<Core>) -> Core {
+    std::mem::replace(&mut **slot, Core::Unit(0))
+}
+
+/// Push each direct child of `node`, mutably. Every `Core` variant is written out, with no `_`, as
+/// `Core::for_each_child` does.
+fn push_children_mut<'a>(node: &'a mut Core, work: &mut Vec<&'a mut Core>) {
+    match node {
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+        Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+            work.push(a);
+            work.push(b);
+        }
+        Core::If(_, c, t, e) => {
+            work.push(c);
+            work.push(t);
+            work.push(e);
+        }
+        Core::Lambda(_, _, body) | Core::Assign(_, _, body) => work.push(body),
+        Core::Apply(_, callee, args) => {
+            work.push(callee);
+            work.extend(args.iter_mut());
+        }
+        Core::Let { value, body, .. } | Core::LetRec { value, body, .. } => {
+            work.push(value);
+            work.push(body);
+        }
+        Core::LetRecGroup(_, bindings, body) => {
+            work.extend(bindings.iter_mut().map(|(_, value)| value));
+            work.push(body);
+        }
+    }
+}
+
+/// The state of `lower_typed_eq`: the comparison being lowered and the helpers minted so far.
+struct EqLowering<'a> {
+    g: &'a mut NodeGen,
+    spans: &'a mut Vec<(NodeId, Span)>,
+    /// The span of the comparison being lowered, which every node minted for it takes: the `==`
+    /// produced them. A helper's nodes take it until `bind_helpers` gives them the helper's `site`.
+    span: Span,
+    /// Every helper minted, `$eq{n}` at index `n`.
+    helpers: Vec<Helper>,
+    /// The index in `helpers` of each type's helper, so a type has one however many comparisons use it.
+    by_key: HashMap<HelperKey, usize>,
+}
+
+/// A `$eq{n}` helper, built and not yet bound.
+struct Helper {
+    name: String,
+    lambda: Core,
+    /// The span of the earliest comparison, by start and then end, that uses this helper, directly or
+    /// for a type inside the compared one (a list's layer, a tuple's part): of the comparisons that
+    /// produced it, the first in the source.
+    site: Span,
+    /// The entries of `EqLowering::spans` that hold this helper's nodes.
+    spans: Range<usize>,
+}
+
+/// How two values of one type are compared.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Compare {
+    /// As numbers, by a `BinOp`.
+    Nat,
+    /// As numbers, each operand turned into 1 or 0 first.
+    Bool,
+    /// By calling the helper at this index of `EqLowering::helpers`.
+    Helper(usize),
+}
+
+/// The type a helper compares, each type inside it named by how it is compared. Equal types get equal
+/// keys, and a key is built in one step from the keys of the types inside it, never by walking a whole
+/// type, which nothing bounds the depth of. A new kind of helper is a new variant here.
+#[derive(PartialEq, Eq, Hash)]
+enum HelperKey {
+    /// A list whose elements compare as this says.
+    List(Compare),
+    /// A tuple whose parts compare as these say, in order.
+    Tuple(Vec<Compare>),
+}
+
+impl EqLowering<'_> {
+    fn fresh(&mut self) -> NodeId {
+        let id = self.g.fresh();
+        self.spans.push((id, self.span));
+        id
+    }
+
+    fn var(&mut self, name: &str) -> Core {
+        Core::Var(self.fresh(), name.to_string())
+    }
+
+    fn call(&mut self, name: &str, args: Vec<Core>) -> Core {
+        let callee = self.var(name);
+        Core::Apply(self.fresh(), Box::new(callee), args)
+    }
+
+    /// `if c { 1 } else { 0 }`: a `Bool` as a `Nat`, since the interpreter refuses a `BinOp` on
+    /// `Bool`s. The operand runs once, in order, with no binder.
+    fn bool_as_nat(&mut self, c: Core) -> Core {
+        let one = Core::Nat(self.fresh(), 1);
+        let zero = Core::Nat(self.fresh(), 0);
+        Core::If(self.fresh(), Box::new(c), Box::new(one), Box::new(zero))
+    }
+
+    /// Lower `l op r`, `op` being `Eq` or `Ne`, for operands of type `ty`. The node that replaces the
+    /// comparison keeps its `id`.
+    fn compare(&mut self, ty: &Ty, op: BinOp, id: NodeId, l: Core, r: Core) -> Core {
+        let how = self.how_to_compare(ty);
+        self.compare_as(how, op, id, l, r)
+    }
+
+    /// How two values of `ty` are compared, minting the helpers that takes. Every type is written out,
+    /// with no `_`, so a new comparable type has to answer here. `Fun`, `Unit` and `Var` cannot reach
+    /// this after typeck and take the `Nat` arm.
+    ///
+    /// Recursive into a tuple's parts: that costs a frame per tuple layer of `ty`, as typeck's `resolve`
+    /// spent recursing through this same type before desugar ran. A list's layers cost none
+    /// (`list_helpers`), so a list type nested as deep as typeck allows cannot exhaust the stack here.
+    fn how_to_compare(&mut self, ty: &Ty) -> Compare {
+        match ty {
+            // A `Char` is its code point at run time.
+            Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) => Compare::Nat,
+            Ty::Bool => Compare::Bool,
+            // A `String` is the list of its `Char`s at run time, so it shares `List<Char>`'s helper.
+            Ty::String => self.helper(HelperKey::List(Compare::Nat)),
+            Ty::List(elem) => self.list_helpers(elem),
+            Ty::Tuple(parts) => {
+                let parts = parts.iter().map(|part| self.how_to_compare(part)).collect();
+                self.helper(HelperKey::Tuple(parts))
+            }
+        }
+    }
+
+    /// `l op r`, compared as `how` says. The node that replaces the comparison keeps its `id`.
+    fn compare_as(&mut self, how: Compare, op: BinOp, id: NodeId, l: Core, r: Core) -> Core {
+        match how {
+            Compare::Nat => Core::BinOp(id, op, Box::new(l), Box::new(r)),
+            Compare::Bool => {
+                let l = self.bool_as_nat(l);
+                let r = self.bool_as_nat(r);
+                Core::BinOp(id, op, Box::new(l), Box::new(r))
+            }
+            Compare::Helper(index) => {
+                let name = self.helpers[index].name.clone();
+                let callee = self.var(&name);
+                if op == BinOp::Ne {
+                    let call = Core::Apply(self.fresh(), Box::new(callee), vec![l, r]);
+                    let f = Core::Bool(self.fresh(), false);
+                    let t = Core::Bool(self.fresh(), true);
+                    Core::If(id, Box::new(call), Box::new(f), Box::new(t))
+                } else {
+                    Core::Apply(id, Box::new(callee), vec![l, r])
+                }
+            }
+        }
+    }
+
+    /// The helper for a list of `elem`, with one for each `List` layer inside it, innermost first. The
+    /// layers are taken in a loop, not by recursion, as nothing bounds how deep a list type nests.
+    fn list_helpers(&mut self, mut elem: &Ty) -> Compare {
+        let mut layers = 1;
+        while let Ty::List(inner) = elem {
+            layers += 1;
+            elem = inner;
+        }
+        // `elem` is not a list, so this does not come back to `list_helpers`.
+        let mut how = self.how_to_compare(elem);
+        for _ in 0..layers {
+            how = self.helper(HelperKey::List(how));
+        }
+        how
+    }
+
+    /// The helper comparing two values of the type `key` names, minted the first time a comparison needs
+    /// it, and the earlier of its `site` and this comparison's span kept as its `site`.
+    fn helper(&mut self, key: HelperKey) -> Compare {
+        let index = if let Some(&index) = self.by_key.get(&key) {
+            index
+        } else {
+            let index = match &key {
+                HelperKey::List(heads) => self.mint_list_helper(*heads),
+                HelperKey::Tuple(parts) => self.mint_tuple_helper(parts),
+            };
+            self.by_key.insert(key, index);
+            index
+        };
+        let span = self.span;
+        let helper = &mut self.helpers[index];
+        if (span.start, span.end) < (helper.site.start, helper.site.end) {
+            helper.site = span;
+        }
+        Compare::Helper(index)
+    }
+
+    /// Mint `$eq{n}`, `n` the index it is recorded at and returned:
+    ///
+    /// ```text
+    /// |$xs, $ys| if $is_empty($xs) { $is_empty($ys) }
+    ///            else if $is_empty($ys) { false }
+    ///            else if <$head($xs) == $head($ys)> { $eq{n}($tail($xs), $tail($ys)) }
+    ///            else { false }
+    /// ```
+    ///
+    /// The heads compare as `heads` says: at a type that is not a list, or by the helper for the layer
+    /// inside this one.
+    fn mint_list_helper(&mut self, heads: Compare) -> usize {
+        let index = self.helpers.len();
+        let name = format!("$eq{index}");
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let xs = self.var("$xs");
+        let x_empty = self.call("$is_empty", vec![xs]);
+        let ys = self.var("$ys");
+        let y_empty = self.call("$is_empty", vec![ys]);
+        let ys = self.var("$ys");
+        let y_empty_too = self.call("$is_empty", vec![ys]);
+        let y_longer = Core::Bool(self.fresh(), false);
+        let xs = self.var("$xs");
+        let x_head = self.call("$head", vec![xs]);
+        let ys = self.var("$ys");
+        let y_head = self.call("$head", vec![ys]);
+        let heads_id = self.fresh();
+        let heads = self.compare_as(heads, BinOp::Eq, heads_id, x_head, y_head);
+        let xs = self.var("$xs");
+        let x_tail = self.call("$tail", vec![xs]);
+        let ys = self.var("$ys");
+        let y_tail = self.call("$tail", vec![ys]);
+        let rest = self.call(&name, vec![x_tail, y_tail]);
+        let differ = Core::Bool(self.fresh(), false);
+        let on_heads = Core::If(self.fresh(), Box::new(heads), Box::new(rest), Box::new(differ));
+        let x_longer = Core::If(self.fresh(), Box::new(y_empty_too), Box::new(y_longer), Box::new(on_heads));
+        let body = Core::If(self.fresh(), Box::new(x_empty), Box::new(y_empty), Box::new(x_longer));
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
+        index
+    }
+
+    /// Mint `$eq{n}` for a tuple whose parts compare as `parts` say, `n` the index it is recorded at and
+    /// returned. A tuple is the cons list of its parts, and each part after the first rebinds `$xs` and
+    /// `$ys` to their tails, so the helper takes one `$tail` per part, not one per part before it:
+    ///
+    /// ```text
+    /// |$xs, $ys| if <$head($xs) == $head($ys)> {
+    ///                let $xs = $tail($xs); let $ys = $tail($ys);
+    ///                ... <$head($xs) == $head($ys)>
+    ///            } else { false }
+    /// ```
+    fn mint_tuple_helper(&mut self, parts: &[Compare]) -> usize {
+        let index = self.helpers.len();
+        let name = format!("$eq{index}");
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let mut steps = Vec::with_capacity(parts.len());
+        for (i, &how) in parts.iter().enumerate() {
+            let tails = if i == 0 {
+                None
+            } else {
+                let xs = self.var("$xs");
+                let x_tail = self.call("$tail", vec![xs]);
+                let ys = self.var("$ys");
+                let y_tail = self.call("$tail", vec![ys]);
+                Some((x_tail, y_tail))
+            };
+            let xs = self.var("$xs");
+            let x_head = self.call("$head", vec![xs]);
+            let ys = self.var("$ys");
+            let y_head = self.call("$head", vec![ys]);
+            let same_id = self.fresh();
+            let same = self.compare_as(how, BinOp::Eq, same_id, x_head, y_head);
+            steps.push((tails, same));
+        }
+        // Built from the last part out: each part's comparison guards the parts after it.
+        let mut body: Option<Core> = None;
+        for (tails, same) in steps.into_iter().rev() {
+            let mut here = match body {
+                None => same,
+                Some(rest) => {
+                    let differ = Core::Bool(self.fresh(), false);
+                    Core::If(self.fresh(), Box::new(same), Box::new(rest), Box::new(differ))
+                }
+            };
+            if let Some((x_tail, y_tail)) = tails {
+                for (name, tail) in [("$ys", y_tail), ("$xs", x_tail)] {
+                    let id = self.fresh();
+                    here = Core::Let {
+                        id,
+                        name: name.into(),
+                        mutable: false,
+                        value: Box::new(tail),
+                        body: Box::new(here),
+                    };
+                }
+            }
+            body = Some(here);
+        }
+        // `None` only for a tuple of no parts, which the parser never builds; two of those are equal.
+        let body = match body {
+            Some(body) => body,
+            None => Core::Bool(self.fresh(), true),
+        };
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
+        index
+    }
+
+    /// Bind each helper around `core` in a root `LetRec` of its own, the first minted outermost, as a helper
+    /// calls only the helpers of the types inside its own, all minted before it. Each binder nests the whole
+    /// program a level deeper, which every backend's depth limit counts, so there is one per type, not one
+    /// per comparison. Not one `LetRecGroup`: the λ lowering repeats a group's whole tuple in each member's
+    /// projection, so its λ text grows faster than the group does, and a list type mints a helper per
+    /// layer, however deep it nests. Each helper's nodes and its `LetRec` take its `site`.
+    fn bind_helpers(self, mut core: Core) -> Core {
+        let EqLowering { g, spans, helpers, .. } = self;
+        for helper in helpers.into_iter().rev() {
+            for (_, span) in &mut spans[helper.spans.clone()] {
+                *span = helper.site;
+            }
+            let id = g.fresh();
+            spans.push((id, helper.site));
+            core = Core::LetRec { id, name: helper.name, value: Box::new(helper.lambda), body: Box::new(core) };
+        }
+        core
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,15 +1352,18 @@ mod tests {
 
     #[test]
     fn node_ids_are_unique() {
-        let c = core_of(
+        for src in [
             "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(3)",
-        );
-        let mut ids = Vec::new();
-        collect_ids(&c, &mut ids);
-        let mut sorted = ids.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(ids.len(), sorted.len(), "duplicate NodeIds found");
+            "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+        ] {
+            let c = core_of(src);
+            let mut ids = Vec::new();
+            collect_ids(&c, &mut ids);
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(ids.len(), sorted.len(), "duplicate NodeIds found in {src}");
+        }
     }
 
     #[test]
@@ -1411,5 +1783,316 @@ mod tests {
         let tails = count(&c, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
         assert_eq!(tails, n - 1);
         assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(v)) if v == (n - 1) as u64));
+    }
+
+    #[test]
+    fn a_bool_comparison_lowers_to_a_binop_over_two_ifs() {
+        let c = core_of("true == false");
+        let Core::BinOp(_, BinOp::Eq, l, r) = &c else { panic!("expected a BinOp at the root, got {c:?}") };
+        for side in [l, r] {
+            assert!(
+                matches!(side.as_ref(), Core::If(_, cond, one, zero)
+                    if matches!(cond.as_ref(), Core::Bool(..))
+                        && matches!(one.as_ref(), Core::Nat(_, 1))
+                        && matches!(zero.as_ref(), Core::Nat(_, 0))),
+                "expected `if <bool> {{ 1 }} else {{ 0 }}`, got {side:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_comparison_calls_a_root_helper_over_dollar_names() {
+        let c = core_of("[1, 2] == [1, 2]");
+        let Core::LetRec { name, value, body, .. } = &c else { panic!("expected a LetRec at the root, got {c:?}") };
+        assert_eq!(name, "$eq0");
+        let Core::Lambda(_, params, helper) = value.as_ref() else { panic!("expected a Lambda, got {value:?}") };
+        assert_eq!(params, &["$xs".to_string(), "$ys".to_string()]);
+        let bare =
+            count(helper, &|n| matches!(n, Core::Var(_, v) if matches!(v.as_str(), "head" | "tail" | "is_empty")));
+        assert_eq!(bare, 0, "the helper must call only `$` names: {helper:?}");
+        let call =
+            count(body, &|n| matches!(n, Core::Apply(_, f, _) if matches!(f.as_ref(), Core::Var(_, v) if v == "$eq0")));
+        assert_eq!(call, 1, "the comparison must call the helper: {body:?}");
+        // The literals keep their bare `cons` and `nil`.
+        assert_eq!(count(body, &|n| matches!(n, Core::Var(_, v) if v == "cons")), 4);
+    }
+
+    /// A tuple of `n` parts steps `$tail` once per part after the first, on each side: `2(n - 1)` calls in
+    /// its helper. Taking `k` of them for part `k` would cost `n(n - 1)`, which grows with the square of
+    /// the tuple's length.
+    #[test]
+    fn a_tuple_comparison_steps_each_tail_once_per_part() {
+        let n = 60;
+        let parts = (0..n).map(|i| i.to_string()).collect::<Vec<_>>();
+        let same = parts.join(", ");
+        let c = core_of(&format!("({same}) == ({same})"));
+        let Core::LetRec { name, value, .. } = &c else { panic!("expected a LetRec at the root, got {c:?}") };
+        assert_eq!(name, "$eq0");
+        let tails = count(value, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
+        assert_eq!(tails, 2 * (n - 1));
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
+        // The last part alone differs, so each part is read where it is.
+        let last = format!("{}, 99", parts[..n - 1].join(", "));
+        let c = core_of(&format!("({same}) == ({last})"));
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(false))));
+    }
+
+    /// A `String` is the list of its `Char`s at run time, and a `Char` its code point, so a string and a
+    /// list of `Nat`s share one helper.
+    #[test]
+    fn a_string_shares_the_helper_of_a_list_of_nats() {
+        let c = core_of("\"1\" == \"1\" && [1] != [2]");
+        let helpers = count(&c, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
+        assert_eq!(helpers, 1, "{c:?}");
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
+    }
+
+    #[test]
+    fn every_node_a_comparison_mints_takes_its_span() {
+        let src = "let a = [[1]]; a == [[1]]";
+        let program = crate::parser::parse(src).0.unwrap();
+        // The ids the plain lowering mints; the rewrite mints every id after them.
+        let mut g = NodeGen::default();
+        lower_block_at(&mut g, &program.block, &mut Vec::new());
+        let first_minted = g.fresh();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let site = Span::new(15, 25);
+        assert_eq!(&src[site.start..site.end], "a == [[1]]");
+        let mut ids = Vec::new();
+        collect_ids(&core, &mut ids);
+        let mut minted = 0;
+        for id in ids {
+            let span = span_of.get(&id).unwrap_or_else(|| panic!("node {id} has no span"));
+            if id >= first_minted {
+                minted += 1;
+                assert_eq!(*span, site, "node {id}, minted for the comparison, must take its span");
+            }
+        }
+        assert!(minted > 0, "the comparison minted nothing");
+    }
+
+    /// A copy of `three_way_oracle.rs`'s `EQUALITY_DEMOS`, kept equal to it by that file's
+    /// `equality_demos_stay_synced_with_every_copy`, so a demo added there cannot be left without an
+    /// answer in `typed_comparisons_run_to_their_answers`.
+    const EQUALITY_DEMOS: &[&str] = &[
+        "true == true",
+        "(1 > 2) != (2 > 1)",
+        "[1, 2, 3] == [1, 2, 3]",
+        "[1, 2] == [1, 2, 3]",
+        "[1, 2, 3] == [1, 2]",
+        "[1, 2, 3] != [1, 5, 3]",
+        "[true, false] == [true, false]",
+        "[] == []",
+        "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+        "[[1, 2]] == [[1, 3]]",
+        "fn f(xs, ys) { tail(xs) == tail(ys) } f([1, 2], [3, 2])",
+        "let mut n = 0; let mut xs = [1, 2]; while xs != [] { xs = tail(xs); n = n + 1; } n",
+        // Shadows `head`, `tail` and `is_empty` and passes them as values, so the TM legs take the defunc
+        // path, where a kept user `fn` wins over the builtin of its name.
+        "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(x) { false } fn ap(g, x) { g(x) } \
+         if [1, 2] == [1, 2] { if is_empty(0) { 0 } else { ap(head, ap(tail, 4)) } } else { 9 }",
+        // A comparison inside a closure that defunc lifts, so its helper is emitted ahead of the lifted
+        // lambda and its dispatcher.
+        "fn ap(g, x) { g(x) } ap(|xs| xs == [1, 2], [1, 2])",
+        // A comparison in each member of a mutually recursive pair, which desugar lowers as one
+        // `LetRecGroup`, and one in the group's body.
+        "fn ev(xs) { if xs == [] { true } else { od(tail(xs)) } } \
+         fn od(xs) { if xs == [] { false } else { ev(tail(xs)) } } ev([1, 2]) != od([1, 2])",
+        // A comparison as the value of an assignment, and one in the statement after it.
+        "let mut b = false; b = [1] == [1]; b == true",
+        // List comparisons as both operands of a `Bool` one.
+        "([1] == [1]) != ([2] == [3])",
+        // A comparison in a `then` branch and one in an `else` branch, each the branch that runs, each
+        // bound by a `let`.
+        "let a = if 1 < 2 { [1] == [1] } else { false }; let b = if 1 > 2 { true } else { [2] != [2] }; a != b",
+        // A comparison in a loop body.
+        "let mut n = 0; let mut xs = [[1], [2], [1]]; \
+         while xs != [] { n = if head(xs) == [1] { n + 1 } else { n }; xs = tail(xs); } n",
+        // A comparison in the callee of a call.
+        "(if [1] == [1] { |x| x + 1 } else { |x| x })(1)",
+        // `Char`s, strings and tuples: a tuple nested, holding a list or a string, in a list; parts that differ
+        // first, in the middle and last; two tuple types in one program; a string beside a list of `Nat`s,
+        // whose helper it shares; and a tuple compared inside a closure that defunc lifts.
+        "\"12\" == \"12\"",
+        "'1' != '2'",
+        "(1, [true]) == (1, [true])",
+        "[(1, 2)] == [(1, 3)]",
+        "((1, \"2\"), ['3']) == ((1, \"2\"), ['3'])",
+        "(1, (2, 3)) != (1, (2, 4))",
+        "[\"0\", \"\", \"#!\"] == [\"0\", \"\", \"#!\"]",
+        "(1, 2, 3) == (1, 5, 3)",
+        "(\"1\", '2') == (\"1\", '3')",
+        "(2, \"1\") == (1, \"1\")",
+        "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
+        "if \"1\" == \"1\" { [1] == [2] } else { true }",
+        "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
+        "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
+    ];
+
+    /// Each of `EQUALITY_DEMOS` runs to the answer at its index.
+    #[test]
+    fn typed_comparisons_run_to_their_answers() {
+        use crate::value::Value::{Bool, Nat};
+        let answers = [
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(false),
+            Bool(false),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(false),
+            Bool(true),
+            Nat(2),
+            Nat(5),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Nat(2),
+            Nat(2),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(false),
+            Bool(true),
+            Bool(true),
+            Bool(true),
+            Bool(false),
+            Bool(false),
+            Bool(false),
+            Bool(true),
+            Bool(false),
+            Bool(true),
+            Bool(true),
+        ];
+        assert_eq!(answers.len(), EQUALITY_DEMOS.len(), "one answer per demo");
+        for (src, want) in EQUALITY_DEMOS.iter().zip(answers) {
+            assert_eq!(crate::run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")), want, "{src}");
+        }
+    }
+
+    /// Each `Bool` operand runs once, left before right: right first, `n` would end at 4, and an operand
+    /// run a second time would move it past 6.
+    #[test]
+    fn a_bool_operand_runs_once_and_in_order() {
+        let src = "let mut n = 1; if { n = n + 1; n > 1 } == { n = n * 3; n > 5 } { n } else { 0 }";
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Nat(6));
+    }
+
+    /// The names of the `LetRec`s at the root that bind `$eq{n}` helpers, outermost first.
+    fn root_helpers(core: &Core) -> Vec<&str> {
+        let mut names = Vec::new();
+        let mut node = core;
+        while let Core::LetRec { name, body, .. } = node
+            && name.starts_with("$eq")
+        {
+            names.push(name.as_str());
+            node = body;
+        }
+        names
+    }
+
+    #[test]
+    fn a_type_has_one_helper_however_many_comparisons_use_it() {
+        // Two comparisons of `List<Nat>`, two of `List<List<Nat>>`, whose helper calls `List<Nat>`'s,
+        // and two of `List<Bool>`, the last over the five answers.
+        let src = "let a = [1] == [1]; let b = [2] != [3]; let c = [[1]] == [[1]]; let d = [[2]] != [[2]]; \
+                   let e = [true] == [false]; [a, b, c, d, e] == [true, true, true, false, false]";
+        let core = core_of(src);
+        assert_eq!(root_helpers(&core), ["$eq0", "$eq1", "$eq2"], "one helper per list type");
+        let helpers = count(&core, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
+        assert_eq!(helpers, 3, "every helper is bound at the root");
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(true));
+        // Two comparisons of `(Nat, List<Nat>)`: the tuple's helper and the `List<Nat>` one it calls.
+        let src = "let a = (1, [2]) == (1, [2]); let b = (3, [4]) != (3, [5]); a == b";
+        assert_eq!(root_helpers(&core_of(src)), ["$eq0", "$eq1"], "one helper per tuple type");
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(true));
+    }
+
+    #[test]
+    fn a_shared_helper_takes_the_span_of_the_first_comparison_that_uses_it() {
+        // Both comparisons use `List<Nat>`'s helper, and the second also `List<List<Nat>>`'s.
+        let src = "let a = [1] == [1]; let b = [[2]] == [[2]]; a == b";
+        let program = crate::parser::parse(src).0.unwrap();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let (first, second) = (Span::new(8, 18), Span::new(28, 42));
+        assert_eq!(&src[first.start..first.end], "[1] == [1]");
+        assert_eq!(&src[second.start..second.end], "[[2]] == [[2]]");
+        let Core::LetRec { id: outer_id, value: outer, body, .. } = &core else {
+            panic!("expected a LetRec at the root, got {core:?}")
+        };
+        let Core::LetRec { id: inner_id, value: inner, .. } = body.as_ref() else {
+            panic!("expected a second LetRec, got {body:?}")
+        };
+        // `List<Nat>`'s helper is bound outermost, as `List<List<Nat>>`'s calls it.
+        for (binder, helper, site) in [(outer_id, outer, first), (inner_id, inner, second)] {
+            assert_eq!(span_of[binder], site, "the LetRec {binder} takes its helper's span");
+            let mut ids = Vec::new();
+            collect_ids(helper, &mut ids);
+            for id in ids {
+                assert_eq!(span_of[&id], site, "node {id} of the helper bound by {binder}");
+            }
+        }
+    }
+
+    /// `n` top-level `let`s, each comparing two one-element lists, then `0`.
+    fn list_comparisons(n: usize) -> String {
+        (0..n).map(|i| format!("let b{i} = [{i}] == [{i}]; ")).collect::<String>() + "0"
+    }
+
+    /// Comparisons of one type share one root `LetRec`, so each nests the program one level deeper, as
+    /// its `let` does, and not two: 400 of them stay inside the reference interpreter's, the λ lowering's
+    /// and the rxm lowering's depth limits, which a `LetRec` per comparison would take them past.
+    #[test]
+    fn many_comparisons_of_one_type_nest_no_deeper_than_their_lets() {
+        let src = list_comparisons(400);
+        assert_eq!(crate::run(&src).unwrap_or_else(|e| panic!("reference: {e:?}")), crate::value::Value::Nat(0));
+        let core = core_of(&src);
+        if let Err(e) = crate::lambda::lower(&core) {
+            panic!("λ lowering: {e}");
+        }
+        if let Err(e) = crate::tm::lower_program(&core) {
+            panic!("rxm lowering: {e}");
+        }
+    }
+
+    /// The largest `n` for which `count(n)`, one call per unit, runs on the reference interpreter after
+    /// `prefix`, found by bisection: past its depth limit the interpreter refuses the recursion.
+    fn deepest_count(prefix: &str) -> u64 {
+        let runs = |n: u64| {
+            let src = format!("fn count(n) {{ if n == 0 {{ 0 }} else {{ 1 + count(n - 1) }} }} {prefix}count({n})");
+            matches!(crate::run(&src), Ok(crate::value::Value::Nat(m)) if m == n)
+        };
+        let (mut lo, mut hi) = (0, 1000);
+        assert!(runs(lo) && !runs(hi), "count must run at {lo} and be refused at {hi}");
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if runs(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// Every recursion runs under the root binders, so list comparisons of one type may take from its
+    /// depth no more than one `count` call beyond what as many `Nat` comparisons take: their helper's
+    /// `LetRec` is one level.
+    #[test]
+    fn list_comparisons_leave_a_recursion_the_depth_nat_comparisons_leave() {
+        let lists: String = (0..50).map(|i| format!("let c{i} = [{i}] == [{i}]; ")).collect();
+        let nats: String = (0..50).map(|i| format!("let c{i} = {i} < {i}; ")).collect();
+        let (with_lists, with_nats) = (deepest_count(&lists), deepest_count(&nats));
+        assert!(
+            with_lists + 1 >= with_nats,
+            "count ran to {with_lists} after the lists, to {with_nats} after the Nats"
+        );
     }
 }

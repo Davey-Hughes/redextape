@@ -48,8 +48,11 @@ Sixteen crates under `crates/`.
 behind the `serde` and `ts` features), which is what keeps it WASM-clean:
 
 - **Front end:** lexer → hand-written Pratt parser → Hindley–Milner inference (Algorithm W) →
-  desugar to the **Core AST** → a reference tree-walking interpreter. Every Core node carries a
-  stable `NodeId`, and that id is the anchor everything downstream maps back to. Malformed input
+  desugar to the **Core AST** → a reference tree-walking interpreter. Desugar reads the operand
+  type of each `==` and `!=` from inference: a `Bool` operand becomes an `if` giving 1 or 0, a
+  `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
+  the program's root, one per type, so every backend compares only numbers. Every Core node carries
+  a stable `NodeId`, and that id is the anchor everything downstream maps back to. Malformed input
   produces spanned `Diagnostic`s rather than a panic, and the rule is mechanical rather than
   documentary: `[workspace.lints.clippy]` warns on `unwrap`/`expect`/`panic`/`todo`/
   `unimplemented`, which CI's `-D warnings` makes fatal.

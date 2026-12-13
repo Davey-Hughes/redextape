@@ -267,6 +267,81 @@ fn a_bool_op_demo_ends_with_the_references_value() {
     }
 }
 
+/// `==` and `!=` on `Bool`s, lists, `Char`s, strings and tuples, a copy of `redextape-core`'s `three_way_oracle.rs`
+/// `EQUALITY_DEMOS`, kept equal to it by that file's `equality_demos_stay_synced_with_every_copy`.
+const EQUALITY_DEMOS: &[&str] = &[
+    "true == true",
+    "(1 > 2) != (2 > 1)",
+    "[1, 2, 3] == [1, 2, 3]",
+    "[1, 2] == [1, 2, 3]",
+    "[1, 2, 3] == [1, 2]",
+    "[1, 2, 3] != [1, 5, 3]",
+    "[true, false] == [true, false]",
+    "[] == []",
+    "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+    "[[1, 2]] == [[1, 3]]",
+    "fn f(xs, ys) { tail(xs) == tail(ys) } f([1, 2], [3, 2])",
+    "let mut n = 0; let mut xs = [1, 2]; while xs != [] { xs = tail(xs); n = n + 1; } n",
+    // Shadows `head`, `tail` and `is_empty` and passes them as values, so the TM legs take the defunc
+    // path, where a kept user `fn` wins over the builtin of its name.
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(x) { false } fn ap(g, x) { g(x) } \
+     if [1, 2] == [1, 2] { if is_empty(0) { 0 } else { ap(head, ap(tail, 4)) } } else { 9 }",
+    // A comparison inside a closure that defunc lifts, so its helper is emitted ahead of the lifted
+    // lambda and its dispatcher.
+    "fn ap(g, x) { g(x) } ap(|xs| xs == [1, 2], [1, 2])",
+    // A comparison in each member of a mutually recursive pair, which desugar lowers as one
+    // `LetRecGroup`, and one in the group's body.
+    "fn ev(xs) { if xs == [] { true } else { od(tail(xs)) } } \
+     fn od(xs) { if xs == [] { false } else { ev(tail(xs)) } } ev([1, 2]) != od([1, 2])",
+    // A comparison as the value of an assignment, and one in the statement after it.
+    "let mut b = false; b = [1] == [1]; b == true",
+    // List comparisons as both operands of a `Bool` one.
+    "([1] == [1]) != ([2] == [3])",
+    // A comparison in a `then` branch and one in an `else` branch, each the branch that runs, each
+    // bound by a `let`.
+    "let a = if 1 < 2 { [1] == [1] } else { false }; let b = if 1 > 2 { true } else { [2] != [2] }; a != b",
+    // A comparison in a loop body.
+    "let mut n = 0; let mut xs = [[1], [2], [1]]; \
+     while xs != [] { n = if head(xs) == [1] { n + 1 } else { n }; xs = tail(xs); } n",
+    // A comparison in the callee of a call.
+    "(if [1] == [1] { |x| x + 1 } else { |x| x })(1)",
+    // `Char`s, strings and tuples: a tuple nested, holding a list or a string, in a list; parts that differ
+    // first, in the middle and last; two tuple types in one program; a string beside a list of `Nat`s,
+    // whose helper it shares; and a tuple compared inside a closure that defunc lifts.
+    "\"12\" == \"12\"",
+    "'1' != '2'",
+    "(1, [true]) == (1, [true])",
+    "[(1, 2)] == [(1, 3)]",
+    "((1, \"2\"), ['3']) == ((1, \"2\"), ['3'])",
+    "(1, (2, 3)) != (1, (2, 4))",
+    "[\"0\", \"\", \"#!\"] == [\"0\", \"\", \"#!\"]",
+    "(1, 2, 3) == (1, 5, 3)",
+    "(\"1\", '2') == (\"1\", '3')",
+    "(2, \"1\") == (1, \"1\")",
+    "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
+    "if \"1\" == \"1\" { [1] == [2] } else { true }",
+    "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
+    "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
+];
+
+/// **AN EQUALITY DEMO ENDS WITH THE REFERENCE'S VALUE**: `value`, from the scout's end and the cursor's, in both
+/// listings, for the reason `a_bool_op_demo_ends_with_the_references_value` gives.
+#[test]
+fn an_equality_demo_ends_with_the_references_value() {
+    for src in EQUALITY_DEMOS {
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &ty, usize::MAX).unwrap() };
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
 /// A tuple result reads by its type, from the scout's end and the cursor's, in both listings. A tuple is stored as the
 /// list of its parts, so read untyped it would show `[1, 1]`.
 #[test]

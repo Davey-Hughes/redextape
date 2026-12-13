@@ -191,6 +191,64 @@ const TUPLE_DEMOS: &[&str] = &[
     "('1', \"2 3\")",
 ];
 
+/// `==` and `!=` on `Bool`s, lists, `Char`s, strings and tuples. A copy of `redextape-core`'s
+/// `three_way_oracle.rs` `EQUALITY_DEMOS`,
+/// kept equal to it by that file's `equality_demos_stay_synced_with_every_copy`.
+const EQUALITY_DEMOS: &[&str] = &[
+    "true == true",
+    "(1 > 2) != (2 > 1)",
+    "[1, 2, 3] == [1, 2, 3]",
+    "[1, 2] == [1, 2, 3]",
+    "[1, 2, 3] == [1, 2]",
+    "[1, 2, 3] != [1, 5, 3]",
+    "[true, false] == [true, false]",
+    "[] == []",
+    "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+    "[[1, 2]] == [[1, 3]]",
+    "fn f(xs, ys) { tail(xs) == tail(ys) } f([1, 2], [3, 2])",
+    "let mut n = 0; let mut xs = [1, 2]; while xs != [] { xs = tail(xs); n = n + 1; } n",
+    // Shadows `head`, `tail` and `is_empty` and passes them as values, so the TM legs take the defunc
+    // path, where a kept user `fn` wins over the builtin of its name.
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(x) { false } fn ap(g, x) { g(x) } \
+     if [1, 2] == [1, 2] { if is_empty(0) { 0 } else { ap(head, ap(tail, 4)) } } else { 9 }",
+    // A comparison inside a closure that defunc lifts, so its helper is emitted ahead of the lifted
+    // lambda and its dispatcher.
+    "fn ap(g, x) { g(x) } ap(|xs| xs == [1, 2], [1, 2])",
+    // A comparison in each member of a mutually recursive pair, which desugar lowers as one
+    // `LetRecGroup`, and one in the group's body.
+    "fn ev(xs) { if xs == [] { true } else { od(tail(xs)) } } \
+     fn od(xs) { if xs == [] { false } else { ev(tail(xs)) } } ev([1, 2]) != od([1, 2])",
+    // A comparison as the value of an assignment, and one in the statement after it.
+    "let mut b = false; b = [1] == [1]; b == true",
+    // List comparisons as both operands of a `Bool` one.
+    "([1] == [1]) != ([2] == [3])",
+    // A comparison in a `then` branch and one in an `else` branch, each the branch that runs, each
+    // bound by a `let`.
+    "let a = if 1 < 2 { [1] == [1] } else { false }; let b = if 1 > 2 { true } else { [2] != [2] }; a != b",
+    // A comparison in a loop body.
+    "let mut n = 0; let mut xs = [[1], [2], [1]]; \
+     while xs != [] { n = if head(xs) == [1] { n + 1 } else { n }; xs = tail(xs); } n",
+    // A comparison in the callee of a call.
+    "(if [1] == [1] { |x| x + 1 } else { |x| x })(1)",
+    // `Char`s, strings and tuples: a tuple nested, holding a list or a string, in a list; parts that differ
+    // first, in the middle and last; two tuple types in one program; a string beside a list of `Nat`s,
+    // whose helper it shares; and a tuple compared inside a closure that defunc lifts.
+    "\"12\" == \"12\"",
+    "'1' != '2'",
+    "(1, [true]) == (1, [true])",
+    "[(1, 2)] == [(1, 3)]",
+    "((1, \"2\"), ['3']) == ((1, \"2\"), ['3'])",
+    "(1, (2, 3)) != (1, (2, 4))",
+    "[\"0\", \"\", \"#!\"] == [\"0\", \"\", \"#!\"]",
+    "(1, 2, 3) == (1, 5, 3)",
+    "(\"1\", '2') == (\"1\", '3')",
+    "(2, \"1\") == (1, \"1\")",
+    "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
+    "if \"1\" == \"1\" { [1] == [2] } else { true }",
+    "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
+    "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
+];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -787,6 +845,23 @@ fn four_way_oracle_on_the_bool_op_demos() {
 #[test]
 fn native_matches_rxm_interp_on_the_bool_op_demos() {
     for src in BOOL_OP_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Both encodings in one test, as `four_way_oracle_on_function_results` does.
+#[test]
+fn four_way_oracle_on_equality() {
+    for (_, kind) in encodings() {
+        for src in EQUALITY_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_equality() {
+    for src in EQUALITY_DEMOS {
         assert_native_matches_rxm(src);
     }
 }

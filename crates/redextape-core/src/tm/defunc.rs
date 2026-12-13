@@ -83,11 +83,25 @@ const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH)
 /// Prelude functions that are always applied directly (never used as a bare value). The `$box*`
 /// trio joins them so `is_builtin_fn` keeps them as static direct-call callees — the
 /// boxing rewrite emits `$box`/`$box_get`/`$box_set` applications, never a bare value-use of them.
-/// `$cons`/`$head`/`$tail` join them because desugar calls them for tuples and projections, in
-/// programs that reach here (`dollar_aliases_stay_direct_calls`).
-const BUILTIN_FNS: [&str; 14] = [
-    "cons", "head", "tail", "is_empty", "$box", "$box_get", "$box_set", "chars", "string", "code", "char", "$cons",
-    "$head", "$tail",
+/// `$cons`/`$head`/`$tail` join them because desugar calls them for tuples and projections, and
+/// `$is_empty` with `$head`/`$tail` for its `==`/`!=` helpers, in programs that reach here
+/// (`dollar_aliases_stay_direct_calls`).
+const BUILTIN_FNS: [&str; 15] = [
+    "cons",
+    "head",
+    "tail",
+    "is_empty",
+    "$box",
+    "$box_get",
+    "$box_set",
+    "chars",
+    "string",
+    "code",
+    "char",
+    "$cons",
+    "$head",
+    "$tail",
+    "$is_empty",
 ];
 
 fn is_builtin_fn(name: &str) -> bool {
@@ -2250,14 +2264,15 @@ mod tests {
         }
     }
 
-    /// `$cons`/`$head`/`$tail` are in `BUILTIN_FNS` and `rewrite_value_name` takes `$nil`, because a
-    /// tuple desugars to them (`desugar.rs`'s module doc) and a program holding one reaches `defunc`
-    /// whenever it also uses a function as a value. Without them `defunc` refuses the alias calls as
-    /// unbound and `$nil` as a free variable. A capturing lambda puts a projection inside a dispatcher
+    /// `$cons`/`$head`/`$tail`/`$is_empty` are in `BUILTIN_FNS` and `rewrite_value_name` takes `$nil`,
+    /// because a tuple and a list comparison desugar to them (`desugar.rs`'s module doc) and a program holding
+    /// one reaches `defunc` whenever it also uses a function as a value. Without them `defunc` refuses the alias
+    /// calls as unbound and `$nil` as a free variable. A capturing lambda puts a projection inside a dispatcher
     /// arm, so the check covers a rewritten body as well as the top level.
     #[test]
     fn dollar_aliases_stay_direct_calls() {
-        let src = "fn ap(g, x) { g(x) } let t = (1, 2); let (a, b) = t; ap(|y| y + t.1, a) + b";
+        let src = "fn ap(g, x) { g(x) } let t = (1, 2); let (a, b) = t; \
+                   if [a] != [b] { ap(|y| y + t.1, a) + b } else { 0 }";
         defunc_preserves_and_lowers(src);
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "{ds:?}");
@@ -2278,7 +2293,7 @@ mod tests {
             }
             push_children(node, &mut stack);
         }
-        for alias in ["$cons", "$head", "$tail"] {
+        for alias in ["$cons", "$head", "$tail", "$is_empty"] {
             assert!(calls.contains(alias), "no direct call to `{alias}` survived defunc: {calls:?}");
         }
         assert!(nils > 0, "no `$nil` value survived defunc");
@@ -2307,10 +2322,9 @@ mod tests {
         }
     }
 
-    /// `is_empty` deliberately has NO `$` alias: `defunc` never synthesizes it, and an unused alias is
-    /// a name that later drifts out of sync with the thing it aliases. If a future change starts
-    /// synthesizing `is_empty`, this fails and points at the decision instead of silently
-    /// reintroducing the user-`fn` capture the `$` aliases prevent.
+    /// `defunc` never synthesizes a call to a bare list builtin, `is_empty` included: a synthesized
+    /// call names a `$` alias (`$is_empty` is `desugar`'s, for its comparison helpers), which a user
+    /// `fn` cannot capture. A bare call in its output would reintroduce that capture, and this fails.
     #[test]
     fn defunc_synthesizes_no_unaliased_builtin_call() {
         for src in [

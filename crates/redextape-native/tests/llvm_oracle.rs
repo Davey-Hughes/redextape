@@ -112,6 +112,14 @@ const CASES: &[&str] = &[
     "fn s0(n){ if n == 0 { 0 } else { 1 + s1(n - 1) } } \
      fn s1(n){ if n == 0 { 0 } else { 2 + s2(n - 1) } } \
      fn s2(n){ if n == 0 { 0 } else { 4 + s0(n - 1) } } s0(4)",
+    // `==` and `!=` on lists of lists and on `Bool`s, lowered through root `$eq{n}` helpers and `if`s.
+    "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+    "[[1, 2]] == [[1, 3]]",
+    "(1 > 2) != (2 > 1)",
+    // On a tuple of a tuple and a list of `Char`s, a list of strings, and a tuple of a string and a `Char`.
+    "((1, \"2\"), ['3']) == ((1, \"2\"), ['3'])",
+    "[\"0\", \"\", \"#!\"] == [\"0\", \"\", \"#!\"]",
+    "(\"1\", '2') == (\"1\", '3')",
 ];
 
 #[test]

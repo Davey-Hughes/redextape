@@ -553,7 +553,9 @@ fn read_back_from_files(demos: &[&str]) {
 /// TEXT (not a parsed/compiled value), skipping full-line `//` comments first — several of this
 /// file's own demo comments contain literal `"` characters in prose (e.g. the bare `"tail"` this
 /// file's own comments quote), which would otherwise be mistaken for string delimiters. Not a
-/// general Rust lexer; just enough for this one array shape, used only by the sync check below.
+/// general Rust lexer; just enough for this one array shape, used only by the sync checks below. A `\`
+/// line continuation reads as Rust reads it, dropping the newline and the next line's leading
+/// whitespace, so a copy indented deeper than another holds the same string.
 fn extract_str_array(source: &str, const_name: &str) -> Vec<String> {
     let stripped: String =
         source.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
@@ -582,7 +584,12 @@ fn extract_str_array(source: &str, const_name: &str) -> Vec<String> {
             let mut lit = String::new();
             i += 1;
             while i < end && chars[i] != '"' {
-                if chars[i] == '\\' && i + 1 < end {
+                if chars[i] == '\\' && i + 1 < end && chars[i + 1] == '\n' {
+                    i += 2;
+                    while i < end && chars[i].is_whitespace() {
+                        i += 1;
+                    }
+                } else if chars[i] == '\\' && i + 1 < end {
                     lit.push(chars[i]);
                     lit.push(chars[i + 1]);
                     i += 2;
@@ -1530,6 +1537,97 @@ fn for_range_demos_stay_synced_with_every_copy() {
             extract_str_array(&copy, "FOR_RANGE_DEMOS"),
             canonical,
             "{path}'s FOR_RANGE_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// `==` and `!=` on `Bool`s, lists, `Char`s, strings and tuples, which desugar lowers through `if`s and root
+/// `$eq{n}` helpers.
+/// `redextape-native/tests/native_oracle.rs`, `redextape-clif/tests/leg.rs` and `desugar.rs`'s tests copy this
+/// list; see `equality_demos_stay_synced_with_every_copy`.
+const EQUALITY_DEMOS: &[&str] = &[
+    "true == true",
+    "(1 > 2) != (2 > 1)",
+    "[1, 2, 3] == [1, 2, 3]",
+    "[1, 2] == [1, 2, 3]",
+    "[1, 2, 3] == [1, 2]",
+    "[1, 2, 3] != [1, 5, 3]",
+    "[true, false] == [true, false]",
+    "[] == []",
+    "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+    "[[1, 2]] == [[1, 3]]",
+    "fn f(xs, ys) { tail(xs) == tail(ys) } f([1, 2], [3, 2])",
+    "let mut n = 0; let mut xs = [1, 2]; while xs != [] { xs = tail(xs); n = n + 1; } n",
+    // Shadows `head`, `tail` and `is_empty` and passes them as values, so the TM legs take the defunc
+    // path, where a kept user `fn` wins over the builtin of its name.
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(x) { false } fn ap(g, x) { g(x) } \
+     if [1, 2] == [1, 2] { if is_empty(0) { 0 } else { ap(head, ap(tail, 4)) } } else { 9 }",
+    // A comparison inside a closure that defunc lifts, so its helper is emitted ahead of the lifted
+    // lambda and its dispatcher.
+    "fn ap(g, x) { g(x) } ap(|xs| xs == [1, 2], [1, 2])",
+    // A comparison in each member of a mutually recursive pair, which desugar lowers as one
+    // `LetRecGroup`, and one in the group's body.
+    "fn ev(xs) { if xs == [] { true } else { od(tail(xs)) } } \
+     fn od(xs) { if xs == [] { false } else { ev(tail(xs)) } } ev([1, 2]) != od([1, 2])",
+    // A comparison as the value of an assignment, and one in the statement after it.
+    "let mut b = false; b = [1] == [1]; b == true",
+    // List comparisons as both operands of a `Bool` one.
+    "([1] == [1]) != ([2] == [3])",
+    // A comparison in a `then` branch and one in an `else` branch, each the branch that runs, each
+    // bound by a `let`.
+    "let a = if 1 < 2 { [1] == [1] } else { false }; let b = if 1 > 2 { true } else { [2] != [2] }; a != b",
+    // A comparison in a loop body.
+    "let mut n = 0; let mut xs = [[1], [2], [1]]; \
+     while xs != [] { n = if head(xs) == [1] { n + 1 } else { n }; xs = tail(xs); } n",
+    // A comparison in the callee of a call.
+    "(if [1] == [1] { |x| x + 1 } else { |x| x })(1)",
+    // `Char`s, strings and tuples: a tuple nested, holding a list or a string, in a list; parts that differ
+    // first, in the middle and last; two tuple types in one program; a string beside a list of `Nat`s,
+    // whose helper it shares; and a tuple compared inside a closure that defunc lifts.
+    "\"12\" == \"12\"",
+    "'1' != '2'",
+    "(1, [true]) == (1, [true])",
+    "[(1, 2)] == [(1, 3)]",
+    "((1, \"2\"), ['3']) == ((1, \"2\"), ['3'])",
+    "(1, (2, 3)) != (1, (2, 4))",
+    "[\"0\", \"\", \"#!\"] == [\"0\", \"\", \"#!\"]",
+    "(1, 2, 3) == (1, 5, 3)",
+    "(\"1\", '2') == (\"1\", '3')",
+    "(2, \"1\") == (1, \"1\")",
+    "(1, [2]) == (1, [2]) && (true, 1) != (true, 2)",
+    "if \"1\" == \"1\" { [1] == [2] } else { true }",
+    "fn swap(p) { let (a, b) = p; (b, a) } swap((1, '!')) == ('!', 1)",
+    "fn ap(g, x) { g(x) } ap(|p| p == (1, \"2\"), (1, \"2\"))",
+];
+
+#[test]
+fn three_way_oracle_on_equality() {
+    for src in EQUALITY_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-clif/tests/leg.rs` copy `EQUALITY_DEMOS`, for the reason
+/// `first_order_demos_stay_synced_across_every_copy` gives, and `desugar.rs`'s tests copy it to give each demo
+/// its answer. `git grep -l 'const EQUALITY_DEMOS' -- crates` finds every copy, and the count is asserted for the
+/// reason that test gives.
+#[test]
+fn equality_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies =
+        ["redextape-native/tests/native_oracle.rs", "redextape-clif/tests/leg.rs", "redextape-core/src/desugar.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    let canonical = extract_str_array(&own, "EQUALITY_DEMOS");
+    assert_eq!(canonical.len(), EQUALITY_DEMOS.len(), "this file's own extraction lost or gained entries");
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "EQUALITY_DEMOS"),
+            canonical,
+            "{path}'s EQUALITY_DEMOS has drifted from this file's"
         );
     }
     assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");

@@ -2,7 +2,7 @@
 //! `src[span.start..span.end]` recovers the exact source text.
 
 /// A half-open byte range `[start, end)` into the source string.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct Span {

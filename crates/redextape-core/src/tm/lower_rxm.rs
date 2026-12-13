@@ -309,6 +309,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
         "cons" | "$cons" => 2,
         "head" | "tail" | "is_empty" => 1,
         "$head" | "$tail" => 1,
+        "$is_empty" => 1,
         "$box" | "$box_get" => 1,
         "$box_set" => 2,
         "chars" | "string" | "code" | "char" => 1,
@@ -333,7 +334,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
         "cons" | "$cons" => ctx.emit(Instr::Cons(dst, regs[0], regs[1])),
         "head" | "$head" => ctx.emit(Instr::Head(dst, regs[0])),
         "tail" | "$tail" => ctx.emit(Instr::Tail(dst, regs[0])),
-        "is_empty" => ctx.emit(Instr::IsEmpty(dst, regs[0])),
+        "is_empty" | "$is_empty" => ctx.emit(Instr::IsEmpty(dst, regs[0])),
         "$box" => ctx.emit(Instr::Box(dst, regs[0])),
         "$box_get" => ctx.emit(Instr::BoxGet(dst, regs[0])),
         "$box_set" => {
@@ -904,10 +905,10 @@ mod tests {
         }
     }
 
-    /// `$cons`/`$head`/`$tail`/`$nil` are aliases for the bare builtins/value, existing so `defunc`'s
-    /// synthesized scaffolding cannot be captured by a user `fn`/value of the same name (`$` is
-    /// unforgeable in user source). An alias that behaved even slightly differently would be worse
-    /// than the capture it prevents, so pin equivalence on both a value and a fault.
+    /// `$cons`/`$head`/`$tail`/`$nil`/`$is_empty` are aliases for the bare builtins/value, existing so
+    /// `defunc`'s and `desugar`'s synthesized code cannot be captured by a user `fn`/value of the same
+    /// name (`$` is unforgeable in user source). An alias that behaved even slightly differently would
+    /// be worse than the capture it prevents, so pin a value, and a fault where the builtin has one.
     ///
     /// `$` is rejected by the lexer in an identifier, so (unlike most tests in this module) there is
     /// no source string to `parse` for the dollar side — each program is built by hand, exactly like
@@ -998,5 +999,17 @@ mod tests {
         let dollar_nil = Core::Var(g.fresh(), "$nil".into());
         let got = lower_and_run(&dollar_nil, &witness);
         assert_eq!(got, want, "`$nil` must behave exactly as `nil`");
+
+        // `is_empty(cons(7, nil))` vs `$is_empty(cons(7, nil))`.
+        let inner_args5 = vec![Core::Nat(g.fresh(), 7), Core::Var(g.fresh(), "nil".into())];
+        let inner5 = ap(&mut g, "cons", inner_args5);
+        let bare_is_empty = ap(&mut g, "is_empty", vec![inner5]);
+        let witness = crate::interp::eval(&bare_is_empty).expect("reference eval failed");
+        let want = lower_and_run(&bare_is_empty, &witness);
+        let inner_args6 = vec![Core::Nat(g.fresh(), 7), Core::Var(g.fresh(), "nil".into())];
+        let inner6 = ap(&mut g, "cons", inner_args6);
+        let dollar_is_empty = ap(&mut g, "$is_empty", vec![inner6]);
+        let got = lower_and_run(&dollar_is_empty, &witness);
+        assert_eq!(got, want, "`$is_empty(cons(7, nil))` must behave exactly as `is_empty(cons(7, nil))`");
     }
 }

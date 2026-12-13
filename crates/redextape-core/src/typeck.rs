@@ -10,13 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 #[must_use]
 pub fn typecheck(program: &Program) -> Vec<Diagnostic> {
-    let mut inf = Infer::new();
-    let mut env = TyEnv::new();
-    for (name, scheme) in type_env() {
-        env.insert(name, scheme, false);
-    }
-    inf.infer_block(&env, &program.block);
-    inf.diags
+    infer_program(program).diags
 }
 
 /// Infer the program's top-level result type (the value `run` would produce), fully resolved.
@@ -29,16 +23,54 @@ pub fn typecheck(program: &Program) -> Vec<Diagnostic> {
 /// `Severity::Error` diagnostic (the list may also carry non-error diagnostics alongside it) — the
 /// caller should report all of them, not just the first.
 pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
+    let inferred = infer_program(program);
+    if inferred.diags.iter().any(|d| d.severity == crate::diagnostic::Severity::Error) {
+        return Err(inferred.diags);
+    }
+    Ok(inferred.ty)
+}
+
+/// The operand type of every `==` and `!=` in a program, keyed by the comparison's own span (no two
+/// `Binary` nodes share one). `desugar` reads it to lower a comparison of `Bool`s, strings, lists or tuples,
+/// which the backends cannot compare as `Nat`s.
+pub type EqTypes = HashMap<Span, Ty>;
+
+/// Infer `program` and return each `==`/`!=` site's resolved operand type. An ill-typed program still
+/// gets a table: a site whose type stayed open reads `Nat`, as on a well-typed one.
+#[must_use]
+pub fn eq_types(program: &Program) -> EqTypes {
+    infer_program(program).eq_types
+}
+
+/// What one inference run over a whole program found. `typecheck`, `result_type` and `eq_types` each
+/// read one field of it, so the three cannot disagree about a program.
+struct Inferred {
+    diags: Vec<Diagnostic>,
+    ty: Ty,
+    eq_types: EqTypes,
+}
+
+fn infer_program(program: &Program) -> Inferred {
     let mut inf = Infer::new();
     let mut env = TyEnv::new();
     for (name, scheme) in type_env() {
         env.insert(name, scheme, false);
     }
     let ty = inf.infer_block(&env, &program.block);
-    if inf.diags.iter().any(|d| d.severity == crate::diagnostic::Severity::Error) {
-        return Err(inf.diags);
-    }
-    Ok(inf.resolve(&ty))
+    inf.settle_eq_sites();
+    let ty = inf.resolve(&ty);
+    Inferred { diags: inf.diags, ty, eq_types: inf.eq_types }
+}
+
+/// An `==` or `!=`: its span, its operator and its operands' type. It waits in `eq_pending` while
+/// that type still holds a variable.
+struct EqSite {
+    span: Span,
+    op: BinOp,
+    ty: Ty,
+    /// False when the operands failed to unify, which was reported already: one bad comparison gets one
+    /// error.
+    check: bool,
 }
 
 /// One `let`-scope entry.
@@ -88,12 +120,23 @@ struct Infer {
     next: u32,
     diags: Vec<Diagnostic>,
     depth: u32,
+    /// `==`/`!=` sites whose operand type is still open. A site leaves once its type is ground.
+    eq_pending: Vec<EqSite>,
+    /// `==`/`!=` sites whose operand type is ground, checked and final.
+    eq_types: EqTypes,
 }
 
 impl Infer {
     fn new() -> Self {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
-        Infer { subst: HashMap::new(), next: 1, diags: Vec::new(), depth: 0 }
+        Infer {
+            subst: HashMap::new(),
+            next: 1,
+            diags: Vec::new(),
+            depth: 0,
+            eq_pending: Vec::new(),
+            eq_types: HashMap::new(),
+        }
     }
 
     fn fresh(&mut self) -> Ty {
@@ -228,12 +271,72 @@ impl Infer {
     }
 
     /// Generalize `ty` over the variables not free in `env`.
-    fn generalize(&self, env: &TyEnv, ty: &Ty) -> Scheme {
+    ///
+    /// A variable about to be quantified that an `==`/`!=` site's operand type holds is bound to `Nat`
+    /// first, so a comparison inside a function is monomorphic: `fn same(x, y) { x == y }` is
+    /// `(Nat, Nat) -> Bool`, since a quantified operand type would leave desugar no single lowering. A
+    /// variable still free in `env` is left alone, as a later use may yet fix it (`|y| x == y` called
+    /// with a `Bool` makes `x` a `Bool`).
+    fn generalize(&mut self, env: &TyEnv, ty: &Ty) -> Scheme {
         let env_free = self.env_free_vars(env);
         let mut ty_free = Vec::new();
         self.free_vars(ty, &mut ty_free);
-        let vars: Vec<u32> = ty_free.into_iter().filter(|v| !env_free.contains(v)).collect();
+        let mut site_vars = Vec::new();
+        for site in &self.eq_pending {
+            self.free_vars(&site.ty, &mut site_vars);
+        }
+        let mut vars = Vec::new();
+        for v in ty_free.into_iter().filter(|v| !env_free.contains(v)) {
+            if site_vars.contains(&v) {
+                self.bind(v, Ty::Nat);
+            } else {
+                vars.push(v);
+            }
+        }
+        self.settle_ground_eq_sites();
         Scheme { vars, ty: self.resolve(ty) }
+    }
+
+    /// Check and record every pending `==`/`!=` site whose operand type no longer holds a variable.
+    fn settle_ground_eq_sites(&mut self) {
+        let pending = std::mem::take(&mut self.eq_pending);
+        for site in pending {
+            let mut vs = Vec::new();
+            self.free_vars(&site.ty, &mut vs);
+            if vs.is_empty() {
+                self.settle_eq_site(&site);
+            } else {
+                self.eq_pending.push(site);
+            }
+        }
+    }
+
+    /// After the program's block: every variable a site still holds becomes `Nat`, and every site is
+    /// checked and recorded.
+    fn settle_eq_sites(&mut self) {
+        let pending = std::mem::take(&mut self.eq_pending);
+        for site in &pending {
+            let mut vs = Vec::new();
+            self.free_vars(&site.ty, &mut vs);
+            for v in vs {
+                self.bind(v, Ty::Nat);
+            }
+        }
+        for site in &pending {
+            self.settle_eq_site(site);
+        }
+    }
+
+    /// Check a site whose operand type is ground, and record it. Checked only once the type is ground,
+    /// not at the comparison, since a function type can arrive after it:
+    /// `fn g(x) { let b = x == x; x(1) } 0` compares functions.
+    fn settle_eq_site(&mut self, site: &EqSite) {
+        let ty = self.resolve(&site.ty);
+        if site.check && !comparable(&ty) {
+            let op = if site.op == BinOp::Ne { "!=" } else { "==" };
+            self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", show(&ty)));
+        }
+        self.eq_types.insert(site.span, ty);
     }
 
     /// Instantiate a scheme with fresh variables for each quantified variable.
@@ -521,13 +624,28 @@ impl Infer {
                     }
                 }
             }
-            Expr::Binary { op, lhs, rhs, .. } => {
+            Expr::Binary { op, lhs, rhs, span } => {
                 let lt = self.infer_expr(env, lhs);
                 let rt = self.infer_expr(env, rhs);
-                // `&&` and `||` take and answer `Bool`; every other operator takes `Nat`.
-                let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
-                self.expect(&lt, &operand, lhs.span());
-                self.expect(&rt, &operand, rhs.span());
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    // The operands agree with each other, at any comparable type. Whether that type is
+                    // comparable is checked once it is ground (`settle_eq_site`).
+                    let before = self.diags.len();
+                    self.unify(&lt, &rt, rhs.span());
+                    let site = EqSite { span: *span, op: *op, ty: lt, check: self.diags.len() == before };
+                    let mut vs = Vec::new();
+                    self.free_vars(&site.ty, &mut vs);
+                    if vs.is_empty() {
+                        self.settle_eq_site(&site);
+                    } else {
+                        self.eq_pending.push(site);
+                    }
+                } else {
+                    // `&&` and `||` take `Bool`s; every other operator here takes `Nat`s.
+                    let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
+                    self.expect(&lt, &operand, lhs.span());
+                    self.expect(&rt, &operand, rhs.span());
+                }
                 if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
             }
             Expr::If { cond, then_blk, else_blk, .. } => {
@@ -610,6 +728,25 @@ impl BinOp {
     fn is_logical(self) -> bool {
         matches!(self, BinOp::And | BinOp::Or)
     }
+}
+
+/// Can `==` and `!=` compare values of `ty`? `Nat`, `Bool`, `Char`, `String`, a list of a comparable type
+/// and a tuple whose parts are all comparable. Every arm is written out, with no `_`, so a new type has
+/// to answer here.
+///
+/// A worklist, not recursion: nothing bounds how deep an inferred type nests.
+fn comparable(ty: &Ty) -> bool {
+    let mut work = vec![ty];
+    while let Some(ty) = work.pop() {
+        match ty {
+            // `settle_eq_sites` binds every variable left in a site, so `Var` is never met here.
+            Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
+            Ty::List(elem) => work.push(elem),
+            Ty::Tuple(parts) => work.extend(parts),
+            Ty::Fun(..) | Ty::Unit => return false,
+        }
+    }
+    true
 }
 
 fn clone_env(env: &TyEnv) -> TyEnv {
@@ -978,5 +1115,83 @@ mod tests {
         // As a list element must be: a statement-only block has no value to store.
         assert_err("(1, { let x = 1; })", "expected a value, found a statement");
         assert_err("let (a, b) = { let x = 1; }; a", "expected a value, found a statement");
+    }
+
+    #[test]
+    fn bools_and_lists_compare_with_eq_and_ne() {
+        assert_ok("true == false");
+        assert_ok("true != false");
+        assert_ok("[1, 2] == [1, 2]");
+        assert_ok("[[1], []] != [[2]]");
+        assert_ok("[] == []");
+        assert_ok("[true] == [false]");
+        // The operands must still agree with each other, and the one error is at the right operand.
+        assert_eq!(only_error("1 == true"), ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true"));
+    }
+
+    #[test]
+    fn ordering_operators_stay_nat_only() {
+        assert_err("true < false", "expected `Nat`");
+        assert_err("[1] > [2]", "expected `Nat`");
+        assert_err("true <= false", "expected `Nat`");
+        assert_err("[1] >= [2]", "expected `Nat`");
+        assert_err("'a' < 'b'", "expected `Nat`");
+        assert_err("\"a\" > \"b\"", "expected `Nat`");
+        assert_err("(1, 2) <= (1, 2)", "expected `Nat`");
+    }
+
+    #[test]
+    fn strings_chars_and_tuples_compare_with_eq_and_ne() {
+        assert_ok("\"hi\" == \"hi\"");
+        assert_ok("'a' != 'b'");
+        assert_ok("(1, [true]) == (1, [true])");
+        assert_ok("[(1, \"a\")] != [(2, \"b\")]");
+        assert_ok("((1, 'a'), [\"b\"]) == ((1, 'a'), [\"b\"])");
+    }
+
+    #[test]
+    fn a_tuple_holding_a_function_cannot_be_compared() {
+        assert_err("let f = |x| x; (1, f) == (1, f)", "cannot compare values of type `(Nat, (Nat) -> Nat)` with `==`");
+        assert_err("let f = |x| x; (f, 1) == (f, 1)", "cannot compare values of type `((Nat) -> Nat, Nat)` with `==`");
+        assert_err("let f = |x| x; [(1, f)] != [(1, f)]", "cannot compare");
+        // Past a part that compares, in a tuple inside the tuple.
+        assert_err("let f = |x| x; (1, (true, f)) == (1, (true, f))", "cannot compare");
+    }
+
+    #[test]
+    fn functions_cannot_be_compared() {
+        assert_err("let f = |x| x; f == f", "cannot compare values of type `(Nat) -> Nat` with `==`");
+        assert_err("let f = |x| x; f != f", "cannot compare values of type `(Nat) -> Nat` with `!=`");
+        assert_err("[|x| x] == [|y| y]", "cannot compare");
+    }
+
+    #[test]
+    fn a_comparison_whose_operands_disagree_reports_once() {
+        // The mismatch alone: whichever side is the function, it is not then called uncomparable too.
+        for src in ["(|x| x) == 1", "1 == (|x| x)", "[|x| x] == [1]"] {
+            let ds = diags(src);
+            assert_eq!(ds.len(), 1, "{src}: {ds:?}");
+            assert!(ds[0].message.contains("type mismatch"), "{src}: {ds:?}");
+        }
+    }
+
+    #[test]
+    fn a_function_type_that_arrives_after_the_comparison_is_refused() {
+        // `x` is still a variable at `x == x`; only `x(1)` makes it a function.
+        assert_err("fn g(x) { let b = x == x; x(1) } 0", "cannot compare");
+    }
+
+    #[test]
+    fn a_comparison_inside_a_fn_defaults_its_operands_to_nat() {
+        use crate::parser::parse;
+        let ty = super::result_type(&parse("fn same(x, y) { x == y } same").0.unwrap());
+        assert_eq!(ty, Ok(Ty::Fun(vec![Ty::Nat, Ty::Nat], Box::new(Ty::Bool))));
+    }
+
+    #[test]
+    fn a_comparison_over_a_variable_still_in_scope_is_not_defaulted() {
+        // At `let g`, the operand type is `x`'s, which `env` still holds; `g(true)` makes it `Bool`.
+        let src = "fn f(x) { let g = |y| x == y; g(true) } f(false)";
+        assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(false));
     }
 }

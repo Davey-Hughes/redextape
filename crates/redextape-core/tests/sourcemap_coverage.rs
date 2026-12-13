@@ -50,6 +50,9 @@ const BOTH_BACKENDS: &[&str] = &[
     "let s = \"ab\"; string(chars(s))",
     // A tuple, a projection and a destructuring `let`, which desugar to `$cons`, `$head` and `$tail`.
     "let t = (1, (2, 3)); let (a, b) = t.1; a + b + t.0",
+    "true != false",
+    "[[1], []] == [[1], []]",
+    "(\"1\", [(2, '3')]) == (\"1\", [(2, '3')])",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
