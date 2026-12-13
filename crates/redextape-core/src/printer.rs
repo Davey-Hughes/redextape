@@ -295,6 +295,14 @@ impl<'a> Printer<'a> {
             Expr::Var { name, .. } => self.out.push_str(name),
             Expr::Binary { .. } => self.binary_chain(e),
             Expr::List { items, span } => self.list(items, *span),
+            Expr::Tuple { items, span } => self.bracketed('(', ')', items, *span),
+            // Recursive, unlike `postfix_chain`: the parser charges each projection a level of
+            // `MAX_PARSE_DEPTH`, so a chain of them is as deep as any other nesting.
+            Expr::Project { recv, index, .. } => {
+                self.expr_prec(recv, ATOM_BP);
+                self.out.push('.');
+                self.out.push_str(&index.to_string());
+            }
             Expr::Lambda { params, body, .. } => {
                 self.out.push('|');
                 self.out.push_str(&params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
@@ -507,10 +515,10 @@ impl<'a> Printer<'a> {
     /// which then prints on the (never-flushing) inline path and resurfaces far away, at the next
     /// flush point. Each caller derives `region` from the AST span it already carries, not from the
     /// elements:
-    ///   * `Expr::List { span, .. }` — `span` already runs bracket-to-bracket; passed straight through.
-    ///   * `Expr::Call` and `Expr::Method` — the open paren's offset is NOT in the AST, so
-    ///     `postfix_chain` recovers it with `open_paren_after(prev_end)` and passes
-    ///     `open_paren .. span.end`.
+    ///   * `Expr::List` and `Expr::Tuple` — `span` already runs bracket-to-bracket; passed straight through. A tuple
+    ///     pattern recovers both parens, with `open_paren_after` and `close_paren_after`.
+    ///   * `Expr::Call` and `Expr::Method` — the open paren's offset is NOT in the AST, so `postfix_chain`
+    ///     recovers it with `open_paren_after(prev_end)` and passes `open_paren .. span.end`.
     ///
     /// A `region` starting at the callee's or receiver's end would not be harmless: the zone between
     /// one link's end and the next link's `(` is exactly where a connector comment sits, so
@@ -800,14 +808,24 @@ impl<'a> Printer<'a> {
     /// no-panic-on-user-input rule holds here as everywhere else, and `get` rather than indexing keeps
     /// it that way even if `from` is not a char boundary.
     fn open_paren_after(&self, from: usize) -> usize {
+        self.outside_comments(from, '(').unwrap_or(from)
+    }
+
+    /// The offset just past the first `)` at or after `from` that no comment holds: where a tuple pattern's region
+    /// ends, since the AST does not record its parens. Falls back to `from`, as `open_paren_after` does.
+    fn close_paren_after(&self, from: usize) -> usize {
+        self.outside_comments(from, ')').map_or(from, |at| at + 1)
+    }
+
+    /// The offset of the first `bracket` at or after `from` that no comment holds.
+    fn outside_comments(&self, from: usize, bracket: char) -> Option<usize> {
         let mut i = from;
         loop {
-            let Some(rest) = self.src.get(i..) else { return from };
-            let Some(off) = rest.find('(') else { return from };
+            let off = self.src.get(i..)?.find(bracket)?;
             let candidate = i + off;
             match self.comments.iter().find(|c| c.span.start <= candidate && candidate < c.span.end) {
                 Some(c) => i = c.span.end,
-                None => return candidate,
+                None => return Some(candidate),
             }
         }
     }
@@ -924,6 +942,19 @@ impl Printer<'_> {
             Stmt::Let { name, mutable, value, .. } => {
                 self.out.push_str(if *mutable { "let mut " } else { "let " });
                 self.out.push_str(name);
+                self.out.push_str(" = ");
+                self.expr_prec(value, 0);
+                self.out.push(';');
+            }
+            Stmt::LetTuple { names, value, span } => {
+                // The names break as a tuple's parts do, so they go through `bracketed` as the variables they
+                // bind. Neither paren is in the AST: the region runs from the first `(` after `let` to past the
+                // first `)` after the last name.
+                let parts: Vec<Expr> = names.iter().map(|p| Expr::Var { name: p.name.clone(), span: p.span }).collect();
+                let open = self.open_paren_after(span.start);
+                let close = names.last().map_or(open, |p| self.close_paren_after(p.span.end));
+                self.out.push_str("let ");
+                self.bracketed('(', ')', &parts, Span::new(open, close));
                 self.out.push_str(" = ");
                 self.expr_prec(value, 0);
                 self.out.push(';');
@@ -1189,6 +1220,56 @@ mod tests {
         assert_eq!(p("xs.map(|x| x + 1)"), "xs.map(|x| x + 1)");
         assert_eq!(p("|x, y| x + y"), "|x, y| x + y");
         assert_eq!(p("|| 1"), "|| 1");
+    }
+
+    #[test]
+    fn prints_tuples_projections_and_tuple_lets() {
+        assert_eq!(p("( 1 ,true )"), "(1, true)");
+        assert_eq!(p("(1, 2,)"), "(1, 2)");
+        assert_eq!(p("((1, 2), [(3, 4)])"), "((1, 2), [(3, 4)])");
+        assert_eq!(p("t . 0 . 1"), "t.0.1");
+        assert_eq!(p("(1, 2).1"), "(1, 2).1");
+        assert_eq!(p("f(x).0"), "f(x).0");
+        assert_eq!(p("t.1.map(f)"), "t.1.map(f)");
+        // The receiver is printed as an atom, so the parentheses an operator needs come back.
+        assert_eq!(p("(a + b).0"), "(a + b).0");
+        assert_eq!(p("(|x| x).0"), "(|x| x).0");
+        assert_eq!(f("let(a,b)=t;a"), "let (a, b) = t;\na\n");
+    }
+
+    #[test]
+    fn a_wide_tuple_breaks_one_part_per_line_and_reformats_unchanged() {
+        let wide = "a_rather_long_name";
+        let src = format!("({})", std::iter::repeat_n(wide, 8).collect::<Vec<_>>().join(", "));
+        assert!(src.len() > MAX_WIDTH);
+        let out = f(&src);
+        assert!(out.starts_with("(\n") && out.ends_with(",\n)\n"), "{out:?}");
+        assert!(out.lines().all(|l| l.len() <= MAX_WIDTH), "{out:?}");
+        assert_eq!(f(&out), out, "the broken form is a fixed point");
+    }
+
+    /// A tuple pattern too wide for one line breaks as a tuple does, and a comment inside it stays on its name's row.
+    #[test]
+    fn a_wide_tuple_pattern_breaks_like_a_tuple_and_reformats_unchanged() {
+        let names = [
+            "a_rather_long_first_name",
+            "another_rather_long_name",
+            "a_third_rather_long_name",
+            "and_a_fourth_rather_long_name",
+            "a_fifth_name",
+        ];
+        let src = format!("let ({}) = (1, 2, 3, 4);\n{}", names.join(", "), names[0]);
+        assert!(format!("let ({})", names.join(", ")).len() > MAX_WIDTH, "the premise: the pattern alone does not fit");
+        let out = f(&src);
+        assert!(out.starts_with("let (\n") && out.contains(",\n) = (1, 2, 3, 4);\n"), "{out:?}");
+        assert!(out.lines().all(|l| l.len() <= MAX_WIDTH), "{out:?}");
+        assert_eq!(f(&out), out, "the broken form is a fixed point");
+        let commented = f("let (a, // the first\n b) = t;\na");
+        assert_eq!(commented, "let (\n    a, // the first\n    b,\n) = t;\na\n");
+        assert_eq!(f(&commented), commented);
+        let last = f("let (a, b // the last\n) = t;\na");
+        assert_eq!(last, "let (\n    a,\n    b, // the last\n) = t;\na\n");
+        assert_eq!(f(&last), last);
     }
 
     #[test]

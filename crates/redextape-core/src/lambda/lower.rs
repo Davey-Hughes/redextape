@@ -290,6 +290,8 @@ fn too_deep_node(core: &Core) -> Option<NodeId> {
 }
 
 /// Resolve a name to a de Bruijn index (innermost binding), or fall back to a prelude encoder.
+// The aliases keep arms of their own, apart from the names they alias, so the set of aliases reads as one list.
+#[allow(clippy::match_same_arms)]
 fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
     if let Some(pos) = scope.iter().rposition(|n| n == name) {
         // `scope` grows by one entry per enclosing `Core::Lambda`/store binder, so its length is
@@ -305,6 +307,12 @@ fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
         "tail" => Some(encode::tail()),
         "is_empty" => Some(encode::is_empty()),
         "chars" | "string" | "code" | "char" => Some(encode::identity()),
+        // The uncapturable aliases desugar-minted code calls (`desugar.rs`'s module doc) reach the encoders
+        // of the names they alias. Never in `scope`: `$` names no binding.
+        "$cons" => Some(encode::cons()),
+        "$head" => Some(encode::head()),
+        "$tail" => Some(encode::tail()),
+        "$nil" => Some(encode::nil()),
         _ => None,
     }
 }

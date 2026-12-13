@@ -26,7 +26,7 @@ use crate::span::Span;
 use crate::tm::machine::{Machine, Move, StateId, Symbol};
 use crate::tm::rxm::{Program, print_instr, reg_str};
 use crate::trace::{LambdaCursor, RxmCursor, RxmStatus, TmCursor, WordTag};
-use crate::ty::Ty;
+use crate::ty::{Ty, TyIds};
 
 pub mod tree;
 
@@ -827,27 +827,51 @@ pub fn reached(root: u64, cells: &[(u64, u64)], tags: &[(WordTag, WordTag)]) -> 
 /// The slots of the cells `root` reaches in `cells` when typed by `ty`: same traversal as [`reached`],
 /// using the static `Ty` spine instead of per-word tags so untagged machine words work. An explicit
 /// worklist, since a list can be as long as the heap cap.
+///
+/// A tuple is the cons list of its parts, so its cells are walked as a list's are, but cell `k` of it
+/// holds part `k`: each entry carries the position along with the type, and a head is followed only
+/// where ITS part is a list or a tuple. A cell is walked once per `(type, position)` it is reached at,
+/// since one cell may be a `List<Nat>` from one place and a `List<List<Nat>>` from another, and a type is
+/// named by its structure (`TyIds`), so a list held in two equal parts is walked once.
 #[must_use]
 pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize> {
+    walk_by_ty(root, ty, cells).0
+}
+
+/// `reached_by_ty`'s walk, and the count of `(cell, type, position)` states it walked, which is its cost.
+fn walk_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
     let mut out = BTreeSet::new();
-    let mut todo = vec![(root, ty)];
-    while let Some((word, cur_ty)) = todo.pop() {
-        let Some(elem) = crate::ty::list_elem(cur_ty) else { continue };
+    let mut seen = BTreeSet::new();
+    let mut ids = TyIds::default();
+    let mut todo = vec![(root, ty, 0usize)];
+    while let Some((word, cur_ty, pos)) = todo.pop() {
+        let head_ty = match cur_ty {
+            Ty::List(elem) => elem.as_ref(),
+            Ty::String => &Ty::Char,
+            Ty::Tuple(parts) => match parts.get(pos) {
+                Some(part) => part,
+                None => continue,
+            },
+            _ => continue,
+        };
         let Some(i) = slot(word, cells.len()) else { continue };
-        if !out.insert(i) {
+        if !seen.insert((i, ids.id(cur_ty), pos)) {
             continue;
         }
+        out.insert(i);
         let (head, tail) = cells[i];
-        todo.push((tail, cur_ty));
-        if crate::ty::list_elem(elem).is_some() {
-            todo.push((head, elem));
+        let next = if matches!(cur_ty, Ty::Tuple(_)) { pos + 1 } else { 0 };
+        todo.push((tail, cur_ty, next));
+        if matches!(head_ty, Ty::List(_) | Ty::String | Ty::Tuple(_)) {
+            todo.push((head, head_ty, 0));
         }
     }
-    out
+    let walked = seen.len();
+    (out, walked)
 }
 
 /// Whether a result of type `ty` may light the heap cells it reaches: a type that holds a function nowhere, bare or as
-/// a list's element at any depth. A function reads as one `<fn>`, which names no cell, while the walk from it reaches
+/// a list's element or a tuple's part at any depth. A function reads as one `<fn>`, which names no cell, while the walk from it reaches
 /// its closure's cell, its environment's and every list the environment holds (`ResultCells`): lit, they would point at
 /// what the readout does not show. So such a result's word is marked and no cell of it lit, a list of functions' spine
 /// included. The rxm, TM, clif and asm legs each ask it before they carry a result's cells.
@@ -856,6 +880,7 @@ pub fn cells_light(ty: &Ty) -> bool {
     match ty {
         Ty::Fun(..) => false,
         Ty::List(elem) => cells_light(elem),
+        Ty::Tuple(parts) => parts.iter().all(cells_light),
         Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => true,
     }
 }
@@ -1270,18 +1295,68 @@ mod tests {
         assert!(reached_by_ty(1, &Ty::Char, &cells).is_empty());
     }
 
-    /// `cells_light` refuses a type that holds a function anywhere: bare, a list's element at any depth, or one that
-    /// returns a list; every type without one lights its cells.
+    /// A tuple's cells are its spine, and a head is followed only where its part is a list: under
+    /// `(Nat, List<Nat>)`, part 0's word is not a pointer even when it looks like one.
+    #[test]
+    fn reached_by_ty_follows_a_tuple_part_only_where_it_is_a_list() {
+        use crate::ty::Ty;
+        // Garbage cell 1 = (77, 0). List [5]: cell 2 = (5, 0). The tuple (1, [5]): cell 3 = (1, 4), cell 4 = (2, 0).
+        let cells = vec![(77, 0), (5, 0), (1, 4), (2, 0)];
+        let pair = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))]);
+        assert_eq!(reached_by_ty(3, &pair, &cells), [1, 2, 3].into_iter().collect());
+        let flat = Ty::Tuple(vec![Ty::Nat, Ty::Nat]);
+        assert_eq!(reached_by_ty(3, &flat, &cells), [2, 3].into_iter().collect());
+        // Past the last part nothing is followed, so a longer spine than the type stops there.
+        let long = vec![(1, 2), (2, 3), (3, 0)];
+        assert_eq!(reached_by_ty(1, &flat, &long), [0, 1].into_iter().collect());
+    }
+
+    /// A cell reached at two types is walked at each. Both parts of the tuple are cell 2, whose head is a `Nat` to a
+    /// `List<Nat>` and the list `[5]` (cell 1) to a `List<List<Nat>>`: a walk keyed on the cell alone lets whichever
+    /// reading comes first hide the other, and cell 1 goes dark in one of the two orders.
+    #[test]
+    fn reached_by_ty_walks_a_shared_cell_at_each_type_it_is_reached_at() {
+        // List [5]: cell 1 = (5, 0). Shared cell 2 = (1, 0). The tuple: cell 3 = (2, 0), cell 4 = (2, 3).
+        let cells = vec![(5, 0), (1, 0), (2, 0), (2, 3)];
+        for ty in ["(List<Nat>, List<List<Nat>>)", "(List<List<Nat>>, List<Nat>)"] {
+            let ty = crate::ty::parse_ty(ty).unwrap();
+            assert_eq!(reached_by_ty(4, &ty, &cells), [0, 1, 2, 3].into_iter().collect(), "{ty:?}");
+        }
+    }
+
+    /// A list held by two equal parts is walked once, the tuple's two cells and the list's three: the walk names
+    /// `(List<Nat>, List<Nat>)`'s two part nodes as one type. Named by node, the list is walked once per part.
+    #[test]
+    fn reached_by_ty_walks_a_list_held_by_equal_parts_once() {
+        // List [1, 2, 3]: cell 1 = (3, 0), cell 2 = (2, 1), cell 3 = (1, 2). The tuple: cell 4 = (3, 0), cell 5 = (3, 4).
+        let cells = vec![(3, 0), (2, 1), (1, 2), (3, 0), (3, 4)];
+        let ty = crate::ty::parse_ty("(List<Nat>, List<Nat>)").unwrap();
+        let (reached, walked) = walk_by_ty(5, &ty, &cells);
+        assert_eq!(reached, (0..5).collect());
+        assert_eq!(walked, cells.len(), "one walk per cell");
+    }
+
+    /// `cells_light` refuses a type that holds a function anywhere: bare, a list's element or a tuple's part at any
+    /// depth, or one that returns a list; every type without one lights its cells.
     #[test]
     fn cells_light_refuses_a_type_that_holds_a_function_anywhere() {
         use crate::ty::Ty;
         let list = |t| Ty::List(Box::new(t));
         let fun = || Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
-        let holding = [fun(), list(fun()), list(list(fun())), Ty::Fun(vec![], Box::new(list(Ty::Nat)))];
+        let pair = |a, b| Ty::Tuple(vec![a, b]);
+        let holding = [
+            fun(),
+            list(fun()),
+            list(list(fun())),
+            Ty::Fun(vec![], Box::new(list(Ty::Nat))),
+            pair(Ty::Nat, fun()),
+            list(pair(Ty::Bool, list(fun()))),
+        ];
         for ty in holding {
             assert!(!cells_light(&ty), "{ty:?}");
         }
-        for ty in [Ty::Nat, Ty::Bool, Ty::Unit, Ty::Var(0), list(Ty::Nat), list(list(Ty::Bool)), list(Ty::Var(0))] {
+        let lit = [Ty::Nat, Ty::Bool, Ty::Unit, Ty::Var(0), list(Ty::Nat), list(list(Ty::Bool)), list(Ty::Var(0))];
+        for ty in lit.into_iter().chain([pair(Ty::Nat, list(Ty::Nat)), list(pair(Ty::Bool, Ty::Unit))]) {
             assert!(cells_light(&ty), "{ty:?}");
         }
     }

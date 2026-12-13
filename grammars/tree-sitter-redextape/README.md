@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | seventeen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | twenty hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%`, strings and characters — compared span for span |
+| `tree-sitter test` | twenty tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | twenty-one hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%`, strings and characters, tuples — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,12 +405,13 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 208 lines. Statements: `let` (with `mut`), `fn`, `while`, `for` over a range,
-assignment, expression statements, and blocks. Expressions: binary operators (`||`, `&&`, comparisons,
-`+`, `-`, `*`) with the front end's precedence, prefix `!`, calls, method calls (UFCS chains),
-`if`/`else` and `else if` chains, closures (`|x| …` and `|| …`), list literals, parenthesized
-expressions, identifiers, numbers, booleans, and string and character literals, each one token with its
-escapes inside it. `//` line comments are `extras`, so they may appear anywhere.
+`grammar.js` is 240 lines. Statements: `let` (with `mut`, or a tuple pattern of two or more names), `fn`,
+`while`, `for` over a range, assignment, expression statements, and blocks. Expressions: binary operators
+(`||`, `&&`, comparisons, `+`, `-`, `*`) with the front end's precedence, prefix `!`, calls, method calls
+(UFCS chains), `if`/`else` and `else if` chains, closures (`|x| …` and `|| …`), list literals, tuples of
+two or more parts, `.0` projections on a number token, parenthesized expressions, identifiers, numbers,
+booleans, and string and character literals, each one token with its escapes inside it. `//` line
+comments are `extras`, so they may appear anywhere.
 
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with
@@ -431,7 +432,8 @@ it. `mini::CORPUS` and `test/corpus/expressions.txt` pin it.
 **Four field names are load-bearing for `queries/highlights.scm`**, so renaming one means editing both
 files and rerunning the differential: `call_expression` `function:`, `method_call` `method:`,
 `function_definition` `name:`, `parameters` `parameter:`. The grammar defines more fields than that —
-`let_statement` `name:`/`value:`, `function_definition` `body:`, `assignment` `target:`/`value:`,
-`while_statement` `condition:`/`body:`, `if_expression` `condition:`/`consequence:`/`alternative:`,
-`method_call` `receiver:`, `closure` `body:` — and no query reads them today. They exist for a
-consumer that walks the tree rather than colours it, which is not one this repository ships.
+`let_statement` `name:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition` `body:`,
+`assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `if_expression`
+`condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
+`value:`/`field:`, `closure` `body:` — and no query reads them today. They exist for a consumer that
+walks the tree rather than colours it, which is not one this repository ships.

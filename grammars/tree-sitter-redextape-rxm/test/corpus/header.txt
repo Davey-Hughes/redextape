@@ -187,3 +187,32 @@ result (String) -> List<Char>
       result: (list_type
         element: (primitive_type))))
   (nullary_instruction))
+
+================================================================================
+tuple types, as a part, a parameter and a result
+================================================================================
+
+result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit), (Nat) -> Nat)
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (tuple_type
+      part: (list_type
+        element: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type)))
+      part: (function_type
+        parameter: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type))
+        result: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type)))
+      part: (function_type
+        parameter: (primitive_type)
+        result: (primitive_type))))
+  (nullary_instruction))

@@ -161,10 +161,11 @@ fn every_lambda_query_pattern_fires_over_the_corpus() {
 /// binders, nesting and application, lowered to λ and printed, then checked against the grammar.
 ///
 /// Not every corpus program lowers, and that is expected, not a failure: `printed_term` returns `None`
-/// for those and this loop filters them out rather than asserting. The measured rate is 12 of
-/// `mini::CORPUS`'s 13 entries: only `"ufcs chain"` fails to lower. The `printed >= 12` floor holds the
-/// suite to that measured rate, so a regression that dropped even one more entry — never mind a collapse
-/// toward zero — fails loudly instead of this test passing on a shrunken comparison.
+/// for those and this loop filters them out rather than asserting. The measured rate is 18 of
+/// `mini::CORPUS`'s 21 entries: `"ufcs chain"` and the two string entries do not lower. The
+/// `printed >= 18` floor holds the suite to that measured rate, so a regression that dropped even one
+/// more entry — never mind a collapse toward zero — fails loudly instead of this test passing on a
+/// shrunken comparison.
 #[test]
 fn the_lambda_grammar_agrees_with_the_printer_on_every_corpus_program() {
     let total = redextape_grammar_check::mini::CORPUS.len();
@@ -181,9 +182,9 @@ fn the_lambda_grammar_agrees_with_the_printer_on_every_corpus_program() {
     // shows anyone — the floor below is what actually catches a regression.
     eprintln!("lambda corpus leg: {printed}/{total} mini::CORPUS programs lowered to λ");
     assert!(
-        printed >= 12,
-        "only {printed}/{total} corpus programs lowered (expected 12 of 13 — \"ufcs chain\" is the \
-         one known exception); the corpus is not exercising λ"
+        printed >= 18,
+        "only {printed}/{total} corpus programs lowered (expected 18 of 21 — \"ufcs chain\" and the two \
+         string entries are the known exceptions); the corpus is not exercising λ"
     );
 }
 

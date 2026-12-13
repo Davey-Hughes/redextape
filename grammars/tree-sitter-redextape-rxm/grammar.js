@@ -98,6 +98,11 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
+  // A function's parameter list and a tuple share `(T, T` and part only at what follows the `)`: `->`
+  // makes a function, anything else a tuple. That is past LR(1)'s one token of lookahead, so the two are
+  // declared a conflict and parsed both ways until the `)` settles it, as `parse_ty` does by peeking.
+  conflicts: $ => [[$.function_type, $.tuple_type]],
+
   rules: {
     source_file: $ => repeat($._line),
 
@@ -112,17 +117,25 @@ module.exports = grammar({
     // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
     // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
-    _type: $ => choice($.primitive_type, $.list_type, $.function_type),
+    _type: $ => choice($.primitive_type, $.list_type, $.function_type, $.tuple_type),
     primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
-    // A `(` always opens a parameter list, as in `parse_ty`, so `(Nat) -> (Nat) -> Nat` has one parse: a
-    // function whose result is a function.
+    // A `(` opens a function's parameters when `->` follows its `)`, else a tuple, as in `parse_ty`; it
+    // never groups, so `(Nat) -> (Nat) -> Nat` has one parse: a function whose result is a function.
     function_type: $ => seq(
       '(',
       optional(seq(field('parameter', $._type), repeat(seq(',', field('parameter', $._type))))),
       ')',
       '->',
       field('result', $._type),
+    ),
+    // Two or more parts and no `->` after them, as `parse_ty` reads a parenthesised list. No trailing
+    // comma: `show` writes none and `parse_ty` refuses one.
+    tuple_type: $ => seq(
+      '(',
+      field('part', $._type),
+      repeat1(seq(',', field('part', $._type))),
+      ')',
     ),
 
     label: $ => seq(field('name', $._label_name), ':'),

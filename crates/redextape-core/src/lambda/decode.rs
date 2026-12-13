@@ -80,6 +80,7 @@ fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
         Ty::Unit => Some(Value::Unit),
         Ty::List(elem) => decode_list_ty(nf, elem, fns),
         Ty::String => decode_list_ty(nf, &Ty::Char, fns),
+        Ty::Tuple(parts) => decode_tuple_ty(nf, parts, fns),
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
         // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
@@ -101,29 +102,51 @@ fn decode_function(nf: &LambdaTerm) -> Option<Value> {
 /// needed on top (`tm::decode_tape_ty` needs one because the TM heap is a GRAPH whose cells address each
 /// other; a λ normal form is a finite tree already in memory, so every walk terminates by construction).
 fn decode_list_ty(nf: &LambdaTerm, elem: &Ty, fns: Functions) -> Option<Value> {
-    let mut heads: Vec<Value> = Vec::new();
+    let heads = scott_spine(nf)?.into_iter().map(|h| decode_ty(h, elem, fns)).collect::<Option<Vec<_>>>()?;
+    Some(cons_list(heads))
+}
+
+/// A tuple under its parts' types: the Scott list of its parts, EXACTLY `parts.len()` cells and then
+/// nil, part `i` decoded at `parts[i]`. A spine of any other length is refused, not truncated or
+/// padded, since it is not a value of the type.
+fn decode_tuple_ty(nf: &LambdaTerm, parts: &[Ty], fns: Functions) -> Option<Value> {
+    let heads = scott_spine(nf)?;
+    if heads.len() != parts.len() {
+        return None;
+    }
+    let values = heads.into_iter().zip(parts).map(|(h, ty)| decode_ty(h, ty, fns)).collect::<Option<Vec<_>>>()?;
+    Some(cons_list(values))
+}
+
+/// The head terms of a Scott list, in order, or `None` where the spine is not one. Iterative.
+fn scott_spine(nf: &LambdaTerm) -> Option<Vec<&LambdaTerm>> {
+    let mut heads = Vec::new();
     let mut cur = nf;
     loop {
         let Node::Abs(_, outer) = cur.node() else { return None };
         let Node::Abs(_, body) = outer.node() else { return None };
         match body.node() {
-            Node::Var(1) => break, // nil
+            Node::Var(1) => return Some(heads), // nil
             Node::App(ca, t_term, _) => {
                 let Node::App(c, h_term, _) = ca.node() else { return None };
                 if !matches!(c.node(), Node::Var(0)) {
                     return None;
                 }
-                heads.push(decode_ty(h_term, elem, fns)?);
+                heads.push(h_term);
                 cur = t_term;
             }
             _ => return None,
         }
     }
+}
+
+/// `Value::Cons` cells holding `items` in order, ending in `Value::Nil`.
+fn cons_list(items: Vec<Value>) -> Value {
     let mut acc = Value::Nil;
-    for h in heads.into_iter().rev() {
+    for h in items.into_iter().rev() {
         acc = Value::Cons(Rc::new(h), Rc::new(acc));
     }
-    Some(acc)
+    acc
 }
 
 /// Church numeral `\f.\x. f (f … x)` -> the count of `f`-applications. `f` is index 1, `x` is 0.

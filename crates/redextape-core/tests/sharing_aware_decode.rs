@@ -128,18 +128,18 @@ fn a_cyclic_heap_is_still_a_mismatch() {
 }
 
 /// A cycle that never reaches a populated memo entry is still caught by the ordinary step bound:
-/// decoding the outer list's first element populates `memo[(1,1)]` and `memo[(2,1)]`, and the second
+/// decoding the outer list's first element memoizes pointers 1 and 2 at `List<Nat>`, and the second
 /// element then cycles (`3 -> 4 -> 3 -> ...`) without ever visiting pointer 1 or 2. This shows a
 /// populated memo does not spuriously short-circuit an unrelated cycle elsewhere in the heap.
 ///
 /// A cycle running INTO a memoized pointer, racing the memo-hit check against the step bound,
 /// cannot happen with any fixture: a pointer enters the memo only after a decode proves its
-/// tail-chain reaches nil, a property of the raw pointer graph that holds at every depth, so a
-/// pointer that sits on a non-terminating cycle can never be memoized at any depth. That scenario
+/// tail-chain reaches nil, a property of the raw pointer graph that holds at every type, so a
+/// pointer that sits on a non-terminating cycle can never be memoized at any type. That scenario
 /// is unsatisfiable.
 ///
-/// Consequently this test does not exercise PASS 1's `|| memo.contains_key(&(w, depth))` exit at all
-/// — removing that disjunct would not change the outcome here — so it must not be cited as coverage
+/// Consequently this test does not exercise PASS 1's exit at a memo hit at all
+/// — removing that exit would not change the outcome here — so it must not be cited as coverage
 /// for it. That coverage belongs to `a_spine_that_converges_on_a_memoized_pointer_still_decodes`,
 /// which converges on a real memo hit and exercises both PASS 1's short-circuit and PASS 2's fast
 /// path.

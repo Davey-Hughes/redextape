@@ -45,30 +45,27 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("$box".into(), Value::Builtin(Builtin::Box)),
         ("$box_get".into(), Value::Builtin(Builtin::BoxGet)),
         ("$box_set".into(), Value::Builtin(Builtin::BoxSet)),
-        // `defunc` synthesizes closure scaffolding (`$applyN`'s tag test, the `cons(tag, env)`
-        // representation, and the empty-list terminator that closes a closed closure's env / a
-        // captured-value env list / a dispatcher's fault sentinel) and must not have those
-        // references captured by a user `fn`/value of the same name. `$` is unforgeable in user
-        // source, so these FOUR aliases are uncapturable: `$cons`/`$head`/`$tail`/`$nil` are the ONLY
-        // synthesized names that alias one a user program can otherwise bind
-        // (`cons`/`head`/`tail`/`nil`, all four in `BUILTIN_NAMES` above); every OTHER synthesized
-        // name — `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$for{n}`/`$end{n}`
-        // — is already `$`-prefixed at its one and only spelling, so it has no bare form to shadow. Same
-        // `Value`/`Builtin` variant as the bare name — identical behaviour, including faults (`$nil`
-        // is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function), for
-        // `lower_rxm`/`run_rxm` evaluating an already-lowered call — see `lower_rxm.rs`'s
-        // `dollar_aliases_match_their_bare_builtins`, which pins both a value and a fault pair per
-        // alias. One hop upstream this is not quite true: `lower_program`'s retry through `defunc`
-        // treats a bare `$cons`/`$head`/`$tail`/`$nil` as UNBOUND (deliberately absent
-        // from `defunc::BUILTIN_FNS`), so a *wrong-arity* alias call reports `call of unbound `$cons``
-        // there instead of `arity mismatch calling `$cons`` — same fault CLASS, different text.
-        // Unreachable from user source (the lexer rejects `$`) and from `defunc`'s own output (which
-        // only ever calls these at their correct arity), so this is a documented asymmetry, not a live
-        // behavioural gap. Runtime env ONLY, by convention rather than anything that enforces it: like
-        // `$box*`, these are not added to the typecheck env or to `BUILTIN_NAMES` above, but neither
-        // omission is load-bearing — nothing in this workspace reads `BUILTIN_NAMES`, and `typeck` only
-        // ever sees a user AST, which the lexer already guarantees is `$`-free. So this is a discipline
-        // for readers of this file, not a mechanism anything depends on.
+        // Uncapturable aliases of the four list names, which a user program can otherwise bind
+        // (`cons`/`head`/`tail`/`nil`, all four in `BUILTIN_NAMES` above). Two passes synthesize calls
+        // to them and must not have those captured by a user `fn`/value of the same name: `desugar`
+        // builds every tuple from `$cons`/`$nil` and every projection and tuple pattern from
+        // `$head`/`$tail`, and `defunc` builds its closure scaffolding (`$applyN`'s tag test, the
+        // `cons(tag, env)` representation, and the empty-list terminator that closes a closed
+        // closure's env / a captured-value env list / a dispatcher's fault sentinel) from all four.
+        // `$` is unforgeable in user source, so a user `fn head` cannot capture a projection; every
+        // OTHER synthesized name — `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/
+        // `$box_set`/`$tuple`/`$for{n}`/`$end{n}` — is `$`-prefixed at its one and only spelling, so it has
+        // no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
+        // including faults (`$nil` is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a
+        // function) — see `lower_rxm.rs`'s `dollar_aliases_match_their_bare_builtins`, which pins both a
+        // value and a fault pair per alias. Every backend takes them: `lower_rxm` dispatches on them,
+        // `lambda::lower`'s `resolve` gives each its bare name's encoder, and `defunc` keeps the three
+        // functions as direct calls (`BUILTIN_FNS`) and `$nil` as the empty list
+        // (`dollar_aliases_stay_direct_calls`). Runtime env ONLY, by convention rather than anything
+        // that enforces it: like `$box*`, these are not added to the typecheck env or to
+        // `BUILTIN_NAMES` above, but neither omission is load-bearing — nothing in this workspace reads
+        // `BUILTIN_NAMES`, and `typeck` only ever sees a user AST, which the lexer already guarantees
+        // is `$`-free, and types tuples structurally.
         ("$cons".into(), Value::Builtin(Builtin::Cons)),
         ("$head".into(), Value::Builtin(Builtin::Head)),
         ("$tail".into(), Value::Builtin(Builtin::Tail)),

@@ -13,7 +13,7 @@ use crate::tm::encoding::Encoding;
 use crate::tm::machine::BLANK;
 use crate::tm::rxm::{DecodeFailure, MAX_DECODE_NODES, decode_word_ty};
 use crate::tm::sim::Tape;
-use crate::ty::Ty;
+use crate::ty::{Ty, TyIds};
 use crate::value::{Functions, Value};
 
 /// The half of decoding that does not depend on WHAT is being decoded: the result word out of REG
@@ -26,33 +26,21 @@ fn read_result(tapes: &[Tape], enc: &dyn Encoding) -> Option<(u64, Vec<(u64, u64
     Some((word, heap))
 }
 
-/// The HEAP cells a list result reaches, as `from..to` runs of the HEAP tape's `Tape::snapshot` indices,
-/// ascending, adjacent cells merged into one run: the list results design lights them. `ty` says which
-/// heads are lists, as it does for `decode_tape_ty`: a cell's tail is followed always, its head only under a
-/// list of lists or of strings. Empty for a result that is not a list, for `nil`, and for unreadable tapes.
+/// The HEAP cells a list, string or tuple result reaches, as `from..to` runs of the HEAP tape's `Tape::snapshot`
+/// indices, ascending, adjacent cells merged: the list results design lights them. `ty` says which heads
+/// are lists, as for `decode_tape_ty`: a tail is followed always, a head only where its element or tuple
+/// part is a list, a string or a tuple. Empty for any other result, for `nil`, and for unreadable tapes.
 ///
 /// Cell `k` starts at the HEAP's `k`th `@`, as both encodings' `parse_heap_cells` read it, and ends at the
-/// next `@` or blank. A set of the cells visited, so a cyclic heap from a file ends the walk.
+/// next `@` or blank.
 #[must_use]
 pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usize, usize)> {
-    let (Some(_), Some((word, conses)), Some(tape)) =
-        (crate::ty::list_elem(ty), read_result(tapes, enc), tapes.get(HEAP))
+    let (Ty::List(_) | Ty::String | Ty::Tuple(_), Some((word, conses)), Some(tape)) =
+        (ty, read_result(tapes, enc), tapes.get(HEAP))
     else {
         return Vec::new();
     };
-    let mut reached = BTreeSet::new();
-    let mut todo = vec![(word, ty)];
-    while let Some((w, ty)) = todo.pop() {
-        let (Some(elem), Some(i)) = (crate::ty::list_elem(ty), w.checked_sub(1).and_then(|i| usize::try_from(i).ok()))
-        else {
-            continue;
-        };
-        let Some(&(head, tail)) = conses.get(i) else { continue };
-        if reached.insert(i) {
-            todo.push((tail, ty));
-            todo.push((head, elem));
-        }
-    }
+    let (reached, _) = reached_cells(word, ty, &conses);
     let cells = tape.snapshot().0;
     let starts: Vec<usize> = cells.iter().enumerate().filter(|&(_, &c)| c == AT).map(|(at, _)| at).collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -64,6 +52,36 @@ pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usi
         }
     }
     runs
+}
+
+/// The indices into `conses` of the cells `word` reaches at `ty`, and the count of `(cell, type, position)`
+/// states the walk visited, which is its cost. Visited states are kept, so a cyclic heap ends the walk, and a
+/// type is named by its structure (`TyIds`), so a list held in two equal tuple parts is walked once.
+fn reached_cells(word: u64, ty: &Ty, conses: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
+    let mut reached = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut ids = TyIds::default();
+    let mut todo = vec![(word, ty, 0usize)];
+    while let Some((w, ty, pos)) = todo.pop() {
+        let head_ty = match ty {
+            Ty::List(elem) => elem.as_ref(),
+            Ty::String => &Ty::Char,
+            Ty::Tuple(parts) => match parts.get(pos) {
+                Some(part) => part,
+                None => continue,
+            },
+            _ => continue,
+        };
+        let Some(i) = w.checked_sub(1).and_then(|i| usize::try_from(i).ok()) else { continue };
+        let Some(&(head, tail)) = conses.get(i) else { continue };
+        if seen.insert((i, ids.id(ty), pos)) {
+            reached.insert(i);
+            todo.push((tail, ty, if matches!(ty, Ty::Tuple(_)) { pos + 1 } else { 0 }));
+            todo.push((head, head_ty, 0));
+        }
+    }
+    let walked = seen.len();
+    (reached, walked)
 }
 
 /// Decode the machine's final `tapes` to a `Value`, guided by `expected`'s SHAPE (never its contents),
@@ -477,5 +495,83 @@ mod tests {
         let heap = Unary::default().parse_heap_cells(&nil[HEAP].snapshot().0);
         assert_eq!(heap, [(1, 0)], "the premise: the heap holds a cell");
         assert!(result_heap_runs(&nil, &flat, &Unary::default()).is_empty());
+    }
+
+    /// A tuple's cells light as a list's do, and its part's list too, but a part that is a `Nat` is
+    /// not followed even where it looks like a pointer: `(1, [1])` with cell 1 garbage lights cells 2..4.
+    #[test]
+    fn result_heap_runs_find_a_tuples_cells() {
+        use crate::tm::encoding::Binary;
+        use crate::ty::Ty;
+        let (r0, r1, r2, r3) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Loc(3));
+        let prog = Program {
+            code: vec![
+                Instr::Nil(r0),
+                Instr::Li(r1, 9),
+                Instr::Cons(r3, r1, r0), // cell 1, garbage
+                Instr::Li(r1, 1),
+                Instr::Cons(r2, r1, r0),      // cell 2: [1]
+                Instr::Cons(r3, r2, r0),      // cell 3: part 1, pointing at [1]
+                Instr::Cons(Reg::Rr, r1, r3), // cell 4: part 0, the Nat 1
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        let pair = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))]);
+        let flat = Ty::Tuple(vec![Ty::Nat, Ty::Nat]);
+        for enc in [Box::new(Unary::default()) as Box<dyn Encoding>, Box::new(Binary::default())] {
+            let mut init = vec![Vec::new(); TAPES];
+            init[REG] = enc.init_reg(SlotMap::of(&prog).n_slots());
+            init[WORK] = enc.init_work();
+            let tapes = simulate_final(&lower_tm(&prog, &*enc), &init, CAPS).0;
+            let heap = tapes[HEAP].snapshot().0;
+            let cells = |runs: &[(usize, usize)]| -> Vec<Vec<(u64, u64)>> {
+                runs.iter().map(|&(from, to)| enc.parse_heap_cells(&heap[from..to])).collect()
+            };
+            assert_eq!(cells(&result_heap_runs(&tapes, &pair, &*enc)), [vec![(1, 0), (2, 0), (1, 3)]]);
+            // Under `(Nat, Nat)` part 1's word is a Nat too, so cell 2 is reached by nothing.
+            assert_eq!(cells(&result_heap_runs(&tapes, &flat, &*enc)), [vec![(2, 0), (1, 3)]]);
+        }
+    }
+
+    /// A cell reached at two types is walked at each, as `reached_by_ty`'s is: both parts of
+    /// `(List<Nat>, List<List<Nat>>)` are cell 2, whose head is a `Nat` to part 0 and the list `[5]` (cell 1) to
+    /// part 1, so cell 1 lights although part 0 reaches cell 2 first.
+    #[test]
+    fn result_heap_runs_walk_a_shared_cell_at_each_type() {
+        let (r0, r1, r2, r3) = (Reg::Loc(0), Reg::Loc(1), Reg::Loc(2), Reg::Loc(3));
+        let tapes = run_to_tapes(&Program {
+            code: vec![
+                Instr::Nil(r0),
+                Instr::Li(r1, 5),
+                Instr::Cons(r2, r1, r0), // cell 1: [5]
+                Instr::Li(r1, 1),
+                Instr::Cons(r2, r1, r0),      // cell 2: shared by both parts
+                Instr::Cons(r3, r2, r0),      // cell 3: part 1
+                Instr::Cons(Reg::Rr, r2, r3), // cell 4: part 0
+                Instr::Halt,
+            ],
+            labels: vec![],
+        });
+        let enc = Unary::default();
+        let heap = tapes[HEAP].snapshot().0;
+        let ty = crate::ty::parse_ty("(List<Nat>, List<List<Nat>>)").unwrap();
+        let runs: Vec<Vec<(u64, u64)>> = result_heap_runs(&tapes, &ty, &enc)
+            .iter()
+            .map(|&(from, to)| enc.parse_heap_cells(&heap[from..to]))
+            .collect();
+        assert_eq!(runs, [vec![(5, 0), (1, 0), (2, 0), (2, 3)]]);
+    }
+
+    /// A list held by two equal parts is walked once, the tuple's two cells and the list's three: the walk names
+    /// `(List<Nat>, List<Nat>)`'s two part nodes as one type. Named by node, the list is walked once per part.
+    #[test]
+    fn result_heap_runs_walk_a_list_held_by_equal_parts_once() {
+        // List [1, 2, 3]: cell 1 = (3, 0), cell 2 = (2, 1), cell 3 = (1, 2). The tuple: cell 4 = (3, 0), cell 5 = (3, 4).
+        let conses = vec![(3, 0), (2, 1), (1, 2), (3, 0), (3, 4)];
+        let ty = crate::ty::parse_ty("(List<Nat>, List<Nat>)").unwrap();
+        let (reached, walked) = reached_cells(5, &ty, &conses);
+        assert_eq!(reached, (0..5).collect());
+        assert_eq!(walked, conses.len(), "one walk per cell");
     }
 }

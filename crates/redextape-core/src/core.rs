@@ -193,9 +193,9 @@ fn take_core_children(n: &mut Core, stack: &mut Vec<Core>) {
 /// same `null`.
 ///
 /// `desugar` has no depth guard of its own, so `parser::MAX_TOKENS` (100,000) is what bounds real
-/// issuance — roughly one id per token. No memory argument justifies a tighter number: a `Core` tree
-/// of 10^9 nodes is impossible at >= 40 bytes a node, so this ceiling exists to bound the COUNTER,
-/// not the tree.
+/// issuance — roughly one id per token, and at most `2 * parser::MAX_TUPLE_PARTS` for a projection's.
+/// No memory argument justifies a tighter number: a `Core` tree of 10^9 nodes is impossible at >= 40
+/// bytes a node, so this ceiling exists to bound the COUNTER, not the tree.
 ///
 /// See `docs/superpowers/specs/2026-08-11-count-bounds-design.md` §4.3.
 pub const MAX_NODE_ID: NodeId = 1_000_000_000;

@@ -39,12 +39,13 @@ grammar's `identifier` follows it; `parse_tm_full` is looser still, as the accep
 below show. Nothing like λ's `[_$A-Za-z][_$A-Za-z0-9]*` or the mini-language's identifier rule
 applies. A grammar that reused either would reject most of every machine this compiler emits.
 
-**2. There is really only one bare-word lexical class.** A state name, an encoding name (`unary`)
-and a packed tape run (`#0000#0000#`) all fall inside it. They are one `identifier` token here, told
+**2. There is really only one bare-word lexical class.** A state name, an encoding name (`unary`) and
+a packed tape run (`#0000#0000#`) all fall inside it. They are one `identifier` token here, told
 apart by the **field** they sit in — which is what lets `state pc0:` be a `@label` and `goto pc0` a
-`@label.reference` without two identically-patterned tokens fighting in the lexer. A `result` type
-is not in that class: it is a node per part (`primitive_type`, `list_type`, `function_type`), because
-`write_header` classifies each type name and each bracket, `,` and `->` on its own.
+`@label.reference` without two identically-patterned tokens fighting in the lexer. A `result` type is
+not in that class: it is a node per part (`primitive_type`, `list_type`, `function_type`,
+`tuple_type`), because `write_header` classifies each type name and each bracket, `,` and `->` on its
+own.
 
 **3. A tape's cells are one lexeme; a rule's symbols are one lexeme each.** `write_header` pushes a
 single span for a whole packed run (its own comment: *"a 120-cell bank would otherwise contribute 120
@@ -559,14 +560,14 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **193 lines**, against the mini-language's **208**, rxm's **178** and λ's **77** — what
+`grammar.js` is **206 lines**, against the mini-language's **240**, rxm's **191** and λ's **77** — what
 a fifteen-keyword, line-oriented form with three stage names and a type rule costs, plus the comments
 recording what `fold`'s own token admits. `queries/highlights.scm`
 holds **16 patterns** over **11 capture names**, and `tm::CAPTURE_CLASSES` has **11 rows**, checked
 total in both directions (`the_capture_map_is_total_over_the_queries`,
 `every_map_row_is_used_by_a_query`) and each one exercised at least once over the corpus
-(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **90,574 bytes** at ABI 15.
-`test/corpus/` holds **26** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
+(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **94,678 bytes** at ABI 15.
+`test/corpus/` holds **27** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
 stage lists and the mid-line `\r` this grammar admits where `parse_tm_full` refuses them — so a change
 in what it accepts there fails a test rather than only staling a sentence. The `\r` case carries a
 literal CR, which `scripts/check-text-bytes.sh` allows: CR, TAB and LF are the C0 bytes on its list.
@@ -602,7 +603,7 @@ the choice between `accept` and a rule list is exclusive here too.
 **The fields the queries read are load-bearing**, so renaming one means editing
 `queries/highlights.scm` and rerunning the differential: `state` `name:`, `start`/`rule` `target:`,
 `encoding` `name:`, `tape` `cells:` and `two_symbol` `symbols:`. Telling one
-bare-word token apart by its field is the whole mechanism for those. Eight more are spare, as in the
+bare-word token apart by its field is the whole mechanism for those. Nine more are spare, as in the
 mini-language grammar: `tape`'s `index:`, `rule`'s `read:`, `write:` and `move:`, and a type's
-`result` `type:`, `list_type` `element:` and `function_type` `parameter:` and `result:` are defined in
-`grammar.js` and read by no query.
+`result` `type:`, `list_type` `element:`, `function_type` `parameter:` and `result:` and `tuple_type`
+`part:` are defined in `grammar.js` and read by no query.

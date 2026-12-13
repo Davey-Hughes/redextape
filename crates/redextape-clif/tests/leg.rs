@@ -267,6 +267,28 @@ fn a_bool_op_demo_ends_with_the_references_value() {
     }
 }
 
+/// A tuple result reads by its type, from the scout's end and the cursor's, in both listings. A tuple is stored as the
+/// list of its parts, so read untyped it would show `[1, 1]`.
+#[test]
+fn a_tuple_result_reads_by_its_type() {
+    for (src, text) in [
+        ("(1, true)", "(1, true)"),
+        ("let t = ((1, true), [2, 3]); (t.1, t.0)", "([2, 3], (1, true))"),
+        ("('1', \"2 3\")", "('1', \"2 3\")"),
+    ] {
+        let want = Decoded::Value { text: text.into() };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
 #[test]
 fn a_raised_step_cap_resumes_and_rewind_restores_the_caps() {
     let mut leg = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);

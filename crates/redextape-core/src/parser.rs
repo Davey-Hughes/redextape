@@ -139,6 +139,13 @@ pub fn parse(src: &str) -> (Option<Program>, Vec<Diagnostic>) {
 /// depth that overflows an 8 MiB debug main thread.
 pub const MAX_PARSE_DEPTH: u32 = 300;
 
+/// The most parts a tuple literal, and the most names a tuple pattern, may have. A tuple is the cons list
+/// of its parts, so `t.k` desugars to `k` `$tail` calls and a `$head`: without a cap, a wide tuple projected
+/// at its far end over and over costs (uses × width) `Core` nodes, which grows with the square of the file's
+/// length. A pattern types its value as a tuple of its width, so an uncapped one would let a far projection
+/// type-check on a tuple no literal can build. Capped, a projection costs at most `2 * MAX_TUPLE_PARTS` nodes.
+pub const MAX_TUPLE_PARTS: usize = 64;
+
 /// Recovered constructs past which diagnostics stop being recorded.
 ///
 /// Recovery itself does NOT stop — the tree stays as complete as it can be, because navigation
@@ -427,6 +434,9 @@ impl Parser<'_> {
         } else {
             false
         };
+        if self.peek().kind == TokenKind::LParen {
+            return self.parse_let_tuple(kw, mutable);
+        }
         // Still propagating: with no name, or a name but no `=`, there is no well-formed binding
         // to salvage, and the statement is a `Stmt::Error` in full. Recovery in place begins at
         // the value, below.
@@ -436,6 +446,44 @@ impl Parser<'_> {
         let value = self.parse_expr_recovering();
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
         Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi) })
+    }
+
+    /// `let (a, b, ...) = value;`, entered at the `(` with `let` (and any `mut`) consumed.
+    ///
+    /// Names only, two or more, with a trailing comma accepted after the second as a tuple literal
+    /// takes one. `mut` is refused here rather than at the `let`: `let mut x` stays a binding.
+    fn parse_let_tuple(&mut self, kw: Token, mutable: bool) -> PResult<Stmt> {
+        let open = self.bump(); // `(` (checked by caller)
+        if mutable {
+            return Err(Diagnostic::error(open.span, "`let mut` cannot destructure a tuple"));
+        }
+        let mut names = Vec::new();
+        loop {
+            let tok = self.expect(TokenKind::Ident, "a variable name")?;
+            if names.len() == MAX_TUPLE_PARTS {
+                let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} names");
+                return Err(Diagnostic::error(tok.span, msg));
+            }
+            names.push(Param { name: self.text(tok.span), span: tok.span });
+            if self.peek().kind != TokenKind::Comma {
+                break;
+            }
+            let comma = self.bump();
+            if self.peek().kind == TokenKind::RParen {
+                if names.len() < 2 {
+                    return Err(Diagnostic::error(comma.span, "a tuple pattern needs two or more names"));
+                }
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RParen, "`)`")?;
+        if names.len() < 2 {
+            return Err(Diagnostic::error(open.span.merge(close.span), "a tuple pattern needs two or more names"));
+        }
+        self.expect(TokenKind::Assign, "`=`")?;
+        let value = self.parse_expr_recovering();
+        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
+        Ok(Stmt::LetTuple { names, value, span: kw.span.merge(semi) })
     }
 
     fn parse_fn(&mut self) -> PResult<Stmt> {
@@ -593,8 +641,20 @@ impl Parser<'_> {
         Ok(Expr::Not { operand: Box::new(operand), span })
     }
 
-    /// Atoms followed by any run of call `(...)` and method `.m(...)` postfixes.
+    /// Atoms followed by any run of call `(...)`, method `.m(...)` and projection `.k` postfixes.
+    ///
+    /// **EACH PROJECTION COSTS ONE LEVEL OF `MAX_PARSE_DEPTH`**, given back when the chain ends.
+    /// Calls and methods do not: the printer walks their spines iteratively (`postfix_chain`), but a
+    /// projection prints, typechecks and desugars by recursing into its receiver, so an unbounded
+    /// `t.0.0.0...` would overflow the stack where `t.f().f()...` does not.
     fn parse_postfix(&mut self) -> PResult<Expr> {
+        let saved = self.depth;
+        let r = self.parse_postfix_inner();
+        self.depth = saved;
+        r
+    }
+
+    fn parse_postfix_inner(&mut self) -> PResult<Expr> {
         let mut e = self.parse_atom()?;
         loop {
             match self.peek().kind {
@@ -604,6 +664,17 @@ impl Parser<'_> {
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Call { callee: Box::new(e), args, span };
+                }
+                TokenKind::Dot if matches!(self.tokens[self.pos + 1].kind, TokenKind::Nat(_)) => {
+                    self.bump();
+                    let index_tok = self.bump();
+                    let TokenKind::Nat(index) = index_tok.kind else { unreachable!("checked by the guard") };
+                    self.depth += 1;
+                    if self.depth > MAX_PARSE_DEPTH {
+                        return Err(Diagnostic::error(index_tok.span, "projection chain nested too deeply"));
+                    }
+                    let span = e.span().merge(index_tok.span);
+                    e = Expr::Project { recv: Box::new(e), index, index_span: index_tok.span, span };
                 }
                 TokenKind::Dot => {
                     self.bump();
@@ -666,9 +737,32 @@ impl Parser<'_> {
             }
             TokenKind::LParen => {
                 self.bump();
-                let e = self.parse_expr()?;
-                self.expect(TokenKind::RParen, "`)`")?;
-                Ok(e)
+                let first = self.parse_expr()?;
+                if self.peek().kind != TokenKind::Comma {
+                    // `(e)` is grouping: the expression itself, its span unwidened.
+                    self.expect(TokenKind::RParen, "`)`")?;
+                    return Ok(first);
+                }
+                let comma = self.bump();
+                if self.peek().kind == TokenKind::RParen {
+                    return Err(Diagnostic::error(comma.span, "a tuple needs two or more parts"));
+                }
+                let mut items = vec![first];
+                while self.peek().kind != TokenKind::RParen {
+                    let part = self.parse_expr()?;
+                    if items.len() == MAX_TUPLE_PARTS {
+                        let msg = format!("a tuple has at most {MAX_TUPLE_PARTS} parts");
+                        return Err(Diagnostic::error(part.span(), msg));
+                    }
+                    items.push(part);
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+                let close = self.expect(TokenKind::RParen, "`)`")?;
+                Ok(Expr::Tuple { items, span: t.span.merge(close.span) })
             }
             TokenKind::LBracket => {
                 self.bump();
@@ -950,6 +1044,26 @@ mod tests {
         let (prog, diags) = parse(&src);
         assert!(prog.is_none());
         assert!(diags.iter().any(|d| d.message.contains("too deeply")), "diags: {diags:?}");
+    }
+
+    #[test]
+    fn a_long_projection_chain_is_a_diagnostic_not_a_stack_overflow() {
+        // Each projection is one more level of recursion in the printer, typeck and desugar, so it
+        // costs a level here too.
+        let src = format!("let t = 0; t{}", ".0".repeat(1000));
+        let (prog, diags) = parse(&src);
+        assert!(prog.is_none());
+        assert!(diags.iter().any(|d| d.message == "projection chain nested too deeply"), "diags: {diags:?}");
+        // Under the limit the chain parses, formats and typechecks, and the level is given back once the
+        // chain ends, so a chain inside a list item does not count against the next item.
+        let n = MAX_PARSE_DEPTH as usize - 10;
+        let chain = format!("t{}", ".0".repeat(n));
+        let src = format!("let t = 0; [{chain}, {chain}]");
+        let (prog, diags) = parse(&src);
+        assert!(diags.is_empty(), "{diags:?}");
+        let formatted = crate::format(&src).expect("formats");
+        assert_eq!(crate::format(&formatted).as_deref(), Ok(formatted.as_str()));
+        assert!(!crate::typeck::typecheck(&prog.unwrap()).is_empty(), "a projection on a Nat is a type error");
     }
 
     #[test]
@@ -1535,5 +1649,108 @@ mod tests {
     fn a_closure_parameter_list_ends_before_a_double_bar() {
         assert_eq!(closure_in_closure("|x,||y| x"), (1, 1, "|y| x"));
         assert_eq!(closure_in_closure("| ||y| x"), (0, 1, "|y| x"));
+    }
+
+    /// The only error diagnostic `src` produces.
+    fn only_error(src: &str) -> Diagnostic {
+        let (_, diags) = parse(src);
+        assert_eq!(diags.len(), 1, "{src}: {diags:?}");
+        diags.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_tuple_needs_a_comma_and_a_grouping_does_not_make_one() {
+        let src = "(1, 2)";
+        let Expr::Tuple { ref items, span } = expr(src) else { panic!("expected a tuple") };
+        assert_eq!(items.len(), 2);
+        assert_eq!(span, Span::new(0, src.len()), "a tuple spans its parentheses");
+        assert!(matches!(expr("(1)"), Expr::Nat { value: 1, .. }), "`(e)` groups");
+        let Expr::Tuple { ref items, span } = expr("(1, 2,)") else { panic!("a trailing comma after two parts") };
+        assert_eq!((items.len(), span), (2, Span::new(0, 7)));
+        let Expr::Tuple { ref items, .. } = expr("(1, (2, 3), [4])") else { panic!("expected a tuple") };
+        assert!(matches!(items[1], Expr::Tuple { .. }) && matches!(items[2], Expr::List { .. }));
+        assert!(!parse("()").1.is_empty(), "`()` is an error, not a tuple");
+    }
+
+    #[test]
+    fn a_one_part_tuple_is_an_error() {
+        let d = only_error("(1,)");
+        assert_eq!(d.message, "a tuple needs two or more parts");
+    }
+
+    #[test]
+    fn a_tuple_has_at_most_max_tuple_parts_parts() {
+        let parts = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let src = format!("({})", parts(MAX_TUPLE_PARTS));
+        let (prog, ds) = parse(&src);
+        assert!(ds.is_empty(), "{ds:?}");
+        let prog = prog.unwrap();
+        let Some(Expr::Tuple { items, .. }) = prog.block.tail.as_deref() else { panic!("expected a tuple") };
+        assert_eq!(items.len(), MAX_TUPLE_PARTS);
+        let src = format!("({})", parts(MAX_TUPLE_PARTS + 1));
+        let d = only_error(&src);
+        assert_eq!(d.message, format!("a tuple has at most {MAX_TUPLE_PARTS} parts"));
+        assert_eq!(&src[d.span.start..d.span.end], MAX_TUPLE_PARTS.to_string(), "the first part past the cap");
+    }
+
+    #[test]
+    fn a_projection_chain_records_each_index_and_its_digits() {
+        let src = "let t = 0; t.0.1";
+        let prog = program(src);
+        let slice = |s: Span| &src[s.start..s.end];
+        let Some(Expr::Project { recv, index: 1, index_span, span }) = prog.block.tail.as_deref() else {
+            panic!("expected `.1` outermost, got {:?}", prog.block.tail)
+        };
+        assert_eq!((slice(*index_span), slice(*span)), ("1", "t.0.1"));
+        let Expr::Project { recv: inner, index: 0, index_span, span } = &**recv else { panic!("expected `.0` inside") };
+        assert_eq!((slice(*index_span), slice(*span)), ("0", "t.0"));
+        assert!(matches!(&**inner, Expr::Var { name, .. } if name == "t"));
+        // A projection binds tighter than a call or a binary operator, and a method call follows one.
+        assert!(matches!(expr("f(1).0 + 2"), Expr::Binary { .. }));
+        assert!(matches!(expr("t.1.map(f)"), Expr::Method { .. }));
+    }
+
+    #[test]
+    fn a_nat_with_a_fraction_is_a_projection_on_the_nat() {
+        // The lexer has no decimals, so `1.0` reads as part 0 of the number 1, which typeck refuses.
+        let Expr::Project { ref recv, index: 0, .. } = expr("1.0") else { panic!("expected a projection") };
+        assert!(matches!(**recv, Expr::Nat { value: 1, .. }));
+    }
+
+    #[test]
+    fn let_destructures_a_tuple_into_names_with_their_own_spans() {
+        let src = "let t = (1, 2); let (a, b) = t; a";
+        let prog = program(src);
+        let Stmt::LetTuple { names, value, span } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
+        let slice = |s: Span| &src[s.start..s.end];
+        assert_eq!(
+            names.iter().map(|p| (p.name.as_str(), slice(p.span))).collect::<Vec<_>>(),
+            [("a", "a"), ("b", "b")]
+        );
+        assert!(matches!(value, Expr::Var { name, .. } if name == "t"));
+        assert_eq!(slice(*span), "let (a, b) = t;");
+        let Stmt::LetTuple { names, .. } = &program("let (x, _, z) = (1, 2, 3); x").block.stmts[0] else {
+            panic!("three names")
+        };
+        assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn a_tuple_pattern_has_at_most_max_tuple_parts_names() {
+        let names = |n: usize| (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
+        let src = format!("let t = 0; let ({}) = t; 0", names(MAX_TUPLE_PARTS));
+        let Stmt::LetTuple { names: got, .. } = &program(&src).block.stmts[1] else { panic!("a pattern") };
+        assert_eq!(got.len(), MAX_TUPLE_PARTS);
+        let src = format!("let t = 0; let ({}) = t; 0", names(MAX_TUPLE_PARTS + 1));
+        let d = only_error(&src);
+        assert_eq!(d.message, format!("a tuple pattern has at most {MAX_TUPLE_PARTS} names"));
+        assert_eq!(&src[d.span.start..d.span.end], format!("a{MAX_TUPLE_PARTS}"), "the first name past the cap");
+    }
+
+    #[test]
+    fn a_pattern_refuses_mut_and_a_single_name() {
+        assert_eq!(only_error("let t = (1, 2); let mut (a, b) = t; 0").message, "`let mut` cannot destructure a tuple");
+        assert_eq!(only_error("let (a) = 1; 0").message, "a tuple pattern needs two or more names");
+        assert_eq!(only_error("let (a,) = 1; 0").message, "a tuple pattern needs two or more names");
     }
 }

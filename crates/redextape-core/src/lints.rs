@@ -150,6 +150,20 @@ impl Lints {
                     mutable: Some(*mutable),
                 });
             }
+            // Each name its own binding, warned at its own span: the statement's span would put
+            // two names' warnings on the same squiggle. Never mutable — the parser refuses `mut`.
+            Stmt::LetTuple { names, value, .. } => {
+                self.expr(value);
+                for p in names {
+                    self.scope.push(Local {
+                        name: p.name.clone(),
+                        span: p.span,
+                        used: false,
+                        assigned: false,
+                        mutable: Some(false),
+                    });
+                }
+            }
             // An assignment is not a READ. `let mut x = 1; x = 2;` never reads `x`, and both rules
             // should say so independently — this is the behaviour rustc has for the same shapes.
             Stmt::Assign { target, value, .. } => {
@@ -203,11 +217,12 @@ impl Lints {
         match e {
             Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
-            Expr::List { items, .. } => {
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for i in items {
                     self.expr(i);
                 }
             }
+            Expr::Project { recv, .. } => self.expr(recv),
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
@@ -537,5 +552,30 @@ mod tests {
     fn a_binding_read_only_under_a_bang_is_used() {
         let ds = crate::analyze("let x = true; !x").diagnostics;
         assert!(ds.is_empty(), "{ds:?}");
+    }
+
+    /// Each name a tuple pattern binds is its own binding: an unused one warns at its own span, an
+    /// underscore-prefixed one does not, and none is ever told it need not be mutable.
+    #[test]
+    fn each_name_of_a_tuple_pattern_is_linted_by_itself() {
+        let src = "let (a, b) = (1, 2); a";
+        let ds = crate::analyze(src).diagnostics;
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        assert_eq!((ds[0].severity, ds[0].message.as_str()), (Severity::Warning, "unused variable: `b`"));
+        assert_eq!(&src[ds[0].span.start..ds[0].span.end], "b");
+        assert!(crate::analyze("let (a, _b) = (1, 2); a").diagnostics.is_empty());
+        assert!(crate::analyze("let (_, b) = (1, 2); b").diagnostics.is_empty());
+        let ds = crate::analyze("let (a, b) = (1, 2); 0").diagnostics;
+        assert_eq!(
+            ds.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            ["unused variable: `a`", "unused variable: `b`"]
+        );
+        // A pattern name shadows an outer one, so the outer one's use is not credited to it.
+        let ds = crate::analyze("let a = 1; let (a, b) = (2, 3); a + b").diagnostics;
+        assert_eq!(ds.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["unused variable: `a`"]);
+        assert_eq!(
+            ds[0].span.start, 0,
+            "the outer `let a`, which nothing reads, warned at its statement as a `let` is"
+        );
     }
 }

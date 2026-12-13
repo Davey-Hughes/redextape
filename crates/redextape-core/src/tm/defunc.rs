@@ -83,8 +83,12 @@ const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH)
 /// Prelude functions that are always applied directly (never used as a bare value). The `$box*`
 /// trio joins them so `is_builtin_fn` keeps them as static direct-call callees — the
 /// boxing rewrite emits `$box`/`$box_get`/`$box_set` applications, never a bare value-use of them.
-const BUILTIN_FNS: [&str; 11] =
-    ["cons", "head", "tail", "is_empty", "$box", "$box_get", "$box_set", "chars", "string", "code", "char"];
+/// `$cons`/`$head`/`$tail` join them because desugar calls them for tuples and projections, in
+/// programs that reach here (`dollar_aliases_stay_direct_calls`).
+const BUILTIN_FNS: [&str; 14] = [
+    "cons", "head", "tail", "is_empty", "$box", "$box_get", "$box_set", "chars", "string", "code", "char", "$cons",
+    "$head", "$tail",
+];
 
 fn is_builtin_fn(name: &str) -> bool {
     BUILTIN_FNS.contains(&name)
@@ -840,7 +844,8 @@ impl Rewriter<'_> {
             let n = nil_scaffold(self.g);
             return Ok(cons(self.g, t, n));
         }
-        if name == "nil" {
+        // `$nil` too: desugar ends every tuple with it, and `$` keeps it from naming any binding.
+        if name == "nil" || name == "$nil" {
             return Ok(Core::Var(id, name.to_string())); // the empty list
         }
         if self.kept.contains(name) {
@@ -1376,7 +1381,8 @@ fn tail1(g: &mut SynthGen, list: Core) -> Core {
 /// closed-function-value closure's env (`rewrite_value_name`'s `tags` arm), the dispatcher's
 /// default/fault arm (an out-of-range tag `$head`s this and faults), and the env-list terminator
 /// (`build_env`) — never a stand-in for a genuine user reference to the empty list, which
-/// `rewrite_value_name` handles separately (its own `name == "nil"` arm, resolving the bare name).
+/// `rewrite_value_name` handles separately (its own `nil` arm, resolving the bare name, or a tuple's
+/// `$nil`).
 fn nil_scaffold(g: &mut SynthGen) -> Core {
     // `$nil`, not `nil`: a user `fn nil` (or any other binding named `nil`) must never be able to
     // capture this. Uncapturable for the same reason as `$cons`/`$head`/`$tail` above.
@@ -2244,22 +2250,41 @@ mod tests {
         }
     }
 
-    /// Decides (by test, not by reasoning) whether `$cons`/`$head`/`$tail` belong in `BUILTIN_FNS`.
-    /// `is_builtin_fn` is consulted at exactly two call sites, both while re-`rewrite`ing the INPUT
-    /// `core` (`rewrite_apply`'s `is_static` and `rewrite_value_name`'s builtin-as-value rejection) —
-    /// never on defunc's own synthesized output, which the `cons`/`head1`/`tail1` helpers build
-    /// directly, bypassing `rewrite`/`rewrite_apply` entirely. Since `$` is rejected by the lexer, no
-    /// real user program can ever contain a `$`-prefixed `Var`, so this path is unreachable from
-    /// source. The only way to even exercise it is a hand-built `Core` (the `$`-name idiom from
-    /// `lower_rxm.rs`'s `dollar_aliases_match_their_bare_builtins`) — so build the one input shape at
-    /// EACH call site where membership would matter, and confirm `defunc` rejects it safely (a
-    /// `LowerError::Unsupported` naming it a "free variable"/"unbound", never a panic and never a
-    /// silent accept) with `$cons`/`$head`/`$tail` absent from `BUILTIN_FNS`. That is the demonstration
-    /// that leaving them out changes nothing reachable, so they are NOT added.
+    /// `$cons`/`$head`/`$tail` are in `BUILTIN_FNS` and `rewrite_value_name` takes `$nil`, because a
+    /// tuple desugars to them (`desugar.rs`'s module doc) and a program holding one reaches `defunc`
+    /// whenever it also uses a function as a value. Without them `defunc` refuses the alias calls as
+    /// unbound and `$nil` as a free variable. A capturing lambda puts a projection inside a dispatcher
+    /// arm, so the check covers a rewritten body as well as the top level.
     #[test]
-    fn dollar_aliases_are_not_needed_in_builtin_fns() {
-        // Site 1 (`rewrite_value_name`): `$head` as a bare VALUE argument to a kept function.
-        // `fn ap(f) { f(1) } ap($head)`, hand-built since `$` cannot appear in a source string.
+    fn dollar_aliases_stay_direct_calls() {
+        let src = "fn ap(g, x) { g(x) } let t = (1, 2); let (a, b) = t; ap(|y| y + t.1, a) + b";
+        defunc_preserves_and_lowers(src);
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "{ds:?}");
+        let d = defunc(&desugar(&prog.unwrap())).expect("defunc succeeds");
+        let (mut calls, mut nils) = (BTreeSet::new(), 0);
+        let mut stack = vec![&d];
+        while let Some(node) = stack.pop() {
+            if let Core::Apply(_, callee, _) = node
+                && let Core::Var(_, name) = callee.as_ref()
+                && name.starts_with('$')
+            {
+                calls.insert(name.as_str());
+            }
+            if let Core::Var(_, name) = node
+                && name == "$nil"
+            {
+                nils += 1;
+            }
+            push_children(node, &mut stack);
+        }
+        for alias in ["$cons", "$head", "$tail"] {
+            assert!(calls.contains(alias), "no direct call to `{alias}` survived defunc: {calls:?}");
+        }
+        assert!(nils > 0, "no `$nil` value survived defunc");
+
+        // Still refused as a VALUE: `fn ap(f) { f(1) } ap($head)`, hand-built since `$` cannot appear
+        // in a source string.
         let mut g = NodeGen::default();
         let f_body =
             Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), "f".to_string())), vec![Core::Nat(g.fresh(), 1)]);
@@ -2274,26 +2299,8 @@ mod tests {
         match defunc(&core) {
             Err(LowerError::Unsupported { what, .. }) => {
                 assert!(
-                    what.contains("free variable") && what.contains("$head"),
-                    "expected a `free variable` rejection naming `$head`, got: {what}"
-                );
-            }
-            other => panic!("expected Unsupported, got: {other:?}"),
-        }
-
-        // Site 2 (`rewrite_apply`'s `is_static`): `$head` applied directly as a callee.
-        // `$head(1)` at the top level, hand-built for the same reason.
-        let mut g2 = NodeGen::default();
-        let core2 = Core::Apply(
-            g2.fresh(),
-            Box::new(Core::Var(g2.fresh(), "$head".to_string())),
-            vec![Core::Nat(g2.fresh(), 1)],
-        );
-        match defunc(&core2) {
-            Err(LowerError::Unsupported { what, .. }) => {
-                assert!(
-                    what.contains("unbound") && what.contains("$head"),
-                    "expected an `unbound` rejection naming `$head`, got: {what}"
+                    what.contains("used as a value") && what.contains("$head"),
+                    "expected a builtin-as-value rejection naming `$head`, got: {what}"
                 );
             }
             other => panic!("expected Unsupported, got: {other:?}"),

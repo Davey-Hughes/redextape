@@ -28,9 +28,11 @@ use crate::shared::{native_depth_cap, reg_over_cap};
 use crate::{AotError, OptLevel};
 
 /// Append `ty`, tag-encoded, to `out`, as `redextape_native_rt::config::deserialize` reads it back:
-/// `0=Nat 1=Bool 2=Unit 3=List<elem follows>`, and `4=Fun`, its parameter count as a `u64` LE, each
-/// parameter, then its result; `5=Char 6=String`. A function is written whole, though the runtime prints any as `<fn>`,
-/// so `deserialize` gives back the type that was written and no reader need know what the printer skips.
+/// `0=Nat 1=Bool 2=Unit 3=List<elem follows>`, `4=Fun`, its parameter count as a `u64` LE, each
+/// parameter, then its result, `5=Char 6=String`, and `7=Tuple`, its part count as a `u64` LE, then
+/// each part. A function is written whole, though the runtime prints any as `<fn>`, so `deserialize`
+/// gives back the type that was written and no reader need know what the printer skips. A tuple is
+/// written whole because the runtime prints by it: `(a, b)`, where its cons list is `[a, b]`.
 ///
 /// A type variable has no tag: refused as `Unsupported` here, before any object is built, keeping
 /// `emit_object` total. `ty::ground` writes each as `Nat`, for the reason its own doc gives.
@@ -51,6 +53,13 @@ fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
                 serialize_ty(param, out)?;
             }
             serialize_ty(result, out)?;
+        }
+        Ty::Tuple(parts) => {
+            out.push(7);
+            out.extend_from_slice(&(parts.len() as u64).to_le_bytes());
+            for part in parts {
+                serialize_ty(part, out)?;
+            }
         }
         Ty::Var(_) => {
             return Err(AotError::Unsupported(format!(
@@ -435,6 +444,20 @@ mod tests {
         let mut want = vec![4u8];
         want.extend_from_slice(&1u64.to_le_bytes());
         want.extend_from_slice(&[6, 3, 5]);
+        assert_eq!(&b[32..], &want[..]);
+    }
+
+    /// The bytes `redextape-native-rt`'s `config_reads_a_tuple_type_back_whole` reads back: tag 7, the part
+    /// count, then each part.
+    #[test]
+    fn a_tuple_type_is_written_whole() {
+        let ty = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let mut want = vec![7u8];
+        want.extend_from_slice(&2u64.to_le_bytes());
+        want.extend_from_slice(&[0, 3, 7]);
+        want.extend_from_slice(&2u64.to_le_bytes());
+        want.extend_from_slice(&[1, 2]);
         assert_eq!(&b[32..], &want[..]);
     }
 

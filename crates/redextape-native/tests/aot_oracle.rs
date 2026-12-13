@@ -93,6 +93,15 @@ fn aot_binary_matches_reference() {
         assert_eq!(stdout, expected, "stdout mismatch for {name} ({src})");
         assert_eq!(code, 0, "exit code for a value should be 0 ({name})");
     }
+    // A tuple prints by its type, read from the config's type bytes: the untyped print the loop above
+    // compares with would show `[1, [2]]`, so these rows name the print they expect.
+    let typed_cases =
+        [("tuple", "(1, [2])", "(1, [2])"), ("tuple_nested", "[((1, true), |x| x)]", "[((1, true), <fn>)]")];
+    for (name, src, expected) in typed_cases {
+        let (stdout, code) = run_binary(src, name);
+        assert_eq!(stdout, expected, "stdout mismatch for {name} ({src})");
+        assert_eq!(code, 0, "exit code for a value should be 0 ({name})");
+    }
     // Fault -> exit 2.
     let (_out, code) = run_binary("head(nil)", "fault");
     assert_eq!(code, 2, "head(nil) should fault with exit 2");

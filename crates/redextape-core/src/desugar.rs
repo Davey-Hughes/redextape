@@ -1,6 +1,10 @@
-//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, `&&`, `||` and `!`
-//! (each an `if`), `for` loops, and the block/statement structure. Assumes the program has already
-//! parsed and typechecked.
+//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `&&`, `||` and
+//! `!` (each an `if`), `for` loops, and the block/statement structure. Assumes the program has
+//! already parsed and typechecked.
+//!
+//! A tuple is the cons list of its parts, built from the `$`-prefixed aliases `$cons`, `$head`,
+//! `$tail` and `$nil` rather than the bare builtin names: `$` is unforgeable in source, so a user
+//! `fn head` cannot capture a projection the way it would capture a call to `head`.
 
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
@@ -89,6 +93,21 @@ fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(No
     acc
 }
 
+/// A tuple literal, built as a list literal is but through the aliases: cell `i` takes part `i`'s
+/// span, and `$nil` the tuple's `at`.
+fn tuple_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut acc = var_at(g, "$nil", at, spans);
+    for item in items.iter().rev() {
+        let elem_span = item.span();
+        let elem = lower_expr_at(g, item, spans);
+        let cons = var_at(g, "$cons", elem_span, spans);
+        let id = g.fresh();
+        spans.push((id, elem_span));
+        acc = Core::Apply(id, Box::new(cons), vec![elem, acc]);
+    }
+    acc
+}
+
 /// Lower a block by processing its statements right-to-left into nested `Let`/`LetRec`/`Seq`, ending
 /// in the tail expression (or the unit value for a tail-less block). A `Block` always carries its own
 /// span, so it is read straight off `block` rather than taken as a parameter; it is what the tail-less
@@ -152,6 +171,48 @@ fn lower_stmts_at(
                 let id = g.fresh();
                 spans.push((id, *span));
                 Core::Let { id, name: name.clone(), mutable: *mutable, value, body: Box::new(acc) }
+            }
+            // `let (a, b) = e; rest` is `let $tuple = e; let a = $head($tuple);
+            // let $tuple = $tail($tuple); let b = $head($tuple); rest`. Each later name steps one
+            // `$tail` on from the one before, rather than taking `k` of its own, so a pattern of `n`
+            // names costs `O(n)` nodes, not `O(n^2)`. Lowered in the order that `let` sequence would
+            // be — last binding first, as this fold meets statements — so ids keep the same shape.
+            // Each name's `let`, its `$head` and the step before it take the name's span; the first
+            // `$tuple` binding takes the statement's.
+            Stmt::LetTuple { names, value, span } => {
+                for (k, p) in names.iter().enumerate().rev() {
+                    let base = var_at(g, "$tuple", p.span, spans);
+                    let part = project_at(g, base, 0, p.span, spans);
+                    let id = g.fresh();
+                    spans.push((id, p.span));
+                    acc = Core::Let {
+                        id,
+                        name: p.name.clone(),
+                        mutable: false,
+                        value: Box::new(part),
+                        body: Box::new(acc),
+                    };
+                    if k > 0 {
+                        let base = var_at(g, "$tuple", p.span, spans);
+                        let tail = var_at(g, "$tail", p.span, spans);
+                        let app = g.fresh();
+                        spans.push((app, p.span));
+                        let step = Core::Apply(app, Box::new(tail), vec![base]);
+                        let id = g.fresh();
+                        spans.push((id, p.span));
+                        acc = Core::Let {
+                            id,
+                            name: "$tuple".into(),
+                            mutable: false,
+                            value: Box::new(step),
+                            body: Box::new(acc),
+                        };
+                    }
+                }
+                let value = Box::new(lower_expr_at(g, value, spans));
+                let id = g.fresh();
+                spans.push((id, *span));
+                Core::Let { id, name: "$tuple".into(), mutable: false, value, body: Box::new(acc) }
             }
             // Unreachable: the branch above consumes every `Stmt::Fn` as part of a run. Routing a
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
@@ -458,7 +519,7 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a st
 ///
 /// A list literal's synthetic `cons`/`nil` are deliberately NOT references: `typeck` types a list
 /// literal structurally without consulting either name, so counting them would make this analysis
-/// disagree with the scope the typechecker checked against.
+/// disagree with the scope the typechecker checked against. Nor are a tuple's `$` aliases.
 #[allow(clippy::too_many_lines)]
 // One arm per `Expr` and `Stmt` variant over one worklist, so the length tracks the surface syntax;
 // split, the scope rules would no longer read side by side.
@@ -478,7 +539,10 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
             Work::E(expr, scope) => match expr {
                 Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
                 Expr::Var { name, .. } => note(&mut out, members, &chain, scope, name.as_str()),
-                Expr::List { items, .. } => work.extend(items.iter().map(|e| Work::E(e, scope))),
+                Expr::List { items, .. } | Expr::Tuple { items, .. } => {
+                    work.extend(items.iter().map(|e| Work::E(e, scope)));
+                }
+                Expr::Project { recv, .. } => work.push(Work::E(recv, scope)),
                 Expr::Binary { lhs, rhs, .. } => {
                     work.push(Work::E(lhs, scope));
                     work.push(Work::E(rhs, scope));
@@ -520,6 +584,13 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                         Stmt::Let { name, value, .. } => {
                             work.push(Work::E(value, cur));
                             cur = bind(&mut chain, cur, members, name.as_str());
+                            i += 1;
+                        }
+                        Stmt::LetTuple { names, value, .. } => {
+                            work.push(Work::E(value, cur));
+                            for p in names {
+                                cur = bind(&mut chain, cur, members, p.name.as_str());
+                            }
                             i += 1;
                         }
                         Stmt::Fn { .. } => {
@@ -685,6 +756,21 @@ fn strongly_connected(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     out
 }
 
+/// Part `index` of the tuple `base`: `$head` after `index` `$tail`s, every node minted here at `at`.
+fn project_at(g: &mut NodeGen, base: Core, index: u64, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut acc = base;
+    for _ in 0..index {
+        let tail = var_at(g, "$tail", at, spans);
+        let id = g.fresh();
+        spans.push((id, at));
+        acc = Core::Apply(id, Box::new(tail), vec![acc]);
+    }
+    let head = var_at(g, "$head", at, spans);
+    let id = g.fresh();
+    spans.push((id, at));
+    Core::Apply(id, Box::new(head), vec![acc])
+}
+
 fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Nat { value, span } => {
@@ -729,6 +815,11 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             Core::Nat(id, u64::from(*value))
         }
         Expr::Str { chars, span } => str_at(g, chars, *span, spans),
+        Expr::Tuple { items, span } => tuple_at(g, items, *span, spans),
+        Expr::Project { recv, index, span, .. } => {
+            let base = lower_expr_at(g, recv, spans);
+            project_at(g, base, *index, *span, spans)
+        }
         Expr::Binary { op, lhs, rhs, span } => {
             let l = Box::new(lower_expr_at(g, lhs, spans));
             let r = Box::new(lower_expr_at(g, rhs, spans));
@@ -1055,6 +1146,14 @@ mod tests {
     }
 
     #[test]
+    fn a_member_name_shadowed_by_a_tuple_pattern_is_not_a_dependency() {
+        // As above, through a pattern, and by a name that is not its first: each name shadows the later `fn g`.
+        let c = core_of("fn f(x){ let (h, g) = (1, 2); g + h + x } fn g(y){ y } f(1)");
+        assert!(!contains_group(&c), "a shadowed name must not create an edge");
+        assert!(matches!(&c, Core::LetRec { name, .. } if name == "f"), "source order must be preserved: {c:?}");
+    }
+
+    #[test]
     fn a_long_fn_chain_groups_without_stack_overflow() {
         // The SCC pass is iterative, so a `fn` run whose dependency chain is thousands deep — the
         // worst case for a recursive Tarjan, which would recurse once per link and abort the process
@@ -1298,5 +1397,19 @@ mod tests {
         let src = "fn f(n) { let mut s = 0; for g in 0..n { s = s + g; } s } fn g(n) { f(n) } g(3)";
         assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
         assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
+    }
+
+    /// A pattern of `n` names steps `$tail` once between each name and the next, so it costs `n - 1`
+    /// `$tail` calls in all. Taking `k` of them for name `k` would cost `n(n - 1)/2`, which
+    /// grows with the square of the pattern's length.
+    #[test]
+    fn a_tuple_pattern_steps_its_tail_once_per_name() {
+        let n = 60;
+        let parts = (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let names = (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
+        let c = core_of(&format!("let t = ({parts}); let ({names}) = t; a{}", n - 1));
+        let tails = count(&c, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
+        assert_eq!(tails, n - 1);
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(v)) if v == (n - 1) as u64));
     }
 }

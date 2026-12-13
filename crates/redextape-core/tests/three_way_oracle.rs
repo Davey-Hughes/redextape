@@ -354,8 +354,26 @@ const FUNCTION_RESULT_DEMOS: &[&str] = &[
     // A curried call returns the inner closure, its environment holding the 4.
     "let add = |y| |z| y + z; add(4)",
     "fn f(x) { x + 1 } fn g(x) { x * 2 } if true { g } else { f }",
-    // Nested, with an empty inner list: the type decode memoizes per depth, and λ nests Scott lists.
+    // Nested, with an empty inner list: the type decode memoizes per type, and λ nests Scott lists.
     "[[|x| x], [], [|y| y + 1, |z| z]]",
+];
+
+/// Tuples: built, projected, destructured, nested, in lists, through recursion and a loop, holding a
+/// function, and next to a user `fn head`, which the desugar's `$head` must not call. A tuple is a list
+/// of its parts, so no backend gains a node, instruction or builtin, and each decoder reads them by the
+/// parts' types.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `tuple_demos_stay_synced_with_every_copy`.
+const TUPLE_DEMOS: &[&str] = &[
+    "(1, true)",
+    "let t = ((1, 2), [3]); t.0.1 + head(t.1)",
+    "fn swap(p) { let (a, b) = p; (b, a) } (swap((1, true)), swap((false, 2)))",
+    "[(1, 2), (3, 4)]",
+    "fn sum(ps) { if is_empty(ps) { 0 } else { let (a, b) = head(ps); a * b + sum(tail(ps)) } } sum([(1, 2), (3, 4)])",
+    "let mut p = (0, 1); let mut n = 5; while n > 0 { let (a, b) = p; p = (b, a + b); n = n - 1; } p",
+    "(|x| x + 1, 2)",
+    "fn head(x) { x + 1 } (1, 2).1",
+    "('1', \"2 3\")",
 ];
 
 /// Runtime-faulting programs: the reference faults, both other backends diverge — all "no value".
@@ -440,6 +458,13 @@ fn three_way_oracle_on_div_mod() {
 }
 
 #[test]
+fn three_way_oracle_on_tuples() {
+    for src in TUPLE_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
 fn three_way_oracle_on_function_results() {
     for src in FUNCTION_RESULT_DEMOS {
         assert_three_way(src);
@@ -489,7 +514,18 @@ fn letters_run_on_lambda_and_binary_while_unary_overflows() {
 /// builds passes the closure check, so each reads as the reference prints it.
 #[test]
 fn function_result_demos_read_back_from_their_files() {
-    for src in FUNCTION_RESULT_DEMOS {
+    read_back_from_files(FUNCTION_RESULT_DEMOS);
+}
+
+/// The tuple demos the same way: each file's header names the tuple type, read back by `parse_ty`, and
+/// the decoders read each part at its own type.
+#[test]
+fn tuple_demos_read_back_from_their_files() {
+    read_back_from_files(TUPLE_DEMOS);
+}
+
+fn read_back_from_files(demos: &[&str]) {
+    for src in demos {
         let want = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")).observable();
         let prog = parse(src).0.unwrap();
         let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
@@ -682,6 +718,29 @@ fn string_demos_stay_synced_with_every_copy() {
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
 
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy `TUPLE_DEMOS`, for the reason
+/// `first_order_demos_stay_synced_across_every_copy` gives. `git grep -l 'const TUPLE_DEMOS' -- crates` finds
+/// every copy, and the count is asserted for the reason that test gives.
+#[test]
+fn tuple_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    let canonical = extract_str_array(&own, "TUPLE_DEMOS");
+    assert_eq!(canonical.len(), TUPLE_DEMOS.len(), "this file's own extraction lost or gained entries");
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "TUPLE_DEMOS"),
+            canonical,
+            "{path}'s TUPLE_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
 /// The instructions the TM runs, in order, read off the states it enters. `lower_tm` builds one entry
 /// state `pc{i}` per instruction, meaning "about to execute instruction `i`", and names nothing else that
 /// way. An instruction is entered when the machine is in its `pc{i}` state on a step and was in a
@@ -742,8 +801,8 @@ fn rxm_steps_are_the_instructions_the_tm_enters() {
     }
 }
 
-/// At `halt`, `rr` is tagged by the program's result type: a heap pointer for `List<T>` and for a
-/// function, which lowers to a `cons(tag, env)` cell, and a value for everything else a program can
+/// At `halt`, `rr` is tagged by the program's result type: a heap pointer for `List<T>`, for a tuple,
+/// which is the list of its parts, and for a function, which lowers to a `cons(tag, env)` cell, and a value for everything else a program can
 /// return — `Nat` and `Bool`, which the corpus returns, and `Unit`, which no corpus program does, so
 /// `UNIT` is added here. Nothing in the cursor reads the type, so this is the tags agreeing with the
 /// typechecker from outside.
@@ -752,11 +811,17 @@ fn the_result_register_is_tagged_by_the_result_type() {
     const UNIT: &str = "let x = 1;";
     assert_eq!(rxm_run(UNIT).1, Ty::Unit, "{UNIT} must return `Unit`");
     let mut seen = std::collections::BTreeSet::new();
-    for src in FIRST_ORDER_DEMOS.iter().chain(FUNCTION_RESULT_DEMOS).chain(LAMBDA_LIMITATION_DEMOS).chain([&UNIT]) {
+    let corpus =
+        FIRST_ORDER_DEMOS.iter().chain(FUNCTION_RESULT_DEMOS).chain(LAMBDA_LIMITATION_DEMOS).chain(TUPLE_DEMOS);
+    for src in corpus.chain([&UNIT]) {
         let (_, ty, mut cursor) = rxm_run(src);
         cursor.by_ref().for_each(drop);
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..) | Ty::String) { WordTag::List } else { WordTag::Value };
+        let want = if matches!(ty, Ty::List(_) | Ty::Tuple(_) | Ty::Fun(..) | Ty::String) {
+            WordTag::List
+        } else {
+            WordTag::Value
+        };
         assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
         seen.insert(match ty {
             Ty::Nat => "Nat",
@@ -764,6 +829,7 @@ fn the_result_register_is_tagged_by_the_result_type() {
             Ty::Unit => "Unit",
             Ty::List(_) => "List",
             Ty::Fun(..) => "Fun",
+            Ty::Tuple(_) => "Tuple",
             Ty::Var(_) => "other",
             Ty::Char => "Char",
             Ty::String => "String",
@@ -784,7 +850,7 @@ fn the_result_register_is_tagged_by_the_result_type() {
     }
     assert_eq!(
         seen.into_iter().collect::<Vec<_>>(),
-        ["Bool", "Char", "Fun", "List", "Nat", "String", "Unit"],
+        ["Bool", "Char", "Fun", "List", "Nat", "String", "Tuple", "Unit"],
         "the types the doc names"
     );
 }

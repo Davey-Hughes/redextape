@@ -232,6 +232,40 @@ fn reference_cranelift_llvm_agree_on_strings_and_chars() {
     }
 }
 
+/// Programs built from tuples. A copy of `redextape-core`'s `three_way_oracle.rs` `TUPLE_DEMOS`, kept equal
+/// to it by that file's `tuple_demos_stay_synced_with_every_copy`.
+const TUPLE_DEMOS: &[&str] = &[
+    "(1, true)",
+    "let t = ((1, 2), [3]); t.0.1 + head(t.1)",
+    "fn swap(p) { let (a, b) = p; (b, a) } (swap((1, true)), swap((false, 2)))",
+    "[(1, 2), (3, 4)]",
+    "fn sum(ps) { if is_empty(ps) { 0 } else { let (a, b) = head(ps); a * b + sum(tail(ps)) } } sum([(1, 2), (3, 4)])",
+    "let mut p = (0, 1); let mut n = 5; while n > 0 { let (a, b) = p; p = (b, a + b); n = n - 1; } p",
+    "(|x| x + 1, 2)",
+    "fn head(x) { x + 1 } (1, 2).1",
+    "('1', \"2 3\")",
+];
+
+/// Each tuple demo agrees across both backends at every level, and each backend's raw result word and
+/// heap equal the rxm interpreter's, since a tuple holding a closure decodes as opaquely as a closure.
+#[test]
+fn reference_cranelift_llvm_agree_on_tuples() {
+    for src in TUPLE_DEMOS {
+        assert_cross_backend_agree(src);
+        let core = core_of(src);
+        let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        let RxmRun::Ran(rxm) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("rxm-interp did not run `{src}`") };
+        for opt in OPT_LEVELS {
+            for codegen in [Codegen::Cranelift { opt }, Codegen::Llvm { opt }] {
+                let NativeRun::Ran(outcome) = run_native_with(&core, DEFAULT_CAPS, codegen) else {
+                    panic!("{codegen:?} did not run `{src}`")
+                };
+                assert_eq!(outcome, rxm, "{codegen:?} vs rxm-interp result word or heap differ for: {src}");
+            }
+        }
+    }
+}
+
 #[test]
 fn llvm_faults_and_caps_match() {
     // `head(nil)`/`tail(nil)`: the reference faults at runtime, and every codegen backend, at every

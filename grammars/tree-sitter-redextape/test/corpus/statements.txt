@@ -88,3 +88,25 @@ s
           (identifier)
           (identifier)))))
   (identifier))
+
+================================================================================
+a let destructures a tuple into names
+================================================================================
+
+let (a, b, _) = (1, [2], 3);
+a
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (tuple_pattern
+      (identifier)
+      (identifier)
+      (identifier))
+    (tuple
+      (number)
+      (list
+        (number))
+      (number)))
+  (identifier))

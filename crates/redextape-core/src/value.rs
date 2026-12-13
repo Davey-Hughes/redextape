@@ -269,8 +269,8 @@ pub const MAX_PRINT_NODES: usize = 20_000_000;
 /// Lists render `[a, b, c]`; `Nat`/`Bool` plainly; `Unit` as `()`; any function as `<fn>`, so every
 /// backend prints a function-typed result alike; a box, which never reaches here as a result, `<non-value>`.
 ///
-/// Values are untyped, so `ty` is what prints a `Char` as `'a'` and a `String` as `"hi"`; a shape it does
-/// not fit prints untyped, and a `Ty::Var` (`&Ty::Var(0)`) asks for the untyped print.
+/// Values are untyped, so `ty` is what prints a `Char` as `'a'`, a `String` as `"hi"` and a tuple (its parts'
+/// cons list) as `(a, b)`; a shape it does not fit prints untyped, and a `Ty::Var` asks for the untyped print.
 ///
 /// `None` once the value's LOGICAL size exceeds `budget`, which the caller reports as the tool's limit,
 /// never the file's fault. Use a real budget on a value from a FILE. `usize::MAX` never refuses on a 64-bit
@@ -298,7 +298,7 @@ pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> 
 /// spine-step charge per cell) + `L` (one entry charge per head, via the recursive
 /// `fmt_into(h, ..)` call) = `2L + 1`. Drop the spine-step charge and a long flat list is bounded
 /// only by the budget spent on its elements — the spine itself would be free to grow forever, which
-/// is exactly the shape a `.tm` file can hand this printer.
+/// is exactly the shape a `.tm` file can hand this printer. A tuple is charged as a list of its length.
 fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) -> bool {
     let Some(next) = budget.checked_sub(1) else { return false };
     *budget = next;
@@ -322,9 +322,13 @@ fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) ->
         }
         _ => {}
     }
-    let elem = match ty {
-        Some(Ty::List(elem)) => Some(elem.as_ref()),
-        _ => None,
+    // How a cons spine prints here, and the type each head is printed at, by position. A `Ty::Tuple` of
+    // `n` parts prints a list of exactly `n` cells as `(a, b)`, each part at its type; a shape the type
+    // does not fit prints untyped from there down.
+    let (open, close, heads) = match ty {
+        Some(Ty::Tuple(parts)) if spine_len(v, parts.len() + 1) == Some(parts.len()) => ('(', ')', Heads::Parts(parts)),
+        Some(Ty::List(elem)) => ('[', ']', Heads::Each(elem)),
+        _ => ('[', ']', Heads::Untyped),
     };
     match v {
         Value::Nat(n) => out.push_str(&n.to_string()),
@@ -332,24 +336,29 @@ fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) ->
         Value::Unit => out.push_str("()"),
         Value::Nil => out.push_str("[]"),
         Value::Cons(_, _) => {
-            out.push('[');
+            out.push(open);
             let mut cur: &Value = v;
-            let mut first = true;
+            let mut i = 0;
             while let Value::Cons(h, t) = cur {
                 // The spine-step charge: see this function's doc for why the entry charge above
                 // does not already cover it.
                 let Some(next) = budget.checked_sub(1) else { return false };
                 *budget = next;
-                if !first {
+                if i > 0 {
                     out.push_str(", ");
                 }
-                first = false;
-                if !fmt_into(h, elem, out, budget) {
+                let head_ty = match heads {
+                    Heads::Parts(parts) => parts.get(i),
+                    Heads::Each(elem) => Some(elem),
+                    Heads::Untyped => None,
+                };
+                if !fmt_into(h, head_ty, out, budget) {
                     return false;
                 }
+                i += 1;
                 cur = t.as_ref();
             }
-            out.push(']');
+            out.push(close);
         }
         Value::Closure { .. } | Value::Builtin(_) | Value::Function => out.push_str("<fn>"),
         Value::Box(_) => out.push_str("<non-value>"),
@@ -378,6 +387,32 @@ fn fmt_string(v: &Value, out: &mut String, budget: &mut usize) -> Option<bool> {
     Some(true)
 }
 
+/// The types a spine's heads print at: a tuple's parts in order, a list's one element type, or none.
+#[derive(Clone, Copy)]
+enum Heads<'a> {
+    Parts(&'a [Ty]),
+    Each(&'a Ty),
+    Untyped,
+}
+
+/// How many cells `v`'s spine has before nil, or `None` when it is not a proper list or has `limit`
+/// cells or more. Stops at `limit`, so a tuple's check costs its width, never the list's length.
+fn spine_len(v: &Value, limit: usize) -> Option<usize> {
+    let mut cur = v;
+    let mut n = 0;
+    while n < limit {
+        match cur {
+            Value::Nil => return Some(n),
+            Value::Cons(_, t) => {
+                n += 1;
+                cur = t.as_ref();
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,6 +434,61 @@ mod tests {
         let inner2 = Value::list_of_nats(&[2, 3]);
         let nested = Value::Cons(Rc::new(inner1), Rc::new(Value::Cons(Rc::new(inner2), Rc::new(Value::Nil))));
         assert_eq!(format_value_capped(&nested, &Ty::Var(0), usize::MAX).unwrap(), "[[1], [2, 3]]");
+    }
+
+    /// A cons list of `vs`.
+    fn cells(vs: Vec<Value>) -> Value {
+        vs.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)))
+    }
+
+    fn typed_as(v: &Value, ty: &str) -> String {
+        let ty = crate::ty::parse_ty(ty).unwrap_or_else(|| panic!("{ty} parses"));
+        format_value_capped(v, &ty, MAX_PRINT_NODES).expect("within budget")
+    }
+
+    #[test]
+    fn a_value_typed_as_a_tuple_prints_each_part_at_its_type() {
+        let pair = cells(vec![Value::Nat(1), Value::Bool(true)]);
+        assert_eq!(typed_as(&pair, "(Nat, Bool)"), "(1, true)");
+        assert_eq!(
+            format_value_capped(&pair, &Ty::Var(0), usize::MAX).unwrap(),
+            "[1, true]",
+            "untyped, it is the list it is stored as"
+        );
+        let in_list = cells(vec![Value::list_of_nats(&[1, 2])]);
+        assert_eq!(typed_as(&in_list, "List<(Nat, Nat)>"), "[(1, 2)]");
+        let nested = cells(vec![Value::Nat(1), Value::list_of_nats(&[2, 3])]);
+        assert_eq!(typed_as(&nested, "(Nat, (Nat, Nat))"), "(1, (2, 3))");
+        assert_eq!(typed_as(&nested, "(Nat, List<Nat>)"), "(1, [2, 3])", "each part by its own type");
+        let lists = cells(vec![Value::list_of_nats(&[1, 2]), cells(vec![Value::list_of_nats(&[3, 4])])]);
+        assert_eq!(typed_as(&lists, "(List<Nat>, List<(Nat, Nat)>)"), "([1, 2], [(3, 4)])");
+        let with_fn = cells(vec![Value::Function, Value::Nat(2)]);
+        assert_eq!(typed_as(&with_fn, "((Nat) -> Nat, Nat)"), "(<fn>, 2)");
+    }
+
+    /// The type is a claim about the value: where the shape does not fit it, the value prints as what
+    /// is there, untyped from that point down, rather than failing or being cut to fit.
+    #[test]
+    fn a_shape_a_tuple_type_does_not_fit_prints_untyped() {
+        let triple = Value::list_of_nats(&[1, 2, 3]);
+        assert_eq!(typed_as(&triple, "(Nat, Nat)"), "[1, 2, 3]");
+        assert_eq!(typed_as(&Value::list_of_nats(&[1]), "(Nat, Nat)"), "[1]");
+        assert_eq!(typed_as(&Value::Nil, "(Nat, Nat)"), "[]");
+        assert_eq!(typed_as(&Value::Nat(4), "(Nat, Nat)"), "4");
+        // Only the part that does not fit loses its type; the tuple around it keeps its own.
+        let outer = cells(vec![triple.clone(), Value::list_of_nats(&[5, 6])]);
+        assert_eq!(typed_as(&outer, "((Nat, Nat), (Nat, Nat))"), "([1, 2, 3], (5, 6))");
+        // A tuple costs the budget what a list of its length costs.
+        let ty = crate::ty::parse_ty("(Nat, Nat, Nat)").unwrap();
+        let list_ty = crate::ty::parse_ty("List<Nat>").unwrap();
+        for budget in 0..10 {
+            assert_eq!(
+                format_value_capped(&triple, &ty, budget).is_some(),
+                format_value_capped(&triple, &list_ty, budget).is_some(),
+                "budget {budget}"
+            );
+        }
+        assert!(format_value_capped(&triple, &ty, 7).is_some() && format_value_capped(&triple, &ty, 6).is_none());
     }
 
     /// `PartialEq`/`Debug` depth tests, companions to the `Drop` impl's own doc comment above: "a list

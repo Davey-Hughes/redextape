@@ -55,6 +55,7 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("the header, as the printer emits it", "result Nat\n\n    li\trr, #7\n    halt\n"),
     ("a nested result type", "result List<List<Nat>>\n\n    nil\trr\n    halt\n"),
     ("a function result type with every part", "result (List<Nat>, Bool) -> () -> Unit\n\n    halt\n"),
+    ("tuple result types", "result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit))\n\n    halt\n"),
     // ---- the residue: nothing in this project's PRINTER pipeline emits any of these ----
     ("a whole-line comment, as `emit --lang rxm` writes one", "; rxm listing\n    halt\n"),
     (

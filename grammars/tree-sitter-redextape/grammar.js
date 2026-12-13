@@ -47,13 +47,25 @@ module.exports = grammar({
       $.expression_statement,
     ),
 
+    // A tuple pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`.
     let_statement: $ => seq(
       'let',
-      optional('mut'),
-      field('name', $.identifier),
+      choice(
+        seq(optional('mut'), field('name', $.identifier)),
+        field('pattern', $.tuple_pattern),
+      ),
       '=',
       field('value', $._expression),
       ';',
+    ),
+
+    // Two or more names, a trailing comma after the second allowed, as `parse_let_tuple` reads them.
+    tuple_pattern: $ => seq(
+      '(',
+      field('name', $.identifier),
+      repeat1(seq(',', field('name', $.identifier))),
+      optional(','),
+      ')',
     ),
 
     function_definition: $ => seq(
@@ -111,6 +123,8 @@ module.exports = grammar({
       $.closure,
       $.list,
       $.parenthesized_expression,
+      $.tuple,
+      $.field_expression,
       $.block,
       $.identifier,
       $.number,
@@ -187,6 +201,24 @@ module.exports = grammar({
     ),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    // Two or more parts, a trailing comma after the second allowed; `(e)` is grouping and `(e,)` is
+    // `parse_atom`'s error.
+    tuple: $ => seq(
+      '(',
+      $._expression,
+      repeat1(seq(',', $._expression)),
+      optional(','),
+      ')',
+    ),
+
+    // `recv.k`: a postfix like a call or a method, so at the same precedence. The index is the lexer's
+    // `Nat` token, which is why `1.0` is a projection on `1` here as in `parse_postfix`.
+    field_expression: $ => prec(10, seq(
+      field('value', $._expression),
+      '.',
+      field('field', $.number),
+    )),
 
     identifier: $ => /[_A-Za-z][_A-Za-z0-9]*/,
 

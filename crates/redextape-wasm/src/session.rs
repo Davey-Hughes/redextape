@@ -1512,7 +1512,7 @@ mod tests {
 
     /// A list of lists of functions, with an empty inner list, reads the same on the λ, rxm and TM legs, as the
     /// reference prints it: every function a `<fn>`, every list its own brackets. λ nests Scott lists, and the rxm
-    /// and TM decodes memoize a list per depth, so the empty middle list and the two lengths are each a place a leg
+    /// and TM decodes memoize a list per pointer and type, so the empty middle list and the two lengths are each a place a leg
     /// could read differently.
     #[test]
     fn a_nested_list_of_functions_reads_the_same_on_three_legs() {
@@ -3128,6 +3128,30 @@ mod tests {
         let c = Session::compile("[1, 2, 3]", EncodingKind::Unary);
         let s = c.session.expect("compiles");
         assert_eq!(s.evaluate(), Decoded::Value { text: "[1, 2, 3]".to_string() });
+    }
+
+    /// Every leg the results line reads prints a tuple by the program's type. A tuple is stored as the list of its
+    /// parts, so a display site that dropped the type would show `[1, true]` on the reference and `[1, 1]` on a machine
+    /// leg. The legs are compared together, so one failure names every leg that printed untyped.
+    #[test]
+    fn every_leg_prints_a_tuple_by_its_type() {
+        for (src, text) in [
+            ("(1, true)", "(1, true)"),
+            ("let t = ((1, true), [2, 3]); (t.1, t.0)", "([2, 3], (1, true))"),
+            ("('1', \"2 3\")", "('1', \"2 3\")"),
+        ] {
+            let mut s = Session::compile(src, EncodingKind::Unary).session.unwrap_or_else(|| panic!("{src} compiles"));
+            assert_eq!(s.run_lambda(1_000_000).expect("λ leg present"), RunStatus::Ended, "{src}");
+            let want = Decoded::Value { text: text.to_string() };
+            let seen = [
+                ("reference", s.evaluate()),
+                ("reference under a budget", s.evaluate_with_budget(1_000_000)),
+                ("λ", s.lambda_value().expect("λ leg present")),
+                ("TM", s.tm_value().expect("TM leg present")),
+                ("rxm", s.rxm_value().expect("rxm leg present")),
+            ];
+            assert_eq!(seen, seen.clone().map(|(leg, _)| (leg, want.clone())), "{src}");
+        }
     }
 
     /// **THE HAZARD THIS TEST PINS.** `evaluate`/`evaluateWithBudget` are `#[wasm_bindgen]`-reachable

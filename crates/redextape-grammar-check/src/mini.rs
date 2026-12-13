@@ -36,6 +36,7 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("division and remainder", "let q = 17 / 5; // a quotient\nq % 2"),
     ("string and character literals", "let s = \"h\\\"i\\n\\u{e9}€\";\n['a', '\\'', '\\u{21}'].string()"),
     ("an empty string and a conversion", "code('0') + \"\".chars().fold(0, |a, c| a + code(c))"),
+    ("tuples and projections", "let t = ((1, 2), [3],);\nlet (a, b,) = t.0;\n(a + b, t.1)"),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

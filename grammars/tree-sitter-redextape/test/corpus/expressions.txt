@@ -251,3 +251,49 @@ a list of characters and a conversion by method call
       (char)
       (char))
     (identifier)))
+
+================================================================================
+tuples, grouping and projection chains
+================================================================================
+
+(1, (2, 3),).1 + (4) * t.0.1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (field_expression
+      (tuple
+        (number)
+        (tuple
+          (number)
+          (number)))
+      (number))
+    (binary_expression
+      (parenthesized_expression
+        (number))
+      (field_expression
+        (field_expression
+          (identifier)
+          (number))
+        (number)))))
+
+================================================================================
+a projection follows a call, and a number's fraction is a projection on it
+================================================================================
+
+1.0 + f(b).0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (field_expression
+      (number)
+      (number))
+    (field_expression
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier)))
+      (number))))

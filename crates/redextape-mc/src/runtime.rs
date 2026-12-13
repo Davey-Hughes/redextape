@@ -432,6 +432,32 @@ mod tests {
         assert_eq!(word(&box_capped), 0);
     }
 
+    /// A tuple reads by its type, `(1, true)`, where its cons list read untyped is `[1, 1]`, and lights its two cells.
+    #[test]
+    fn a_tuple_result_reads_by_its_type() {
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Nat, Ty::Bool]));
+        let part1 = word(&rt.call(0, 1, 0).unwrap());
+        let pair = word(&rt.call(0, 1, part1).unwrap());
+        let outcome = rt.decode_result(pair, 10, 10, 10);
+        assert_eq!(outcome.kind, AsmOutcomeKind::Value);
+        assert_eq!(outcome.decoded, Some(Decoded::Value { text: "(1, true)".to_string() }));
+        assert_eq!(outcome.heap.result.map(|r| r.len), Some(2), "the tuple's two cells are its result cells");
+    }
+
+    /// A tuple of a character and a string reads as their literals, as each does alone.
+    #[test]
+    fn a_tuple_of_a_char_and_a_string_reads_as_literals() {
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Char, Ty::String]));
+        let mut s = 0;
+        for c in "2 3".chars().rev() {
+            s = word(&rt.call(0, u64::from(c), s).unwrap());
+        }
+        let part1 = word(&rt.call(0, s, 0).unwrap());
+        let pair = word(&rt.call(0, u64::from('1'), part1).unwrap());
+        let outcome = rt.decode_result(pair, 10, 10, 10);
+        assert_eq!(outcome.decoded, Some(Decoded::Value { text: "('1', \"2 3\")".to_string() }));
+    }
+
     #[test]
     fn undecodable_list_omits_result_cell_markings() {
         let ty = Ty::List(Box::new(Ty::Bool));

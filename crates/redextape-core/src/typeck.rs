@@ -115,6 +115,7 @@ impl Infer {
             },
             Ty::List(t) => Ty::List(Box::new(self.resolve(t))),
             Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(r))),
+            Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| self.resolve(p)).collect()),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
         }
     }
@@ -124,6 +125,7 @@ impl Infer {
             Ty::Var(w) => v == w,
             Ty::List(t) => self.occurs(v, &t),
             Ty::Fun(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
+            Ty::Tuple(ps) => ps.iter().any(|p| self.occurs(v, p)),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
         }
     }
@@ -165,6 +167,24 @@ impl Infer {
                     );
                 }
             }
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+                if xs.len() == ys.len() {
+                    for (x, y) in xs.iter().zip(ys) {
+                        self.unify(x, y, span);
+                    }
+                } else {
+                    self.error(
+                        span,
+                        format!(
+                            "type mismatch: expected `{}`, found `{}` (a tuple of {} parts where {} were expected)",
+                            show(&a),
+                            show(&b),
+                            ys.len(),
+                            xs.len()
+                        ),
+                    );
+                }
+            }
             _ => self.error(span, format!("type mismatch: expected `{}`, found `{}`", show(&a), show(&b))),
         }
     }
@@ -183,6 +203,11 @@ impl Infer {
                     self.free_vars(p, out);
                 }
                 self.free_vars(&r, out);
+            }
+            Ty::Tuple(ps) => {
+                for p in &ps {
+                    self.free_vars(p, out);
+                }
             }
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
@@ -342,6 +367,25 @@ impl Infer {
                 let scheme = if *mutable { Scheme::mono(self.resolve(&vt)) } else { self.generalize(env, &vt) };
                 env.insert(name.clone(), scheme, *mutable);
             }
+            // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
+            // same way, and refuses a name twice in one pattern (`_` aside, which binds nothing a
+            // reader can tell apart).
+            Stmt::LetTuple { names, value, .. } => {
+                let vt = self.infer_expr(env, value);
+                self.require_value(&vt, value.span());
+                let parts: Vec<Ty> = names.iter().map(|_| self.fresh()).collect();
+                self.unify(&Ty::Tuple(parts.clone()), &vt, value.span());
+                let mut seen: HashSet<&str> = HashSet::with_capacity(names.len());
+                for p in names {
+                    if p.name != "_" && !seen.insert(p.name.as_str()) {
+                        self.error(p.span, format!("the name `{}` is bound more than once in this pattern", p.name));
+                    }
+                }
+                for (p, part) in names.iter().zip(&parts) {
+                    let scheme = self.generalize(env, part);
+                    env.insert(p.name.clone(), scheme, false);
+                }
+            }
             // A lone `fn` is the degenerate case of a run of one; `infer_block_inner` is the
             // normal call site (it groups consecutive `Stmt::Fn`s before reaching here), but
             // routing a singleton through the same function keeps this arm correct — rather than
@@ -401,6 +445,7 @@ impl Infer {
         ty
     }
 
+    #[allow(clippy::too_many_lines)]
     fn infer_expr_inner(&mut self, env: &TyEnv, expr: &Expr) -> Ty {
         match expr {
             Expr::Nat { .. } => Ty::Nat,
@@ -423,6 +468,58 @@ impl Infer {
                     self.unify(&elem, &it, item.span());
                 }
                 Ty::List(Box::new(elem))
+            }
+            Expr::Tuple { items, .. } => {
+                let parts = items
+                    .iter()
+                    .map(|item| {
+                        let it = self.infer_expr(env, item);
+                        self.require_value(&it, item.span());
+                        it
+                    })
+                    .collect();
+                Ty::Tuple(parts)
+            }
+            Expr::Project { recv, index, span, .. } => {
+                let before = self.diags.len();
+                let rt = self.infer_expr(env, recv);
+                // The parse error already said what is wrong; `.k` on it adds nothing. Nor does
+                // "not known yet" on a receiver whose own error left its type unknown (`nope.0`).
+                if matches!(recv.as_ref(), Expr::Error { .. })
+                    || (self.diags.len() > before && matches!(self.resolve(&rt), Ty::Var(_)))
+                {
+                    return self.fresh();
+                }
+                // NO ROW TYPES: the receiver's type as the substitution stands HERE decides, so a
+                // projection whose tuple is only learned later (`|p| p.0`) is refused.
+                match self.resolve(&rt) {
+                    Ty::Tuple(ps) => {
+                        if let Some(part) = usize::try_from(*index).ok().and_then(|k| ps.get(k)) {
+                            part.clone()
+                        } else {
+                            let ty = Ty::Tuple(ps);
+                            self.error(
+                                *span,
+                                format!("`.{index}` is out of range: `{}` has no part {index}", show(&ty)),
+                            );
+                            self.fresh()
+                        }
+                    }
+                    Ty::Var(_) => {
+                        self.error(
+                            *span,
+                            format!(
+                                "`.{index}` needs a tuple, but this value's type is not known yet here; \
+                                 `let (a, b) = ...` destructures one without needing it"
+                            ),
+                        );
+                        self.fresh()
+                    }
+                    other => {
+                        self.error(*span, format!("`.{index}` needs a tuple, found `{}`", show(&other)));
+                        self.fresh()
+                    }
+                }
             }
             Expr::Binary { op, lhs, rhs, .. } => {
                 let lt = self.infer_expr(env, lhs);
@@ -532,6 +629,7 @@ fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {
         Ty::Fun(ps, r) => {
             Ty::Fun(ps.iter().map(|p| subst_vars(p, mapping)).collect(), Box::new(subst_vars(r, mapping)))
         }
+        Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| subst_vars(p, mapping)).collect()),
         Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
     }
 }
@@ -821,5 +919,64 @@ mod tests {
             },
         };
         assert_eq!(typecheck(&program), Vec::new(), "an error node in a Bool-expecting position must not cascade");
+    }
+
+    /// The result type of `src`, shown, or the first error's message.
+    fn shown(src: &str) -> Result<String, String> {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        super::result_type(&prog.unwrap()).map(|t| show(&t)).map_err(|ds| ds[0].message.clone())
+    }
+
+    #[test]
+    fn a_tuple_has_the_types_of_its_parts_and_a_projection_takes_one() {
+        assert_eq!(shown("(1, true)").as_deref(), Ok("(Nat, Bool)"));
+        assert_eq!(shown("(1, [2], (true, [3]))").as_deref(), Ok("(Nat, List<Nat>, (Bool, List<Nat>))"));
+        assert_eq!(shown("[(1, 2), (3, 4)]").as_deref(), Ok("List<(Nat, Nat)>"));
+        assert_eq!(shown("let t = ((1, 2), [3]); t.0.1 + head(t.1)").as_deref(), Ok("Nat"));
+        assert_eq!(shown("(1, true).1").as_deref(), Ok("Bool"));
+        assert_eq!(shown("(|x| x + 1, 2)").as_deref(), Ok("((Nat) -> Nat, Nat)"));
+        assert_eq!(shown("let (a, b) = (1, [true]); b").as_deref(), Ok("List<Bool>"));
+        assert_eq!(shown("fn head(x) { x + 1 } (1, 2).1").as_deref(), Ok("Nat"));
+    }
+
+    #[test]
+    fn a_destructured_function_is_generalised_at_each_name() {
+        // `swap` learns its parameter is a pair from the pattern, and is used at two pair types.
+        let src = "fn swap(p) { let (a, b) = p; (b, a) } (swap((1, true)), swap((false, 2)))";
+        assert_eq!(shown(src).as_deref(), Ok("((Bool, Nat), (Nat, Bool))"));
+        // Each name of a pattern is generalised by itself, as a `let` name is.
+        assert_ok("let (id, n) = (|x| x, 1); (id(n), id(true))");
+        assert_ok("let (_, _) = (1, 2); 0");
+        assert_ok("let mut p = (0, 1); while p.0 < 5 { let (a, b) = p; p = (b, a + b); } p");
+    }
+
+    #[test]
+    fn each_tuple_error_says_what_is_wrong() {
+        assert_err("let (a, b) = (1, 2, 3); a", "a tuple of 3 parts where 2 were expected");
+        assert_err("let t = (1, 2); let u = (1, 2, 3); if true { t } else { u }", "where 2 were expected");
+        assert_err("let (a, b) = 1; a", "type mismatch");
+        assert_err("let (a, a) = (1, 2); a", "the name `a` is bound more than once in this pattern");
+        assert_err("(1, 2).2", "`.2` is out of range: `(Nat, Nat)` has no part 2");
+        assert_err("let t = (1, 2); t.18446744073709551615", "has no part 18446744073709551615");
+        assert_err("[1].0", "`.0` needs a tuple, found `List<Nat>`");
+        assert_err("1.0", "`.0` needs a tuple, found `Nat`");
+        assert_err("(1, true).1 + 1", "expected `Nat`");
+        // NO ROW TYPES: a projection on a value whose type is not yet known is refused, not deferred.
+        assert_err("fn first(p) { p.0 } first((1, 2))", "this value's type is not known yet here");
+        let map = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }";
+        assert_err(&format!("{map} [(1, 2)].map(|p| p.0)"), "this value's type is not known yet here");
+        assert_ok(&format!("{map} [(1, 2)].map(|p| {{ let (a, _) = p; a }})"));
+        // A receiver with an error of its own gets that error alone, not a second about `.0`.
+        let ds = diags("nope.0");
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        assert!(ds[0].message.contains("unbound"), "{ds:?}");
+    }
+
+    #[test]
+    fn a_part_must_be_a_value() {
+        // As a list element must be: a statement-only block has no value to store.
+        assert_err("(1, { let x = 1; })", "expected a value, found a statement");
+        assert_err("let (a, b) = { let x = 1; }; a", "expected a value, found a statement");
     }
 }

@@ -8,7 +8,7 @@ use crate::core::BinOp;
 use crate::tm::comments::{AnchoredComment, CommentWriter, RxmAnchor};
 use crate::tm::rxm_syntax::RxmDocument;
 use crate::trace::{RxmCursor, RxmStatus, WordTag};
-use crate::ty::Ty;
+use crate::ty::{Ty, TyIds};
 use crate::value::{Functions, Value};
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -761,7 +761,7 @@ fn decode_closure(
 /// `4_999_999` units of headroom, which is the figure to re-derive if `DEFAULT_CAPS.heap` ever rises:
 /// above `6_666_666` cells the flat case alone exceeds the budget. The margin is 1.33x.
 ///
-/// **WHY STEPS COST, AND NOT ONLY NODES.** The decode memoizes on `(pointer, depth)`, and a memo hit
+/// **WHY STEPS COST, AND NOT ONLY NODES.** The decode memoizes on `(pointer, type)`, and a memo hit
 /// constructs nothing. Charging only constructed nodes would therefore leave a way to make progress for
 /// free — and PASS 1's spine walk, which allocates nothing and stops the instant it reaches nil or a
 /// pointer already in the memo, would be re-walkable for free from every spine that reaches it: `k`
@@ -770,15 +770,15 @@ fn decode_closure(
 /// quadratic on a convergent heap, and nothing else bounds it (see
 /// `convergent_chains_walk_the_shared_tail_once`). Charging the step restores the bound. The invariant
 /// that follows, and the one worth keeping in mind when editing either loop: **every memo entry is paid
-/// for by exactly one budget unit, so the memo cannot outgrow the budget** — every insert happens in
-/// PASS 2's cons-up loop, one per `Cons` `spend`.
+/// for by a budget unit of its own, so the memo cannot outgrow the budget** — every insert happens in
+/// PASS 2's cons-up loop, one per `Cons` `spend`, or in the tuple arm after its `Cons` `spend`s.
 ///
-/// Memoization on `(pointer, depth)` closes the residual gap that shared sub-lists would otherwise
+/// Memoization on `(pointer, type)` closes the residual gap that shared sub-lists would otherwise
 /// leave (`Instr::Tail` is a pointer read rather than an allocation, so an ordinary `tails`-style
 /// function returns a `List<List<Nat>>` whose inner lists share the outer spine). What remains is
-/// honest — distinct `(pointer, depth)` pairs are at most `heap.len() * (depth + 1)`, so a
-/// 5,000,000-cell heap under a 64-deep type can still present 320,000,000 distinct nodes and be
-/// refused, and 320,000,000 distinct nodes is 320,000,000 nodes of real memory.
+/// honest — distinct `(pointer, type)` pairs are at most `heap.len()` times the distinct `List` and tuple
+/// types in the type, so a 5,000,000-cell heap under a type with 64 of them can still present 320,000,000 distinct nodes
+/// and be refused, and 320,000,000 distinct nodes is 320,000,000 nodes of real memory.
 ///
 /// `decode_rxm_reason`/`decode_word`, the Value-directed siblings, are bounded the same way and for the same
 /// reason; see `decode_word`.
@@ -875,27 +875,26 @@ pub fn decode_rxm_ty_file_reason(
 ) -> Result<Value, DecodeFailure> {
     let cx = DecodeCx { heap, fns: Functions::Closure, tags: Some(heap_tags) };
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty_at(result, Some(result_tag), cx, ty, 0, &mut Memo::default(), &mut budget)
+    decode_word_ty_at(result, Some(result_tag), cx, ty, &mut Memo::default(), &mut budget)
 }
 
-/// Memo for the type-directed decode, keyed `(heap pointer, depth)`.
+/// Memo for the type-directed decode, keyed `(heap pointer, type id)`.
 ///
-/// **Depth identifies the type, and that is a property of this decoder rather than a convenience.**
-/// `decode_word_ty_at` goes a depth deeper in one arm, `Ty::List(elem)`, on `elem`; the `Char` and `String`
-/// arms re-enter at their depth as the `Nat` and `List<Char>` they are in a word. So the lists visited form a
-/// suffix chain of the root type, each `String` read as `List<Char>`, and a depth names one of them: a `usize`
-/// is a complete key, with no `Ty` hashing and no `Hash` impl on a public type.
+/// **The key names the TYPE a word is read at, by structure.** `Memo::key` gives equal types one id.
+/// Depth is no key once a tuple's parts sit at one depth with different types
+/// (`a_shared_cell_decodes_at_each_tuple_parts_type`), and a node's address would decode a list held in
+/// two equal parts twice (`equal_tuple_parts_share_one_decode`).
 ///
-/// Only LIST values are memoized. A `Nat`/`Bool`/`Unit` leaf costs one construction, where an entry
-/// costs a hash, a key and a clone.
+/// Only LIST and TUPLE values are memoized. A `Nat`/`Bool`/`Unit` leaf costs one construction, where an
+/// entry costs a hash, a key and a clone.
 ///
 /// **The table's total size is bounded too, and by the same unit `MAX_DECODE_NODES` counts.** Every
-/// insert happens in the cons-up loop, one per `Cons` `spend` (see `MAX_DECODE_NODES`'s doc), and
-/// nothing else inserts — so the table can hold at most one entry per budget unit spent, roughly
+/// insert happens in the list arm's cons-up loop, one per `Cons` `spend` (see `MAX_DECODE_NODES`'s doc), or
+/// at the end of the tuple arm, after its `Cons` `spend`s, and nothing else inserts — so the table can hold at most one entry per budget unit spent, roughly
 /// 20,000,000 entries at the current constant, on the order of a gigabyte.
 type TyMemo = HashMap<(u64, usize), Value>;
 
-/// What one type-directed decode remembers: the lists it built, and in `walked` every cell
+/// What one type-directed decode remembers: the lists and tuples it built, and in `walked` every cell
 /// `decode_closure` has followed to nil. A program builds a closure once and may hold it in a list any
 /// number of times, so walking its env at every occurrence would cost occurrences times env length,
 /// and a list that fits the budget when read `Opaque` could run out of it under `Closure`. With
@@ -905,6 +904,17 @@ type TyMemo = HashMap<(u64, usize), Value>;
 struct Memo {
     lists: TyMemo,
     walked: HashSet<u64>,
+    /// `key`'s namer. Every type it names is a node of the type the decode was called with, which
+    /// outlives the decode, as `TyIds` needs.
+    ids: TyIds,
+}
+
+impl Memo {
+    /// The memo's name for the type `ty`: an id equal for equal types, so a list held in two parts of
+    /// one type is decoded once. See `TyMemo`.
+    fn key(&mut self, ty: &Ty) -> usize {
+        self.ids.id(ty)
+    }
 }
 
 /// What a type-directed decode holds fixed from its root down: the heap, how a `Ty::Fun` reads, and,
@@ -964,9 +974,9 @@ struct DecodeCx<'a> {
 ///   spine's heads arrive in.** Both PASS 1 and PASS 2 in the `Ty::List` arm below stop the instant they
 ///   reach a pointer already in the memo, not only at nil — so a spine first reached from a SHORTER
 ///   suffix is never re-walked once a longer head later runs into it; it stops there instead, the same
-///   way it would at nil. Every `(pointer, depth)` key is therefore inserted at most once for the whole
-///   decode, never overwritten. So `n * (depth + 1)`, the count of distinct `(pointer, depth)` keys an
-///   n-cell heap can name across `MAX_TY_DEPTH` nesting, bounds both the memo's SIZE and
+///   way it would at nil. Every `(pointer, type)` key is therefore inserted at most once for the
+///   whole decode, never overwritten. So `n` times the type's distinct `List` and tuple types, the count of distinct keys
+///   an n-cell heap can name, bounds both the memo's SIZE and
 ///   `MAX_DECODE_NODES`'s spends — see `convergent_chains_walk_the_shared_tail_once` for the
 ///   convergent-spine case this closes, and
 ///   `a_nested_type_over_a_shared_spine_decodes_instead_of_refusing`'s doc for the increasing-order case
@@ -986,20 +996,20 @@ pub(crate) fn decode_word_ty(
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
     let mut memo = Memo::default();
-    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, ty, 0, &mut memo, budget)
+    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, ty, &mut memo, budget)
 }
 
-/// `decode_word_ty`'s recursion, carrying the depth (which names the type — see `TyMemo`) and the
-/// memo. Split out so the public path seeds one memo per decode and every recursive call shares it.
+/// `decode_word_ty`'s recursion, carrying the memo. Split out so the public path seeds one memo per
+/// decode and every recursive call shares it.
 /// `cx` is fixed for the whole decode, and `tag` (`word`'s, when `cx` has tags) is read only at a
-/// `Ty::Fun`, whose answer no memo holds (`Memo::walked` holds cells), so a `(pointer, depth)` key
+/// `Ty::Fun`, whose answer no memo holds (`Memo::walked` holds cells), so a `(pointer, type)` key
 /// still names one answer.
+#[allow(clippy::too_many_lines)]
 fn decode_word_ty_at(
     word: u64,
     tag: Option<WordTag>,
     cx: DecodeCx<'_>,
     ty: &Ty,
-    depth: usize,
     memo: &mut Memo,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
@@ -1025,14 +1035,20 @@ fn decode_word_ty_at(
             spend(budget)?;
             Ok(Value::Unit)
         }
-        Ty::List(elem) => {
+        // A `String` is its `List<Char>` in a word, so it reads as one, named by its own node: no
+        // temporary `List<Char>` is built for `Memo::key` to name by address.
+        Ty::List(_) | Ty::String => {
+            let elem = if let Ty::List(elem) = ty { elem.as_ref() } else { &Ty::Char };
             // This list has been decoded already, at this same type. Cloning a `Value::Cons(Rc, Rc)`
             // bumps two refcounts, so the hit SHARES rather than rebuilds — which is not a side effect
             // of memoizing, it is the point: this clone costs no `spend` at all, and (see `budget`'s own
             // bullet on `decode_word_ty`'s doc) that holds for a spine reached from ANY suffix, not only
             // its longest — the result is a DAG whose distinct-node count is exactly what the budget
             // measures.
-            if let Some(v) = memo.lists.get(&(word, depth)) {
+            // Named only once the memo holds something, since naming allocates and an empty memo answers
+            // nothing; no head of this arm is read at this type, so `None` misses only what it would.
+            let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty)) };
+            if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
                 return Ok(v.clone());
             }
 
@@ -1057,7 +1073,7 @@ fn decode_word_ty_at(
                 // Nil, or a pointer already proven finite and acyclic by a completed decode. The
                 // second exit is what keeps CONVERGENT chains linear: without it each spine that runs
                 // into a shared tail re-walks the whole tail before the memo can answer.
-                if w == 0 || memo.lists.contains_key(&(w, depth)) {
+                if w == 0 || key_ty.is_some_and(|k| memo.lists.contains_key(&(w, k))) {
                     break;
                 }
                 if steps > cx.heap.len() {
@@ -1088,7 +1104,7 @@ fn decode_word_ty_at(
                     // spine that stops at a memo hit below builds no `Nil` of its own
                     break Value::Nil;
                 }
-                if let Some(v) = memo.lists.get(&(w, depth)) {
+                if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(w, k))) {
                     break v.clone(); // the rest of this spine is already built
                 }
                 // These two checks are unreachable in practice: PASS 1 above walks this identical chain
@@ -1101,11 +1117,12 @@ fn decode_word_ty_at(
                 let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
                 let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
                 let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
-                cells.push((w, decode_word_ty_at(h, head_tag, cx, elem, depth + 1, memo, budget)?));
+                cells.push((w, decode_word_ty_at(h, head_tag, cx, elem, memo, budget)?));
                 w = t;
             };
 
             let mut out = base;
+            let key_ty = if cells.is_empty() { 0 } else { key_ty.unwrap_or_else(|| memo.key(ty)) };
             for (ptr, h) in cells.into_iter().rev() {
                 spend(budget)?; // each Cons node
                 out = Value::Cons(Rc::new(h), Rc::new(out));
@@ -1113,8 +1130,51 @@ fn decode_word_ty_at(
                 // at `ptr`, so recording it here — rather than recording only the finished list once
                 // the loop ends — is what makes an aliased suffix a hit. `tails`'s m elements ARE the
                 // m suffixes of one spine, so the first element's decode answers all the others.
-                memo.lists.insert((ptr, depth), out.clone());
+                memo.lists.insert((ptr, key_ty), out.clone());
             }
+            Ok(out)
+        }
+        // EXACTLY `parts.len()` cells, part `i` read at `parts[i]`, then nil: a spine of any other
+        // length is not a value of this type, so it is a `Mismatch` rather than a truncated read. The
+        // spine is walked to its nil BEFORE any part is decoded, so a wrong length is never reported as
+        // the budget an expensive part ran out of — the order the `List` arm keeps for the same reason.
+        // Memoized as a list is, so a tuple held in two places decodes once and a DAG of tuples costs its
+        // cells, not its logical size, which doubles with every two cells. No cycle pass: the walk is
+        // bounded by the TYPE's width and recursion is into strictly smaller types. Charged as a list of
+        // the same length is — a step, a `Cons` and the final `Nil` — so `MAX_DECODE_NODES`'s derivation holds.
+        Ty::Tuple(parts) => {
+            let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty)) };
+            if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
+                return Ok(v.clone());
+            }
+            let mut cells: Vec<(usize, u64)> = Vec::with_capacity(parts.len());
+            let mut w = word;
+            for _ in parts {
+                if w == 0 {
+                    return Err(DecodeFailure::Mismatch);
+                }
+                let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
+                let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+                spend(budget)?;
+                cells.push((idx, h));
+                w = t;
+            }
+            if w != 0 {
+                return Err(DecodeFailure::Mismatch);
+            }
+            let mut heads: Vec<Value> = Vec::with_capacity(parts.len());
+            for (&(idx, h), part) in cells.iter().zip(parts) {
+                let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
+                heads.push(decode_word_ty_at(h, head_tag, cx, part, memo, budget)?);
+            }
+            spend(budget)?; // the Nil node
+            let mut out = Value::Nil;
+            for h in heads.into_iter().rev() {
+                spend(budget)?; // each Cons node
+                out = Value::Cons(Rc::new(h), Rc::new(out));
+            }
+            let key_ty = key_ty.unwrap_or_else(|| memo.key(ty));
+            memo.lists.insert((word, key_ty), out.clone());
             Ok(out)
         }
         Ty::Fun(..) => match cx.fns {
@@ -1125,10 +1185,8 @@ fn decode_word_ty_at(
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the word
         // against.
         Ty::Var(_) => Err(DecodeFailure::Mismatch),
-        // A `Char` is its code point and a `String` its `List<Char>` in a word, so each reads as that, at
-        // the same depth: the memo's key names the type's position, which these readings share.
-        Ty::Char => decode_word_ty_at(word, tag, cx, &Ty::Nat, depth, memo, budget),
-        Ty::String => decode_word_ty_at(word, tag, cx, &Ty::List(Box::new(Ty::Char)), depth, memo, budget),
+        // A `Char` is its code point in a word, so it reads as a `Nat`.
+        Ty::Char => decode_word_ty_at(word, tag, cx, &Ty::Nat, memo, budget),
     }
 }
 
@@ -1320,7 +1378,7 @@ mod tests {
         let mut budget = start;
         let mut memo = Memo::default();
         let cx = DecodeCx { heap: &heap, fns: Functions::Refuse, tags: None };
-        decode_word_ty_at(m + 1, None, cx, &ty, 0, &mut memo, &mut budget).expect("tails decodes");
+        decode_word_ty_at(m + 1, None, cx, &ty, &mut memo, &mut budget).expect("tails decodes");
         let spent = start - budget;
         // Every insert accompanies exactly one `spend` in the cons-up loop, and nothing else inserts, so
         // entries can never exceed units spent. The linear-vs-quadratic claim is not asserted here,
@@ -1332,9 +1390,114 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
         let (mut budget, mut memo) = (start, Memo::default());
         let cx = DecodeCx { heap: &heap, fns: Functions::Closure, tags: None };
-        decode_word_ty_at(6, None, cx, &ty, 0, &mut memo, &mut budget).expect("three closures");
+        decode_word_ty_at(6, None, cx, &ty, &mut memo, &mut budget).expect("three closures");
         let (spent, entries) = (start - budget, memo.lists.len() + memo.walked.len());
         assert!(entries <= spent, "memo {entries} entries against {spent} units spent");
+    }
+
+    /// One cell read as two parts of one tuple, at two types: under `(List<Nat>, List<List<Nat>>)`, cell 1
+    /// is `[0]` as part 0 and `[[]]` as part 1. The two reads sit at one depth, so a memo keyed by depth
+    /// answers the second with the first's list; keyed by the type, each read is its own.
+    #[test]
+    fn a_shared_cell_decodes_at_each_tuple_parts_type() {
+        // cell 1 = (0, nil); cell 2 = (cell 1, cell 3); cell 3 = (cell 1, nil).
+        let heap = [(0, 0), (1, 3), (1, 0)];
+        let ty = crate::ty::parse_ty("(List<Nat>, List<List<Nat>>)").unwrap();
+        let mut budget = MAX_DECODE_NODES;
+        let got = decode_word_ty(2, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+        let list = |vs: Vec<Value>| vs.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)));
+        assert_eq!(got, list(vec![list(vec![Value::Nat(0)]), list(vec![Value::Nil])]));
+        // The other order of parts reads the cell the other way round first.
+        let swapped = crate::ty::parse_ty("(List<List<Nat>>, List<Nat>)").unwrap();
+        let mut budget = MAX_DECODE_NODES;
+        let got = decode_word_ty(2, &heap, &swapped, Functions::Refuse, &mut budget).expect("decodes");
+        assert_eq!(got, list(vec![list(vec![Value::Nil]), list(vec![Value::Nat(0)])]));
+    }
+
+    /// A tuple held in two places decodes once, as a list does: each level of `t(k) = (t(k-1), t(k-1))` adds
+    /// two cells while the value it names doubles, so a decode that paid for every logical pair would refuse,
+    /// as too large, a DAG the reference prints. Memoized on `(pointer, type)`, it pays for each cell once.
+    #[test]
+    fn a_shared_tuple_decodes_once_per_cell_and_type() {
+        let list = |vs: Vec<Value>| vs.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)));
+        // t(0) = (1, 1): cell 1 = (1, nil), cell 2 = (1, cell 1). t(k): a cell (t(k-1), nil), then (t(k-1), it).
+        let mut heap: Vec<(u64, u64)> = vec![(1, 0), (1, 1)];
+        let mut ty = Ty::Tuple(vec![Ty::Nat, Ty::Nat]);
+        let mut want = list(vec![Value::Nat(1), Value::Nat(1)]);
+        for _ in 0..12 {
+            let prev = u64::try_from(heap.len()).unwrap();
+            heap.push((prev, 0));
+            heap.push((prev, prev + 1));
+            ty = Ty::Tuple(vec![ty.clone(), ty]);
+            want = list(vec![want.clone(), want]);
+        }
+        let root = u64::try_from(heap.len()).unwrap();
+        let mut budget = 100;
+        let got = decode_word_ty(root, &heap, &ty, Functions::Refuse, &mut budget);
+        assert_eq!(got, Ok(want), "a tuple DAG pays for its cells, not its logical pairs");
+    }
+
+    /// One list held in two parts of one type, `(List<Nat>, List<Nat>)`, is decoded once and shared, as
+    /// it is when held twice in a `List<List<Nat>>`: the memo names the two parts' types alike. Keyed
+    /// by each part's own node, the second part would decode the whole list again.
+    #[test]
+    fn equal_tuple_parts_share_one_decode() {
+        // cells 1..=n: the list [0, ..., 0]; cell n+1 = (cell 1, cell n+2); cell n+2 = (cell 1, nil).
+        let n: u64 = 100;
+        let mut heap: Vec<(u64, u64)> = (1..=n).map(|i| (0, if i == n { 0 } else { i + 1 })).collect();
+        heap.extend([(1, n + 2), (1, 0)]);
+        let spent = |ty: &str| {
+            let ty = crate::ty::parse_ty(ty).unwrap();
+            let mut budget = MAX_DECODE_NODES;
+            decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+            MAX_DECODE_NODES - budget
+        };
+        let one_list = 3 * usize::try_from(n).unwrap() + 1;
+        assert_eq!(spent("List<List<Nat>>"), one_list + 2 + 1 + 2);
+        assert_eq!(spent("(List<Nat>, List<Nat>)"), one_list + 2 + 1 + 2);
+    }
+
+    /// A spine one cell too long for its tuple type is a `Mismatch` even where part 0 alone would run
+    /// the budget out: the length is checked before any part is decoded, so the file's fault is never
+    /// reported as this tool's limit.
+    #[test]
+    fn a_wrong_length_is_a_mismatch_before_any_part_decodes() {
+        // cells 1..=n: a list of n zeros; cells n+1..=n+3: a three-cell spine whose first head is it.
+        let n: u64 = 1_000;
+        let mut heap: Vec<(u64, u64)> = (1..=n).map(|i| (0, if i == n { 0 } else { i + 1 })).collect();
+        heap.extend([(1, n + 2), (0, n + 3), (0, 0)]);
+        let ty = crate::ty::parse_ty("(List<Nat>, Nat)").unwrap();
+        let mut budget = 10;
+        assert_eq!(decode_word_ty(n + 1, &heap, &ty, Functions::Refuse, &mut budget), Err(DecodeFailure::Mismatch));
+    }
+
+    /// A tuple type reads exactly its parts' count of cells and then nil.
+    #[test]
+    fn a_tuple_reads_exactly_its_parts_then_nil() {
+        // cell 1 = (7, cell 2); cell 2 = (8, cell 3); cell 3 = (9, nil).
+        let heap = [(7, 2), (8, 3), (9, 0)];
+        let read = |word: u64, ty: &str| {
+            let mut budget = MAX_DECODE_NODES;
+            decode_word_ty(word, &heap, &crate::ty::parse_ty(ty).unwrap(), Functions::Refuse, &mut budget)
+        };
+        assert_eq!(read(2, "(Nat, Nat)"), Ok(Value::list_of_nats(&[8, 9])));
+        assert_eq!(read(1, "(Nat, Nat, Nat)"), Ok(Value::list_of_nats(&[7, 8, 9])));
+        assert_eq!(read(1, "(Nat, Nat)"), Err(DecodeFailure::Mismatch), "a third cell where nil should be");
+        assert_eq!(read(2, "(Nat, Nat, Nat)"), Err(DecodeFailure::Mismatch), "nil where a third cell should be");
+        assert_eq!(read(0, "(Nat, Nat)"), Err(DecodeFailure::Mismatch), "nil is no tuple");
+        assert_eq!(read(4, "(Nat, Nat)"), Err(DecodeFailure::Mismatch), "a pointer past the heap");
+        // Charged as a list of its length: a step, a part and a `Cons` per cell, and the `Nil`.
+        let mut budget = 7;
+        assert!(
+            decode_word_ty(2, &heap, &crate::ty::parse_ty("(Nat, Nat)").unwrap(), Functions::Refuse, &mut budget)
+                .is_ok()
+        );
+        assert_eq!(budget, 0);
+        let mut budget = 6;
+        assert_eq!(
+            decode_word_ty(2, &heap, &crate::ty::parse_ty("(Nat, Nat)").unwrap(), Functions::Refuse, &mut budget),
+            Err(DecodeFailure::BudgetExhausted)
+        );
     }
 
     /// CONVERGENT CHAINS — the case suffix memoization alone does not fix, and the reason PASS 1 needs a
@@ -1348,9 +1511,9 @@ mod tests {
     /// A second, unrelated shape shares this test because the same exit keeps it linear: an outer list
     /// whose heads are pointers `1, 2, ..., n` in INCREASING order, over cells `i = (i - 1, i - 1)` (see
     /// `a_nested_type_over_a_shared_spine_decodes_instead_of_refusing`'s doc for the FAVOURABLE order
-    /// this one inverts). Head `j` misses `(j, depth)` — only shorter suffixes were recorded before it
+    /// this one inverts). Head `j` misses `(j, elem)` — only shorter suffixes were recorded before it
     /// runs — so without this exit PASS 2 re-decodes `j` heads per outer step: `Sigma(2j+1) ~= n^2`
-    /// spends on a `2n`-cell heap. With it, head `j` stops the instant it reaches `(j-1, depth)`, so
+    /// spends on a `2n`-cell heap. With it, head `j` stops the instant it reaches `(j-1, elem)`, so
     /// every cell is walked once across the whole decode.
     #[test]
     fn convergent_chains_walk_the_shared_tail_once() {
@@ -1893,7 +2056,7 @@ mod tests {
     /// halves. Without `TyMemo`, decoding inner list `q` would re-walk cells `q, q-1, ..., 1` from
     /// scratch on every outer step, for the O(n^2) total the first paragraph derives. With it, the outer
     /// spine's first step decodes inner list `n - 1` in full and records every one of its suffixes at
-    /// depth 1 (§4.1 of the design doc), so every later outer step's inner decode is a memo hit.
+    /// the inner type, `List<Nat>` (§4.1 of the design doc), so every later outer step's inner decode is a memo hit.
     /// Refusing this decode would be the WRONG answer — `MAX_DECODE_NODES` measures DISTINCT nodes, and
     /// this decode produces far fewer than n^2 of them — so the assertion below is on the correct VALUE,
     /// not on refusal.
@@ -1934,7 +2097,7 @@ mod tests {
         let got = decode_rxm_ty_reason(&o, &nested).ok();
         assert!(
             got == Some(want),
-            "the (pointer, depth) memo must decode this shared spine, not refuse it; mismatch omitted \
+            "the (pointer, type) memo must decode this shared spine, not refuse it; mismatch omitted \
              here because at n={n} the two structures would Debug-format to on the order of n^2 \
              (~36,000,000) nodes"
         );

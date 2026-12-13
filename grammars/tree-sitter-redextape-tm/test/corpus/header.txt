@@ -287,3 +287,33 @@ state s: accept
         element: (primitive_type))))
   (state
     name: (identifier)))
+
+================================================================================
+tuple types, as a part, a parameter and a result
+================================================================================
+
+result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit), (Nat) -> Nat)
+
+state s: accept
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (tuple_type
+      part: (list_type
+        element: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type)))
+      part: (function_type
+        parameter: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type))
+        result: (tuple_type
+          part: (primitive_type)
+          part: (primitive_type)))
+      part: (function_type
+        parameter: (primitive_type)
+        result: (primitive_type))))
+  (state
+    name: (identifier)))

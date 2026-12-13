@@ -27,8 +27,8 @@ use common::core_of;
 /// an outer `let` so the construct itself is NOT the root (the root always emits regardless of what
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
-/// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; and two nested
-/// `for` loops, whose desugared `while`s, hidden `let`s and steps hold no node the map may leave out.
+/// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; and two
+/// nested `for` loops, whose desugared `while`s, hidden `let`s and steps hold no node the map may omit.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -48,6 +48,8 @@ const BOTH_BACKENDS: &[&str] = &[
     "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
     // A string literal: a cons chain whose every character is a node of its own.
     "let s = \"ab\"; string(chars(s))",
+    // A tuple, a projection and a destructuring `let`, which desugar to `$cons`, `$head` and `$tail`.
+    "let t = (1, (2, 3)); let (a, b) = t.1; a + b + t.0",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -668,6 +670,58 @@ fn list_literal_cons_cells_point_at_their_own_elements() {
     assert_ne!(span1, span2, "cons_1 and cons_2 must not share a span");
     assert_ne!(span2, span3, "cons_2 and cons_3 must not share a span");
     assert_ne!(span1, span3, "cons_1 and cons_3 must not share a span");
+}
+
+/// A tuple's nodes point at what made them, as a list literal's do: cell `i` of a literal (its `$cons` and the
+/// `Apply` of it) at part `i`, its `$nil` at the whole literal, a projection's `$tail`s and `$head` at the
+/// projection, and each pattern name's `let`, `$head` and `$tail` step at that name. A click in one view marks
+/// these spans in the others, so a node left at its statement or its receiver would mark the wrong text.
+#[test]
+fn tuple_nodes_point_at_the_part_projection_or_name_that_made_them() {
+    let src = "let t = (1, [2]); let (a, b) = t; (a, b, t.1)";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let mut seen: std::collections::BTreeMap<String, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut stack = vec![&core];
+    while let Some(n) = stack.pop() {
+        let label = match n {
+            Core::Var(_, name) if name.starts_with('$') && name != "$tuple" => Some(name.clone()),
+            Core::Apply(_, callee, _) => match callee.as_ref() {
+                Core::Var(_, name) if name.starts_with('$') => Some(format!("{name}(..)")),
+                _ => None,
+            },
+            Core::Let { name, .. } if name == "a" || name == "b" => Some(format!("let {name}")),
+            _ => None,
+        };
+        if let Some(label) = label {
+            let span = by_id.get(&n.id()).copied().expect("every node has a span");
+            seen.entry(label).or_default().push(&src[span.start..span.end]);
+        }
+        n.for_each_child(&mut |c| stack.push(c));
+    }
+    for texts in seen.values_mut() {
+        texts.sort_unstable();
+    }
+    let cells = vec!["1", "[2]", "a", "b", "t.1"];
+    let heads = vec!["a", "b", "t.1"];
+    let tails = vec!["b", "t.1"];
+    let want: std::collections::BTreeMap<String, Vec<&str>> = [
+        ("$cons", cells.clone()),
+        ("$cons(..)", cells),
+        ("$head", heads.clone()),
+        ("$head(..)", heads),
+        ("$nil", vec!["(1, [2])", "(a, b, t.1)"]),
+        ("$tail", tails.clone()),
+        ("$tail(..)", tails),
+        ("let a", vec!["a"]),
+        ("let b", vec!["b"]),
+    ]
+    .into_iter()
+    .map(|(label, texts)| (label.to_string(), texts))
+    .collect();
+    assert_eq!(seen, want);
 }
 
 /// `desugar.rs` deliberately preserves `NodeId` ALLOCATION ORDER, because ids are the join key

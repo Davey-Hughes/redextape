@@ -137,7 +137,7 @@ Four layers, none of which is the same evidence twice: `tree-sitter test`, which
 |---|---|
 | `tree-sitter test` | **six** tree-shape cases under `test/corpus/`, for structure the differential cannot see — including the `\` alias, which nothing else can reach |
 | `lambda::CORPUS` in `src/lambda.rs` | **ten** hand-typed λ terms, used for the guards below rather than for the differential: they are the strings an editor's user might type, including shapes the printer never writes |
-| `mini::CORPUS`, lowered and printed | **12 of 13** mini-language programs lower to λ, printed and compared span for span — **1270 spans** in total |
+| `mini::CORPUS`, lowered and printed | **13 of 14** mini-language programs lower to λ, printed and compared span for span — **1729 spans** in total |
 | `tests/lambda.rs`'s generated leg | proptest over `arb_expr_over`, **256/256** generated programs lowered and compared, same comparison |
 
 Every one of those figures is measured rather than assumed, and each is reproducible — the commands
@@ -544,7 +544,7 @@ The grammar table key must be `snake_case`; `redextape_lambda` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is **77 lines** — under half the mini-language's 208, which is what a four-token
+`grammar.js` is **77 lines** — under half the mini-language's 240, which is what a four-token
 language costs.
 `queries/highlights.scm` holds **nine patterns** over **five capture names**, and
 `lambda::CAPTURE_CLASSES` has **five rows**, one per name, checked total in both directions

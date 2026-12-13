@@ -411,6 +411,7 @@ pub unsafe extern "C" fn rt_mod(rt: *mut Runtime, a: u64, b: u64) -> u64 {
 /// [24..32) depth_cap   u64 LE
 /// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
 ///          4=Fun<parameter count u64 LE, each parameter, then the result> 5=Char 6=String
+///          7=Tuple<part count u64 LE, at least 2, then each part>
 /// ```
 pub(crate) mod config {
     use redextape_core::tm::Caps;
@@ -438,6 +439,16 @@ pub(crate) mod config {
             }
             5 => Ty::Char,
             6 => Ty::String,
+            7 => {
+                let count = read_u64(b, *at)?;
+                *at += 8;
+                // A tuple has two or more parts, so fewer is malformed rather than a `Ty` nothing
+                // else could have built. Collected one at a time, as `Fun`'s parameters are.
+                if count < 2 {
+                    return None;
+                }
+                Ty::Tuple((0..count).map(|_| read_ty(b, at)).collect::<Option<Vec<Ty>>>()?)
+            }
             _ => return None,
         })
     }
@@ -466,10 +477,10 @@ pub(crate) mod config {
 /// an uncapped walk would ever return.
 ///
 /// Separate from `print_outcome` so a test can drive the too-large-to-print refusal directly from a
-/// small-in-memory fixture `Value`, without a run that could build one itself.
+/// small fixture `Value`. Printed at `ty`, the CONFIG blob's type, so a tuple prints `(a, b)`.
 fn print_value_or_refuse(
     v: &redextape_core::value::Value,
-    ty: &redextape_core::ty::Ty,
+    ty: &Ty,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> i32 {
@@ -854,6 +865,59 @@ mod tests {
         }
     }
 
+    /// The bytes `redextape-native`'s `a_tuple_type_is_written_whole` pins, read back as the type they were
+    /// written from; a tuple of fewer than two parts, or one whose parts run past the blob, is malformed.
+    #[test]
+    fn config_reads_a_tuple_type_back_whole() {
+        use redextape_core::ty::Ty;
+        let tuple = |parts: &[u8], count: u64| {
+            let mut b = vec![0u8; 32];
+            b.push(7);
+            b.extend_from_slice(&count.to_le_bytes());
+            b.extend_from_slice(parts);
+            b
+        };
+        let mut inner = vec![0u8, 3, 7];
+        inner.extend_from_slice(&2u64.to_le_bytes());
+        inner.extend_from_slice(&[1, 2]);
+        let (_, _, ty) = super::config::deserialize(&tuple(&inner, 2)).unwrap();
+        let want = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
+        assert_eq!(ty, want);
+        assert!(super::config::deserialize(&tuple(&[0], 1)).is_none(), "a one-part tuple");
+        assert!(super::config::deserialize(&tuple(&[], 0)).is_none(), "a tuple with no parts");
+        assert!(super::config::deserialize(&tuple(&[0, 1], 3)).is_none(), "a part missing");
+        assert!(super::config::deserialize(&tuple(&[0], u64::MAX)).is_none(), "a count past the blob's end");
+    }
+
+    /// A tuple prints by its type, read from the heap at it: `(1, [2])`, and a function part as `<fn>`. A
+    /// heap of another length than the type's parts is a decode failure, exit 4.
+    #[test]
+    fn print_outcome_prints_a_tuple_by_its_type() {
+        use redextape_core::ty::Ty;
+        let pair = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))]);
+        let with_fn = Ty::Tuple(vec![Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)), Ty::Nat]);
+        let texts = Ty::Tuple(vec![Ty::Char, Ty::String]);
+        // `[2]` is cell 1; part 1 is cell 2, pointing at it; part 0 is cell 3, holding 1.
+        let heap = vec![(2, 0), (1, 0), (1, 2)];
+        for (word, heap, ty, want) in [
+            (3, heap.clone(), pair.clone(), "(1, [2])\n"),
+            // The closure is cell 1; part 1 is cell 2, holding 7; part 0 is cell 3, pointing at the closure.
+            (3, vec![(0, 0), (7, 0), (1, 2)], with_fn, "(<fn>, 7)\n"),
+            // "2 3" is cells 3, 2, 1; part 1 is cell 4, pointing at it; part 0 is cell 5, holding '1'.
+            (5, vec![(51, 0), (32, 1), (50, 2), (3, 0), (49, 4)], texts, "('1', \"2 3\")\n"),
+        ] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
+            assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
+        }
+        let triple = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat)), Ty::Nat]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = super::print_outcome(Some(RxmOutcome { result: 3, heap }), false, &triple, &mut out, &mut err);
+        assert_eq!(code, 4, "two cells under a three-part type");
+        assert!(out.is_empty());
+    }
+
     /// A function, bare or in a list, prints as `<fn>`, exit 0: its word points at the heap cell holding its
     /// closure, which is not read.
     #[test]
@@ -952,12 +1016,7 @@ mod tests {
     fn print_value_or_refuse_reports_a_logically_enormous_value_as_too_large_rather_than_hanging() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = super::print_value_or_refuse(
-            &tiny_but_logically_enormous_dag(),
-            &redextape_core::ty::Ty::Var(0),
-            &mut out,
-            &mut err,
-        );
+        let code = super::print_value_or_refuse(&tiny_but_logically_enormous_dag(), &Ty::Var(0), &mut out, &mut err);
         assert_eq!(code, 4);
         assert!(out.is_empty(), "a too-large-to-print value must write nothing to stdout");
         assert_eq!(String::from_utf8(err).unwrap(), "internal: decoded result is too large to print\n");

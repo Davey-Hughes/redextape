@@ -79,6 +79,12 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a reduced header through all three stages",
         "tapes 1\nstart pre\nversion 2\nencoding unary\nwidth 8\nslots 4\nresult Nat\nreduced fold, single-tape 5, two-symbol _#1<>ABab|,\nsteps 7088578\ntape 0 _1\n\nstate pre: accept\n",
     ),
+    // TUPLE RESULT TYPES: a tuple as a list element, as a function's parameter and result, and a
+    // parenthesised one-part list that is a function's parameter list rather than a tuple.
+    (
+        "tuple result types",
+        "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit))\n\nstate s: accept\n",
+    ),
     // ---- design §6.3's residue: nothing in this project's pipeline emits any of these ----
     ("a whole-line comment", "; what this machine does\ntapes 1\nstart s\n\nstate s: accept\n"),
     // `; stack` is the third residue shape and it is the subtlest: unlike the other two, the

@@ -27,7 +27,8 @@ OPERAND     := REGISTER | IMMEDIATE | LABEL     — which one is fixed by the MN
 REGISTER    := 'rr' | 'r' NAT | 'a' NAT
 IMMEDIATE   := '#' NAT
 TYPE        := 'Nat' | 'Bool' | 'Unit' | 'List<' TYPE '>'      — `ty::show`'s form
-             | '(' [TYPE (', ' TYPE)*] ') -> ' TYPE           a function: `(` always opens its parameters
+             | '(' [TYPE (', ' TYPE)*] ') -> ' TYPE           a function, where `->` follows the `)`
+             | '(' TYPE (', ' TYPE)+ ')'                       a tuple of two or more parts otherwise
 NAME        := any non-empty run with no whitespace and no `;` `:` `,`
 ```
 
@@ -136,7 +137,7 @@ Three corpora, because three different things need checking:
 
 | corpus | used for | how it is built | size |
 |---|---|---|---|
-| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 13 entries |
+| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 15 entries |
 | `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, plus a quotient and a remainder, lowered through `lower_program` | 22 entries |
 | generated, header-less | the differential, `print_rxm_mapped` | `arb_expr_over` through the same lowering | 256 proptest cases |
 
@@ -201,8 +202,8 @@ token's value, which this grammar's rules do not make:
   (header directives come first) ``.
 - a second `result`: `` duplicate `result` directive ``.
 - a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
-  `Nat`: `` `result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T)
-  nested at most 64 deep, found `…` ``.
+  `Nat`: `` `result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T |
+  (T, T, ...)) nested at most 64 deep, found `…` ``.
 - an immediate or a register number too large for a `u64`: `#99999999999999999999999` is not an
   immediate, and `r99999999999999999999999` is not a register.
 
@@ -558,12 +559,12 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **178 lines** — against the mini-language's 208, and over twice λ's 77.
+`grammar.js` is **191 lines** — against the mini-language's 240, and over twice λ's 77.
 `queries/highlights.scm` holds **12 patterns** over **10 capture names**, and `rxm::CAPTURE_CLASSES` has
 **10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **74,344 bytes** at ABI 15. `test/corpus/` holds **27** `tree-sitter test` cases.
+is **79,421 bytes** at ABI 15. `test/corpus/` holds **28** `tree-sitter test` cases.
 
 **Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
 count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other
@@ -583,7 +584,8 @@ would fail `every_capture_row_is_used`; a type's `->` is `@punctuation.delimiter
 
 **The fields the queries read are load-bearing**, so renaming one means editing
 `queries/highlights.scm` and rerunning the differential: `label` `name:`, `branch_instruction`
-`target:`, and `jump_instruction` `target:`. Four are spare: `result`'s `type:`, `list_type`'s
-`element:` and `function_type`'s `parameter:` and `result:` name a type's parts for an editor's
-structural navigation and are read by no query, since a type name and a bracket are told apart by
-their own tokens. TM's `grammar.js` defines spare fields too, and the mini-language seven.
+`target:`, and `jump_instruction` `target:`. Five are spare: `result`'s `type:`, `list_type`'s
+`element:`, `function_type`'s `parameter:` and `result:` and `tuple_type`'s `part:` name a type's
+parts for an editor's structural navigation and are read by no query, since a type name and a
+bracket are told apart by their own tokens. TM's `grammar.js` defines spare fields too, and the
+mini-language thirteen.

@@ -54647,3 +54647,203 @@ of the command beside it, kept outside the tree.
 | 2,332, 37; 95.87% | llvm-cov's passed and skipped; its lines covered | its log's `Summary` and `TOTAL` lines |
 | 567; 104, 2,313; 275, 2,296, 2; 379, 4,605, 2, 4,607 | Biome's files; the node tier's files and cases; the Chromium tier's files, passed and expected to fail; `test:coverage`'s files, passed, expected to fail and in all, before the rebase | Biome's `Checked` line; each run's `Test Files` and `Tests` lines |
 | 1.100.1; 23; 0.25.10; v26.15.0 | rustc; LLVM's major version; tree-sitter; Node | `rustc --version`; `llvm-config --version`; `check-all.sh`'s `using tree-sitter` line; `node --version` |
+
+#### TUPLES: `(a, b)` OF TWO OR MORE PARTS, `.0` TO TAKE ONE, `let (a, b) = t;` TO TAKE THEM ALL, PRINTED `(1, true)` BY `run` AND THE APP'S RESULTS LINE (2026-12-12 to 2026-12-13 UTC, branch `lang-tuples` on `main` at `44bc441` (#279), rebased onto it from `55c841e` (#270); `44bc441..bd796f4`, 26 commits by `git rev-list --count`, three of which, `1b20d14`, `3ae3732` and `5bc16a0`, write or change this entry; plus this update of the entry)
+
+A program can build a tuple of two or more parts, take one part with `t.0` and take them all with `let (a, b) = t;`. A
+tuple is the cons list of its parts, so `Core`, rxm and the backends gain no node, instruction or builtin. What is new
+is its type, written `(Nat, List<Nat>)`, which the type checker, the printers and the typed decoders read.
+
+##### WHAT A PERSON SEES
+
+- `(1, 2)` is a tuple and `(1, 2,)` the same one; `(1)` is still `1`, and `(1,)` is "a tuple needs two or more parts".
+  A literal of 65 parts is "a tuple has at most 64 parts", and a pattern of 65 names is "a tuple pattern has at most
+  64 names".
+- `t.k` takes part `k`, `k` a number token, so `1.0` is a projection on `1`: "`.0` needs a tuple, found `Nat`". On a
+  three-part tuple, `t.3` is "`.3` is out of range: `(Nat, Nat, Nat)` has no part 3".
+- `let (a, b) = t;` binds each part to a name, a trailing comma allowed. A pattern holds names only:
+  `let ((a, b), c) = …` is "expected a variable name". A name twice in one pattern is an error; `_` may repeat.
+- A projection needs its receiver's type known where it stands. `fn first(p) { p.0 }` is "`.0` needs a tuple, but this
+  value's type is not known yet here; `let (a, b) = ...` destructures one without needing it", and
+  `fn first(p) { let (a, _) = p; a }` runs.
+- `redextape run` prints a tuple by its type, `(true, 3, [2, 3])`, and a `Char` or `String` part as its literal,
+  `('1', "2 3")`, under `--backend reference`, `lambda` and `tm`, and so does `run` on the `.tm` and `.rxm` files `emit`
+  writes, whose `result` header is `(Bool, Nat, List<Nat>)`. Under `lambda`, a tuple result that holds a function prints
+  as the result's λ normal form.
+- The app's results line prints a tuple by its type on the reference, λ, TM, rxm, clif and asm legs, and the help page
+  says a tuple is marked, and its cells tinted, as a list's are.
+- `fmt` breaks a tuple, and a tuple pattern, too wide for one line by the rule it breaks a list by, and a comment
+  inside a broken pattern stays on its name's row. `if c { … } else { … }.1` projects the `if`.
+- The editor grammar parses tuples, projections and tuple patterns, and the `.tm` and `.rxm` header grammars parse
+  tuple types.
+
+##### DECISIONS
+
+- **A tuple is the cons list of its parts**, built from `$cons`, `$head`, `$tail` and `$nil`, aliases of `cons`,
+  `head`, `tail` and `nil` that no program can name (the lexer refuses `$`), so a program's own `fn head` cannot
+  capture a projection. `t.k` is `$head` after `k` `$tail`s. `let (a, b) = t;` is `let $tuple = t; let a =
+  $head($tuple); let $tuple = $tail($tuple); let b = $head($tuple);`, one `$tail` per name. λ's `resolve` gives each
+  alias its bare name's encoder in an arm of its own, and `defunc` keeps `$cons`, `$head` and `$tail` as direct calls.
+- **The type is `Ty::Tuple`**, unified part by part, and each name a pattern binds is generalised by itself.
+- **A projection on a receiver whose type is not yet known is an error**, not a deferred check: the type checker has
+  no row types.
+- **A tuple literal has at most 64 parts, and a tuple pattern 64 names** (`parser::MAX_TUPLE_PARTS`): `t.k` costs `k`
+  `$tail` nodes, so without a cap, far projections repeated over a wide tuple cost uses × width; and a pattern types its
+  value as a tuple of its width, so a wider one would let a far projection type-check on a tuple no literal builds. A
+  header's tuple type has no cap.
+- **Printing by type:** `format_value_capped(v, ty, budget)`, the one signature `main` has had since #279, prints a
+  list typed as a tuple of `n` parts as `(a, b)` when it has exactly `n` cells, each part at its type, so a `Char` or
+  `String` part prints as its literal; any other shape prints untyped from there down. `run --backend reference` types
+  the program a second time to learn that type, as `main` does since #279, since `redextape_core::run` returns only the
+  value.
+- **Typed decoders:** the λ decoder and the rxm/TM heap decoder read a tuple of `n` parts as exactly `n` cells and a
+  nil, each part at its type, and refuse another length. The heap decoder walks a tuple's spine to its nil before it
+  decodes any part, and memoizes a tuple as it does a list, so a tuple held in two places decodes once.
+- **Existing code reshaped for tuples:** the heap decoder's memo names a type by a structural id (`ty::TyIds`), equal
+  for equal types, so `decode_word_ty_at` no longer takes a depth: a tuple's parts sit at one depth with different
+  types. The λ decoder reads a list's and a tuple's spine through one walk (`scott_spine`, `cons_list`), and
+  `three_way_oracle.rs` reads its demo sets back from emitted files through one helper, `read_back_from_files`. A
+  `String` reads through the heap decoder's list arm as the `List<Char>` it is, named by its own type node, and
+  `TyIds` gives it `List<Char>`'s id, so no temporary type is named by address and a string and its `chars` share
+  decodes. Desugar's tuple lowering is a function of its own, `tuple_at`, beside `main`'s `str_at`: the two inline put
+  `lower_expr_at` over clippy's line limit.
+- **The views follow a tuple result's cells as they follow a list's:** `reached_by_ty` and `result_heap_runs` walk a
+  tuple's spine, follow a part's head where that part is a list or a tuple, and walk a cell once per type and position
+  it is reached at, a type named by its structure as the heap decoder's memo names it (`ty::TyIds`), so a list held in
+  two equal parts is walked once; `cells_light` refuses a tuple that holds a function anywhere, as it does a list.
+- **AOT:** a tuple type is tag 7, a `u64` part count, then each part.
+- **The TM and rxm grammars declare a conflict between `function_type` and `tuple_type`**: both begin `(T, T`, and
+  only the token after the `)` tells them apart.
+
+##### THE TESTS
+
+- **Across backends:** the 9 programs of `three_way_oracle.rs`'s `TUPLE_DEMOS` run on the reference, λ and both TM
+  encodings, and are written as `emit` writes a `.rxm` and a `.tm` file and read back. Copies in `native_oracle.rs`
+  and `llvm_oracle.rs`, kept equal by `tuple_demos_stay_synced_with_every_copy`, compare Cranelift's and LLVM's result
+  word and heap with the rxm interpreter's. `aot_oracle.rs` checks that compiled binaries print `(1, [2])` and
+  `[((1, true), <fn>)]`.
+- **Printing by type:** `tuples.rs` (4 tests), the wasm session's `every_leg_prints_a_tuple_by_its_type`, the clif
+  leg's and the asm runtime's `a_tuple_result_reads_by_its_type`, the asm runtime's
+  `a_tuple_of_a_char_and_a_string_reads_as_literals`, native-rt's `print_outcome_prints_a_tuple_by_its_type`, and the
+  CLI's `all_three_backends_print_a_tuple_by_its_type`. `tuples.rs`'s demo table and each of the others but the CLI's
+  hold `('1', "2 3")`.
+- **Spans:** `sourcemap_coverage.rs`'s `tuple_nodes_point_at_the_part_projection_or_name_that_made_them` pins the
+  made-up nodes' spans: a cell takes its part's, a projection's nodes the projection's, a pattern name's `$head` the
+  name's.
+- **Grammar:** 3 `tree-sitter test` cases in the editor grammar and 1 in each header grammar, and one program each in
+  `mini::CORPUS`, `tm::CORPUS` and `rxm::CORPUS`.
+
+##### THE SABOTAGES
+
+Each was run before the rebase, at `acdf2cc` (now `e5ae720`), but for the next four, run at the commit that added the
+test they fail (`b881972`, now `1101440`, for three, `9ba96d0`, now `4333671`, for one), and the last, run after it at
+`b8c427d`: the file copied, the change made, the tests in the Run column run with
+`cargo nextest run --no-fail-fast`, the copy put back and checked with `cmp`. "core lib `m::`" is
+`-p redextape-core --lib -E 'test(m::)'`; "all of core" is `-p redextape-core`.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| hover not walking a projection's receiver | core lib `hover::` | `a_literal_hovers_in_every_construct_that_can_hold_one` |
+| hover not walking a tuple's parts | core lib `hover::` | the same |
+| lints tracking only a pattern's first name | core lib `lints::` | `each_name_of_a_tuple_pattern_is_linted_by_itself` |
+| the type checker allowing a name twice in a pattern | core lib `typeck::` | `each_tuple_error_says_what_is_wrong` |
+| pattern names bound monomorphic | core lib `typeck::` | `a_destructured_function_is_generalised_at_each_name` |
+| the binder walking a pattern's value after its names bind | core lib `binder::` | `each_name_of_a_tuple_pattern_is_a_definition` |
+| the parser not giving back a projection's depth | core lib `parser::` | `a_long_projection_chain_is_a_diagnostic_not_a_stack_overflow` |
+| the printer's `close_paren_after` answering where it started | core lib `printer::` | `a_wide_tuple_pattern_breaks_like_a_tuple_and_reformats_unchanged` |
+| every tuple cell at the tuple's span | all of core | `tuple_nodes_point_at_the_part_projection_or_name_that_made_them` |
+| each pattern name's `$head` at the statement's span | all of core | the same |
+| a projection's nodes at its receiver's span | all of core | the same |
+| `free_member_refs` not binding a pattern's names | all of core | `a_member_name_shadowed_by_a_tuple_pattern_is_not_a_dependency` |
+| `cells_light` lighting any tuple | core lib `viewmodel::` | `cells_light_refuses_a_type_that_holds_a_function_anywhere` |
+| `reached_by_ty` keeping a visited cell without its type and position | all of core | `reached_by_ty_walks_a_shared_cell_at_each_type_it_is_reached_at` |
+| `result_heap_runs` keeping a visited cell without its type and position | all of core | `result_heap_runs_walk_a_shared_cell_at_each_type` |
+| `result_heap_runs` never advancing a tuple's position | core lib `tm::decode::` | `result_heap_runs_find_a_tuples_cells`, `result_heap_runs_walk_a_shared_cell_at_each_type` |
+| the heap decoder's tuple arm not looking in the memo | core lib `tm::rxm::` | `a_shared_tuple_decodes_once_per_cell_and_type` |
+| λ `resolve` without its `"$nil"` arm | core `--test tuples --test three_way_oracle`; `-p redextape-grammar-check --test lambda` | `three_way_oracle_on_tuples` and 3 `tuples.rs` tests; `the_lambda_grammar_agrees_with_the_printer_on_every_corpus_program` |
+| the CLI's `has_function` answering no for any tuple | `-p redextape-cli` | `a_tuple_holding_a_function_prints_its_lambda_normal_form` |
+| native-rt `read_ty` accepting a one-part tuple | `-p redextape-native-rt` | `config_reads_a_tuple_type_back_whole` |
+| the clif leg printing its result untyped | `-p redextape-clif` | `a_tuple_result_reads_by_its_type` |
+| the asm runtime printing its result untyped | `-p redextape-mc` | `a_tuple_result_reads_by_its_type` |
+| the wasm session printing every result untyped | `-p redextape-wasm` | `every_leg_prints_a_tuple_by_its_type` |
+| `reached_by_ty` keying a visited cell by its type node's address | core lib `viewmodel::` | `reached_by_ty_walks_a_list_held_by_equal_parts_once` |
+| `result_heap_runs` keying a visited cell by its type node's address | core lib `tm::decode::` | `result_heap_runs_walk_a_list_held_by_equal_parts_once` |
+| `TyIds` giving each type node an id of its own | core lib `viewmodel::`, `tm::decode::`, `tm::rxm::` | the two tests above, `equal_tuple_parts_share_one_decode` and `a_shared_tuple_decodes_once_per_cell_and_type` |
+| the parser taking any number of names in a pattern | core lib `parser::` | `a_tuple_pattern_has_at_most_max_tuple_parts_names` |
+| `fmt_into` printing a tuple's `Char` or `String` part untyped | core `--test tuples`; `-p redextape-clif -p redextape-mc -p redextape-native-rt -p redextape-wasm -E 'test(/tuple/)'` | `each_demo_prints_by_its_type_and_formats_to_itself`, `every_typed_decoder_reads_each_demo_as_the_reference_prints_it`, the clif leg's `a_tuple_result_reads_by_its_type`, `a_tuple_of_a_char_and_a_string_reads_as_literals`, `print_outcome_prints_a_tuple_by_its_type`, `every_leg_prints_a_tuple_by_its_type` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No row types.** With a `fn map` of the program's own, `[(1, 2), (3, 4)].map(|p| p.0)` is refused, and so is
+  `head(ps).0` in a recursive `fn` over a list of pairs; `.map(|p| { let (a, _) = p; a })` and
+  `let (a, b) = head(ps);` run. Kept so.
+- **Whether a projection on another `fn`'s result type-checks depends on declaration order.** A run of `fn`s is typed
+  in source order, so `fn f(x) { g(x).0 } fn g(y) { (y, y) } f(1)` is refused as `fn first(p) { p.0 }` is, and with
+  `fn g` first it prints 1. Kept so; typing a run in dependency order is the owner's call.
+- **A program's own `fn cons` still captures a list literal.** A list literal desugars to bare `cons` and `nil`, as on
+  `main`, so `fn cons(a, b) { a + b } [1, 2]` faults under `run` with "arithmetic on non-Nat operands: Nat(2), Nil". A
+  tuple goes through `$cons`: `fn cons(a, b) { a + b } (1, 2)` prints `(1, 2)`. Left for a change of its own.
+- **A `fn`'s parameters and a closure's still print on one line** however wide, as on `main`, and a comment inside a
+  `fn`'s parameter list still moves into its body.
+- **Nobody has looked at a tuple result's marks and tinted cells in a browser.** The help page's sentence rests on the
+  code paths above and their Rust tests.
+- **No example program uses a tuple.**
+
+##### VERIFICATION
+
+Run on this machine at `bd796f4`, whose code is `b8c427d`'s, after the rebase onto `44bc441`, unless a bullet names
+another commit; a log is the output of the command named, kept outside the tree.
+
+- `scripts/check-all.sh --no-browser`, the base and LLVM tiers, exited 0. It regenerated and tested all four grammars,
+  `check-grammar-wasm` found the four `.wasm` matching their `parser.c`, the workspace nextest run passed 2379 tests
+  with 37 skipped, and `redextape-native --features llvm` passed 152. Every test the sabotage table names passed in it.
+- `scripts/check-all.sh --browser-only` exited 0: `wasm-pack test --headless --chrome` passed 29.
+- `scripts/check-slow.sh` exited 0 with 37 tests ok.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: 2389 passed and 37
+  skipped, lines 95.92%.
+- `cargo nextest run -p redextape-native --features llvm --test llvm_oracle`: 9 passed,
+  `reference_cranelift_llvm_agree_on_tuples` among them. `cargo nextest run -p redextape-native --test native_oracle
+  --test aot_oracle`: 26 passed.
+- The pinned tree-sitter 0.25.10, in `check-all.sh`, parsed every corpus case: 20 in the editor grammar, 6 in λ's, 28
+  in rxm's and 27 in TM's.
+- From `web/`, on Node v26.15.0: the node tier passed, 104 files and 2313 tests;
+  `pnpm exec biome ci --error-on-warnings` (567 files), `pnpm run typecheck` and `pnpm run build:app` exited 0.
+  `pnpm run test:browser`, the Chromium tier, passed 275 files: 2296 passed and 2 expected fail (2298).
+- `target/debug/redextape`, built at `bd796f4`, gave the `run` and `fmt` results and the messages quoted under WHAT A
+  PERSON SEES and WHAT THIS DID NOT CLOSE.
+- Before the rebase, at `b943271`, the app on a Vite dev server, each program opened in Chromium from a share link,
+  printed `(1, true)`, `[(1, 2), (3, 4)]` and `(<fn>, 2)` in its results line on the λ, rxm, TM, clif and asm legs.
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+  `node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+  `check-comments.mjs --self-test` and `--base 44bc441`.
+- The pre-commit hook passed on each commit the rebase stopped at and on each written after it; its `cargo fmt` and
+  `cargo clippy --workspace --all-targets -- -D warnings` ran on those that change Rust. The commits git picked
+  without a stop ran no hook; only `bd796f4` was gated whole.
+- Not run: the Firefox tier, Node 22, `pnpm run test:coverage`, the Docker image build and a Mac; the sabotages above
+  the last were not rerun after the rebase.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `bd796f4`, the web rows from `web/`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 26; `1b20d14`, `3ae3732`, `5bc16a0` | the commits in `44bc441..bd796f4`; the ones among them that change this file | `git rev-list --count 44bc441..bd796f4`; `git log --format=%h 44bc441..bd796f4 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 64; 65 | `MAX_TUPLE_PARTS`; the parts of the literal and the names of the pattern it refuses | `grep -n 'const MAX_TUPLE_PARTS' crates/redextape-core/src/parser.rs`; `redextape run` on a 65-part literal and a 65-name pattern |
+| 7 | a tuple type's AOT tag | `grep -n '7=Tuple' crates/redextape-native/src/aot.rs` |
+| 9 | the programs in `TUPLE_DEMOS` | `sed -n '/^const TUPLE_DEMOS/,/^];/p' crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^    "'` |
+| 4 | `tuples.rs`'s tests | `grep -c '#\[test\]' crates/redextape-core/tests/tuples.rs` |
+| 3; 1, 1 | the new `tree-sitter test` cases in the editor grammar; in the TM and the rxm header grammar | half of `git diff 44bc441 bd796f4 -- <file> \| grep -c '^+=\+$'`, summed over the editor grammar's `expressions.txt` and `statements.txt`; over each `header.txt` |
+| one each | the new `mini::CORPUS`, `tm::CORPUS` and `rxm::CORPUS` programs | `git diff 44bc441 bd796f4 -- crates/redextape-grammar-check/src` |
+| 3 | the `tuples.rs` tests the λ `resolve` sabotage failed | its run's `FAIL` lines, before the rebase |
+| each row of the sabotage table | the tests each sabotage failed | its run's `FAIL` lines and `Summary` line |
+| 2379, 37; 152 | the workspace nextest run's passed and skipped; `redextape-native --features llvm`'s passed | `scripts/check-all.sh --no-browser`: its nextest `Summary` lines |
+| four | the grammars regenerated and tested, and the `.wasm` checked | the same log: its `regenerating and testing` lines; `check-grammar-wasm: 4 grammar .wasm match their parser.c` |
+| 0.25.10; 20, 6, 28, 27 | the tree-sitter CLI; the corpus parses in the editor, λ, rxm and TM grammars | the same log: its `using tree-sitter` line and its `Total parses` lines |
+| 29 | `wasm-pack test`'s passed | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 37 | the slow tier's tests | `grep -c ' ok$'` on `scripts/check-slow.sh`'s log |
+| 2389, 37; 95.92% | `llvm-cov`'s passed and skipped; its line coverage | its `Summary` and `TOTAL` lines |
+| 9; 26 | `llvm_oracle`'s tests; `native_oracle`'s and `aot_oracle`'s | their `Summary` lines |
+| 104, 2313; 567 | the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
+| 275; 2296, 2, 2298 | the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
+| v26.15.0 | Node | `node --version` |

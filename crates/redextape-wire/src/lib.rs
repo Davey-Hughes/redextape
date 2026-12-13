@@ -263,7 +263,7 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
 /// `tm_value`'s own decode (`tm::decode_tape_ty_opaque`) does — and a `tails`-shaped program decodes in
 /// ~192,000 nodes and would hand that print a walk of billions. See
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc and `redextape-cli/src/run.rs`'s five capped
-/// print sites for the same fix on the CLI's own side of this hazard.
+/// print sites for the same fix on the CLI's own side of this hazard. Printed at `ty`, so a tuple prints `(a, b)`.
 #[must_use]
 pub fn decoded_value(v: &redextape_core::value::Value, ty: &redextape_core::ty::Ty) -> Decoded {
     match redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {

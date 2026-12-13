@@ -176,6 +176,21 @@ const STRING_DEMOS: &[&str] = &[
     "fn ap(g, x) { g(x) } ap(|s| chars(s), \"12\")",
 ];
 
+/// Programs built from tuples. A copy of `redextape-core`'s `three_way_oracle.rs` `TUPLE_DEMOS`, kept equal
+/// to it by that file's `tuple_demos_stay_synced_with_every_copy`. Here and not in `common/corpus.rs`, for
+/// the reason `FUNCTION_RESULT_DEMOS` gives.
+const TUPLE_DEMOS: &[&str] = &[
+    "(1, true)",
+    "let t = ((1, 2), [3]); t.0.1 + head(t.1)",
+    "fn swap(p) { let (a, b) = p; (b, a) } (swap((1, true)), swap((false, 2)))",
+    "[(1, 2), (3, 4)]",
+    "fn sum(ps) { if is_empty(ps) { 0 } else { let (a, b) = head(ps); a * b + sum(tail(ps)) } } sum([(1, 2), (3, 4)])",
+    "let mut p = (0, 1); let mut n = 5; while n > 0 { let (a, b) = p; p = (b, a + b); n = n - 1; } p",
+    "(|x| x + 1, 2)",
+    "fn head(x) { x + 1 } (1, 2).1",
+    "('1', \"2 3\")",
+];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -436,6 +451,24 @@ fn four_way_oracle_on_strings_and_chars() {
 #[test]
 fn native_matches_rxm_interp_on_strings_and_letters() {
     for src in STRING_DEMOS.iter().chain(&["\"hi\"", "'z'", "chars(\"Ab\")", "[\"ok\", \"\"]", "char(code('a') + 1)"]) {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Both encodings in one test, as for the function results.
+#[test]
+fn four_way_oracle_on_tuples() {
+    for (_, kind) in encodings() {
+        for src in TUPLE_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+/// A tuple is a chain of `cons` cells, so this compares native's heap with the interpreter's raw.
+#[test]
+fn native_matches_rxm_interp_on_tuples() {
+    for src in TUPLE_DEMOS {
         assert_native_matches_rxm(src);
     }
 }

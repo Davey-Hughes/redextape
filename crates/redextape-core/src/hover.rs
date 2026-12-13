@@ -82,7 +82,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
     while let Some(block) = blocks.pop() {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } => exprs.push(value),
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } => {
+                    exprs.push(value);
+                }
                 Stmt::Fn { params, body, name_span, .. } => {
                     out.fns.push((*name_span, params.len()));
                     blocks.push(body);
@@ -121,7 +123,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                         out.literal = Some((*span, Lit::Bool(*value)));
                     }
                 }
-                Expr::List { items, .. } => exprs.extend(items),
+                Expr::List { items, .. } | Expr::Tuple { items, .. } => exprs.extend(items),
+                // The index is not a literal: `t.0` names a part, it does not hold the number 0.
+                Expr::Project { recv, .. } => exprs.push(recv),
                 Expr::Binary { lhs, rhs, .. } => {
                     exprs.push(lhs);
                     exprs.push(rhs);
@@ -474,11 +478,22 @@ c\n";
             ("let mut s = 0;\nfor i in 7..9 { s = s + i; }\ns\n", "a for range's start"),
             ("let mut s = 0;\nfor i in 0..7 { s = s + i; }\ns\n", "a for range's end"),
             ("let mut s = 0;\nfor i in 0..3 { s = s + i + 7; }\ns\n", "a for body"),
+            ("let t = (1, 7);\nt\n", "a tuple part"),
+            ("let (a, b) = (1, 7);\na + b\n", "a destructured tuple"),
+            ("let t = ((1, 2), 3);\nt.0.1 + (5, 7).1\n", "a projection's receiver"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));
             assert!(rxt(src, at, None).is_some(), "no hover for a literal in {what}");
         }
+    }
+
+    /// A projection's index is digits, but it is not a `Nat` literal: hovering it answers no bases.
+    #[test]
+    fn a_projection_index_is_not_a_literal() {
+        let src = "let t = (1, 2);\nt.1\n";
+        let at = src.rfind('1').expect("fixture holds it");
+        assert!(rxt(src, at, None).is_none(), "{:?}", rxt(src, at, None).map(|a| text(&a)));
     }
 
     #[test]

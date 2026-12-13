@@ -19,11 +19,11 @@ pub enum Backend {
     #[default]
     Reference,
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
-    /// directed by the program's type and covers Nat, Bool, Unit, Char, String and List<T>; a result that holds a
+    /// directed by the program's type and covers Nat, Bool, Unit, Char, String, List<T> and tuples; a result that holds a
     /// function prints its normal form as λ text instead, since a function is a value there.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
-    /// the program's type: a tape encodes Nat, Bool, Unit, Char, String and List<T>, and a function prints as `<fn>`,
+    /// the program's type: a tape encodes Nat, Bool, Unit, Char, String, List<T> and tuples, and a function prints as `<fn>`,
     /// as it does under `reference`.
     Tm,
 }
@@ -530,7 +530,7 @@ fn run_lambda_backend(
                 writeln!(
                     err,
                     "error: `--backend lambda` cannot decode a result of type `{}`\n  \
-                         the encodings cover Nat, Bool, Unit, Char, String and List<T>; this type has none\n  \
+                       the encodings cover Nat, Bool, Unit, Char, String, List<T> and tuples; this type has none\n  \
                          `--backend reference` will evaluate it",
                     redextape_core::ty::show(&ty)
                 )?;
@@ -592,6 +592,7 @@ fn has_function(ty: &redextape_core::ty::Ty) -> bool {
     match ty {
         Ty::Fun(..) => true,
         Ty::List(elem) => has_function(elem),
+        Ty::Tuple(parts) => parts.iter().any(has_function),
         Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => false,
     }
 }
@@ -785,6 +786,7 @@ fn print_tm_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redextape_core::ty::Ty;
     use redextape_core::value::Value;
     use std::rc::Rc;
 
@@ -956,6 +958,40 @@ mod tests {
             assert_eq!(out, "[1, 2, 3]\n", "{backend:?} disagreed; stderr was: {err}");
             assert!(matches!(outcome, Outcome::Ran));
         }
+    }
+
+    /// A tuple is stored as the list of its parts, and each backend prints it by the program's type, the
+    /// reference included.
+    #[test]
+    fn all_three_backends_print_a_tuple_by_its_type() {
+        for backend in [Backend::Reference, Backend::Lambda, Backend::Tm] {
+            let (out, err, outcome) = run_case(&format!("agree-tuple-{backend:?}"), "p.rxt", "(1, [2])", Some(backend));
+            assert_eq!(out, "(1, [2])\n", "{backend:?} disagreed; stderr was: {err}");
+            assert!(matches!(outcome, Outcome::Ran));
+        }
+    }
+
+    /// A tuple holding a function has no λ encoding to decode, so the λ backend prints its normal form, as it does
+    /// for a bare function: read by the tuple's type, the function part would fail the decode.
+    #[test]
+    fn a_tuple_holding_a_function_prints_its_lambda_normal_form() {
+        let (out, err, outcome) = run_case("tuple-fn-lambda", "p.rxt", "(|x| x + 1, 2)", Some(Backend::Lambda));
+        assert_eq!(
+            out, "λn. λc. c (λx. λf. λx0. x f (f x0)) (λn0. λc0. c0 (λf. λx. f (f x)) (λn1. λc1. n1))\n",
+            "stderr: {err}"
+        );
+        assert_eq!(err, "");
+        assert!(matches!(outcome, Outcome::Ran));
+    }
+
+    /// An `.rxm` artifact's header names a tuple type, which `redextape run` reads back and prints by.
+    #[test]
+    fn an_rxm_artifact_prints_a_tuple_by_its_header() {
+        let src = "result (Nat, Bool)\n\n    li\tr0, #1\n    li\tr1, #0\n    nil\tr2\n    cons\tr1, r1, r2\n    cons\trr, r0, r1\n    halt\n";
+        let (out, err, outcome) = run_case("rxm-tuple", "p.rxm", src, None);
+        assert!(err.is_empty(), "no stderr: {err}");
+        assert!(matches!(outcome, Outcome::Ran));
+        assert_eq!(out, "(1, false)\n");
     }
 
     /// Design §6, as revised. `|x| x + 1` types as `(Nat) -> Nat`. The tape holds the closure's heap
@@ -1360,7 +1396,7 @@ mod tests {
     }
 
     /// BUDGET, `.rxm` form — calls `report_rxm_decode` directly rather than driving a real decode to
-    /// `BudgetExhausted`. **Why this test does not pay for a real decode:** the `(pointer, depth)` memo
+    /// `BudgetExhausted`. **Why this test does not pay for a real decode:** the `(pointer, type)` memo
     /// collapses a heap of `n` cells sharing one spine across two nesting levels to linear regardless
     /// of the order the outer spine's heads arrive in — both PASS 1 and PASS 2 stop at a memo hit
     /// mid-spine, not only at nil (see `decode_word_ty`'s doc on `budget`), so neither the favorable
@@ -1513,14 +1549,9 @@ mod tests {
     #[test]
     fn a_reference_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_reference_value(
-            &tiny_but_logically_enormous_dag(),
-            &redextape_core::ty::Ty::Var(0),
-            "p.rxt",
-            &mut out,
-            &mut err,
-        )
-        .unwrap();
+        let outcome =
+            print_reference_value(&tiny_but_logically_enormous_dag(), &Ty::Var(0), "p.rxt", &mut out, &mut err)
+                .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
@@ -1537,14 +1568,8 @@ mod tests {
     #[test]
     fn a_lambda_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_lambda_value(
-            &tiny_but_logically_enormous_dag(),
-            &redextape_core::ty::Ty::Var(0),
-            "p.rxt",
-            &mut out,
-            &mut err,
-        )
-        .unwrap();
+        let outcome =
+            print_lambda_value(&tiny_but_logically_enormous_dag(), &Ty::Var(0), "p.rxt", &mut out, &mut err).unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
@@ -1562,14 +1587,8 @@ mod tests {
     #[test]
     fn a_tm_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_tm_value(
-            &tiny_but_logically_enormous_dag(),
-            &redextape_core::ty::Ty::Var(0),
-            "p.rxt",
-            &mut out,
-            &mut err,
-        )
-        .unwrap();
+        let outcome =
+            print_tm_value(&tiny_but_logically_enormous_dag(), &Ty::Var(0), "p.rxt", &mut out, &mut err).unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");

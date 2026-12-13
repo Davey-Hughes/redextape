@@ -2,6 +2,8 @@
 //! `Unit` is internal — it types `while`/assignment/tail-less blocks and is never written by the
 //! user.
 
+use std::collections::HashMap;
+
 use crate::analysis::{Classified, TokenClass, push_span};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +21,9 @@ pub enum Ty {
     Char,
     /// A string: a `List<Char>` at run time, so only the printer reads the difference.
     String,
+    /// Two or more parts, shown `(Nat, List<Nat>)`. Stored as the cons list of its parts, so only
+    /// the typed decoders and the value printer tell it from a list.
+    Tuple(Vec<Ty>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,8 +40,9 @@ impl Scheme {
     }
 }
 
-/// The deepest nesting `parse_ty` will build, as `depth` counts it: each `List<…>` and each function
-/// type is one level, a function's parameters and result one level inside it.
+/// The deepest nesting `parse_ty` will build, as `depth` counts it: each `List<…>`, each function
+/// type and each tuple is one level, a function's parameters and result and a tuple's parts one level
+/// inside it.
 ///
 /// This is a TOTALITY guard on untrusted input, not a language limit. The parse below is iterative,
 /// so parsing itself cannot overflow — but `Ty::List` and `Ty::Fun` hold their parts on the heap, so
@@ -45,7 +51,7 @@ impl Scheme {
 pub const MAX_TY_DEPTH: usize = 64;
 
 /// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit`, `Char`, `String` and a variable are 0,
-/// and a `List<…>` or a function type is one more than its deepest part. Iterative, as `parse_ty` is.
+/// and a `List<…>`, a function type or a tuple is one more than its deepest part. Iterative, as `parse_ty` is.
 #[must_use]
 pub fn depth(ty: &Ty) -> usize {
     let (mut deepest, mut todo) = (0, vec![(ty, 0usize)]);
@@ -54,13 +60,71 @@ pub fn depth(ty: &Ty) -> usize {
         match t {
             Ty::List(e) => todo.push((e, d + 1)),
             Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r]).map(|p| (p, d + 1))),
+            Ty::Tuple(ps) => todo.extend(ps.iter().map(|p| (p, d + 1))),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
         }
     }
     deepest
 }
 
-/// Render `ty` in the surface type syntax: `Nat`, `Bool`, `Unit`, `List<Nat>`, `(Nat) -> Bool`, `t0`.
+/// Names types by structure, for the walks and memos keyed by the type a heap word is read at: equal types
+/// get one id. Keyed by a node's address instead, a list held in two equal parts of a tuple is walked once
+/// per part, and each level of nested tuples multiplies that by its part count.
+///
+/// Answers are cached by node address, so every type named must outlive the namer: a freed node's address
+/// can come back as another type's, which would then get the freed type's id.
+#[derive(Default)]
+pub(crate) struct TyIds {
+    /// `id`'s answers by node address.
+    by_node: HashMap<usize, usize>,
+    /// The ids handed out, by `(kind, Var number, part ids)`.
+    by_shape: HashMap<(u8, u32, Vec<usize>), usize>,
+}
+
+impl TyIds {
+    /// `ty`'s id, equal for equal types. Iterative, as `depth` is, and each node is named once.
+    pub(crate) fn id(&mut self, ty: &Ty) -> usize {
+        fn parts(t: &Ty) -> Vec<&Ty> {
+            match t {
+                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char => Vec::new(),
+                Ty::List(elem) => vec![elem.as_ref()],
+                // Named as the `List<Char>` it is in a word, so a string and its `chars` share decodes.
+                Ty::String => vec![&Ty::Char],
+                Ty::Fun(params, result) => params.iter().chain(std::iter::once(result.as_ref())).collect(),
+                Ty::Tuple(ps) => ps.iter().collect(),
+            }
+        }
+        let addr = |t: &Ty| std::ptr::from_ref(t) as usize;
+        let mut todo = vec![(ty, false)];
+        while let Some((t, ready)) = todo.pop() {
+            if self.by_node.contains_key(&addr(t)) {
+                continue;
+            }
+            if !ready {
+                todo.push((t, true));
+                todo.extend(parts(t).into_iter().map(|p| (p, false)));
+                continue;
+            }
+            let (kind, var) = match t {
+                Ty::Nat => (0, 0),
+                Ty::Bool => (1, 0),
+                Ty::Unit => (2, 0),
+                Ty::List(_) | Ty::String => (3, 0),
+                Ty::Fun(..) => (4, 0),
+                Ty::Var(n) => (5, *n),
+                Ty::Tuple(_) => (6, 0),
+                Ty::Char => (7, 0),
+            };
+            let shape = (kind, var, parts(t).into_iter().map(|p| self.by_node[&addr(p)]).collect());
+            let next = self.by_shape.len();
+            let id = *self.by_shape.entry(shape).or_insert(next);
+            self.by_node.insert(addr(t), id);
+        }
+        self.by_node[&addr(ty)]
+    }
+}
+
+/// Render `ty` in the surface type syntax: `Nat`, `Bool`, `Unit`, `List<Nat>`, `(Nat) -> Bool`, `(Nat, Bool)`, `t0`.
 ///
 /// Shared by `typeck`'s error messages and the TM text form's `result` directive, because a second
 /// printer would be a second thing to keep in agreement. `parse_ty` is its partial inverse — partial
@@ -129,6 +193,16 @@ pub(crate) fn show_mapped(out: &mut String, spans: &mut Classified, ty: &Ty) {
                 }
                 todo.push(Part::Token("(", Punct));
             }
+            Part::Ty(Ty::Tuple(ps)) => {
+                todo.push(Part::Token(")", Punct));
+                for (i, p) in ps.iter().enumerate().rev() {
+                    todo.push(Part::Ty(p));
+                    if i > 0 {
+                        todo.extend([Part::Space, Part::Token(",", Punct)]);
+                    }
+                }
+                todo.push(Part::Token("(", Punct));
+            }
         }
     }
 }
@@ -150,6 +224,7 @@ pub fn ground(ty: Ty) -> Ty {
         Ty::Var(_) => Ty::Nat,
         Ty::List(t) => Ty::List(Box::new(ground(*t))),
         Ty::Fun(ps, r) => Ty::Fun(ps.into_iter().map(ground).collect(), Box::new(ground(*r))),
+        Ty::Tuple(ps) => Ty::Tuple(ps.into_iter().map(ground).collect()),
         other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String) => other,
     }
 }
@@ -165,14 +240,14 @@ pub fn list_elem(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// Parse a type from its `show` form, `Nat | Bool | Unit | Char | String | List<T> | ([T {, T}]) -> T`, with ASCII
-/// whitespace allowed between tokens. `None` for anything else, INCLUDING the well-formed `Var`: a file
+/// Parse a type from its `show` form, `Nat | Bool | Unit | Char | String | List<T> | ([T {, T}]) -> T | (T, T {, T})`,
+/// with ASCII whitespace allowed between tokens. `None` for anything else, INCLUDING the well-formed `Var`: a file
 /// naming one is rejected where it is written rather than decoding to a silent `None` where it is read.
 ///
-/// A `(` always opens a parameter list and a result runs to the next `,` `)` `>` or the end, so
-/// `(Nat) -> (Nat) -> Nat` returns a function and every `show` output has one parse. ITERATIVE over an
-/// explicit stack (recursion would be on untrusted nesting depth), and refused past `MAX_TY_DEPTH` so the
-/// built value's recursive `Drop` is bounded too.
+/// A `(` opens a function's parameters when `->` follows its `)`, and a tuple of two or more parts
+/// otherwise. A result runs to the next `,` `)` `>` or the end, so `(Nat) -> (Nat) -> Nat` returns a
+/// function and every `show` output has one parse. ITERATIVE over an explicit stack (recursion would be
+/// on untrusted nesting depth), and refused past `MAX_TY_DEPTH` so the built value's `Drop` is bounded.
 #[must_use]
 pub fn parse_ty(s: &str) -> Option<Ty> {
     let mut toks = Tokens { s: s.as_bytes(), at: 0 };
@@ -213,9 +288,14 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
                     ps.push(ty);
                     match toks.next() {
                         Tok::Comma => open.push(Open::Params(ps)),
-                        Tok::RParen => {
-                            toks.expect(Tok::Arrow)?;
+                        Tok::RParen if toks.peek() == Tok::Arrow => {
+                            toks.next();
                             open.push(Open::Result(ps));
+                        }
+                        // No `->`: a tuple, complete, which closes the levels around it in turn.
+                        Tok::RParen if ps.len() >= 2 => {
+                            ty = Ty::Tuple(ps);
+                            continue;
                         }
                         _ => return None,
                     }
@@ -230,14 +310,14 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
 /// What a `.tm` or `.rxm` header reader says of a `result` line `parse_ty` refuses: one text for both.
 pub(crate) fn result_refusal(found: &str) -> String {
     format!(
-        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T) nested at most \
-         {MAX_TY_DEPTH} \
-         deep, found `{found}`"
+        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T | (T, T, ...)) nested \
+         at most {MAX_TY_DEPTH} deep, found `{found}`"
     )
 }
 
-/// A level `parse_ty` has opened and not closed: a `List<` awaiting its `>`, a parameter list awaiting
-/// its next parameter, or a function's parameters awaiting its result.
+/// A level `parse_ty` has opened and not closed: a `List<` awaiting its `>`, a parenthesised list
+/// (a function's parameters or a tuple's parts) awaiting its next part, or a function's parameters
+/// awaiting its result.
 enum Open {
     List,
     Params(Vec<Ty>),
@@ -460,6 +540,60 @@ mod tests {
         assert_eq!(parse_ty("() -> List<Bool>"), Some(fun(Vec::new(), Ty::List(Box::new(Ty::Bool)))));
     }
 
+    /// A parenthesised list of two or more types with no `->` after it is a tuple; with one, it is a
+    /// function's parameters.
+    const TUPLE_FIXTURES: [&str; 6] = [
+        "(Nat, List<Nat>)",
+        "List<(Nat, Bool)>",
+        "((Nat, Bool)) -> Nat",
+        "(Nat) -> (Nat, Bool)",
+        "((Nat) -> Nat, Bool)",
+        "((Nat, Unit), (Bool, List<(Nat, Nat)>), () -> Nat)",
+    ];
+
+    #[test]
+    fn tuple_types_round_trip_through_their_text_form() {
+        for s in TUPLE_FIXTURES {
+            let ty = parse_ty(s).unwrap_or_else(|| panic!("{s:?} parses"));
+            assert_eq!(show(&ty), s, "{s:?} shows back as written");
+            assert_eq!(parse_ty(&show(&ty)), Some(ty.clone()), "round-trip failed for {ty:?}");
+        }
+        let (mut text, mut spans) = (String::new(), Vec::new());
+        show_mapped(&mut text, &mut spans, &parse_ty("(Nat, List<Bool>)").unwrap());
+        let named: Vec<&str> = spans.iter().map(|(sp, _)| &text[sp.start..sp.end]).collect();
+        assert_eq!(named, ["(", "Nat", ",", "List", "<", "Bool", ">", ")"]);
+    }
+
+    #[test]
+    fn a_tuple_type_parses_to_the_type_it_names() {
+        let fun = |ps: Vec<Ty>, r: Ty| Ty::Fun(ps, Box::new(r));
+        let pair = Ty::Tuple(vec![Ty::Nat, Ty::Bool]);
+        assert_eq!(parse_ty("(Nat, List<Nat>)"), Some(Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Nat))])));
+        assert_eq!(parse_ty("List<(Nat, Bool)>"), Some(Ty::List(Box::new(pair.clone()))));
+        assert_eq!(parse_ty("((Nat, Bool)) -> Nat"), Some(fun(vec![pair.clone()], Ty::Nat)));
+        assert_eq!(parse_ty("(Nat, Bool) -> Nat"), Some(fun(vec![Ty::Nat, Ty::Bool], Ty::Nat)));
+        assert_eq!(parse_ty("(Nat) -> (Nat, Bool)"), Some(fun(vec![Ty::Nat], pair)));
+        assert_eq!(parse_ty("((Nat) -> Nat, Bool)"), Some(Ty::Tuple(vec![fun(vec![Ty::Nat], Ty::Nat), Ty::Bool])));
+        assert_eq!(parse_ty("( Nat ,Bool )"), parse_ty("(Nat, Bool)"));
+        for s in ["(Nat,)", "(Nat, Bool,)", "()", "(Nat, Bool) Nat", "((Nat, Bool)", "(Nat, Bool))"] {
+            assert_eq!(parse_ty(s), None, "expected None for {s:?}");
+        }
+        assert_eq!(ground(Ty::Tuple(vec![Ty::Var(0), Ty::Bool])), Ty::Tuple(vec![Ty::Nat, Ty::Bool]));
+    }
+
+    /// A tuple is one level of nesting, as a list is, and its deepest part sets its depth.
+    #[test]
+    fn tuple_nesting_is_capped_as_list_nesting_is() {
+        let nested = |levels: usize| (0..levels).fold(Ty::Nat, |t, _| Ty::Tuple(vec![Ty::Bool, t]));
+        let (at_cap, over) = (nested(MAX_TY_DEPTH), nested(MAX_TY_DEPTH + 1));
+        assert_eq!((depth(&at_cap), depth(&over)), (MAX_TY_DEPTH, MAX_TY_DEPTH + 1));
+        assert_eq!(parse_ty(&show(&at_cap)), Some(at_cap.clone()));
+        assert_eq!(parse_ty(&show(&over)), None);
+        assert!(is_decodable(&at_cap) && !is_decodable(&over));
+        let deep = format!("{}Nat{}", "(Bool, ".repeat(100_000), ")".repeat(100_000));
+        assert_eq!(parse_ty(&deep), None);
+    }
+
     /// ASCII whitespace between tokens is skipped, so a spacing `show` never writes reads as the one it does.
     #[test]
     fn spacing_between_tokens_does_not_change_the_type() {
@@ -598,12 +732,13 @@ mod tests {
     }
 
     /// A type crosses to the CLIF package as data, since the end value is decoded by type: each variant comes
-    /// back as it went, `Var`'s number and `Fun`'s parameters and result included.
+    /// back as it went, `Var`'s number, `Fun`'s parameters and result, and `Tuple`'s parts included.
     #[cfg(feature = "serde")]
     #[test]
     fn a_type_round_trips_through_serde() {
         let fun = Ty::Fun(vec![Ty::List(Box::new(Ty::Nat)), Ty::Bool], Box::new(Ty::Var(3)));
-        for ty in [fun, Ty::Unit] {
+        let tuple = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Var(1)])))]);
+        for ty in [fun, Ty::Unit, tuple] {
             let json = serde_json::to_string(&ty).expect("a type serialises");
             assert_eq!(serde_json::from_str::<Ty>(&json).expect("and deserialises"), ty);
         }

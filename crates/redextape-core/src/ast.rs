@@ -60,6 +60,14 @@ pub enum Stmt {
         span: Span,
     },
     Expr(Expr),
+    /// `let (a, b, ...) = value;` — two or more names bound to the parts of a tuple. Each name is a
+    /// `Param` because navigation and lints want the name's own span, and `_` is a name like any
+    /// other here (lints skips it, typeck lets it repeat). There is no `mut` form.
+    LetTuple {
+        names: Vec<Param>,
+        value: Expr,
+        span: Span,
+    },
     /// A statement the parser could not read, spanning the source it skipped past.
     ///
     /// Produced by `parser::parse_for_nav` and the test-only `parser::parse_recovering`, the two entry
@@ -96,6 +104,18 @@ pub enum Expr {
     },
     List {
         items: Vec<Expr>,
+        span: Span,
+    },
+    /// `(e1, e2, ...)` — a tuple of two or more parts. `(e)` is grouping and never makes one.
+    Tuple {
+        items: Vec<Expr>,
+        span: Span,
+    },
+    /// `recv.k` — part `k` of a tuple, counted from 0. `index_span` covers the digits only.
+    Project {
+        recv: Box<Expr>,
+        index: u64,
+        index_span: Span,
         span: Span,
     },
     Binary {
@@ -232,8 +252,11 @@ fn leaf_block() -> Block {
 /// Move every owned `Expr`/`Block` child of `e` into `work`, leaving trivial leaves behind.
 fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
     match e {
-        Expr::List { items, .. } => {
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => {
             work.extend(std::mem::take(items).into_iter().map(DropItem::E));
+        }
+        Expr::Project { recv, .. } => {
+            work.push(DropItem::E(*std::mem::replace(recv, Box::new(leaf_expr()))));
         }
         Expr::Binary { lhs, rhs, .. } => {
             work.push(DropItem::E(*std::mem::replace(lhs, Box::new(leaf_expr()))));
@@ -283,7 +306,7 @@ fn take_block_children(b: &mut Block, work: &mut Vec<DropItem>) {
 /// Move every owned `Expr`/`Block` child of `s` into `work`, leaving trivial leaves behind.
 fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
     match s {
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } => {
             work.push(DropItem::E(std::mem::replace(value, leaf_expr())));
         }
         Stmt::Fn { body, .. } => {
@@ -314,6 +337,8 @@ impl Expr {
             | Expr::Bool { span, .. }
             | Expr::Var { span, .. }
             | Expr::List { span, .. }
+            | Expr::Tuple { span, .. }
+            | Expr::Project { span, .. }
             | Expr::Binary { span, .. }
             | Expr::If { span, .. }
             | Expr::Block { span, .. }
@@ -336,6 +361,7 @@ impl Stmt {
     pub fn span(&self) -> Span {
         match self {
             Stmt::Let { span, .. }
+            | Stmt::LetTuple { span, .. }
             | Stmt::Fn { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::While { span, .. }

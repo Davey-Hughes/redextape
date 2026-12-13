@@ -153,6 +153,10 @@ impl<'a> Binder<'a> {
             // types a list structurally without consulting either name, so recording them would
             // make navigation disagree with the scope the typechecker checked against.
             Expr::List { items, .. } => work.extend(items.iter().map(|i| Work::E(i, scope))),
+            // A tuple's synthetic `$cons`/`$nil` and a projection's `$head`/`$tail` are not
+            // references either, for the same reason, and `$` names no source binding anyway.
+            Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, scope))),
+            Expr::Project { recv, .. } => work.push(Work::E(recv, scope)),
             Expr::Binary { lhs, rhs, .. } => {
                 work.push(Work::E(lhs, scope));
                 work.push(Work::E(rhs, scope));
@@ -215,6 +219,16 @@ impl<'a> Binder<'a> {
                 Stmt::Let { name, name_span, span, value, .. } => {
                     work.push(Work::E(value, cur));
                     cur = self.bind(cur, name.as_str(), *name_span, DefKind::Let, Some(*span));
+                    i += 1;
+                }
+                Stmt::LetTuple { names, value, span } => {
+                    // Every name binds, each at its own span, all against the scope the value saw.
+                    // A repeated name binds twice and the later one shadows, which is what a
+                    // program with one would mean if typeck did not refuse it.
+                    work.push(Work::E(value, cur));
+                    for p in names {
+                        cur = self.bind(cur, p.name.as_str(), p.span, DefKind::Let, Some(*span));
+                    }
                     i += 1;
                 }
                 Stmt::Assign { target, target_span, value, .. } => {
@@ -546,6 +560,41 @@ mod tests {
                 ("y", Some(DefKind::Let), (33, 34), Some((29, 39))),
             ]
         );
+    }
+
+    /// Each name of a tuple pattern is a `let` of its own, at its own span, with the pattern's statement
+    /// as its extent; a reference after it resolves to the name it spells, the second one included.
+    #[test]
+    fn each_name_of_a_tuple_pattern_is_a_definition() {
+        let src = "let t = (1, 2);\nlet (a, b) = t;\na + b";
+        let n = nav_rxt(src).expect("within the token cap");
+        let defs: Vec<_> = n
+            .definitions()
+            .map(|o| {
+                (
+                    o.name.as_str(),
+                    o.def_kind(),
+                    &src[o.span.start..o.span.end],
+                    o.extent().map(|e| &src[e.start..e.end]),
+                )
+            })
+            .collect();
+        assert_eq!(
+            defs,
+            vec![
+                ("t", Some(DefKind::Let), "t", Some("let t = (1, 2);")),
+                ("a", Some(DefKind::Let), "a", Some("let (a, b) = t;")),
+                ("b", Some(DefKind::Let), "b", Some("let (a, b) = t;")),
+            ]
+        );
+        let at = src.rfind('b').expect("the tail's b");
+        let use_b = n.at(at).expect("a name at the tail's b").0;
+        let def = n.get(n.definition_of(use_b).expect("resolved")).expect("a definition");
+        assert_eq!((def.name.as_str(), def.span.start), ("b", src.find("b)").unwrap()));
+        // The pattern's value is walked before its names are bound, as a `let`'s is.
+        let n = nav_rxt("let a = (1, 2); let (a, b) = a; b").expect("within the token cap");
+        let rhs = n.at(30).expect("the right-hand a").0;
+        assert_eq!(n.definition_of(rhs), Some(0));
     }
 
     /// A parameter is navigable and has no extent: its statement is the whole `fn`, which is its
