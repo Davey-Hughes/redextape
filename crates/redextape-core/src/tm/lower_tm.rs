@@ -14,7 +14,7 @@ use crate::tm::rxm::{Instr, Program, Reg};
 
 /// Upper bound on the register-field count a program may lay out on the REG tape. Mirrors
 /// `rxm.rs`'s `MAX_REGISTERS`: it keeps `init_reg`'s allocation bounded and every gadget's seek
-/// chain finite, so `lower_tm`/`run_tm` stay total on ANY `Program` (a hand-built or fuzzed one
+/// chain finite, so `lower_tm`/`run_tm_fitted` stay total on ANY `Program` (a hand-built or fuzzed one
 /// with an absurd register index routes to a defensive halt instead of panicking or aborting).
 /// Far above any real first-order program's slot count.
 pub(crate) const MAX_SLOTS: u32 = 100_000;
@@ -61,7 +61,7 @@ pub(crate) const MAX_MUL_INSTRS: u32 = 32;
 /// doc for why the bound applies regardless of which `Encoding` ultimately runs the machine).
 ///
 /// The single definition of that condition, mirrored for the same reason `frame_bank_unrepresentable`
-/// is: a caller obliged to mirror the refusal (`attribute`, `run_tm`) cannot drift from the guard it
+/// is: a caller obliged to mirror the refusal (`attribute`, `run_tm_fitted`) cannot drift from the guard it
 /// mirrors.
 pub(crate) fn mul_count_unrepresentable(prog: &Program) -> bool {
     let n_mul = prog.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Mul, ..))).count();
@@ -103,7 +103,7 @@ impl SlotMap {
         }
     }
 
-    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank. Sizes `run_tm`'s initial REG tape.
+    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank. Sizes `run_tm_fitted`'s initial REG tape.
     pub(crate) fn n_slots(&self) -> u32 {
         1u32.saturating_add(self.n_loc).saturating_add(self.n_arg)
     }
@@ -161,8 +161,8 @@ fn refused(b: Builder, halt: StateId, overflow: StateId) -> (Machine, Vec<Option
 /// refusal; only the final return at the bottom is not.
 ///
 /// Returned rather than stored on `Machine` deliberately: `Machine` derives `PartialEq` and the TM
-/// text round-trip test asserts `parse_tm(print_tm(m)) == m`, which a side-table field would break
-/// for a reason that has nothing to do with what the machine computes.
+/// text round-trip test asserts that parsing `print_tm_mapped(m).0` gives back `m`, which a side-table field would
+/// break for a reason that has nothing to do with what the machine computes.
 ///
 /// `clippy::many_single_char_names`: `b` (`Builder`), `n` (instruction count), and the `r`/`l`/`t`
 /// bound in the per-instruction match are this module's terse, consistently-used names for "the
@@ -366,7 +366,7 @@ pub fn lower_tm_mapped(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, V
 
 /// Lower `prog`, returning the machine AND its overflow-guard state — or `None` if the layout was
 /// REFUSED. Halting in that guard state means a value did not fit the encoding's field width; retry
-/// at a wider one (`run_tm` does exactly that).
+/// at a wider one (`run_tm_fitted` does exactly that).
 ///
 /// `None` MEANS NO MACHINE EXISTS, and is a different thing from the guard state entirely: one is
 /// "this program is too big to lay out", the other is "this value is too wide for its field". Four
@@ -378,8 +378,8 @@ pub fn lower_tm_mapped(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, V
 /// plausible-looking wrong answer rather than a crash. `Option` makes skipping it not compile.
 ///
 /// Returned as an artifact rather than stored on `Machine` for the same reason as the origin map:
-/// `Machine` derives `PartialEq` and the TM text round-trip asserts `parse_tm(print_tm(m)) == m`, which
-/// a side-table field would break for a reason unrelated to what the machine computes.
+/// `Machine` derives `PartialEq` and the TM text round-trip asserts that parsing `print_tm_mapped(m).0` gives back `m`,
+/// which a side-table field would break for a reason unrelated to what the machine computes.
 #[must_use]
 pub fn lower_tm_guarded(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, StateId)> {
     let (m, _, overflow, refused) = lower_tm_all(prog, enc);
@@ -436,7 +436,7 @@ mod tests {
     use crate::tm::encoding::{Binary, Unary};
     use crate::tm::lower_rxm::lower_rxm;
     use crate::tm::rxm::{Instr, Program, Reg};
-    use crate::tm::sim::{Caps, DEFAULT_CAPS as CAPS, Status, simulate, simulate_trace};
+    use crate::tm::sim::{Caps, DEFAULT_CAPS as CAPS, Status, simulate_final, simulate_trace};
     use crate::tm::test_fixtures::{arithmetic_program, branch_program, head_of_tail_program};
 
     /// `lower_tm_guarded` hands the overflow state back as an ARTIFACT (like `lower_tm_mapped`'s origin
@@ -573,7 +573,7 @@ mod tests {
         let sm = SlotMap::of(prog);
         let mut init = vec![Vec::new(); TAPES];
         init[REG] = enc.init_reg(sm.n_slots());
-        let (tapes, status) = simulate(&m, &init, CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, CAPS);
         assert_eq!(status, Status::Halted, "machine did not halt");
         enc.decode_nat(&tapes[REG].snapshot().0, 0)
     }
@@ -651,7 +651,7 @@ mod tests {
         let m = lower_tm(&prog, &Unary::default());
         assert!(m.validate().is_empty(), "degenerate machine must be valid: {:?}", m.validate());
         // And it simulates to a halt (does not hang / panic).
-        let (_tapes, status) = simulate(&m, &vec![Vec::new(); TAPES], CAPS);
+        let (_tapes, _, status, _) = simulate_final(&m, &vec![Vec::new(); TAPES], CAPS);
         assert_eq!(status, Status::Halted);
     }
 
@@ -758,7 +758,7 @@ mod tests {
             let sm = SlotMap::of(prog);
             let mut init = vec![Vec::new(); TAPES];
             init[REG] = Unary::default().init_reg(sm.n_slots());
-            matches!(simulate(&m, &init, Caps { steps: 10_000, cells: 10_000 }).1, Status::HitCap)
+            matches!(simulate_final(&m, &init, Caps { steps: 10_000, cells: 10_000 }).2, Status::HitCap)
         }
         // head(nil) / tail(nil): pointer 0.
         assert!(hits_cap(&Program {
@@ -816,7 +816,7 @@ mod tests {
         for m in [lower_tm(&prog, &Unary::default()), lower_tm(&prog, &Binary::default())] {
             assert!(m.validate().is_empty(), "{:?}", m.validate());
             assert!(m.states.len() < 10_000, "must route to a degenerate halt; got {}", m.states.len());
-            let (_tapes, status) = simulate(&m, &vec![Vec::new(); TAPES], CAPS);
+            let (_tapes, _, status, _) = simulate_final(&m, &vec![Vec::new(); TAPES], CAPS);
             assert_eq!(status, Status::Halted);
         }
     }
@@ -946,7 +946,7 @@ mod tests {
     #[test]
     fn box_program_runs_end_to_end_on_the_tm() {
         use crate::core::{Core, NodeGen};
-        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, decode_tape, run_tm};
+        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, run_tm_fitted};
         // let h = $box(1) in { $box_set(h, 6); $box_get(h) } ==> 6 on the TM
         let mut g = NodeGen::default();
         let ap = |g: &mut NodeGen, n: &str, a: Vec<Core>| {
@@ -968,8 +968,10 @@ mod tests {
             Core::Let { id: g.fresh(), name: "h".into(), mutable: false, value: Box::new(boxed), body: Box::new(body) };
         let expected = crate::interp::eval(&prog).unwrap();
         assert_eq!(expected, crate::value::Value::Nat(6));
-        match run_tm(&prog, &Unary::default(), TM_DEFAULT_CAPS) {
-            TmRun::Ran { tapes } => assert_eq!(decode_tape(&tapes, &expected, &Unary::default()), Some(expected)),
+        match run_tm_fitted(&prog, &Unary::default(), TM_DEFAULT_CAPS).0 {
+            TmRun::Ran { tapes } => {
+                assert_eq!(decode_tape_reason(&tapes, &expected, &Unary::default()).ok(), Some(expected))
+            }
             other => panic!("box program did not run on TM: {other:?}"),
         }
     }
@@ -1028,11 +1030,14 @@ mod tests {
     #[test]
     fn box_get_of_null_handle_spins_to_a_cap() {
         use crate::core::{Core, NodeGen};
-        use crate::tm::{TmCaps, TmRun, Unary, run_tm};
+        use crate::tm::{TmCaps, TmRun, Unary, run_tm_fitted};
         // $box_get(0) — a null handle. Mirrors head_tail_faults_spin_to_a_cap.
         let mut g = NodeGen::default();
         let get =
             Core::Apply(g.fresh(), Box::new(Core::Var(g.fresh(), "$box_get".into())), vec![Core::Nat(g.fresh(), 0)]);
-        assert!(matches!(run_tm(&get, &Unary::default(), TmCaps { steps: 50_000, cells: 50_000 }), TmRun::HitCap));
+        assert!(matches!(
+            run_tm_fitted(&get, &Unary::default(), TmCaps { steps: 50_000, cells: 50_000 }).0,
+            TmRun::HitCap
+        ));
     }
 }

@@ -102,7 +102,9 @@ use redextape_core::lambda::reduce::MAX_TERM_DEPTH;
 use redextape_core::lambda::term::{LambdaTerm, Node, app, logical_size, var};
 use redextape_core::lambda::{MAX_REDUCTION_STEPS, lower, parse_lambda, print_lambda};
 use redextape_core::parser::parse;
-use redextape_core::tm::{LowerError, TM_DEFAULT_CAPS, TmCaps, TmRun, Unary, defunc, lower_rxm, n_slots_of, run_tm};
+use redextape_core::tm::{
+    LowerError, TM_DEFAULT_CAPS, TmCaps, TmRun, Unary, defunc, lower_rxm, n_slots_of, run_tm_fitted,
+};
 use redextape_core::trace::LambdaCursor;
 
 #[path = "common/allocator.rs"]
@@ -697,7 +699,7 @@ fn tm_check() {
     /// Transcribed from `lower_tm::MAX_SLOTS`, which is `pub(crate)` and so unreachable from an example target.
     const MAX_SLOTS: u32 = 100_000;
 
-    head("TM — the same family through lower_rxm / defunc / run_tm");
+    head("TM — the same family through lower_rxm / defunc / run_tm_fitted");
     line(&format!(
         "  caps: {} steps, {} cells, Unary; MAX_SLOTS={MAX_SLOTS} (lower_rxm/defunc's own depth bound is 580)",
         TM_DEFAULT_CAPS.steps, TM_DEFAULT_CAPS.cells
@@ -710,7 +712,7 @@ fn tm_check() {
             Ok(p) => format!("lower_rxm ok: code={} labels={} slots={}", p.code.len(), p.labels.len(), n_slots_of(&p)),
             // `lower_program`'s own order, matched on the SAME variant it matches on: direct first,
             // `defunc` only on `Unsupported`. Reproduced rather than short-circuited, so what this
-            // reports is what `run_tm` below actually did.
+            // reports is what `run_tm_fitted` below actually did.
             Err(e @ LowerError::Unsupported { .. }) => match defunc(&core).and_then(|d| lower_rxm(&d)) {
                 Ok(p) => format!(
                     "lower_rxm {e:?} -> defunc ok: code={} labels={} slots={}",
@@ -730,14 +732,17 @@ fn tm_check() {
         let t1 = Instant::now();
         // Tapes are bounded by the cells cap but still far too large to print, so the outcome is
         // classified rather than `{:?}`-ed.
-        let outcome = match run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS) {
+        let outcome = match run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0 {
             TmRun::Ran { tapes } => format!("Ran ({} tapes)", tapes.len()),
             TmRun::HitCap => "HitCap".to_string(),
             TmRun::Overflow => "Overflow".to_string(),
             TmRun::TooLarge => "TooLarge".to_string(),
             TmRun::LowerError(e) => format!("LowerError({e:?})"),
         };
-        line(&format!("  levels={levels:<3}                {:>9.4}s  run_tm -> {outcome}", t1.elapsed().as_secs_f64()));
+        line(&format!(
+            "  levels={levels:<3}                {:>9.4}s  run_tm_fitted -> {outcome}",
+            t1.elapsed().as_secs_f64()
+        ));
     }
 
     // WHICH cap returned `HitCap`, because nothing above can say. `TmStatus` has exactly two variants
@@ -767,14 +772,17 @@ fn tm_check() {
             ("steps x100 (steps 500,000,000, cells 5,000,000)", TmCaps { steps: 500_000_000, cells: 5_000_000 }),
         ] {
             let t = Instant::now();
-            let outcome = match run_tm(&core, &Unary::default(), caps) {
+            let outcome = match run_tm_fitted(&core, &Unary::default(), caps).0 {
                 TmRun::Ran { tapes } => format!("Ran ({} tapes)", tapes.len()),
                 TmRun::HitCap => "HitCap".to_string(),
                 TmRun::Overflow => "Overflow".to_string(),
                 TmRun::TooLarge => "TooLarge".to_string(),
                 TmRun::LowerError(e) => format!("LowerError({e:?})"),
             };
-            line(&format!("  levels={level:<3} {label:<48} {:>9.4}s  run_tm -> {outcome}", t.elapsed().as_secs_f64()));
+            line(&format!(
+                "  levels={level:<3} {label:<48} {:>9.4}s  run_tm_fitted -> {outcome}",
+                t.elapsed().as_secs_f64()
+            ));
         }
     }
 }

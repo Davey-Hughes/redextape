@@ -16,7 +16,7 @@
 use redextape_core::core::{Core, NodeId};
 use redextape_core::sourcemap::SourceMap;
 use redextape_core::tm::{
-    EncodingKind, LowerError, MIN_FIELD_WIDTH, Program, Unary, defunc, lower_rxm, lower_tm_mapped, print_rxm,
+    EncodingKind, LowerError, MIN_FIELD_WIDTH, Program, Unary, defunc, lower_rxm, lower_tm_mapped, print_rxm_mapped,
 };
 
 mod common;
@@ -186,12 +186,12 @@ fn every_core_node_maps_into_both_backends() {
         assert!(lower_rxm(&core).is_ok(), "{src:?}: does not lower first-order, so `classify` is not valid for it");
         let map = SourceMap::build(&core, &Unary::default());
         for id in all_ids(&core) {
-            assert!(map.lambda_path(id).is_some(), "{src:?}: node {id} has no lambda path");
+            assert!(map.node_to_lambda.contains_key(&id), "{src:?}: node {id} has no lambda path");
         }
         let (emits, _) = classify(&core);
         assert!(!emits.is_empty(), "{src:?}: no node emits code — the TM half of this case is vacuous");
         for id in emits {
-            let block = map.tm_block(id).unwrap_or(&[]);
+            let block = map.node_to_tm.get(&id).map(Vec::as_slice).unwrap_or(&[]);
             assert!(!block.is_empty(), "{src:?}: node {id} emits code but has an empty TM block");
         }
     }
@@ -208,7 +208,7 @@ fn transparent_nodes_map_to_none() {
         let map = SourceMap::build(&core, &Unary::default());
         let (_, transparent) = classify(&core);
         for id in transparent {
-            assert!(map.tm_block(id).is_none(), "{src:?}: transparent node {id} inherited a TM block");
+            assert!(!map.node_to_tm.contains_key(&id), "{src:?}: transparent node {id} inherited a TM block");
         }
         let mut stack = vec![&core];
         while let Some(n) = stack.pop() {
@@ -242,7 +242,7 @@ fn higher_order_programs_exercise_the_defunc_branch() {
         let map = SourceMap::build(&core, &Unary::default());
         let ids = all_ids(&core);
         for id in &ids {
-            assert!(map.lambda_path(*id).is_some(), "{src:?}: node {id} has no lambda path");
+            assert!(map.node_to_lambda.contains_key(id), "{src:?}: node {id} has no lambda path");
         }
         assert!(!map.node_to_tm.is_empty(), "{src:?}: the TM half must be usable through defunc");
         for id in map.node_to_tm.keys() {
@@ -268,14 +268,18 @@ fn a_known_node_maps_to_its_exact_state_block() {
     let map = SourceMap::build(&core, &Unary::default());
     // Ids are minted left to right by `desugar`: 0 = `3`, 1 = `5`, 2 = the `BinOp` (the root).
     assert!(matches!(&core, Core::BinOp(2, ..)), "the golden assumes this exact id assignment");
-    assert_eq!(map.tm_block(0), Some([2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].as_slice()), "the `3` literal");
     assert_eq!(
-        map.tm_block(1),
+        map.node_to_tm.get(&0).map(Vec::as_slice),
+        Some([2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].as_slice()),
+        "the `3` literal"
+    );
+    assert_eq!(
+        map.node_to_tm.get(&1).map(Vec::as_slice),
         Some([3, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].as_slice()),
         "the `5` literal"
     );
     // The root's block starts with the two states that decode the operands and ends at the `Halt`.
-    let root = map.tm_block(2).expect("the BinOp emits `Bin` and the program's `Halt`");
+    let root = map.node_to_tm.get(&2).map(Vec::as_slice).expect("the BinOp emits `Bin` and the program's `Halt`");
     assert_eq!(root.first(), Some(&4), "the `Bin` instruction's first state");
     assert_eq!(root.last(), Some(&59), "the trailing `Halt`");
     assert_eq!(root.len(), 32, "the `Bin` block plus the `Halt` block");
@@ -301,18 +305,20 @@ fn every_core_node_resolves_to_an_in_bounds_source_span() {
     }
 }
 
-/// The source leg comes only from `build_from_program` and `build_prepared`, which own both sides so
+/// The source leg comes only from `build_prepared` (over a `Prepared`), which owns both sides so
 /// they cannot disagree. `build` stays total and simply has no source leg — the same shape it already
 /// uses for a λ backend that declines.
 #[test]
-fn build_from_program_populates_the_source_leg_and_build_does_not() {
+fn build_prepared_populates_the_source_leg_and_build_does_not() {
     let src = "let x = 40; x + 2";
     let (program, _) = redextape_core::parser::parse(src);
     let program = program.expect("parses");
     let enc = redextape_core::tm::encoding::Unary::at(64);
 
-    let (core, mapped) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &enc);
-    assert!(!mapped.node_to_source.is_empty(), "build_from_program must fill the source leg");
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let mapped = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
+    let core = prepared.into_parts().0;
+    assert!(!mapped.node_to_source.is_empty(), "build_prepared must fill the source leg");
     assert!(mapped.source_span(core.id()).is_some(), "the root must resolve");
 
     let plain = redextape_core::sourcemap::SourceMap::build(&core, &enc);
@@ -627,7 +633,7 @@ fn node_id_allocation_order_is_pinned_for_every_order_sensitive_site() {
 
 /// The rxm program `rxm_half` lowers, and the TM half builds its machine from, reached by the OTHER road:
 /// `lower_rxm` and `defunc` rather than their `_mapped` twins, retrying through `defunc` on `Unsupported`
-/// as `run_tm`'s own lowering does. The map's instruction indices are only worth checking against a
+/// as `run_tm_fitted`'s own lowering does. The map's instruction indices are only worth checking against a
 /// program the map did not build.
 fn rxm_of(core: &Core) -> Program {
     match lower_rxm(core) {
@@ -661,16 +667,16 @@ fn tm_instr_is_the_instruction_each_state_was_built_for() {
     }
 }
 
-/// The listing is `print_rxm`'s own instruction lines, in `prog.code` order, without their indentation; and
+/// The listing is `print_rxm_mapped`'s own instruction lines, in `prog.code` order, without their indentation; and
 /// the labels are the program's. A listing that dropped, reordered or re-spelled an instruction would put
 /// every state after it on the wrong line.
 #[test]
-fn the_listing_is_print_rxm_line_for_line() {
+fn the_listing_is_print_rxm_mapped_line_for_line() {
     for src in BOTH_BACKENDS.iter().chain(HIGHER_ORDER) {
         let core = core_of(src);
         let prog = rxm_of(&core);
         let map = SourceMap::build(&core, &Unary::default());
-        let printed = print_rxm(&prog);
+        let printed = print_rxm_mapped(&prog).0;
         let lines: Vec<&str> = printed.lines().filter_map(|l| l.strip_prefix("    ")).collect();
         assert_eq!(lines.len(), prog.code.len(), "{src:?}: one indented line per instruction");
         assert_eq!(map.tm_listing, lines, "{src:?}");

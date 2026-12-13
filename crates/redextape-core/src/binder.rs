@@ -66,10 +66,10 @@ struct Binder<'a> {
 /// to. `None` when the document was never parsed.
 ///
 /// Built from `parse_for_nav`, never `parse` or `parse_full`: those answer `None` for exactly the
-/// broken files navigation is worth most on. `parse_for_nav` rather than `parse_recovering`
-/// because the two disagree in one case — above `MAX_TOKENS`, where `parse_recovering` answers an
-/// empty tree and this must not answer an empty index, since an empty index is the claim that the
-/// document contains no names.
+/// broken files navigation is worth most on. `parse_for_nav` rather than the test-only
+/// `parse_recovering` because the two disagree in one case — above `MAX_TOKENS`, where
+/// `parse_recovering` answers an empty tree and this must not answer an empty index, since an
+/// empty index is the claim that the document contains no names.
 #[must_use]
 pub fn nav_rxt(src: &str) -> Option<NameIndex> {
     let (parsed, _diags) = crate::parser::parse_for_nav(src);

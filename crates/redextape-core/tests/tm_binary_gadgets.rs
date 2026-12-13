@@ -1,7 +1,7 @@
 //! Gadget-level tests for the binary `Encoding`, mirroring `tm_encoding.rs`'s role for `Unary`.
 //!
 //! Each test builds a tiny machine that runs ONE gadget on a freshly laid-out bank, simulates it, and
-//! reads the result back with `decode_nat`. Nothing here goes through `lower_tm` or `run_tm`, so a
+//! reads the result back with `decode_nat`. Nothing here goes through `lower_tm` or `run_tm_fitted`, so a
 //! failure here localizes to a single gadget.
 
 // Test target: a fixture that fails to build IS the failure this file reports, so panicking is
@@ -18,13 +18,12 @@ use redextape_core::tm::{
 /// final contents, the accept state `body` was handed (`halt`), the OVERFLOW guard state (forced into
 /// existence — see below), the state the run actually ended in, and the raw halt/cap status.
 ///
-/// `sim::simulate`'s `Status::Halted` is returned for two different outcomes with nothing in the value
-/// to tell them apart: the machine reached accept, and the machine got STUCK with no matching rule.
-/// `simulate_final` additionally reports the ending state — the same tool `tm.rs::attempt` uses to tell
-/// a real halt from the overflow guard — which is what lets every helper below draw that line for
-/// itself instead of trusting a bare `status == Halted`.
+/// `Status::Halted` alone covers two outcomes: the machine reached accept, and the machine got STUCK
+/// with no matching rule. The final state `sim::simulate_final` also returns is what tells them apart
+/// — the same tool `tm.rs::attempt` uses to tell a real halt from the overflow guard — and it lets
+/// every helper below draw that line for itself instead of trusting a bare `status == Halted`.
 ///
-/// `b.overflow()` (not `overflow_state()`) is called AFTER `body` runs so the guard state is always
+/// `b.overflow()` is called AFTER `body` runs so the guard state is always
 /// allocated, even for a gadget under test that never itself reaches it in a given run — mirroring
 /// `tm.rs::attempt`'s `lower_tm_guarded`, which does the same for exactly this reason: a caller needs a
 /// stable id to compare against regardless of whether this particular run takes that path.
@@ -59,8 +58,8 @@ fn require_accepted(final_state: StateId, halt: StateId, status: TmStatus) -> bo
         TmStatus::Halted if final_state == halt => true,
         TmStatus::Halted => panic!(
             "gadget got stuck: the machine halted in state {final_state}, not the accept state {halt} -- no rule \
-             matched the tapes there. `sim::simulate`'s `Halted` cannot tell this apart from reaching accept, so \
-             this harness checks `simulate_final`'s reported ending state instead."
+             matched the tapes there. A `Halted` status alone cannot tell this apart from reaching accept, so this \
+             harness checks the ending state `simulate_final` reports instead."
         ),
     }
 }
@@ -231,7 +230,7 @@ fn mov_into_self_is_identity() {
 /// intact, because every subsequent gadget navigates it by counting `#`s. A copy that walked one cell
 /// too far would eat the delimiter and desynchronize every later seek.
 ///
-/// Routed through `run_gadget_tapes` (not a hand-rolled `simulate` call) specifically so this test
+/// Routed through `run_gadget_tapes` (not a hand-rolled `simulate_final` call) specifically so this test
 /// inherits the accept-state check: a copy that walks too far gets the machine STUCK one transition
 /// before it would ever corrupt the delimiter (the phantom extra digit read has no matching rule), so
 /// WORK's skeleton assertions below are structurally incapable of catching that bug class on their
@@ -761,7 +760,7 @@ fn a_nil_box_get_spins_to_a_cap() {
 //
 // `decode_nat` and `parse_heap_cells` read from one delimiter to the next and never consult
 // `self.width`, so an instance at ANY width reads a tape laid out at any other. That is what makes
-// `decode_tape` work without being told the width the machine was lowered at, under either encoding.
+// `decode_tape_reason` work without being told the width the machine was lowered at, under either encoding.
 //
 // The tests below therefore assert the SAME answer across a spread of widths on ONE fixed tape. A
 // width-strict decoder passes only at the tape's own width, so any single-width assertion here would

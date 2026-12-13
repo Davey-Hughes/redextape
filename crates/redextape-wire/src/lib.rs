@@ -257,11 +257,11 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
 /// **THE ONE PLACE ANY `redextape-wasm` PRODUCER TURNS A `Value` INTO EITHER `Decoded::Value` OR
 /// `Decoded::TooLargeToPrint`**, directly or through `decoded_or_undecodable` or `decoded_of`.
 ///
-/// **EVERY CALLER MUST GO THROUGH IT RATHER THAN `format_value` DIRECTLY.** Every producer is
-/// `#[wasm_bindgen]`-reachable from an ordinary user-typed program, and `format_value` is an uncapped tree walk
-/// over a `Value` whose printed size is its LOGICAL size once a decoder memoizes sharing —
+/// **EVERY CALLER MUST GO THROUGH IT RATHER THAN CALL `format_value_capped` WITH A BUDGET OF ITS OWN.** Every
+/// producer is `#[wasm_bindgen]`-reachable from an ordinary user-typed program, and a print at `usize::MAX` is a
+/// tree walk over a `Value` whose printed size is its LOGICAL size once a decoder memoizes sharing —
 /// `tm_value`'s own decode (`tm::decode_tape_ty_opaque`) does — and a `tails`-shaped program decodes in
-/// ~192,000 nodes and would hand the uncapped printer a walk of billions. See
+/// ~192,000 nodes and would hand that print a walk of billions. See
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc and `redextape-cli/src/run.rs`'s five capped
 /// print sites for the same fix on the CLI's own side of this hazard.
 #[must_use]

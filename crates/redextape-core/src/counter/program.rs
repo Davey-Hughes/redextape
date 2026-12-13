@@ -5,13 +5,15 @@
 //! happen to transfer or divide. A program is macros from the start, and its literal form is DERIVED from
 //! them by [`expand`], so the thing accelerated and the thing it stands for cannot disagree about which
 //! instructions a macro means. What they can still disagree about is the step count, and that is what the
-//! tests below hold: each macro's [`literal_steps`] against a literal run of its expansion.
+//! tests below hold: each macro's step count against a literal run of its expansion.
 //!
 //! **ONE MACRO PER HEAD MOVE.** Between halts a compiled Turing machine does nothing but move heads, so
 //! [`Macro::Move`] is the whole of its work. Its expansion is the transfer, add and divide loops a head move
 //! takes when each is written out, so an accelerated run executes one macro per move.
 
-use crate::counter::nat::{Divisor, Nat};
+#[cfg(test)]
+use crate::counter::nat::Divisor;
+use crate::counter::nat::Nat;
 use crate::tm::machine::StateId;
 
 /// One literal instruction. A counter machine in the textbook sense is a list of these and nothing else.
@@ -147,7 +149,7 @@ pub fn literal_len(m: &Macro, base: u64) -> Option<usize> {
 /// > `= (b + 3)·P + s + Q + 3·⌊Q/b⌋ + 4`
 /// > `= (b + 3)·(P + ⌊Q/b⌋) + (Q mod b) + s + 4`.
 ///
-/// **THE FORMULA, WRITTEN PLAINLY.** [`literal_steps`] computes through it, and the tests below hold it to a
+/// **THE FORMULA, WRITTEN PLAINLY.** The tests below compute through it and hold it to a
 /// literal run of the expansion. The accelerated run cannot afford to call it — it keeps the same sum in a
 /// deferred shape of its own — so `accel.rs`'s tests hold that tally to this function, move by move.
 #[must_use]
@@ -165,8 +167,9 @@ pub fn move_steps(base: u64, s: u64, pushed: &Nat, quotient: &Nat, digit: u64) -
 /// The literal steps `m`'s expansion takes over `base` when its `push` counter holds `pushed` and its `pop`
 /// counter holds `popped`, or `None` for [`Macro::Spin`], which never finishes, and for a base of zero or
 /// past [`MAX_BASE`]. A [`Macro::Stop`] takes none: halting is not a step.
+#[cfg(test)]
 #[must_use]
-pub fn literal_steps(m: &Macro, base: u64, pushed: &Nat, popped: &Nat) -> Option<Nat> {
+fn literal_steps(m: &Macro, base: u64, pushed: &Nat, popped: &Nat) -> Option<Nat> {
     match m {
         Macro::Move { s, .. } => {
             let mut quotient = popped.clone();

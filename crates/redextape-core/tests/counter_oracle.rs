@@ -51,7 +51,7 @@ fn agrees_at_stage_one(src: &str) {
     assert_eq!(status, Status::Halted, "{src}: the stage 1 image must halt");
 
     let c = compile(&single, &cells).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    let run = run_accelerated(&c.program, c.counters, CAPS).unwrap();
+    let run = run_accelerated(&c.program, c.counters, CAPS, None).unwrap();
     let End::Stopped { at } = run.end else { panic!("{src}: {:?}", run.end) };
     let Macro::Stop { state, head } = &c.program.macros[at] else { panic!("{src}: stopped on a non-Stop") };
     assert_eq!(*state, want_state, "{src}: halting state");
@@ -194,7 +194,7 @@ fn unbuffered_run(p: &Program, mut counters: Vec<Nat>) -> (End, Nat, Vec<Nat>) {
 fn an_unbuffered_tally_matches_the_buffered_run_on_fast_stage_one_images() {
     for src in ["3 - 5", "if 2 > 1 { 10 } else { 20 }", "cons(1, cons(2, nil))", "1 + 2 * 3"] {
         let (program, counters) = stage_one_program(src);
-        let fast = run_accelerated(&program, counters.clone(), CAPS).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let fast = run_accelerated(&program, counters.clone(), CAPS, None).unwrap_or_else(|e| panic!("{src}: {e:?}"));
         let (end, steps, plain_counters) = unbuffered_run(&program, counters);
         assert_eq!(end, fast.end, "{src}: stop macro");
         assert_eq!(steps, fast.steps, "{src}: steps");

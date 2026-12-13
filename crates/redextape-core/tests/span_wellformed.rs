@@ -195,7 +195,7 @@ fn tm_spans_attribute_to_the_source_constructs_that_produced_them() {
                 covered.contains(name)
             );
             let Some(id) = node else { continue };
-            let block = map.tm_block(*id).unwrap_or_default();
+            let block = map.node_to_tm.get(id).map(Vec::as_slice).unwrap_or_default();
             assert!(
                 block.iter().filter_map(|s| m.states.get(*s as usize)).any(|s| s.name == name),
                 "{src:?}: {name:?} attributed to node {id}, whose block {block:?} does not contain that state"
@@ -219,7 +219,7 @@ fn the_multiplication_owns_exactly_the_states_its_own_lowering_produced() {
 
     let (_, m) = rxm_and_tm(&core);
     let map = SourceMap::build(&core, &Unary::default());
-    let block = map.tm_block(mul).expect("the multiplication lowers to TM states");
+    let block = map.node_to_tm.get(&mul).map(Vec::as_slice).expect("the multiplication lowers to TM states");
     let want: BTreeSet<&str> =
         block.iter().filter_map(|s| m.states.get(*s as usize)).map(|s| s.name.as_str()).collect();
     assert_eq!(want.len(), block.len(), "state names are unique, so the block must name that many distinct states");
@@ -367,7 +367,7 @@ fn a_map_built_at_one_encoding_declines_text_printed_at_another() {
     for (span, _, node) in &attributed {
         let Some(id) = node else { continue };
         let name = &text[span.start..span.end];
-        let block = map.tm_block(*id).unwrap_or_default();
+        let block = map.node_to_tm.get(id).map(Vec::as_slice).unwrap_or_default();
         assert!(
             block.iter().filter_map(|s| unary.states.get(*s as usize)).any(|s| s.name == name),
             "{name:?} attributed to node {id}, whose block {block:?} contains no state of that name"

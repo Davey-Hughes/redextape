@@ -199,7 +199,7 @@ fn compile_step_and_read_both_legs() {
     assert_eq!(instrs.iter().filter(|i| i.as_f64().is_some()).count(), 121, "every billed state carries it");
     let listing: Array = get(&program, "listing").unchecked_into();
     assert_eq!(listing.length(), 5, "one line per instruction");
-    assert_eq!(listing.get(0).as_string().as_deref(), Some("li\tr0, #40"), "`print_rxm`'s text, tab and all");
+    assert_eq!(listing.get(0).as_string().as_deref(), Some("li\tr0, #40"), "`print_rxm_mapped`'s text, tab and all");
     let labels: Array = get(&program, "labels").unchecked_into();
     assert_eq!(labels.length(), 0, "the sample has no label, and an empty list still crosses as an array");
 

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use redextape_core::core::BinOp;
 use redextape_core::lambda::reduce::MAX_TERM_DEPTH;
-use redextape_core::sourcemap::SourceMap;
+use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::rxm::{Instr, Program, Reg, print_instr};
 use redextape_core::trace::{RxmCursor, RxmStatus, WordTag};
 use redextape_core::viewmodel::{LambdaState, LinkIndex, RxmProgram, RxmState, RxmWindow, RxmWord, TmProgram, TmState};
@@ -402,8 +402,8 @@ fn a_lambda_frame_puts_its_spans_on_the_wire_as_one_byte_string() {
 #[cfg(feature = "serde")]
 #[test]
 fn a_tm_frame_puts_each_tapes_window_on_the_wire_as_one_string() {
-    let (machine, ds) =
-        redextape_core::tm::parse_tm("tapes 2\nstart s\n\nstate s:\n  [_ *] -> write [𝟙 *], move [R S], goto s\n");
+    let redextape_core::tm::TmDocument { machine, diagnostics: ds, .. } =
+        redextape_core::tm::parse_tm_full("tapes 2\nstart s\n\nstate s:\n  [_ *] -> write [𝟙 *], move [R S], goto s\n");
     assert!(ds.is_empty(), "the fixture parses: {ds:?}");
     let machine = machine.expect("a machine");
     let mut c = redextape_core::trace::TmCursor::new(&machine, &[vec![], vec!['a', 'b']], tm_caps());
@@ -432,7 +432,9 @@ fn lambda_fixture(src: &str) -> (redextape_core::lambda::LambdaTerm, redextape_c
     let (program, _) = redextape_core::parser::parse(src);
     let program = program.expect("fixture parses");
     let enc = redextape_core::tm::encoding::Unary::at(64);
-    let (core, map) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &enc);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
+    let core = prepared.into_parts().0;
     (redextape_core::lambda::lower(&core).expect("fixture lowers"), map)
 }
 
@@ -466,7 +468,9 @@ fn tm_fixture_with_map(
     assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
     let program = p.expect("fixture parses");
     let enc = Unary::default();
-    let (core, map) = SourceMap::build_from_program(&program, &enc);
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &enc);
+    let core = prepared.into_parts().0;
     let prog = lower_program(&core).expect("lower");
     let m = lower_tm(&prog, &enc);
     let mut init = vec![Vec::new(); TAPES];
@@ -553,7 +557,9 @@ fn link_index_resolves_tm_owners_by_name_at_the_width_the_run_fitted() {
     .expect("the sample must lower");
     let width = described.header.width;
     assert!(width > redextape_core::tm::MIN_FIELD_WIDTH, "the run must widen, or the trap is not set");
-    let (core, map) = SourceMap::build_from_program(&program, &*kind.at(width));
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &*kind.at(width));
+    let core = prepared.into_parts().0;
     let machine = std::rc::Rc::new(described.machine);
     let tm_program = TmProgram::of(&machine, width, Some(&map));
 
@@ -597,7 +603,8 @@ fn link_index_carries_each_instructions_owner_without_a_machine() {
     for (src, unowned) in [(fact_src, 0), (map_src, 17)] {
         let (program, diags) = redextape_core::parser::parse(src);
         assert!(diags.is_empty(), "diagnostics in {src:?}: {diags:?}");
-        let (_, map) = SourceMap::build_from_program(&program.expect("parsed"), &redextape_core::tm::Unary::default());
+        let map =
+            SourceMap::build_prepared(&Prepared::new(&program.expect("parsed")), &redextape_core::tm::Unary::default());
         assert!(!map.rxm_owner.is_empty(), "{src:?} lowers to rxm");
         let index = LinkIndex::build(None, None, &map, 65_536, MAX_TERM_DEPTH);
         let expected: Vec<i32> = map.rxm_owner.iter().map(|o| o.map_or(-1, |n| n as i32)).collect();
@@ -651,8 +658,7 @@ fn link_index_is_total_when_only_the_tm_leg_is_present() {
 fn a_rendered_frame_carries_the_step_that_produced_it() {
     let (program, _) = redextape_core::parser::parse("let x = 40; x + 2");
     let program = program.expect("parsed");
-    let enc = redextape_core::tm::EncodingKind::Unary.at(redextape_core::tm::MIN_FIELD_WIDTH);
-    let (core, _map) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &*enc);
+    let core = redextape_core::sourcemap::Prepared::new(&program).into_parts().0;
     let term = redextape_core::lambda::lower(&core).expect("lowers");
     let mut c = redextape_core::trace::LambdaCursor::new(&term, 1000);
 
@@ -681,7 +687,9 @@ fn some_step_of_the_sample_program_names_the_addition() {
     let (program, _) = redextape_core::parser::parse("let x = 40; x + 2");
     let program = program.expect("parsed");
     let enc = redextape_core::tm::EncodingKind::Unary.at(redextape_core::tm::MIN_FIELD_WIDTH);
-    let (core, map) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &*enc);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &*enc);
+    let core = prepared.into_parts().0;
     let term = redextape_core::lambda::lower(&core).expect("lowers");
 
     let plus_span = {
@@ -725,7 +733,9 @@ fn a_within_span_strictly_contains_an_exact_span_from_the_same_descent() {
     let (program, _) = redextape_core::parser::parse("let x = 1; x + (2 + 3)");
     let program = program.expect("parsed");
     let enc = redextape_core::tm::EncodingKind::Unary.at(redextape_core::tm::MIN_FIELD_WIDTH);
-    let (core, map) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &*enc);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &*enc);
+    let core = prepared.into_parts().0;
     let term = redextape_core::lambda::lower(&core).expect("lowers");
 
     // Carries the owning id alongside the span: the id is what lets the check below tell a genuine
@@ -957,7 +967,9 @@ const RXM_FACT: &str = "fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } 
 fn rxm_fact() -> (Program, SourceMap) {
     let (p, ds) = redextape_core::parser::parse(RXM_FACT);
     assert!(ds.is_empty(), "{ds:?}");
-    let (core, map) = SourceMap::build_from_program(&p.expect("parses"), &redextape_core::tm::Unary::default());
+    let prepared = Prepared::new(&p.expect("parses"));
+    let map = SourceMap::build_prepared(&prepared, &redextape_core::tm::Unary::default());
+    let core = prepared.into_parts().0;
     (redextape_core::tm::lower_program(&core).expect("lowers"), map)
 }
 

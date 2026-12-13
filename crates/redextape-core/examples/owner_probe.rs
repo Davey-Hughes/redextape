@@ -32,7 +32,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use redextape_core::lambda::{self, MAX_REDUCTION_STEPS, Owner};
-use redextape_core::sourcemap::SourceMap;
+use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::{self, EncodingKind};
 use redextape_core::{parser, trace};
 
@@ -91,7 +91,7 @@ fn programs() -> Vec<(String, String)> {
 /// carries an `id` that `desugar_mapped` minted (`term.rs`'s `subst`/`shift`/`beta_go` all thread
 /// `*owner` through `app_tagged` unchanged, so a step's tag is never regenerated), and
 /// `sourcemap_coverage.rs`'s `every_core_node_resolves_to_an_in_bounds_source_span` pins — as a
-/// tested invariant over `SourceMap::build_from_program`'s output, not an empirical fact about this
+/// tested invariant over `Prepared::new` and `SourceMap::build_prepared`'s output, not an empirical fact about this
 /// corpus — that every id `desugar_mapped` mints resolves to a span. So `map.source_span(id)` in
 /// `measure()` returning `None` for a `Within` id is a genuine bug, not an expected corpus quirk, and
 /// this struct never carries a `within_widths` narrower than `within` without saying so loudly.
@@ -112,7 +112,9 @@ fn measure(src: &str) -> Census {
         return Census { exact: 0, within: 0, none: 0, within_widths: Vec::new() };
     };
     let enc = EncodingKind::Unary.at(tm::MIN_FIELD_WIDTH);
-    let (core, map) = SourceMap::build_from_program(&program, &*enc);
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &*enc);
+    let core = prepared.into_parts().0;
     let Ok(term) = lambda::lower(&core) else {
         return Census { exact: 0, within: 0, none: 0, within_widths: Vec::new() };
     };

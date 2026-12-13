@@ -6,7 +6,7 @@
 //! `Instr::Bin` prints as one of nine — and `table_agrees_with_the_printer` is what stops them
 //! drifting: it derives each mnemonic's operand shape from the printer's own output and compares.
 //!
-//! Iterative over a flat line grammar, no recursion, never panics — the shape `parse_tm` established
+//! Iterative over a flat line grammar, no recursion, never panics — the shape `parse_tm_nav` established
 //! for the TM text form, and for the same reasons.
 
 use crate::core::BinOp;
@@ -433,9 +433,9 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
 
 /// Parse the rxm text form, dropping any header.
 ///
-/// A thin wrapper over `parse_rxm_full` rather than a second parser, for the reason `parse_tm` states
-/// about its own: it must skip directives — a file carrying one would otherwise hit the unknown-mnemonic
-/// path and be rejected — and delegating removes the failure mode where two parsers drift.
+/// A thin wrapper over `parse_rxm_full` rather than a second parser: it must skip directives — a file carrying one
+/// would otherwise hit the unknown-mnemonic path and be rejected — and delegating removes the failure mode where two
+/// parsers drift.
 #[must_use]
 pub fn parse_rxm(src: &str) -> (Option<Program>, Vec<Diagnostic>) {
     let d = parse_rxm_full(src);
@@ -487,7 +487,7 @@ pub fn rxm_label_diagnostics(nav: &NameIndex) -> Vec<Diagnostic> {
 
 /// One instruction line, already stripped of indentation and comments.
 ///
-/// `parse_instr_at`'s instruction half, the shape `parse_rxm` and `parse_tm` already use for the
+/// `parse_instr_at`'s instruction half, the shape `parse_rxm` and `parse_tm_full` already use for the
 /// same reason: one reader, two entry points, and no way for them to disagree.
 ///
 /// `#[cfg(test)]`: production calls `parse_instr_at` directly (it needs the offset), so this
@@ -667,12 +667,12 @@ mod tests {
         }
     }
 
-    /// `print_instr` is `print_rxm`'s line for the same instruction, indentation aside, for every variant —
+    /// `print_instr` is `print_rxm_mapped`'s line for the same instruction, indentation aside, for every variant —
     /// what lets the TM view's listing stand in for the listing itself.
     #[test]
-    fn print_instr_is_the_line_print_rxm_writes() {
+    fn print_instr_is_the_line_print_rxm_mapped_writes() {
         let prog = crate::tm::rxm::Program { code: every_instr(), labels: Vec::new() };
-        let printed = crate::tm::rxm::print_rxm(&prog);
+        let printed = crate::tm::rxm::print_rxm_mapped(&prog).0;
         let lines: Vec<&str> = printed.lines().collect();
         assert_eq!(lines.len(), prog.code.len(), "one line per instruction and no label lines");
         for (instr, line) in prog.code.iter().zip(lines) {

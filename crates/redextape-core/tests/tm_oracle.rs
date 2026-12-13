@@ -6,7 +6,7 @@
 //! test calls the body twice), so this file's two legs (reference==TM, rxm-interp==TM) both cover the
 //! binary TM too.
 //!
-//! Both helpers use `run_tm_fitted`, not `run_tm`, and decode with `enc.at_width(width)` at the width
+//! Both helpers use `run_tm_fitted` and decode with `enc.at_width(width)` at the width
 //! the fit actually settled on. Both decoders are structural (`binary.rs`, "Reading a tape back"), so
 //! any instance would do.
 //!
@@ -21,8 +21,8 @@
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm_reason, decode_tape,
-    decode_tape_reason, lower_rxm, run_rxm, run_tm, run_tm_at, run_tm_fitted,
+    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm_reason,
+    decode_tape_reason, lower_rxm, run_rxm, run_tm_at, run_tm_fitted,
 };
 use redextape_core::{RunError, run};
 
@@ -38,7 +38,11 @@ fn assert_tm_agrees(src: &str, enc: &dyn Encoding) {
     match (reference, outcome) {
         (Ok(rv), TmRun::Ran { tapes }) => {
             let fitted = enc.at_width(width.unwrap_or(64));
-            assert_eq!(decode_tape(&tapes, &rv, &*fitted), Some(rv.clone()), "reference vs TM disagree for: {src}");
+            assert_eq!(
+                decode_tape_reason(&tapes, &rv, &*fitted).ok(),
+                Some(rv.clone()),
+                "reference vs TM disagree for: {src}"
+            );
         }
         (Err(RunError::Runtime(_)), TmRun::HitCap) => {}
         (r, t) => panic!("oracle mismatch for {src}:\n  reference={r:?}\n  tm={t:?}"),
@@ -187,7 +191,7 @@ fn tm_cap_matches_a_reference_nonterminating_program() {
     // cap fires long before the loop counter `n` grows anywhere near MAX_FIELD_WIDTH (64): at roughly
     // 10-20x this cap, `n` would reach MAX_FIELD_WIDTH, the unary field would go exactly full,
     // `rewind_home` would miscount (the documented MAX_FIELD_WIDTH failure mode), and the machine would
-    // get stuck -> Halted, making `run_tm` return `Ran`, not `HitCap`. Do not raise this cap: a much
+    // get stuck -> Halted, making `run_tm_fitted` return `Ran`, not `HitCap`. Do not raise this cap: a much
     // larger one would terminate via that corruption instead of via `HitCap`.
     //
     // UNARY ONLY, deliberately: the failure mode this test pins is a strict-bound artifact of a
@@ -200,7 +204,7 @@ fn tm_cap_matches_a_reference_nonterminating_program() {
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     let caps = TmCaps { steps: 50_000, cells: 50_000 };
-    assert!(matches!(run_tm(&core, &Unary::default(), caps), TmRun::HitCap), "expected the TM to hit a cap");
+    assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "expected the TM to hit a cap");
 }
 
 /// Seventeen call sites whose values all fit four bits: sixteen in the `then` branch, then the one
@@ -247,7 +251,7 @@ fn a_binary_return_tag_that_does_not_fit_a_pinned_width_overflows() {
     let TmRun::Ran { tapes } = run_tm_at(&core, &Binary::at(5), TM_DEFAULT_CAPS) else {
         panic!("width 5 holds tag 16 and must run");
     };
-    assert_eq!(decode_tape(&tapes, &reference, &Binary::at(5)), Some(reference));
+    assert_eq!(decode_tape_reason(&tapes, &reference, &Binary::at(5)).ok(), Some(reference));
     let (_, width) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     assert_eq!(width, Some(8), "auto-fit widens past 4 to the next rung");
 }

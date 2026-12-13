@@ -255,7 +255,7 @@ pub(crate) fn stack_is_empty(b: &mut Builder, from: StateId, if_empty: StateId, 
 mod tests {
     use super::*;
     use crate::tm::build::{TAPES, WORK};
-    use crate::tm::sim::{DEFAULT_CAPS, Status, simulate};
+    use crate::tm::sim::{DEFAULT_CAPS, Status, simulate_final};
 
     /// `seek_slot` + `rewind_home` navigate a `#`-delimited equal-width bank on ANY tape, over ANY
     /// content alphabet: seek to field `k`, mark where you landed, walk home, and the head must be
@@ -287,7 +287,7 @@ mod tests {
             }
             let mut init = vec![Vec::new(); TAPES];
             init[WORK] = bank;
-            let (tapes, status) = simulate(&m, &init, DEFAULT_CAPS);
+            let (tapes, _, status, _) = simulate_final(&m, &init, DEFAULT_CAPS);
             assert_eq!(status, Status::Halted, "slot {slot}");
             let (cells, head) = tapes[WORK].snapshot();
             assert_eq!(head, 0, "slot {slot}: rewind_home must land on cell 0, landed on {head}");

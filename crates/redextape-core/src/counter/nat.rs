@@ -90,12 +90,6 @@ impl Nat {
         self.limbs.is_empty()
     }
 
-    /// The limbs, least significant first, with no zero limb at the top.
-    #[must_use]
-    pub fn limbs(&self) -> &[u64] {
-        &self.limbs
-    }
-
     /// `self = other`, reusing `self`'s allocation.
     pub fn set(&mut self, other: &Nat) {
         self.limbs.clone_from(&other.limbs);
@@ -303,7 +297,7 @@ mod tests {
     fn carries_and_zero_keep_the_representation_normalized() {
         let mut all_ones = Nat::from_limbs(vec![u64::MAX, u64::MAX]);
         all_ones.add(&Nat::from(1u64));
-        assert_eq!(all_ones.limbs(), &[0, 0, 1]);
+        assert_eq!(all_ones.limbs, [0, 0, 1]);
         all_ones.mul_add(0, 0);
         assert!(all_ones.is_zero());
         assert_eq!(Divisor::new(0), None);

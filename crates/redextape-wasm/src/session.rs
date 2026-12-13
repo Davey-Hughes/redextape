@@ -1164,7 +1164,7 @@ impl Session {
     /// `Ok((**t).clone())` — an `Rc` clone, O(1), no allocation — structurally the same sharing
     /// mechanism `Instr::Tail` uses on the rxm heap, so an ordinary non-recursive `tails`-style program
     /// builds an `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to
-    /// print it past `MAX_PRINT_NODES` rather than handing it to the uncapped `format_value`.
+    /// print it past `MAX_PRINT_NODES` rather than walking it uncapped.
     pub fn evaluate(&self) -> Decoded {
         decoded_of(redextape_core::interp::eval(&self.core))
     }
@@ -1224,9 +1224,9 @@ mod tests {
 
     /// The same fixture `redextape-cli/src/run.rs`'s tests use: 64 levels of self-sharing, 65
     /// allocations, 2^64 logical nodes — small enough to build here, but far too large for
-    /// `format_value_capped` to walk within `MAX_PRINT_NODES`. Never fed to the UNCAPPED
-    /// `format_value`; every test below drives it through `decoded_value`/`decoded_of`/
-    /// `decoded_or_undecodable`, the capped seams.
+    /// `format_value_capped` to walk within `MAX_PRINT_NODES`. Never printed uncapped: every
+    /// test below drives it through `decoded_value`/`decoded_of`/`decoded_or_undecodable`,
+    /// the capped seams.
     fn tiny_but_logically_enormous_dag() -> redextape_core::value::Value {
         use redextape_core::value::Value;
         let mut v = Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Nil));
@@ -3083,21 +3083,21 @@ mod tests {
         assert_eq!(s.evaluate(), Decoded::Value { text: "42".to_string() });
     }
 
-    /// A list renders through `format_value`, which is what the product shows. `Value` itself cannot
+    /// A list renders through `format_value_capped`, which is what the product shows. `Value` itself cannot
     /// cross: `Value::Closure` holds an `Env` and an `Rc<Core>`.
     #[test]
-    fn evaluate_renders_a_list_through_format_value() {
+    fn evaluate_renders_a_list_through_format_value_capped() {
         let c = Session::compile("[1, 2, 3]", EncodingKind::Unary);
         let s = c.session.expect("compiles");
         assert_eq!(s.evaluate(), Decoded::Value { text: "[1, 2, 3]".to_string() });
     }
 
     /// **THE HAZARD THIS TEST PINS.** `evaluate`/`evaluateWithBudget` are `#[wasm_bindgen]`-reachable
-    /// from an ordinary user-typed program, and `format_value` is uncapped — a `tails`-shaped program
-    /// builds a small-in-memory, logically enormous `Value` in O(m) interpreter steps (`Builtin::Tail`
-    /// is an O(1) `Rc` clone) and the uncapped printer would then walk it forever. `decoded_of` routes
-    /// every `Ok(v)` through `decoded_value`, which refuses past `MAX_PRINT_NODES` instead. Drives
-    /// `decoded_of` directly with the fixture rather than running a program that builds one.
+    /// from an ordinary user-typed program, and a `tails`-shaped program builds a small-in-memory,
+    /// logically enormous `Value` in O(m) interpreter steps (`Builtin::Tail` is an O(1) `Rc` clone)
+    /// that an uncapped print would then walk forever. `decoded_of` routes every `Ok(v)` through
+    /// `decoded_value`, which refuses past `MAX_PRINT_NODES` instead. Drives `decoded_of` directly
+    /// with the fixture rather than running a program that builds one.
     #[test]
     fn evaluate_reports_too_large_to_print_for_a_logically_enormous_value() {
         assert_eq!(decoded_of(Ok(tiny_but_logically_enormous_dag())), Decoded::TooLargeToPrint);

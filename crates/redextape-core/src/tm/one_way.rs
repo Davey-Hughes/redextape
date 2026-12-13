@@ -144,8 +144,9 @@ pub fn left_end_collision(m: &Machine) -> bool {
 /// an earlier stage included: a refusal is a one-state machine, and dividing that by the original's state
 /// count would report a failure to build as an excellent ratio — the lesson
 /// `two_symbol.rs`'s `states_per_original` records.
+#[cfg(test)]
 #[must_use]
-pub fn states_per_original(m: &Machine) -> Option<f64> {
+pub(crate) fn states_per_original(m: &Machine) -> Option<f64> {
     let folded = to_one_way(m);
     if refusal(&folded).is_some() {
         return None;

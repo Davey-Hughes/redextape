@@ -3,7 +3,7 @@
 //! `tm_bank_invariant.rs` checks that the REG bank is never corrupted. This file checks the four things
 //! that everything built on top of variable widths will depend on:
 //!
-//!   1. AUTO-FIT IS ANSWER-PRESERVING. `run_tm` (which searches) must agree with `run_tm_at(64)`
+//!   1. AUTO-FIT IS ANSWER-PRESERVING. `run_tm_fitted` (which searches) must agree with `run_tm_at(64)`
 //!      (which does not) and with the reference, over randomly generated programs whose values span the
 //!      whole representable range — so the retry path is actually taken at every width.
 //!   2. THE BOX TAPE stays well-formed at every step, the same property `tm_bank_invariant.rs` asserts
@@ -25,8 +25,8 @@ use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
     BLANK, BOX, Binary, Encoding, EncodingKind, MARK, MAX_FIELD_WIDTH, MIN_FIELD_WIDTH, PINNED_FIELD_WIDTHS, REG, SEP,
-    TAPES, TM_DEFAULT_CAPS, Tape, TmCaps, TmRun, TmStatus, Unary, WORK, ZERO, decode_tape, decode_tape_ty, defunc,
-    lower_program, lower_rxm, lower_tm_guarded, n_slots_of, run_tm, run_tm_at, run_tm_described_program_at,
+    TAPES, TM_DEFAULT_CAPS, Tape, TmCaps, TmRun, TmStatus, Unary, WORK, ZERO, decode_tape_reason, decode_tape_ty,
+    defunc, lower_program, lower_rxm, lower_tm_guarded, n_slots_of, run_tm_at, run_tm_described_program_at,
     run_tm_fitted, simulate_counts, simulate_watched,
 };
 
@@ -65,7 +65,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 
     /// The property everything else will rest on: SEARCHING FOR A WIDTH DOES NOT CHANGE THE ANSWER.
-    /// `run_tm` auto-fits, `run_tm_at(64)` does not, and for every program they must reach the same
+    /// `run_tm_fitted` auto-fits, `run_tm_at(64)` does not, and for every program they must reach the same
     /// outcome — the same value, or `Overflow` from both, or `HitCap` from both. The reference is
     /// checked too, so this is not merely two TM paths agreeing with each other.
     #[test]
@@ -90,10 +90,10 @@ proptest! {
                     // re-instantiation the comparison is about.
                     let w = width.expect("a bounded encoding always reports a width");
                     let fitted = enc.at_width(w);
-                    let from_auto = decode_tape(a, &rv, fitted.as_ref());
+                    let from_auto = decode_tape_reason(a, &rv, fitted.as_ref()).ok();
                     // The PINNED run always executes at `enc`'s own (`MAX_FIELD_WIDTH`) width, so `enc`
                     // itself is the right decode encoding here.
-                    let from_pinned = decode_tape(p, &rv, enc);
+                    let from_pinned = decode_tape_reason(p, &rv, enc).ok();
                     prop_assert_eq!(&from_auto, &Some(rv.clone()), "{}: auto-fit disagreed with the reference: {}", name, src);
                     prop_assert_eq!(&from_auto, &from_pinned, "{}: auto-fit and pinned-64 disagreed: {}", name, src);
                     // A value that fits must have been found at or below the ceiling.
@@ -229,7 +229,7 @@ fn the_wide_ranging_generator_for_binary_reaches_more_than_one_width() {
 fn overflow_is_driven_by_stored_values_not_the_result() {
     // Result 0, but the literal 64 must be stored to compare it — and 64 does not fit 64 cells.
     let core = desugar(&parse("if 64 == 0 { 1 } else { 0 }").0.expect("parses"));
-    assert!(matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::Overflow));
+    assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow));
 
     // Result 0, intermediate 60: needs a 64-cell field despite answering 0.
     let core = desugar(&parse("60 - 60").0.expect("parses"));
@@ -362,7 +362,7 @@ fn every_field_width_reaches_a_defined_outcome() {
                 match run_tm_at(&core, enc.as_ref(), caps) {
                     TmRun::Ran { tapes } => {
                         assert_eq!(
-                            decode_tape(&tapes, &reference, enc.as_ref()),
+                            decode_tape_reason(&tapes, &reference, enc.as_ref()).ok(),
                             Some(reference.clone()),
                             "`{src}` ({name}) RAN at width {w} but decoded to the wrong value — a width \
                              that completes must be correct, not merely defined"
@@ -589,15 +589,15 @@ fn a_capping_program_caps_at_every_width() {
     }
 }
 
-/// A sanity check that `run_tm` and `run_tm_at` are not accidentally the same function: they must
+/// A sanity check that `run_tm_fitted` and `run_tm_at` are not accidentally the same function: they must
 /// differ on a program whose values do not fit the narrowest width.
 #[test]
-fn run_tm_and_run_tm_at_are_genuinely_different_entry_points() {
+fn run_tm_fitted_and_run_tm_at_are_genuinely_different_entry_points() {
     let core = desugar(&parse("let x = 40; x + 2").0.expect("parses"));
     for (name, enc) in encodings_at(MIN_FIELD_WIDTH) {
         assert!(matches!(run_tm_at(&core, enc.as_ref(), TM_DEFAULT_CAPS), TmRun::Overflow), "{name}");
     }
     for (name, enc) in encodings() {
-        assert!(matches!(run_tm(&core, enc.as_ref(), TM_DEFAULT_CAPS), TmRun::Ran { .. }), "{name}");
+        assert!(matches!(run_tm_fitted(&core, enc.as_ref(), TM_DEFAULT_CAPS).0, TmRun::Ran { .. }), "{name}");
     }
 }

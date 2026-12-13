@@ -58,7 +58,7 @@ fn a_file_with_an_error_recovers_no_comments() {
     );
 }
 
-use redextape_core::tm::rxm::{print_rxm, print_rxm_doc};
+use redextape_core::tm::rxm::{print_rxm_doc, print_rxm_mapped};
 
 /// A program with a comment against every `RxmAnchor` variant `print_rxm_with_inner` can write to,
 /// both `own_line` values reached for `Result`, `Label` and `Instr` — two labels (`f`, `g`) and two
@@ -146,8 +146,8 @@ g:  ; g's trailing
 ///    `CommentWriter::own_line`/`CommentWriter::trailing` — so unlike TM's `write_header`, which
 ///    fabricates a `; reg`/`; work` tape label via `tape_name` whenever an anchor carries no authored
 ///    trailing comment, the rxm printer never invents a comment a hand-authored file didn't have —
-///    `a_document_with_no_comments_prints_exactly_what_print_rxm_prints` (below) is the test for
-///    that: it shows `print_rxm_doc` agrees with `print_rxm`, which prints no comments, on a document
+///    `a_document_with_no_comments_prints_exactly_what_print_rxm_mapped_prints` (below) is the test for
+///    that: it shows `print_rxm_doc` agrees with `print_rxm_mapped`, which prints no comments, on a document
 ///    that has none, not that such a document is some special fixed point (under the strict round
 ///    trip this file states, EVERY clean-parse document is a fixed point of print-then-parse,
 ///    comments or not — "with no comments at all" names no distinction the guarantee actually draws).
@@ -204,10 +204,10 @@ fn printing_and_reparsing_all_anchors_recovers_the_document_exactly() {
 }
 
 #[test]
-fn a_document_with_no_comments_prints_exactly_what_print_rxm_prints() {
+fn a_document_with_no_comments_prints_exactly_what_print_rxm_mapped_prints() {
     let d = parse_rxm_full("f:\n    li\tr0, #1\n");
     let program = d.program.clone().expect("the fixture parses");
-    assert_eq!(print_rxm_doc(&d).as_deref(), Some(print_rxm(&program).as_str()));
+    assert_eq!(print_rxm_doc(&d).as_deref(), Some(print_rxm_mapped(&program).0.as_str()));
 }
 
 #[test]

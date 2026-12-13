@@ -38,7 +38,7 @@
 //! and the scalar register-field layout (`unary.rs`).
 //!
 //! Imports `parse_tm_full` (that is the FORMAT, not the simulation) and nothing else from
-//! `redextape_core::tm` beyond the plain data it returns. No `simulate`, no `Tape`, no `Encoding`,
+//! `redextape_core::tm` beyond the plain data it returns. No `simulate_final`, no `Tape`, no `Encoding`,
 //! no `decode_tape_ty`.
 
 // Test target: a fixture that fails to build IS the failure this file reports, so panicking is

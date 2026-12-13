@@ -30,8 +30,8 @@ pub use build::{
     PINNED_FIELD_WIDTHS, REG, RuleSpec, SEP, STACK, Slot, TAPE_NAMES, TAPES, WORK, ZERO,
 };
 pub use decode::{
-    decode_tape, decode_tape_reason, decode_tape_ty, decode_tape_ty_file_reason, decode_tape_ty_opaque,
-    decode_tape_ty_reason, result_heap_runs,
+    decode_tape_reason, decode_tape_ty, decode_tape_ty_file_reason, decode_tape_ty_opaque, decode_tape_ty_reason,
+    result_heap_runs,
 };
 pub use defunc::{defunc, defunc_mapped};
 pub use encoding::{Binary, Encoding, Unary};
@@ -44,35 +44,34 @@ pub use lower_tm::{lower_tm, lower_tm_guarded, lower_tm_mapped, n_slots_of};
 pub use machine::{BLANK, Machine, Move, Rule, State, StateId, Symbol};
 pub use reduced_file::{ReduceError, RunFailure, decode_reduced, is_overflow_guard, reduce, run_caps, value_of_run};
 pub use rxm::{
-    Caps, DEFAULT_CAPS, DecodeFailure, Instr, Program, Reg, RxmHeader, RxmOutcome, RxmRun, decode_rxm,
-    decode_rxm_reason, decode_rxm_ty, decode_rxm_ty_file_reason, decode_rxm_ty_opaque, decode_rxm_ty_reason, label_reg,
-    print_instr, print_rxm, print_rxm_doc, print_rxm_mapped, print_rxm_with, print_rxm_with_mapped, reg_label, reg_str,
-    run_rxm,
+    Caps, DEFAULT_CAPS, DecodeFailure, Instr, Program, Reg, RxmHeader, RxmOutcome, RxmRun, decode_rxm_reason,
+    decode_rxm_ty_file_reason, decode_rxm_ty_opaque, decode_rxm_ty_reason, label_reg, print_instr, print_rxm_doc,
+    print_rxm_mapped, print_rxm_with, print_rxm_with_mapped, reg_label, reg_str, run_rxm,
 };
 pub use rxm_syntax::{
     MnemonicDoc, RxmDocument, instr_at, parse_rxm, parse_rxm_full, parse_rxm_nav, rxm_label_diagnostics,
 };
 pub use sim::{
-    Caps as TmCaps, DEFAULT_CAPS as TM_DEFAULT_CAPS, Status as TmStatus, Step, Tape, Trace, Watcher, simulate,
-    simulate_counts, simulate_final, simulate_trace, simulate_watched,
+    Caps as TmCaps, DEFAULT_CAPS as TM_DEFAULT_CAPS, Status as TmStatus, Step, Tape, Trace, Watcher, simulate_counts,
+    simulate_final, simulate_trace, simulate_watched,
 };
 pub use syntax::{
-    RuleFacts, TmDocument, parse_tm, parse_tm_full, parse_tm_nav, print_tm, print_tm_doc, print_tm_mapped,
-    print_tm_with, print_tm_with_mapped, rule_at, state_rule_count,
+    RuleFacts, TmDocument, parse_tm_full, parse_tm_nav, print_tm_doc, print_tm_mapped, print_tm_with,
+    print_tm_with_mapped, rule_at, state_rule_count,
 };
 
 use std::collections::BTreeSet;
 
 use crate::core::{Core, NodeId};
 use crate::ty::Ty;
-// `Encoding`, `lower_rxm`, `LowerError`, `lower_tm`, `simulate`, `Tape`, `TmCaps`, `TmStatus`, `REG`,
+// `Encoding`, `lower_rxm`, `LowerError`, `lower_tm`, `simulate_final`, `Tape`, `TmCaps`, `TmStatus`, `REG`,
 // and `TAPES` are in scope via this module's `pub use` re-exports.
 
 /// The outcome of lowering + simulating a program through the TM backend. Decoding to a `Value` is a
-/// separate, type-directed step (`decode_tape`), because bare tapes are ambiguous. Mirrors `LambdaRun`.
+/// separate, type-directed step (`decode_tape_reason`), because bare tapes are ambiguous. Mirrors `LambdaRun`.
 #[derive(Clone, Debug)]
 pub enum TmRun {
-    /// Simulated to a halt. Decode the final tapes against an expected value's shape (`decode_tape`).
+    /// Simulated to a halt. Decode the final tapes against an expected value's shape (`decode_tape_reason`).
     ///
     /// Any instance of the encoding decodes these tapes — the width the machine was lowered at does not
     /// have to reach the decoder. Both encodings read STRUCTURALLY, from one delimiter to the next, so a
@@ -154,7 +153,7 @@ pub struct Lowered {
 /// but it stays narrow anyway: `TooDeep` is never a signal that defunctionalizing would help, so
 /// retrying it is redundant work at best.
 ///
-/// PUBLIC SO A CALLER CAN STEP THE PROGRAM THE MACHINE WAS BUILT FROM. Every `run_tm*` entry point in
+/// PUBLIC SO A CALLER CAN STEP THE PROGRAM THE MACHINE WAS BUILT FROM. Every `run_tm_*` entry point in
 /// this module that takes a `Core` lowers through it, so a `trace::RxmCursor` over its program runs the
 /// very instructions whose `pc{i}` entry states their machines pass through — which is what lets the
 /// three-way oracle hold the two step for step. `sourcemap.rs` and `attribute.rs` lower through it too,
@@ -187,16 +186,6 @@ pub fn lower_program(core: &Core) -> Result<Program, LowerError> {
     lower_program_mapped(core).map(|l| l.program)
 }
 
-/// Lower (`lower_rxm`, defunctionalizing first if needed -> `lower_tm`) then simulate. The convenience
-/// entry point; `enc` selects the numeric encoding. Panic-free and bounded by `caps`.
-///
-/// Discards the width auto-fit settled on, which is fine for decoding — see `TmRun::Ran` — since both
-/// encodings decode structurally. Use `run_tm_fitted` when the width itself is the interesting output
-/// (a size report, a step-count comparison across widths).
-pub fn run_tm(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
-    run_tm_fitted(core, enc, caps).0
-}
-
 /// One attempt at `enc`'s own width: lower, lay out the bank, simulate, and classify the halt.
 ///
 /// `None` IF THE LAYOUT WAS REFUSED. Three of the four refusals are pre-checked by `sized` and so
@@ -207,7 +196,7 @@ pub fn run_tm(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
 /// both; `run_tm_described` keeps them, and keeping them is the point — a header whose literal tapes
 /// were re-derived from its own `encoding`/`width`/`slots` fields could not disagree with them, so
 /// the consistency check over it would prove nothing. This is the ONE place that builds `init` on the
-/// `run_tm*` path, which is what makes the check a check. `tm/attribute.rs` builds a second `init` for
+/// `run_tm_*` path, which is what makes the check a check. `tm/attribute.rs` builds a second `init` for
 /// its own purposes; it seeds BOTH REG and WORK the same way this one does, and a test pins that under
 /// both encodings, so the two `init`s cannot drift apart unnoticed.
 fn attempt(
@@ -234,7 +223,7 @@ fn attempt(
 /// O(width²) states under `Binary`) — and give back the `SlotMap` whose slot count the run lays its
 /// bank out from. The fourth is `MAX_MACHINE_STATES` — see the third paragraph.
 ///
-/// The single place every `run_tm*` entry point PRE-CHECKS representability, so they cannot drift from
+/// The single place every `run_tm_*` entry point PRE-CHECKS representability, so they cannot drift from
 /// each other or from the guards they mirror — the same reason `frame_bank_unrepresentable` is a shared
 /// predicate rather than re-derived at each call site.
 ///
@@ -308,7 +297,10 @@ fn search_width<T>(mut at: impl FnMut(usize) -> Option<T>, overflowed: impl Fn(&
     }
 }
 
-/// Lower, then run at the narrowest field width that fits, reporting that width alongside the outcome.
+/// Lower (`lower_rxm`, defunctionalizing first if needed -> `lower_tm`), then run at the narrowest field
+/// width that fits, reporting that width alongside the outcome. The convenience entry point; `enc` selects
+/// the numeric encoding. Panic-free and bounded by `caps`. A caller that only decodes takes `.0`: the width
+/// does not matter for decoding — see `TmRun::Ran` — since both encodings decode structurally.
 ///
 /// The search is `search_width`; see its doc for why only the guard retries. Reaching the ceiling and
 /// still overflowing yields `TmRun::Overflow`. An encoding reporting `field_width() == None` is
@@ -344,7 +336,7 @@ pub struct DescribedRun {
     pub run: TmRun,
     /// The machine that ran. `print_tm_with(&machine, &header)` is a complete, self-describing file.
     pub machine: Machine,
-    /// The recipe AND the literal initial tapes, captured from the configuration `simulate` was
+    /// The recipe AND the literal initial tapes, captured from the configuration `simulate_final` was
     /// handed — not re-derived from the recipe, which is what makes the consistency check a check.
     pub header: TmHeader,
     /// δ-steps taken by the run `run` describes.
@@ -531,7 +523,9 @@ mod run_tm_tests {
             let expected = crate::run(src).expect("reference run failed");
             let (run, width) = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS);
             match run {
-                TmRun::Ran { tapes } => (decode_tape(&tapes, &expected, &Unary::default()).expect("decode"), width),
+                TmRun::Ran { tapes } => {
+                    (decode_tape_reason(&tapes, &expected, &Unary::default()).expect("decode"), width)
+                }
                 other => panic!("tm did not run: {other:?}"),
             }
         }
@@ -583,7 +577,7 @@ mod run_tm_tests {
                 assert!(MIN_FIELD_WIDTH < width, "`{src}` fitted to {width}: no reader is narrower than the tape");
                 // The DEFAULT instance (64 cells), NOT `enc.at_width(width)`.
                 assert_eq!(
-                    decode_tape(&tapes, &expected, enc),
+                    decode_tape_reason(&tapes, &expected, enc).ok(),
                     Some(expected.clone()),
                     "`{src}`: default reader, tape written at {width}"
                 );
@@ -591,7 +585,7 @@ mod run_tm_tests {
                 for reader in [MIN_FIELD_WIDTH, width, width * 2, MAX_FIELD_WIDTH] {
                     let at = enc.at_width(reader);
                     assert_eq!(
-                        decode_tape(&tapes, &expected, at.as_ref()),
+                        decode_tape_reason(&tapes, &expected, at.as_ref()).ok(),
                         Some(expected.clone()),
                         "`{src}`: written at {width}, read at {reader}"
                     );
@@ -604,7 +598,7 @@ mod run_tm_tests {
     /// it would silently miscompile: the bank would be corrupted and a wrong answer would come back.
     #[test]
     fn a_value_beyond_the_ceiling_reports_overflow() {
-        assert!(matches!(run_tm(&core_of("100 * 100"), &Unary::default(), TM_DEFAULT_CAPS), TmRun::Overflow));
+        assert!(matches!(run_tm_fitted(&core_of("100 * 100"), &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow));
     }
 
     /// `2 * 2 * … * 2`, with more `Mul`s than `lower_tm::MAX_MUL_INSTRS`.
@@ -620,14 +614,13 @@ mod run_tm_tests {
     }
 
     /// A program with more `Mul`s than `lower_tm::MAX_MUL_INSTRS` must be reported as `TooLarge`
-    /// through `run_tm`/`run_tm_at`/`run_tm_fitted` alike — never `Ran` (the machine `lower_tm` refuses
+    /// through `run_tm_at`/`run_tm_fitted` alike — never `Ran` (the machine `lower_tm` refuses
     /// to build cannot have simulated to a value) and never retried as `Overflow` (which would just
     /// re-refuse the same program at every width up to the ceiling).
     #[test]
     fn too_many_muls_is_reported_as_too_large_not_ran_or_overflow() {
         let core = core_of(&too_many_muls());
-        assert!(matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
-        assert!(matches!(run_tm(&core, &Binary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::TooLarge));
         assert!(matches!(run_tm_at(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
         let (fitted, width) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
         assert!(matches!(fitted, TmRun::TooLarge), "got {fitted:?}");
@@ -635,18 +628,17 @@ mod run_tm_tests {
     }
 
     /// A call-containing program whose `Loc` bank is too wide to lay out (`MAX_FRAME_LOC`) is reported as
-    /// `TooLarge` through `run_tm`/`run_tm_at`/`run_tm_fitted`, not `Ran` over tapes that decode to nothing.
+    /// `TooLarge` through `run_tm_at`/`run_tm_fitted`, not `Ran` over tapes that decode to nothing.
     /// The outcome cannot say which guard refused: frame gadgets for a bank this wide would also pass
     /// `MAX_MACHINE_STATES`. `sized_refuses_both_fixtures_before_a_machine_is_built` holds the early exit.
     #[test]
     fn a_frame_bank_too_wide_to_lay_out_is_too_large_not_ran() {
         let core = core_of(&a_frame_bank_too_wide());
-        assert!(matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
-        assert!(matches!(run_tm_at(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::TooLarge));
+        assert!(matches!(run_tm_at(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
     }
 
-    /// `sized` mirrors `frame_bank_unrepresentable` and `mul_count_unrepresentable`, so every `run_tm*` entry
+    /// `sized` mirrors `frame_bank_unrepresentable` and `mul_count_unrepresentable`, so every `run_tm_*` entry
     /// point refuses both fixtures before `lower_tm_all` builds anything. Without the frame-bank check the state
     /// ceiling answers that fixture with the same `TooLarge`, after building its gadgets, which no outcome
     /// above can tell apart.
@@ -699,8 +691,8 @@ mod run_tm_tests {
         assert!(ds.is_empty(), "parse errors: {ds:?}");
         let core = desugar(&prog.unwrap());
         let expected = crate::run(src).expect("reference run failed");
-        match run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS) {
-            TmRun::Ran { tapes } => decode_tape(&tapes, &expected, &Unary::default()).expect("decode failed"),
+        match run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0 {
+            TmRun::Ran { tapes } => decode_tape_reason(&tapes, &expected, &Unary::default()).expect("decode failed"),
             other => panic!("tm did not run: {other:?}"),
         }
     }
@@ -717,7 +709,7 @@ mod run_tm_tests {
         );
     }
 
-    /// `run_tm` defunctionalizes a higher-order program (a function received as a value) before lowering.
+    /// `run_tm_fitted` defunctionalizes a higher-order program (a function received as a value) before lowering.
     #[test]
     fn run_tm_defunctionalizes_higher_order_programs() {
         assert_eq!(tm_value("fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)"), Value::Nat(6));
@@ -740,9 +732,9 @@ mod run_tm_tests {
     }
 
     /// Totality: a deep FIRST-order program (a huge list literal desugars to a ~40,000-deep
-    /// `cons`/`Apply` spine) must make `run_tm` return cleanly, never crash the process. Mirrors
+    /// `cons`/`Apply` spine) must make `run_tm_fitted` return cleanly, never crash the process. Mirrors
     /// `rxm_oracle.rs::deep_list_literal_lowers_without_overflowing` but end-to-end through
-    /// `run_tm`. Run on an explicit 8 MiB thread -- the production stack size
+    /// `run_tm_fitted`. Run on an explicit 8 MiB thread -- the production stack size
     /// `lower_rxm::MAX_LOWER_DEPTH` / `defunc::MAX_DEFUNC_DEPTH` are tuned against (see that doc
     /// comment for why a smaller test thread would overflow before either guard fires; do NOT
     /// shrink this).
@@ -755,7 +747,7 @@ mod run_tm_tests {
                 let (prog, ds) = parse(&src);
                 assert!(ds.is_empty(), "parse errors: {ds:?}");
                 let core = desugar(&prog.unwrap());
-                match run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS) {
+                match run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0 {
                     TmRun::LowerError(_) | TmRun::HitCap | TmRun::Overflow | TmRun::TooLarge => {}
                     TmRun::Ran { .. } => panic!("expected anything but Ran for a 40k-deep list literal"),
                 }
@@ -830,7 +822,7 @@ mod run_tm_tests {
     /// it would stay green even if `attempt` stopped checking the `Option` and simulated the
     /// degenerate machine anyway.
     ///
-    /// `run_tm`/`run_tm_at`/`run_tm_fitted`/`run_tm_described` all take `&Core`, not `&Program`, and
+    /// `run_tm_at`/`run_tm_fitted`/`run_tm_described` all take `&Core`, not `&Program`, and
     /// there is no fast route to a `Core` this large: `parser::MAX_TOKENS` caps `code.len()` far below
     /// `MAX_MACHINE_STATES`, even for the depth-unbounded balanced-tree shape that spends its whole
     /// token budget on instructions — the front door cannot reach this input at all, by design (see

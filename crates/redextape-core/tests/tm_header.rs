@@ -8,7 +8,7 @@
 
 use redextape_core::tm::{
     DescribedRun, EncodingKind, TM_DEFAULT_CAPS, TmRun, TmStatus, decode_tape_ty, parse_tm_full, print_tm_with,
-    run_tm_described, simulate,
+    run_tm_described, simulate_final,
 };
 use redextape_core::value::Value;
 
@@ -36,7 +36,7 @@ fn described(src: &str, kind: EncodingKind) -> DescribedRun {
 /// It runs THROUGH THE TEXT, so serialization is inside the loop being checked rather than beside it.
 ///
 /// This is only a real check because the literal tapes were CAPTURED from the configuration
-/// `simulate` was actually handed (see `attempt` in `tm.rs`), not regenerated from the header's own
+/// `simulate_final` was actually handed (see `attempt` in `tm.rs`), not regenerated from the header's own
 /// fields. Regenerating them would compare `init_reg(slots)` with a copy of itself.
 #[test]
 fn the_headers_recipe_reproduces_its_literal_tapes() {
@@ -91,7 +91,7 @@ fn a_tm_file_becomes_a_value_with_nothing_but_the_file() {
 
     // 1. Build the initial configuration from the file and simulate. A generic simulator can do this
     //    much with no knowledge of this project.
-    let (tapes, status) = simulate(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
     assert_eq!(status, TmStatus::Halted);
 
     // 2. Interpret the answer. THIS half needs the encoding's semantics, which the header NAMES but
@@ -111,7 +111,7 @@ fn a_binary_tm_file_becomes_a_value_with_nothing_but_the_file() {
     assert!(doc.diagnostics.is_empty(), "diagnostics: {:?}", doc.diagnostics);
     let (m, h) = (doc.machine.expect("a machine"), doc.header.expect("a header"));
 
-    let (tapes, status) = simulate(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
     assert_eq!(status, TmStatus::Halted);
 
     let got = decode_tape_ty(&tapes, &h.result, &*h.encoding());
@@ -172,7 +172,7 @@ fn sabotaging_the_header_is_caught_by_the_end_to_end_decode() {
     let file = include_str!("fixtures/list_1_2.tm");
     let doc = parse_tm_full(file);
     let (m, h) = (doc.machine.expect("a machine"), doc.header.expect("a header"));
-    let (tapes, _) = simulate(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
+    let (tapes, _, _, _) = simulate_final(&m, &h.init(m.tapes), TM_DEFAULT_CAPS);
     let truth = Some(Value::list_of_nats(&[1, 2]));
     assert_eq!(decode_tape_ty(&tapes, &h.result, &*h.encoding()), truth);
 
@@ -192,13 +192,13 @@ fn sabotaging_the_header_is_caught_by_the_end_to_end_decode() {
     // read it before any register is (re)written, so corrupting one is genuinely visible.
     let mut bad_init = h.init(m.tapes);
     bad_init[0][0] = '_';
-    let (bad_tapes, _) = simulate(&m, &bad_init, TM_DEFAULT_CAPS);
+    let (bad_tapes, _, _, _) = simulate_final(&m, &bad_init, TM_DEFAULT_CAPS);
     assert_ne!(decode_tape_ty(&bad_tapes, &h.result, &*h.encoding()), truth);
 }
 
 /// The `tm_emit` example's exact sequence, in-process (no shelling out): `emit` produces the text via
 /// `run_tm_described` + `print_tm_with`; `run` reads it back via `parse_tm_full`, builds `init` from
-/// the header, `simulate`s, and `decode_tape_ty`s. This is what CI protects — the example itself is
+/// the header, `simulate_final`s, and `decode_tape_ty`s. This is what CI protects — the example itself is
 /// only the demo.
 ///
 /// Distinct from `a_described_run_computes_what_an_ordinary_run_computes` below: that test compares
@@ -226,7 +226,7 @@ fn emit_then_run_round_trip_matches_the_reference() {
             let h = doc.header.unwrap_or_else(|| panic!("{src} under {kind:?}: file has no header"));
 
             let init = h.init(m.tapes);
-            let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+            let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
             assert_eq!(status, TmStatus::Halted, "{src} under {kind:?}: did not halt");
 
             let got = decode_tape_ty(&tapes, &h.result, &*h.encoding());

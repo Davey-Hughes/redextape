@@ -155,7 +155,7 @@ module.exports = grammar({
 
     // Rules nest INSIDE their state rather than sitting beside it. `parse_tm_full` attaches each rule
     // line to `states.last_mut()`, so nesting is what the authority already means; it also gives an
-    // editor something to fold. An `accept` state carries no rules — `print_tm` drops them and
+    // editor something to fold. An `accept` state carries no rules — `print_tm_mapped` drops them and
     // `Machine::validate()` rejects any that survive — so the choice is exclusive here too.
     state: $ => seq('state', field('name', $.identifier), ':', choice('accept', repeat($.rule))),
 

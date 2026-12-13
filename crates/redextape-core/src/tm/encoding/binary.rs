@@ -41,7 +41,7 @@ pub(crate) const W_ACC: Slot = 0;
 const N_WORK_FIELDS: u32 = 1;
 
 /// The base-2 encoding at a given field width. `Default` is `MAX_FIELD_WIDTH` (64 cells = a full
-/// `u64`); `run_tm` auto-fits a narrower one per program via `at_width`.
+/// `u64`); `run_tm_fitted` auto-fits a narrower one per program via `at_width`.
 #[derive(Clone, Copy, Debug)]
 pub struct Binary {
     width: usize,
@@ -903,7 +903,7 @@ fn box_return_to_origin_bin(b: &mut Builder, from: StateId, width: usize, label:
 //
 // The two decoders below find a word's extent from the tape's own DELIMITERS — `#` on REG and BOX,
 // `@`/`#` on HEAP — and never consult `self.width`. A `Binary` at any width therefore reads a tape
-// laid out at any other, which is what lets `decode_tape` work without being told the width the
+// laid out at any other, which is what lets `decode_tape_reason` work without being told the width the
 // machine was lowered at. `Unary`'s mark-counting decode has the same property.
 //
 // What it gives up, deliberately: the decoder does not double-check each word's LENGTH. A word

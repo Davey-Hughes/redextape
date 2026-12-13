@@ -53723,3 +53723,187 @@ otherwise. The Mac rows are lines of the Mac's log of its run at `aa4453e`, and 
 | 3 | the lines the branch changes under `web/` | `git diff -U0 55c841e aa4453e -- web \| grep -c '^+[^+]'` |
 | 3.14.10 | the Python whose `pathlib` glob was probed | `python3 --version` |
 | five | #262's browser test files, corrected in `912f5ae` | `git show --numstat --format= 809f824 \| grep -c 'tests/browser/.*\.test\.ts$'` |
+
+#### THE 13 CORE WRAPPERS THAT ONLY TESTS AND EXAMPLES CALLED ARE GONE, THEIR CALLERS CALLING WHAT EACH WRAPPED; `run_accelerated` TAKES ITS TRACE AS AN `Option`; AND THE FUNCTIONS ONLY CORE'S UNIT TESTS CALLED ARE REMOVED OR BUILT FOR TESTS ONLY (2026-12-12 to 2026-12-13 UTC, branch `core-test-only-fns` on `main` at `a4dbd58` (#274), rebased onto it from `55c841e` (#270); `a4dbd58..6a66089`, 11 commits by `git rev-list --count`, among them `9c66b6d`, this entry's first writing, and `6d57eae`, its rewrite; plus this entry's two updates after `6a66089`)
+
+#249's entry lists core `pub fn` definitions that nothing but tests and examples calls. On 2026-12-11 the user ruled
+to remove them, and to keep the universal machine, `ty::is_decodable` and the helpers that integration tests,
+examples or other crates call. This branch takes out two kinds: 13 wrappers, whose callers now call the function
+each wrapped, and functions that only core's own unit tests call, which leave the library build.
+
+##### WHAT A PERSON SEES
+
+Nothing. At `55c841e`, the only call of a function this branch removes from code outside tests and examples was
+`check_literal_agreement`'s call of `run_accelerated_traced`; `check_literal_agreement` is test support, hidden from
+the docs by `#[doc(hidden)]`.
+
+##### WHAT THE BRANCH DOES
+
+1. **The wrappers go (`7004477`).** Every call site, in core and in the other crates' tests and examples, calls
+   what the wrapper called:
+
+   | Removed | Its callers now use |
+   |---|---|
+   | `tm::decode_tape`, `tm::decode_rxm`, `tm::decode_rxm_ty` | `decode_tape_reason`, `decode_rxm_reason`, `decode_rxm_ty_reason`; `.ok()` where an `Option` was wanted |
+   | `tm::print_rxm`, `tm::print_tm` | `print_rxm_mapped(..).0`, `print_tm_mapped(..).0` |
+   | `tm::parse_tm` | `parse_tm_full`, reading its `machine` and `diagnostics` |
+   | `tm::run_tm` | `run_tm_fitted(..).0` |
+   | `tm::simulate` | `simulate_final`, ignoring the final state and the step count |
+   | `value::format_value` | `format_value_capped(v, usize::MAX)` |
+   | `SourceMap::build_from_program` | `Prepared::new`, `SourceMap::build_prepared`, `Prepared::into_parts` |
+   | `SourceMap::lambda_path`, `tm_block`, `rxm_block` | the fields `node_to_lambda`, `node_to_tm`, `node_to_rxm` |
+
+2. **`run_accelerated` takes its trace as an `Option` (`f2b5b7f`).** At `55c841e`, `run_accelerated` and
+   `run_accelerated_traced` were two wrappers of a private `accelerate`, the first passing it `None` and the second
+   `Some(trace)`. That function is now `pub fn run_accelerated(p, counters, caps, trace: Option<&mut Vec<(usize,
+   Nat)>>)`, and `run_accelerated_traced` is gone. The 3 calls that read their trace pass `Some`:
+   `check_literal_agreement`'s and two in `accel.rs`'s unit tests. The 7 that do not pass `None`: four in
+   `accel.rs`'s unit tests, one in `compile.rs`'s and two in `tests/counter_oracle.rs`. The function's doc says a
+   caller that does not read the trace passes `None`.
+
+   **This changes a function that code outside tests calls**, `check_literal_agreement`'s callee, where the
+   branch's scope allowed such a function only doc changes. It was ruled on 2026-12-13, after `7004477` had done
+   what the scope's first step said: call `run_accelerated_traced` with a scratch `Vec` wherever `run_accelerated`
+   was called. A traced run pushes `(macro, literal steps so far)` on entry to every macro, building the step count
+   as a new `Nat` each time, and those callers dropped the trace unread. Two `counter_oracle` tests then reached a
+   20 GiB memory cap and were killed. Run as `scripts/check-slow.sh` runs them but one test at a time (the last
+   row: the 5 together, without `--ignored`), each in a systemd scope capped at 20 GiB, the scope's `memory.peak`
+   in bytes was:
+
+   | Test | `55c841e` | `bebed5f` | `f2b5b7f` |
+   |---|---|---|---|
+   | `a_call_runs_as_a_counter_machine` | 124,891,136 | 2,675,654,656 | 124,735,488 |
+   | `a_binding_runs_as_a_counter_machine` | 55,775,232 | 21,474,836,480, killed at the cap | 55,345,152 |
+   | `recursion_runs_as_a_counter_machine` | 220,045,312 | 21,474,836,480, killed at the cap | 219,627,520 |
+   | the 5 tests the binary runs without `--ignored` | 94,728,192 | 1,055,264,768 | 96,374,784 |
+
+   `f2b5b7f..481474e` changes no file under `crates/redextape-core/src/counter/` and not `tests/counter_oracle.rs`.
+
+3. **The unit-test-only functions leave the library build (`ed4fb37`).** `NodeGen::exhausted` and `Nat::limbs` go,
+   and their tests read the field. The rest move under `#[cfg(test)]` where they stand: private where only their
+   own module's tests call them (`capture_class`, `literal_steps`, `godel::encode`), and `pub(crate)` where another
+   module's tests call them too (`Builder::overflow_state`, `parse_recovering`, `run_literal` and the three
+   `states_per_original`). `program.rs`'s `Divisor` import, which only `literal_steps` uses, goes under
+   `#[cfg(test)]` with it. `run_literal`'s doc moves onto `run_literal_traced`, which the `accel.rs` module doc
+   now names in its place. The library docs that name `overflow_state` or `parse_recovering` call it test-only.
+
+4. **The names that followed.** Comments, docs, test names and assert messages that named a removed function name
+   its replacement. `git grep -w` over `crates/`, `web/`, `scripts/`, `grammars/` and `docs/architecture.md` for
+   the 13 removed names other than `simulate` finds 502 lines at `55c841e` and none at `481474e`. Of the 28 lines
+   there that say `simulate`, none has it in backticks or called. 18 Rust tests are renamed, in core, the grammar
+   check and the wasm crate's `session.rs`, and so are 2 node tests under `web/tests/node/`. `7b375da`, `78df580`,
+   `efc55a2` and `481474e` reword or reflow docs and comments the first commits left inexact, and `14133c6` takes
+   two blank lines out of a rewritten test. `0553c5e` rewraps eight comments to their neighbours' width and writes
+   `redextape-native-rt`'s comment budget down to its new share, as the comment guard asks once an area has lost
+   comment lines and its share sits more than 0.0050 under its budget.
+
+5. **One test is deleted:** `tm::syntax::tests::property_3_a_headered_file_still_parses_as_a_plain_machine`, which
+   tested only `parse_tm`. The test of property 2, whose doc now names properties 2 and 3, asserts the headered
+   file's machine with no diagnostics. Dropped asserts: the two that held a wrapper to its mapped form's text, in
+   the tests that classify `print_rxm_mapped`'s and `print_tm_mapped`'s spans; `sourcemap.rs`'s assert that
+   `rxm_block` returned the field's entry; and two `run_tm` asserts in `tm.rs`'s tests that became copies of a
+   `run_tm_fitted` assert in the same test.
+
+##### WHAT STAYED
+
+- **By the user's rulings of 2026-12-11:** the universal machine, `ty::is_decodable`, and `run_rxm`, `normalize`,
+  `subst`, `simulate_trace`, `Value::list_of_nats`, `Value::observable`, `reduce_trace`,
+  `max_shared_logical_size` and `check_literal_agreement`.
+- **`attribute_tm_spans` and `simulate_watched`**, whose callers are all in core's `tests/`, stay in core, with no
+  follow-up to move them.
+- **`n_slots_of`, `run_tm_at`, `LambdaCheckpoints::saved_steps` and `ZipperCursor::climbs`**, which core's
+  `tests/`, its examples or another crate's tests call, are left as they are.
+- **`NodeGen`'s `exhausted` field.** `seeded` and `fresh` set it, and only `core.rs`'s tests read it.
+
+##### THE SABOTAGES
+
+Each was applied at `481474e` in a second worktree, `cargo nextest run -p redextape-core --no-fail-fast` run, and the
+file restored from a saved copy and checked with `cmp`. Unbroken, the run passes 1,379 tests and skips 33.
+
+| Broken | Failed | Of them, in |
+|---|---|---|
+| `print_rxm_mapped` returns empty text | 15 | 6, `tests/rxm_roundtrip.rs` |
+| `decode_tape_reason` always returns `Err(DecodeFailure::Mismatch)` | 56 | 22, `tests/three_way_oracle.rs` |
+| `simulate_final` returns `init`'s tapes, the start state, `Halted` and 0 steps | 241 | 8, `tests/tm_header.rs` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The second round.** At `481474e`, 7 `pub` functions have lost their last caller outside tests, examples and
+  `#[cfg(test)]` code: `move_steps` (called in `literal_steps`), `to_one_way`, `to_single_tape` and `to_two_symbol`
+  (each called in its `states_per_original`), and `decode_tape_reason`, `decode_rxm_reason` and
+  `decode_rxm_ty_reason`, which the removed wrappers called. They stay; whether a follow-up removes them is not
+  decided.
+- **`NodeGen`'s `exhausted` field stays.** With the accessor gone, no caller outside `core.rs`'s tests can learn
+  that id issuance saturated, as `fresh`'s doc says. Making `fresh` fallible, the fix that doc describes, is not
+  done.
+- **`format_value_capped(v, usize::MAX)` can answer `None` on wasm32**, where `usize::MAX` is `u32::MAX`. The calls
+  that replaced `format_value` are all in tests and examples of core, the CLI, `redextape-clif` and
+  `redextape-native`, and `format_value_capped`'s doc says so of wasm32.
+- **Not run on this machine:** the Firefox tier.
+
+##### VERIFICATION
+
+`7004477`, `ed4fb37`, `bebed5f`, `f2b5b7f`, `7b375da`, `78df580`, `14133c6`, `efc55a2`, `481474e` and `0553c5e` in this
+entry name commits from before the rebase onto `a4dbd58`, which made them `4ecb7bc`, `bc7d68c`, `9c66b6d`, `b172985`,
+`b8f4a0d`, `eecec79`, `1879f37`, `e0146ad`, `684876b` and `6a66089`. Each one's tree differs from its original's only
+in the 15 files #271, #272, #273 and #274 changed: 14 of them are as at `a4dbd58`, and the roadmap is `a4dbd58`'s
+followed by the original's lines after `55c841e`'s.
+
+At `481474e`, rustc 1.100.1, LLVM 23:
+
+- `scripts/check-all.sh --no-browser` exited 0, its LLVM tier run: 13 nextest runs, 5,394 tests passed and none
+  failed, the workspace run 2,147 passed and 37 skipped; its clippy legs run with `-D warnings`.
+  `scripts/check-all.sh --browser-only` exited 0, wasm-bindgen-test in Chrome passing 29.
+- `scripts/check-slow.sh` exited 0: 37 passed, among them `counter_oracle`'s five ignored tests.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` exited 0: 2,157 passed,
+  37 skipped, 95.74% of lines.
+- `cargo run --example llvm_demo -p redextape-native --features llvm` printed 5050 at every level against 5050
+  expected; `--example native_demo -p redextape-native` and
+  `--release --example opt_report -p redextape-native --features llvm` exited 0.
+- From `web/`, after `pnpm run build:wasm`, `build:lsp-wasm`, `build:clif-wasm`, `build:mc-x86-wasm`,
+  `build:mc-arm64-wasm`, `build:llvm-wasm` and `build:bindings`: `pnpm exec biome ci --error-on-warnings` (567 files),
+  `pnpm run typecheck`, `pnpm run test:node` (104 files, 2,309 passed of 2,309) and `pnpm run build:app` exited 0;
+  `pnpm run test:browser`, the Chromium tier, passed 275 files, 2,295 cases and 2 expected to fail (2,297).
+- `pnpm run test:coverage` exited 0: 379 files, 4,604 cases passed and 2 expected to fail (4,606).
+- `RUSTDOCFLAGS='-D warnings' cargo doc -p redextape-core --no-deps --features ts` fails at `55c841e` and at
+  `481474e` with the same 9 errors.
+- The memory figures above, at `55c841e`, `bebed5f` and `f2b5b7f`; the sabotages, at `481474e`.
+- `0553c5e` changes only comments and `scripts/comment-budget.json`. At it,
+  `cargo nextest run -p redextape-core -p redextape-native-rt -p redextape-wasm --lib` and, from `web/`,
+  `pnpm exec biome ci --error-on-warnings` and `pnpm run test:node` exited 0, and the pre-commit hook's `cargo fmt`,
+  `cargo clippy`, Biome, typecheck and comment guard passed.
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+  `node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+  `check-comments.mjs --self-test` and `--base 55c841e`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `481474e` unless a row names another
+commit. A log is the output of the command beside it, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 11; `9c66b6d`, `6d57eae` | the commits in `a4dbd58..6a66089`; those among them that change this file | `git rev-list --count a4dbd58..6a66089`; `git log --format=%h a4dbd58..6a66089 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| each rebased commit; 15; 14 | the commit the rebase made of each original; the files each differs from its original in; those of them as at `a4dbd58` | `git range-diff -s 55c841e..d2d8cdd a4dbd58..7643c77`; `git diff --name-only <original> <rebased>`; `git diff --quiet a4dbd58 <rebased> -- <file>` for each but the roadmap |
+| #249 | the PR whose entry lists the functions | `git log --format="%h %s" -S"Core's functions that only tests or examples call" 55c841e -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 1 | the calls of a removed function from code outside tests and examples, at `55c841e` | `git grep -n -w <name> 55c841e -- 'crates/*/src/**'` for each removed name, less definitions, `use` lines, comments and lines inside a `#[cfg(test)] mod` |
+| 3; 7, four, one, two | `run_accelerated`'s calls passing `Some`; those passing `None`, by file | `git grep -n -w run_accelerated -- crates`, each call's last argument read |
+| each figure of the memory table | the scope's `memory.peak` in bytes; a kill is `oom_kill 1` in its `memory.events` | `systemd-run --user --scope -q -p MemoryMax=20G -p MemorySwapMax=0 -p OOMPolicy=continue -- cargo test --release --workspace --test counter_oracle -- --ignored --nocapture --exact <test>` (the 5: `-- --nocapture`), at the commit the column names, then `cat` of the scope's `memory.peak` and `memory.events` from inside it |
+| 5 | the tests `counter_oracle` runs without `--ignored` | that run's `test result` line |
+| none | the files `f2b5b7f..481474e` changes under `counter/` and in `counter_oracle.rs` | `git diff --name-only f2b5b7f 481474e -- crates/redextape-core/src/counter crates/redextape-core/tests/counter_oracle.rs` |
+| 13; 502; none | the removed names other than `simulate`; the lines naming one, at `55c841e` and at `481474e` | `git grep -n -w -e decode_tape -e decode_rxm -e decode_rxm_ty -e print_rxm -e print_tm -e parse_tm -e run_tm -e format_value -e run_accelerated_traced -e build_from_program -e lambda_path -e tm_block -e rxm_block <commit> -- crates web scripts grammars docs/architecture.md \| wc -l` |
+| 28; none | the lines saying `simulate`; those with it in backticks or called | `git grep -n -w simulate -- crates web scripts grammars docs/architecture.md \| wc -l`; the same with `-E` on a backquoted `simulate` or `simulate\(` |
+| 18; one | the Rust tests renamed; deleted | the names after `#[test]`, `#[wasm_bindgen_test]` or `#[tokio::test]`, `git grep -h -A3 -E '#\[(test\|wasm_bindgen_test\|tokio::test)' <commit> -- crates` at `55c841e` and `481474e`, compared: 19 names gone, 18 new |
+| 2 | the node tests renamed | `git diff 55c841e 481474e -- web/tests`, its `it(` lines |
+| two; two | the dropped wrapper-text asserts; the dropped `run_tm` asserts | `git diff 55c841e 481474e -- crates/redextape-core/src/tm.rs crates/redextape-core/src/tm/rxm.rs crates/redextape-core/src/tm/syntax.rs crates/redextape-core/src/sourcemap.rs`, its removed `assert` lines read against the added ones |
+| 1,379, 33; each row of the sabotage table | the unbroken run's passed and skipped; each sabotage's failed, and those in the named file | `cargo nextest run -p redextape-core --no-fail-fast`: its `Summary` line, and its `FAIL` lines, deduplicated |
+| 7 | the second round | `git grep -n -w <name> -- crates ':!*/tests/*' ':!*/examples/*'`, each hit read against its file's `#[cfg(test)]` module and the functions now under `#[cfg(test)]` |
+| 13; 5,394, none; 2,147, 37 | `check-all.sh --no-browser`'s nextest runs; their passed and failed; the workspace run's passed and skipped | its log's `Summary` lines |
+| 29 | wasm-bindgen-test's passed | `check-all.sh --browser-only`'s `test result` line |
+| 37; five | `check-slow.sh`'s passed; `counter_oracle`'s ignored tests among them | the sum over its log's `test result` lines; its `test ... ok` lines under `tests/counter_oracle.rs` |
+| 2,157, 37; 95.74% | llvm-cov's passed and skipped; its lines covered | its log's `Summary` and `TOTAL` lines |
+| 5050 | `llvm_demo`'s expected and printed values | its output |
+| 567; 104, 2,309; 275, 2,295, 2, 2,297 | Biome's files; the node tier's files and cases; the Chromium tier's files, passed, expected to fail and in all | Biome's `Checked` line; each tier's `Test Files` and `Tests` lines |
+| 379; 4,604, 2, 4,606 | `test:coverage`'s files; its cases passed, expected to fail and in all | its `Test Files` and `Tests` lines |
+| 9 | `cargo doc`'s errors, at `55c841e` and at `481474e` | its `error:` lines but the last, `could not document` |
+| 1.100.1; 23 | rustc; LLVM's major version | `rustc --version`; `llvm-config --version` |

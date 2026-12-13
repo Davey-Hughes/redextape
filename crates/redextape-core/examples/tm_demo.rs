@@ -19,9 +19,10 @@ use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, lower, redu
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
-    Machine, REG, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape, lower_program, lower_rxm, lower_tm, print_rxm, run_tm,
+    Machine, REG, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, lower_program, lower_rxm, lower_tm,
+    print_rxm_mapped, run_tm_fitted,
 };
-use redextape_core::value::{Value, format_value};
+use redextape_core::value::{Value, format_value_capped};
 
 #[path = "common/allocator.rs"]
 mod allocator;
@@ -105,21 +106,21 @@ fn main() {
     let core = core_of("1 + 2 * 3");
     let prog = lower_rxm(&core).expect("first-order, lowers directly");
     println!("   rxm IR:\n");
-    for line in print_rxm(&prog).lines() {
+    for line in print_rxm_mapped(&prog).0.lines() {
         println!("       {line}");
     }
     let machine = lower_tm(&prog, &Unary::default());
     println!("\n   → compiled to a {}-state, 5-tape Turing machine (REG/WORK/STACK/HEAP/BOX).", machine.states.len());
-    match run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS) {
+    match run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0 {
         TmRun::Ran { tapes } => {
             let (cells, head) = tapes[REG].snapshot();
             println!("   → simulated to a halt. Final REG tape (the fixed-width unary register bank):\n");
             println!("       {}", tape_excerpt(&cells, head, 88));
-            let value = decode_tape(&tapes, &Value::Nat(7), &Unary::default());
+            let value = decode_tape_reason(&tapes, &Value::Nat(7), &Unary::default()).ok();
             println!(
                 "\n   → decodes to {}   (reference says {}, they agree ✓)",
                 fmt_opt(&value),
-                format_value(&Value::Nat(7))
+                format_value_capped(&Value::Nat(7), usize::MAX).unwrap()
             );
         }
         other => println!("   → unexpected: {other:?}"),
@@ -137,7 +138,7 @@ fn core_of(src: &str) -> Core {
     desugar(&prog.expect("program parses"))
 }
 
-/// Compile Core to a TM through `lower_program`, as `run_tm` does. Returns the machine (for its size).
+/// Compile Core to a TM through `lower_program`, as `run_tm_fitted` does. Returns the machine (for its size).
 fn compile_tm(core: &Core) -> Option<Machine> {
     let prog = lower_program(core).ok()?;
     Some(lower_tm(&prog, &Unary::default()))
@@ -153,14 +154,15 @@ fn report(src: &str) {
     let lambda_ok = matches!(&lambda, LambdaRun::Reduced(nf) if decode(nf, &reference).as_ref() == Some(&reference));
     let beta_steps = lower(&core).map(|t| reduce_trace(&t, MAX_REDUCTION_STEPS).steps.len());
 
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
-    let tm_ok = matches!(&tm, TmRun::Ran { tapes } if decode_tape(tapes, &reference, &Unary::default()).as_ref() == Some(&reference));
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let tm_ok = matches!(&tm, TmRun::Ran { tapes }
+        if decode_tape_reason(tapes, &reference, &Unary::default()).ok().as_ref() == Some(&reference));
     let states = compile_tm(&core).map(|m| m.states.len());
 
     println!(
         "   {:<52} {:>9}  {:>7}  {:>10}  {}",
         truncate(src, 52),
-        format_value(&reference),
+        format_value_capped(&reference, usize::MAX).unwrap(),
         beta_steps.map_or("—".to_string(), |n| n.to_string()),
         states.map_or("—".to_string(), |n| n.to_string()),
         if lambda_ok && tm_ok { "✓ all agree" } else { "✗ DISAGREE" },
@@ -172,12 +174,13 @@ fn report_tm_only(src: &str) {
     let reference = run(src).expect("reference run failed");
     let core = core_of(src);
     let lambda_refuses = matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_));
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
-    let tm_ok = matches!(&tm, TmRun::Ran { tapes } if decode_tape(tapes, &reference, &Unary::default()).as_ref() == Some(&reference));
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let tm_ok = matches!(&tm, TmRun::Ran { tapes }
+        if decode_tape_reason(tapes, &reference, &Unary::default()).ok().as_ref() == Some(&reference));
     println!(
         "   {:<64} {:>9}  {}",
         truncate(src, 64),
-        format_value(&reference),
+        format_value_capped(&reference, usize::MAX).unwrap(),
         if lambda_refuses && tm_ok { "✓ agree  (λ: refuses to lower)" } else { "✗ DISAGREE" },
     );
 }
@@ -200,5 +203,5 @@ fn truncate(s: &str, width: usize) -> String {
 }
 
 fn fmt_opt(v: &Option<Value>) -> String {
-    v.as_ref().map_or("<none>".to_string(), format_value)
+    v.as_ref().map_or("<none>".to_string(), |v| format_value_capped(v, usize::MAX).unwrap())
 }

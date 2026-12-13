@@ -1,6 +1,6 @@
 //! What a `.tm` file records ABOUT its machine, as opposed to the machine itself.
 //!
-//! A Turing machine is a transition function plus an initial configuration. `print_tm` emits δ and q₀
+//! A Turing machine is a transition function plus an initial configuration. `print_tm_mapped` emits δ and q₀
 //! and nothing about how the machine STARTS, so a machine printed without a header round-trips
 //! faithfully as a machine and still cannot be run or read back from the file alone. `TmHeader` is the
 //! second half — the literal initial tapes, so any TM simulator can run the file with no knowledge of
@@ -8,12 +8,12 @@
 //! the answer.
 //!
 //! **The header is OPTIONAL and adds no capability to the machine — it removes an INPUT requirement.**
-//! `simulate(&m, &init, caps)` needs the caller to supply `init`; with a header, `init` can come from
+//! `simulate_final(&m, &init, caps)` needs the caller to supply `init`; with a header, `init` can come from
 //! the file instead. Nothing about δ, the start state, or execution changes.
 //!
 //! **Returned alongside a `Machine`, never stored on one.** `lower_tm.rs` states the rule twice:
-//! `Machine` derives `PartialEq` and the round-trip asserts `parse_tm(print_tm(m)) == m`, which a
-//! side-table field would break for a reason unrelated to what the machine computes.
+//! `Machine` derives `PartialEq` and the round-trip asserts that parsing `print_tm_mapped(m).0` gives back
+//! `m`, which a side-table field would break for a reason unrelated to what the machine computes.
 //!
 //! The one thing a header CANNOT do, stated here rather than discovered later: a foreign tool can RUN
 //! a `.tm` file but cannot INTERPRET its result. Running is universal; interpreting needs the
@@ -301,7 +301,7 @@ impl TmHeader {
         self.encoding.at(self.width)
     }
 
-    /// The initial tape vector to hand `simulate`, from the literal `tape` lines. `n_tapes` comes
+    /// The initial tape vector to hand `simulate_final`, from the literal `tape` lines. `n_tapes` comes
     /// from the file's `tapes N`. Entries outside `0..n_tapes` are dropped rather than panicked on, so
     /// a header and a tape count that disagree still yield a runnable configuration.
     ///

@@ -31,11 +31,12 @@ use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
-    AT, BLANK, Binary, Encoding, HEAP, MARK, SEP, STACK, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape, run_tm_fitted,
+    AT, BLANK, Binary, Encoding, HEAP, MARK, SEP, STACK, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason,
+    run_tm_fitted,
 };
 
 mod common;
-// `encodings`: EVERY encoding. `run_tm_fitted` (not `run_tm`) is used everywhere below, but NOT because
+// `encodings`: EVERY encoding. `run_tm_fitted` is used everywhere below, decoding at its width, but NOT because
 // decode needs the fitted width: both decoders are structural at every width, so a default-width instance
 // would decode a fitted tape correctly too — `a_tape_decodes_the_same_at_every_reader_width`
 // (`redextape-core/src/tm.rs`) pins exactly that. The fitted form is kept because it keeps `at_width` on
@@ -76,7 +77,11 @@ fn check(src: &str, name: &str, enc: &dyn Encoding) -> usize {
     // (both are structural at every width — see the comment above `use common`); kept so the width checked
     // here is the one `run_tm_fitted` actually reported.
     let fitted = enc.at_width(width.expect("a bounded encoding always reports a fitted width"));
-    assert_eq!(decode_tape(&tapes, &expected, fitted.as_ref()), Some(expected), "`{src}` ({name}) decoded wrong");
+    assert_eq!(
+        decode_tape_reason(&tapes, &expected, fitted.as_ref()).ok(),
+        Some(expected),
+        "`{src}` ({name}) decoded wrong"
+    );
 
     let heap = tapes[HEAP].snapshot().0;
     if let Err(why) = heap_tape_is_well_formed(&heap, fitted.as_ref()) {
@@ -135,7 +140,7 @@ fn the_heap_checker_accepts_real_heaps_and_rejects_damage() {
     assert_eq!(heap_tape_is_well_formed(&[BLANK], &Unary::default()), Ok(()));
     assert_eq!(heap_tape_is_well_formed(&[], &Unary::default()), Ok(()));
 
-    // A cell whose head/tail separator is missing — the structure `decode_tape` walks would be lost.
+    // A cell whose head/tail separator is missing — the structure `decode_tape_reason` walks would be lost.
     assert!(heap_tape_is_well_formed(&"_@111@11#1_".chars().collect::<Vec<_>>(), &Unary::default()).is_err());
     // Content after the heap's end.
     assert!(heap_tape_is_well_formed(&"_@1#1__1_".chars().collect::<Vec<_>>(), &Unary::default()).is_err());
@@ -246,7 +251,7 @@ proptest! {
             };
             let fitted = enc.at_width(width.expect("a bounded encoding always reports a fitted width"));
             prop_assert_eq!(
-                decode_tape(&tapes, &expected, fitted.as_ref()), Some(expected.clone()),
+                decode_tape_reason(&tapes, &expected, fitted.as_ref()).ok(), Some(expected.clone()),
                 "{}: decoded wrong: {}", name, src
             );
             if let Err(why) = heap_tape_is_well_formed(&tapes[HEAP].snapshot().0, fitted.as_ref()) {

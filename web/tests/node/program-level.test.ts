@@ -47,7 +47,7 @@ describe('the rows', () => {
     ])
   })
 
-  it('prints a label one past the last instruction after it, as `print_rxm` does', () => {
+  it('prints a label one past the last instruction after it, as `print_rxm_mapped` does', () => {
     const trailing = [['end', 4]] as const
     expect(programRows(compiled, trailing, 'arcs', null).map(shown).at(-1)).toBe('L:end')
   })

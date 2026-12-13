@@ -13,8 +13,8 @@ use redextape_core::tm::machine::{BLANK, StateId, Symbol};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use redextape_core::tm::{
-    Builder, Encoding, MAX_FIELD_WIDTH, REG, SEP, Slot, TAPES, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary, decode_tape,
-    run_tm_fitted, simulate,
+    Builder, Encoding, MAX_FIELD_WIDTH, REG, SEP, Slot, TAPES, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary,
+    decode_tape_reason, run_tm_fitted, simulate_final,
 };
 use redextape_core::value::Value;
 
@@ -48,7 +48,7 @@ fn gadgets_compose_into_a_multi_step_computation() {
 
     let mut init = vec![Vec::<Symbol>::new(); TAPES];
     init[REG] = zero_bank(4);
-    let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
     assert_eq!(status, TmStatus::Halted);
     assert_eq!(enc.decode_nat(&tapes[REG].snapshot().0, 3), Some(10));
 }
@@ -77,7 +77,7 @@ fn gadgets_compose_with_a_trailing_comparison() {
 
     let mut init = vec![Vec::<Symbol>::new(); TAPES];
     init[REG] = zero_bank(6);
-    let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
     assert_eq!(status, TmStatus::Halted);
     let cells = &tapes[REG].snapshot().0;
     assert_eq!(enc.decode_nat(cells, 3), Some(10));
@@ -179,7 +179,7 @@ fn an_unbounded_encoding_makes_exactly_one_attempt() {
     let (run, width) = run_tm_fitted(&core, &Unbounded(Unary::default()), TM_DEFAULT_CAPS);
     assert_eq!(width, None, "an unbounded encoding reports no fitted width");
     let TmRun::Ran { tapes } = run else { panic!("expected a value: {run:?}") };
-    assert_eq!(decode_tape(&tapes, &Value::Nat(0), &Unary::default()), Some(Value::Nat(7)));
+    assert_eq!(decode_tape_reason(&tapes, &Value::Nat(0), &Unary::default()).ok(), Some(Value::Nat(7)));
 }
 
 /// The unbounded branch must NOT retry. A program that overflows the delegate's 64-cell field comes

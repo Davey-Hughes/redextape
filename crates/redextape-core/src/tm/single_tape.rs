@@ -213,8 +213,9 @@ pub(crate) fn to_single_tape_within(m: &Machine, ceiling: usize) -> (Machine, us
 /// back from an earlier stage included: a refusal is a one-state machine, and dividing that by the
 /// original's state count would report a failure to build as an excellent ratio — the lesson
 /// `two_symbol.rs`'s `states_per_original` records.
+#[cfg(test)]
 #[must_use]
-pub fn states_per_original(m: &Machine) -> Option<f64> {
+pub(crate) fn states_per_original(m: &Machine) -> Option<f64> {
     let single = to_single_tape(m);
     if refusal(&single).is_some() {
         return None;
@@ -685,13 +686,13 @@ mod tests {
 
     #[test]
     fn writes_and_moves_reproduce_the_multitape_run() {
-        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate};
+        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate_final};
         let m = rewrite_ones();
         let inits = vec![vec!['1', '1', '1']];
-        let (want, want_status) = simulate(&m, &inits, DEFAULT_CAPS);
+        let (want, _, want_status, _) = simulate_final(&m, &inits, DEFAULT_CAPS);
         let single = to_single_tape(&m);
         let cells = interleave(&inits, m.tapes, 1, 4);
-        let (got, got_status) = simulate(&single, &[cells], DEFAULT_CAPS);
+        let (got, _, got_status, _) = simulate_final(&single, &[cells], DEFAULT_CAPS);
         assert_eq!(want_status, Status::Halted);
         assert_eq!(got_status, Status::Halted);
         let out = deinterleave(&got[0], m.tapes).expect("well formed");
@@ -835,15 +836,15 @@ mod tests {
 
     #[test]
     fn writes_and_moves_reproduce_the_multitape_run_at_k_gt_1() {
-        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate};
+        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate_final};
         let m = multi_tape_rule();
         let inits = vec![vec!['1'], vec!['2'], vec!['3']];
-        let (want, want_status) = simulate(&m, &inits, DEFAULT_CAPS);
+        let (want, _, want_status, _) = simulate_final(&m, &inits, DEFAULT_CAPS);
         // Generous padding on both sides: tape 0 moves R, tape 1 moves L, tape 2 stays — none of them
         // should come close to a sentinel.
         let single = to_single_tape(&m);
         let cells = interleave(&inits, m.tapes, 3, 3);
-        let (got, got_status) = simulate(&single, &[cells], DEFAULT_CAPS);
+        let (got, _, got_status, _) = simulate_final(&single, &[cells], DEFAULT_CAPS);
         assert_eq!(want_status, Status::Halted);
         assert_eq!(got_status, Status::Halted);
         let out = deinterleave(&got[0], m.tapes).expect("well formed");
@@ -917,14 +918,14 @@ mod tests {
 
     #[test]
     fn a_tape_that_moves_without_writing_and_a_tape_that_writes_without_moving_agree_with_the_multitape_run() {
-        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate};
+        use crate::tm::sim::{DEFAULT_CAPS, Status, simulate_final};
         let m = moves_without_writing_and_writes_without_moving();
         let inits = vec![vec!['1', '1'], vec!['2']];
-        let (want, want_status) = simulate(&m, &inits, DEFAULT_CAPS);
+        let (want, _, want_status, _) = simulate_final(&m, &inits, DEFAULT_CAPS);
         // Tape 0 moves R with no write; generous padding on both sides so neither head nears a sentinel.
         let single = to_single_tape(&m);
         let cells = interleave(&inits, m.tapes, 1, 3);
-        let (got, got_status) = simulate(&single, &[cells], DEFAULT_CAPS);
+        let (got, _, got_status, _) = simulate_final(&single, &[cells], DEFAULT_CAPS);
         assert_eq!(want_status, Status::Halted);
         assert_eq!(got_status, Status::Halted);
         let out = deinterleave(&got[0], m.tapes).expect("well formed");

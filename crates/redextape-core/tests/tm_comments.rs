@@ -3,7 +3,7 @@
 use redextape_core::Span;
 use redextape_core::tm::comments::{AnchoredComment, TmAnchor, TmDirective};
 use redextape_core::tm::syntax::parse_tm_full;
-use redextape_core::tm::syntax::print_tm;
+use redextape_core::tm::syntax::print_tm_mapped;
 
 /// A machine with a comment against every anchor variant a header-less file can reach.
 const ANNOTATED: &str = "\
@@ -266,12 +266,12 @@ state q0: accept
 }
 
 #[test]
-fn a_document_with_no_comments_prints_exactly_what_print_tm_prints() {
+fn a_document_with_no_comments_prints_exactly_what_print_tm_mapped_prints() {
     let src = "tapes 1\nstart q0\n\nstate q0: accept\n";
     let d = parse_tm_full(src);
     let machine = d.machine.clone().expect("the fixture parses");
 
-    assert_eq!(print_tm_doc(&d).as_deref(), Some(print_tm(&machine).as_str()));
+    assert_eq!(print_tm_doc(&d).as_deref(), Some(print_tm_mapped(&machine).0.as_str()));
 }
 
 #[test]

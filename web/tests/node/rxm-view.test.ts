@@ -20,7 +20,7 @@ import type { RxmProgram, RxmState } from '../../src/types'
 import { boxWord, FACT3, frameOf, listWord, valueWord } from './rxm-fixtures'
 
 describe('the listing', () => {
-  it('puts each instruction under its labels, as print_rxm prints them', () => {
+  it('puts each instruction under its labels, as print_rxm_mapped prints them', () => {
     const rows = listingRows(FACT3)
     // 21 instructions and 4 labels: `fact.0` above pc1, `else2` above pc8, `endif3` above pc16, `skip1` above pc17.
     expect(rows).toHaveLength(25)

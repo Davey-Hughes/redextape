@@ -249,7 +249,7 @@ fn balanced(lo: usize, hi: usize) -> String {
     format!("({} + {})", balanced(lo, mid), balanced(mid, hi))
 }
 
-/// `Core` to rxm through `lower_program`, the lowering every `run_tm*` entry point uses.
+/// `Core` to rxm through `lower_program`, the lowering every `run_tm_*` entry point uses.
 fn rxm_of(src: &str) -> redextape_core::tm::rxm::Program {
     lower_program(&core_of(src)).expect("program must lower to rxm")
 }

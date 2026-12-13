@@ -1,6 +1,6 @@
 //! Hand-written Pratt (precedence-climbing) parser: `&str` -> `Program`. Produces spanned
-//! diagnostics; `parse_full`/`parse` return `Some` only when complete, `parse_recovering` always
-//! returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
+//! diagnostics; `parse_full`/`parse` return `Some` only when complete, the test-only `parse_recovering`
+//! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
 use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt};
 use crate::diagnostic::Diagnostic;
@@ -39,15 +39,16 @@ pub struct Parsed<'a> {
 /// that tree back over the author's buffer and delete the part that did not parse. Consumers that
 /// print, lower, or evaluate must keep going through `parse`/`parse_full`. Navigation goes through
 /// `parse_for_nav`, not this — the file navigation is worth most on is exactly the broken one.
-/// `parse_recovering` has no caller outside this crate's own tests: it is a convenient way to get a
+/// `parse_recovering` is built for this crate's own tests only: it is a convenient way to get a
 /// tree unconditionally, indifferent to completeness, without `parse_full`'s `Option` to unwrap first.
 ///
 /// **IT ANSWERS A TREE EVEN WHEN THE PARSER NEVER RAN.** Above `MAX_TOKENS` the tree is an empty
 /// `Program`, which a consumer counting statements reads as a document with none. `parse_for_nav`
 /// is the entry point that distinguishes the two; anything that would draw a conclusion from an
 /// empty tree wants that one.
+#[cfg(test)]
 #[must_use]
-pub fn parse_recovering(src: &str) -> (Parsed<'_>, Vec<Diagnostic>) {
+pub(crate) fn parse_recovering(src: &str) -> (Parsed<'_>, Vec<Diagnostic>) {
     let (parsed, diags, _completeness) = parse_inner(src);
     (parsed, diags)
 }

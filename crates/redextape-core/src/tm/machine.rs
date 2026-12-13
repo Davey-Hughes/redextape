@@ -67,11 +67,11 @@ impl Machine {
     }
 
     /// Structural invariants: `start` in range; every rule's `read`/`write`/`moves` have length
-    /// `tapes`; every `next` in range. Plus text-form well-formedness (so `print_tm`/`parse_tm`
+    /// `tapes`; every `next` in range. Plus text-form well-formedness (so `print_tm_mapped`/`parse_tm_full`
     /// round-trip without silent corruption): every state name is non-empty and free of whitespace
     /// and the reserved chars `; * : [ ]`, every concrete rule symbol is outside the reserved
     /// set `* ; [ ]` and not whitespace (the blank `_` is allowed), every state name is unique (the
-    /// text form's identity), and an accept state carries no rules (`print_tm` drops them). Returns
+    /// text form's identity), and an accept state carries no rules (`print_tm_mapped` drops them). Returns
     /// the problems (empty == valid). Never panics.
     #[must_use]
     pub fn validate(&self) -> Vec<String> {
@@ -193,8 +193,8 @@ mod tests {
 
     #[test]
     fn validate_flags_duplicate_state_names() {
-        // Two states named "s": the text form's identity is the name, so `print_tm` would emit two
-        // `state s:` headers and `parse_tm` would reject the second as a duplicate.
+        // Two states named "s": the text form's identity is the name, so `print_tm_mapped` would emit two
+        // `state s:` headers and `parse_tm_full` would reject the second as a duplicate.
         let m = Machine {
             tapes: 1,
             start: 0,
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn validate_flags_an_accept_state_with_rules() {
-        // `print_tm`'s accept branch prints only `state <name>: accept` and drops any rules, so an
+        // `print_tm_mapped`'s accept branch prints only `state <name>: accept` and drops any rules, so an
         // accept state carrying a rule would silently lose it on a round-trip.
         let mut m = increment();
         m.states[1].accept = true;

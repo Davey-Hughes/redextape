@@ -74,7 +74,7 @@ pub(crate) enum Functions {
 /// PART OF THE SAME HAZARD CLASS `MAX_PRINT_NODES` CLOSES FOR PRINTING.** There is no `Rc::ptr_eq`
 /// short-circuit here: a shared head reached through two different spine positions is re-walked in full
 /// each time it is compared, so `==` on a DAG-shaped decoded value pays the same super-linear blowup
-/// `format_value` (uncapped) pays and `format_value_capped` refuses rather than pay — cost scales with
+/// the uncapped walk (`format_value_capped` at `usize::MAX`) pays and a capped one refuses — cost scales with
 /// the shared heads' own logical sizes, not with either value's distinct-node count. **Currently safe
 /// because nothing on a production path ever compares a decoded `Value`** — neither the CLI
 /// (`redextape-cli`) nor the WASM UI (`redextape-wasm`) does; every `==` on a decoded value in this
@@ -261,12 +261,13 @@ impl Value {
 /// changeable and bound different quantities.
 pub const MAX_PRINT_NODES: usize = 20_000_000;
 
-/// `format_value`, refusing rather than walking forever when the value's LOGICAL size exceeds
-/// `budget`. Returns `None` on refusal — the caller reports it as the tool's limit, never as the
-/// file's fault, exactly as `DecodeFailure::BudgetExhausted` is reported.
+/// Canonical textual form of a decoded value, as the AOT runtime prints it and its oracle compares it.
+/// Lists render `[a, b, c]`; `Nat`/`Bool` plainly; `Unit` as `()`; any function as `<fn>`, so every
+/// backend prints a function-typed result alike; a box, which never reaches here as a result, `<non-value>`.
 ///
-/// Use this on any value that came from a FILE. `format_value` remains correct for values the tree
-/// produced itself, and the AOT oracle depends on its exact output.
+/// `None` once the value's LOGICAL size exceeds `budget`, which the caller reports as the tool's limit,
+/// never the file's fault. Use a real budget on a value from a FILE. `usize::MAX` never refuses on a 64-bit
+/// target; on wasm32 it is only ~4.29e9, below logical sizes a small value can reach, so there it can.
 #[must_use]
 pub fn format_value_capped(v: &Value, budget: usize) -> Option<String> {
     let mut out = String::new();
@@ -274,29 +275,8 @@ pub fn format_value_capped(v: &Value, budget: usize) -> Option<String> {
     fmt_into(v, &mut out, &mut left).then_some(out)
 }
 
-/// Canonical textual form of a decoded value, shared by the AOT runtime (which prints it) and the
-/// oracle (which compares it to the binary's stdout). Lists render `[a, b, c]`; `Nat`/`Bool` render
-/// plainly; `Unit` renders `()`. A function renders `<fn>`, whether the reference's closure or builtin
-/// or a decoder's opaque `Function`, so every backend prints a function-typed result the same way. A
-/// box never reaches here as a result, but renders `<non-value>` to keep this total.
-#[must_use]
-pub fn format_value(v: &Value) -> String {
-    let mut out = String::new();
-    let mut left = usize::MAX;
-    // On a 64-bit target, `usize::MAX` (~1.8e19) cannot be reached by a walk that terminates at
-    // all, so this is the uncapped walk and the bool is always true there. That is NOT true on a
-    // 32-bit target such as wasm32 — a gate `redextape-core` must build for — where `usize::MAX` is
-    // only ~4.29e9, below logical sizes that are reachable (see `value::tests`'s 65-allocation,
-    // 2^64-logical-node DAG). There, this same walk would not run forever; it would silently STOP EARLY and
-    // return truncated text once the budget hit zero. Ignored rather than asserted: an `assert!` here would
-    // be a panic in a library path, and `debug_assert!` would drop the call in release.
-    let _ = fmt_into(v, &mut out, &mut left);
-    out
-}
-
-/// The one value-printing walk, shared by `format_value` and `format_value_capped` so the two
-/// cannot drift. Returns `false` once `budget` would go negative, leaving `out` truncated —
-/// callers discard it in that case.
+/// The value-printing walk behind `format_value_capped`. Returns `false` once `budget` would go negative,
+/// leaving `out` truncated — callers discard it in that case.
 ///
 /// **Charges two units per list cell, not one, and that is what makes `2L + 1` the cost of a flat
 /// `List<Nat>` of length `L` (`L` `Nat`s + `L` `Cons`es + one `Nil`).** The `checked_sub` at the
@@ -351,20 +331,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_value_canonical_forms() {
-        use super::format_value;
-        assert_eq!(format_value(&Value::Nat(5050)), "5050");
-        assert_eq!(format_value(&Value::Bool(true)), "true");
-        assert_eq!(format_value(&Value::Bool(false)), "false");
-        assert_eq!(format_value(&Value::Nil), "[]");
-        assert_eq!(format_value(&Value::list_of_nats(&[1, 2, 3])), "[1, 2, 3]");
-        assert_eq!(format_value(&Value::Unit), "()");
+    fn format_value_capped_canonical_forms() {
+        assert_eq!(format_value_capped(&Value::Nat(5050), usize::MAX).unwrap(), "5050");
+        assert_eq!(format_value_capped(&Value::Bool(true), usize::MAX).unwrap(), "true");
+        assert_eq!(format_value_capped(&Value::Bool(false), usize::MAX).unwrap(), "false");
+        assert_eq!(format_value_capped(&Value::Nil, usize::MAX).unwrap(), "[]");
+        assert_eq!(format_value_capped(&Value::list_of_nats(&[1, 2, 3]), usize::MAX).unwrap(), "[1, 2, 3]");
+        assert_eq!(format_value_capped(&Value::Unit, usize::MAX).unwrap(), "()");
         // Nested lists: [[1], [2, 3]] — each element is itself rendered via the same recursive
-        // `format_value(h)` call, not just a flat top-level list of Nats.
+        // walk, not just a flat top-level list of Nats.
         let inner1 = Value::list_of_nats(&[1]);
         let inner2 = Value::list_of_nats(&[2, 3]);
         let nested = Value::Cons(Rc::new(inner1), Rc::new(Value::Cons(Rc::new(inner2), Rc::new(Value::Nil))));
-        assert_eq!(format_value(&nested), "[[1], [2, 3]]");
+        assert_eq!(format_value_capped(&nested, usize::MAX).unwrap(), "[[1], [2, 3]]");
     }
 
     /// `PartialEq`/`Debug` depth tests, companions to the `Drop` impl's own doc comment above: "a list
@@ -482,8 +461,8 @@ mod tests {
     /// `Rc`s and a decoded value is a DAG. 64 levels of self-sharing is 65 allocations and 2^64
     /// logical nodes — the shape a `.tm` file can hand the CLI, since the decoder memoizes.
     ///
-    /// `format_value` walks it as a tree and would not return in any useful time; `format_value_capped`
-    /// must refuse. The test asserts the refusal, and never calls the uncapped form on this value.
+    /// The uncapped walk (`budget = usize::MAX`) walks it as a tree and would not return in any useful time;
+    /// `format_value_capped` must refuse. The test asserts the refusal, and never walks this value uncapped.
     #[test]
     fn a_shared_dag_is_small_in_memory_and_refused_by_the_capped_printer() {
         let mut v = Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Nil));
@@ -502,7 +481,7 @@ mod tests {
         for l in [0_u64, 1, 3, 50] {
             let ns: Vec<u64> = (1..=l).collect();
             let v = Value::list_of_nats(&ns);
-            assert_eq!(format_value_capped(&v, MAX_PRINT_NODES).as_deref(), Some(format_value(&v).as_str()));
+            assert_eq!(format_value_capped(&v, MAX_PRINT_NODES), format_value_capped(&v, usize::MAX));
             // `2L + 1` logical nodes: L `Nat`s, L `Cons`es, one `Nil`. One unit short must refuse.
             let exact = 2 * l as usize + 1;
             assert!(format_value_capped(&v, exact).is_some(), "L={l} must fit in exactly 2L+1");
@@ -519,13 +498,13 @@ mod tests {
         let builtin = crate::run("head").expect("evaluates");
         assert!(matches!(builtin, Value::Builtin(Builtin::Head)), "{builtin:?}");
         for v in [&closure, &builtin, &Value::Function] {
-            assert_eq!(format_value(v), "<fn>", "{v:?}");
+            assert_eq!(format_value_capped(v, usize::MAX).unwrap(), "<fn>", "{v:?}");
             assert_eq!(format_value_capped(v, MAX_PRINT_NODES).as_deref(), Some("<fn>"), "{v:?}");
         }
         let list = Value::Cons(Rc::new(closure), Rc::new(Value::Cons(Rc::new(Value::Function), Rc::new(Value::Nil))));
-        assert_eq!(format_value(&list), "[<fn>, <fn>]");
+        assert_eq!(format_value_capped(&list, usize::MAX).unwrap(), "[<fn>, <fn>]");
         let boxed = Value::Box(Rc::new(RefCell::new(Value::Nat(1))));
-        assert_eq!(format_value(&boxed), "<non-value>");
+        assert_eq!(format_value_capped(&boxed, usize::MAX).unwrap(), "<non-value>");
     }
 
     /// `observable` is what the oracles compare: a closure or builtin becomes `Function` at any depth
@@ -541,7 +520,7 @@ mod tests {
             |items: Vec<Value>| items.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)));
         let want = list(vec![list(vec![Value::Function]), Value::Nil, list(vec![Value::Function, Value::Function])]);
         assert_eq!(nested.observable(), want);
-        assert_eq!(format_value(&nested.observable()), "[[<fn>], [], [<fn>, <fn>]]");
+        assert_eq!(format_value_capped(&nested.observable(), usize::MAX).unwrap(), "[[<fn>], [], [<fn>, <fn>]]");
         for plain in ["[1, 2]", "true", "7", "[]"] {
             let v = crate::run(plain).expect("evaluates");
             assert_eq!(v.observable(), v, "{plain} holds no function and must be unchanged");

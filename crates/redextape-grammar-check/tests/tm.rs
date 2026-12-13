@@ -69,8 +69,8 @@ fn the_shipped_queries_never_disagree() {
 }
 
 /// Pins what `captures` returns for one headered machine, text and class together, as the FULL
-/// ORDERED sequence — the same standard `print_tm_mapped_agrees_and_classifies_states_symbols_and_
-/// moves` holds the printer to in `tm/syntax.rs`.
+/// ORDERED sequence — the same standard `print_tm_mapped_classifies_states_symbols_and_moves`
+/// holds the printer to in `tm/syntax.rs`.
 ///
 /// **THIS IS THE ONE TEST THAT WOULD CATCH A WHOLE CLASS BEING SILENTLY DROPPED.** All nine classes
 /// the headered printer emits appear below. The two that only a headered file can reach are `Comment`
@@ -183,14 +183,14 @@ fn every_tm_query_pattern_fires_over_the_corpus() {
 /// The printed reduced files are held to the same check. They come from the printer, but a reduced
 /// header the parser refused would leave the differential below comparing text no reader accepts.
 #[test]
-fn parse_tm_accepts_every_corpus_entry() {
+fn parse_tm_full_accepts_every_corpus_entry() {
     for (name, src) in CORPUS {
-        let (machine, diagnostics) = redextape_core::tm::parse_tm(src);
+        let redextape_core::tm::TmDocument { machine, diagnostics, .. } = redextape_core::tm::parse_tm_full(src);
         assert!(diagnostics.is_empty(), "`{name}` must parse under the real authority cleanly, got: {diagnostics:?}");
         assert!(machine.is_some(), "`{name}` produced no machine despite no diagnostics");
     }
     for (name, text, _) in printed_reduced_corpus() {
-        let (machine, diagnostics) = redextape_core::tm::parse_tm(&text);
+        let redextape_core::tm::TmDocument { machine, diagnostics, .. } = redextape_core::tm::parse_tm_full(&text);
         assert!(diagnostics.is_empty(), "{name} must parse under the real authority cleanly, got: {diagnostics:?}");
         assert!(machine.is_some(), "{name} produced no machine despite no diagnostics");
     }
@@ -199,7 +199,7 @@ fn parse_tm_accepts_every_corpus_entry() {
 /// The part of design §6.3's residue no printer can produce, pinned by name so a corpus edit cannot
 /// quietly drop it: a whole-line comment, and a trailing comment on a line that is not a named `tape`
 /// line. They have no differential authority and rest on `tree-sitter test` plus
-/// `parse_tm_accepts_every_corpus_entry` above. That is weaker than the
+/// `parse_tm_full_accepts_every_corpus_entry` above. That is weaker than the
 /// differential, and saying so is the point.
 #[test]
 fn the_corpus_carries_the_comment_positions_no_printer_emits() {

@@ -26,8 +26,8 @@ use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::run;
-use redextape_core::tm::{DEFAULT_CAPS, decode_rxm};
-use redextape_core::value::format_value;
+use redextape_core::tm::{DEFAULT_CAPS, decode_rxm_reason};
+use redextape_core::value::format_value_capped;
 use redextape_native::{NativeRun, run_native};
 
 // The header rows pass column-aligned string literals as width args on purpose.
@@ -115,9 +115,9 @@ fn report(src: &str) {
     let native = run_native(&core, DEFAULT_CAPS);
     let (result, ok) = match &native {
         NativeRun::Ran(o) => {
-            let decoded = decode_rxm(o, &reference);
+            let decoded = decode_rxm_reason(o, &reference).ok();
             let ok = decoded.as_ref() == Some(&reference);
-            (decoded.as_ref().map_or("<none>".to_string(), format_value), ok)
+            (decoded.as_ref().map_or("<none>".to_string(), |v| format_value_capped(v, usize::MAX).unwrap()), ok)
         }
         other => (format!("{other:?}"), false),
     };

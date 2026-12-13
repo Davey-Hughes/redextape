@@ -10,9 +10,7 @@
 
 use std::rc::Rc;
 
-use redextape_core::tm::{
-    DecodeFailure, RxmOutcome, decode_rxm, decode_rxm_reason, decode_rxm_ty, decode_rxm_ty_reason,
-};
+use redextape_core::tm::{DecodeFailure, RxmOutcome, decode_rxm_reason, decode_rxm_ty_reason};
 use redextape_core::ty::Ty;
 use redextape_core::value::Value;
 
@@ -57,10 +55,10 @@ fn list_of_lists() -> Ty {
 fn tails_decodes_far_past_the_unmemoized_budget() {
     let m = 64_000;
     let o = tails_heap(m);
-    let got = decode_rxm_ty(&o, &list_of_lists()).expect("type-directed decode of tails");
+    let got = decode_rxm_ty_reason(&o, &list_of_lists()).expect("type-directed decode of tails");
     assert!(
         got == tails_value(m),
-        "decode_rxm_ty(tails({m})) did not match the independently built value; mismatch omitted \
+        "decode_rxm_ty_reason(tails({m})) did not match the independently built value; mismatch omitted \
          because at m={m} the two structures would Debug-format to on the order of m^2 (~4.1e9) nodes"
     );
 }
@@ -87,10 +85,10 @@ fn value_directed_tails_is_linear() {
     let m = 64_000;
     let o = tails_heap(m);
     let want = tails_value(m);
-    let got = decode_rxm(&o, &want).expect("value-directed decode of tails");
+    let got = decode_rxm_reason(&o, &want).expect("value-directed decode of tails");
     assert!(
         got == want,
-        "decode_rxm(tails({m})) did not match the independently built value; mismatch omitted because \
+        "decode_rxm_reason(tails({m})) did not match the independently built value; mismatch omitted because \
          at m={m} the two structures would Debug-format to on the order of m^2 (~4.1e9) nodes"
     );
 }
@@ -102,13 +100,13 @@ fn memoized_decode_equals_the_independently_built_value() {
     for m in [1_000_u64, 2_000, 4_000] {
         let o = tails_heap(m);
         let want = tails_value(m);
-        let got_ty = decode_rxm_ty(&o, &list_of_lists()).unwrap();
+        let got_ty = decode_rxm_ty_reason(&o, &list_of_lists()).unwrap();
         assert!(
             got_ty == want,
             "type-directed decode of tails({m}) did not match tails_value({m}); mismatch omitted, up \
              to ~m^2 nodes"
         );
-        let got_val = decode_rxm(&o, &want).unwrap();
+        let got_val = decode_rxm_reason(&o, &want).unwrap();
         assert!(
             got_val == want,
             "value-directed decode of tails({m}) did not match tails_value({m}); mismatch omitted, up \
@@ -167,13 +165,16 @@ fn a_spine_that_converges_on_a_memoized_pointer_still_decodes() {
     // Outer cells 4,5: heads are pointers 3 then 1.
     let heap = vec![(7, 2), (8, 0), (9, 1), (3, 5), (1, 0)];
     let o = RxmOutcome { result: 4, heap };
-    let got =
-        decode_rxm_ty(&o, &Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))))).expect("convergent, acyclic, must decode");
+    let got = decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::List(Box::new(Ty::Nat)))))
+        .expect("convergent, acyclic, must decode");
     let inner_short =
         Value::Cons(Rc::new(Value::Nat(7)), Rc::new(Value::Cons(Rc::new(Value::Nat(8)), Rc::new(Value::Nil))));
     let inner_long = Value::Cons(Rc::new(Value::Nat(9)), Rc::new(inner_short.clone()));
     let want = Value::Cons(Rc::new(inner_long), Rc::new(Value::Cons(Rc::new(inner_short), Rc::new(Value::Nil))));
-    assert!(got == want, "decode_rxm_ty of the convergent spine did not match the independently constructed value");
+    assert!(
+        got == want,
+        "decode_rxm_ty_reason of the convergent spine did not match the independently constructed value"
+    );
 }
 
 /// The value-directed decoder is bounded, and says so. A 3-cell heap under a budget it cannot

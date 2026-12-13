@@ -122,8 +122,9 @@ pub static CAPTURE_MAPS: &[LanguageCaptures] = &[
 ///
 /// `None` rather than a fallback class, for both misses. A default would colour a capture nobody
 /// mapped, which turns an omission into a quiet miscolouring instead of a visible gap.
+#[cfg(test)]
 #[must_use]
-pub fn capture_class(language_id: &str, capture: &str) -> Option<TokenClass> {
+fn capture_class(language_id: &str, capture: &str) -> Option<TokenClass> {
     let table = CAPTURE_MAPS.iter().find(|m| m.language_id == language_id)?;
     table.rows.iter().find(|(n, _)| *n == capture).map(|(_, c)| *c)
 }

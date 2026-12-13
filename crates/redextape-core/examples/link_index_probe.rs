@@ -43,7 +43,7 @@ use std::io::Write;
 use std::rc::Rc;
 
 use redextape_core::lambda;
-use redextape_core::sourcemap::SourceMap;
+use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::{self, EncodingKind, TmRun};
 use redextape_core::viewmodel::{LinkIndex, TmProgram};
 use redextape_core::{parser, typeck};
@@ -153,7 +153,9 @@ fn build(name: &str, src: &str) -> Option<Row> {
     // `MIN_FIELD_WIDTH` instead makes `own_st` read low.
     let described = tm::run_tm_described(&redextape_core::desugar::desugar(&program), kind, ty, tm::TM_DEFAULT_CAPS);
     let width = described.as_ref().map_or(tm::MIN_FIELD_WIDTH, |d| d.header.width);
-    let (core, map) = SourceMap::build_from_program(&program, &*kind.at(width));
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &*kind.at(width));
+    let core = prepared.into_parts().0;
 
     let tm_program = match described {
         Ok(d) => match d.run {

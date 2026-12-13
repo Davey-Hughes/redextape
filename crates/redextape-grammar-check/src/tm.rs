@@ -29,7 +29,7 @@ unsafe extern "C" {
 /// Hand-written corpus, for the capture and pattern checks — NOT for the differential, whose corpus
 /// is printed (`printed_machine`, `printed_machine_with_header`).
 ///
-/// **EVERY ENTRY MUST PARSE UNDER `parse_tm`**, which `tests/tm.rs` asserts: these are hand-typed, so
+/// **EVERY ENTRY MUST PARSE UNDER `parse_tm_full`**, which `tests/tm.rs` asserts: these are hand-typed, so
 /// nothing else establishes that they are TM at all. That constraint is why each carries a `tapes`
 /// line, a `start` line and a reachable state rather than being a bare fragment.
 ///
@@ -140,7 +140,7 @@ pub static TM: Grammar = Grammar {
 /// corpus is forbidden from doing. The cost that makes it worth forbidding is the LOWERING, not the
 /// run: `run_tm_described` builds a whole `Machine` before it steps once, and `MAX_MACHINE_STATES`
 /// bounds that at 1,000,000 states (`examples/state_cost_probe.rs` measures a state's cost),
-/// refusing past it rather than growing. A reviewer should treat a `simulate` in this function as
+/// refusing past it rather than growing. A reviewer should treat a `simulate_final` in this function as
 /// a defect.
 ///
 /// **Lowering is allowed to fail and that is not this function's failure to report** — `lower_rxm`

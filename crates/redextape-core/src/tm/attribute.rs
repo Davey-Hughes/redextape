@@ -80,8 +80,8 @@ impl Attribution {
     /// capped: false }`, which a consumer reads as a program that RAN and cost NOTHING. That is the
     /// one wrong answer available here.
     ///
-    /// `run_tm` reports the SAME class of program as `TmRun::TooLarge` — a program refused before it
-    /// took a step, never `Ran` over tapes that decode to nothing. Attribution mirrors `run_tm`'s
+    /// `run_tm_fitted` reports the SAME class of program as `TmRun::TooLarge` — a program refused before it
+    /// took a step, never `Ran` over tapes that decode to nothing. Attribution mirrors `run_tm_fitted`'s
     /// LOWERING exactly (same machine, same encoding, same caps) — and `capped` is documented as "does
     /// not describe a complete execution", which a zero-step degenerate halt indeed does not.
     fn unrepresentable() -> Attribution {
@@ -127,7 +127,7 @@ pub fn attribute_steps(
     hist
 }
 
-/// Everything `run_tm` builds on the way to a simulation, with the two maps `run_tm` discards kept.
+/// Everything `run_tm_fitted` builds on the way to a simulation, with the two maps `run_tm_fitted` discards kept.
 struct Mapped {
     machine: Machine,
     /// Parallel to `machine.states`: the `code` index that built each state (`None` = scaffolding).
@@ -136,11 +136,11 @@ struct Mapped {
     origins: Vec<NodeId>,
     /// The ids `defunc` minted, empty when the program lowered first-order (so `defunc` never ran).
     synthetic: BTreeSet<NodeId>,
-    /// The initial tapes: `run_tm` seeds the REG bank, and the machine computes nothing without it.
+    /// The initial tapes: `run_tm_fitted` seeds the REG bank, and the machine computes nothing without it.
     init: Vec<Vec<Symbol>>,
 }
 
-/// The mapped analogue of `run_tm`'s lowering (`tm.rs`), step for step: `lower_program_mapped`, the
+/// The mapped analogue of `run_tm_fitted`'s lowering (`tm.rs`), step for step: `lower_program_mapped`, the
 /// lowering `lower_program` returns the program of, then `lower_tm`, the layout refusals, and the seeded
 /// REG tape. Mirroring it is the point — an attribution of a differently lowered machine would describe
 /// a program nobody executes.
@@ -192,7 +192,7 @@ fn attribute_mapped(m: &Mapped) -> Attribution {
     Attribution { histogram, total, capped: matches!(status, Status::HitCap) }
 }
 
-/// Parse and desugar `src` the way every `run_tm` call site does. A program that does not parse has
+/// Parse and desugar `src` the way every `run_tm_fitted` call site does. A program that does not parse has
 /// no Core to attribute; report that as `Unsupported` rather than panicking (`node: 0` — there is no
 /// node to blame, since there is no tree).
 ///
@@ -210,8 +210,8 @@ fn parse_core(src: &str) -> Result<Core, LowerError> {
 
 /// Attribute a source program's TM steps to the Core constructs that caused them.
 ///
-/// Mirrors `run_tm`'s lowering sequence exactly — including its `defunc` retry — so the attribution
-/// describes the same machine `run_tm` would actually run, not a differently-lowered one. The encoding
+/// Mirrors `run_tm_fitted`'s lowering sequence exactly — including its `defunc` retry — so the attribution
+/// describes the same machine `run_tm_fitted` would actually run, not a differently-lowered one. The encoding
 /// and caps are `&Unary::default()` and `DEFAULT_CAPS`.
 ///
 /// # Errors
@@ -232,7 +232,7 @@ pub fn attribute(src: &str) -> Result<Attribution, LowerError> {
 /// Exists because every share `attribute` reports is measured at ONE field width, and step cost
 /// is affine in that width (`steps = a + b·W`). A bucket's SHARE is therefore only
 /// width-independent if every bucket happens to have the same `b/a` ratio, which nothing
-/// guarantees. Re-attributing at the width `run_tm` actually fits is how that gets checked rather
+/// guarantees. Re-attributing at the width `run_tm_fitted` actually fits is how that gets checked rather
 /// than assumed — see `examples/step_survey.rs`.
 ///
 /// A program whose values do not fit `enc` halts in the overflow guard, which is a real halt, so the
@@ -273,10 +273,10 @@ mod tests {
     use crate::parser::parse;
     use crate::tm::defunc::defunc_mapped;
 
-    /// Attribution must describe THE MACHINE `run_tm` RUNS — under every encoding, not just the one
+    /// Attribution must describe THE MACHINE `run_tm_fitted` RUNS — under every encoding, not just the one
     /// whose scratch bank happens to be empty.
     ///
-    /// `lower_mapped` seeds `init` itself, and its doc says it mirrors `run_tm`'s lowering "step for
+    /// `lower_mapped` seeds `init` itself, and its doc says it mirrors `run_tm_fitted`'s lowering "step for
     /// step". Seeding only REG is invisible under `Unary`, because `init_work()` returns nothing;
     /// under `Binary` a real `#`-delimited bank is laid out, so a machine without it would walk off a
     /// bank that was not there, hit a rule-less state, and HALT — reporting `capped: false`, i.e. a
@@ -516,7 +516,7 @@ mod tests {
     /// The pinned numbers are at width 64, where a box write always traverses the full window because
     /// `box_overwrite_field` is a COUNTED `width`-long chain rather than a content-driven loop. The
     /// overflow guards add rules and no steps, which `tm_step_count_goldens` checks. At the fitted widths
-    /// `run_tm` actually uses for a boxing program (8, not 64) the counted chain costs about what a
+    /// `run_tm_fitted` actually uses for a boxing program (8, not 64) the counted chain costs about what a
     /// content-driven loop would, so the full-window traversal cost is confined to pinned-64 measurement.
     #[test]
     fn a_boxed_read_and_write_bill_the_source_nodes_they_replace() {
@@ -677,7 +677,7 @@ mod tests {
     ///
     /// CAPTURED like the golden above. The total cross-checks an INDEPENDENT measurement: it is the
     /// number `lower_tm.rs::tm_step_count_golden_higher_order` pins for this same program through
-    /// `run_tm`'s own path, so if `attribute` ever stops mirroring that path, these two disagree.
+    /// `run_tm_fitted`'s own path, so if `attribute` ever stops mirroring that path, these two disagree.
     #[test]
     fn higher_order_attribution_bills_the_closure_scaffold() {
         let a = attribute(CASES[4]).expect("attributes");
@@ -715,10 +715,10 @@ mod tests {
         }
     }
 
-    /// The attributed run must be the run `run_tm` performs — not merely *a* halting run.
+    /// The attributed run must be the run `run_tm_fitted` performs — not merely *a* halting run.
     ///
     /// Exhaustiveness cannot see this, which is why it is pinned separately. Simulate the very same
-    /// machine WITHOUT `run_tm`'s seeded REG bank — the one part of the pipeline no `*_mapped`
+    /// machine WITHOUT `run_tm_fitted`'s seeded REG bank — the one part of the pipeline no `*_mapped`
     /// function hands back, and so the easiest to drop — and a case can halt in ZERO steps: `0 == 0`
     /// satisfies the invariant while every number in the histogram describes a machine that computed
     /// nothing. So pin the observable instead: the machine these counts came from decodes to the
@@ -729,10 +729,10 @@ mod tests {
             let core = parse_core(src).expect("parses");
             let m = lower_mapped(&core, &Unary::default()).expect("lowers").expect("representable");
             let expected = crate::run(src).expect("reference runs");
-            let (tapes, status) = sim::simulate(&m.machine, &m.init, sim::DEFAULT_CAPS);
+            let (tapes, _, status, _) = sim::simulate_final(&m.machine, &m.init, sim::DEFAULT_CAPS);
             assert_eq!(status, Status::Halted, "{src}: the attributed run did not halt");
             assert_eq!(
-                crate::tm::decode::decode_tape(&tapes, &expected, &Unary::default()),
+                crate::tm::decode::decode_tape_reason(&tapes, &expected, &Unary::default()).ok(),
                 Some(expected.clone()),
                 "{src}: the attributed machine did not compute the program's value"
             );

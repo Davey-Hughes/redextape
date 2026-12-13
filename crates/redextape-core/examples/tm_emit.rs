@@ -22,11 +22,11 @@ use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     EncodingKind, TM_DEFAULT_CAPS, TmRun, TmStatus, decode_reduced, parse_tm_full, print_tm_with, run_tm_described,
-    simulate,
+    simulate_final,
 };
 use redextape_core::ty::show as show_ty;
 use redextape_core::typeck::result_type;
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 
 #[path = "common/allocator.rs"]
 mod allocator;
@@ -151,7 +151,7 @@ fn emit(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `run`: read the file -> `parse_tm_full` -> build `init` from the header -> `simulate` ->
+/// `run`: read the file -> `parse_tm_full` -> build `init` from the header -> `simulate_final` ->
 /// `decode_reduced`, the decode `redextape run` reads a file with (a function prints as `<fn>`) -> print the value.
 fn run(args: &[String]) -> Result<(), String> {
     let path = args.first().ok_or_else(|| format!("`run` needs a path argument\n\n{}", usage()))?;
@@ -182,7 +182,7 @@ fn run(args: &[String]) -> Result<(), String> {
     })?;
 
     let init = h.init(m.tapes);
-    let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
     if status != TmStatus::Halted {
         return Err(format!("`{path}` did not halt (hit a step/tape-cell cap) before producing a result"));
     }
@@ -190,6 +190,6 @@ fn run(args: &[String]) -> Result<(), String> {
     let value = decode_reduced(&tapes, &h)
         .map_err(|_| format!("`{path}`'s final tapes did not decode to a `{}`", show_ty(&h.result)))?;
 
-    println!("{}", format_value(&value));
+    println!("{}", format_value_capped(&value, usize::MAX).unwrap());
     Ok(())
 }

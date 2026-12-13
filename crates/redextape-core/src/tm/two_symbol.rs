@@ -204,8 +204,9 @@ pub fn unbitify(tape: &Tape, code: &Code) -> Option<(Vec<Symbol>, usize)> {
 /// any refusal, one handed back from an earlier stage included. A refusal is a one-state machine, and
 /// dividing that state count by the original would report the refusal as a favorable ratio instead of a
 /// failure to construct at all — the same reason [`bitify`] returns `Option`.
+#[cfg(test)]
 #[must_use]
-pub fn states_per_original(m: &Machine, code: &Code) -> Option<f64> {
+pub(crate) fn states_per_original(m: &Machine, code: &Code) -> Option<f64> {
     let reduced = to_two_symbol(m, code);
     if refusal(&reduced).is_some() {
         return None;

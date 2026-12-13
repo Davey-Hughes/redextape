@@ -60,7 +60,7 @@ use crate::tm::lower_rxm::LowerError;
 /// Bounds every recursive tree-walk in this module (`analyze`, `free_vars`/`fv_into`,
 /// `Rewriter::rewrite`/`rewrite_apply`/`rewrite_lambda_value`, `collect_calls`, `visit`) so `defunc`
 /// is TOTAL -- `LowerError::TooDeep`, never a native stack overflow -- on any Core, including a deep
-/// FIRST-order Core (that `run_tm` does not even route here, see `tm.rs::lower_program_mapped`) and a
+/// FIRST-order Core (that `run_tm_fitted` does not even route here, see `tm.rs::lower_program_mapped`) and a
 /// deep HIGHER-order one (which it does).
 ///
 /// Rather than thread a live counter through every one of those functions, `defunc` measures the
@@ -320,7 +320,7 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
     //     malformed `Ok` Core with a FREE `$boxh…`.
     //   - a top-level `fn`/`LetRec` FUNCTION NAME (`func_names`): the by-name interception in
     //     `rewrite_value_name` fires on the FUNCTION's value-use too, rewriting it to `$box_get($boxh…)`
-    //     — a MISBOUND handle — again malformed `Ok` Core (`run_tm` then diverges to HitCap).
+    //     — a MISBOUND handle — again malformed `Ok` Core (`run_tm_fitted` then diverges to HitCap).
     // Either is a miscompile, not an accept, so a boxed mutable whose name ALSO appears as a
     // parameter OR a function name anywhere degrades the whole program to `Unsupported`.
     // Conservative: it also over-rejects the sound sibling where the name-collision is benign, which
@@ -527,7 +527,7 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
     for unit in order.iter().rev() {
         // Defensive: `order` is a permutation of the units of `emitted` (`topo_order` over exactly
         // them), so every unit has members. Degrade an internal-invariant violation to `Unsupported`
-        // rather than `expect`/panic — `defunc`/`run_tm` must stay total on ANY input.
+        // rather than `expect`/panic — `defunc`/`run_tm_fitted` must stay total on ANY input.
         let Some(names) = members.remove(unit) else {
             return Err(LowerError::Unsupported {
                 node: main.id(),
@@ -1007,7 +1007,7 @@ fn dispatcher(
         // Defensive: `group`/`tags`/`arms` are built together in phases 4, 5c and 6, so every
         // `name` here has a tag and an unconsumed arm. Rather than `expect`/panic on a would-be
         // internal-invariant violation (e.g. a future duplicate-name regression), degrade to
-        // `Unsupported` — `run_tm` must stay panic-free on ANY input.
+        // `Unsupported` — `run_tm_fitted` must stay panic-free on ANY input.
         let Some(&tag) = tags.get(name) else {
             return Err(LowerError::Unsupported { node: g.fresh(), what: format!("missing tag for `{name}`") });
         };
@@ -1640,11 +1640,11 @@ mod tests {
         );
     }
 
-    /// Totality guard: `run_tm` (which routes through `defunc`) must NEVER panic on the nested / curried
+    /// Totality guard: `run_tm_fitted` (which routes through `defunc`) must NEVER panic on the nested / curried
     /// value-lambda programs — every input is either `Ran` or a clean `LowerError`.
     #[test]
-    fn nested_value_lambdas_never_panic_run_tm() {
-        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, run_tm};
+    fn nested_value_lambdas_never_panic_run_tm_fitted() {
+        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, run_tm_fitted};
         for src in [
             "fn ap(f, x) { f(x) } let add = |y| |z| y + z; ap(ap(add, 4), 5)",
             "fn map(xs,f){ if is_empty(xs){nil} else {cons(f(head(xs)), map(tail(xs),f))} } fn ap(f,x){f(x)} ap(|x| head([x].map(|y| y + x)), 3)",
@@ -1653,8 +1653,11 @@ mod tests {
             assert!(ds.is_empty(), "{src}: {ds:?}");
             let core = desugar(&prog.unwrap());
             assert!(
-                matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::Ran { .. } | TmRun::LowerError(_)),
-                "run_tm must not panic on: {src}"
+                matches!(
+                    run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0,
+                    TmRun::Ran { .. } | TmRun::LowerError(_)
+                ),
+                "run_tm_fitted must not panic on: {src}"
             );
         }
     }
@@ -1844,18 +1847,18 @@ mod tests {
         assert!(!format!("{d:?}").contains("$box"), "an uncaptured loop counter must not be boxed:\n{d:?}");
     }
 
-    /// End-to-end proof the whole box pipeline runs: `run_tm` defunctionalizes the headline boxing
+    /// End-to-end proof the whole box pipeline runs: `run_tm_fitted` defunctionalizes the headline boxing
     /// program, lowers the `$box*` ops to the BOX tape, simulates, and decodes to the SAME value the
     /// reference computes — `reference == TM` for mutable capture (λ cannot express it).
     #[test]
     fn boxed_mutable_capture_runs_reference_equals_tm() {
-        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, decode_tape, run_tm};
+        use crate::tm::{TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, run_tm_fitted};
         let src = "let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)";
         let core = desugar(&parse(src).0.unwrap());
         let reference = crate::interp::eval(&core).unwrap();
-        match run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS) {
+        match run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0 {
             TmRun::Ran { tapes } => assert_eq!(
-                decode_tape(&tapes, &reference, &Unary::default()),
+                decode_tape_reason(&tapes, &reference, &Unary::default()).ok(),
                 Some(reference.clone()),
                 "reference vs TM disagree on boxed mutable capture"
             ),
@@ -1913,7 +1916,7 @@ mod tests {
     /// safely: the same contract hole as the param case, one rung up. The by-name box interception in
     /// `rewrite_value_name` fires on ANY value-use of that name — INCLUDING the FUNCTION's value-use —
     /// rewriting it to `$box_get($boxh…)`, which is malformed Core `defunc` would otherwise return as
-    /// `Ok`, making `run_tm` diverge (HitCap) from the reference. `param_names` only collects `Lambda`
+    /// `Ok`, making `run_tm_fitted` diverge (HitCap) from the reference. `param_names` only collects `Lambda`
     /// params, NOT function binder names, so the clash set also unions in `func_names`. Must degrade to
     /// `Unsupported`, never `Ok` with a free/misbound `$boxh`.
     #[test]
@@ -1928,7 +1931,7 @@ mod tests {
         // Sanity: a meaningful program the reference evaluates to 6.
         assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Nat(6), "{src}");
         // MUST be Unsupported — not `Ok` (with a misbound `$boxh0` for the fn value-use), which would be
-        // a silent miscompile (`run_tm` then diverges to HitCap while the reference is 6).
+        // a silent miscompile (`run_tm_fitted` then diverges to HitCap while the reference is 6).
         assert!(
             matches!(defunc(&core), Err(LowerError::Unsupported { .. })),
             "a boxed mutable reused as a function name must be Unsupported (not Ok with a misbound $boxh): {src}"
@@ -2110,7 +2113,7 @@ mod tests {
         let expected = crate::run(src).unwrap();
         assert_eq!(expected, crate::value::Value::Nat(15), "the members' per-level arithmetic must differ");
         match crate::tm::run_rxm(&prog, crate::tm::DEFAULT_CAPS) {
-            crate::tm::RxmRun::Ran(o) => assert_eq!(crate::tm::decode_rxm(&o, &expected), Some(expected)),
+            crate::tm::RxmRun::Ran(o) => assert_eq!(crate::tm::decode_rxm_reason(&o, &expected).ok(), Some(expected)),
             other => panic!("did not run: {other:?}"),
         }
 

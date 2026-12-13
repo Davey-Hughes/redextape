@@ -45,7 +45,7 @@ use std::rc::Rc;
 use redextape_core::core::NodeId;
 use redextape_core::lambda::term::{Node, abs, app_tagged_for_rebuild, beta};
 use redextape_core::lambda::{self, Dir, LambdaTerm, MAX_REDUCTION_STEPS, Owner, Path};
-use redextape_core::sourcemap::SourceMap;
+use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::{self, EncodingKind};
 use redextape_core::{parser, trace};
 
@@ -135,7 +135,9 @@ fn lower_program(src: &str) -> Option<(LambdaTerm, SourceMap)> {
     let (program, _) = parser::parse(src);
     let program = program?;
     let enc = EncodingKind::Unary.at(tm::MIN_FIELD_WIDTH);
-    let (core, map) = SourceMap::build_from_program(&program, &*enc);
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &*enc);
+    let core = prepared.into_parts().0;
     let term = lambda::lower(&core).ok()?;
     Some((term, map))
 }

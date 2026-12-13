@@ -28,9 +28,10 @@ use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
     Binary, Encoding, MAX_FIELD_WIDTH, MIN_FIELD_WIDTH, Program, REG, TAPES, TM_DEFAULT_CAPS, TmRun, TmStatus, Unary,
-    WORK, decode_tape, lower_program, lower_tm_guarded, n_slots_of, run_tm_fitted, simulate_counts, simulate_final,
+    WORK, decode_tape_reason, lower_program, lower_tm_guarded, n_slots_of, run_tm_fitted, simulate_counts,
+    simulate_final,
 };
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 
 #[path = "common/allocator.rs"]
 mod allocator;
@@ -115,7 +116,7 @@ fn widths() -> Vec<usize> {
     w
 }
 
-/// The width `run_tm` settles on, and the value it produced, under `family` (`Unary::default()` or
+/// The width `run_tm_fitted` settles on, and the value it produced, under `family` (`Unary::default()` or
 /// `Binary::default()` — `run_tm_fitted` re-widens it as it searches).
 ///
 /// Decodes at the FITTED width (`family.at_width(w)`), not at `family`'s own (usually 64-cell) width.
@@ -129,8 +130,8 @@ fn fitted(src: &str, family: &dyn Encoding) -> (Option<usize>, String) {
     let (outcome, width) = run_tm_fitted(&core, family, TM_DEFAULT_CAPS);
     let dec_enc = family.at_width(width.unwrap_or(MAX_FIELD_WIDTH));
     let shown = match (&outcome, &expected) {
-        (TmRun::Ran { tapes }, Some(v)) => match decode_tape(tapes, v, dec_enc.as_ref()) {
-            Some(got) if got == *v => format_value(&got),
+        (TmRun::Ran { tapes }, Some(v)) => match decode_tape_reason(tapes, v, dec_enc.as_ref()).ok() {
+            Some(got) if got == *v => format_value_capped(&got, usize::MAX).unwrap(),
             other => format!("MISMATCH {other:?}"),
         },
         (TmRun::Overflow, _) => "overflow".to_string(),
@@ -162,8 +163,8 @@ fn measure(src: &str, family: &dyn Encoding) -> Measured {
             let steps = steps_at(src, enc.as_ref());
             let expected = run(src).ok();
             let value = match &expected {
-                Some(v) => match decode_tape(&tapes, v, enc.as_ref()) {
-                    Some(got) if got == *v => format_value(&got),
+                Some(v) => match decode_tape_reason(&tapes, v, enc.as_ref()).ok() {
+                    Some(got) if got == *v => format_value_capped(&got, usize::MAX).unwrap(),
                     other => format!("MISMATCH {other:?}"),
                 },
                 None => "no-reference".to_string(),

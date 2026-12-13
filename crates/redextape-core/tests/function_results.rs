@@ -16,13 +16,13 @@ use redextape_core::lambda::{
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, RxmOutcome, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm,
-    decode_rxm_ty, decode_rxm_ty_opaque, decode_tape, decode_tape_ty, decode_tape_ty_opaque, lower_program, run_rxm,
-    run_tm_fitted,
+    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, RxmOutcome, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm_reason,
+    decode_rxm_ty_opaque, decode_rxm_ty_reason, decode_tape_reason, decode_tape_ty, decode_tape_ty_opaque,
+    lower_program, run_rxm, run_tm_fitted,
 };
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
-use redextape_core::value::{Value, format_value};
+use redextape_core::value::{Value, format_value_capped};
 use std::rc::Rc;
 
 /// A function bare, named, bound, in a list and capturing a list, and what each result prints as.
@@ -47,8 +47,8 @@ fn compile(src: &str) -> (redextape_core::core::Core, Ty) {
 fn the_reference_reports_each_program_as_a_function() {
     for &(src, printed) in PROGRAMS {
         let rv = run(src).unwrap_or_else(|e| panic!("{src} did not run: {e:?}"));
-        assert_eq!(format_value(&rv), printed, "{src}");
-        assert_eq!(format_value(&rv.observable()), printed, "{src}, opaque");
+        assert_eq!(format_value_capped(&rv, usize::MAX).unwrap(), printed, "{src}");
+        assert_eq!(format_value_capped(&rv.observable(), usize::MAX).unwrap(), printed, "{src}, opaque");
     }
 }
 
@@ -73,9 +73,9 @@ fn rxm_decodes_a_function_as_the_opaque_function() {
         let (core, ty) = compile(src);
         let program = lower_program(&core).unwrap_or_else(|e| panic!("{src} did not lower: {e:?}"));
         let RxmRun::Ran(outcome) = run_rxm(&program, RXM_CAPS) else { panic!("{src} did not halt on rxm") };
-        assert_eq!(decode_rxm(&outcome, &rv), Some(rv.observable()), "witness decode of {src}");
+        assert_eq!(decode_rxm_reason(&outcome, &rv).ok(), Some(rv.observable()), "witness decode of {src}");
         assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(rv.observable()), "opaque type decode of {src}");
-        assert_eq!(decode_rxm_ty(&outcome, &ty), None, "the `_ty` decoder refuses {src}");
+        assert_eq!(decode_rxm_ty_reason(&outcome, &ty).ok(), None, "the `_ty` decoder refuses {src}");
     }
 }
 
@@ -90,7 +90,7 @@ fn both_tm_encodings_decode_a_function_as_the_opaque_function() {
             let TmRun::Ran { tapes } = tm else { panic!("{src} did not halt on the TM: {tm:?}") };
             let enc = enc.at_width(width.expect("both encodings report a width"));
             let enc = enc.as_ref();
-            assert_eq!(decode_tape(&tapes, &rv, enc), Some(rv.observable()), "witness decode of {src}");
+            assert_eq!(decode_tape_reason(&tapes, &rv, enc).ok(), Some(rv.observable()), "witness decode of {src}");
             assert_eq!(decode_tape_ty_opaque(&tapes, &ty, enc), Some(rv.observable()), "opaque type decode of {src}");
             assert_eq!(decode_tape_ty(&tapes, &ty, enc), None, "the `_ty` decoder refuses {src}");
         }
@@ -108,7 +108,7 @@ fn a_function_word_that_points_at_no_heap_cell_does_not_decode() {
     for result in [0, 2, u64::MAX] {
         let bad = RxmOutcome { result, heap: cell.clone() };
         assert_eq!(decode_rxm_ty_opaque(&bad, &ty), None, "result word {result}");
-        assert_eq!(decode_rxm(&bad, &Value::Function), None, "witness decode of result word {result}");
+        assert_eq!(decode_rxm_reason(&bad, &Value::Function).ok(), None, "witness decode of result word {result}");
     }
 }
 
@@ -140,7 +140,7 @@ fn a_bare_type_variable_does_not_decode() {
 fn a_box_witness_does_not_decode() {
     let boxed = Value::Box(Rc::new(std::cell::RefCell::new(Value::Nat(1))));
     let outcome = RxmOutcome { result: 1, heap: vec![(0, 0)] };
-    assert_eq!(decode_rxm(&outcome, &boxed), None);
+    assert_eq!(decode_rxm_reason(&outcome, &boxed).ok(), None);
     assert_eq!(decode(&term::abs("x", term::var(0)), &boxed), None);
 }
 

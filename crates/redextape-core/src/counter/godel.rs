@@ -109,8 +109,9 @@ pub fn fold(three: &[Instr]) -> Result<Folded, FoldError> {
 }
 
 /// `2^x · 3^y · 5^z` for `counters = [x, y, z]`, or `None` when it does not fit a `u64`.
+#[cfg(test)]
 #[must_use]
-pub fn encode(counters: [u64; 3]) -> Option<u64> {
+fn encode(counters: [u64; 3]) -> Option<u64> {
     PRIMES.iter().zip(counters).try_fold(1u64, |acc, (p, e)| acc.checked_mul(p.checked_pow(u32::try_from(e).ok()?)?))
 }
 

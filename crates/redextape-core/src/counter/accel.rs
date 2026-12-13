@@ -1,6 +1,6 @@
 //! Running a counter program, two ways.
 //!
-//! * **Literally** — [`run_literal`] executes `Inc`, `Dec` and `Stop` one at a time over `u64` counters.
+//! * **Literally** — [`run_literal_traced`] executes `Inc`, `Dec` and `Stop` one at a time over `u64` counters.
 //!   It is the counter machine itself, and it is only affordable for toys and small programs.
 //! * **Accelerated** — [`run_accelerated`] executes each move as arithmetic on the counters' values and
 //!   counts its literal steps by `program.rs`'s `move_steps` formula, kept in a deferred shape. **The count is
@@ -48,15 +48,16 @@ pub struct LiteralRun {
     pub steps: u64,
 }
 
-/// Run `instrs` literally from instruction `start`, for at most `max_steps` steps. Every `Inc` and every
-/// `Dec` is one step; `Stop` is not.
+/// `run_literal_traced` over bare instructions, with no trace.
+#[cfg(test)]
 #[must_use]
-pub fn run_literal(instrs: &[Instr], counters: Vec<u64>, start: usize, max_steps: u64) -> LiteralRun {
+pub(crate) fn run_literal(instrs: &[Instr], counters: Vec<u64>, start: usize, max_steps: u64) -> LiteralRun {
     literal(instrs, counters, start, max_steps, None)
 }
 
-/// [`run_literal`] over `e`, also pushing `(macro, steps so far)` onto `trace` at the start and each time
-/// the run leaves a macro for the one it enters — the literal side of the agreement trace.
+/// Run `e`'s instructions literally from instruction `start`, for at most `max_steps` steps. Every `Inc` and
+/// every `Dec` is one step; `Stop` is not. Also pushes `(macro, steps so far)` onto `trace` at the start and
+/// each time the run leaves a macro for the one it enters — the literal side of the agreement trace.
 #[must_use]
 pub fn run_literal_traced(
     e: &Expansion,
@@ -154,32 +155,6 @@ pub struct Run {
     pub largest_bits: u64,
 }
 
-/// Run `p` accelerated from its start, on `counters`.
-///
-/// # Errors
-///
-/// [`Program::check`]'s, [`ProgramError::CounterCount`] when `counters` does not hold `p.counters` values, or
-/// [`ProgramError::ScratchNotZero`] when the scratch counter is not zero.
-pub fn run_accelerated(p: &Program, counters: Vec<Nat>, caps: Caps) -> Result<Run, ProgramError> {
-    accelerate(p, counters, caps, None)
-}
-
-/// [`run_accelerated`], also pushing `(macro, literal steps so far)` onto `trace` on entry to every macro
-/// the run reaches — the accelerated side of the agreement trace. The tally is multiplied out at every
-/// entry, which a run without a trace never pays.
-///
-/// # Errors
-///
-/// As [`run_accelerated`].
-pub fn run_accelerated_traced(
-    p: &Program,
-    counters: Vec<Nat>,
-    caps: Caps,
-    trace: &mut Vec<(usize, Nat)>,
-) -> Result<Run, ProgramError> {
-    accelerate(p, counters, caps, Some(trace))
-}
-
 /// Run `p` accelerated from `counters`, run its expansion literally from the same counters for at most
 /// `max_literal_steps` steps, and require the two runs to agree: both stop, in the same macro, with the same
 /// literal step count, the same counters and the same `(macro, literal steps so far)` trace. On agreement,
@@ -203,7 +178,7 @@ pub fn check_literal_agreement(
     max_literal_steps: u64,
 ) -> Result<(Run, u64), String> {
     let mut fast = Vec::new();
-    let run = run_accelerated_traced(p, counters.to_vec(), caps, &mut fast)
+    let run = run_accelerated(p, counters.to_vec(), caps, Some(&mut fast))
         .map_err(|e| format!("the accelerated run was refused: {e:?}"))?;
     let End::Stopped { at } = run.end else {
         return Err(format!("the accelerated run ended with {:?}", run.end));
@@ -388,7 +363,16 @@ impl Buffers {
     }
 }
 
-fn accelerate(
+/// Run `p` accelerated from its start, on `counters`. With `Some(trace)`, also push `(macro, literal steps so
+/// far)` onto `trace` on entry to every macro the run reaches — the accelerated side of the agreement trace.
+/// The tally is multiplied out at every entry, which a run without a trace never pays: a trace holds one
+/// whole step count per macro executed, so a caller that does not read it passes `None`.
+///
+/// # Errors
+///
+/// [`Program::check`]'s, [`ProgramError::CounterCount`] when `counters` does not hold `p.counters` values, or
+/// [`ProgramError::ScratchNotZero`] when the scratch counter is not zero.
+pub fn run_accelerated(
     p: &Program,
     counters: Vec<Nat>,
     caps: Caps,
@@ -467,7 +451,7 @@ mod tests {
         fn accelerated_and_literal_runs_agree_at_every_macro_entry(c0 in 0u64..60, c1 in 0u64..200) {
             let p = branching();
             let mut fast = Vec::new();
-            let run = run_accelerated_traced(&p, vec![c0.into(), c1.into(), Nat::zero()], WIDE, &mut fast).unwrap();
+            let run = run_accelerated(&p, vec![c0.into(), c1.into(), Nat::zero()], WIDE, Some(&mut fast)).unwrap();
             let End::Stopped { at } = run.end else { panic!("did not stop: {:?}", run.end) };
 
             let e = expand(&p).unwrap();
@@ -520,8 +504,12 @@ mod tests {
     /// counter grows past it.
     #[test]
     fn each_cap_stops_the_run_that_reaches_it() {
-        let run =
-            run_accelerated(&branching(), vec![7u64.into(), 1u64.into(), Nat::zero()], Caps { macros: 1, bits: 64 });
+        let run = run_accelerated(
+            &branching(),
+            vec![7u64.into(), 1u64.into(), Nat::zero()],
+            Caps { macros: 1, bits: 64 },
+            None,
+        );
         assert_eq!(run.map(|r| (r.end, r.macros)), Ok((End::MacroCap, 1)));
 
         let growing = Program {
@@ -531,8 +519,12 @@ mod tests {
             start: 0,
             macros: vec![Macro::Move { push: 0, pop: 1, s: 999, exits: vec![0; 1000] }],
         };
-        let run =
-            run_accelerated(&growing, vec![1u64.into(), Nat::zero(), Nat::zero()], Caps { macros: 100, bits: 40 });
+        let run = run_accelerated(
+            &growing,
+            vec![1u64.into(), Nat::zero(), Nat::zero()],
+            Caps { macros: 100, bits: 40 },
+            None,
+        );
         let run = run.unwrap();
         assert_eq!(run.end, End::BitCap);
         assert!(run.largest_bits > 40, "{}", run.largest_bits);
@@ -547,7 +539,7 @@ mod tests {
         let p =
             Program { counters: 3, scratch: 2, base: 2, start: 0, macros: vec![mv(0, 1, 1, vec![1, 1]), Macro::Spin] };
         let mut fast = Vec::new();
-        let run = run_accelerated_traced(&p, vec![Nat::zero(), 5u64.into(), Nat::zero()], WIDE, &mut fast).unwrap();
+        let run = run_accelerated(&p, vec![Nat::zero(), 5u64.into(), Nat::zero()], WIDE, Some(&mut fast)).unwrap();
         assert_eq!(run.end, End::Spun { at: 1 });
         assert_eq!(run.macros, 1);
         assert_eq!(run.counters, vec![Nat::from(1u64), Nat::from(2u64), Nat::zero()]);
@@ -565,14 +557,14 @@ mod tests {
     /// otherwise is not its expansion's.
     #[test]
     fn a_nonzero_scratch_counter_is_refused() {
-        let got = run_accelerated(&branching(), vec![Nat::zero(), Nat::zero(), 1u64.into()], WIDE);
+        let got = run_accelerated(&branching(), vec![Nat::zero(), Nat::zero(), 1u64.into()], WIDE, None);
         assert_eq!(got, Err(ProgramError::ScratchNotZero));
     }
 
     /// A counter vector of the wrong length is refused rather than indexed past.
     #[test]
     fn a_counter_vector_of_the_wrong_length_is_refused() {
-        let got = run_accelerated(&branching(), vec![Nat::zero(); 2], WIDE);
+        let got = run_accelerated(&branching(), vec![Nat::zero(); 2], WIDE, None);
         assert_eq!(got, Err(ProgramError::CounterCount { expected: 3, got: 2 }));
     }
 }

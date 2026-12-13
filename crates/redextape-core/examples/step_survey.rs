@@ -69,7 +69,7 @@ mod allocator;
 
 /// Verbatim copy of `tests/three_way_oracle.rs::FIRST_ORDER_DEMOS`: the full first-order demo suite —
 /// arithmetic, monus, comparison, if, let/let-mut/assign/while/seq, calls & recursion, list construction
-/// & access, higher-order programs that `run_tm` defunctionalizes before lowering (a function passed as
+/// & access, higher-order programs that `run_tm_fitted` defunctionalizes before lowering (a function passed as
 /// a value, `map`/`fold`), MUTUALLY RECURSIVE / FORWARD-REFERENCING `fn`s (`Core::LetRecGroup`), and fns
 /// both CALLED BY NAME and USED AS A VALUE (forwarding through a shared `$applyN` dispatcher). Every
 /// one of them known (by that file's own passing test) to run `reference == λ == TM` to a value under
@@ -1569,7 +1569,7 @@ fn shares_of(t: Tally) -> Shares {
 
 /// THE RE-RANKING MEASUREMENT. Every share this survey reports is measured at the pinned field width
 /// 64. Step cost is affine in the width (`steps = a + b*W`) and the `b*W` term dominates at 64, so those
-/// shares are very nearly a ranking by `b` alone — by field-traversal cost. `run_tm` fits a narrower
+/// shares are very nearly a ranking by `b` alone — by field-traversal cost. `run_tm_fitted` fits a narrower
 /// width per program, where the fixed term weighs more. A bucket's share is width-independent only if
 /// every bucket has the same `b/a` ratio, which nothing guarantees.
 ///
@@ -1580,7 +1580,7 @@ fn print_width_reranking() {
     for line in wrap(
         "Every share above is measured at the pinned field width 64. Step cost is affine in the width \
          and the width-driven term is 91% to 97% of the total there, so those shares are close to a \
-         ranking by field-traversal cost alone. `run_tm` fits a narrower width per program. This \
+         ranking by field-traversal cost alone. `run_tm_fitted` fits a narrower width per program. This \
          re-attributes the identical corpus at each program's own fitted width and compares — the \
          question is whether the ORDER of the buckets the candidate passes target changes.",
         96,

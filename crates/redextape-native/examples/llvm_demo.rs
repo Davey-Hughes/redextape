@@ -11,8 +11,8 @@
 
 #[cfg(feature = "llvm")]
 fn main() {
-    use redextape_core::tm::{DEFAULT_CAPS, decode_rxm};
-    use redextape_core::{desugar::desugar, parser::parse, run, value::format_value};
+    use redextape_core::tm::{DEFAULT_CAPS, decode_rxm_reason};
+    use redextape_core::{desugar::desugar, parser::parse, run, value::format_value_capped};
     use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
 
     let src = "fn sum(n){ if n==0 {0} else { n + sum(n-1) } } sum(100)";
@@ -25,10 +25,10 @@ fn main() {
     println!(" checked against Cranelift and the reference interpreter.");
     println!("════════════════════════════════════════════════════════════════════\n");
     println!("program  : {src}");
-    println!("expected : {}\n", format_value(&expected));
+    println!("expected : {}\n", format_value_capped(&expected, usize::MAX).unwrap());
 
     let cranelift = match run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt: OptLevel::O3 }) {
-        NativeRun::Ran(o) => format_value(&decode_rxm(&o, &expected).unwrap()),
+        NativeRun::Ran(o) => format_value_capped(&decode_rxm_reason(&o, &expected).unwrap(), usize::MAX).unwrap(),
         other => format!("{other:?}"),
     };
     println!("cranelift -O3: {cranelift}");
@@ -42,7 +42,7 @@ fn main() {
         ("llvm -Oz", OptLevel::Oz),
     ] {
         let result = match run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt }) {
-            NativeRun::Ran(o) => format_value(&decode_rxm(&o, &expected).unwrap()),
+            NativeRun::Ran(o) => format_value_capped(&decode_rxm_reason(&o, &expected).unwrap(), usize::MAX).unwrap(),
             other => format!("{other:?}"),
         };
         println!("{label:<12} : {result}");

@@ -184,8 +184,8 @@ pub fn link_executable(_obj: &[u8], _out: &std::path::Path, _opts: &LinkOptions)
     Err(AotError::Unsupported("redextape-native built without the `cranelift` feature".into()))
 }
 
-/// The outcome of running a program natively. Decoding to a `Value` is separate (`decode_rxm`),
-/// mirroring `run_tm` + `decode_tape`.
+/// The outcome of running a program natively. Decoding to a `Value` is separate (`decode_rxm_reason`),
+/// mirroring `run_tm_fitted` + `decode_tape_reason`.
 #[derive(Clone, Debug)]
 pub enum NativeRun {
     Ran(RxmOutcome),
@@ -335,14 +335,14 @@ mod run_native_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
-    use redextape_core::tm::{DEFAULT_CAPS, decode_rxm};
+    use redextape_core::tm::{DEFAULT_CAPS, decode_rxm_reason};
     use redextape_core::{desugar::desugar, parser::parse, run, value::Value};
 
     fn native_value(src: &str) -> Value {
         let core = desugar(&parse(src).0.unwrap());
         let expected = run(src).unwrap();
         match run_native(&core, DEFAULT_CAPS) {
-            NativeRun::Ran(o) => decode_rxm(&o, &expected).expect("decode"),
+            NativeRun::Ran(o) => decode_rxm_reason(&o, &expected).expect("decode"),
             other => panic!("native did not run {src}: {other:?}"),
         }
     }

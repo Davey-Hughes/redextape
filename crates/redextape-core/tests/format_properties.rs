@@ -14,7 +14,7 @@ use proptest::prelude::*;
 use redextape_core::analysis::{TokenClass, classify_source};
 use redextape_core::printer::MAX_WIDTH;
 use redextape_core::span::Span;
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 use redextape_core::{format, format_with_width, run};
 use redextape_test_support::arb_expr_over;
 
@@ -104,7 +104,11 @@ fn formatting_does_not_change_what_a_program_computes() {
         let before = run(src);
         let after = run(&out);
         match (before, after) {
-            (Ok(a), Ok(b)) => assert_eq!(format_value(&a), format_value(&b), "value changed for {src:?}"),
+            (Ok(a), Ok(b)) => assert_eq!(
+                format_value_capped(&a, usize::MAX).unwrap(),
+                format_value_capped(&b, usize::MAX).unwrap(),
+                "value changed for {src:?}"
+            ),
             (Err(_), Err(_)) => {}
             (a, b) => panic!("outcome changed for {src:?}: {a:?} then {b:?}"),
         }
@@ -468,7 +472,10 @@ proptest! {
     fn value_survives_on_generated_programs(src in arb_program_with_trivia()) {
         let out = format(&src).expect("generated programs parse");
         match (run(&src), run(&out)) {
-            (Ok(a), Ok(b)) => prop_assert_eq!(format_value(&a), format_value(&b)),
+            (Ok(a), Ok(b)) => {
+                let (before, after) = (format_value_capped(&a, usize::MAX), format_value_capped(&b, usize::MAX));
+                prop_assert_eq!(before.unwrap(), after.unwrap());
+            }
             (Err(_), Err(_)) => {}
             _ => prop_assert!(false, "outcome changed"),
         }

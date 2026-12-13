@@ -5,7 +5,7 @@
 //! different bank layout and gadget set), not the same machine read two ways -- which is what makes
 //! this a real fourth leg rather than a restatement of the third. Runtime faults are the shared "no
 //! value" outcome (reference Runtime, λ HitCap, both TM legs HitCap). Higher-order programs (map/fold,
-//! a function-valued argument) are four-way too: `run_tm` defunctionalizes -- rewrites higher-order
+//! a function-valued argument) are four-way too: `run_tm_fitted` defunctionalizes -- rewrites higher-order
 //! Core into the first-order subset `lower_rxm` already handles -- before lowering, so they run on the
 //! TM like everything else, under either encoding. The dual case is the λ-refuses side
 //! (`LAMBDA_LIMITATION_DEMOS`/`assert_tm_only`): latent traps that λ v1 REJECTS (`LowerError`) while
@@ -20,7 +20,7 @@
 //!
 //! DECODE IS STRUCTURAL AT EVERY WIDTH, UNDER BOTH ENCODINGS. A `Binary` instantiated at any width reads
 //! a tape laid out at any other (`binary.rs`, "Reading a tape back"); `tm.rs`'s
-//! `a_tape_decodes_the_same_at_every_reader_width` pins exactly that. So `run_tm` paired with a default
+//! `a_tape_decodes_the_same_at_every_reader_width` pins exactly that. So `run_tm_fitted` paired with a default
 //! instance would work here too, and NOTHING below depends on the fitted width for correctness.
 //!
 //! The binary legs nonetheless run via `run_tm_fitted` and decode with `Binary::at(width)` as a
@@ -38,8 +38,8 @@ use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lamb
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, TM_DEFAULT_CAPS, TmCaps,
-    TmRun, Unary, decode_rxm_ty_file_reason, decode_tape, decode_tape_ty_opaque, lower_program, parse_rxm_full,
-    parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_tm, run_tm_described, run_tm_fitted, simulate_final,
+    TmRun, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque, lower_program, parse_rxm_full,
+    parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_tm_described, run_tm_fitted, simulate_final,
     value_of_run,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
@@ -65,8 +65,8 @@ fn assert_three_way(src: &str) {
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
-    // `run_tm_fitted`, not `run_tm`: reads the tape back at the width the fit settled on, a convention
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    // Decoded at the width `run_tm_fitted` settled on, a convention
     // rather than a requirement (see this file's module doc).
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     match (reference, lambda, tm, btm) {
@@ -76,13 +76,17 @@ fn assert_three_way(src: &str) {
             assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
             let uenc = Unary::default();
             assert_eq!(
-                decode_tape(&tapes, &rv, &uenc),
+                decode_tape_reason(&tapes, &rv, &uenc).ok(),
                 Some(want.clone()),
                 "reference vs unary-TM disagree for: {src}"
             );
             assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &uenc), Some(want.clone()), "unary-TM's type decode: {src}");
             let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-            assert_eq!(decode_tape(&btapes, &rv, &benc), Some(want.clone()), "reference vs binary-TM disagree: {src}");
+            assert_eq!(
+                decode_tape_reason(&btapes, &rv, &benc).ok(),
+                Some(want.clone()),
+                "reference vs binary-TM disagree: {src}"
+            );
             assert_eq!(decode_tape_ty_opaque(&btapes, &ty, &benc), Some(want), "binary-TM's type decode: {src}");
         }
         (r, l, t, b) => panic!(
@@ -100,8 +104,8 @@ fn assert_three_way_diverges(src: &str) {
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     let lambda = run_lambda(&core, 20_000);
-    let tm = run_tm(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 });
-    let btm = run_tm(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 });
+    let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
+    let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
     match (reference, lambda, tm, btm) {
         (Err(RunError::Runtime(_)), LambdaRun::HitCap, TmRun::HitCap, TmRun::HitCap) => {}
         (r, l, t, b) => panic!(
@@ -121,18 +125,18 @@ fn assert_tm_only(src: &str) {
         matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
         "λ should refuse the v1 latent trap: {src}"
     );
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     match (reference, tm, btm) {
         (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
             assert_eq!(
-                decode_tape(&tapes, &rv, &Unary::default()),
+                decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
                 "reference vs unary-TM disagree for: {src}"
             );
             let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
             assert_eq!(
-                decode_tape(&btapes, &rv, &benc),
+                decode_tape_reason(&btapes, &rv, &benc).ok(),
                 Some(rv.clone()),
                 "reference vs binary-TM disagree for: {src}"
             );
@@ -149,7 +153,7 @@ fn assert_tm_only(src: &str) {
 /// The unary half is not incidental — it is the control. Without it this test would pass just as well
 /// if binary were secretly falling back to unary, or if the ceiling had been raised for both.
 ///
-/// Uses `run_tm_fitted`, not `run_tm`, and decodes with `Binary::at(width)` at the width the fit
+/// Uses `run_tm_fitted` and decodes with `Binary::at(width)` at the width the fit
 /// settled on. Decode is structural at every width, so this is a convention, not a requirement (see
 /// the module doc).
 #[test]
@@ -158,14 +162,14 @@ fn binary_computes_what_unary_cannot_represent() {
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let core = desugar(&prog.unwrap());
     assert!(
-        matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::Overflow),
+        matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow),
         "unary must still report Overflow — otherwise this test proves nothing about binary"
     );
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     match btm {
         TmRun::Ran { tapes } => {
             let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-            assert_eq!(decode_tape(&tapes, &Value::Nat(0), &benc), Some(Value::Nat(10_000)));
+            assert_eq!(decode_tape_reason(&tapes, &Value::Nat(0), &benc).ok(), Some(Value::Nat(10_000)));
         }
         other => panic!("binary should compute 100 * 100: {other:?}"),
     }
@@ -182,16 +186,16 @@ fn a_binary_tape_does_not_decode_as_unary() {
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     let TmRun::Ran { tapes } = btm else { panic!("binary should run a list literal") };
     let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
-    assert_eq!(decode_tape(&tapes, &expected, &benc), Some(expected.clone()));
+    assert_eq!(decode_tape_reason(&tapes, &expected, &benc).ok(), Some(expected.clone()));
     assert_ne!(
-        decode_tape(&tapes, &expected, &Unary::default()),
+        decode_tape_reason(&tapes, &expected, &Unary::default()).ok(),
         Some(expected),
         "a binary tape read as unary must not produce the right answer"
     );
 }
 
 /// The full first-order demo suite — arithmetic, monus, comparison, if, let/let-mut/assign/while/seq,
-/// calls & recursion, list construction & access, higher-order programs that `run_tm` defunctionalizes
+/// calls & recursion, list construction & access, higher-order programs that `run_tm_fitted` defunctionalizes
 /// before lowering (a function passed as a value, `map`/`fold`), and MUTUALLY RECURSIVE /
 /// FORWARD-REFERENCING `fn`s (`Core::LetRecGroup`). Every value stays « MAX_FIELD_WIDTH (64) and every
 /// program runs to a value on ALL THREE backends. (The latent traps that λ v1 REJECTS live in
@@ -672,11 +676,11 @@ proptest! {
         prop_assume!(ds.is_empty()); // skip anything that does not parse
         let core = desugar(&prog.unwrap());
         let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
-        let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
+        let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
         match (reference, lambda, tm) {
             (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }) => {
                 prop_assert_eq!(decode(&nf, &rv), Some(rv.clone()));
-                prop_assert_eq!(decode_tape(&tapes, &rv, &Unary::default()), Some(rv));
+                prop_assert_eq!(decode_tape_reason(&tapes, &rv, &Unary::default()).ok(), Some(rv));
             }
             (r, l, t) => prop_assert!(false, "three-way mismatch for {}:\n ref={:?}\n λ={:?}\n tm={:?}", src, r, l, t),
         }
@@ -703,7 +707,7 @@ fn three_way_value(src: &str) -> Result<(), TestCaseError> {
     prop_assume!(ds.is_empty()); // skip anything that doesn't parse
     let core = desugar(&prog.unwrap());
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     // Decodes at the width `run_tm_fitted` settled on. Not required (both decoders are structural); see
     // this file's module doc.
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
@@ -711,13 +715,18 @@ fn three_way_value(src: &str) -> Result<(), TestCaseError> {
         (Ok(rv), LambdaRun::Reduced(nf), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
             prop_assert_eq!(decode(&nf, &rv), Some(rv.clone()), "reference vs λ disagree: {}", src);
             prop_assert_eq!(
-                decode_tape(&tapes, &rv, &Unary::default()),
+                decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
                 "reference vs unary-TM disagree: {}",
                 src
             );
             let benc = Binary::at(bwidth.unwrap_or(64));
-            prop_assert_eq!(decode_tape(&btapes, &rv, &benc), Some(rv), "reference vs binary-TM disagree: {}", src);
+            prop_assert_eq!(
+                decode_tape_reason(&btapes, &rv, &benc).ok(),
+                Some(rv),
+                "reference vs binary-TM disagree: {}",
+                src
+            );
             Ok(())
         }
         (r, l, t, b) => {
@@ -748,18 +757,23 @@ fn two_way_tm_only(src: &str) -> Result<(), TestCaseError> {
         "λ must refuse mut-in-closure: {}",
         src
     );
-    let tm = run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS);
+    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
     match (reference, tm, btm) {
         (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
             prop_assert_eq!(
-                decode_tape(&tapes, &rv, &Unary::default()),
+                decode_tape_reason(&tapes, &rv, &Unary::default()).ok(),
                 Some(rv.clone()),
                 "reference vs unary-TM disagree: {}",
                 src
             );
             let benc = Binary::at(bwidth.unwrap_or(64));
-            prop_assert_eq!(decode_tape(&btapes, &rv, &benc), Some(rv), "reference vs binary-TM disagree: {}", src);
+            prop_assert_eq!(
+                decode_tape_reason(&btapes, &rv, &benc).ok(),
+                Some(rv),
+                "reference vs binary-TM disagree: {}",
+                src
+            );
             Ok(())
         }
         (r, t, b) => {
@@ -829,7 +843,7 @@ fn arb_mutable_capture_is_non_vacuous() {
             "must be λ-rejected: {src}"
         );
         assert!(
-            matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::Ran { .. }),
+            matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Ran { .. }),
             "must run on TM (boxed): {src}"
         );
         assert!(run(src).is_ok(), "reference must run: {src}");
@@ -994,7 +1008,7 @@ fn broadened_generators_are_non_vacuous() {
 /// Run `src` on the TM under ONE encoding and decode against its reference value; `None` if the
 /// reference faults, the program doesn't lower/halt, or decode fails.
 ///
-/// `run_tm_fitted` rather than `run_tm`: the fitted width is a convention, not a requirement (see this
+/// Decoded at `run_tm_fitted`'s width: the fitted width is a convention, not a requirement (see this
 /// file's module doc), and both legs still go through the same path rather than branching on encoding,
 /// which is why it reads the same for `Unary` too.
 fn tm_val_with(src: &str, enc: &dyn Encoding) -> Option<Value> {
@@ -1006,7 +1020,7 @@ fn tm_val_with(src: &str, enc: &dyn Encoding) -> Option<Value> {
     let core = desugar(&prog.unwrap());
     let (run_out, width) = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS);
     match run_out {
-        TmRun::Ran { tapes } => decode_tape(&tapes, &expected, &*enc.at_width(width?)),
+        TmRun::Ran { tapes } => decode_tape_reason(&tapes, &expected, &*enc.at_width(width?)).ok(),
         _ => None,
     }
 }
@@ -1183,7 +1197,7 @@ proptest! {
         prop_assume!(ds.is_empty());
         let core = desugar(&prog.unwrap());
         let lambda = run_lambda(&core, 20_000);
-        let tm = run_tm(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 });
+        let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
         match (reference, lambda, tm) {
             (Err(RunError::Runtime(_)), LambdaRun::HitCap, TmRun::HitCap) => {}
             (r, l, t) => prop_assert!(false, "expected all three to diverge on {}:\n ref={:?}\n λ={:?}\n tm={:?}", src, r, l, t),

@@ -1039,8 +1039,8 @@ mod tests {
             else {
                 panic!("{src}: the emitted file halts")
             };
-            let got = redextape_core::tm::decode_rxm_ty(&outcome, &header.result).expect("decodes");
-            assert_eq!(redextape_core::value::format_value(&got), value, "{src}");
+            let got = redextape_core::tm::decode_rxm_ty_reason(&outcome, &header.result).expect("decodes");
+            assert_eq!(redextape_core::value::format_value_capped(&got, usize::MAX).unwrap(), value, "{src}");
         }
     }
 

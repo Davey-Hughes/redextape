@@ -7,7 +7,7 @@
 // `#[cfg(test)]` modules, not the free helpers below, so the exemption is stated per target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
-use redextape_core::tm::{TM_DEFAULT_CAPS, TmStatus, parse_tm, print_tm, simulate};
+use redextape_core::tm::{TM_DEFAULT_CAPS, TmDocument, TmStatus, parse_tm_full, print_tm_mapped, simulate_final};
 
 const INCREMENT: &str = "\
 ; unary incrementer: append one mark
@@ -22,27 +22,27 @@ state halt: accept
 
 #[test]
 fn author_simulate_and_round_trip_a_machine() {
-    let (machine, ds) = parse_tm(INCREMENT);
+    let TmDocument { machine, diagnostics: ds, .. } = parse_tm_full(INCREMENT);
     assert!(ds.is_empty(), "diagnostics: {ds:?}");
     let machine = machine.expect("a machine");
 
     // Simulate: 3 marks -> 4 marks.
-    let (tapes, status) = simulate(&machine, &[vec!['1', '1', '1']], TM_DEFAULT_CAPS);
+    let (tapes, _, status, _) = simulate_final(&machine, &[vec!['1', '1', '1']], TM_DEFAULT_CAPS);
     assert_eq!(status, TmStatus::Halted);
     assert_eq!(tapes[0].snapshot().0, vec!['1', '1', '1', '1']);
 
     // Round-trip: print(parse(s)) is idempotent, and re-parsing yields the same machine.
-    let printed = print_tm(&machine);
-    let (reparsed, ds2) = parse_tm(&printed);
+    let printed = print_tm_mapped(&machine).0;
+    let TmDocument { machine: reparsed, diagnostics: ds2, .. } = parse_tm_full(&printed);
     assert!(ds2.is_empty(), "diagnostics: {ds2:?}");
     assert_eq!(reparsed.as_ref(), Some(&machine));
-    assert_eq!(print_tm(&reparsed.unwrap()), printed);
+    assert_eq!(print_tm_mapped(&reparsed.unwrap()).0, printed);
 }
 
 #[test]
 fn malformed_tm_text_yields_diagnostics_not_a_panic() {
     for src in ["", "tapes 0\n", "state s:\n  [*] -> write [*], move [S], goto ghost\n", "junk line"] {
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none() || ds.is_empty()); // either a clean parse or diagnostics — never a panic
     }
 }

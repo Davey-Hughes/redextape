@@ -50,9 +50,9 @@ pub struct SourceMap {
     /// printed text has to work in. See the module doc for why it is recorded rather than derived.
     pub tm_name_to_node: BTreeMap<String, NodeId>,
     /// `NodeId` -> the source text that produced it. Empty unless the map was built by
-    /// `build_from_program` or `build_prepared`; see the first for why neither offers a setter — though
-    /// the field is `pub`, like every other field, so `map.node_to_source = other_spans` compiles and
-    /// reintroduces the same mismatch a setter would.
+    /// `build_prepared`; see it for why it offers no setter — though the field is `pub`, like every
+    /// other field, so `map.node_to_source = other_spans` compiles and reintroduces the same mismatch
+    /// a setter would.
     pub node_to_source: BTreeMap<NodeId, Span>,
     /// The `prog.code` index each state was built for, keyed by the state's printed NAME as
     /// `tm_name_to_node` is. A state with no instruction behind it — the shared return handler, the halt
@@ -95,8 +95,10 @@ impl SourceMap {
         build_over(core, rxm_half(core).as_ref(), enc)
     }
 
-    /// Every backend half — λ, rxm and TM — AND the source leg, from the one desugar that produced the
-    /// `Core`.
+    /// Every backend half — λ, rxm and TM — AND the source leg, from a `Prepared` the caller keeps, so the
+    /// map and the backends the caller runs from `p` share one desugar and one lowering. A caller holding a
+    /// `Program` makes the `Prepared` with `Prepared::new` and takes its `Core` back with
+    /// `Prepared::into_parts`.
     ///
     /// THE CONSTRUCTORS OFFER NO `with_source` SETTER, AND THAT IS THE DESIGN. A setter would let a
     /// caller attach one program's spans to a map built from another program's `Core`; the ids would
@@ -110,29 +112,11 @@ impl SourceMap {
     ///
     /// `build` remains for callers holding no `Program` (tests, examples, the oracle) and leaves
     /// `node_to_source` empty, staying total the way it already is over a λ backend that declines.
-    pub fn build_from_program(program: &Program, enc: &dyn Encoding) -> (Core, SourceMap) {
-        let prepared = Prepared::new(program);
-        let map = SourceMap::build_prepared(&prepared, enc);
-        (prepared.into_parts().0, map)
-    }
-
-    /// `build_from_program` over a `Prepared` the caller keeps, so the map and the backends the caller
-    /// runs from `p` share one desugar and one lowering. The source leg is `p`'s own, for the reason
-    /// `build_from_program` gives.
     #[must_use]
     pub fn build_prepared(p: &Prepared, enc: &dyn Encoding) -> SourceMap {
         let mut map = build_over(&p.core, p.lowered.as_ref().ok(), enc);
         map.node_to_source = p.spans.iter().copied().collect();
         map
-    }
-
-    #[must_use]
-    pub fn lambda_path(&self, id: NodeId) -> Option<&Path> {
-        self.node_to_lambda.get(&id)
-    }
-
-    pub fn tm_block(&self, id: NodeId) -> Option<&[StateId]> {
-        self.node_to_tm.get(&id).map(Vec::as_slice)
     }
 
     /// The Core node that produced the state printed as `name`. `None` for machine scaffolding, for
@@ -161,12 +145,6 @@ impl SourceMap {
     #[must_use]
     pub fn rxm_owner(&self, i: usize) -> Option<NodeId> {
         self.rxm_owner.get(i).copied().flatten()
-    }
-
-    /// The instructions a Core node's lowering emitted, ascending. `None` for a node that emitted none.
-    #[must_use]
-    pub fn rxm_block(&self, id: NodeId) -> Option<&[usize]> {
-        self.node_to_rxm.get(&id).map(Vec::as_slice)
     }
 
     /// The source text a Core node came from. `None` for a map built by `build`, which has no `Program`.
@@ -349,7 +327,9 @@ mod tests {
     fn map_of(src: &str) -> (Core, SourceMap) {
         let (p, ds) = parse(src);
         assert!(ds.is_empty(), "parse errors in {src:?}: {ds:?}");
-        SourceMap::build_from_program(&p.unwrap(), &Unary::default())
+        let prepared = Prepared::new(&p.unwrap());
+        let map = SourceMap::build_prepared(&prepared, &Unary::default());
+        (prepared.into_parts().0, map)
     }
 
     /// First-order: every instruction has an owner.
@@ -418,8 +398,9 @@ mod tests {
         }
     }
 
-    /// `node_to_rxm` holds exactly `rxm_owner`'s claims, inverted, each block ascending — and `rxm_block`
-    /// and `rxm_owner` read them back. On `MAP` some instructions have no owner, and they are in no block.
+    /// `node_to_rxm` holds exactly `rxm_owner`'s claims, inverted, each block ascending — and the
+    /// `rxm_owner` method maps each block's instructions back to its node. On `MAP` some instructions
+    /// have no owner, and they are in no block.
     #[test]
     fn node_to_rxm_inverts_rxm_owner() {
         for src in [FACT, MAP] {
@@ -432,7 +413,6 @@ mod tests {
             assert_eq!(inverted.iter().copied().collect::<BTreeSet<_>>(), forward, "{src}");
             for (node, block) in &map.node_to_rxm {
                 assert!(block.is_sorted(), "{src}: {node}'s block is not ascending");
-                assert_eq!(map.rxm_block(*node), Some(&block[..]), "{src}");
                 assert!(block.iter().all(|i| map.rxm_owner(*i) == Some(*node)), "{src}");
             }
         }

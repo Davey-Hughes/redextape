@@ -62,8 +62,8 @@ pub enum Stmt {
     Expr(Expr),
     /// A statement the parser could not read, spanning the source it skipped past.
     ///
-    /// Produced by `parser::parse_recovering` and `parser::parse_for_nav`, the two entry points
-    /// that answer a partial tree. `parse_full` answers `None` for any input that produced one, so
+    /// Produced by `parser::parse_for_nav` and the test-only `parser::parse_recovering`, the two entry
+    /// points that answer a partial tree. `parse_full` answers `None` for any input that produced one, so
     /// no consumer reached through `parse`/`parse_full`/`format` can meet it — which is why every
     /// arm answering it below is written as an answer and not an assertion.
     Error {

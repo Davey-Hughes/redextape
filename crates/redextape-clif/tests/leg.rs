@@ -18,7 +18,7 @@ use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, LowerError, Program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 use redextape_native::Listing;
 use redextape_native::measure::CORPUS;
 use redextape_wire::{Decoded, RunStatus};
@@ -221,7 +221,7 @@ const FUNCTION_RESULT_DEMOS: &[&str] = &[
 #[test]
 fn a_function_result_reads_as_the_reference_prints_it() {
     for src in FUNCTION_RESULT_DEMOS {
-        let want = Decoded::Value { text: format_value(&run(src).unwrap()) };
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), usize::MAX).unwrap() };
         let ty = result_type(&parse(src).0.unwrap()).unwrap();
         for listing in LISTINGS {
             let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);

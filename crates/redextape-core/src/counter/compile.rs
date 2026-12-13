@@ -395,7 +395,7 @@ mod tests {
         let inits = vec![vec!['1']];
         let c = compile(&m, &inits).unwrap();
         assert_eq!(c.program.macros[c.program.start], Macro::Spin);
-        let run = run_accelerated(&c.program, c.counters, WIDE).unwrap();
+        let run = run_accelerated(&c.program, c.counters, WIDE, None).unwrap();
         assert!(matches!(run.end, End::Spun { .. }), "{:?}", run.end);
         assert_eq!(simulate_final(&m, &inits, TM).2, Status::HitCap);
     }

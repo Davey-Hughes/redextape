@@ -76,8 +76,8 @@ use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, run_lambda};
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary, decode_rxm,
-    decode_rxm_ty_opaque, decode_tape, lower_program, run_rxm, run_tm, run_tm_fitted,
+    Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary,
+    decode_rxm_reason, decode_rxm_ty_opaque, decode_tape_reason, lower_program, run_rxm, run_tm_fitted,
 };
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
@@ -146,7 +146,7 @@ fn encoding_named(name: &str) -> EncodingKind {
 /// binary arm as load-bearing for correctness — it is convention, not requirement.
 fn tm_leg(core: &Core, kind: EncodingKind) -> (TmRun, Box<dyn Encoding>) {
     match kind {
-        EncodingKind::Unary => (run_tm(core, &Unary::default(), TM_DEFAULT_CAPS), Box::new(Unary::default())),
+        EncodingKind::Unary => (run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0, Box::new(Unary::default())),
         EncodingKind::Binary => {
             let (run, width) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
             // `width` is `None` in two cases: an unbounded encoding (not `Binary` — its
@@ -180,12 +180,16 @@ fn assert_four_way(src: &str, kind: EncodingKind) {
             let want = reference.observable();
             assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
             assert_eq!(
-                decode_tape(&tapes, &reference, &*tm_enc),
+                decode_tape_reason(&tapes, &reference, &*tm_enc).ok(),
                 Some(want.clone()),
                 "reference vs {}-TM disagree for: {src}",
                 kind.name()
             );
-            assert_eq!(decode_rxm(&outcome, &reference), Some(want.clone()), "reference vs native disagree for: {src}");
+            assert_eq!(
+                decode_rxm_reason(&outcome, &reference).ok(),
+                Some(want.clone()),
+                "reference vs native disagree for: {src}"
+            );
             assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want), "native's type decode for: {src}");
         }
         (l, t, n) => panic!(
@@ -215,14 +219,14 @@ fn assert_native_matches_rxm(src: &str) {
     let native = run_native(&core, DEFAULT_CAPS);
     match (rxm, native) {
         (RxmRun::Ran(rxm_outcome), NativeRun::Ran(native_outcome)) => {
-            let rxm_val = decode_rxm(&rxm_outcome, &reference);
+            let rxm_val = decode_rxm_reason(&rxm_outcome, &reference).ok();
             assert_eq!(rxm_val, Some(reference.observable()), "rxm-interp vs reference disagree for: {src}");
             assert_eq!(decode_rxm_ty_opaque(&rxm_outcome, &ty), rxm_val, "rxm-interp's type decode for: {src}");
             assert_eq!(
                 native_outcome,
                 rxm_outcome,
                 "native vs rxm-interp result word or heap differ for: {src}; native decodes to {:?}",
-                decode_rxm(&native_outcome, &reference)
+                decode_rxm_reason(&native_outcome, &reference).ok()
             );
         }
         (a, n) => panic!("native vs rxm-interp mismatch for {src}:\n  rxm={a:?}\n  native={n:?}"),
@@ -240,7 +244,7 @@ fn assert_native_matches_reference(src: &str) {
     match run_native(&core, DEFAULT_CAPS) {
         NativeRun::Ran(outcome) => {
             assert_eq!(
-                decode_rxm(&outcome, &reference),
+                decode_rxm_reason(&outcome, &reference).ok(),
                 Some(reference.clone()),
                 "native vs reference disagree for: {src}"
             );
@@ -369,7 +373,7 @@ fn the_tm_reports_its_ceiling_on_the_same_demos() {
     for src in BEYOND_FIELD_WIDTH_DEMOS {
         let core = core_of(src);
         assert!(
-            matches!(run_tm(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::Overflow),
+            matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow),
             "the TM must REPORT that it cannot represent this, not miscompile it: {src}"
         );
     }
@@ -392,7 +396,7 @@ fn binary_runs_the_demos_unary_cannot_represent() {
         let (tm, enc) = tm_leg(&core, EncodingKind::Binary);
         match tm {
             TmRun::Ran { tapes } => assert_eq!(
-                decode_tape(&tapes, &reference, &*enc),
+                decode_tape_reason(&tapes, &reference, &*enc).ok(),
                 Some(reference.clone()),
                 "binary-TM vs reference disagree for: {src}"
             ),
@@ -414,7 +418,7 @@ fn past_the_u64_ceiling_the_backends_diverge_by_design() {
         let core = core_of(src);
         match run_native(&core, DEFAULT_CAPS) {
             NativeRun::Ran(outcome) => assert_eq!(
-                decode_rxm(&outcome, &reference),
+                decode_rxm_reason(&outcome, &reference).ok(),
                 Some(reference.clone()),
                 "native must saturate exactly as the reference does: {src}"
             ),
@@ -471,11 +475,13 @@ proptest! {
         let native = run_native(&core, DEFAULT_CAPS);
         match (reference, native) {
             (Ok(rv), NativeRun::Ran(outcome)) => {
-                prop_assert_eq!(decode_rxm(&outcome, &rv), Some(rv.clone()), "native vs reference disagree: {}", src);
+                let native_value = decode_rxm_reason(&outcome, &rv).ok();
+                prop_assert_eq!(native_value, Some(rv.clone()), "native vs reference disagree: {}", src);
                 let lowered = lower_program(&core).expect("first-order arithmetic/if must lower to rxm");
                 match run_rxm(&lowered, DEFAULT_CAPS) {
                     RxmRun::Ran(rxm_outcome) => {
-                        prop_assert_eq!(decode_rxm(&rxm_outcome, &rv), Some(rv), "native vs rxm-interp disagree: {}", src);
+                        let rxm_value = decode_rxm_reason(&rxm_outcome, &rv).ok();
+                        prop_assert_eq!(rxm_value, Some(rv), "native vs rxm-interp disagree: {}", src);
                     }
                     other => prop_assert!(false, "rxm-interp did not run {}: {:?}", src, other),
                 }
@@ -555,7 +561,7 @@ proptest! {
         let (btm, benc) = tm_leg(&core, EncodingKind::Binary);
         match btm {
             TmRun::Ran { tapes } => prop_assert_eq!(
-                decode_tape(&tapes, &rv, &*benc),
+                decode_tape_reason(&tapes, &rv, &*benc).ok(),
                 Some(rv.clone()),
                 "binary-TM vs reference disagree: {}",
                 src
@@ -567,7 +573,7 @@ proptest! {
         let (utm, uenc) = tm_leg(&core, EncodingKind::Unary);
         if let TmRun::Ran { tapes } = utm {
             prop_assert_eq!(
-                decode_tape(&tapes, &rv, &*uenc),
+                decode_tape_reason(&tapes, &rv, &*uenc).ok(),
                 Some(rv.clone()),
                 "unary-TM RAN and produced the WRONG answer: {}",
                 src

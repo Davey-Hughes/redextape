@@ -9,7 +9,7 @@
 //! AOT pipeline: emit -> link -> run -> decode/print/exit.
 //!
 //! Exit-code taxonomy the linked binary uses (`redextape-native-rt`'s `rt_run`), asserted here:
-//!   0 = value (printed to stdout as `format_value(result)`), 2 = fault, 3 = cap hit.
+//!   0 = value (printed to stdout as `format_value_capped(result, MAX_PRINT_NODES)`), 2 = fault, 3 = cap hit.
 //!
 //! Gated on `cc` being present on `$PATH` (the linker driver's own requirement); prints a SKIP notice
 //! rather than silently passing when it is absent, since `emit_object` alone is already covered by
@@ -17,7 +17,7 @@
 
 use redextape_core::tm::{DEFAULT_CAPS, lower_program};
 use redextape_core::typeck::result_type;
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 use redextape_core::{desugar::desugar, parser::parse, run};
 use redextape_native::{LinkOptions, OptLevel, emit_object, link_executable};
 
@@ -73,7 +73,7 @@ fn aot_binary_matches_reference() {
         ("function_list", "[|x| x]"),
     ];
     for (name, src) in value_cases {
-        let expected = format_value(&run(src).unwrap());
+        let expected = format_value_capped(&run(src).unwrap(), usize::MAX).unwrap();
         let (stdout, code) = run_binary(src, name);
         assert_eq!(stdout, expected, "stdout mismatch for {name} ({src})");
         assert_eq!(code, 0, "exit code for a value should be 0 ({name})");

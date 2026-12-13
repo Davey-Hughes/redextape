@@ -11,8 +11,8 @@ use redextape_core::desugar::desugar;
 use redextape_core::lambda::Status;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    BLANK, Encoding, Machine, Move, REG, Rule, State, Symbol, TAPES, TM_DEFAULT_CAPS, TmCaps, TmStatus, Unary, WORK,
-    lower_program, lower_tm, n_slots_of, parse_tm, simulate_trace,
+    BLANK, Encoding, Machine, Move, REG, Rule, State, Symbol, TAPES, TM_DEFAULT_CAPS, TmCaps, TmDocument, TmStatus,
+    Unary, WORK, lower_program, lower_tm, n_slots_of, parse_tm_full, simulate_trace,
 };
 use redextape_core::trace::{LambdaCursor, StepEvent, TmCursor};
 
@@ -176,7 +176,7 @@ fn each_delta_names_the_first_rule_that_matched_at_that_step() {
 #[test]
 fn a_machine_with_a_non_default_tape_count_traces_end_to_end() {
     let src = "tapes 2\nstart s0\n\nstate halt: accept\nstate s0:\n  [a *] -> write [b *], move [R S], goto halt\n";
-    let (m, ds) = parse_tm(src);
+    let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
     assert!(ds.is_empty(), "TM text did not parse: {ds:?}");
     let m = m.expect("machine parses");
     assert_eq!(m.tapes, 2, "the fixture must not have five tapes, or it guards nothing");
@@ -252,7 +252,7 @@ fn the_cursor_hits_each_cap_exactly_where_the_simulator_does() {
 }
 
 /// `run` guards an absurd declared tape count *before* allocating a `Tape` per tape. The cursor must
-/// do the same, or `TmCursor::new` OOMs on a machine `simulate` merely caps.
+/// do the same, or `TmCursor::new` OOMs on a machine `simulate_final` merely caps.
 #[test]
 fn an_absurd_tape_count_hits_the_cap_without_allocating() {
     let m = Machine {

@@ -61,18 +61,12 @@ pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usi
     runs
 }
 
-/// Decode the machine's final `tapes` to a `Value`, guided by `expected`'s SHAPE (never its contents).
-/// The result word is REG slot 0 (`Rr`): a Nat/Bool value, or a list or function pointer into the HEAP.
-///
-/// `decode_tape_reason`'s `.ok()`, for the callers that only need to know THAT it failed.
-#[must_use]
-pub fn decode_tape(tapes: &[Tape], expected: &Value, enc: &dyn Encoding) -> Option<Value> {
-    decode_tape_reason(tapes, expected, enc).ok()
-}
-
-/// `decode_tape`, keeping WHY a failed decode failed. `read_result` failing — a missing REG/HEAP tape,
-/// or a REG field this `enc` cannot parse as a Nat — is `DecodeFailure::Mismatch`, exactly as in
-/// `decode_tape_ty_reason`: a claim about the DATA, never about the budget, which is not allocated yet.
+/// Decode the machine's final `tapes` to a `Value`, guided by `expected`'s SHAPE (never its contents),
+/// keeping WHY a failed decode failed. The result word is REG slot 0 (`Rr`): a Nat/Bool value, or a list or
+/// function pointer into the HEAP. `read_result` failing — a missing REG/HEAP tape, or a REG field this `enc`
+/// cannot parse as a Nat — is `DecodeFailure::Mismatch`, exactly as in `decode_tape_ty_reason`: a claim about
+/// the DATA, never about the budget, which is not allocated yet. A caller that only needs to know THAT it
+/// failed takes `.ok()`.
 ///
 /// # Errors
 ///
@@ -86,14 +80,14 @@ pub fn decode_tape_reason(tapes: &[Tape], expected: &Value, enc: &dyn Encoding) 
 /// Decode the final `tapes` against a TYPE rather than a `Value` shape witness — what a reader holding
 /// only a `.tm` file has, since a file records its `result` type but has no reference run.
 ///
-/// A SIBLING of `decode_tape`, not a replacement for it (spec D6). They share the tape read above and nothing else,
-/// because they disagree on purpose on a nil result under a `Cons` witness, on `Unit`, and on a function, which
-/// `decode_tape` reads and this one refuses (`decode_tape_ty_opaque` reads one too). `decode_tape`'s nil strictness
-/// is what makes the oracle catch a machine that returned a SHORTER list, so it cannot be expressed over this one —
-/// and the reverse needs a `Value -> Ty` function that is partial, since `Value::Nil` carries no element type.
-/// `rxm.rs` keeps `decode_rxm` and `decode_rxm_ty` side by side for the same reason.
+/// A SIBLING of `decode_tape_reason`, not a replacement for it (spec D6). They share the tape read above and nothing
+/// else, because they disagree on purpose on a nil result under a `Cons` witness, on `Unit`, and on a function, which
+/// `decode_tape_reason` reads and this one refuses (`decode_tape_ty_opaque` reads one too). `decode_tape_reason`'s nil
+/// strictness is what makes the oracle catch a machine that returned a SHORTER list, so it cannot be expressed over
+/// this one — and the reverse needs a `Value -> Ty` function that is partial, since `Value::Nil` carries no element
+/// type. `rxm.rs` keeps `decode_rxm_reason` and `decode_rxm_ty_reason` side by side for the same reason.
 ///
-/// Seeds a fresh `MAX_DECODE_NODES` budget for this call, same as `decode_rxm_ty` — `tapes` and `ty`
+/// Seeds a fresh `MAX_DECODE_NODES` budget for this call, same as `decode_rxm_ty_reason` — `tapes` and `ty`
 /// both come from a `.tm` FILE here, so both the heap's acyclicity (the spine loop's job) and its
 /// decoded SIZE under nested types (the budget's job) are file-supplied and unchecked before this call.
 ///
@@ -153,7 +147,7 @@ mod tests {
     use crate::tm::encoding::Unary;
     use crate::tm::lower_tm::{SlotMap, lower_tm};
     use crate::tm::rxm::{Instr, Program, Reg};
-    use crate::tm::sim::{DEFAULT_CAPS as CAPS, simulate};
+    use crate::tm::sim::{DEFAULT_CAPS as CAPS, simulate_final};
 
     /// Build [1, 2] on the TM: nil; cons(2, nil)->p1; cons(1, p1)->rr.
     fn list_one_two() -> Program {
@@ -176,7 +170,7 @@ mod tests {
         let sm = SlotMap::of(prog);
         let mut init = vec![Vec::new(); TAPES];
         init[REG] = enc.init_reg(sm.n_slots());
-        simulate(&m, &init, CAPS).0
+        simulate_final(&m, &init, CAPS).0
     }
 
     #[test]
@@ -192,7 +186,7 @@ mod tests {
             labels: vec![],
         };
         let tapes = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&tapes, &Value::Nat(0), &Unary::default()), Some(Value::Nat(5)));
+        assert_eq!(decode_tape_reason(&tapes, &Value::Nat(0), &Unary::default()).ok(), Some(Value::Nat(5)));
     }
 
     #[test]
@@ -208,17 +202,17 @@ mod tests {
             labels: vec![],
         };
         let tapes = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&tapes, &Value::Bool(false), &Unary::default()), Some(Value::Bool(true)));
+        assert_eq!(decode_tape_reason(&tapes, &Value::Bool(false), &Unary::default()).ok(), Some(Value::Bool(true)));
         // Same tape, a Nat witness: still decodes (to Nat(1)) — but as a DIFFERENT value, which is how
         // decode catches a machine that computed the wrong thing under a given type.
-        assert_eq!(decode_tape(&tapes, &Value::Nat(9), &Unary::default()), Some(Value::Nat(1)));
+        assert_eq!(decode_tape_reason(&tapes, &Value::Nat(9), &Unary::default()).ok(), Some(Value::Nat(1)));
     }
 
     #[test]
     fn non_first_class_shapes_decode_to_none() {
         let prog = Program { code: vec![Instr::Halt], labels: vec![] };
         let tapes = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&tapes, &Value::Unit, &Unary::default()), None);
+        assert_eq!(decode_tape_reason(&tapes, &Value::Unit, &Unary::default()).ok(), None);
     }
 
     #[test]
@@ -227,7 +221,7 @@ mod tests {
         let prog = list_one_two();
         let tapes = run_to_tapes(&prog);
         assert_eq!(
-            decode_tape(&tapes, &Value::list_of_nats(&[1, 2]), &Unary::default()),
+            decode_tape_reason(&tapes, &Value::list_of_nats(&[1, 2]), &Unary::default()).ok(),
             Some(Value::list_of_nats(&[1, 2]))
         );
     }
@@ -236,15 +230,15 @@ mod tests {
     fn decodes_nil_result() {
         let prog = Program { code: vec![Instr::Nil(Reg::Rr), Instr::Halt], labels: vec![] };
         let tapes = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&tapes, &Value::Nil, &Unary::default()), Some(Value::Nil));
+        assert_eq!(decode_tape_reason(&tapes, &Value::Nil, &Unary::default()).ok(), Some(Value::Nil));
         // A Cons witness over a nil result decodes to None (pointer 0 is not a cons).
-        assert_eq!(decode_tape(&tapes, &Value::list_of_nats(&[1]), &Unary::default()), None);
+        assert_eq!(decode_tape_reason(&tapes, &Value::list_of_nats(&[1]), &Unary::default()).ok(), None);
     }
 
     /// `parse_heap_cells` splits a single `@`-delimited cell into its `(head, tail)` mark-count pair,
     /// and parses an empty heap to no cells at all. This calls `Unary::parse_heap_cells` directly, NOT
-    /// `decode_tape` — for a test that goes through `decode_tape`'s dispatch to the encoding, see
-    /// `decode_tape_reads_the_heap_through_the_encoding` below.
+    /// `decode_tape_reason` — for a test that goes through `decode_tape_reason`'s dispatch to the encoding, see
+    /// `decode_tape_reason_reads_the_heap_through_the_encoding` below.
     #[test]
     fn parse_heap_cells_splits_head_and_tail() {
         let enc = Unary::default();
@@ -255,10 +249,10 @@ mod tests {
         assert_eq!(enc.parse_heap_cells(&[]), vec![]);
     }
 
-    /// `decode_tape` must dispatch its HEAP read through `enc.parse_heap_cells`, not a hardcoded unary
-    /// parser. Unlike the test above, this one calls `decode_tape` itself: a HEAP tape and a REG tape
-    /// are built BY HAND (bypassing `lower_tm`/`simulate` entirely) and passed in with a `Value::Cons`
-    /// shape witness, so the assertion only holds if `decode_tape`'s Cons path actually reads the HEAP
+    /// `decode_tape_reason` must dispatch its HEAP read through `enc.parse_heap_cells`, not a hardcoded unary
+    /// parser. Unlike the test above, this one calls `decode_tape_reason` itself: a HEAP tape and a REG tape
+    /// are built BY HAND (bypassing `lower_tm`/`simulate_final` entirely) and passed in with a `Value::Cons`
+    /// shape witness, so the assertion only holds if `decode_tape_reason`'s Cons path actually reads the HEAP
     /// through `enc` and follows the resulting pointer.
     ///
     /// LIMIT: run against ONE encoding, this cannot distinguish "decoded via `enc.parse_heap_cells`"
@@ -266,11 +260,11 @@ mod tests {
     /// proof is `tests/three_way_oracle.rs::a_binary_tape_does_not_decode_as_unary`, which decodes a
     /// binary-produced tape with `Unary` and asserts it does NOT produce the right answer.
     ///
-    /// What this test adds over `decodes_a_constructed_list` above, which also dies if `decode_tape`
-    /// ignores its `enc`: it hand-builds the tapes, so it isolates `decode_tape` from `lower_tm` and
-    /// `simulate` — a decode failure here cannot be a compilation bug.
+    /// What this test adds over `decodes_a_constructed_list` above, which also dies if `decode_tape_reason`
+    /// ignores its `enc`: it hand-builds the tapes, so it isolates `decode_tape_reason` from `lower_tm` and
+    /// `simulate_final` — a decode failure here cannot be a compilation bug.
     #[test]
-    fn decode_tape_reads_the_heap_through_the_encoding() {
+    fn decode_tape_reason_reads_the_heap_through_the_encoding() {
         let enc = Unary::default();
         // REG: `# 1 #` -> slot 0 (Rr) = 1, a pointer to HEAP cell 1.
         let reg = Tape::new(&[SEP, MARK, SEP]);
@@ -279,7 +273,7 @@ mod tests {
         let mut tapes = vec![Tape::new(&[]); TAPES];
         tapes[REG] = reg;
         tapes[HEAP] = heap;
-        assert_eq!(decode_tape(&tapes, &Value::list_of_nats(&[1]), &enc), Some(Value::list_of_nats(&[1])));
+        assert_eq!(decode_tape_reason(&tapes, &Value::list_of_nats(&[1]), &enc).ok(), Some(Value::list_of_nats(&[1])));
     }
 
     /// D6: the two decoders AGREE wherever both are defined…
@@ -298,7 +292,7 @@ mod tests {
             labels: vec![],
         };
         let t = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&t, &Value::Nat(0), &enc), decode_tape_ty(&t, &Ty::Nat, &enc));
+        assert_eq!(decode_tape_reason(&t, &Value::Nat(0), &enc).ok(), decode_tape_ty(&t, &Ty::Nat, &enc));
         assert_eq!(decode_tape_ty(&t, &Ty::Nat, &enc), Some(Value::Nat(5)));
 
         let prog = Program {
@@ -311,12 +305,12 @@ mod tests {
             labels: vec![],
         };
         let t = run_to_tapes(&prog);
-        assert_eq!(decode_tape(&t, &Value::Bool(false), &enc), decode_tape_ty(&t, &Ty::Bool, &enc));
+        assert_eq!(decode_tape_reason(&t, &Value::Bool(false), &enc).ok(), decode_tape_ty(&t, &Ty::Bool, &enc));
 
         let prog = list_one_two();
         let t = run_to_tapes(&prog);
         let ty = Ty::List(Box::new(Ty::Nat));
-        assert_eq!(decode_tape(&t, &Value::list_of_nats(&[1, 2]), &enc), decode_tape_ty(&t, &ty, &enc));
+        assert_eq!(decode_tape_reason(&t, &Value::list_of_nats(&[1, 2]), &enc).ok(), decode_tape_ty(&t, &ty, &enc));
         assert_eq!(decode_tape_ty(&t, &ty, &enc), Some(Value::list_of_nats(&[1, 2])));
     }
 
@@ -331,12 +325,12 @@ mod tests {
 
         // A nil result under a one-element witness is a WRONG ANSWER the Value-directed decoder must
         // reject — that rejection is how the oracle catches a machine that returned a shorter list.
-        assert_eq!(decode_tape(&t, &Value::list_of_nats(&[1]), &enc), None);
+        assert_eq!(decode_tape_reason(&t, &Value::list_of_nats(&[1]), &enc).ok(), None);
         // The Ty-directed decoder has no length to compare against; nil is a legitimate `List<Nat>`.
         assert_eq!(decode_tape_ty(&t, &Ty::List(Box::new(Ty::Nat)), &enc), Some(Value::Nil));
 
         // Unit is not a first-class tape value, so there is no `Value::Unit` witness to decode against…
-        assert_eq!(decode_tape(&t, &Value::Unit, &enc), None);
+        assert_eq!(decode_tape_reason(&t, &Value::Unit, &enc).ok(), None);
         // …but a FILE may legitimately declare `result Unit`, and the word is then simply ignored.
         assert_eq!(decode_tape_ty(&t, &Ty::Unit, &enc), Some(Value::Unit));
 
@@ -353,7 +347,7 @@ mod tests {
         };
         let t = run_to_tapes(&closure);
         let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
-        assert_eq!(decode_tape(&t, &Value::Function, &enc), Some(Value::Function));
+        assert_eq!(decode_tape_reason(&t, &Value::Function, &enc).ok(), Some(Value::Function));
         assert_eq!(decode_tape_ty(&t, &fun, &enc), None);
         assert_eq!(decode_tape_ty_opaque(&t, &fun, &enc), Some(Value::Function));
     }
@@ -453,7 +447,7 @@ mod tests {
             let mut init = vec![Vec::new(); TAPES];
             init[REG] = enc.init_reg(SlotMap::of(&prog).n_slots());
             init[WORK] = enc.init_work();
-            let tapes = simulate(&lower_tm(&prog, &*enc), &init, CAPS).0;
+            let tapes = simulate_final(&lower_tm(&prog, &*enc), &init, CAPS).0;
             let heap = tapes[HEAP].snapshot().0;
             let cells = |runs: &[(usize, usize)]| -> Vec<Vec<(u64, u64)>> {
                 runs.iter().map(|&(from, to)| enc.parse_heap_cells(&heap[from..to])).collect()

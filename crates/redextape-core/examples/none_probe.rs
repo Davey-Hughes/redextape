@@ -36,8 +36,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use redextape_core::lambda::{self, MAX_REDUCTION_STEPS, Owner};
-use redextape_core::sourcemap::SourceMap;
-use redextape_core::tm::{self, EncodingKind};
+use redextape_core::sourcemap::Prepared;
 use redextape_core::{parser, trace};
 
 #[path = "common/tag_census.rs"]
@@ -100,8 +99,7 @@ fn measure(src: &str) -> Census {
     let Some(program) = program else {
         return Census::empty();
     };
-    let enc = EncodingKind::Unary.at(tm::MIN_FIELD_WIDTH);
-    let (core, _map) = SourceMap::build_from_program(&program, &*enc);
+    let core = Prepared::new(&program).into_parts().0;
     let Ok(term) = lambda::lower(&core) else {
         return Census::empty();
     };

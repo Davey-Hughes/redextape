@@ -560,7 +560,7 @@ mod tests {
     use super::*;
     use crate::desugar::desugar;
     use crate::parser::parse;
-    use crate::tm::rxm::{DEFAULT_CAPS, RxmRun, decode_rxm, run_rxm};
+    use crate::tm::rxm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, run_rxm};
     use crate::value::Value;
 
     /// Every owned `Core` id, reachable from `core` by an ITERATIVE walk (mirrors `Core`'s own
@@ -663,7 +663,7 @@ mod tests {
         assert_eq!(origins[bin], core.id(), "the multiply must bill the BinOp node");
     }
 
-    /// source -> desugar -> lower_rxm -> run_rxm -> decode_rxm, using the reference result as the
+    /// source -> desugar -> lower_rxm -> run_rxm -> decode_rxm_reason, using the reference result as the
     /// type witness. Returns the decoded value (equals the reference iff rxm computed the right one).
     fn run(src: &str) -> Value {
         let (prog, ds) = parse(src);
@@ -672,7 +672,7 @@ mod tests {
         let expected = crate::run(src).expect("reference run failed");
         let program = lower_rxm(&core).expect("lowering failed");
         match run_rxm(&program, DEFAULT_CAPS) {
-            RxmRun::Ran(o) => decode_rxm(&o, &expected).expect("decode failed"),
+            RxmRun::Ran(o) => decode_rxm_reason(&o, &expected).expect("decode failed"),
             other => panic!("rxm did not run: {other:?}"),
         }
     }
@@ -906,7 +906,7 @@ mod tests {
     /// `$` is rejected by the lexer in an identifier, so (unlike most tests in this module) there is
     /// no source string to `parse` for the dollar side — each program is built by hand, exactly like
     /// `box_builtins_lower_and_run_on_the_rxm_interpreter` above. The BARE program's reference value
-    /// stands in as `decode_rxm`'s type witness for both sides of each pair.
+    /// stands in as `decode_rxm_reason`'s type witness for both sides of each pair.
     #[test]
     fn dollar_aliases_match_their_bare_builtins() {
         use crate::core::NodeGen;
@@ -914,12 +914,12 @@ mod tests {
         fn lower_and_run(core: &Core, witness: &Value) -> Value {
             let program = lower_rxm(core).expect("lowering failed");
             match run_rxm(&program, DEFAULT_CAPS) {
-                RxmRun::Ran(o) => decode_rxm(&o, witness).expect("decode failed"),
+                RxmRun::Ran(o) => decode_rxm_reason(&o, witness).expect("decode failed"),
                 other => panic!("rxm did not run: {other:?}"),
             }
         }
         // The fault side of the equivalence: `RxmRun::Fault` carries the message directly, no
-        // `witness`/`decode_rxm` needed (there is no value to decode).
+        // `witness`/`decode_rxm_reason` needed (there is no value to decode).
         fn lower_and_fault(core: &Core) -> String {
             let program = lower_rxm(core).expect("lowering failed");
             match run_rxm(&program, DEFAULT_CAPS) {

@@ -33,7 +33,7 @@ pub const BOX: usize = 4;
 /// language further out.
 ///
 /// IT DESCRIBES MACHINES THIS COMPILER PRODUCED, AND NOTHING ELSE. `Machine::tapes` is a runtime field
-/// and `parse_tm` accepts a hand-written machine declaring up to `MAX_TAPES` (64), so a consumer must
+/// and `parse_tm_full` accepts a hand-written machine declaring up to `MAX_TAPES` (64), so a consumer must
 /// label tape `i` positionally when `i >= TAPE_NAMES.len()` rather than assume every machine has five.
 pub const TAPE_NAMES: [&str; TAPES] = ["REG", "WORK", "STACK", "HEAP", "BOX"];
 
@@ -50,10 +50,10 @@ pub const AT: Symbol = '@';
 /// new symbol. The TM text form needs no change: `syntax::parse_sym` accepts any single char.
 pub const ZERO: Symbol = '0';
 
-/// The narrowest field width `run_tm`'s auto-fit search starts at.
+/// The narrowest field width `run_tm_fitted`'s auto-fit search starts at.
 pub const MIN_FIELD_WIDTH: usize = 4;
 
-/// The widest field width: the ceiling of `run_tm`'s auto-fit search, and the default width of BOTH
+/// The widest field width: the ceiling of `run_tm_fitted`'s auto-fit search, and the default width of BOTH
 /// encodings (`Unary::default()`, `Binary::default()`).
 ///
 /// A register field is `width` CELLS. What a field of that many cells can HOLD is the encoding's own
@@ -206,7 +206,7 @@ impl Builder {
         // happens to be — `halt`, under `lower_tm_all` — and every later `overflow()`/`overflow_state()`
         // would hand back a wrong-but-plausible id rather than an overflow guard. The machine is
         // discarded in that case anyway; the point is that the wrongness cannot outlive the trip and
-        // reach a caller that only checks `overflow_state()`.
+        // reach a caller that only checks the test-only `overflow_state()`.
         if !self.overflowed {
             self.overflow = Some(s);
         }
@@ -214,8 +214,9 @@ impl Builder {
     }
 
     /// The overflow state if one has been allocated, without allocating one.
+    #[cfg(test)]
     #[must_use]
-    pub fn overflow_state(&self) -> Option<StateId> {
+    pub(crate) fn overflow_state(&self) -> Option<StateId> {
         self.overflow
     }
 
@@ -278,7 +279,7 @@ impl Builder {
     /// true — `lower_tm_all` builds one state per instruction, so it can — MUST check it and refuse
     /// the program rather than call `finish` and hand out the nonsense machine.
     ///
-    /// NOT THE SAME THING AS `overflow_state()`, despite the names sitting next to each other.
+    /// NOT THE SAME THING AS `overflow_state()` (test-only), despite the names sitting next to each other.
     /// That one is the machine's own runtime overflow guard — a value too wide for its field, a
     /// property of the program being run. This one is a build-time refusal: the machine was too big
     /// to lay out and no machine exists.
@@ -302,7 +303,7 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tm::sim::{DEFAULT_CAPS as TM_DEFAULT_CAPS, Status, simulate};
+    use crate::tm::sim::{DEFAULT_CAPS as TM_DEFAULT_CAPS, Status, simulate_final};
 
     /// The overflow state is ONE shared, rule-less, non-accept state: repeated requests return the same
     /// id, and reaching it halts the machine (no rule matches, and it is not an accept state).
@@ -354,7 +355,7 @@ mod tests {
         b.add_rule(go, RuleSpec::new().on(WORK, None, Some(MARK), Move::S), halt);
         let m = b.finish(go);
         assert!(m.validate().is_empty(), "{:?}", m.validate());
-        let (tapes, status) = simulate(&m, &[], TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &[], TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
         assert_eq!(tapes[WORK].snapshot().0, vec![MARK]);
     }
@@ -369,7 +370,8 @@ mod tests {
         let m = b.finish(s0);
         assert_eq!(m.tapes, 5);
         assert!(m.validate().is_empty(), "{:?}", m.validate());
-        let (tapes, status) = crate::tm::sim::simulate(&m, &vec![Vec::new(); TAPES], crate::tm::sim::DEFAULT_CAPS);
+        let (tapes, _, status, _) =
+            crate::tm::sim::simulate_final(&m, &vec![Vec::new(); TAPES], crate::tm::sim::DEFAULT_CAPS);
         assert_eq!(status, crate::tm::sim::Status::Halted);
         assert_eq!(tapes[BOX].snapshot().0.first(), Some(&MARK));
     }

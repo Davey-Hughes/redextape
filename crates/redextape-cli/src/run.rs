@@ -277,7 +277,7 @@ fn report_tm_decode(
 /// **On the parallel with `run_artifact_text`, which is deliberate and not shared.** The two runners
 /// have the same shape — parse, reject diagnostics, unwrap, require a header, execute, decode — and
 /// about ten lines of that preamble read alike. They are NOT factored together: `parse_tm_full` and
-/// `parse_rxm_full` return different types, `simulate` and `run_rxm` have different outcome shapes,
+/// `parse_rxm_full` return different types, `simulate_final` and `run_rxm` have different outcome shapes,
 /// and `TmHeader` carries four fields where `RxmHeader` carries one. A shared helper would have to
 /// abstract over two functions agreeing on nothing but their arity, to save ten lines that will
 /// diverge further when either form gains a directive.
@@ -443,7 +443,7 @@ fn run_reference(
 /// program builds an `m`-suffix shared value in O(m) interpreter steps. The quadratic breakeven
 /// against `MAX_PRINT_NODES` is `m` ~= 4,471 (`m^2 + 3m + 1` ~= 20,000,000) — three to four orders of
 /// magnitude below what 5,000,000 steps reach — so without the cap, `redextape run tails.rxt` with no
-/// flags would hang on the uncapped `format_value` walk.
+/// flags would hang on the uncapped walk (`format_value_capped` at `usize::MAX`).
 fn print_reference_value(
     v: &redextape_core::value::Value,
     label: &str,
@@ -756,8 +756,8 @@ mod tests {
 
     /// The shape the `value::tests` fixture uses: 64 levels of self-sharing, 65
     /// allocations, 2^64 logical nodes — small enough to build here, but far too large for
-    /// `format_value_capped` to walk within `MAX_PRINT_NODES`. Never fed to the UNCAPPED
-    /// `format_value`; all five seam functions (`report_tm_decode`, `report_rxm_decode`,
+    /// `format_value_capped` to walk within `MAX_PRINT_NODES`. Never printed by `format_value_capped` at
+    /// `usize::MAX`; all five seam functions (`report_tm_decode`, `report_rxm_decode`,
     /// `print_reference_value`, `print_lambda_value`, `print_tm_value`) route this through the
     /// cap only.
     fn tiny_but_logically_enormous_dag() -> Value {
@@ -808,7 +808,7 @@ mod tests {
         assert!(matches!(outcome, Outcome::ProgramFailed));
     }
 
-    /// `format_value` renders a closure as `<fn>`, which is a RESULT rather than a failure: the
+    /// `format_value_capped` renders a closure as `<fn>`, which is a RESULT rather than a failure: the
     /// program evaluated to a function, and `<fn>` is what every backend that can report one prints.
     #[test]
     fn a_function_typed_program_runs_and_prints_fn() {
@@ -1008,7 +1008,7 @@ mod tests {
     }
 
     /// A hand-written machine whose start state loops forever (self-transition, no accept state ever
-    /// reached): `simulate` returns `Status::HitCap` once it exhausts `TM_DEFAULT_CAPS`, and that must
+    /// reached): `simulate_final` returns `Status::HitCap` once it exhausts `TM_DEFAULT_CAPS`, and that must
     /// be handled BEFORE decoding — a capped run is the program's fault (Design's own exit-code rule:
     /// exit 1 means the program, exit 2 means the tool), not a "tapes don't decode" tool limitation.
     #[test]
@@ -1166,7 +1166,7 @@ mod tests {
 
     #[test]
     fn a_header_less_tm_cannot_be_run_and_says_why() {
-        // `print_tm` (no header) records the transition function and start state and no tapes.
+        // `print_tm_mapped` (no header) records the transition function and start state and no tapes.
         let text = "tapes 1\nstart s\n\nstate s: accept\n";
         let (out, err, outcome) = run_case("headerless", "m.tm", text, None);
         assert_eq!(out, "");
@@ -1301,8 +1301,8 @@ mod tests {
     }
 
     /// A value can be SMALL in memory (65 allocations) and logically enormous (2^64 nodes) once the
-    /// decoder memoizes, and `format_value`'s tree walk would not return on it — see `MAX_PRINT_NODES`'s
-    /// doc. `report_rxm_decode` must refuse via the capped printer rather than calling the uncapped one,
+    /// decoder memoizes, and `format_value_capped` at `usize::MAX` would not return on it — see `MAX_PRINT_NODES`'s
+    /// doc. `report_rxm_decode` must refuse at `MAX_PRINT_NODES` rather than print at `usize::MAX`,
     /// so this passes the fixture straight to `Ok(v)` and asserts the tool's-limit exit path, exactly as
     /// the `BudgetExhausted` sibling test above does for the decode side of the same guard.
     #[test]

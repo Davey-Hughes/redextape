@@ -17,7 +17,7 @@ use redextape_core::core::NodeId;
 use redextape_core::lambda::term::logical_size;
 use redextape_core::lambda::{self, Dir, LambdaTerm, MAX_REDUCTION_STEPS, Node, Path, print_lambda_mapped};
 use redextape_core::parser;
-use redextape_core::sourcemap::SourceMap;
+use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::{EncodingKind, MIN_FIELD_WIDTH};
 use redextape_core::trace::{LambdaCheckpoints, LambdaCursor};
 use redextape_core::viewmodel::tree::{KIND_ABS, KIND_APP, KIND_VAR, NO_LINK};
@@ -51,7 +51,9 @@ fn lowered(src: &str) -> (LambdaTerm, SourceMap) {
     let (program, diagnostics) = parser::parse(src);
     assert!(diagnostics.is_empty(), "{src}: {diagnostics:?}");
     let program = program.expect("a clean fixture parses");
-    let (core, map) = SourceMap::build_from_program(&program, &*EncodingKind::Unary.at(MIN_FIELD_WIDTH));
+    let prepared = Prepared::new(&program);
+    let map = SourceMap::build_prepared(&prepared, &*EncodingKind::Unary.at(MIN_FIELD_WIDTH));
+    let core = prepared.into_parts().0;
     (lambda::lower(&core).expect("every corpus program lowers"), map)
 }
 

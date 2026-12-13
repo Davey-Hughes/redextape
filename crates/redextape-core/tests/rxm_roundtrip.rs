@@ -16,7 +16,7 @@ use redextape_test_support::arb_expr_over;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    Instr, Program, RxmHeader, lower_program, lower_rxm, parse_rxm, parse_rxm_full, parse_rxm_nav, print_rxm,
+    Instr, Program, RxmHeader, lower_program, lower_rxm, parse_rxm, parse_rxm_full, parse_rxm_nav, print_rxm_mapped,
     print_rxm_with, rxm_label_diagnostics,
 };
 use redextape_core::ty::Ty;
@@ -58,10 +58,10 @@ fn lower(src: &str) -> Program {
 #[test]
 fn printed_text_reads_back_to_identical_text() {
     for src in DEMOS {
-        let text = print_rxm(&lower(src));
+        let text = print_rxm_mapped(&lower(src)).0;
         let (prog, ds) = parse_rxm(&text);
         assert!(ds.is_empty(), "diagnostics reading back {src}: {ds:?}");
-        assert_eq!(print_rxm(&prog.expect("printer output parses")), text, "P1 failed for {src}");
+        assert_eq!(print_rxm_mapped(&prog.expect("printer output parses")).0, text, "P1 failed for {src}");
     }
 }
 
@@ -129,7 +129,7 @@ fn lowered_programs_survive_print_then_parse() {
     for src in DEMOS {
         let prog = lower(src);
         assert!(in_p2_domain(&prog), "lower_rxm produced a program outside P2's domain for {src}");
-        let (back, ds) = parse_rxm(&print_rxm(&prog));
+        let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
         assert!(ds.is_empty(), "diagnostics for {src}: {ds:?}");
         assert_eq!(back.expect("parses"), prog, "P2 failed for {src}");
     }
@@ -166,7 +166,7 @@ proptest! {
         // Unsupported/TooDeep: outside this property's scope.
         let Ok(prog) = lower_rxm(&core) else { return Ok(()) };
         prop_assert!(in_p2_domain(&prog), "lower_rxm produced a program outside P2's domain");
-        let (back, ds) = parse_rxm(&print_rxm(&prog));
+        let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
         prop_assert!(ds.is_empty(), "diagnostics: {:?}", ds);
         prop_assert_eq!(back.unwrap(), prog);
     }
@@ -178,12 +178,12 @@ proptest! {
 // tested as facts rather than left as prose in the design.
 // ---------------------------------------------------------------------------
 
-/// §3.1. `print_rxm` buckets labels into `code.len() + 1` slots and drops anything past that.
+/// §3.1. `print_rxm_mapped` buckets labels into `code.len() + 1` slots and drops anything past that.
 #[test]
 fn a_label_past_the_end_is_dropped_by_the_printer() {
     let prog = Program { code: vec![Instr::Halt], labels: vec![("far".to_string(), 5)] };
     assert!(!prog.validate().is_empty(), "validate names it, which is how the loss stops being silent");
-    let (back, ds) = parse_rxm(&print_rxm(&prog));
+    let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
     assert!(ds.is_empty(), "the printed text is well-formed — that is the problem: {ds:?}");
     assert_eq!(back.expect("parses").labels, Vec::new(), "the label is gone, not relocated");
 }
@@ -197,7 +197,7 @@ fn label_order_is_normalized_across_indices_and_kept_within_one() {
     };
     assert!(prog.validate().is_empty(), "this program is perfectly valid — only its Vec order differs");
     assert!(!in_p2_domain(&prog), "and it is outside P2's domain for exactly that reason");
-    let (back, ds) = parse_rxm(&print_rxm(&prog));
+    let (back, ds) = parse_rxm(&print_rxm_mapped(&prog).0);
     assert!(ds.is_empty(), "{ds:?}");
     assert_eq!(
         back.expect("parses").labels,
@@ -216,7 +216,7 @@ fn label_order_is_normalized_across_indices_and_kept_within_one() {
 fn a_label_name_with_an_embedded_space_silently_round_trips_despite_failing_validate() {
     let prog = Program { code: vec![Instr::Halt], labels: vec![("two words".to_string(), 0)] };
     assert!(!prog.validate().is_empty(), "validate rejects the name before anything prints it");
-    let text = print_rxm(&prog);
+    let text = print_rxm_mapped(&prog).0;
     assert_eq!(text, "two words:\n    halt\n", "the name is written unquoted, verbatim");
     let (back, ds) = parse_rxm(&text);
     assert!(ds.is_empty(), "the label-declaration grammar does not tokenize on interior whitespace: {ds:?}");
@@ -243,7 +243,7 @@ fn a_label_name_ending_in_a_colon_used_as_an_operand_silently_drops_the_instruct
         labels: vec![("target:".to_string(), 1)],
     };
     assert!(!prog.validate().is_empty(), "validate rejects the name before anything prints it");
-    let text = print_rxm(&prog);
+    let text = print_rxm_mapped(&prog).0;
     assert_eq!(text, "    jmp\ttarget:\ntarget::\n    halt\n", "the operand is written unquoted, verbatim");
     let (back, ds) = parse_rxm(&text);
     assert!(ds.is_empty(), "no diagnostic — both lines parse as well-formed label declarations: {ds:?}");
@@ -296,7 +296,7 @@ fn every_admissible_result_type_round_trips() {
 fn a_header_changes_the_program_not_at_all() {
     for src in DEMOS {
         let prog = lower(src);
-        let bare = parse_rxm(&print_rxm(&prog)).0.expect("bare parses");
+        let bare = parse_rxm(&print_rxm_mapped(&prog).0).0.expect("bare parses");
         let with = parse_rxm(&print_rxm_with(&prog, &RxmHeader { result: Ty::Nat })).0.expect("headered parses");
         assert_eq!(bare, with, "the header must not perturb the program for {src}");
     }

@@ -202,6 +202,9 @@ pub const MAX_NODE_ID: NodeId = 1_000_000_000;
 #[derive(Default)]
 pub struct NodeGen {
     next: NodeId,
+    /// Whether issuance has reached `MAX_NODE_ID`. Once true, every `fresh()` returns `MAX_NODE_ID` again,
+    /// so ids are no longer unique and anything keyed by `NodeId` — all three legs of `SourceMap` — would
+    /// collide on that one id. Only this module's tests read it.
     exhausted: bool,
 }
 
@@ -213,19 +216,10 @@ impl NodeGen {
     /// tree of 4.29 billion nodes cannot be built — `MAX_TOKENS` holds real issuance to ~100,000 — but
     /// `seeded` is `pub` and takes an arbitrary `u32`, so without the clamp `seeded(u32::MAX)` plus one
     /// `fresh()` would wrap from outside this module. A seed past the ceiling has already lost ids, so the
-    /// generator reports `exhausted()` immediately rather than pretending the clamp was free.
+    /// generator is marked `exhausted` immediately rather than pretending the clamp was free.
     #[must_use]
     pub fn seeded(next: NodeId) -> Self {
         NodeGen { next: next.min(MAX_NODE_ID), exhausted: next > MAX_NODE_ID }
-    }
-
-    /// Whether issuance has reached `MAX_NODE_ID`.
-    ///
-    /// Once true, every `fresh()` returns `MAX_NODE_ID` again, so ids are no longer unique and
-    /// anything keyed by `NodeId` — all three legs of `SourceMap` — would collide on that one id.
-    #[must_use]
-    pub fn exhausted(&self) -> bool {
-        self.exhausted
     }
 
     /// Issue the next id. **SATURATES AT `MAX_NODE_ID` rather than wrapping.**
@@ -240,7 +234,8 @@ impl NodeGen {
     /// ever issued twice — and it ripples through every call site and `desugar`'s own return type,
     /// which cannot express refusal; `panic`/`expect`/`unwrap` are denied in library code
     /// (`[workspace.lints.clippy]` in `Cargo.toml`), so aborting is not available either.
-    /// `exhausted()` is how a caller that cares finds out.
+    /// It sets the `exhausted` flag, but only this module's tests read it, so no caller outside them can
+    /// find out that issuance saturated.
     ///
     /// `MAX_NODE_ID < i32::MAX`, so `LinkIndex::build`'s `NodeId -> i32` cast provably succeeds; its
     /// refusal stays as defence in depth — see its own doc.
@@ -264,7 +259,7 @@ mod tests {
     #[test]
     fn a_seed_past_the_ceiling_never_recycles_id_zero() {
         let mut g = NodeGen::seeded(NodeId::MAX);
-        assert!(g.exhausted(), "a seed past MAX_NODE_ID has already lost ids, and says so");
+        assert!(g.exhausted, "a seed past MAX_NODE_ID has already lost ids, and says so");
 
         let first = g.fresh();
         let second = g.fresh();
@@ -290,11 +285,11 @@ mod tests {
     fn fresh_still_issues_consecutive_ids_from_zero() {
         let mut g = NodeGen::default();
         assert_eq!((g.fresh(), g.fresh(), g.fresh()), (0, 1, 2));
-        assert!(!g.exhausted());
+        assert!(!g.exhausted);
 
         // `seeded` below the ceiling is unchanged too — the `defunc` use, seeding past a tree's max id.
         let mut s = NodeGen::seeded(500);
         assert_eq!((s.fresh(), s.fresh()), (500, 501));
-        assert!(!s.exhausted());
+        assert!(!s.exhausted);
     }
 }

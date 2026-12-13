@@ -287,14 +287,9 @@ pub(super) fn instr_parts(i: &Instr) -> (&'static str, Vec<Operand<'_>>) {
     }
 }
 
-/// Render a `Program` as the readable rxm listing (labels at column 0, instructions indented).
-#[must_use]
-pub fn print_rxm(prog: &Program) -> String {
-    print_rxm_mapped(prog).0
-}
-
-/// `print_rxm`, plus a class per span of the produced text. Spans are pushed as each piece is written,
-/// so offsets are exact by construction — nothing re-scans the output.
+/// Render a `Program` as the readable rxm listing (labels at column 0, instructions indented), plus a class
+/// per span of the produced text. Spans are pushed as each piece is written, so offsets are exact by
+/// construction — nothing re-scans the output. `.0` is the listing alone.
 #[must_use]
 pub fn print_rxm_mapped(prog: &Program) -> (String, crate::analysis::Classified) {
     print_rxm_with_inner(prog, None, &[])
@@ -342,9 +337,9 @@ impl RxmHeader {
     }
 }
 
-/// `print_rxm`, preceded by `h`'s directives and a blank line.
+/// `print_rxm_mapped`'s text, preceded by `h`'s directives and a blank line.
 ///
-/// The listing's bytes are IDENTICAL to `print_rxm`'s: this prepends and never perturbs.
+/// The listing's bytes are IDENTICAL to `print_rxm_mapped`'s: this prepends and never perturbs.
 #[must_use]
 pub fn print_rxm_with(prog: &Program, h: &RxmHeader) -> String {
     print_rxm_with_mapped(prog, h).0
@@ -429,11 +424,11 @@ fn print_rxm_with_inner(
     (out, spans)
 }
 
-/// One instruction as `print_rxm` writes it, without the line's indentation or its newline: `cmpeq\tr1, r2,
+/// One instruction as `print_rxm_mapped` writes it, without the line's indentation or its newline: `cmpeq\tr1, r2,
 /// r3`. The TM view's listing reads one of these per `prog.code` index.
 ///
-/// **`print_rxm` WRITES EVERY INSTRUCTION THROUGH `write_instr`, AND SO DOES THIS**, so this line and
-/// `print_rxm`'s line for the same instruction cannot disagree about the separator after the mnemonic or
+/// **`print_rxm_mapped` WRITES EVERY INSTRUCTION THROUGH `write_instr`, AND SO DOES THIS**, so this line and
+/// `print_rxm_mapped`'s line for the same instruction cannot disagree about the separator after the mnemonic or
 /// between operands.
 #[must_use]
 pub fn print_instr(instr: &Instr) -> String {
@@ -551,17 +546,10 @@ pub fn run_rxm(prog: &Program, caps: Caps) -> RxmRun {
     }
 }
 
-/// Decode a completed run's outcome to a `Value`, guided by the *shape* of `expected`. Returns the
-/// actual decoded value (equal to `expected` iff the machine computed the right answer), or `None`.
-///
-/// `decode_rxm_reason`'s `.ok()`, for the callers that only need to know THAT it failed.
-#[must_use]
-pub fn decode_rxm(outcome: &RxmOutcome, expected: &Value) -> Option<Value> {
-    decode_rxm_reason(outcome, expected).ok()
-}
-
-/// `decode_rxm`, keeping WHY a failed decode failed — the value-directed twin of
-/// `decode_rxm_ty_reason`, and for the same reason: the two causes have opposite fault attributions.
+/// Decode a completed run's outcome to a `Value`, guided by the *shape* of `expected`, keeping WHY a failed
+/// decode failed. Returns the actual decoded value (equal to `expected` iff the machine computed the right
+/// answer). The value-directed twin of `decode_rxm_ty_reason`, and for the same reason: the two causes have
+/// opposite fault attributions. A caller that only needs to know THAT it failed takes `.ok()`.
 ///
 /// # Errors
 ///
@@ -662,7 +650,7 @@ fn decode_word_memo(
                 return Err(DecodeFailure::Mismatch); // expected a cons, got nil
             }
             spend(budget)?; // this descent — the value-directed twin of a spine step
-            // `word` comes from a public, caller-supplied `RxmOutcome` (see `decode_rxm`), not only
+            // `word` comes from a public, caller-supplied `RxmOutcome` (see `decode_rxm_reason`), not only
             // from a `run_rxm` run of this module's own bounded heap — a hand-built `word` may not fit
             // `usize` on a 32-bit target. Fold that into the existing "not a valid pointer" mismatch
             // rather than truncating into a wrong, in-range index.
@@ -790,7 +778,7 @@ fn decode_closure(
 /// 5,000,000-cell heap under a 64-deep type can still present 320,000,000 distinct nodes and be
 /// refused, and 320,000,000 distinct nodes is 320,000,000 nodes of real memory.
 ///
-/// `decode_rxm`/`decode_word`, the Value-directed siblings, are bounded the same way and for the same
+/// `decode_rxm_reason`/`decode_word`, the Value-directed siblings, are bounded the same way and for the same
 /// reason; see `decode_word`.
 ///
 /// Bounded by construction, not by a runtime check: `DEFAULT_CAPS.heap` is the literal constant
@@ -841,18 +829,11 @@ fn spend(budget: &mut usize) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-/// Type-directed decode of a run's outcome to a `Value` (the AOT sibling of `decode_rxm`, which is
-/// value-directed). Drives off the static `Ty` instead of a reference `Value`, so the standalone
-/// binary can decode without a reference run. Returns `None` on a representation mismatch, a
-/// non-value type (`Fun`/`Var`), or an exhausted `MAX_DECODE_NODES` budget — `decode_rxm_ty_reason`'s
-/// `.ok()`, for a caller that only needs to know THAT it failed, not why.
-#[must_use]
-pub fn decode_rxm_ty(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
-    decode_rxm_ty_reason(outcome, ty).ok()
-}
-
-/// `decode_rxm_ty`, keeping WHY a failed decode failed. See `DecodeFailure`'s doc for the two causes
-/// and why the distinction is worth keeping.
+/// Type-directed decode of a run's outcome to a `Value` (the AOT sibling of `decode_rxm_reason`, which is
+/// value-directed), keeping WHY a failed decode failed. Drives off the static `Ty` instead of a reference
+/// `Value`, so the standalone binary can decode without a reference run. A non-value type (`Fun`/`Var`) is a
+/// mismatch. See `DecodeFailure`'s doc for the two causes and why the distinction is worth keeping; a caller
+/// that only needs to know THAT it failed takes `.ok()`.
 ///
 /// # Errors
 ///
@@ -864,10 +845,10 @@ pub fn decode_rxm_ty_reason(outcome: &RxmOutcome, ty: &Ty) -> Result<Value, Deco
     decode_word_ty(outcome.result, &outcome.heap, ty, Functions::Refuse, &mut budget)
 }
 
-/// `decode_rxm_ty`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
+/// `decode_rxm_ty_reason`, reading a function, bare or inside a list, as the opaque `Value::Function` rather
 /// than refusing it — the form every backend reports a function in, so an rxm result can be compared
 /// with the λ leg's and the reference's. A separate entry point rather than a change to
-/// `decode_rxm_ty`, which keeps refusing one, as `tests/function_results.rs` pins.
+/// `decode_rxm_ty_reason`, which keeps refusing one, as `tests/function_results.rs` pins.
 /// A function word need only address a cell: the tool's own runs lay every closure out right.
 #[must_use]
 pub fn decode_rxm_ty_opaque(outcome: &RxmOutcome, ty: &Ty) -> Option<Value> {
@@ -1422,65 +1403,65 @@ mod tests {
     #[test]
     fn decodes_nat_and_bool_by_expected_shape() {
         let o = RxmOutcome { result: 5, heap: vec![] };
-        assert_eq!(decode_rxm(&o, &Value::Nat(0)), Some(Value::Nat(5))); // shape only, not contents
+        assert_eq!(decode_rxm_reason(&o, &Value::Nat(0)).ok(), Some(Value::Nat(5))); // shape only, not contents
         let t = RxmOutcome { result: 1, heap: vec![] };
-        assert_eq!(decode_rxm(&t, &Value::Bool(false)), Some(Value::Bool(true)));
+        assert_eq!(decode_rxm_reason(&t, &Value::Bool(false)).ok(), Some(Value::Bool(true)));
         // The identical word `0` decodes differently under different expectations:
         let z = RxmOutcome { result: 0, heap: vec![] };
-        assert_eq!(decode_rxm(&z, &Value::Nat(9)), Some(Value::Nat(0)));
-        assert_eq!(decode_rxm(&z, &Value::Bool(true)), Some(Value::Bool(false)));
-        assert_eq!(decode_rxm(&z, &Value::Nil), Some(Value::Nil));
+        assert_eq!(decode_rxm_reason(&z, &Value::Nat(9)).ok(), Some(Value::Nat(0)));
+        assert_eq!(decode_rxm_reason(&z, &Value::Bool(true)).ok(), Some(Value::Bool(false)));
+        assert_eq!(decode_rxm_reason(&z, &Value::Nil).ok(), Some(Value::Nil));
     }
 
     #[test]
     fn decodes_a_list_by_following_the_heap() {
         // heap encodes cons(1, cons(2, nil)); result points at the outer cell.
         let o = RxmOutcome { result: 2, heap: vec![(2, 0), (1, 1)] };
-        assert_eq!(decode_rxm(&o, &Value::list_of_nats(&[1, 2])), Some(Value::list_of_nats(&[1, 2])));
+        assert_eq!(decode_rxm_reason(&o, &Value::list_of_nats(&[1, 2])).ok(), Some(Value::list_of_nats(&[1, 2])));
     }
 
     #[test]
     fn wrong_shape_decodes_to_none() {
         // A Bool word > 1 under a Bool expectation is not a valid bool.
         let bad = RxmOutcome { result: 7, heap: vec![] };
-        assert_eq!(decode_rxm(&bad, &Value::Bool(false)), None);
+        assert_eq!(decode_rxm_reason(&bad, &Value::Bool(false)).ok(), None);
         // Non-first-class expectations never decode.
         let o = RxmOutcome { result: 0, heap: vec![] };
-        assert_eq!(decode_rxm(&o, &Value::Unit), None);
+        assert_eq!(decode_rxm_reason(&o, &Value::Unit).ok(), None);
     }
 
     #[test]
-    fn decode_rxm_ty_matches_decode_rxm() {
+    fn decode_rxm_ty_reason_matches_decode_rxm_reason() {
         use crate::ty::Ty;
         // Nat, Bool, and a list [1,2] via the heap; agree with the Value-directed decoder.
         let nat = RxmOutcome { result: 5, heap: vec![] };
-        assert_eq!(decode_rxm_ty(&nat, &Ty::Nat), Some(Value::Nat(5)));
+        assert_eq!(decode_rxm_ty_reason(&nat, &Ty::Nat).ok(), Some(Value::Nat(5)));
         let b = RxmOutcome { result: 1, heap: vec![] };
-        assert_eq!(decode_rxm_ty(&b, &Ty::Bool), Some(Value::Bool(true)));
+        assert_eq!(decode_rxm_ty_reason(&b, &Ty::Bool).ok(), Some(Value::Bool(true)));
         let bad = RxmOutcome { result: 7, heap: vec![] };
-        assert_eq!(decode_rxm_ty(&bad, &Ty::Bool), None); // Bool word > 1 invalid
+        assert_eq!(decode_rxm_ty_reason(&bad, &Ty::Bool).ok(), None); // Bool word > 1 invalid
         let list = RxmOutcome { result: 2, heap: vec![(2, 0), (1, 1)] }; // cons(1, cons(2, nil))
-        assert_eq!(decode_rxm_ty(&list, &Ty::List(Box::new(Ty::Nat))), Some(Value::list_of_nats(&[1, 2])));
+        assert_eq!(decode_rxm_ty_reason(&list, &Ty::List(Box::new(Ty::Nat))).ok(), Some(Value::list_of_nats(&[1, 2])));
         let nil = RxmOutcome { result: 0, heap: vec![] };
-        assert_eq!(decode_rxm_ty(&nil, &Ty::List(Box::new(Ty::Nat))), Some(Value::Nil));
+        assert_eq!(decode_rxm_ty_reason(&nil, &Ty::List(Box::new(Ty::Nat))).ok(), Some(Value::Nil));
 
-        // CROSS-CHECK against `decode_rxm`: for each shared concrete case, feed `decode_rxm` a witness
+        // CROSS-CHECK against `decode_rxm_reason`: for each shared concrete case, feed `decode_rxm_reason` a witness
         // `Value` of the SAME shape as the `Ty` (`Ty::Nat` <-> `Value::Nat(0)`, `Ty::Bool` <->
         // `Value::Bool(false)`, `Ty::List(Nat)` <-> a `Value::list_of_nats` of the SAME LENGTH as the
-        // outcome actually decodes to -- `decode_rxm` is shape-directed by its `expected` argument, so
+        // outcome actually decodes to -- `decode_rxm_reason` is shape-directed by its `expected` argument, so
         // a length-2 outcome needs a length-2 witness and a nil (length-0) outcome needs
         // `Value::Nil`/`list_of_nats(&[])`) and assert the two decoders produce the identical
         // `Option<Value>` on identical `RxmOutcome`s.
-        assert_eq!(decode_rxm_ty(&nat, &Ty::Nat), decode_rxm(&nat, &Value::Nat(0)));
-        assert_eq!(decode_rxm_ty(&b, &Ty::Bool), decode_rxm(&b, &Value::Bool(false)));
-        assert_eq!(decode_rxm_ty(&bad, &Ty::Bool), decode_rxm(&bad, &Value::Bool(false)));
+        assert_eq!(decode_rxm_ty_reason(&nat, &Ty::Nat).ok(), decode_rxm_reason(&nat, &Value::Nat(0)).ok());
+        assert_eq!(decode_rxm_ty_reason(&b, &Ty::Bool).ok(), decode_rxm_reason(&b, &Value::Bool(false)).ok());
+        assert_eq!(decode_rxm_ty_reason(&bad, &Ty::Bool).ok(), decode_rxm_reason(&bad, &Value::Bool(false)).ok());
         assert_eq!(
-            decode_rxm_ty(&list, &Ty::List(Box::new(Ty::Nat))),
-            decode_rxm(&list, &Value::list_of_nats(&[0, 0])) // same length (2) as the actual list
+            decode_rxm_ty_reason(&list, &Ty::List(Box::new(Ty::Nat))).ok(),
+            decode_rxm_reason(&list, &Value::list_of_nats(&[0, 0])).ok() // same length (2) as the actual list
         );
         assert_eq!(
-            decode_rxm_ty(&nil, &Ty::List(Box::new(Ty::Nat))),
-            decode_rxm(&nil, &Value::list_of_nats(&[])) // same length (0) == Value::Nil
+            decode_rxm_ty_reason(&nil, &Ty::List(Box::new(Ty::Nat))).ok(),
+            decode_rxm_reason(&nil, &Value::list_of_nats(&[])).ok() // same length (0) == Value::Nil
         );
     }
 
@@ -1502,14 +1483,13 @@ mod tests {
     }
 
     #[test]
-    fn print_rxm_mapped_agrees_with_print_rxm_and_classifies_every_piece() {
+    fn print_rxm_mapped_classifies_every_piece() {
         use crate::analysis::TokenClass;
         let prog = Program {
             code: vec![Instr::Li(Reg::Loc(0), 5), Instr::Jz(Reg::Loc(0), "done".to_string()), Instr::Halt],
             labels: vec![("done".to_string(), 3)],
         };
         let (text, spans) = print_rxm_mapped(&prog);
-        assert_eq!(text, print_rxm(&prog), "the wrapper must return the mapped form's text verbatim");
         for (s, _) in &spans {
             assert!(s.end <= text.len(), "span {s:?} out of bounds for {} bytes", text.len());
             assert!(s.start < s.end, "zero-width span {s:?}");
@@ -1546,7 +1526,7 @@ mod tests {
     }
 
     #[test]
-    fn print_rxm_is_a_stable_readable_listing() {
+    fn print_rxm_mapped_is_a_stable_readable_listing() {
         let prog = Program {
             code: vec![
                 Instr::Li(Reg::Arg(0), 5),
@@ -1573,7 +1553,7 @@ mod tests {
             "rec:\n",
             "    ret\n",
         );
-        assert_eq!(print_rxm(&prog), expected);
+        assert_eq!(print_rxm_mapped(&prog).0, expected);
     }
 
     /// Several labels at ONE index print in `prog.labels` order, and a label one past the end still
@@ -1586,17 +1566,17 @@ mod tests {
             code: vec![Instr::Halt],
             labels: vec![("second".into(), 0), ("first".into(), 0), ("past_end".into(), 1)],
         };
-        assert_eq!(print_rxm(&prog), "second:\nfirst:\n    halt\npast_end:\n");
+        assert_eq!(print_rxm_mapped(&prog).0, "second:\nfirst:\n    halt\npast_end:\n");
     }
 
     #[test]
-    fn print_rxm_golden_for_a_small_demo() {
-        // A regression guard on lower_rxm's codegen + print_rxm's format. If either changes, re-capture
+    fn print_rxm_mapped_golden_for_a_small_demo() {
+        // A regression guard on lower_rxm's codegen + print_rxm_mapped's format. If either changes, re-capture
         // the expected string below (run the test, copy the `left` from the panic) — a deliberate re-bless.
         let (prog, ds) = parse("let x = 1; let y = x + x; y * 3");
         assert!(ds.is_empty(), "parse errors: {ds:?}");
         let core = desugar(&prog.unwrap());
-        let rxm = print_rxm(&lower_rxm(&core).expect("lowers"));
+        let rxm = print_rxm_mapped(&lower_rxm(&core).expect("lowers")).0;
         let expected = concat!(
             "    li\tr0, #1\n",
             "    mov\tr2, r0\n",
@@ -1859,16 +1839,16 @@ mod tests {
     /// Unreachable from the compiler (a cons cell's tail points only at an EARLIER cell, so every
     /// compiled chain is acyclic and terminates), but `tm::decode::decode_tape_ty` reads a heap that can
     /// come from a hand-written `.tm` file's initial HEAP tape — i.e. from untrusted input. The
-    /// Value-directed `decode_rxm` needs no such guard: it recurses on a finite reference `Value`.
+    /// Value-directed `decode_rxm_reason` needs no such guard: it recurses on a finite reference `Value`.
     #[test]
     fn a_cyclic_heap_decodes_to_none_rather_than_overflowing() {
         use crate::ty::Ty;
         // Cell 1 = (7, 1): its tail points at itself.
         let o = RxmOutcome { result: 1, heap: vec![(7, 1)] };
-        assert_eq!(decode_rxm_ty(&o, &Ty::List(Box::new(Ty::Nat))), None);
+        assert_eq!(decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::Nat))).ok(), None);
         // A two-cell cycle: 1 -> 2 -> 1.
         let o2 = RxmOutcome { result: 1, heap: vec![(7, 2), (8, 1)] };
-        assert_eq!(decode_rxm_ty(&o2, &Ty::List(Box::new(Ty::Nat))), None);
+        assert_eq!(decode_rxm_ty_reason(&o2, &Ty::List(Box::new(Ty::Nat))).ok(), None);
     }
 
     /// The cycle guard must not change any acyclic answer. This test checks the HEADS, not just the
@@ -1880,7 +1860,7 @@ mod tests {
         // cell i (1-based) = (i, i-1), so the chain 1000 -> 999 -> … -> 1 -> nil.
         let heap: Vec<(u64, u64)> = (1..=1000u64).map(|i| (i, i - 1)).collect();
         let o = RxmOutcome { result: 1000, heap };
-        let v = decode_rxm_ty(&o, &Ty::List(Box::new(Ty::Nat))).expect("decodes");
+        let v = decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::Nat))).expect("decodes");
 
         // Collect the HEADS, not just the length: a reversed rebuild would still produce a
         // 1000-element `Nil`-terminated list, so a length-only assertion cannot tell the two apart —
@@ -1945,7 +1925,7 @@ mod tests {
             want = Value::Cons(Rc::clone(&inner_by_q[q as usize]), Rc::new(want));
         }
 
-        let got = decode_rxm_ty(&o, &nested);
+        let got = decode_rxm_ty_reason(&o, &nested).ok();
         assert!(
             got == Some(want),
             "the (pointer, depth) memo must decode this shared spine, not refuse it; mismatch omitted \
@@ -1961,12 +1941,12 @@ mod tests {
         use crate::ty::Ty;
         let heap: Vec<(u64, u64)> = (1..=1000u64).map(|i| (i, i - 1)).collect();
         let o = RxmOutcome { result: 1000, heap };
-        assert!(decode_rxm_ty(&o, &Ty::List(Box::new(Ty::Nat))).is_some(), "a 1000-element list must decode");
+        assert!(decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::Nat))).is_ok(), "a 1000-element list must decode");
         // A small nested case: 20 cells, List<List<Nat>> -> at most ~400 nodes.
         let heap: Vec<(u64, u64)> = (1..=20u64).map(|i| (i - 1, i - 1)).collect();
         let o = RxmOutcome { result: 20, heap };
         let nested = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
-        assert!(decode_rxm_ty(&o, &nested).is_some(), "a small nested list must still decode");
+        assert!(decode_rxm_ty_reason(&o, &nested).is_ok(), "a small nested list must still decode");
     }
 
     /// Pins the per-node accounting exactly, in both directions: a flat `List<Nat>` of `L` elements
@@ -1994,7 +1974,7 @@ mod tests {
         let heap: Vec<(u64, u64)> = (1..=l_ok).map(|i| (i, i - 1)).collect();
         let o = RxmOutcome { result: l_ok, heap };
         assert!(
-            decode_rxm_ty(&o, &Ty::List(Box::new(Ty::Nat))).is_some(),
+            decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::Nat))).is_ok(),
             "a {l_ok}-element list costs {cost_ok} <= MAX_DECODE_NODES and must decode"
         );
 
@@ -2002,7 +1982,7 @@ mod tests {
         let heap: Vec<(u64, u64)> = (1..=l_over).map(|i| (i, i - 1)).collect();
         let o = RxmOutcome { result: l_over, heap };
         assert_eq!(
-            decode_rxm_ty(&o, &Ty::List(Box::new(Ty::Nat))),
+            decode_rxm_ty_reason(&o, &Ty::List(Box::new(Ty::Nat))).ok(),
             None,
             "a {l_over}-element list costs one unit over budget and must not decode"
         );
@@ -2299,7 +2279,7 @@ mod tests {
         let h = RxmHeader { result: Ty::Nat };
         let text = print_rxm_with(&prog, &h);
         assert!(text.starts_with("result Nat\n\n"), "header then a blank line, got:\n{text}");
-        assert!(text.ends_with(&print_rxm(&prog)), "the listing follows unchanged");
+        assert!(text.ends_with(&print_rxm_mapped(&prog).0), "the listing follows unchanged");
     }
 
     /// The whole point of the optional model: adding a header must not perturb the listing's bytes.
@@ -2309,7 +2289,7 @@ mod tests {
             code: vec![Instr::Li(Reg::Loc(0), 1), Instr::Jmp("done".to_string()), Instr::Halt],
             labels: vec![("done".to_string(), 2)],
         };
-        let bare = print_rxm(&prog);
+        let bare = print_rxm_mapped(&prog).0;
         let headered = print_rxm_with(&prog, &RxmHeader { result: Ty::Bool });
         assert_eq!(headered.strip_prefix("result Bool\n\n"), Some(bare.as_str()));
     }

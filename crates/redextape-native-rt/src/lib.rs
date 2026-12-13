@@ -3,7 +3,7 @@
 //! checks. The heap is `redextape_core::heap::Heap`, the core the rxm interpreter
 //! (`redextape_core::trace::RxmCursor`, which `run_rxm` loops over) holds too, so the 1-based pointers,
 //! `0` = nil, the faults with their text and the cap check are the interpreter's own code. This is what
-//! lets the native backend reuse `decode_rxm` and agree with the rxm interpreter in the oracle.
+//! lets the native backend reuse `decode_rxm_reason` and agree with the rxm interpreter in the oracle.
 //!
 //! This crate is split out from `redextape-native` (which depends on Cranelift) so its `rt_*`
 //! functions can be **linked** into a standalone AOT binary without dragging Cranelift along:
@@ -419,12 +419,12 @@ pub(crate) mod config {
     }
 }
 
-/// A decoded `Value` in hand, printed through the CAPPED printer rather than the uncapped
-/// `format_value` — the same cap `redextape-cli/src/run.rs`'s five capped print sites and
+/// A decoded `Value` in hand, printed through the CAPPED printer rather than an uncapped
+/// walk — the same cap `redextape-cli/src/run.rs`'s five capped print sites and
 /// `redextape-wire`'s `decoded_value` apply, here on this crate's own decode (`decode_rxm_ty_opaque`,
 /// bounded by `MAX_DECODE_NODES` on DISTINCT nodes) whose answer can still be logically enormous once
 /// the memo shares Rc nodes across the output. `decode_rxm_ty_opaque` succeeding is no guarantee
-/// `format_value` would ever return.
+/// an uncapped walk would ever return.
 ///
 /// Separate from `print_outcome` so a test can drive the too-large-to-print refusal directly from a
 /// small-in-memory fixture `Value`, without a run that could build one itself.
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn print_outcome_routes_decode_failure_to_stderr_not_stdout() {
         use redextape_core::ty::Ty;
-        // A `Bool` result whose word is 7 (not 0/1) fails `decode_rxm_ty`. The failure is a
+        // A `Bool` result whose word is 7 (not 0/1) fails `decode_rxm_ty_reason`. The failure is a
         // diagnostic: it must go to `err` (exit 4) and leave `out` EMPTY, so a caller grepping
         // stdout can never mistake it for a value.
         let mut out = Vec::new();
@@ -846,11 +846,10 @@ mod tests {
         v
     }
 
-    /// **THIS TEST PINS THE CAP ON PRINTING.** Printing a decoded value through the uncapped
-    /// `format_value` is the defect class `redextape-wasm` guards against. `print_value_or_refuse` refuses
-    /// past `MAX_PRINT_NODES` instead, reporting exit 4 (this tool's own limit) with a message distinct
-    /// from a decode failure, and writing NOTHING to `out` so a caller grepping stdout can never mistake
-    /// the refusal for a value.
+    /// **THIS TEST PINS THE CAP ON PRINTING.** Printing a decoded value uncapped is the defect class
+    /// `redextape-wasm` guards against. `print_value_or_refuse` refuses past `MAX_PRINT_NODES` instead,
+    /// reporting exit 4 (this tool's own limit) with a message distinct from a decode failure, and
+    /// writing NOTHING to `out` so a caller grepping stdout can never mistake the refusal for a value.
     #[test]
     fn print_value_or_refuse_reports_a_logically_enormous_value_as_too_large_rather_than_hanging() {
         let mut out = Vec::new();

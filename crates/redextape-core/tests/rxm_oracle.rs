@@ -10,7 +10,7 @@
 use proptest::prelude::*;
 use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
-use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm, lower_rxm, run_rxm};
+use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, lower_rxm, run_rxm};
 use redextape_core::{RunError, run};
 
 /// Every program the reference runs to a value, the rxm backend must run to an outcome that decodes
@@ -23,7 +23,7 @@ fn assert_rxm_agrees(src: &str) {
     let program = lower_rxm(&core).unwrap_or_else(|e| panic!("lowering failed for {src}: {e:?}"));
     match (reference, run_rxm(&program, DEFAULT_CAPS)) {
         (Ok(rv), RxmRun::Ran(o)) => {
-            assert_eq!(decode_rxm(&o, &rv), Some(rv.clone()), "reference vs rxm disagree for: {src}");
+            assert_eq!(decode_rxm_reason(&o, &rv).ok(), Some(rv.clone()), "reference vs rxm disagree for: {src}");
         }
         (Err(RunError::Runtime(_)), RxmRun::HitCap | RxmRun::Fault(_)) => {
             // A reference runtime fault/cap matches an rxm cap/fault (e.g. head(nil)).
@@ -98,7 +98,7 @@ proptest! {
             Err(_) => return Ok(()), // Unsupported/TooDeep: outside this property's scope
         };
         match (reference, run_rxm(&program, DEFAULT_CAPS)) {
-            (Ok(rv), RxmRun::Ran(o)) => prop_assert_eq!(decode_rxm(&o, &rv), Some(rv)),
+            (Ok(rv), RxmRun::Ran(o)) => prop_assert_eq!(decode_rxm_reason(&o, &rv).ok(), Some(rv)),
             (Err(RunError::Runtime(_)), RxmRun::HitCap | RxmRun::Fault(_)) => {}
             (r, a) => prop_assert!(false, "mismatch for {}:\n ref={:?}\n rxm={:?}", src, r, a),
         }

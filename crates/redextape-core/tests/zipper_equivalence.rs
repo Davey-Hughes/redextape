@@ -40,7 +40,7 @@ use redextape_test_support::arb_expr_over;
 
 /// The desugared `Core` a source string lowers from, kept separate from `term_of` so a caller can
 /// walk `Core` for a construct's own `NodeId` (`ids_where`, below) without re-parsing — the same
-/// split `lambda_provenance.rs` uses (`SourceMap::build_from_program` then a separate `lower` call).
+/// split `lambda_provenance.rs` uses (`Prepared::new` and `SourceMap::build_prepared` then a separate `lower` call).
 fn core_of(src: &str) -> Option<Core> {
     let (prog, ds) = parse(src);
     if !ds.is_empty() {

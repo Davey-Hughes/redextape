@@ -1,32 +1,31 @@
-//! The TM text form: a flat, line-oriented, human-readable language for a `Machine`. `print_tm`
-//! renders it; `parse_tm` reads it back; they round-trip (design §9). Reserved markers: `_` is the
+//! The TM text form: a flat, line-oriented, human-readable language for a `Machine`. `print_tm_mapped`
+//! renders it; `parse_tm_full` reads it back; they round-trip (design §9). Reserved markers: `_` is the
 //! blank symbol, `*` is the read-wildcard / write-unchanged marker, and `;` starts a comment
-//! (whole-line or trailing). The round-trip guarantee `parse_tm(print_tm(m)) == (Some(m), [])` holds
-//! for every `Machine` that passes `Machine::validate()` **and declares `tapes <= MAX_TAPES`** — i.e.
-//! identifier-ish state names (no whitespace or reserved `; * : [ ]`), data symbols outside the
-//! reserved set, and a tape count the parser will accept back. `lower_tm` produces only such
-//! machines; a machine outside this representable subset is *rejected* by `validate` rather than
-//! silently corrupted.
+//! (whole-line or trailing). The round-trip guarantee — `parse_tm_full` of `print_tm_mapped(m).0` is
+//! `Some(m)` with no diagnostics — holds for every `Machine` that passes `Machine::validate()` **and
+//! declares `tapes <= MAX_TAPES`** — i.e. identifier-ish state names (no whitespace or reserved
+//! `; * : [ ]`), data symbols outside the reserved set, and a tape count the parser will accept back.
+//! `lower_tm` produces only such machines; a machine outside this representable subset is *rejected*
+//! by `validate` rather than silently corrupted.
 //!
 //! **The tape-count clause is a real caveat, not a formality, and `validate()` does not enforce it.**
 //! `validate()` places no bound on `tapes`, and an accept-only machine has no rules, so the
 //! rule-arity check is vacuous for it — making `Machine { tapes: 100, states: [accept], .. }`
-//! validate()-clean. `print_tm` writes `tapes 100` faithfully and `parse_tm` then refuses it, because
-//! `MAX_TAPES` is a totality guard on untrusted input (see `build::MAX_TAPES`). The asymmetry is
+//! validate()-clean. `print_tm_mapped` writes `tapes 100` faithfully and `parse_tm_full` then refuses it,
+//! because `MAX_TAPES` is a totality guard on untrusted input (see `build::MAX_TAPES`). The asymmetry is
 //! deliberate — the guard protects a reader from a hostile file — but it means "representable" is a
 //! slightly narrower set than "validate()-clean", and this is where that is written down.
 //!
-//! `print_tm`/`parse_tm` are the header-less pair above. `print_tm_with`/`parse_tm_full` are their
-//! header-carrying siblings: a file may additionally record a `TmHeader` (initial tapes, plus the
-//! `encoding`/`width`/`slots`/`result` recipe for interpreting the answer — see `tm::header`'s module
-//! doc for why that lives on the side rather than on `Machine`). The header is OPTIONAL; `parse_tm` is
-//! a thin wrapper that discards it, so a header-less file and a headered one both parse to the same
-//! machine.
+//! `print_tm_mapped` prints without a header, `print_tm_with` with one, and `parse_tm_full` reads either,
+//! returning the header beside the machine. A file may additionally record a `TmHeader` (initial tapes,
+//! plus the `encoding`/`width`/`slots`/`result` recipe for interpreting the answer — see `tm::header`'s
+//! module doc for why that lives on the side rather than on `Machine`). The header is OPTIONAL, so a
+//! header-less file and a headered one both parse to the same machine.
 //!
-//! Each printer has a `_mapped` counterpart returning the same text plus a class per span:
-//! `print_tm`/`print_tm_mapped` and `print_tm_with`/`print_tm_with_mapped`. The suffix means the same
-//! thing here as in `print_rxm`/`print_rxm_mapped` and `print_lambda`/`print_lambda_mapped` — adding
-//! it never changes WHICH text is produced, only whether the classification comes back with it.
+//! Each printer has a `_mapped` form returning the text plus a class per span: `print_tm_mapped`, whose
+//! `.0` is the header-less text, and `print_tm_with`/`print_tm_with_mapped`. The suffix means the same
+//! thing here as in `print_rxm_with`/`print_rxm_with_mapped` and `print_lambda`/`print_lambda_mapped` —
+//! adding it never changes WHICH text is produced, only whether the classification comes back with it.
 //!
 //! ## What a reader must assume beyond δ and q₀
 //!
@@ -97,13 +96,6 @@ fn write_state_name(out: &mut String, spans: &mut Classified, m: &Machine, id: u
     }
 }
 
-/// Render `m` as the readable TM text form, with NO header: a machine printed without a header must be
-/// exactly as readable, and as parseable, as it would be if headers did not exist.
-#[must_use]
-pub fn print_tm(m: &Machine) -> String {
-    print_tm_mapped(m).0
-}
-
 /// Render `m` with `h`'s directives between `start` and the states. The result is a complete,
 /// self-describing `.tm` file: a reader can build the initial configuration and simulate it with no
 /// knowledge of this project, and decode the answer given the encoding implementations.
@@ -112,7 +104,9 @@ pub fn print_tm_with(m: &Machine, h: &TmHeader) -> String {
     print_tm_with_mapped(m, h).0
 }
 
-/// `print_tm`, plus a class per span of the produced text.
+/// Render `m` as the readable TM text form, with NO header, plus a class per span of the produced text. A
+/// machine printed without a header must be exactly as readable, and as parseable, as it would be if headers
+/// did not exist. `.0` is the text alone.
 #[must_use]
 pub fn print_tm_mapped(m: &Machine) -> (String, Classified) {
     print_tm_inner(m, None, &[])
@@ -392,18 +386,6 @@ fn header_position(key: &str, states: &[RawState]) -> Result<(), String> {
     }
 }
 
-/// Parse the TM text form, dropping any header. A file with a header still reads as the machine it
-/// describes (optionality property 3).
-///
-/// A thin wrapper over `parse_tm_full` rather than a second parser (spec D2): it must skip header
-/// directives — a file carrying one would otherwise hit its unknown-line error path and be rejected —
-/// and delegating removes the failure mode where two parsers drift.
-#[must_use]
-pub fn parse_tm(src: &str) -> (Option<Machine>, Vec<Diagnostic>) {
-    let d = parse_tm_full(src);
-    (d.machine, d.diagnostics)
-}
-
 /// A `.tm` file as authored: the machine it describes, its optional header, and the comments that
 /// belong to neither.
 ///
@@ -411,7 +393,7 @@ pub fn parse_tm(src: &str) -> (Option<Machine>, Vec<Diagnostic>) {
 /// site here and would cost all of them in a tuple.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TmDocument {
-    /// `None` exactly when `diagnostics` holds an error, matching `parse_tm`'s tuple.
+    /// `None` exactly when `diagnostics` holds an error.
     pub machine: Option<Machine>,
     /// `None` means the file carried no header, which is not an error.
     pub header: Option<TmHeader>,
@@ -453,7 +435,7 @@ fn directive_anchor(key: &str, rest: &str) -> Option<TmDirective> {
 
 /// Parse the TM text form.
 ///
-/// `parse_tm_nav`'s document half, exactly as `print_tm` is `print_tm_mapped`'s text half. One
+/// `parse_tm_nav`'s document half, exactly as `print_tm_with` is `print_tm_with_mapped`'s text half. One
 /// parser, two entry points, and no way for them to disagree.
 ///
 /// **REFERENCES ELSEWHERE TO THIS FUNCTION DIAGNOSING OR CAPPING SOMETHING MEAN THE LOOP IN
@@ -632,7 +614,7 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 diags.push(err(span, "rule outside any state"));
                 continue;
             };
-            // Defense in depth: an accept state has no rules (`print_tm` drops them, and
+            // Defense in depth: an accept state has no rules (`print_tm_mapped` drops them, and
             // `Machine::validate()` rejects any that carry them), so a rule line under an accept
             // header can never round-trip — flag it instead of silently accepting it.
             if state.accept {
@@ -755,7 +737,7 @@ mod tests {
     use crate::{desugar::desugar, parser::parse};
 
     #[test]
-    fn print_tm_is_a_stable_readable_listing() {
+    fn print_tm_mapped_is_a_stable_readable_listing() {
         let expected = "\
 tapes 1
 start scan
@@ -765,7 +747,7 @@ state scan:
   [*] -> write [1], move [S], goto halt
 state halt: accept
 ";
-        assert_eq!(print_tm(&increment()), expected);
+        assert_eq!(print_tm_mapped(&increment()).0, expected);
     }
 
     use crate::tm::header::{EncodingKind, TmHeader};
@@ -775,7 +757,7 @@ state halt: accept
         TmHeader::new(EncodingKind::Unary, 4, 1, Ty::Nat, vec![(0, vec!['#', '_', '_', '_', '_', '#'])])
     }
 
-    /// `print_tm_with` is `print_tm` plus a header block, in that exact position: after `start`, before
+    /// `print_tm_with` is `print_tm_mapped`'s text plus a header block, in that exact position: after `start`, before
     /// the blank line that precedes the states.
     #[test]
     fn print_tm_with_inserts_the_header_after_start() {
@@ -797,12 +779,12 @@ state halt: accept
         assert_eq!(print_tm_with(&increment(), &a_header()), expected);
     }
 
-    /// `print_tm`'s output is recovered exactly by removing the header from `print_tm_with`'s output —
+    /// `print_tm_mapped`'s output is recovered exactly by removing the header from `print_tm_with`'s output —
     /// if the two printers had been allowed to drift, this is what catches it.
     #[test]
-    fn print_tm_is_print_tm_with_minus_the_header() {
+    fn print_tm_mapped_is_print_tm_with_minus_the_header() {
         let m = increment();
-        let plain = print_tm(&m);
+        let plain = print_tm_mapped(&m).0;
         let headered = print_tm_with(&m, &a_header());
         // The margin here is ONE CHARACTER. The only machine-authored line that comes close to a stripped
         // prefix is `tapes {n}`, which survives the `"tape "` prefix strip solely because index 4 is `s`
@@ -818,18 +800,17 @@ state halt: accept
         assert_eq!(stripped, plain);
     }
 
-    /// The classified form of `print_tm`, asserted as the FULL ORDERED sequence of `(text, class)`.
+    /// The classified form of `print_tm_mapped`, asserted as the FULL ORDERED sequence of `(text, class)`.
     /// Nothing weaker will do: `scan` occurs three times — once referenced by `start`, once DEFINING a
     /// state, once as a `goto` target — so any "some span has class Label" assertion is satisfied by the
     /// wrong occurrence and never looks at the text at all. The sequence pins which is which.
     #[test]
-    fn print_tm_mapped_agrees_and_classifies_states_symbols_and_moves() {
+    fn print_tm_mapped_classifies_states_symbols_and_moves() {
         use crate::analysis::TokenClass;
         use TokenClass::{Keyword as Kw, Label as Lb, Move as Mv, Nat as Nt, Punct as Pu};
         use TokenClass::{StateName as Sn, TapeSymbol as Ts};
         let m = increment();
         let (text, spans) = print_tm_mapped(&m);
-        assert_eq!(text, print_tm(&m), "the wrapper must return the mapped form's text verbatim");
         for w in spans.windows(2) {
             assert!(w[0].0.end <= w[1].0.start, "spans overlap or are unordered: {:?} then {:?}", w[0], w[1]);
         }
@@ -974,7 +955,7 @@ state halt: accept
     use crate::Severity;
 
     fn parse_ok(src: &str) -> Machine {
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(ds.iter().all(|d| d.severity != Severity::Error), "unexpected errors: {ds:?}");
         m.expect("expected a machine")
     }
@@ -986,10 +967,10 @@ state halt: accept
         // an accept state (`halt`) carrying no rules. Confirm it clears `validate()` before relying
         // on the round-trip, since `validate()` is what gates the guarantee.
         assert!(m.validate().is_empty(), "increment() must be validate()-clean: {:?}", m.validate());
-        let printed = print_tm(&m);
+        let printed = print_tm_mapped(&m).0;
         assert_eq!(parse_ok(&printed), m, "parse(print(m)) must equal m");
         // print is idempotent on a re-parse.
-        assert_eq!(print_tm(&parse_ok(&printed)), printed);
+        assert_eq!(print_tm_mapped(&parse_ok(&printed)).0, printed);
     }
 
     #[test]
@@ -1010,7 +991,7 @@ state halt: accept
     #[test]
     fn unknown_goto_target_is_a_spanned_error() {
         let src = "tapes 1\nstart s\nstate s:\n  [*] -> write [*], move [S], goto nowhere\n";
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none());
         assert!(ds.iter().any(|d| d.message.contains("nowhere")));
         let d = &ds[0];
@@ -1020,7 +1001,7 @@ state halt: accept
     #[test]
     fn rule_after_accept_state_is_a_spanned_error() {
         let src = "tapes 1\nstart s\nstate s: accept\n  [1] -> write [*], move [S], goto s\n";
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none());
         assert!(ds.iter().any(|d| d.message.contains("accept") && d.message.contains("rules")), "{ds:?}");
         let d = &ds[0];
@@ -1030,7 +1011,7 @@ state halt: accept
     #[test]
     fn duplicate_state_name_is_an_error() {
         let src = "tapes 1\nstart s\nstate s: accept\nstate s: accept\n";
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none());
         assert!(ds.iter().any(|d| d.message.contains("duplicate")));
     }
@@ -1039,7 +1020,7 @@ state halt: accept
     fn arity_mismatch_is_an_error() {
         // 2 tapes declared, but a rule lists only one symbol per bracket.
         let src = "tapes 2\nstart s\nstate s:\n  [1] -> write [*], move [S], goto s\n";
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none());
         assert!(ds.iter().any(|d| d.message.contains("arity") || d.message.contains("tapes")));
     }
@@ -1047,7 +1028,7 @@ state halt: accept
     #[test]
     fn garbage_never_panics() {
         for src in ["", "tapes\n", "state\n", "[bad", "goto", "tapes 0\n", "start x\n"] {
-            let _ = parse_tm(src); // must return, never panic
+            let _ = parse_tm_full(src); // must return, never panic
         }
     }
 
@@ -1068,23 +1049,24 @@ state halt: accept
             ],
         };
         assert!(m.validate().is_empty(), "machine should be representable: {:?}", m.validate());
-        let (parsed, ds) = parse_tm(&print_tm(&m));
+        let TmDocument { machine: parsed, diagnostics: ds, .. } = parse_tm_full(&print_tm_mapped(&m).0);
         assert!(ds.is_empty(), "unexpected diagnostics: {ds:?}");
         assert_eq!(parsed, Some(m));
     }
 
     #[test]
     fn compiled_machines_round_trip_through_the_text_form() {
-        // parse_tm(print_tm(m)) == (Some(m), []) for machines produced by the real compiler, not just
-        // hand-built ones. lower_tm guarantees validate()-clean machines (state names use only `.` and
-        // alphanumerics — no reserved `; * : [ ]`/whitespace), which is exactly what gates the round-trip.
+        // parse_tm_full(&print_tm_mapped(&m).0) reads back Some(m) and no diagnostics for machines produced by the real
+        // compiler, not just hand-built ones. lower_tm guarantees validate()-clean machines (state names use only `.`
+        // and alphanumerics — no reserved `; * : [ ]`/whitespace), which is exactly what gates the round-trip.
         for src in ["1 + 2 * 3", "if 1 == 2 { 10 } else { 20 }", "head(cons(7, nil))", "cons(1, cons(2, nil))"] {
             let (prog, ds) = parse(src);
             assert!(ds.is_empty(), "parse errors for {src}: {ds:?}");
             let core = desugar(&prog.unwrap());
             let m = lower_tm(&lower_rxm(&core).expect("lowers"), &Unary::default());
             assert!(m.validate().is_empty(), "compiled machine must be validate()-clean for {src}: {:?}", m.validate());
-            assert_eq!(parse_tm(&print_tm(&m)), (Some(m.clone()), vec![]), "round-trip must equal m for {src}");
+            let doc = parse_tm_full(&print_tm_mapped(&m).0);
+            assert_eq!((doc.machine, doc.diagnostics), (Some(m.clone()), vec![]), "round-trip must equal m for {src}");
         }
     }
 
@@ -1120,10 +1102,12 @@ state halt: accept
     #[test]
     fn property_1_plain_round_trip_is_untouched() {
         let m = increment();
-        assert_eq!(parse_tm(&print_tm(&m)), (Some(m), vec![]));
+        let doc = parse_tm_full(&print_tm_mapped(&m).0);
+        assert_eq!((doc.machine, doc.diagnostics), (Some(m), vec![]));
     }
 
-    /// PROPERTY 2: the headered round-trip. A header printed is a header parsed back, equal.
+    /// PROPERTIES 2 AND 3: the headered round-trip. A header printed is a header parsed back, equal, and
+    /// the file still reads as its plain machine with no diagnostics.
     #[test]
     fn property_2_headered_round_trip_returns_both_halves() {
         let (m, h) = (increment(), a_header());
@@ -1133,14 +1117,6 @@ state halt: accept
         assert_eq!(doc.header, Some(h));
     }
 
-    /// PROPERTY 3: a headered file still reads as a plain machine. `parse_tm` must SKIP the directives,
-    /// not reject them — without this it hits its unknown-line error path on any file carrying a header.
-    #[test]
-    fn property_3_a_headered_file_still_parses_as_a_plain_machine() {
-        let m = increment();
-        assert_eq!(parse_tm(&print_tm_with(&m, &a_header())), (Some(m), vec![]));
-    }
-
     /// PROPERTY 4: a header-less file yields NO HEADER, NOT AN ERROR.
     ///
     /// This is the property most likely to regress silently, because a parser taught to recognize
@@ -1148,7 +1124,7 @@ state halt: accept
     #[test]
     fn property_4_a_headerless_file_yields_none_not_a_diagnostic() {
         let m = increment();
-        let doc = parse_tm_full(&print_tm(&m));
+        let doc = parse_tm_full(&print_tm_mapped(&m).0);
         assert_eq!(doc.machine, Some(m));
         assert_eq!(doc.header, None);
         assert!(doc.diagnostics.is_empty(), "a missing header is not an error, got: {:?}", doc.diagnostics);
@@ -1313,7 +1289,7 @@ state s: accept
     #[test]
     fn an_absurd_tape_count_is_refused_rather_than_allocated() {
         let src = "tapes 10000000000\nstart s\n\nstate s: accept\n";
-        let (m, ds) = parse_tm(src);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(src);
         assert!(m.is_none(), "an absurd tape count must not yield a machine");
         assert!(ds.iter().any(|d| d.message.contains("tapes")), "{ds:?}");
         for d in &ds {
@@ -1326,10 +1302,10 @@ state s: accept
     #[test]
     fn the_tape_cap_admits_the_value_just_below_it() {
         let at_cap = format!("tapes {MAX_TAPES}\nstart s\n\nstate s: accept\n");
-        let (m, ds) = parse_tm(&at_cap);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(&at_cap);
         assert!(m.is_some() && ds.is_empty(), "at the cap must parse: {ds:?}");
         let over = format!("tapes {}\nstart s\n\nstate s: accept\n", MAX_TAPES + 1);
-        let (m, ds) = parse_tm(&over);
+        let TmDocument { machine: m, diagnostics: ds, .. } = parse_tm_full(&over);
         assert!(m.is_none(), "one over the cap must not parse");
         // Naming the directive matters: `is_none()` alone would also be satisfied by an unrelated
         // parse error, so it cannot tell "the cap fired" from "something else rejected this file".
@@ -1778,7 +1754,7 @@ state s: accept
         // **A TAUTOLOGY TODAY, AND SAYING SO IS THE POINT.** `parse_tm_full` is *defined* as
         // `parse_tm_nav(src).0`, so this expands to `x == x` and no sabotage can redden it. It is kept
         // as a guard for the day someone de-delegates the wrapper into a second parser — the
-        // failure `parse_tm`'s own doc calls the reason for delegating — at which point it
+        // drift `parse_tm_full`'s own doc rules out by delegating — at which point it
         // becomes live. It is NOT evidence that the two agree; the function body is that.
         for src in [NAV_TM, "tapes 1\nstate q0:\n", "", "tapes\n"] {
             assert_eq!(parse_tm_full(src), parse_tm_nav(src).0, "disagreement on {src:?}");

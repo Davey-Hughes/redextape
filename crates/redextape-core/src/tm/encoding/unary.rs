@@ -18,7 +18,7 @@ use crate::tm::encoding::stack_is_empty;
 use crate::tm::encoding::{Encoding, rewind_home, seek_slot};
 use crate::tm::machine::{BLANK, Move, StateId, Symbol};
 
-/// The unary encoding at a given field width. `Default` is `MAX_FIELD_WIDTH`; `run_tm` auto-fits a
+/// The unary encoding at a given field width. `Default` is `MAX_FIELD_WIDTH`; `run_tm_fitted` auto-fits a
 /// narrower one per program via `at_width`.
 #[derive(Clone, Copy, Debug)]
 pub struct Unary {
@@ -1163,7 +1163,7 @@ impl Encoding for Unary {
 mod tests {
     use super::*;
     use crate::tm::build::TAPES;
-    use crate::tm::sim::{DEFAULT_CAPS as TM_DEFAULT_CAPS, Status, Tape, simulate};
+    use crate::tm::sim::{DEFAULT_CAPS as TM_DEFAULT_CAPS, Status, Tape, simulate_final};
 
     /// Finish `b` at `start`, check the machine is well formed, and run it to a halt.
     fn run_to_halt(enc: &Unary, b: Builder, start: StateId, slots: u32) -> Vec<Tape> {
@@ -1171,7 +1171,7 @@ mod tests {
         init[REG] = enc.init_reg(slots);
         let m = b.finish(start);
         assert!(m.validate().is_empty(), "{:?}", m.validate());
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
         tapes
     }
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
         let mut init = vec![Vec::new(); TAPES];
         init[REG] = init_reg;
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted, "gadget did not halt");
         enc.decode_nat(&tapes[REG].snapshot().0, result)
     }
@@ -1339,7 +1339,7 @@ mod tests {
         init[REG] = enc.init_reg(2);
         let m = b.finish(start);
         assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted, "jz machine did not halt");
         enc.decode_nat(&tapes[REG].snapshot().0, 1)
     }
@@ -1363,7 +1363,7 @@ mod tests {
         let m = b.finish(start);
         assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
         let init = vec![Vec::new(); TAPES]; // all tapes empty (STACK starts at home/blank)
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted, "stack gadget did not halt");
         tapes[STACK].snapshot().0
     }
@@ -1519,7 +1519,7 @@ mod tests {
         let m = b.finish(start);
         assert!(m.validate().is_empty(), "invalid machine: {:?}", m.validate());
         let init = vec![Vec::new(); TAPES];
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted, "heap gadget did not halt");
         tapes[HEAP].snapshot().0
     }
@@ -1847,7 +1847,7 @@ mod tests {
         init[REG] = enc.init_reg(slots);
         let m = b.finish(start);
         assert!(m.validate().is_empty(), "{:?}", m.validate());
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted, "gadget must halt");
         (tapes[BOX].snapshot().0, tapes[REG].snapshot().0)
     }
@@ -2134,7 +2134,7 @@ mod tests {
     fn a_program_runs_on_a_narrow_bank() {
         use crate::desugar::desugar;
         use crate::parser::parse;
-        use crate::tm::decode::decode_tape;
+        use crate::tm::decode::decode_tape_reason;
         use crate::tm::lower_rxm::lower_rxm;
         use crate::tm::lower_tm::{lower_tm, n_slots_of};
         use crate::value::Value;
@@ -2147,9 +2147,9 @@ mod tests {
         let m = lower_tm(&program, &enc);
         let mut init = vec![Vec::new(); TAPES];
         init[REG] = enc.init_reg(n_slots_of(&program));
-        let (tapes, status) = simulate(&m, &init, TM_DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
-        assert_eq!(decode_tape(&tapes, &Value::Nat(7), &enc), Some(Value::Nat(7)));
+        assert_eq!(decode_tape_reason(&tapes, &Value::Nat(7), &enc).ok(), Some(Value::Nat(7)));
     }
 
     /// `field_symbols` names exactly what may appear INSIDE a field, which is what lets the bank-safety

@@ -8,7 +8,7 @@
 //! duration of a run, so `(state, rule)` determines the writes and head moves — they are recoverable
 //! as `m.states[state].rules[rule]`. That makes the variant 8 bytes with no allocation, and it carries
 //! NO tape-count assumption: `TAPES` is the lowering's convention, but `Machine::tapes` is a runtime
-//! field and `parse_tm` accepts a hand-written machine declaring any count, so a fixed-size
+//! field and `parse_tm_full` accepts a hand-written machine declaring any count, so a fixed-size
 //! `[Option<Symbol>; TAPES]` array would silently mis-shape every such machine.
 //!
 //! The λ variant does allocate a small `Vec` (`Path`). Accepted rather than optimized: `Path` is what
@@ -279,7 +279,7 @@ impl LambdaCheckpoints {
 }
 
 /// Lazy δ-stepping, and THE δ-stepping loop in this crate. `sim::run` — the single implementation
-/// behind `simulate`, `simulate_final`, `simulate_watched`, `simulate_origins`, `simulate_trace` and
+/// behind `simulate_final`, `simulate_watched`, `simulate_origins`, `simulate_trace` and
 /// `simulate_counts` — is written over this cursor, so the guard sequence below exists once in the
 /// crate. Borrowing the machine and owning only the tapes also makes the cursor O(tape size) rather
 /// than O(steps), where `sim::simulate_trace` copies every tape on every step by contract.
@@ -436,7 +436,7 @@ impl<M: Borrow<Machine>> Iterator for TmCursor<M> {
         // `rule_index` is a position within `state.rules: Vec<Rule>` — a rule count, a DIFFERENT
         // quantity from `machine.states.len()` — so `sourcemap.rs`'s state-count argument does not
         // apply here. `TmCursor` is `pub` and generic over `Borrow<Machine>`, so `self.machine` need
-        // not have come from `lower_tm` at all: `tm::syntax::parse_tm` builds `Machine`s too, a path
+        // not have come from `lower_tm` at all: `tm::syntax::parse_tm_full` builds `Machine`s too, a path
         // `lower_tm`'s guards never touch. Bounded by memory regardless of which path built it: every
         // `Rule` is at least three `Vec` headers (`read`, `write`, `moves`) plus a `StateId`, and both
         // constructors only ever push one (`Builder::add_rule` in `tm/build.rs`; the rule-parsing arm in

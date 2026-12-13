@@ -27,8 +27,8 @@ use redextape_core::tm::Encoding;
 mod common;
 use common::{reg_bank_is_well_formed, unsafe_rules};
 use redextape_core::tm::{
-    BOX, EncodingKind, Instr, Program, REG, Reg, TAPES, Tape, TmCaps, TmStatus, WORK, lower_tm_guarded, n_slots_of,
-    parse_tm, print_tm, simulate_watched,
+    BOX, EncodingKind, Instr, Program, REG, Reg, TAPES, Tape, TmCaps, TmDocument, TmStatus, WORK, lower_tm_guarded,
+    n_slots_of, parse_tm_full, print_tm_mapped, simulate_watched,
 };
 
 // ================================================================================================
@@ -436,9 +436,9 @@ fn every_seeded_two_instruction_program_keeps_the_bank_well_formed() {
     println!("exhaustive over {checked} (Li-seeded length-2 program, encoding, width) triples");
 }
 
-/// The TM text form round-trips every machine the length-1 sweep builds. `parse_tm(print_tm(m)) == m`
-/// is otherwise checked only on a handful of machines; this checks it over the whole alphabet,
-/// including instructions no source program produces in isolation.
+/// The TM text form round-trips every machine the length-1 sweep builds. That `parse_tm_full` of
+/// `print_tm_mapped(m).0` gives back `m` is otherwise checked only on a handful of machines; this checks it over the
+/// whole alphabet, including instructions no source program produces in isolation.
 #[test]
 fn every_single_instruction_machine_round_trips_through_the_text_form() {
     let mut checked = 0usize;
@@ -447,7 +447,7 @@ fn every_single_instruction_machine_round_trips_through_the_text_form() {
             let enc = kind.at(width);
             for p in length_one_programs(kind, width) {
                 let (m, _) = lower_tm_guarded(&p, enc.as_ref()).expect("length-1 program must not be refused");
-                let (parsed, errors) = parse_tm(&print_tm(&m));
+                let TmDocument { machine: parsed, diagnostics: errors, .. } = parse_tm_full(&print_tm_mapped(&m).0);
                 assert!(
                     errors.is_empty(),
                     "width {width} ({}), `{}`: text form has errors: {errors:?}",

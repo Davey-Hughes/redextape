@@ -72,7 +72,7 @@ use redextape_core::tm::build::{REG, TAPES, WORK};
 use redextape_core::tm::machine::Machine;
 use redextape_core::tm::sim::DEFAULT_CAPS;
 use redextape_core::tm::{
-    Binary, Encoding, Unary, lower_program, lower_tm_guarded, n_slots_of, simulate, simulate_trace,
+    Binary, Encoding, Unary, lower_program, lower_tm_guarded, n_slots_of, simulate_final, simulate_trace,
 };
 use redextape_core::trace::{LambdaCursor, StepEvent, TmCursor};
 
@@ -146,10 +146,10 @@ fn part_a(m: &Machine, init: &[Vec<char>]) -> f64 {
     println!("[A] full δ-step — state lookup + accept/cap checks + rule scan + apply over {TAPES} tapes");
     let steps = count_steps(m, init);
     let reps = 200u32;
-    let _ = simulate(m, init, DEFAULT_CAPS); // warm
+    let _ = simulate_final(m, init, DEFAULT_CAPS); // warm
     let t0 = Instant::now();
     for _ in 0..reps {
-        std::hint::black_box(simulate(m, init, DEFAULT_CAPS));
+        std::hint::black_box(simulate_final(m, init, DEFAULT_CAPS));
     }
     let elapsed = t0.elapsed();
     let total = u64::from(reps) * steps;

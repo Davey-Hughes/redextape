@@ -7,8 +7,8 @@ export type Labels = readonly (readonly [string, number])[]
 /**
  * Walks `count` items and their labels in the order they are drawn, calling `label` and `item` for each.
  *
- * **AN ITEM'S LABELS COME FIRST, IN `labels` ORDER, AS `print_rxm` PRINTS THEM.** A label one past the last item is
- * printed after it, and so drawn after it; a label further out has no place and is dropped.
+ * **AN ITEM'S LABELS COME FIRST, IN `labels` ORDER, AS `print_rxm_mapped` PRINTS THEM.** A label one past the last item
+ * is printed after it, and so drawn after it; a label further out has no place and is dropped.
  */
 export function placeLabels(
   count: number,

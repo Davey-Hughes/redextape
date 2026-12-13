@@ -11,7 +11,7 @@ use redextape_core::desugar::desugar;
 use redextape_core::lambda::{MAX_REDUCTION_STEPS, decode, lower, parse_lambda, print_lambda, reduce_trace};
 use redextape_core::parser::parse;
 use redextape_core::run;
-use redextape_core::value::format_value;
+use redextape_core::value::format_value_capped;
 
 #[path = "common/allocator.rs"]
 mod allocator;
@@ -50,7 +50,7 @@ fn main() {
             "   {:<56} {:>7}  {:>8}  {}",
             shown,
             trace.steps.len(),
-            format_value(&reference),
+            format_value_capped(&reference, usize::MAX).unwrap(),
             if agree { "✓ agree" } else { "✗ DISAGREE" },
         );
     }

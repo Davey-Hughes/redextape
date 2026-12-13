@@ -1,7 +1,7 @@
 # tree-sitter-redextape-tm
 
 A tree-sitter grammar for the **redextape TM text form** — the flat, line-oriented, human-readable
-language a `Machine` prints to and `parse_tm` reads back. One of four grammars in this repository,
+language a `Machine` prints to and `parse_tm_full` reads back. One of four grammars in this repository,
 alongside `tree-sitter-redextape` (the mini-language), `tree-sitter-redextape-lambda` (the λ form), and
 `tree-sitter-redextape-rxm` (the rxm form).
 
@@ -157,7 +157,7 @@ this crate computes for them. `web/tests/browser/grammar-differential.test.ts` l
 ### What the differential does NOT reach
 
 Three comment positions, and they rest on hand-written corpus entries checked by `tree-sitter test`
-plus a `parse_tm` assertion — **weaker than the differential, because that pair checks that the text
+plus a `parse_tm_full` assertion — **weaker than the differential, because that pair checks that the text
 parses under both descriptions, not that any capture agrees with a classification**:
 
 1. **A whole-line `;` comment.** No printer emits one.
@@ -596,7 +596,7 @@ collapsed.
 
 **Rules nest inside their state.** `parse_tm_full` attaches each rule line to `states.last_mut()`, so
 nesting is what the authority already means, and it gives an editor something to fold. An `accept`
-state carries no rules — `print_tm` drops them and `Machine::validate()` rejects any that survive — so
+state carries no rules — `print_tm_mapped` drops them and `Machine::validate()` rejects any that survive — so
 the choice between `accept` and a rule list is exclusive here too.
 
 **The fields the queries read are load-bearing**, so renaming one means editing

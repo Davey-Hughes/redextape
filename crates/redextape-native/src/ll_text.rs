@@ -638,7 +638,7 @@ mod tests {
 
     use redextape_core::desugar::desugar;
     use redextape_core::parser::parse;
-    use redextape_core::tm::{Instr, Program, Reg, lower_program, parse_rxm, print_rxm};
+    use redextape_core::tm::{Instr, Program, Reg, lower_program, parse_rxm, print_rxm_mapped};
 
     use super::*;
 
@@ -849,7 +849,7 @@ mod tests {
             both.contains("define private i64 @\"$llvm.0.1\"(ptr %0, i64 %1) {"),
             "the hand-written one is numbered"
         );
-        let (read, diagnostics) = parse_rxm(&print_rxm(&call("\0cut")));
+        let (read, diagnostics) = parse_rxm(&print_rxm_mapped(&call("\0cut")).0);
         assert!(diagnostics.is_empty(), "rxm text reads a label that starts with a NUL: {diagnostics:?}");
         assert!(llvm_text(&read.unwrap()).is_err(), "a name read from rxm text, empty up to its NUL, is refused");
         assert!(llvm_text(&call("\0cut")).is_err(), "a name empty up to its NUL is refused");

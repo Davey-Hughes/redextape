@@ -279,17 +279,10 @@ fn run(
     (cursor.into_tapes(), final_state, status, steps)
 }
 
-/// Simulate to a halt or a cap, without retaining the step trace.
-#[must_use]
-pub fn simulate(m: &Machine, init: &[Vec<Symbol>], caps: Caps) -> (Vec<Tape>, Status) {
-    let (tapes, _final, status, _steps) = run(m, init, caps, None, None, None);
-    (tapes, status)
-}
-
-/// Simulate to a halt or a cap, reporting the final state and the δ-count alongside the tapes. The
-/// state is what tells a caller *why* a machine halted — in particular whether it halted in the
-/// overflow-guard state that `lower_tm_guarded` hands back. `simulate` is exactly this with the state
-/// and the count discarded.
+/// Simulate to a halt or a cap, without retaining the step trace, reporting the final state and the
+/// δ-count alongside the tapes. The state is what tells a caller *why* a machine halted — in particular
+/// whether it halted in the overflow-guard state that `lower_tm_guarded` hands back. A caller that wants
+/// only the tapes and the status ignores the other two.
 ///
 /// THE COUNT IS REPORTED HERE RATHER THAN BY A SEPARATE WRAPPER, because it is a fact about the run
 /// that every caller could use; `run` counts it to enforce the step cap.
@@ -427,7 +420,7 @@ mod tests {
 
     #[test]
     fn increment_appends_a_mark() {
-        let (tapes, status) = simulate(&increment(), &[vec!['1', '1', '1']], DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&increment(), &[vec!['1', '1', '1']], DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
         let (cells, _head) = tapes[0].snapshot();
         assert_eq!(cells, vec!['1', '1', '1', '1']);
@@ -435,21 +428,21 @@ mod tests {
 
     #[test]
     fn increment_from_blank_writes_one_mark() {
-        let (tapes, status) = simulate(&increment(), &[], DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&increment(), &[], DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
         assert_eq!(tapes[0].snapshot().0, vec!['1']);
     }
 
     #[test]
     fn step_cap_stops_a_spinning_machine() {
-        let (_t, status) = simulate(&spin(), &[], Caps { steps: 1000, ..DEFAULT_CAPS });
+        let (_t, _, status, _) = simulate_final(&spin(), &[], Caps { steps: 1000, ..DEFAULT_CAPS });
         assert_eq!(status, Status::HitCap);
     }
 
     #[test]
     fn cells_cap_stops_unbounded_tape_growth() {
         // spin() moves right forever, touching a new blank cell each step -> the cells cap trips.
-        let (_t, status) = simulate(&spin(), &[], Caps { steps: u64::MAX, cells: 500 });
+        let (_t, _, status, _) = simulate_final(&spin(), &[], Caps { steps: u64::MAX, cells: 500 });
         assert_eq!(status, Status::HitCap);
     }
 
@@ -477,7 +470,7 @@ mod tests {
             start: 0,
             states: vec![State { name: "halt".into(), accept: true, rules: vec![] }],
         };
-        let (tapes, status) = simulate(&m, &[], DEFAULT_CAPS);
+        let (tapes, _, status, _) = simulate_final(&m, &[], DEFAULT_CAPS);
         assert_eq!(status, Status::HitCap);
         assert!(tapes.is_empty(), "must not have allocated any tapes");
     }
@@ -543,7 +536,7 @@ mod tests {
     fn a_malformed_machine_halts_rather_than_panicking() {
         // A rule whose `next` is out of range must halt defensively, not index-panic.
         let m = one_rule_machine("s", Rule { read: vec![None], write: vec![None], moves: vec![Move::S], next: 99 });
-        let (_t, status) = simulate(&m, &[], DEFAULT_CAPS);
+        let (_t, _, status, _) = simulate_final(&m, &[], DEFAULT_CAPS);
         assert_eq!(status, Status::Halted);
     }
 }

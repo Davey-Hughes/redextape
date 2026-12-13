@@ -539,7 +539,9 @@ fn lower_with_map(src: &str) -> (redextape_core::core::Core, redextape_core::sou
     assert!(diags.is_empty(), "the fixture must parse cleanly: {diags:?}");
     let program = program.expect("parsed");
     let enc = redextape_core::tm::EncodingKind::Unary.at(redextape_core::tm::MIN_FIELD_WIDTH);
-    let (core, map) = redextape_core::sourcemap::SourceMap::build_from_program(&program, &*enc);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &*enc);
+    let core = prepared.into_parts().0;
     let term = redextape_core::lambda::lower(&core).expect("the fixture lowers");
     (core, map, term)
 }

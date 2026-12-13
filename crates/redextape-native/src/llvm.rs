@@ -890,7 +890,7 @@ pub fn object_bytes(prog: &Program, _caps: Caps, opt: OptLevel) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redextape_core::tm::{DEFAULT_CAPS, Instr, RxmRun, decode_rxm, lower_program, lower_rxm, run_rxm};
+    use redextape_core::tm::{DEFAULT_CAPS, Instr, RxmRun, decode_rxm_reason, lower_program, lower_rxm, run_rxm};
     use redextape_core::{desugar::desugar, parser::parse, run, value::Value};
 
     /// Every level `OptLevel` offers, the size-oriented ones included: the agreement contract
@@ -906,7 +906,7 @@ mod tests {
         let prog = lower_program(&core).unwrap();
         let expected = run(src).unwrap();
         match compile_and_run(&prog, DEFAULT_CAPS, OptLevel::O0) {
-            NativeRun::Ran(o) => decode_rxm(&o, &expected).expect("decode"),
+            NativeRun::Ran(o) => decode_rxm_reason(&o, &expected).expect("decode"),
             other => panic!("llvm did not run {src}: {other:?}"),
         }
     }
@@ -1545,7 +1545,7 @@ mod tests {
             let mut decoded = Vec::new();
             for opt in OPT_LEVELS {
                 match compile_and_run(&prog, DEFAULT_CAPS, opt) {
-                    NativeRun::Ran(o) => decoded.push((opt, decode_rxm(&o, &expected).expect("decode"))),
+                    NativeRun::Ran(o) => decoded.push((opt, decode_rxm_reason(&o, &expected).expect("decode"))),
                     other => panic!("{src} at {opt:?}: {other:?}"),
                 }
             }
@@ -1651,7 +1651,7 @@ mod tests {
         for opt in OPT_LEVELS {
             agree_caps(prog.clone(), DEFAULT_CAPS, opt);
             match compile_and_run(&prog, DEFAULT_CAPS, opt) {
-                NativeRun::Ran(o) => assert_eq!(decode_rxm(&o, &expected).expect("decode"), Value::Nat(42)),
+                NativeRun::Ran(o) => assert_eq!(decode_rxm_reason(&o, &expected).expect("decode"), Value::Nat(42)),
                 other => panic!("twice(21) at {opt:?} must Ran(42), got {other:?}"),
             }
         }
