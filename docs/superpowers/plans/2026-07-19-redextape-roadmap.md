@@ -53229,3 +53229,124 @@ output of the command above, kept outside the tree.
 | 567 | Biome's files | `grep Checked <…>.log` |
 | 3 | `asm-cap.test.ts`'s tests in Chromium | `pnpm exec vitest run --project browser tests/browser/asm-cap.test.ts`: its `Tests` line |
 | v26.15.0 | Node | `node --version` |
+
+#### `share-link.test.ts` PASSES ON NODE 22 AS ON NODE 26: THE DEEP TREES ARE WRITTEN AS TEXT, AND THE CASE WITH BYTES AFTER A STREAM'S END ASKS THE RUNTIME WHETHER IT REFUSES THEM (2026-12-12 to 2026-12-13 UTC, branch `share-link-node22` on `main` at `d7e329f` (#271), rebased onto it from `55c841e` (#270); `d7e329f..4dfaaee`, 7 commits by `git rev-list --count`, among them `5a5d11f`, this entry's first writing, and `2f05f8d`, `b973ef9` and `a04b63e`, its updates; plus this entry's two updates after `4dfaaee`)
+
+Three cases of `web/tests/node/share-link.test.ts` failed on Node 22.17.0, two of them on 24.18.0 as well, and all three
+passed on 26.15.0; CI's `web` job runs Node 26 (`node:26-bookworm`). Four entries above record them as failing on
+`main` under Node 22. On 2026-12-11 the user ruled: make the three pass on Node 22, and do not pin Node 26. This branch
+changes the test file and this entry only.
+
+##### WHAT A PERSON SEES
+
+Nothing. The app is unchanged.
+
+##### DECISIONS
+
+- **The user's, on 2026-12-11:** the three pass on Node 22, with no `engines`, `.nvmrc` or `.node-version` pinning 26.
+- **The two 10,000-split cases failed in the fixture, not the app:** `JSON.stringify` recurses, and on Node 22.17.0 and
+  24.18.0 it runs out of stack on a 10,000-split object (on 26.15.0 it does not), while the app reads a link's tree with
+  `JSON.parse` and a walk that stops at 64 splits (`layout.ts`'s `MAX_TREE_DEPTH`). Two text builders,
+  `spineText` and `trailingText`, write the trees as JSON text with a loop, and `holdingText` puts that text where
+  `holding` puts an object. Only the two deep cases and the case that checks the builders use them.
+- **What a link with bytes after its stream's end opens depends on the runtime:** Node 22.17.0's decompressor does not
+  refuse them, so the link opens the program alone, while 24.18.0's and 26.15.0's refuse them, and `share-link.ts`
+  leaves that refusal to the decompressor. A probe in a `beforeAll` pipes the case's own stream with its three
+  trailing bytes through `inflatedOf`, after checking that the stream alone inflates to its JSON. The case expects
+  `{ kind: 'unreadable' }` where the probe refuses and, where it does not, the program alone under no encoding,
+  written out field by field rather than read from a second `decodeLink`, so it cannot pass by both links reading the
+  same wrong way.
+- **That case, the Node 26 case and their probe have a `describe` of their own**, `a link with bytes after its
+  stream's end`, so a probe that throws skips those two cases and none of the refusals in `a link nothing can be read
+  from`.
+- **The probe's refusal is pinned from Node 26 on**, the major of CI's image, by a case under `it.runIf` on the major
+  of `process.versions.node`. Node 24.18.0 refuses too, but no earlier 24 release was measured, so 24 is not pinned.
+- **The cut-short and trailing-bytes checks are two cases**, so a failure in one cannot hide the other.
+- **The cut-short case cuts the stream by one byte, where the old case cut four.** Four leave JSON that does not parse,
+  so the link is refused whatever `inflate` does: with `inflate`'s refusal removed, no case failed on 22.17.0. With
+  one byte cut, the whole JSON comes out before the decompressor errors, so that error is all that refuses the link.
+- **`share-link.ts`, `layout.ts` and `workspace.ts` stay as they are.** The app could refuse trailing bytes itself,
+  by also inflating the stream less its last byte, at the cost of inflating every link it opens twice. That is left
+  open.
+
+##### THE TESTS
+
+- **The two deep cases** pass on Node 22.17.0 and 24.18.0 now, with the same expectation as before.
+- **``writes the deep trees as `JSON.stringify` writes them, and puts them where `holding` does``** holds
+  `spineText(63)` and `trailingText(63)` to `JSON.stringify` of the object builders, and
+  `holdingText(spineText(63))` to `holding(spine(63))`, since a builder that wrote a malformed tree would still open
+  the program alone at 10,000 splits.
+- **`refuses a stream cut short`** keeps the old case's first assertion, on a stream cut by one byte rather than four.
+  **`is refused where the runtime refuses them, and otherwise opens the program alone`** takes the probe's answer.
+- **`from Node 26 on, the decompressor refuses bytes after a stream's end`** runs from Node 26 and is skipped below it.
+- The file has 79 cases, was 76. On Node 22.17.0 and 24.18.0, 78 pass and one is skipped; on 26.5.0 and 26.15.0 all
+  79 pass.
+
+##### THE SABOTAGES
+
+Each was run against `share-link.test.ts` at `4dfaaee`, with the broken file restored from a saved copy and checked
+with `cmp`.
+
+| Broken | Node | Failed |
+| --- | --- | --- |
+| The deep cases built with `holding(spine(10_000))` and `holding(trailing(10_000))`, as before | 22.17.0, 24.18.0 | 2 of 79, `RangeError` |
+| The same | 26.15.0 | none |
+| `spineText` writing `0.6` for each split's first size | 22.17.0 | 1 of 79, the 63-split case; the deep cases pass |
+| `holdingText` replacing a marker that is not there | 22.17.0 | 1 of 79, the 63-split case; the deep cases pass |
+| `trailingText` writing each split's children in `spineText`'s order | 22.17.0 | 1 of 79, the 63-split case; the deep cases pass |
+| `layout.ts`'s depth check deleted and `readWorkspace`'s catch rethrowing | 22.17.0, 26.15.0 | 1 of 79, first children: `unreadable` |
+| Either of those two changes alone | 22.17.0 | none, by the design in `decodeLink`'s doc |
+| The probe forced to answer "refuses" | 22.17.0 | 1 of 79, trailing bytes: a `program` |
+| The Node 26 case's condition forced true | 22.17.0 | 1 of 79, the Node 26 case |
+| The same | 24.18.0 | none |
+| The probe forced to answer "does not refuse" | 26.15.0 | 2 of 79: the Node 26 case, and trailing bytes: `unreadable` |
+| The probe's check of the stream alone made to fail | 26.15.0 | the new `describe` fails and its 2 cases are skipped; the other 77 pass |
+| `inflate`'s catch falling through in place of `return null` | 22.17.0 | 1 of 79, cut short: a `program` |
+| The same | 26.15.0 | 2 of 79, cut short and trailing bytes: a `program` each |
+| The same, with the cut back at four bytes | 22.17.0 | none: the cut-short link's JSON does not parse |
+| The same | 26.15.0 | 1 of 79, trailing bytes: a `program`; cut short passes |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Whether the app should refuse trailing bytes itself**, so a link reads the same on every runtime: not done.
+- **No browser test opens a link with bytes after its stream's end**, so whether Chromium and Firefox refuse one is
+  checked by no test. `inflate`'s comment in `share-link.ts` says the decompressor errors on a stream with bytes
+  after its end, which Node 22.17.0's does not; the comment is left as it is until such a browser case says which
+  runtimes it holds for.
+- **Node 24 is not pinned**: 24.18.0 refuses, and no earlier 24 release was measured.
+
+##### VERIFICATION
+
+Run on this machine at `4dfaaee`, from `web/`, on the system Node 26.15.0 and, through `fnm exec --using=<version>`,
+Node 22.17.0, 24.18.0 and 26.5.0.
+
+- `./node_modules/.bin/vitest run --project node tests/node/share-link.test.ts`: 78 passed and 1 skipped (79) on
+  22.17.0 and 24.18.0; 79 passed (79) on 26.5.0 and 26.15.0. With `d7e329f`'s test file in its place: 3 failed and 73
+  passed (76) on 22.17.0, the two deep cases with `RangeError: Maximum call stack size exceeded` in `holding` and the
+  old cut-short-and-trailing case with a `program` for `unreadable`; 2 failed and 74 passed (76) on 24.18.0, the two
+  deep cases; 76 passed (76) on 26.15.0.
+- `./node_modules/.bin/vitest run --project node`: 104 files; 2313 passed (2313) on 26.15.0, and 2312 passed and 1
+  skipped (2313) on 22.17.0 and on 24.18.0.
+- `pnpm exec biome ci --error-on-warnings` (567 files) and `pnpm run typecheck` passed.
+- `pnpm run test:browser`, the Chromium tier (`browser`, `browser-scrollbars` and `browser-timing`), at `b973ef9`:
+  275 files; 2295 passed and 2 expected fail (2297). `4dfaaee` changes only a file under `tests/node/`, which no
+  browser project includes.
+- Not run: the Firefox tier, `pnpm run test:coverage`, `scripts/check-all.sh`, `scripts/check-slow.sh` and
+  `cargo llvm-cov`. The branch changes no file under `web/src`, `crates/` or `scripts/`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `4dfaaee`, or with the test file a row
+names; a run's lines are from the command in the list above.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 7; `a04b63e`, `b973ef9`, `2f05f8d`, `5a5d11f` | the commits in `d7e329f..4dfaaee`; those among them that change this file | `git rev-list --count d7e329f..4dfaaee`; `git log --format=%h d7e329f..4dfaaee -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 2; 0 | the files the branch changes; those under `web/src`, `crates/` and `scripts/` | `git diff --name-only d7e329f 4dfaaee \| wc -l`; the same over `web/src crates scripts` |
+| four | the entries above that record the three as failing on `main` under Node 22 | `git show d7e329f:docs/superpowers/plans/2026-07-19-redextape-roadmap.md \| tr '\n' ' ' \| grep -oE 'fail the same way on +.main. +under +Node 22' \| wc -l` |
+| 26 | the Node major of CI's `web` job | `grep -n 'image: node:' .forgejo/workflows/ci.yml` |
+| 64 | `MAX_TREE_DEPTH` | `grep -n 'const MAX_TREE_DEPTH' web/src/layout.ts` |
+| 10,000; 63; three | the deep cases' splits; the splits the builders are checked at; the bytes after the stream | `grep -nE '10_000\|\(63\)\|\[0, 1, 2\]' web/tests/node/share-link.test.ts` |
+| 79, 76; 78 and 1, 79; 3 and 73, 2 and 74 | the file's cases at `4dfaaee` and with `d7e329f`'s test file; passed and skipped by Node version; the base file's failed and passed on 22.17.0 and 24.18.0 | each run's `Tests` line, and its `×` lines for which failed |
+| each row of the sabotage table | each sabotage's failed, passed and skipped cases | its run's `Tests` line and its `×` and `FAIL` lines |
+| 104; 2313; 2312 and 1 | the node tier's files; its cases on 26.15.0; passed and skipped on 22.17.0 and 24.18.0 | each run's `Test Files` and `Tests` lines |
+| 567 | Biome's files | its `Checked` line |
+| 275; 2295, 2, 2297 | the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |

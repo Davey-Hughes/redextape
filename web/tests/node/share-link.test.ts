@@ -1,5 +1,5 @@
 import { deflateRawSync } from 'node:zlib'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { defaultArrangement, type LayoutNode } from '../../src/layout'
 import { LEGS } from '../../src/legs'
 import {
@@ -235,6 +235,12 @@ describe('the frozen format of a version 1 link', () => {
   })
 })
 
+/** A valid payload's JSON, and its deflate stream: cut short below, and followed by bytes in the describe after. */
+const STREAM_JSON = JSON.stringify({ version: 1, program: 'let x = 40; x + 2' })
+const STREAM = deflateRawSync(Buffer.from(STREAM_JSON))
+/** A link carrying `bytes` as they are. */
+const fragmentOf = (bytes: Buffer): string => `${LINK_PREFIX}${bytes.toString('base64url')}`
+
 describe('a link nothing can be read from', () => {
   it.each([
     ['a character base64url does not have', '#s=ab*d'],
@@ -250,12 +256,14 @@ describe('a link nothing can be read from', () => {
     expect(await decodeLink(`${LINK_PREFIX}${plain}`, ENCODINGS, WIDTHS)).toEqual({ kind: 'unreadable' })
   })
 
-  it('refuses a stream cut short, and one with bytes after its end', async () => {
-    const whole = deflateRawSync(Buffer.from(JSON.stringify({ version: 1, program: 'let x = 40; x + 2' })))
-    const cut = `${LINK_PREFIX}${whole.subarray(0, whole.length - 4).toString('base64url')}`
-    const trailing = `${LINK_PREFIX}${Buffer.concat([whole, Buffer.from([0, 1, 2])]).toString('base64url')}`
-    expect(await decodeLink(cut, ENCODINGS, WIDTHS)).toEqual({ kind: 'unreadable' })
-    expect(await decodeLink(trailing, ENCODINGS, WIDTHS)).toEqual({ kind: 'unreadable' })
+  /**
+   * **ONE BYTE CUT, SO THE WHOLE JSON COMES OUT** and only the decompressor's error refuses the link: a longer cut
+   * stops inside the JSON, which `JSON.parse` refuses whatever `inflate` does.
+   */
+  it('refuses a stream cut short', async () => {
+    expect(await decodeLink(fragmentOf(STREAM.subarray(0, STREAM.length - 1)), ENCODINGS, WIDTHS)).toEqual({
+      kind: 'unreadable',
+    })
   })
 
   /**
@@ -289,6 +297,58 @@ describe('a link nothing can be read from', () => {
     expect(await decodeLink(around(MAX_LINK_BYTES), ENCODINGS, WIDTHS)).toMatchObject({ kind: 'program' })
     expect(await decodeLink(around(MAX_LINK_BYTES + 1), ENCODINGS, WIDTHS)).toEqual({ kind: 'unreadable' })
   })
+})
+
+/**
+ * **`share-link.ts` LEAVES THE REFUSAL OF BYTES AFTER A STREAM'S END TO THE RUNTIME'S DECOMPRESSOR**, and not every
+ * runtime makes it, so what such a link opens turns on a probe of the runtime. The probe is this describe's
+ * `beforeAll`, so a probe that throws skips these cases and none of the refusals above.
+ */
+describe("a link with bytes after its stream's end", () => {
+  /** `STREAM` with three bytes after its end. */
+  const withTail = Buffer.concat([STREAM, Buffer.from([0, 1, 2])])
+
+  /**
+   * **WHETHER THIS RUNTIME'S DECOMPRESSOR REFUSES THEM**. `STREAM` must first inflate to its JSON, so a probe that fails
+   * for another reason cannot read as a refusal.
+   */
+  let refusesTrailing = false
+  beforeAll(async () => {
+    const inflated = await inflatedOf(fragmentOf(STREAM))
+    if (inflated !== STREAM_JSON)
+      throw new Error(`the stream alone inflated to ${JSON.stringify(inflated)}, not its JSON`)
+    refusesTrailing = await inflatedOf(fragmentOf(withTail)).then(
+      () => false,
+      () => true,
+    )
+  })
+
+  /** Where the runtime does not refuse them, the link opens as `STREAM` alone does: its program, under no encoding. */
+  it('is refused where the runtime refuses them, and otherwise opens the program alone', async () => {
+    const opened = await decodeLink(fragmentOf(withTail), ENCODINGS, WIDTHS)
+    if (refusesTrailing) expect(opened).toEqual({ kind: 'unreadable' })
+    else
+      expect(opened).toEqual({
+        kind: 'program',
+        program: 'let x = 40; x + 2',
+        encoding: null,
+        width: null,
+        listing: 'as-built',
+        asmTarget: 'x86-64',
+        asmListing: 'as-built',
+      })
+  })
+
+  /**
+   * **CI'S RUNTIME REFUSES THEM**, so if a later Node stops refusing, this fails, rather than the case above passing on
+   * its other arm.
+   */
+  it.runIf(Number(process.versions.node.split('.')[0]) >= 26)(
+    "from Node 26 on, the decompressor refuses bytes after a stream's end",
+    () => {
+      expect(refusesTrailing).toBe(true)
+    },
+  )
 })
 
 describe('a link that opens the program alone', () => {
@@ -607,17 +667,48 @@ describe("a link whose workspace's tree is past the bound", () => {
     return node
   }
 
+  /**
+   * **THE DEEP TREES ARE WRITTEN AS TEXT**, since `JSON.stringify` recurses and a runtime's stack can run out on 10,000
+   * splits, while the app reads a link's tree with `JSON.parse` and a walk that stops at the bound. Each text builder
+   * writes what `JSON.stringify` writes of its object builder, which the case after the two deep ones holds.
+   */
+  const lambdaText = (n: number): string => JSON.stringify(lambda(n))
+  const spineText = (depth: number): string => {
+    let node = lambdaText(0)
+    for (let i = 1; i <= depth; i++)
+      node = `{"kind":"split","dir":"row","sizes":[0.5,0.5],"children":[${node},${lambdaText(i)}]}`
+    return node
+  }
+  const trailingText = (depth: number): string => {
+    let node = lambdaText(depth)
+    for (let i = depth - 1; i >= 0; i--)
+      node = `{"kind":"split","dir":"row","sizes":[0.5,0.5],"children":[${lambdaText(i)},${node}]}`
+    return node
+  }
+  /** What `holding` writes, with `text`, a tree's JSON, in place of the tree. */
+  const holdingText = (text: string): string => {
+    const mark = 'the tree goes here'
+    return holding(mark).replace(JSON.stringify(mark), () => text)
+  }
+
   it.each([
-    ['first', spine],
-    ['second', trailing],
+    ['first', spineText],
+    ['second', trailingText],
   ])(
     'opens the program alone, and does not throw, for a tree 10,000 splits deep down its %s children',
     async (_, deep) => {
-      await expect(decodeLink(payloadLink({ workspace: holding(deep(10_000)) }), ENCODINGS, WIDTHS)).resolves.toEqual(
-        alone,
-      )
+      await expect(
+        decodeLink(payloadLink({ workspace: holdingText(deep(10_000)) }), ENCODINGS, WIDTHS),
+      ).resolves.toEqual(alone)
     },
   )
+
+  /** A text builder that wrote a malformed tree would still open the program alone at 10,000 splits. */
+  it('writes the deep trees as `JSON.stringify` writes them, and puts them where `holding` does', () => {
+    expect(spineText(63)).toBe(JSON.stringify(spine(63)))
+    expect(trailingText(63)).toBe(JSON.stringify(trailing(63)))
+    expect(holdingText(spineText(63))).toBe(holding(spine(63)))
+  })
 
   it('opens whole with 64 leaves, and the program alone with 65', async () => {
     expect(await decodeLink(payloadLink({ workspace: holding(flat(64)) }), ENCODINGS, WIDTHS)).toMatchObject({
