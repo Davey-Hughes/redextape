@@ -184,9 +184,14 @@ fn class_of(k: TokenKind) -> TokenClass {
         TokenKind::Nat(_) => TokenClass::Nat,
         TokenKind::Ident => TokenClass::Ident,
         TokenKind::True | TokenKind::False => TokenClass::Bool,
-        TokenKind::Fn | TokenKind::Let | TokenKind::Mut | TokenKind::If | TokenKind::Else | TokenKind::While => {
-            TokenClass::Keyword
-        }
+        TokenKind::Fn
+        | TokenKind::Let
+        | TokenKind::Mut
+        | TokenKind::If
+        | TokenKind::Else
+        | TokenKind::While
+        | TokenKind::For
+        | TokenKind::In => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star
@@ -199,7 +204,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Assign
         | TokenKind::AndAnd
         | TokenKind::OrOr
-        | TokenKind::Bang => TokenClass::Operator,
+        | TokenKind::Bang
+        | TokenKind::DotDot => TokenClass::Operator,
         TokenKind::LParen
         | TokenKind::RParen
         | TokenKind::LBrace

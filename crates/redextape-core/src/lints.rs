@@ -169,6 +169,22 @@ impl Lints {
             Stmt::Expr(e) => self.expr(e),
             // No binding to push and no children to walk.
             Stmt::Error { .. } => {}
+            // The bounds are read before the variable exists. The variable is an immutable local,
+            // reported when unused as a `let` is (rustc does the same), and closed with the body.
+            Stmt::For { var, start, end, body, .. } => {
+                self.expr(start);
+                self.expr(end);
+                let mark = self.scope.len();
+                self.scope.push(Local {
+                    name: var.name.clone(),
+                    span: var.span,
+                    used: false,
+                    assigned: false,
+                    mutable: Some(false),
+                });
+                self.block(body);
+                self.close(mark);
+            }
         }
     }
 

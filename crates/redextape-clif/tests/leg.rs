@@ -363,3 +363,35 @@ fn a_result_too_large_to_print_carries_no_result_cells() {
         assert_eq!((st.result, st.cells.len()), (None, 0), "{}", listing.name());
     }
 }
+
+/// `for` loops over exclusive ranges, a copy of `redextape-core`'s `three_way_oracle.rs` `FOR_RANGE_DEMOS`, kept equal
+/// to it by that file's `for_range_demos_stay_synced_with_every_copy`.
+const FOR_RANGE_DEMOS: &[&str] = &[
+    "let mut s = 0; for i in 0..5 { s = s + i; } s",
+    "let mut c = 0; for _ in 5..2 { c = c + 1; } c",
+    "let mut n = 3; let mut c = 0; for _ in 0..n { n = n + 1; c = c + 1; } c * 10 + n",
+    "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+    "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
+    "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
+];
+
+/// **A FOR-LOOP DEMO ENDS WITH THE REFERENCE'S VALUE**: `value`, from the scout's end and the cursor's, in both
+/// listings. The stepper interprets the CLIF rather than running the JIT's machine code, so the native oracle's run
+/// of these demos does not cover it, and a loop's back edge is where a stepper's control flow is exercised.
+#[test]
+fn a_for_range_demo_ends_with_the_references_value() {
+    for src in FOR_RANGE_DEMOS {
+        let want = Decoded::Value {
+            text: redextape_core::value::format_value_capped(&run(src).unwrap(), usize::MAX).unwrap(),
+        };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}

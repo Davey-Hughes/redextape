@@ -1,5 +1,5 @@
 //! The surface AST — the tree the parser produces, before desugaring. Statements (`let`, `fn`,
-//! assignment, `while`, expression statements) are distinct from value-producing expressions;
+//! assignment, `while`, `for`, expression statements) are distinct from value-producing expressions;
 //! blocks used as values must carry a `tail` expression (the typechecker enforces this).
 
 use crate::span::Span;
@@ -67,6 +67,15 @@ pub enum Stmt {
     /// no consumer reached through `parse`/`parse_full`/`format` can meet it — which is why every
     /// arm answering it below is written as an answer and not an assertion.
     Error {
+        span: Span,
+    },
+    /// `for var in start..end { body }`. `start..end` is header syntax, not an expression: the
+    /// range exists only here. `desugar` lowers it to a `while`, so no `Core` variant answers it.
+    For {
+        var: Param,
+        start: Box<Expr>,
+        end: Box<Expr>,
+        body: Block,
         span: Span,
     },
 }
@@ -270,6 +279,11 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         }
         // Childless: an error statement holds a span and nothing to unlink.
         Stmt::Error { .. } => {}
+        Stmt::For { start, end, body, .. } => {
+            work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
+            work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
+            work.push(DropItem::B(std::mem::replace(body, leaf_block())));
+        }
     }
 }
 
@@ -295,7 +309,7 @@ impl Expr {
 
 impl Stmt {
     /// The statement's own span. `Let` and `Assign` include their terminating `;` because the parser
-    /// merges it in; `Fn` and `While` end at their body's closing brace; `Stmt::Expr` carries no span
+    /// merges it in; `Fn`, `While` and `For` end at their body's closing brace; `Stmt::Expr` carries no span
     /// of its own and reports its expression's, which stops short of the `;`.
     #[must_use]
     pub fn span(&self) -> Span {
@@ -304,7 +318,8 @@ impl Stmt {
             | Stmt::Fn { span, .. }
             | Stmt::Assign { span, .. }
             | Stmt::While { span, .. }
-            | Stmt::Error { span, .. } => *span,
+            | Stmt::Error { span, .. }
+            | Stmt::For { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }
@@ -348,7 +363,7 @@ mod tests {
     #[test]
     fn stmt_span_covers_each_variant() {
         use crate::parser::parse;
-        let src = "let x = 1; fn f(a) { a } x = 2; while x > 0 { x = 0; } x; 0";
+        let src = "let x = 1; fn f(a) { a } x = 2; while x > 0 { x = 0; } x; for i in 0..n + 1 { i; } 0";
         let (program, diags) = parse(src);
         assert!(diags.is_empty(), "{diags:?}");
         let stmts = &program.expect("parses").block.stmts;
@@ -368,6 +383,11 @@ mod tests {
         assert_eq!(text(&stmts[2]), "x = 2;");
         assert_eq!(text(&stmts[3]), "while x > 0 { x = 0; }");
         assert_eq!(text(&stmts[4]), "x");
+        // A `for` runs from its keyword to its body's `}`, as `while` does: not to its end
+        // expression, which `n + 1` shows is the whole sum and not just `n`.
+        assert_eq!(text(&stmts[5]), "for i in 0..n + 1 { i; }");
+        let super::Stmt::For { end, .. } = &stmts[5] else { panic!("a `for`: {:?}", stmts[5]) };
+        assert_eq!(&src[end.span().start..end.span().end], "n + 1");
     }
 
     /// Every index inside one run answers that run, not just its first.

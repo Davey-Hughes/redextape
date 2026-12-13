@@ -42,6 +42,7 @@ module.exports = grammar({
       $.let_statement,
       $.function_definition,
       $.while_statement,
+      $.for_statement,
       $.assignment,
       $.expression_statement,
     ),
@@ -67,6 +68,17 @@ module.exports = grammar({
     while_statement: $ => seq(
       'while',
       field('condition', $._expression),
+      field('body', $.block),
+    ),
+
+    // `a..b` is header syntax only, not an expression, as in the core parser's `parse_for`.
+    for_statement: $ => seq(
+      'for',
+      field('variable', $.identifier),
+      'in',
+      field('start', $._expression),
+      '..',
+      field('end', $._expression),
       field('body', $.block),
     ),
 

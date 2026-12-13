@@ -121,6 +121,24 @@ fn reference_cranelift_llvm_agree() {
     }
 }
 
+/// `for` loops over exclusive ranges. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `FOR_RANGE_DEMOS`, kept equal to it by that file's `for_range_demos_stay_synced_with_every_copy`.
+const FOR_RANGE_DEMOS: &[&str] = &[
+    "let mut s = 0; for i in 0..5 { s = s + i; } s",
+    "let mut c = 0; for _ in 5..2 { c = c + 1; } c",
+    "let mut n = 3; let mut c = 0; for _ in 0..n { n = n + 1; c = c + 1; } c * 10 + n",
+    "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+    "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
+    "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_for_loops() {
+    for src in FOR_RANGE_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}
+
 /// A function result as a bare closure, in a list, and holding a captured list in its environment:
 /// each function is a `cons(tag, env)` heap cell.
 const FUNCTION_RESULT_CASES: &[&str] = &["|x| x + 1", "[|x| x, |y| y + 1]", "let xs = [1, 2]; |y| head(xs) + y"];

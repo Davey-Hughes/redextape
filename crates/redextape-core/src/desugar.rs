@@ -1,5 +1,6 @@
 //! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, `&&`, `||` and `!`
-//! (each an `if`), and the block/statement structure. Assumes the program has already parsed and typechecked.
+//! (each an `if`), `for` loops, and the block/statement structure. Assumes the program has already
+//! parsed and typechecked.
 
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
@@ -171,9 +172,74 @@ fn lower_stmts_at(
             // An error statement contributes no link to the chain: it bound nothing and computed
             // nothing, so the accumulator passes through unchanged.
             Stmt::Error { .. } => acc,
+            Stmt::For { var, start, end, body, span } => lower_for_at(g, var, start, end, body, *span, acc, spans),
         };
     }
     acc
+}
+
+/// `for var in start..end { body }` onto `acc`, as the `while` a person would write: `let mut $for{n} =
+/// start; let $end{n} = end; while $for{n} < $end{n} { let var = $for{n}; body; $for{n} = $for{n} + 1 }`.
+/// Both bounds are read once, outside `var`'s scope, and the test precedes the step, so the counter
+/// never passes `end`. `n` is the `While`'s own id: λ gives every same-named mutable in one region one
+/// store slot, so nested loops sharing one `$for` would share one counter. Spans: the hidden `let`s,
+/// the outer `Seq` and the `While` take the statement's; the test, the step and the `Seq` placing it
+/// take the range's; `let var` and its `Var` take the variable's.
+#[allow(clippy::too_many_arguments)]
+fn lower_for_at(
+    g: &mut NodeGen,
+    var: &Param,
+    start: &Expr,
+    end: &Expr,
+    body: &Block,
+    span: Span,
+    acc: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+        let id = g.fresh();
+        spans.push((id, s));
+        id
+    }
+    let while_id = at(g, spans, span);
+    let counter = format!("$for{while_id}");
+    let bound = format!("$end{while_id}");
+    let range = start.span().merge(end.span());
+    let start = lower_expr_at(g, start, spans);
+    let end = lower_expr_at(g, end, spans);
+    let test = Core::BinOp(
+        at(g, spans, range),
+        BinOp::Lt,
+        Box::new(Core::Var(at(g, spans, range), counter.clone())),
+        Box::new(Core::Var(at(g, spans, range), bound.clone())),
+    );
+    let body = lower_block_at(g, body, spans);
+    let next = Core::BinOp(
+        at(g, spans, range),
+        BinOp::Add,
+        Box::new(Core::Var(at(g, spans, range), counter.clone())),
+        Box::new(Core::Nat(at(g, spans, range), 1)),
+    );
+    let step = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
+    let rest = Core::Seq(at(g, spans, range), Box::new(body), Box::new(step));
+    let each = Core::Let {
+        id: at(g, spans, var.span),
+        name: var.name.clone(),
+        mutable: false,
+        value: Box::new(Core::Var(at(g, spans, var.span), counter.clone())),
+        body: Box::new(rest),
+    };
+    let loop_ = Core::While(while_id, Box::new(test), Box::new(each));
+    let with_end =
+        Core::Let { id: at(g, spans, span), name: bound, mutable: false, value: Box::new(end), body: Box::new(loop_) };
+    let with_start = Core::Let {
+        id: at(g, spans, span),
+        name: counter,
+        mutable: true,
+        value: Box::new(start),
+        body: Box::new(with_end),
+    };
+    Core::Seq(at(g, spans, span), Box::new(with_start), Box::new(acc))
 }
 
 /// Lower one maximal run of adjacent `fn` statements onto `acc` (the already-lowered rest of the
@@ -375,6 +441,9 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a st
 /// A list literal's synthetic `cons`/`nil` are deliberately NOT references: `typeck` types a list
 /// literal structurally without consulting either name, so counting them would make this analysis
 /// disagree with the scope the typechecker checked against.
+#[allow(clippy::too_many_lines)]
+// One arm per `Expr` and `Stmt` variant over one worklist, so the length tracks the surface syntax;
+// split, the scope rules would no longer read side by side.
 fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: &'a Block) -> BTreeSet<&'a str> {
     let mut out: BTreeSet<&'a str> = BTreeSet::new();
     if members.is_empty() {
@@ -471,6 +540,15 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                         // An error statement references nothing and binds nothing, so it neither
                         // contributes a dependency nor shadows a member name.
                         Stmt::Error { .. } => {
+                            i += 1;
+                        }
+                        // The bounds sit in the statement's own scope; the variable shadows a member
+                        // of the same name in the body only, as a lambda's parameter does.
+                        Stmt::For { var, start, end, body, .. } => {
+                            work.push(Work::E(start, cur));
+                            work.push(Work::E(end, cur));
+                            let inner = bind(&mut chain, cur, members, var.name.as_str());
+                            work.push(Work::B(body, inner));
                             i += 1;
                         }
                     }
@@ -1169,5 +1247,31 @@ mod tests {
     fn a_closure_with_no_parameters_runs() {
         assert_eq!(value_of("let f = || 2; f()"), crate::value::Value::Nat(2));
         assert_eq!(value_of("(|| 1)()"), crate::value::Value::Nat(1));
+    }
+
+    /// A call in a `for` loop's bound is a reference like any other: `f` calls `g` from its range
+    /// and `g` calls `f`, so the two are one cycle and one group. Missing the bound would nest them
+    /// as two `LetRec`s, and `f` could not reach `g`.
+    #[test]
+    fn a_call_in_a_loops_start_joins_the_callers_group() {
+        let src = "fn f(n) { for i in g(n)..3 { } 0 } fn g(n) { if n == 0 { 0 } else { f(n - 1) } } g(2)";
+        assert!(contains_group(&core_of(src)), "{:?}", core_of(src));
+    }
+
+    #[test]
+    fn a_call_in_a_loops_end_joins_the_callers_group() {
+        let src = "fn f(n) { for i in 0..g(n) { } 0 } fn g(n) { if n == 0 { 0 } else { f(n - 1) } } g(2)";
+        assert!(contains_group(&core_of(src)), "{:?}", core_of(src));
+    }
+
+    /// A `for` loop variable shadows a sibling `fn` of the same name in the loop's body, as a
+    /// lambda's parameter does. `f`'s `g` is its loop variable, so `f` does not call `g`, the two
+    /// are no cycle, and no group forms. Counting that `g` as a reference to the `fn` would put
+    /// `f` and `g` in one `LetRecGroup`.
+    #[test]
+    fn a_loop_variable_shadows_a_sibling_fn_in_its_body() {
+        let src = "fn f(n) { let mut s = 0; for g in 0..n { s = s + g; } s } fn g(n) { f(n) } g(3)";
+        assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
+        assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
     }
 }

@@ -249,6 +249,7 @@ impl Parser<'_> {
             TokenKind::Let => return Ok(BlockItem::Stmt(self.parse_let()?)),
             TokenKind::Fn => return Ok(BlockItem::Stmt(self.parse_fn()?)),
             TokenKind::While => return Ok(BlockItem::Stmt(self.parse_while()?)),
+            TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
             _ => {}
         }
         // An identifier followed by `=` is an assignment statement.
@@ -455,6 +456,21 @@ impl Parser<'_> {
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
         Ok(Stmt::While { cond, body, span })
+    }
+
+    /// `for NAME in START..END { BODY }`. A header error propagates, as `parse_while`'s does, so the
+    /// statement loop resyncs; the body keeps `parse_braced_block`'s unclosed-brace recovery.
+    fn parse_for(&mut self) -> PResult<Stmt> {
+        let kw = self.expect(TokenKind::For, "`for`")?;
+        let var_tok = self.expect(TokenKind::Ident, "a loop variable name")?;
+        let var = Param { name: self.text(var_tok.span), span: var_tok.span };
+        self.expect(TokenKind::In, "`in`")?;
+        let start = Box::new(self.parse_expr()?);
+        self.expect(TokenKind::DotDot, "`..`")?;
+        let end = Box::new(self.parse_expr()?);
+        let body = self.parse_braced_block()?;
+        let span = kw.span.merge(body.span);
+        Ok(Stmt::For { var, start, end, body, span })
     }
 
     fn parse_assign(&mut self) -> PResult<Stmt> {

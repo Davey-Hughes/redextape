@@ -42,8 +42,8 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         // source, so these FOUR aliases are uncapturable: `$cons`/`$head`/`$tail`/`$nil` are the ONLY
         // synthesized names that alias one a user program can otherwise bind
         // (`cons`/`head`/`tail`/`nil`, all four in `BUILTIN_NAMES` above); every OTHER synthesized
-        // name — `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set` — is
-        // already `$`-prefixed at its one and only spelling, so it has no bare form to shadow. Same
+        // name — `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$for{n}`/`$end{n}`
+        // — is already `$`-prefixed at its one and only spelling, so it has no bare form to shadow. Same
         // `Value`/`Builtin` variant as the bare name — identical behaviour, including faults (`$nil`
         // is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function), for
         // `lower_rxm`/`run_rxm` evaluating an already-lowered call — see `lower_rxm.rs`'s

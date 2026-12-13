@@ -942,6 +942,17 @@ impl Printer<'_> {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
+            // No spaces around `..`, as rustfmt prints a range.
+            Stmt::For { var, start, end, body, .. } => {
+                self.out.push_str("for ");
+                self.out.push_str(&var.name);
+                self.out.push_str(" in ");
+                self.expr_prec(start, 0);
+                self.out.push_str("..");
+                self.expr_prec(end, 0);
+                self.out.push(' ');
+                self.braced(body);
+            }
         }
     }
 
@@ -1036,6 +1047,15 @@ mod tests {
         assert_eq!(f("fn f(a,b){a+b} f(1,2)"), "fn f(a, b) {\n    a + b\n}\nf(1, 2)\n");
         assert_eq!(f("fn f(){1} f()"), "fn f() {\n    1\n}\nf()\n");
         assert_eq!(f("let mut x=3; while x>0 { x=x-1; } x"), "let mut x = 3;\nwhile x > 0 {\n    x = x - 1;\n}\nx\n");
+    }
+
+    /// `..` prints with no spaces around it, as rustfmt prints a range, and the start before the end.
+    #[test]
+    fn prints_a_for_loop_like_a_while() {
+        assert_eq!(
+            f("let mut s=0; for i in 0 .. n+1 { s=s+i; } s"),
+            "let mut s = 0;\nfor i in 0..n + 1 {\n    s = s + i;\n}\ns\n"
+        );
     }
 
     #[test]

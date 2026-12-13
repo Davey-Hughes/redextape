@@ -237,6 +237,16 @@ impl<'a> Binder<'a> {
                 Stmt::Error { .. } => {
                     i += 1;
                 }
+                // `infer_stmt`'s `For` arm: the bounds in the statement's own scope, the variable
+                // on a scope branched for the body alone, so it reaches neither the bounds nor the
+                // statements after the loop.
+                Stmt::For { var, start, end, body, .. } => {
+                    work.push(Work::E(start, cur));
+                    work.push(Work::E(end, cur));
+                    let inner = self.params(cur, std::slice::from_ref(var));
+                    work.push(Work::B(body, inner));
+                    i += 1;
+                }
             }
         }
         if let Some(tail) = &b.tail {

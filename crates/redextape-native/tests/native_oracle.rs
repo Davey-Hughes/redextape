@@ -121,6 +121,18 @@ const BOOL_OP_DEMOS: &[&str] = &[
     "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)",
 ];
 
+/// `for` loops over exclusive ranges. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `FOR_RANGE_DEMOS`, kept equal to it by that file's `for_range_demos_stay_synced_with_every_copy`.
+/// Here and not in `common/corpus.rs`, for the reason `FUNCTION_RESULT_DEMOS` gives.
+const FOR_RANGE_DEMOS: &[&str] = &[
+    "let mut s = 0; for i in 0..5 { s = s + i; } s",
+    "let mut c = 0; for _ in 5..2 { c = c + 1; } c",
+    "let mut n = 3; let mut c = 0; for _ in 0..n { n = n + 1; c = c + 1; } c * 10 + n",
+    "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+    "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
+    "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
+];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -329,6 +341,23 @@ fn four_way_oracle_on_function_results() {
         for src in FUNCTION_RESULT_DEMOS {
             assert_four_way(src, kind);
         }
+    }
+}
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_for_loops() {
+    for (_, kind) in encodings() {
+        for src in FOR_RANGE_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_for_loops() {
+    for src in FOR_RANGE_DEMOS {
+        assert_native_matches_rxm(src);
     }
 }
 

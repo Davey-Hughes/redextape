@@ -94,6 +94,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // not the block's tail.
                 Stmt::Expr(e) => exprs.push(e),
                 Stmt::Error { .. } => {}
+                // Both bounds and the body: a literal can sit in any of the three.
+                Stmt::For { start, end, body, .. } => {
+                    exprs.push(start);
+                    exprs.push(end);
+                    blocks.push(body);
+                }
             }
         }
         if let Some(tail) = block.tail.as_deref() {
@@ -403,6 +409,9 @@ mod tests {
             ("let x = if true { 7 } else { 0 };\nx\n", "an if branch"),
             ("let xs = [7];\nxs\n", "a list element"),
             ("let b = !(7 > 1);\nb\n", "a bang's operand"),
+            ("let mut s = 0;\nfor i in 7..9 { s = s + i; }\ns\n", "a for range's start"),
+            ("let mut s = 0;\nfor i in 0..7 { s = s + i; }\ns\n", "a for range's end"),
+            ("let mut s = 0;\nfor i in 0..3 { s = s + i + 7; }\ns\n", "a for body"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));

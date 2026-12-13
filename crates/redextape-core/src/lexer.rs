@@ -101,6 +101,7 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'>', Some(b'=')) => Some(TokenKind::Ge),
         (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
         (b'|', Some(b'|')) => Some(TokenKind::OrOr),
+        (b'.', Some(b'.')) => Some(TokenKind::DotDot),
         _ => None,
     }
 }
@@ -138,6 +139,8 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "while" => TokenKind::While,
         "true" => TokenKind::True,
         "false" => TokenKind::False,
+        "for" => TokenKind::For,
+        "in" => TokenKind::In,
         _ => return None,
     })
 }
@@ -281,6 +284,17 @@ mod tests {
         assert_eq!(
             toks.iter().map(|t| t.kind).collect::<Vec<_>>(),
             vec![TokenKind::Ident, TokenKind::Ident, TokenKind::Eof]
+        );
+    }
+
+    /// `..` is one token where `.` is another, and `for`/`in` are words only when they stand alone:
+    /// `forx` and `index` are names, and `0..3` is a range rather than a method call on `0`.
+    #[test]
+    fn lexes_the_for_header_tokens() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds("for in .. . forx index 0..3"),
+            vec![For, In, DotDot, Dot, Ident, Ident, Nat(0), DotDot, Nat(3), Eof]
         );
     }
 }

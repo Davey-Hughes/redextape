@@ -59,7 +59,7 @@ pub enum DefKind {
     Let,
     /// A `.rxt` `fn` declaration.
     Fn,
-    /// A `.rxt` `fn` or lambda parameter.
+    /// A `.rxt` `fn` or lambda parameter, or a `for` loop's variable.
     Param,
 }
 

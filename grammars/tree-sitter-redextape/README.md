@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | thirteen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | sixteen hand-written programs — `fn`, `while`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!` — compared span for span |
+| `tree-sitter test` | fourteen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | seventeen hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,11 +405,11 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 185 lines. Statements: `let` (with `mut`), `fn`, `while`, assignment, expression
-statements, and blocks. Expressions: binary operators (`||`, `&&`, comparisons, `+`, `-`, `*`) with the
-front end's precedence, prefix `!`, calls, method calls (UFCS chains), `if`/`else` and `else if` chains,
-closures (`|x| …` and `|| …`), list literals, parenthesized expressions, identifiers, numbers, booleans.
-`//` line comments are `extras`, so they may appear anywhere.
+`grammar.js` is 197 lines. Statements: `let` (with `mut`), `fn`, `while`, `for` over a range,
+assignment, expression statements, and blocks. Expressions: binary operators (`||`, `&&`, comparisons,
+`+`, `-`, `*`) with the front end's precedence, prefix `!`, calls, method calls (UFCS chains),
+`if`/`else` and `else if` chains, closures (`|x| …` and `|| …`), list literals, parenthesized
+expressions, identifiers, numbers, booleans. `//` line comments are `extras`, so they may appear anywhere.
 
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with

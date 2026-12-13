@@ -66,11 +66,14 @@ const CORPUS: &[&str] = &[
     "let a = 3;\nlet b = !(a > 5) && a > 1 || a == 0; // mixed\nlet f = || !b;\nf()",
     // A closure returning a closure, its bars run together into one `||` token the parser splits.
     "let k = |x||y| x;\nk(1)(2)",
+    // Two nested `for` loops with a comment in the inner body: the body is a braced block like a
+    // `while`'s, and the header prints between the keyword and the brace.
+    "let mut s = 0;\nfor i in 0..3 {\n    for j in 0..i {\n        // inner\n        s = s + j;\n    }\n}\ns",
 ];
 
 /// Programs whose comments sit in a STATEMENT-INTERIOR position — between `=` and its value, in an
-/// `Assign`, after `|params|`, between `else` and `if`. Design §17: with no flush point inside a
-/// statement, the printer emits such a comment at the next one, after the statement is printed. It
+/// `Assign`, after `|params|`, between `else` and `if`, in a `for` header. Design §17: with no flush point
+/// inside a statement, the printer emits such a comment at the next one, after the statement is printed. It
 /// therefore MOVES, and `every_comment_keeps_the_construct_it_was_written_against` fails on it by design.
 ///
 /// **SEPARATED RATHER THAN OMITTED, and that is the point.** Dropping these inputs would leave the
@@ -83,6 +86,8 @@ const RELOCATING_TRIVIA: &[&str] = &[
     "let mut a = 1;\na = // c\n2;\na",
     "let f = |x| // c\nx;\nf(1)",
     "let a = 3;\nlet c = if a > 5 { 2 } else // c\nif a > 0 { 1 } else { 0 };\nc",
+    // A comment inside a `for` header moves to just inside the body's `{`.
+    "let mut s = 0;\nfor i in 0.. // c\n3 { s = s + i; }\ns",
 ];
 
 /// Every `//` occurrence, in order, with trailing whitespace trimmed — the comparison design §10.2

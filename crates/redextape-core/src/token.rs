@@ -43,6 +43,10 @@ pub enum TokenKind {
     AndAnd, // &&
     OrOr,   // || (also a closure with no parameters, or two closure bars run together: the parser splits it)
     Bang,   // !
+    // `for` loops over an exclusive range.
+    For,
+    In,
+    DotDot, // .. (range, in a `for` header only)
     // End of input.
     Eof,
 }

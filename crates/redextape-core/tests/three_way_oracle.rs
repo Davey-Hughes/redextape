@@ -1254,3 +1254,53 @@ fn bool_op_demos_stay_synced_with_every_copy() {
     }
     assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
 }
+
+/// `for` loops over exclusive ranges, which desugar to a `while` with two hidden `let`s. A loop that
+/// runs; an empty range; a body that moves the end, which must not move the trip count; a loop
+/// variable shadowing the outer one its own range reads; nested loops, whose two hidden counters
+/// must not share λ's one store slot per name; and a closure capturing each iteration's variable.
+/// `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and `redextape-clif/tests/leg.rs` copy
+/// this list; see `for_range_demos_stay_synced_with_every_copy`.
+const FOR_RANGE_DEMOS: &[&str] = &[
+    "let mut s = 0; for i in 0..5 { s = s + i; } s",
+    "let mut c = 0; for _ in 5..2 { c = c + 1; } c",
+    "let mut n = 3; let mut c = 0; for _ in 0..n { n = n + 1; c = c + 1; } c * 10 + n",
+    "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+    "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
+    "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
+];
+
+#[test]
+fn three_way_oracle_on_for_loops() {
+    for src in FOR_RANGE_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs`, `redextape-native/tests/llvm_oracle.rs` and
+/// `redextape-clif/tests/leg.rs` copy `FOR_RANGE_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy` gives. Read as
+/// text, the same way; `git grep -l 'const FOR_RANGE_DEMOS' -- crates` finds every copy, and the count
+/// is asserted for the reason that test gives.
+#[test]
+fn for_range_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = [
+        "redextape-native/tests/native_oracle.rs",
+        "redextape-native/tests/llvm_oracle.rs",
+        "redextape-clif/tests/leg.rs",
+    ];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    let canonical = extract_str_array(&own, "FOR_RANGE_DEMOS");
+    assert_eq!(canonical.len(), FOR_RANGE_DEMOS.len(), "this file's own extraction lost or gained entries");
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "FOR_RANGE_DEMOS"),
+            canonical,
+            "{path}'s FOR_RANGE_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}

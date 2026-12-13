@@ -54055,3 +54055,236 @@ run at `3aeef9f` and `f362ff3` before the rebase; the web rows from `web/`.
 | 1.100.1; E0373 | rustc; its error on the closure | `rustc --version`; `rustc --edition 2021 --emit=metadata` on that one-line `main` |
 | v26.15.0 | Node | `node --version` |
 | 41; 40 | at `f362ff3`: the `redextape-clif` tests the `brif` sabotage failed; those besides the new one | its run's `Summary` line |
+
+#### A PROGRAM CAN LOOP OVER A RANGE: `for i in a..b { body }` RUNS `i` FROM `a` UP TO BUT NOT INCLUDING `b`, AS A `while` WRITTEN BY HAND (2026-12-12 to 2026-12-13 UTC, branch `lang-for-range` on `main` at `9a7096c` (#276), rebased onto it from `55c841e` (#270); `9a7096c..6775445`, 13 commits by `git rev-list --count`, among them `68a7990`, which holds this entry's first writing, and `509a972`, its rewrite; plus this entry's two updates after `6775445`)
+
+The only loop was `while`, with its counter kept by hand. On 2026-12-11 the user ruled on `for`: an exclusive range,
+lowered to `while`, with no `break`. Where the rulings are silent this follows Rust. A `for` body is a block inside a
+mutation region, and on `55c841e` two kinds of program in such a region ran on λ to a wrong value with no error; the
+branch makes λ refuse both. It also makes a type error in a `for` bound, or in a `while` or `if` condition, name the
+type it expected first.
+
+##### WHAT A PERSON SEES
+
+- `for i in a..b { body }` is a statement, as `while` is: no value and no `;`. `a` and then `b` are read once, before
+  the first test, so the body cannot change how many times it runs. `5..2` runs no iterations, and a range that ends
+  at `u64::MAX` stops there: its last iteration sees `u64::MAX - 1`.
+- `i` is a fresh immutable `Nat` each iteration, seen only in the body: assigning to it is "cannot assign to
+  immutable variable `i`", and a closure in the body keeps that iteration's value. A `for` may shadow an outer `i`;
+  the range reads the outer one, which is unchanged after the loop.
+- A bound that is not a `Nat` fails at that bound: `for i in true..3 { } 0` reads "expected `Nat`, found `Bool`" at
+  `true`. `a..b` is header syntax, not an expression: `let r = 0..3; 0` stops at the `..` with "expected `;`". `for`
+  and `in` are reserved words.
+- A `while` or `if` condition that is not a `Bool` is reported as an operand of `+` is, the type expected first:
+  `while 1 { } 0` and `if 1 { 2 } else { 3 }` read "expected `Bool`, found `Nat`". On `55c841e` both read "type
+  mismatch: expected `Nat`, found `Bool`", the two types swapped.
+- An unused loop variable warns, "unused variable: `i`", unless its name starts with `_`. The editor indexes it as a
+  parameter: go-to-definition finds it, and the outline leaves it out.
+- `fmt` prints `for i in 0..n + 1 {`, with no spaces around `..`. The editor and the grammar colour `for` and `in` as
+  keywords and `..` as an operator. Every backend runs the `while` the desugar writes; none has a `for` of its own.
+- λ refuses a `fn` statement whose block would go on to drop an assignment to a mutable variable from before it, or
+  read a stale value of one, at the `fn` statement: "the λ backend does not support a `fn` statement followed by a
+  use of a mutable variable from before it (v1 limitation)". `let mut s = 0; { fn g(x) { x + 1 } s = s + g(1); }; s`
+  is 2 on the reference; on `55c841e` λ answered 0. In a `for` body,
+  `let mut s = 0; for i in 0..3 { fn g(x) { x + 1 } s = s + g(1); } s` is 6 on the reference and refused on λ. A
+  read outside any block still runs: `let mut s = 0; s = 1; fn g(x) { x } g(s) + { let mut t = 1; t }` is 2 on both.
+- λ refuses a `let` or `fn` inside a block expression that reuses the name of a mutable in the same region, at that
+  binding: `let mut s = 0; s = { let s = 3; s + 1 }; s` is 4 on the reference, was 1 on λ at `55c841e`, and now reads
+  "the λ backend does not support an immutable binding of `s` that shadows a mutable variable (v1 limitation)". The
+  statement-level refusal, which `55c841e` worded "immutable let shadowing a mutable variable", uses the same words,
+  so a loop variable that shares a mutable's name is refused as a binding, not as a `let` the program never wrote.
+
+##### DECISIONS
+
+- **The lowering** is `Seq(let mut $for{n} = a; let $end{n} = b; while $for{n} < $end{n} { let i = $for{n}; body;
+  $for{n} = $for{n} + 1 }, rest)`, with `n` the `While`'s own id, minted first. The names are unique, not only
+  scoped, because λ gives every same-named mutable in one region one store slot.
+- **Spans:** the outer `Seq`, both hidden `let`s and the `While` take the statement's span; the test, the step, every
+  node inside them and the `Seq` that places the step take the range's; `let i` and its `Var` take the variable's.
+- **`Stmt::For` holds its bounds boxed**, `start: Box<Expr>` and `end: Box<Expr>`, as `Expr`'s variants hold their
+  operands.
+- **Merged match arms in `class_of`:** `For` and `In` join the keyword arm and `DotDot` the operator arm, at the end
+  of each pattern, as `clippy::match_same_arms` asks under the workspace's `pedantic` lints.
+- **`free_member_refs` takes `#[allow(clippy::too_many_lines)]`**, with a comment saying why: split, its scope rules
+  would no longer read side by side. **`lower_for_at` takes `#[allow(clippy::too_many_arguments)]`**, as
+  `redextape-cli`'s `fmt.rs` and `redextape-native`'s `llvm.rs` do: it lowers onto `acc` as `lower_stmts_at`'s other
+  arms do.
+- **λ refuses the two shapes rather than running them.** Threading the region's store through a `fn` statement, so
+  that λ runs the first, would lift a limit `docs/architecture.md` records: λ declines "a `fn` inside a mutation
+  region". The refusal fires in store position when the `fn` statement's continuation assigns a mutable from before
+  it, a closure's body included. In value position it fires only when the continuation opens a block of its own and
+  then either a read in such a block, or in a closure, sees the variable's binding (a parameter's value on entry)
+  instead of the store, or a read outside them follows a block's assignment to the variable. A name that a binding in
+  the continuation reuses, a closure's parameter or a `let`, is not the mutable. In value position the
+  continuation's own lowering runs first, and where it fails, its reason and node stand: `LAMBDA_LIMITATION_DEMOS`'
+  closure over `n` keeps "unbound `n`".
+- **The shadowing refusal names a binding**, not a `let`: a `for` loop's variable reaches it through a `let` the
+  program never wrote.
+- **A `for` bound and a `while` or `if` condition are checked with `expect`**, as an operand of `+` is: its message
+  names the required type first and has no "type mismatch: " prefix.
+- **`FOR_RANGE_DEMOS` has a copy in `redextape-clif/tests/leg.rs`:** the clif stepper interprets the CLIF rather than
+  running the JIT's machine code, so the native oracle's run of the demos does not cover it.
+- **An unused loop variable warns** unless its name starts with `_`, as rustc's does, and **no example program uses
+  `for`**, which is left to a later branch: both by the user's ruling.
+- **The front-end tests have a file of their own**, `tests/for_range.rs`, 26 tests, one property each.
+
+##### THE TESTS
+
+- **`tests/for_range.rs`:** the value of each `FOR_RANGE_DEMOS` program through `run`, with an empty `2..2` and the
+  `u64::MAX` edge; a `for` with no value; the immutable variable; each bound failing at its own text with `Nat` named
+  as expected; a bound reading the outer binding the loop variable shadows; the variable a `Nat` in the body; the
+  variable not leaking; the lints for an unused variable, `_i`, a name read only by either bound and an unassigned
+  `let mut` in the body; the binder for the range, the start, the body and a name after the loop; recovery from an
+  unclosed body and from a broken header; and a range rejected at its `..`.
+- **Oracles:** `FOR_RANGE_DEMOS` through `assert_three_way`, λ included. `native_oracle.rs` runs a copy four-way and
+  against the rxm interpreter, `llvm_oracle.rs` one through the reference, Cranelift and LLVM, and `leg.rs` one
+  through the clif stepper's listings to the reference's value; `for_range_demos_stay_synced_with_every_copy` keeps
+  the copies equal and counts them. Row 5, nested loops, joins `sourcemap_coverage`'s `BOTH_BACKENDS`.
+- **λ:** the `fn`-statement shapes, each refused at the statement: in a `for` body, in a `while` body, as a mutually
+  recursive group, in a bare block, after a mutated parameter that is then assigned, read, or read into a `let mut`,
+  a read after a block's assignment, a closure's read beside a block, and a skipped closure that assigns; programs
+  with a `fn` statement that still lower, to the values pinned or to the reference's: reads outside every block, an
+  assignment nothing reads later, a name a parameter or a `let` rebinds, a skipped block's reads, and a closure
+  alone; a continuation's own refusal keeping its reason; the shapes of a shadowing `let` or `fn` in an expression,
+  each refused at that binding; and the refusal's words for a loop variable and for a `let`.
+- **Type errors:** `while 1` and `if 1` each name `Bool` as the type expected.
+- **Front end:** a lexer test for `for in .. . forx index 0..3`; `stmt_span_covers_each_variant` pins a `for`'s text
+  and its end `n + 1`; a printer test; hover rows for a literal in the start, the end and the body; desugar tests that
+  a call in either bound joins the caller's group and that a loop variable shadowing a sibling `fn` forms none; an
+  outline test in `redextape-lsp`.
+- **Spans:** two `sourcemap_coverage` tests pin where the `While`, both hidden `let`s, both `Seq`s, the test, the
+  step and `let i` point.
+- **fmt:** a nested `for` with a comment in its inner body joins `format_properties`' `CORPUS`. A comment inside the
+  header moves to just inside the body's `{`, so that program joins `RELOCATING_TRIVIA`.
+- **Grammar:** a `for_statement` in `_statement`, a corpus case, a grammar-check corpus program and the README's
+  figures; `capture-golden.json` does not change. `src/` is regenerated and the `.wasm` rebuilt with
+  `scripts/check-grammar-wasm.sh --rebuild`, which left the other three grammars' `.wasm` as they were.
+
+##### THE SABOTAGES
+
+Each was applied at `f15b1bb`, before the rebase onto `9a7096c`, by a script,
+`cargo nextest run -p redextape-core --no-fail-fast` run, and the file restored from a saved copy and compared with
+`cmp`. Each run ran 1421 tests; the tests in the last column are the ones that failed.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| the `fn`-statement refusal's guard always false | `lambda/lower.rs` | `a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused` |
+| the shadowing check in `lower_expr`'s `let` arm given no region | `lambda/lower.rs` | `a_binding_in_an_expression_that_shadows_a_mutable_is_refused` |
+| the shadowing refusal worded as `55c841e` worded it | `lambda/lower.rs` | `a_shadowing_refusal_names_the_binding_not_a_let` |
+| the `while` condition checked with `unify` | `typeck.rs` | `a_while_condition_that_is_not_a_bool_reports_bool_as_expected` |
+| the `if` condition checked with `unify` | `typeck.rs` | `an_if_condition_that_is_not_a_bool_reports_bool_as_expected`, `the_loop_variable_is_a_number_in_the_body` |
+| the start checked with `unify` | `typeck.rs` | `a_start_that_is_not_a_number_fails_at_the_start` |
+| the end typed with the loop variable in scope | `typeck.rs` | `a_bound_reads_the_outer_binding_the_loop_variable_shadows` |
+| the loop variable given a fresh type variable | `typeck.rs` | `the_loop_variable_is_a_number_in_the_body` |
+| the loop variable inserted mutable | `typeck.rs` | `the_loop_variable_is_immutable` |
+| the lints skipping the end | `lints.rs` | `a_name_read_only_by_the_end_is_used` |
+| the binder skipping the start | `binder.rs` | `the_start_resolves_outside_the_loop` |
+| `free_member_refs` skipping the end | `desugar.rs` | `a_call_in_a_loops_end_joins_the_callers_group` |
+| the hidden `let $end` given the range's span | `desugar.rs` | `a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_variable` |
+| `{n}` dropped from both hidden names | `desugar.rs` | `three_way_oracle_on_for_loops` |
+| one row of the clif copy changed | `leg.rs` | `for_range_demos_stay_synced_with_every_copy` |
+
+Eight more were applied the same way at `9e9e806`, also before the rebase, to the `fn`-statement refusal in
+`lambda/lower.rs`, each run running 1426 tests. The first two make the same changes as the whole-branch review's
+two, which passed every test at `f5cdd45`. Put back as `f5cdd45` wrote it, the refusal fails three of the tests
+`9e9e806` adds:
+`a_read_outside_a_block_after_a_fn_statement_still_lowers`,
+`an_assignment_after_a_fn_statement_that_nothing_reads_later_still_lowers` and
+`a_name_rebound_after_a_fn_statement_is_not_the_mutable`.
+
+| Broken | Failed |
+| --- | --- |
+| a read counted in store position | `a_skipped_fn_statement_block_may_read_an_earlier_mutable` |
+| `opens_a_region` descending into closures | `a_fn_statement_followed_only_by_a_closure_is_not_refused` |
+| a closure's parameters not hiding a mutable's name | `a_name_rebound_after_a_fn_statement_is_not_the_mutable` |
+| an assignment counted alone in value position | `an_assignment_after_a_fn_statement_that_nothing_reads_later_still_lowers` |
+| every read outside a block counted | `a_read_outside_a_block_after_a_fn_statement_still_lowers`, `an_assignment_after_a_fn_statement_that_nothing_reads_later_still_lowers` |
+| a `let`'s name not hiding a mutable's | `a_name_rebound_after_a_fn_statement_is_not_the_mutable`, `a_fn_statement_with_no_earlier_mutable_after_it_still_lowers`, `a_read_outside_a_block_after_a_fn_statement_still_lowers`, `a_skipped_fn_statement_block_may_read_an_earlier_mutable` |
+| a read after a block's assignment not counted | `a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused` |
+| a closure's reads not counted | `a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **λ does not run a `fn` statement followed by a use of an earlier mutable**: it refuses it. Threading the region's
+  store through the `fn` statement would let it run; that is a follow-up. The refusal also takes a few programs the
+  plain lowering answers right, where a block reads a variable only after assigning it itself, or one the region has
+  not assigned yet: `fn f(n) { n = n + 1; fn g(x) { x } { n = 5; n } } f(1)` is 5 on the reference, was 5 on λ at
+  `55c841e`, and is refused at `9c9616b`. Telling those apart needs what the region ran before the `fn` statement.
+- **A block expression that assigns a function's parameter answers a stale value on λ**, with no error:
+  `fn f(n) { let t = { n = n + 1; n }; t + n } f(1)` is 4 on the reference and 3 on λ, at `9c9616b` as at `55c841e`.
+  The block opens a region of its own, seeded from the parameter, and its assignment does not reach the code after
+  it. Refusing it without refusing the nested regions λ gets right, or threading the outer store into the block, is
+  a design choice this branch does not make.
+- **A statement in a region whose block operand assigns a mutable loses the assignment on λ**, with no error, since
+  the region skips a statement it does not handle: `let mut s = 0; { s = 5; 1 } + 1; s` is 5 on the reference and 0
+  on λ, and `let mut s = 0; let mut c = 0; while c < 3 { c = c + 1; 0 + { s = s + 1; 0 }; } s` is 3 and 0, at
+  `9c9616b` as at `55c841e`. A `for` body reaches it: `let mut s = 0; for i in 0..3 { 1 + { s = s + i; 0 }; } s` is 3
+  and 0 at `9c9616b`.
+- **A `fn` statement's body, or a closure, that reads a mutated parameter reads the parameter's value on entry** on
+  λ, with no error, where the same shapes over a `let mut` are refused as "unbound":
+  `fn f(n) { n = n + 1; fn g(x) { x + n } g(0) } f(1)` is 2 on the reference and 1 on λ, at `9c9616b` as at
+  `55c841e`. After a `for` that adds to `n`, `fn f(n) { for i in 0..3 { n = n + i; } fn g(x) { x + n } g(0) } f(1)`
+  and `fn f(n) { for i in 0..3 { n = n + i; } let k = |y| y + n; k(0) } f(1)` are each 4 and 1 at `9c9616b`.
+  `docs/architecture.md` says λ declines "a `fn` inside a mutation region" and "answers a `LowerError` rather than
+  risk a silent miscompile"; these are such miscompiles. They and the two items above are `main`'s, for a λ mutation
+  follow-up.
+- **Where λ already refused a `fn` statement followed by an assignment, its old reason stands**: `let mut s = 0; fn
+  g(x) { x + 1 } s = s + g(1); s` reads "unbound mutable `s`", as `LAMBDA_LIMITATION_DEMOS`' `acc` program reads
+  "unbound mutable `acc`".
+- **λ refuses a loop variable that shares its name with a mutable in the same region**, including one declared after
+  the loop: `let mut s = 0; for k in 0..3 { s = s + k; } let mut k = s; k = k + 1; k` is 4 on the reference and
+  refused on λ, as is the same program written with a `while` and a `let k` of its own. Renaming the per-iteration
+  `let`, and every use of it in the body, in the desugar would lift it for `for`.
+- **No example program uses `for`.**
+- **Not run on this machine:** Firefox, `pnpm run test:coverage`, the Docker image, Node 22 and a stock Mac.
+
+##### VERIFICATION
+
+At `9c9616b`, after the rebase onto `9a7096c` (its code is `6775445`'s), with rustc 1.100.1, cargo-nextest 0.9.152
+and Node v26.15.0: `cargo nextest run -p redextape-core -p redextape-grammar-check -p redextape-lsp -p redextape-clif
+-p redextape-cli --no-fail-fast` passed 1890 tests and skipped 37; `cargo test -p redextape-core --doc` passed 1;
+`native_oracle` passed 19; with LLVM 23.1.7, `llvm_oracle` passed 6; `scripts/check-all.sh --no-browser` exited 0,
+its LLVM tier run, with 2240 workspace tests passed and `cargo clippy` with `-D warnings` exiting 0 for the
+workspace, for `redextape-core` with `serde` and with `ts`, and for `redextape-clif` with `ts`, all targets;
+`scripts/check-slow.sh` exited 0; and `cargo llvm-cov nextest --workspace --features redextape-mc/arm64
+--fail-under-lines 90` exited 0 at 95.77% of lines.
+
+Also at `9c9616b`, in `web/`, after `pnpm install --frozen-lockfile` and the wasm and bindings builds, the node tier
+passed 104 files and 2313 tests, and `pnpm run build:app` exited 0. The Chromium tier passed 275 files, 2295 tests
+and 2 expected failures, and `scripts/check-all.sh --browser-only` passed 29.
+
+The values in WHAT A PERSON SEES and WHAT THIS DID NOT CLOSE are the CLI's: `target/debug/redextape --no-config run
+--backend reference -` and `--backend lambda -` for a value or a refusal, and `lint -` for a diagnostic, each built
+at `9c9616b` and, for the `55c841e` figures, from `git archive 55c841e` with a target directory of its own.
+
+On this entry's tree: CI's scans, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+`check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+`check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+`node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+`check-comments.mjs --self-test` and `--base 9a7096c`. In `web/`, `pnpm exec biome ci --error-on-warnings` and
+`pnpm run typecheck` exit 0.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `9c9616b` unless the row says
+otherwise; logs are kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 13; `9a7096c` (#276) | the commits in `9a7096c..6775445`; `main`, the base | `git rev-list --count 9a7096c..6775445`; `git log -1 --format="%h %s" 9a7096c` |
+| 0; `u64::MAX - 1` | the iterations of `5..2`; the last `i` of a range ending at `u64::MAX` | the `for_range.rs` tests that pin them, passing in the run below |
+| 2, 0 (`55c841e`); 6 | the reference's and λ's values of the bare-block `fn` program; the reference's of its `for` form | the CLI, `run --backend reference` and `--backend lambda` |
+| 2, 2 | the reference's and λ's values of a `fn` statement followed by a read outside any block | the same |
+| 5, 5 (`55c841e`) | the reference's and λ's values of the block that reads `n` after assigning it | the same |
+| 4, 1 (`55c841e`) | the reference's and λ's values of `s = { let s = 3; s + 1 }` | the same |
+| 4, 3 (`9c9616b` and `55c841e`) | the reference's and λ's values of the parameter-assigning block | the same, with each build |
+| 5, 0; 3, 0 (`9c9616b` and `55c841e`); 3, 0 | the reference's and λ's values of the block-operand programs: bare, in a `while`, in a `for` | the same, with each build |
+| 2, 1 (`9c9616b` and `55c841e`); 4, 1; 4, 1 | the reference's and λ's values of the parameter-reading programs: a `fn` body, one after a `for`, a closure after a `for` | the same, with each build |
+| 4 | the reference's value of the loop variable reused as a `let mut` after the loop | the same |
+| 26 | the tests in `tests/for_range.rs` | `grep -c '#\[test\]' crates/redextape-core/tests/for_range.rs` |
+| 1421; 1426 | the tests each sabotage run ran, at `f15b1bb`; at `9e9e806`; both before the rebase | its log's `Summary` line |
+| 1890, 37; 1; 19; 6 | the lane's crates, passed and skipped; core's doc tests; `native_oracle`; `llvm_oracle` | each command's `Summary` or `test result` line |
+| 2240 | `check-all.sh --no-browser`'s workspace tests | its `cargo nextest run --workspace` `Summary` line |
+| 95.77% | the lines llvm-cov covered | its log's `TOTAL` line |
+| 104, 2313 | the node tier's files and tests | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines |
+| 275; 2295; 2 | Chromium files; tests; expected failures | `timeout 2400 pnpm run test:browser`: its `Test Files` and `Tests` lines |
+| 29 | `wasm-pack test --headless --chrome crates/redextape-wasm` | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 1.100.1; 0.9.152; 23.1.7; v26.15.0 | rustc, cargo-nextest, LLVM, Node | `rustc --version`; `cargo nextest --version`; `llvm-config --version`; `node --version` |

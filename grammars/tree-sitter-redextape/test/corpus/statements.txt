@@ -60,3 +60,31 @@ x + 1
   (binary_expression
     (identifier)
     (number)))
+
+================================================================================
+a for loop over a range whose end is a sum
+================================================================================
+
+let mut s = 0;
+for i in 0..n + 1 { s = s + i; }
+s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (number))
+  (for_statement
+    (identifier)
+    (number)
+    (binary_expression
+      (identifier)
+      (number))
+    (block
+      (assignment
+        (identifier)
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (identifier))

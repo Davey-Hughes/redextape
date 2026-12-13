@@ -8,7 +8,7 @@ unsafe extern "C" {
     fn tree_sitter_redextape() -> *const ();
 }
 
-/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, closures, UFCS
+/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for`, closures, UFCS
 /// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, and closure
 /// bars run together into one `||`.
 pub const CORPUS: &[(&str, &str)] = &[
@@ -32,6 +32,7 @@ pub const CORPUS: &[(&str, &str)] = &[
         "let k = |x||y| x;\nlet j = |x,||y| x;\nlet h = | ||y| y;\nlet g = |x||| x;\n\
          k(1)(2) + j(1)(2) + h()(3) + g(4)()",
     ),
+    ("for loop", "let mut s = 0;\nfor i in 0..3 { s = s + i; }\ns"),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

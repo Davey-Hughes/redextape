@@ -7,7 +7,7 @@
 ; one with a DIFFERENT class is what that check exists to catch.
 
 ; Keywords. `true`/`false` are NOT here: `class_of` in `analysis.rs` maps them to `TokenClass::Bool`.
-["fn" "let" "mut" "if" "else" "while"] @keyword
+["fn" "let" "mut" "if" "else" "while" "for" "in"] @keyword
 
 (boolean) @boolean
 
@@ -17,7 +17,7 @@
 
 ; `||` is `Operator` in `class_of` wherever it stands, also where it opens a closure with no
 ; parameters, so it is captured here and never with `|` below.
-["==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "=" "&&" "||" "!"] @operator
+["==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "=" "&&" "||" "!" ".."] @operator
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 

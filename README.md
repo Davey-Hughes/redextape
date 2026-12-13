@@ -13,8 +13,9 @@ of the machine.
 
 ## What it does
 
-- `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if`, `while`, natural
-  numbers, booleans with `&&`, `||` and `!`, and lists. The site has a few example programs to start from.
+- `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if`, `while`, `for` loops over
+  a range, natural numbers, booleans with `&&`, `||` and `!`, and lists. The site has a few example programs
+  to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the
   matching parts of the others.

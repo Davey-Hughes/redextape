@@ -355,7 +355,7 @@ impl Infer {
             },
             Stmt::While { cond, body, span } => {
                 let ct = self.infer_expr(env, cond);
-                self.unify(&ct, &Ty::Bool, *span);
+                self.expect(&ct, &Ty::Bool, *span);
                 self.infer_block(env, body);
             }
             Stmt::Expr(e) => {
@@ -364,6 +364,19 @@ impl Infer {
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
             Stmt::Error { .. } => {}
+            // Both bounds are checked in the statement's own env, before the variable exists, so a
+            // range that names an outer binding of the same name sees that one. The variable is an
+            // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
+            // statements after the loop. The body's value is discarded unchecked, as `While`'s is.
+            Stmt::For { var, start, end, body, .. } => {
+                let st = self.infer_expr(env, start);
+                self.expect(&st, &Ty::Nat, start.span());
+                let et = self.infer_expr(env, end);
+                self.expect(&et, &Ty::Nat, end.span());
+                let mut inner = clone_env(env);
+                inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
+                self.infer_block(&inner, body);
+            }
         }
     }
 
@@ -415,7 +428,7 @@ impl Infer {
             }
             Expr::If { cond, then_blk, else_blk, .. } => {
                 let ct = self.infer_expr(env, cond);
-                self.unify(&ct, &Ty::Bool, cond.span());
+                self.expect(&ct, &Ty::Bool, cond.span());
                 let tt = self.infer_block(env, then_blk);
                 let et = self.infer_block(env, else_blk);
                 self.unify(&tt, &et, else_blk.span);
@@ -582,6 +595,20 @@ mod tests {
     #[test]
     fn unbound_variable_is_reported() {
         assert_err("nope + 1", "unbound variable `nope`");
+    }
+
+    /// A condition that is not a `Bool` names `Bool` as the type expected and its own as the type
+    /// found, as an operand of `+` names `Nat` and its own.
+    #[test]
+    fn a_while_condition_that_is_not_a_bool_reports_bool_as_expected() {
+        let ms: Vec<String> = diags("while 1 { } 0").into_iter().map(|d| d.message).collect();
+        assert_eq!(ms, vec!["expected `Bool`, found `Nat`".to_string()]);
+    }
+
+    #[test]
+    fn an_if_condition_that_is_not_a_bool_reports_bool_as_expected() {
+        let ms: Vec<String> = diags("if 1 { 2 } else { 3 }").into_iter().map(|d| d.message).collect();
+        assert_eq!(ms, vec!["expected `Bool`, found `Nat`".to_string()]);
     }
 
     #[test]

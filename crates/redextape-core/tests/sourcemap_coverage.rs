@@ -27,7 +27,8 @@ use common::core_of;
 /// an outer `let` so the construct itself is NOT the root (the root always emits regardless of what
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
-/// and `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s.
+/// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; and two nested
+/// `for` loops, whose desugared `while`s, hidden `let`s and steps hold no node the map may leave out.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -44,6 +45,7 @@ const BOTH_BACKENDS: &[&str] = &[
      fn odd(n) { if n == 0 { 0 } else { even(n - 1) } } even(4) + a",
     "let mut x = 1; x = if x > 0 { x } else { 0 }; x",
     "let a = 3; if !(a > 5) && a > 1 || a == 0 { 1 } else if a > 2 { 2 } else { 0 }",
+    "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -442,6 +444,71 @@ fn short_circuit_and_bang_lowerings_point_at_the_operator_expression() {
     assert!(matches!((then.as_ref(), els.as_ref()), (Core::Bool(_, false), Core::Bool(_, true))));
     assert_eq!(text(src, by_id[&then.id()]), src, "the made-up false");
     assert_eq!(text(src, by_id[&els.id()]), src, "the made-up true");
+}
+
+/// A `for` loop's synthesized nodes, by `lower_for_at`'s rule: the `While` (and the hidden `let`s
+/// around it) answer the whole statement, the test and the step answer the range they come from,
+/// and the per-iteration `let i = $for` answers the loop variable.
+#[test]
+fn a_for_loops_synthesized_nodes_point_at_the_statement_the_range_and_the_variable() {
+    let src = "let mut s = 0; for i in 0..3 { s = s + i; } s";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let text = |n: &Core| {
+        let sp = by_id.get(&n.id()).copied().unwrap_or_else(|| panic!("no span for {n:?}"));
+        &src[sp.start..sp.end]
+    };
+    let node = |pred: &dyn Fn(&Core) -> bool, what: &str| {
+        find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
+    };
+    let while_ = node(&|n| matches!(n, Core::While(..)), "While");
+    let lt = node(&|n| matches!(n, Core::BinOp(_, redextape_core::core::BinOp::Lt, ..)), "Lt");
+    let step = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$for")), "step");
+    let each = node(&|n| matches!(n, Core::Let { name, .. } if name == "i"), "let i");
+    let counter = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$for")), "let $for");
+    assert_eq!(text(while_), "for i in 0..3 { s = s + i; }");
+    assert_eq!(text(counter), "for i in 0..3 { s = s + i; }");
+    assert_eq!(text(lt), "0..3");
+    assert_eq!(text(step), "0..3");
+    assert_eq!(text(each), "i");
+}
+
+/// The rest of a `for` loop's synthesized nodes, by the same rule: the hidden `let $end` and the
+/// `Seq` that places the loop before the block's rest answer the statement; the `Seq` that places
+/// the step after the body, the step's `1` and the test's `$end` answer the range; the per-iteration
+/// `let`'s value answers the loop variable.
+#[test]
+fn a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_variable() {
+    let src = "let mut s = 0; for i in 0..3 { s = s + i; } s";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let text = |n: &Core| {
+        let sp = by_id.get(&n.id()).copied().unwrap_or_else(|| panic!("no span for {n:?}"));
+        &src[sp.start..sp.end]
+    };
+    let node = |pred: &dyn Fn(&Core) -> bool, what: &str| {
+        find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
+    };
+    let hidden = |c: &Core, prefix: &str| matches!(c, Core::Let { name, .. } if name.starts_with(prefix));
+    let end = node(&|n| hidden(n, "$end"), "let $end");
+    let outer = node(&|n| matches!(n, Core::Seq(_, a, _) if hidden(a, "$for")), "outer Seq");
+    let body_step = node(&|n| matches!(n, Core::Seq(_, _, b) if matches!(b.as_ref(), Core::Assign(..))), "body Seq");
+    let one = node(&|n| matches!(n, Core::Nat(_, 1)), "the step's 1");
+    let end_var = node(&|n| matches!(n, Core::Var(_, name) if name.starts_with("$end")), "Var $end");
+    let Core::Let { value: each_value, .. } = node(&|n| matches!(n, Core::Let { name, .. } if name == "i"), "let i")
+    else {
+        unreachable!("the predicate matched a Let")
+    };
+    assert_eq!(text(end), "for i in 0..3 { s = s + i; }", "let $end");
+    assert_eq!(text(outer), "for i in 0..3 { s = s + i; }", "outer Seq");
+    assert_eq!(text(body_step), "0..3", "body Seq");
+    assert_eq!(text(one), "0..3", "the step's 1");
+    assert_eq!(text(end_var), "0..3", "Var $end");
+    assert_eq!(text(each_value), "i", "let i's value");
 }
 
 /// The other synthesized-node judgment calls: a tail-less block's `Core::Unit` is scoped to THAT

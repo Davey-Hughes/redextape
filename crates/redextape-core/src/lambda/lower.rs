@@ -383,7 +383,8 @@ fn lower_expr(
             }
             Ok(term)
         }
-        Core::Let { name, mutable: false, value, body, .. } => {
+        Core::Let { id, name, mutable: false, value, body } => {
+            refuse_shadowing(*id, name, ctx)?;
             let mv = origins.mark();
             let lv = lower_expr(value, scope, ctx, origins)?;
             origins.wrap(mv, Dir::AppR);
@@ -396,7 +397,8 @@ fn lower_expr(
             origins.wrap(mb, Dir::AppL);
             Ok(app_owned(abs(name.clone(), lb), lv, core.id()))
         }
-        Core::LetRec { name, value, body, .. } => {
+        Core::LetRec { id, name, value, body } => {
+            refuse_shadowing(*id, name, ctx)?;
             // (\name. body) (fix (\name. value))
             scope.push(name.clone());
             let mv = origins.mark();
@@ -571,6 +573,21 @@ fn lower_lambda(
     Ok(term)
 }
 
+/// The refusal for an immutable binding that shadows a region's mutable variable. It names the
+/// binding, not a `let`: a `for` loop's variable reaches it through a `let` the user never wrote.
+fn shadowing(name: &str) -> String {
+    format!("an immutable binding of `{name}` that shadows a mutable variable (v1 limitation)")
+}
+
+/// Inside a region (`ctx`), every read of a region variable projects from the store, so a binding
+/// of the same name would never be read: refuse it rather than miscompile.
+fn refuse_shadowing(id: NodeId, name: &str, ctx: Option<&StoreCtx>) -> Result<(), LowerError> {
+    match ctx {
+        Some(ctx) if ctx.index_of(name).is_some() => Err(LowerError::Unsupported { node: id, what: shadowing(name) }),
+        _ => Ok(()),
+    }
+}
+
 /// The current store term (the innermost `$store` binder). This is an internal invariant — a region
 /// always pushes `$store` before lowering its body — so the error is unreachable, but keeping it a
 /// `Result` preserves totality (`lower` never panics).
@@ -669,12 +686,7 @@ fn lower_region_body(
         // miscompile.
         Core::Let { mutable: false, id, name, value, body, .. } => {
             origins.at_root(*id);
-            if ctx.index_of(name).is_some() {
-                return Err(LowerError::Unsupported {
-                    node: *id,
-                    what: "immutable let shadowing a mutable variable (v1 limitation)".to_string(),
-                });
-            }
+            refuse_shadowing(*id, name, Some(ctx))?;
             let mv = origins.mark();
             let lv = lower_expr(value, scope, Some(ctx), origins)?;
             origins.wrap(mv, Dir::AppR);
@@ -751,6 +763,23 @@ fn lower_region_body(
                 Pos::Value => Ok(encode::church(0)),
             }
         }
+        // A `fn` statement's continuation would reach the `_` arm below and lower as a plain
+        // expression, outside this region's store threading; `loses_the_store` says when that
+        // answers a wrong value. In value position the continuation's own lowering runs first: it
+        // usually fails on its own (a name it cannot resolve), and then that reason and node stand.
+        Core::LetRec { id, body, .. } | Core::LetRecGroup(id, _, body) if loses_the_store(body, ctx, pos) => {
+            if matches!(pos, Pos::Value) {
+                let m = origins.mark();
+                let own = lower_expr(node, scope, Some(ctx), origins);
+                origins.forget(m);
+                own?;
+            }
+            Err(LowerError::Unsupported {
+                node: *id,
+                what: "a `fn` statement followed by a use of a mutable variable from before it (v1 limitation)"
+                    .to_string(),
+            })
+        }
         // Any other node is a value expression (the region's tail, or a discarded effect-free
         // statement): lower it against the current store's projections.
         _ => match pos {
@@ -759,6 +788,97 @@ fn lower_region_body(
             // there is nothing to record for it.
             Pos::Store => cur_store(scope),
         },
+    }
+}
+
+/// Would `body`, a `fn` statement's continuation, answer a wrong value if lowered as a plain
+/// expression instead of threaded through the region at `pos`? Only a region variable whose name
+/// no binding inside `body` reuses counts. In store position `body` is skipped: wrong when it
+/// assigns one, in a closure's body too. In value position a `body` that opens no block outside its
+/// closures lowers as the region would; one that does is wrong when a read sees the name's binding
+/// (a parameter's value on entry) instead of this store, as a read in such a block or a closure
+/// does, or when a read outside them follows a block's assignment, which ends with the block.
+fn loses_the_store(body: &Core, ctx: &StoreCtx, pos: Pos) -> bool {
+    fn opens_a_region(node: &Core) -> bool {
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            match n {
+                Core::Let { mutable: true, .. } | Core::Assign(..) | Core::While(..) | Core::Seq(..) => return true,
+                // A closure's body lowers apart from any region, so what it holds opens none here.
+                Core::Lambda(..) => {}
+                _ => n.for_each_child(&mut |c| stack.push(c)),
+            }
+        }
+        false
+    }
+    /// `stale`: a read here sees the binding, not the store; `hidden`: names a binding inside
+    /// `body` reuses; `assigned`: region variables a block has assigned so far, in evaluation order.
+    fn uses(
+        c: &Core,
+        ctx: &StoreCtx,
+        pos: Pos,
+        stale: bool,
+        hidden: &mut Vec<String>,
+        assigned: &mut Vec<String>,
+    ) -> bool {
+        let outer = |name: &String, hidden: &[String]| ctx.index_of(name).is_some() && !hidden.contains(name);
+        let stale = stale
+            || matches!(
+                c,
+                Core::Let { mutable: true, .. } | Core::Assign(..) | Core::While(..) | Core::Seq(..) | Core::Lambda(..)
+            );
+        let base = hidden.len();
+        let hit = match c {
+            // A read in a block counts even after the block assigned the name itself, or before the
+            // region ever did: telling those apart needs what the region ran before the `fn`.
+            Core::Var(_, name) => {
+                outer(name, hidden)
+                    && match pos {
+                        // A skipped continuation's reads change nothing.
+                        Pos::Store => false,
+                        Pos::Value => stale || assigned.contains(name),
+                    }
+            }
+            Core::Assign(_, name, value) => {
+                let hit = uses(value, ctx, pos, stale, hidden, assigned);
+                let region_var = outer(name, hidden);
+                if region_var {
+                    assigned.push(name.clone());
+                }
+                hit || (region_var && matches!(pos, Pos::Store))
+            }
+            Core::Lambda(_, params, lambda_body) => {
+                hidden.extend(params.iter().cloned());
+                uses(lambda_body, ctx, pos, stale, hidden, assigned)
+            }
+            Core::Let { name, value, body, .. } => {
+                uses(value, ctx, pos, stale, hidden, assigned) || {
+                    hidden.push(name.clone()); // a `let`'s own name is not in scope in its value
+                    uses(body, ctx, pos, stale, hidden, assigned)
+                }
+            }
+            Core::LetRec { name, value, body, .. } => {
+                hidden.push(name.clone());
+                uses(value, ctx, pos, stale, hidden, assigned) || uses(body, ctx, pos, stale, hidden, assigned)
+            }
+            Core::LetRecGroup(_, bindings, body) => {
+                hidden.extend(bindings.iter().map(|(name, _)| name.clone()));
+                bindings.iter().any(|(_, value)| uses(value, ctx, pos, stale, hidden, assigned))
+                    || uses(body, ctx, pos, stale, hidden, assigned)
+            }
+            _ => {
+                let mut hit = false;
+                c.for_each_child(&mut |k| hit = hit || uses(k, ctx, pos, stale, hidden, assigned));
+                hit
+            }
+        };
+        hidden.truncate(base);
+        hit
+    }
+    let (mut hidden, mut assigned) = (Vec::new(), Vec::new());
+    match pos {
+        Pos::Store => uses(body, ctx, pos, false, &mut hidden, &mut assigned),
+        Pos::Value => opens_a_region(body) && uses(body, ctx, pos, false, &mut hidden, &mut assigned),
     }
 }
 
@@ -1100,6 +1220,168 @@ mod tests {
         assert!(matches!(err, LowerError::StatefulClosure { .. }), "got {err:?}");
     }
 
+    /// The node and the reason `src`'s lowering is refused with; anything else fails the test.
+    fn refusal(src: &str) -> Result<(NodeId, String), String> {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let core = desugar(&prog.unwrap());
+        match lower(&core) {
+            Err(LowerError::Unsupported { node, what }) => Ok((node, what)),
+            other => Err(format!("{src}: expected a refusal, got {:?}", other.map(|_| "a term"))),
+        }
+    }
+
+    /// The `Core` node with id `id` in `core`, found without recursion.
+    fn node_with_id(core: &Core, id: NodeId) -> Option<&Core> {
+        let mut stack = vec![core];
+        while let Some(n) = stack.pop() {
+            if n.id() == id {
+                return Some(n);
+            }
+            n.for_each_child(&mut |c| stack.push(c));
+        }
+        None
+    }
+
+    /// A `fn` statement's continuation lowers as a plain expression, outside the region's store
+    /// threading: an assignment after it would be dropped (in a loop body or a bare block, a
+    /// closure's included), a block or a closure after it would read a parameter's value on entry,
+    /// or a read after a block would miss the block's assignment. Every shape is refused at the
+    /// `fn` statement itself: in a `for` body, in a hand-written `while` body, as a mutually
+    /// recursive group, in a bare block, and after a mutated parameter (assigned, read, or read
+    /// into a `let mut` after it).
+    #[test]
+    fn a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused() {
+        let group = "fn a(n) { if n == 0 { 0 } else { b(n - 1) } } fn b(n) { if n == 0 { 1 } else { a(n - 1) } }";
+        let shapes = [
+            "let mut s = 0; for i in 0..3 { fn g(x) { x + 1 } s = s + g(1); } s".to_string(),
+            "let mut s = 0; let mut c = 0; while c < 3 { fn g(x) { x + 1 } s = s + g(1); c = c + 1; } s".to_string(),
+            format!("let mut s = 0; for i in 0..3 {{ {group} s = s + b(2); }} s"),
+            "let mut s = 0; { fn g(x) { x + 1 } s = s + g(1); }; s".to_string(),
+            "fn f(n) { n = n + 1; fn g(x) { x } n = g(n); n } f(1)".to_string(),
+            "fn f(n) { n = n + 1; fn g(x) { x } g(0); n } f(1)".to_string(),
+            "fn f(n) { n = n + 1; fn g(x) { x } let mut t = n; t = t + 1; t } f(1)".to_string(),
+            "fn f(n) { n = 1; fn g(x) { x } let a = { n = 5; 0 }; a + n } f(1)".to_string(),
+            "fn f(n) { n = n + 1; fn g(x) { x } let k = |y| y + n; let mut t = 0; t = k(0); t } f(1)".to_string(),
+            "let mut s = 0; { fn g(y) { y } let k = |y| { s = y; 0 }; k(5); }; s".to_string(),
+        ];
+        let mut wrong = Vec::new();
+        for src in &shapes {
+            let core = desugar(&parse(src).0.unwrap());
+            match refusal(src) {
+                Ok((node, what)) => {
+                    let at = node_with_id(&core, node);
+                    if what != "a `fn` statement followed by a use of a mutable variable from before it (v1 limitation)"
+                        || !matches!(at, Some(Core::LetRec { .. } | Core::LetRecGroup(..)))
+                    {
+                        wrong.push(format!("{src}: refused with {what:?} at {at:?}"));
+                    }
+                }
+                Err(e) => wrong.push(e),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A `fn` statement whose block uses no mutable variable from before it, in a loop body or
+    /// ahead of a region's tail, still lowers and agrees, as does one followed only by a `let mut`
+    /// of its own.
+    #[test]
+    fn a_fn_statement_with_no_earlier_mutable_after_it_still_lowers() {
+        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { s = s + i; fn g(x) { x } } s"), Value::Nat(3));
+        assert_eq!(run_lambda("let mut s = 0; for i in 0..3 { fn g(x) { x } g(i); } s"), Value::Nat(0));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x + 10 } g(s)"), Value::Nat(11));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } let mut t = 5; t = t + 1; g(t)"), Value::Nat(6));
+        assert_eq!(run_lambda("let mut s = 0; s = 1; fn g(x) { x } g(1); g(2)"), Value::Nat(2));
+        assert_eq!(
+            run_lambda("let mut s = 0; for i in 0..3 { fn g(x) { x } let mut t = g(i); t = t + 1; } s"),
+            Value::Nat(0)
+        );
+    }
+
+    /// Each program in `srcs` that λ refuses, or answers with other than the reference's value.
+    fn refused_or_wrong(srcs: &[&str]) -> Vec<String> {
+        srcs.iter()
+            .filter_map(|src| match lower(&desugar(&parse(src).0.unwrap())) {
+                Err(e) => Some(format!("{src}: refused: {e:?}")),
+                Ok(_) => {
+                    let (got, want) = (run_lambda(src), crate::run(src).unwrap());
+                    (got != want).then(|| format!("{src}: {got:?}, reference {want:?}"))
+                }
+            })
+            .collect()
+    }
+
+    /// A read outside every block the continuation opens sees this region's store as it stands at
+    /// the `fn` statement, so a `fn` statement followed by one lowers and agrees.
+    #[test]
+    fn a_read_outside_a_block_after_a_fn_statement_still_lowers() {
+        let wrong = refused_or_wrong(&[
+            "let mut s = 0; s = 1; fn g(x) { x } g(s) + { let mut t = 1; t }",
+            "fn f(n) { n = n + 1; fn g(x) { x } g(n) + { let mut t = 1; t } } f(1)",
+            "fn f(n) { n = n + 1; fn g(x) { x } let a = n; a + { let mut t = 1; t = t + 1; t } } f(1)",
+            "let mut s = 0; s = 5; fn g(x) { x } let r = s; { let mut t = r; t = t + 1; t }",
+            "let mut s = 0; s = 1; fn g(x) { x } let k = |y| { let mut t = y; t = t + 1; t }; k(s)",
+        ]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// An assignment in a block after a `fn` statement ends with the block, which is still right
+    /// where nothing reads the variable after it.
+    #[test]
+    fn an_assignment_after_a_fn_statement_that_nothing_reads_later_still_lowers() {
+        let wrong = refused_or_wrong(&[
+            "fn f(n) { n = 1; fn g(x) { x } n = 5; 0 } f(1)",
+            "fn f(n) { n = 1; fn g(x) { x } g(n) + { n = 5; 0 } } f(1)",
+        ]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A name that a binding after the `fn` statement reuses (a parameter, a `let` in a block)
+    /// reads that binding, not the region's mutable, in value and in store position.
+    #[test]
+    fn a_name_rebound_after_a_fn_statement_is_not_the_mutable() {
+        let wrong = refused_or_wrong(&[
+            "fn f(n) { n = n + 1; fn g(x) { x } let mut t = 0; t = 5; fn h(n) { n } h(t) } f(1)",
+            "let mut s = 0; s = 2; fn g(x) { x } let mut t = 0; t = 5; fn h(s) { s + 1 } h(t)",
+            "let mut x = 0; x = 1; { fn g(y) { y } fn h(x) { x = x + 1; x } h(5); }; x",
+            "fn f(n) { n = 1; fn g(x) { x } { let mut t = 0; let n = 5; t = n; t } } f(1)",
+        ]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// In store position the continuation is skipped, so what it reads, even in a block of its
+    /// own, changes nothing.
+    #[test]
+    fn a_skipped_fn_statement_block_may_read_an_earlier_mutable() {
+        let wrong = refused_or_wrong(&[
+            "let mut s = 0; s = 1; for i in 0..3 { fn g(x) { x } let mut t = s; t = t + 1; } s",
+            "let mut s = 2; { fn g(x) { x } let mut t = s; t = g(t) + 1; }; s",
+        ]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A continuation that opens no block outside its closures lowers as the region would lower
+    /// it, so a closure in it does not refuse the `fn` statement, here one that reads a mutable on
+    /// a path where the region has not assigned it.
+    #[test]
+    fn a_fn_statement_followed_only_by_a_closure_is_not_refused() {
+        let wrong = refused_or_wrong(&[
+            "fn f(n) { let mut c = 0; if n > 5 { n = 5; n } else { fn g(x) { x } let k = |y| { let mut t = y; t = t + n; t }; k(c + 1) } } f(2)",
+        ]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Where the continuation's own lowering already refuses, that reason and node stand: the
+    /// closure over `n` is what this program cannot lower, and the app marks it there.
+    #[test]
+    fn a_refusal_inside_a_fn_statements_continuation_keeps_its_own_reason() {
+        let src = "let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)";
+        assert_eq!(refusal(src).map(|(_, what)| what), Ok("unbound `n`".to_string()));
+        let top = "let mut s = 0; fn g(x) { x + 1 } s = s + g(1); s";
+        assert_eq!(refusal(top).map(|(_, what)| what), Ok("unbound mutable `s`".to_string()));
+    }
+
     #[test]
     fn immutable_let_shadowing_a_mutable_is_rejected() {
         // Shadowing a `let mut` with an immutable `let` is not representable in the v1 store-passing.
@@ -1107,6 +1389,45 @@ mod tests {
         let core = desugar(&prog.unwrap());
         let err = lower(&core).unwrap_err();
         assert!(matches!(err, LowerError::Unsupported { .. }), "got {err:?}");
+    }
+
+    /// A block inside a region's expression is lowered with the region's variables still read
+    /// from the store, so a `let` or `fn` in it that reuses a mutable's name would read the
+    /// mutable instead of itself. Each shape is refused at that binding.
+    #[test]
+    fn a_binding_in_an_expression_that_shadows_a_mutable_is_refused() {
+        let shapes = [
+            ("let mut s = 0; s = { let s = 3; s + 1 }; s", "let s = 3;"),
+            ("let mut s = 0; s = 2; let t = { let s = 7; s }; t + s", "let s = 7;"),
+            ("let mut s = 0; s = 2; let t = { fn s(x) { x } s(7) }; t", "fn s(x) { x }"),
+            ("let mut s = 1; while { let s = 0; s == 1 } { s = 0; } s", "let s = 0;"),
+            ("let mut s = 0; s = 1; fn s(x) { x + 10 } s(1)", "fn s(x) { x + 10 }"),
+            ("let mut s = 0; for i in 0..3 { s = { let s = i; s + 1 }; } s", "let s = i;"),
+        ];
+        let mut wrong = Vec::new();
+        for (src, at) in shapes {
+            let spans = crate::desugar::desugar_mapped(&parse(src).0.unwrap()).1;
+            match refusal(src) {
+                Ok((node, what)) => {
+                    let text = spans.iter().find(|(id, _)| *id == node).map(|(_, sp)| &src[sp.start..sp.end]);
+                    if what != shadowing("s") || text != Some(at) {
+                        wrong.push(format!("{src}: refused with {what:?} at {text:?}"));
+                    }
+                }
+                Err(e) => wrong.push(e),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The refusal names the binding without saying `let`: a `for` loop's variable reaches it
+    /// through a `let` the user never wrote.
+    #[test]
+    fn a_shadowing_refusal_names_the_binding_not_a_let() {
+        let want =
+            |name: &str| format!("an immutable binding of `{name}` that shadows a mutable variable (v1 limitation)");
+        assert_eq!(refusal("let mut i = 0; for i in 0..3 { } i").map(|(_, what)| what), Ok(want("i")));
+        assert_eq!(refusal("{ let mut x = 1; let x = 99; x }").map(|(_, what)| what), Ok(want("x")));
     }
 
     // --- Source map (`lower_mapped`) ---

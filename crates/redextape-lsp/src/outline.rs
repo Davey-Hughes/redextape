@@ -591,4 +591,14 @@ mod tests {
         assert!(depth >= 4, "expected the generated source to nest 4 deep, got depth {depth}\n{src}");
         assert_definitions_match_tree(&nav, &src, "the generated nested source");
     }
+
+    /// A `for` loop's variable is a parameter to the outline: navigable, and not listed. A `let` in
+    /// the loop's body is listed, as a `while` body's is.
+    #[test]
+    fn a_for_loop_variable_is_left_out_of_the_outline() {
+        let src = "let s = 0; for i in 0..3 { let y = i; } s";
+        let nav = nav_rxt(src).expect("within the token cap");
+        assert!(nav.definitions().any(|o| o.name == "i"), "the loop variable is indexed");
+        assert_eq!(shape(&outline(&nav, src)), "s y");
+    }
 }
