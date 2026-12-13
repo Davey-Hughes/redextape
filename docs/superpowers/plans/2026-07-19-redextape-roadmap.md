@@ -53452,3 +53452,274 @@ output of the command beside it, kept outside the tree.
 | 2 | the slow `roundtrip` tests `check-slow.sh` passed | its log's `test result` line under `tests/roundtrip.rs` |
 | 95.75% | the lines llvm-cov covered | its log's `TOTAL` line |
 | 1.100.1 | rustc | `rustc --version` |
+
+#### THE SHARE-POSITIONS UNDO CASE ENDS ON ITS OWN RESULT (#259, MERGED 2026-12-08 UTC; WRITTEN 2026-12-12 AFTER THE MERGE, FROM THE COMMIT)
+
+The share-positions Undo case could end while the compile reply for the program it put back was still on its way. The
+next case counts from what was heard when it opens, so it could count that reply as one of its own and fail with
+`expected 7 to be 6`, as it did in #257. #259 merged with no entry here. This one was written on 2026-12-12 from
+`bc28fec`, whose message is the PR's body word for word. Nothing a person sees changes.
+
+##### WHAT CHANGED
+
+- **One browser test, 17 lines in and 2 out:** `web/tests/browser/share-positions.test.ts`. The messages it records
+  as posted now keep `gen` and `src`, and the ones it records as heard keep `gen`. The Undo case notes how many
+  messages were posted before its click and, after its two checks, waits until the newest `compile` posted since
+  carries the restored program and a `result` of that compile's generation has been heard.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Nothing here re-ran it in a browser.** The 400 ms measurement below is the PR's report, not a re-run.
+
+##### VERIFICATION
+
+The PR reports that with the Undo reply delayed by 400 ms, the next case on `main` took its baseline before the reply
+arrived, and that with the fix it took it after the reply and all nine Chromium cases passed. That is the PR's own
+report. The commit touches no node test, and `share-positions.test.ts` is a browser test, which was **not run** for this
+entry: the sandbox that wrote it has no browser.
+
+#### `hidden ▾` LISTS WHAT THE VIEW TOGGLES KEEP OFF THE SCREEN, AND CHANGES NOTHING (#262, MERGED 2026-12-08 UTC; WRITTEN 2026-12-12 AFTER THE MERGE, FROM THE COMMIT)
+
+A read-only disclosure beside the view toggles, named Hidden views, lists the views a toggle parked that are still kept
+and the arrangements the workspace remembers. It tells a parked view from a view in a Stage tab that is not selected,
+and it still lists a remembered arrangement after that arrangement's views have closed or after a reload. #262 merged
+with no entry here. This one was written on 2026-12-12 from `809f824`, whose message is the PR's body word for word.
+
+##### WHAT CHANGED
+
+16 files, 789 lines in and 4 out.
+
+- **The page:** `index.html` puts the `hidden ▾` button and its popover right after the `views` toggles' group,
+  outside it. On a phone the button shows only an icon. The browser harness's page gains the same two elements.
+- **`hidden-views.ts`, new:** `arrangementWords` names an arrangement by its toggles' words in the header's order;
+  `hiddenViews` builds the two groups, parked views and remembered arrangements, from the tree on screen, the
+  remembered arrangements and the views the pane host keeps parked; `HIDDEN_EMPTY` is what an empty group says.
+- **`app-header.ts`:** `hiddenViewsList` fills the popover with a title and a list for each group, and no control.
+- **`pane-host.ts`:** `parked` reports each view a switch parked that is still kept, by its leaf and kind, the source
+  view included.
+- **`main.ts`:** wires the button with `wireMenu`, fills the list as it opens, and fills it again while it is open
+  each time a tree is applied.
+- **`style.css`:** 106 lines in and 2 out, for the popover and the phone's button.
+- **Tests:** `hidden-views.test.ts`, new, 11 node cases; `app-header.test.ts` holds the button's place in the header
+  and counts it among the header menus; `harness.test.ts` lists the two new ids; four new browser files
+  (`hidden-views-menu`, `-placement`, `-restore` and `-stage`) and a fixture; `edge-spacing.test.ts` counts the
+  popover among the header menus.
+
+##### DECISIONS
+
+- **It only reads:** opening, reading or dismissing it leaves the layout and the stored workspace unchanged and asks
+  for no lazy view package.
+- **On a phone it stays in the header** as a compact button, reachable without opening another menu.
+- **Keyboard users** can scroll a long list and dismiss it with Escape.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run for this entry.** The PR's focused Chromium checks, that the phone header still fits
+  in two rows at 390 px, keeps the inspector and notice layout, and keeps the disclosure and the other menus clear of
+  the viewport's edges, are its own report, not a re-run.
+
+##### VERIFICATION
+
+Re-run for this entry, from `web/` on Node 22.23.5: `pnpm exec vitest run --project node
+tests/node/hidden-views.test.ts tests/node/app-header.test.ts tests/node/harness.test.ts` passed. The five browser
+test files were **not run**: the sandbox that wrote it has no browser.
+
+#### THE LLVM VIEW SAYS WHAT ONE STEP IS: ONE RXM INSTRUCTION, NOT ONE LINE (#263, MERGED 2026-12-08 UTC; WRITTEN 2026-12-12 AFTER THE MERGE, FROM THE COMMIT)
+
+The llvm listing's button and the Help page now say that one step runs one rxm instruction: its labelled block and any
+continuation blocks, so a single LLVM line is not a step. They tell the outline on the instruction about to run from
+the running-focus tint, which can cover several instructions written for the same part of the source, and say what
+following keeps in view and what the listing marks when nothing runs next. #263 merged with no entry here. This one
+was written on 2026-12-12 from `7e534f1`, whose message is the PR's body word for word.
+
+##### WHAT CHANGED
+
+6 files, 181 lines in and 5 out.
+
+- **`llvm-view.ts`:** `LLVM_COPY.steps`, the sentence that says a step is one rxm instruction, what the outlined label
+  is and what the tinted lines are.
+- **`llvm-pane.ts`:** each view mints one number for its listing's id prefix and its description's id. A hidden
+  paragraph after the listing's toggle holds `steps`, and the toggle names it with `aria-describedby` and shows it as
+  its tooltip.
+- **`help.html`:** the llvm paragraph says the same at length: the `i<pc>` block and the `cont` blocks after the
+  function's exit, the outline and the tint, what following keeps in view, and the row a run that stopped leaves
+  marked.
+- **Tests:** `llvm-view.test.ts` and `app-header.test.ts` (node) hold the copy and the Help text to it;
+  `llvm-pane.test.ts` (browser) checks the description in each state of the view and that each view has its own.
+
+##### DECISIONS
+
+- **A description, not a control:** the button carries the explanation as its accessible description and tooltip,
+  with no second control.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The browser tier did not run for this entry**, so `llvm-pane.test.ts` was not re-run.
+
+##### VERIFICATION
+
+Re-run for this entry, from `web/` on Node 22.23.5: `pnpm exec vitest run --project node tests/node/llvm-view.test.ts
+tests/node/app-header.test.ts` passed. `llvm-pane.test.ts` was **not run**: the sandbox that wrote it has no browser.
+
+#### CHECK-ALL'S BASE TIER PASSES ON A MAC UNDER `/bin/bash` 3.2 WITH BSD TOOLS AND XCODE'S `nm`, GIVEN NODE.JS FOR THE GRAMMAR LEG, AND A SCOPED RUN THAT TOUCHES THE NATIVE RUNTIME CRATE'S SOURCES OR MANIFEST OR THE TABLE OF ITS IMPORTS RUNS ITS SYMBOL CHECK (2026-12-13 UTC, branch `scripts-and-roadmap-tidy` on `main` at `891e652` (#273), rebased onto it from `55c841e` (#270); `891e652..ed57ebd`, 20 commits by `git rev-list --count`, among them `deebcc0`, which added the entries for #259, #262 and #263, `3a96089`, which corrects #262's count of browser test files, and `5f7c496`, `524b12a` and `39cc032`, this entry's first writing and two updates; plus three more updates to this entry, `b51d0ac`, `84a37f9` and the commit after it)
+
+On 2026-12-11 the user ruled that `scripts/check-all.sh`'s base tier runs on a stock Mac, and that
+`scripts/check-scoped.sh` runs #261's native runtime symbol check when the runtime changes. #261's entry had left both
+open. On a MacBook (macOS 27.2.1, arm64, `/bin/bash` 3.2.57, BSD `find`, `sort` and `wc`), `55c841e`'s grammar
+discovery failed with `find: -printf: unknown primary or operator`, and its rt symbol check failed because Xcode's
+`nm` read the LLVM bitcode in the runtime's staticlib and could not parse it (`Not an int attribute (Producer:
+'LLVM23.1.5-rust-1.100.1-stable' Reader: 'LLVM APPLE_1_2100.4.1.1_0')`). This branch fixes both, makes the grammar leg
+say that it needs Node.js, and corrects comments that counted the scripts or misdescribed what the code does.
+
+##### WHAT THE BRANCH DOES
+
+- **Grammars are found by a glob.** `check-grammar-wasm.sh`'s `discover` and `check-all.sh`'s `check_grammars` loop
+  over `*/tree-sitter.json`, skip a non-match with `[ -e ]` and print each match's directory, sorted. On this tree
+  they list the same 4 directories as `55c841e`'s `find`. `discover` now takes its root, and `count_grammars` prints
+  the count through arithmetic, since BSD `wc -l` pads it with spaces.
+- **The tree-sitter installer checks its download with `shasum -a 256 -c` where `sha256sum` is missing.**
+  `install-treesitter-ci.sh`, which `setup-dev.sh` runs to install the pinned CLI the grammar leg needs, uses
+  `sha256sum` when `command -v` finds it. Both read the same `<hash>  <file>` line.
+- **The rt symbol check reads Mach-O with Xcode's `nm`.** `nm_defined_flags` picks the defined-only flags from the
+  `nm`'s `--version` text and the object format: `--defined-only` for GNU `nm`; for any other, which must be reading
+  Mach-O, `-U`, plus `--no-llvm-bc` when the text names LLVM, so that the `nm` reads each object's symbol table, which
+  is what a link resolves, rather than the bitcode beside it. The self-test calls it with GNU, Xcode, upstream LLVM
+  and empty version texts. Its stand-in `nm`s spell out the flags they accept, where they used to build them from the
+  flags under test, and the Xcode one fails without `--no-llvm-bc`. `set_nm_defined` splits the chosen flags into
+  `NM_DEFINED`, the array `bare_names` passes to `nm`, one argument per flag, and the real run and the self-test's
+  `stand_in_names` both fill it there, so the stand-ins that function runs see the arguments the real run passes.
+- **The grammar leg checks for its JavaScript runtime first.** `tree-sitter generate` loads each `grammar.js` with
+  `node`, or with the runtime `TREE_SITTER_JS_RUNTIME` names. Without one the leg failed in the first grammar with the
+  CLI's ``Failed to load grammar.js -- Failed to run `node` ``; `ensure_js_runtime` now stops it before that with
+  `error: node not found; the grammar leg's 'tree-sitter generate' loads each grammar.js with it.`
+  `docs/development.md` says the grammar leg needs Node.js and that `scripts/setup-dev.sh` installs no JavaScript
+  runtime.
+- **`check-scoped.sh` runs the rt symbol check**, self-test first, after the doc tests, when a change touches
+  `redextape-native-rt`'s `src/`, `build.rs` or `Cargo.toml`, or `crates/redextape-native/src/rt_imports.rs`, the
+  table the check compares the staticlib with.
+- **Comments.** Four script headers say "its sibling `check-*.sh` scripts" where they counted nine; `scripts/` holds
+  13 besides `check-all.sh`. The clif and llvm Retry buttons' comments say the accessible name is also the tooltip,
+  and `llvm-pane.ts`'s `#said` doc says a draw with the same words leaves the `status` region as it is.
+  `check-grammar-wasm.sh`'s header says hashing needs only the `python3` that `verify` runs in, the `sha256sum`
+  comments in the installer and `check-licence-editions.sh` name no platform, `check-native-rt-symbols.sh`'s header
+  names `check-scoped.sh` among its callers, and its note on Xcode's `nm` says it can be older than rustc's LLVM, not
+  that it is.
+
+##### DECISIONS
+
+- **`--no-llvm-bc` only for an `nm` whose version text names LLVM.** Any other Mach-O `nm` keeps the plain `-U` it was
+  given before.
+- **The glob's edge cases are pinned, and they are not `verify`'s.** The glob follows a symlinked grammar directory
+  and skips a dot-directory and a dangling `tree-sitter.json`. The self-test builds each, with a name the glob yields
+  out of sorted order and an empty root, which must list nothing rather than its pattern. `verify`'s `pathlib` glob
+  lists the dot-directory and the dangling file (Python 3.14.10), so the two select by the same file but not always
+  the same set. `grammars/` holds none of the three.
+- **The runtime check honours `TREE_SITTER_JS_RUNTIME`,** so a machine that ran the leg with another runtime and no
+  `node` is not refused now. The message names `node` when the variable is unset.
+- **The scoped check's own trigger fires on the runtime crate's sources and manifest and on the table.** It runs for a
+  change to `redextape-native-rt`'s `src/`, `build.rs` or `Cargo.toml`, or to
+  `crates/redextape-native/src/rt_imports.rs`. A change under the runtime's `tests/` or `examples/` takes those arms
+  of `check-scoped.sh` and does not run it, and neither does a change to `redextape-core`, though the runtime depends
+  on it and its code builds into the staticlib. An `rt_*` export added in `redextape-core` is caught by
+  `check-all.sh`'s `rtsymbols` leg, not by the scoped run's trigger. A path the script cannot scope, such as
+  `Cargo.lock` or a script, sends the whole run to `check-all.sh --no-llvm --no-browser`, whose `rtsymbols` leg runs
+  the check.
+
+##### THE SABOTAGES
+
+Each was made at `aa4453e`, the last at `ad188ec`, and run against the script's `--self-test`, which passes unbroken,
+and the file was restored from a saved copy and checked with `cmp`.
+
+| Broken | `--self-test` fails with |
+| --- | --- |
+| `nm_defined_flags` gives an LLVM `nm` `-U` alone | `check-native-rt-symbols.sh`: `the macho flags for an nm that prints "llvm-nm, compatible with GNU nm` and Xcode's text |
+| `nm_defined_flags` gives every Mach-O `nm` `--no-llvm-bc` | `check-native-rt-symbols.sh`: `the macho flags for an nm that prints "" were: -U --no-llvm-bc` |
+| `discover` without its `[ -e ]` guard | `check-grammar-wasm.sh`: `discovery did not list exactly the three grammar directories, sorted` |
+| `discover` without its `sort` | the same |
+| `count_grammars` printing `wc -l`'s output as it is | `check-grammar-wasm.sh`: `three grammars counted with a padding wc read as: '       3'` |
+| `set_nm_defined` keeping the flags as one argument, `NM_DEFINED=("$flags")` | `check-native-rt-symbols.sh`: the Xcode stand-in's `Not an int attribute`, then `…/nm-xcode could not read …/any.a` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Macs this did not run on:** one with only the Command Line Tools, whose `nm` may not be Xcode's; an Intel Mac, so
+  the Darwin-x86_64 tree-sitter asset's pinned hash is unchecked; a Mac using cctools' `nm`, with or without
+  `--no-llvm-bc`; and an LLVM `nm` too old to know `--no-llvm-bc`. The self-test pins only the flags each version text
+  gets.
+- **Nothing installs Node.js for the grammar leg:** `setup-dev.sh` installs no JavaScript runtime, and the leg now
+  names what is missing.
+- **`check-all.sh`'s comment beside its leg loop still says that running it under bash 3.2 is untested**, though the
+  MacBook run below went through that loop under `/bin/bash` 3.2.57.
+- **`check-scoped.sh` has not run under bash 3.2**, and `check-all.sh`'s `check_grammars` has no self-test of its own:
+  only the grammar leg's runs exercise its glob.
+- **A scoped run does not run the rt symbol check for a change to the runtime's dependency.** `redextape-core`, which
+  the runtime depends on, builds into the staticlib, so a change there can fail the check while `check-scoped.sh`
+  stays green, until `check-all.sh` runs. Widening the trigger to `redextape-core`, or to what
+  `cargo tree -p redextape-native-rt -e normal` lists, would cost two runtime builds per such scoped run; it waits on
+  the user.
+- **Bash-4 forms and a bare `sha256sum` outside the base tier are left:** `,,` case conversion in
+  `check-citations.sh`, `check-attributions.sh` and `check-doc-figures.sh`, `declare -A` in `check-attributions.sh`,
+  `mapfile` in `check-attributions.sh` and `check-lua.sh`, and `sha256sum` with no fallback in `install-nextest-ci.sh`
+  and `update-blink.sh`. The pre-commit hook and CI run those four check scripts; `check-all.sh` runs none of them.
+
+##### VERIFICATION
+
+`648a490`, `870cd22`, `912f5ae`, `aa4453e`, `ad188ec` and `946e179` in this entry name commits from before the rebase
+onto `891e652`, which made them `ebf34b1`, `deebcc0`, `3a96089`, `d496f18`, `a237470` and `ed57ebd`. Each one's tree
+differs from its original's only in the files #271, #272 and #273 changed: `roundtrip.rs` and two test files under
+`web/tests/node/`, which it takes from `891e652`, and the roadmap, where those three PRs' entries now come before this
+branch's.
+
+On the MacBook at `aa4453e` (macOS 27.2.1, arm64), with `bash` from `/bin` (3.2.57), `find`, `sort`, `wc`, `python3`
+and `nm` from `/usr/bin`, that `nm` Xcode's (`Apple LLVM version 21.0.0`), Node v24.18.0 last on `PATH` and
+tree-sitter 0.25.10: `scripts/check-all.sh --no-llvm --no-browser` exited 0, `green, but PARTIAL — these tiers were
+SKIPPED: LLVM browser`. nextest `--workspace` passed 2148 tests and skipped 37; the rt check read 12 bare names with
+defaults and 0 without; `check-grammar-wasm.sh` closed `check-grammar-wasm: 4 grammar .wasm match …` with no padding.
+With Node's directory off `PATH`, the same command stopped at the grammar leg with the new error, exit 1.
+
+On Linux at `aa4453e`, and again at `84a37f9` after the rebase, `scripts/check-all.sh --no-browser`, the base and LLVM
+tiers with LLVM at `/usr`, exited 0 with the same counts: nextest `--workspace` passed 2148 and skipped 37, the LLVM
+tier's three nextest runs passed 133, 53 and 63, and the rt check read 12 and 0.
+
+`648a490`, `ad188ec` and `946e179`, after the runs at `aa4453e`, change `check-native-rt-symbols.sh` alone: two
+comments, and `set_nm_defined`. At `946e179` and at `84a37f9` on Linux its `--self-test` exited 0 and the check read 12
+and 0, exit 0; the Mac's last run was at `aa4453e`.
+
+At `870cd22`, whose `web/` and `scripts/check-scoped.sh` are `aa4453e`'s (`git diff 870cd22 aa4453e` on each is
+empty): `pnpm run test:browser` (Chromium) passed 275 files, 2295 tests and 2 expected failures; `pnpm run test:node`
+on Node v26.15.0 passed 104 files and 2309 tests; and `scripts/check-scoped.sh HEAD~1..HEAD` over a comment-only
+commit ran the rt check, green, for `crates/redextape-native-rt/src/lib.rs` and for `rt_imports.rs`, and did not run
+it for `crates/redextape-core/src/lib.rs`, which the trigger does not cover. At `ad188ec`, with
+`#[unsafe(no_mangle)] pub extern "C" fn rt_review_probe() {}` appended to that file,
+`scripts/check-native-rt-symbols.sh`, which `check-all.sh`'s `rtsymbols` leg runs, failed with
+`not expected: rt_review_probe` for both builds, exit 1; the file was restored from a saved copy and checked with
+`cmp`.
+
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test`
+  and `--base 891e652`.
+- Not run: Firefox, `pnpm run test:coverage`, `scripts/check-slow.sh` and `cargo llvm-cov`. The branch changes no
+  Rust, and 3 lines under `web/`, each a comment.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `aa4453e` unless the row says
+otherwise. The Mac rows are lines of the Mac's log of its run at `aa4453e`, and the row marked (base) of its run at
+`870cd22`, whose `check-native-rt-symbols.sh` is `55c841e`'s; logs are kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 20; `891e652` (#273) | the commits in `891e652..ed57ebd`; `main`, the base | `git rev-list --count 891e652..ed57ebd`; `git log -1 --format="%h %s" 891e652` |
+| 4 | the grammar directories the glob and `55c841e`'s `find -mindepth 2 -maxdepth 2 -name tree-sitter.json -printf '%h\n'` list | each, piped to `sort`, then `diff` (exit 0) and `wc -l` |
+| 27.2.1; 3.2.57; 21.0.0; v24.18.0; 0.25.10 | the Mac's macOS, `/bin/bash`, Xcode's `nm`, Node and tree-sitter | `sw_vers -productVersion`; `/bin/bash --version`; `nm --version`; `command -v node`; `tree-sitter --version` |
+| `LLVM23.1.5`, `APPLE_1_2100.4.1.1_0` | the bitcode's producer and Xcode's reader (base) | `scripts/check-native-rt-symbols.sh` on the Mac: `nm`'s error |
+| 2148, 37 | nextest `--workspace`, on the Mac and on Linux | its `Summary` line |
+| 12; 0 | bare `rt_*` names with defaults; without | the rt leg's `==> default features` and `==> no-default features` lines; at `946e179` and `84a37f9`, the same lines of `scripts/check-native-rt-symbols.sh` |
+| 4 | the grammar-wasm closing line's count, on the Mac | that line |
+| 133, 53, 63 | the LLVM tier's three nextest runs | their `Summary` lines |
+| 275; 2295; 2 | Chromium files; tests; expected failures (`870cd22`) | `pnpm run test:browser`: its `Test Files` and `Tests` lines |
+| 104; 2309 | the node tier's files and tests (`870cd22`) | `pnpm run test:node`: the same lines |
+| v26.15.0 | Node on Linux | `node --version` |
+| 13 | the `check-*.sh` scripts besides `check-all.sh` | `git ls-tree --name-only aa4453e scripts/ \| grep -c '^scripts/check-.*\.sh$'`, less one |
+| 3 | the lines the branch changes under `web/` | `git diff -U0 55c841e aa4453e -- web \| grep -c '^+[^+]'` |
+| 3.14.10 | the Python whose `pathlib` glob was probed | `python3 --version` |
+| five | #262's browser test files, corrected in `912f5ae` | `git show --numstat --format= 809f824 \| grep -c 'tests/browser/.*\.test\.ts$'` |

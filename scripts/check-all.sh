@@ -373,6 +373,17 @@ ensure_llvm_prefix() {
   echo "==> using LLVM at $LLVM_SYS_231_PREFIX"
 }
 
+# `tree-sitter generate` loads each `grammar.js` with node, or with the runtime `TREE_SITTER_JS_RUNTIME`
+# names. Checked up front because without one the CLI fails in the first grammar with "Failed to run `node`",
+# which does not say that this leg needs it, and `scripts/setup-dev.sh` installs no JavaScript runtime.
+ensure_js_runtime() {
+  local runtime="${TREE_SITTER_JS_RUNTIME:-node}"
+  command -v "$runtime" >/dev/null 2>&1 && return 0
+  echo "error: $runtime not found; the grammar leg's 'tree-sitter generate' loads each grammar.js with it." >&2
+  echo "  install Node.js so that node is on \$PATH, or name another runtime in TREE_SITTER_JS_RUNTIME" >&2
+  exit 1
+}
+
 # The tree-sitter CLI, which regenerates the committed parsers. PINNED to v0.25.10 — NOT the newest
 # NUMBERED release, and NOT the version a locally installed CLI built off `master` may report. See
 # scripts/install-treesitter-ci.sh for why the pin sits below the newest release: 0.26+'s prebuilt
@@ -580,11 +591,15 @@ ensure_chromedriver() {
 check_grammars() {
   local g status=0 untracked
   # SELECTED BY `tree-sitter.json`, NOT BY BEING A DIRECTORY: `grammars/shared/` holds prose and no
-  # `grammar.js`, and a loop over `grammars/*/` dies on it with `Failed to load grammar.js -- No such file
-  # or directory`. `scripts/check-doc-figures.sh`'s `grammar_count` selects the same way. A directory under
-  # `grammars/` is a grammar when it says so, which is also what makes `tree-sitter.json` load-bearing
-  # everywhere else: without it the CLI silently generates the wrong ABI.
-  for g in $(find grammars -mindepth 2 -maxdepth 2 -name tree-sitter.json -printf '%h/\n' | sort); do
+  # `grammar.js`, and a loop over every `grammars/*/` directory dies on it with `Failed to load grammar.js
+  # -- No such file or directory`. The glob below names `tree-sitter.json`, so it selects only grammars; a
+  # glob, since BSD `find` has no printf action. `scripts/check-doc-figures.sh`'s `grammar_count` keys on the
+  # same file. A directory under `grammars/` is a grammar when it says so, which is also what makes
+  # `tree-sitter.json` load-bearing everywhere else: without it the CLI silently generates the wrong ABI.
+  for g in $(for f in grammars/*/tree-sitter.json; do
+    [ -e "$f" ] || continue
+    printf '%s/\n' "${f%/*}"
+  done | sort); do
     echo "==> regenerating and testing ${g}"
     # SAME SUBSHELL AS THE REGENERATE STEP, and `test` runs only if `generate` succeeded — a stale or broken
     # `parser.c` is not a corpus the tests below should even attempt to read. Neither command is guarded by an
@@ -654,7 +669,7 @@ do_leg() {
     # NOT a `cargo` leg. Regenerates each grammar and fails if the committed output differs, because
     # `src/parser.c` is a build artifact checked into git and nothing else can tell whether it was
     # built from the `grammar.js` beside it.
-    grammar) ensure_treesitter; check_grammars ;;
+    grammar) ensure_treesitter; ensure_js_runtime; check_grammars ;;
     # NOT a `cargo` leg, and unlike `grammar)` above it needs no tree-sitter CLI: it hashes each
     # grammar's `parser.c` and `.wasm` and compares them to a manifest. Cheap enough to sit beside the
     # other grammar leg at the top of the tier.

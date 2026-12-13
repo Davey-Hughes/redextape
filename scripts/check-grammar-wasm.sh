@@ -4,7 +4,7 @@
 #
 # CI invokes this same script (.forgejo/workflows/ci.yml) and so does the pre-commit hook
 # (.pre-commit-config.yaml), so the local and CI gates cannot drift — the convention
-# `scripts/check-all.sh` states and the nine sibling `check-*.sh` scripts already follow.
+# `scripts/check-all.sh` states and its sibling `check-*.sh` scripts already follow.
 #
 #   scripts/check-grammar-wasm.sh              # verify every grammar against the manifest
 #   scripts/check-grammar-wasm.sh --self-test  # prove the detector still detects
@@ -12,8 +12,8 @@
 #
 # **WHY A HASH MANIFEST AND NOT A REBUILD.** Building one of these runs `tree-sitter build --wasm`,
 # which runs emscripten, which on a machine without it runs `emscripten/emsdk:4.0.4` under docker. CI
-# has neither, and docker-in-docker on the Forgejo runner is its own project. `sha256sum` is on every
-# runner, so the gate compares hashes and the rebuild stays a developer action.
+# has neither, and docker-in-docker on the Forgejo runner is its own project. Hashing needs only the
+# `python3` that `verify` runs in, so the gate compares hashes and the rebuild stays a developer action.
 #
 # **WHY BOTH HASHES.** `parser.c`'s hash catches a grammar regenerated without its `.wasm` rebuilt. It
 # cannot catch a `.wasm` replaced or corrupted by hand with `parser.c` untouched, so the artefact's own
@@ -38,11 +38,23 @@ fail() {
   exit 1
 }
 
-# Every directory under `grammars/` that is a grammar. Discovered by `tree-sitter.json` rather than by
-# a `grammars/*/` glob, because `grammars/shared/` holds prose and is not one — the same selection
-# `check_grammars` in scripts/check-all.sh makes, and for the same reason it records.
+# Every directory directly under `root` that holds a `tree-sitter.json`, one per line, sorted. The file is
+# the test, not being a directory, because `grammars/shared/` holds prose and is not a grammar. A glob, since
+# BSD `find` has no printf action: it follows a symlinked directory and skips a dot-directory and a dangling
+# `tree-sitter.json`, which the self-test pins.
 discover() {
-  find "$GRAMMARS_DIR" -mindepth 2 -maxdepth 2 -name tree-sitter.json -printf '%h\n' | sort
+  local root="$1" f
+  for f in "$root"/*/tree-sitter.json; do
+    [ -e "$f" ] || continue
+    printf '%s\n' "${f%/*}"
+  done | sort
+}
+
+# How many grammars `root` holds, as a bare number: BSD `wc -l` pads its count with spaces.
+count_grammars() {
+  local n
+  n="$(discover "$1" | wc -l)"
+  echo "$((n))"
 }
 
 # Verify, or rewrite, the manifest. `mode` is "check" or "write". Drives the real scan AND the
@@ -149,7 +161,32 @@ if [ "${1:-}" = "--self-test" ]; then
     fail "self-test: a missing .wasm was accepted"
   fi
 
-  echo "self-test passed: a stale .wasm, a tampered .wasm, a missing .wasm and an unlisted grammar are each refused, and a matching pair is not"
+  # Discovery lists the grammar directories, a symlinked one included, and skips one without a
+  # `tree-sitter.json` (as `shared/` is), a dot-directory and a dangling `tree-sitter.json`. It sorts: the
+  # glob yields `g-b` before `g`. An empty root lists nothing, not its unmatched pattern.
+  d="$tmp/discover"
+  mkdir -p "$d/g" "$d/g-b" "$d/shared" "$d/.hidden" "$d/dangling" "$tmp/linked" "$tmp/empty"
+  for x in "$d/g" "$d/g-b" "$d/.hidden" "$tmp/linked"; do printf '{}\n' >"$x/tree-sitter.json"; done
+  printf 'prose\n' >"$d/shared/README.md"
+  ln -s "$tmp/absent.json" "$d/dangling/tree-sitter.json"
+  ln -s "$tmp/linked" "$d/link"
+  [ "$(discover "$d")" = "$(printf '%s\n' "$d/g" "$d/g-b" "$d/link")" ] \
+    || fail "self-test: discovery did not list exactly the three grammar directories, sorted"
+  [ -z "$(discover "$tmp/empty")" ] || fail "self-test: discovery listed something under an empty root"
+
+  # The count is a bare number from a `wc -l` that pads it, as BSD's does.
+  mkdir "$tmp/bsd-wc"
+  cat >"$tmp/bsd-wc/wc" <<'WC'
+#!/bin/sh
+n=0
+while IFS= read -r line; do n=$((n + 1)); done
+printf '%8d\n' "$n"
+WC
+  chmod +x "$tmp/bsd-wc/wc"
+  got="$(PATH="$tmp/bsd-wc:$PATH" count_grammars "$d")"
+  [ "$got" = 3 ] || fail "self-test: three grammars counted with a padding wc read as: '$got'"
+
+  echo "self-test passed: a stale .wasm, a tampered .wasm, a missing .wasm and an unlisted grammar are each refused, a matching pair is not, discovery lists exactly the grammar directories, and their count is a bare number"
   exit 0
 fi
 
@@ -164,7 +201,7 @@ if [ "${1:-}" = "--rebuild" ]; then
     name="$(basename "$d")"
     # `-o` inside the grammar's own directory: the CLI renames its output into place.
     "$TREE_SITTER" build --wasm --docker -o "$d/$name.wasm" "$d" || fail "$name: build failed"
-  done < <(discover)
+  done < <(discover "$GRAMMARS_DIR")
   verify "$GRAMMARS_DIR" "$MANIFEST" write
   exit 0
 fi
@@ -176,5 +213,5 @@ if ! verify "$GRAMMARS_DIR" "$MANIFEST" check; then
   echo "  If only the .wasm changed, it was not produced by the committed parser.c — restore it." >&2
   exit 1
 fi
-count="$(discover | wc -l)"
+count="$(count_grammars "$GRAMMARS_DIR")"
 echo "check-grammar-wasm: $count grammar .wasm match their parser.c and their recorded bytes."

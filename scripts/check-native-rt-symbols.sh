@@ -4,8 +4,9 @@
 # no bare `rt_*` name at all.
 #
 # `scripts/check-all.sh` runs it, self-test first, as its `base|rtsymbols|` row, so the local and CI gates cannot
-# drift. It needs cargo and an nm, and neither LLVM nor the wasm32 target: GNU nm (binutils) on Linux, and on
-# macOS either the system nm or GNU nm. `NATIVE_RT_NM` names another one.
+# drift; `scripts/check-scoped.sh` runs it the same way for a change to the runtime crate or to the table in
+# `rt_imports.rs`. It needs cargo and an nm, and neither LLVM nor the wasm32 target: GNU nm (binutils) on Linux,
+# and on macOS either the system nm or GNU nm. `NATIVE_RT_NM` names another one.
 #
 #   scripts/check-native-rt-symbols.sh              # build both configurations and read their symbols
 #   scripts/check-native-rt-symbols.sh --self-test  # prove the readers and the comparison still fail
@@ -52,6 +53,34 @@ expected_names() {
   printf '%s\nrt_run\n' "$names" | LC_ALL=C sort
 }
 
+# The flags after `-g -P` that make an nm list defined symbols only, from its `--version` text and the object
+# format. GNU nm takes `--defined-only`. Any other nm must be reading Mach-O, where Apple's nm, cctools or LLVM,
+# reads `-U` the same way. An LLVM nm also takes `--no-llvm-bc`, so it reads each object's own symbol table,
+# which is what a link resolves, rather than the LLVM bitcode embedded beside it: an nm whose LLVM is older than
+# rustc's cannot parse that bitcode, as Xcode's can be.
+nm_defined_flags() {
+  local version="$1" format="$2"
+  case "$version" in
+    "GNU nm"*) echo "--defined-only" ;;
+    *)
+      [ "$format" = macho ] || fail "needs GNU nm (binutils); $NM is not it. Set NATIVE_RT_NM=/path/to/gnu-nm"
+      case "$version" in
+        *LLVM*) echo "-U --no-llvm-bc" ;;
+        *) echo "-U" ;;
+      esac
+      ;;
+  esac
+}
+
+# Fill `NM_DEFINED`, the array `bare_names` passes to nm, with the flags for version text `$1` and format `$2`,
+# one argument per flag. The self-test's `stand_in_names` fills it here too, so the stand-ins it runs see the
+# arguments the real run passes.
+set_nm_defined() {
+  local flags
+  flags="$(nm_defined_flags "$1" "$2")" || return 1
+  read -r -a NM_DEFINED <<<"$flags"
+}
+
 # The bare `rt_*` names among an archive's defined globals, for the archive's object format: `elf`, or `macho`,
 # whose symbols carry the C name after one leading underscore. An nm that fails or lists nothing is an error,
 # so an unreadable archive cannot pass as the empty set the no-default build must have.
@@ -95,15 +124,8 @@ case "$(uname -s)" in
   Darwin) FORMAT=macho ;;
   *) fail "reads the archive a Linux or macOS build makes; this host is $(uname -s)" ;;
 esac
-# Apple's nm, cctools or LLVM, prints no `GNU nm` version, and both read `-U` as defined symbols only.
 nm_version="$("$NM" --version 2>/dev/null || true)"
-case "$nm_version" in
-  "GNU nm"*) NM_DEFINED=(--defined-only) ;;
-  *)
-    [ "$FORMAT" = macho ] || fail "needs GNU nm (binutils); $NM is not it. Set NATIVE_RT_NM=/path/to/gnu-nm"
-    NM_DEFINED=(-U)
-    ;;
-esac
+set_nm_defined "$nm_version" "$FORMAT"
 
 # ---------------------------------------------------------------------------- self-test
 if [ "${1:-}" = "--self-test" ]; then
@@ -144,28 +166,55 @@ if [ "${1:-}" = "--self-test" ]; then
     fi
   done
 
-  # The stand-ins require this host's flags. The Mach-O listing includes both forms of a portable indirect
-  # symbol and names with two underscores or none, neither of which a link of `rt_*` resolves.
-  flags="-g -P ${NM_DEFINED[*]}"
-  cat >"$tmp/nm-elf" <<NM
+  # The flags for each kind of nm: GNU's, Xcode's, LLVM's own, and one that prints no version.
+  gnu_version="GNU nm (GNU Binutils) 2.45.1"
+  xcode_version="$(printf 'llvm-nm, compatible with GNU nm\nApple LLVM version 21.0.0')"
+  llvm_version="$(printf 'llvm-nm, compatible with GNU nm\nLLVM (http://llvm.org/):\n  LLVM version 23.1.5')"
+  expect_flags() {
+    local got
+    got="$(nm_defined_flags "$1" "$2")" || fail "self-test: no $2 flags for an nm that prints: $1"
+    [ "$got" = "$3" ] || fail "self-test: the $2 flags for an nm that prints \"$1\" were: $got"
+  }
+  expect_flags "$gnu_version" elf "--defined-only"
+  expect_flags "$gnu_version" macho "--defined-only"
+  expect_flags "$xcode_version" macho "-U --no-llvm-bc"
+  expect_flags "$llvm_version" macho "-U --no-llvm-bc"
+  expect_flags "" macho "-U"
+  if (nm_defined_flags "$llvm_version" elf) >/dev/null 2>&1; then fail "self-test: an LLVM nm was taken for ELF"; fi
+
+  # Each stand-in takes only the flags of the nm it imitates, written out here rather than read from
+  # `nm_defined_flags`, and the Xcode one fails without `--no-llvm-bc` as Xcode's nm does on rustc's
+  # bitcode. The Mach-O listing includes both forms of a portable indirect symbol and names with two
+  # underscores or none, neither of which a link of `rt_*` resolves.
+  cat >"$tmp/nm-gnu" <<'NM'
 #!/bin/sh
-[ "\$*" = "$flags \$4" ] || exit 2
-printf '%s\\n' "lib.o:" "rt_run T 0 0" "_RNvCs1_19redextape_native_rt7rt_head T 0 4" "rt_cons W 0 4"
+[ "$*" = "-g -P --defined-only $4" ] || exit 2
+printf '%s\n' "lib.o:" "rt_run T 0 0" "_RNvCs1_19redextape_native_rt7rt_head T 0 4" "rt_cons W 0 4"
 NM
-  cat >"$tmp/nm-macho" <<NM
+  cat >"$tmp/nm-xcode" <<'NM'
 #!/bin/sh
-[ "\$*" = "$flags \$4" ] || exit 2
-printf '%s\\n' "" "/tmp/a b _rt_dir/lib.a(rt.o):" "_rt_run T 0 0" \\
-  "__RNvCs1_19redextape_native_rt7rt_head T 10 0" "_rt_cons W 20 0" \\
+[ "$*" = "-g -P -U --no-llvm-bc $5" ] || { echo "nm: error: Not an int attribute" >&2; exit 1; }
+printf '%s\n' "" "/tmp/a b _rt_dir/lib.a(rt.o):" "_rt_run T 0 0" \
+  "__RNvCs1_19redextape_native_rt7rt_head T 10 0" "_rt_cons W 20 0" \
   "__rt_twice T 30 0" "rt_none T 40 0" "_rt_alias I                  0" "_rt_alias_cctools I b 0"
 NM
   printf '#!/bin/sh\necho "rt_cons T 0 0"\nexit 1\n' >"$tmp/nm-fails"
   printf '#!/bin/sh\nprintf "\\nlib.o:\\n"\n' >"$tmp/nm-member"
-  chmod +x "$tmp/nm-elf" "$tmp/nm-macho" "$tmp/nm-fails" "$tmp/nm-member"
+  chmod +x "$tmp/nm-gnu" "$tmp/nm-xcode" "$tmp/nm-fails" "$tmp/nm-member"
+  # `bare_names` with stand-in nm `$1`, given the `NM_DEFINED` that `set_nm_defined` fills for an nm printing `$2`.
+  stand_in_names() {
+    local -a NM_DEFINED
+    set_nm_defined "$2" "$3" || return 1
+    NM="$1" bare_names "$3" "$tmp/any.a"
+  }
   for format in elf macho; do
-    got="$(NM="$tmp/nm-$format" bare_names "$format" "$tmp/any.a")"
-    expected="$(printf 'rt_cons\nrt_run')"
-    if [ "$format" = macho ]; then expected="$(printf 'rt_alias\nrt_alias_cctools\nrt_cons\nrt_run')"; fi
+    if [ "$format" = elf ]; then
+      got="$(stand_in_names "$tmp/nm-gnu" "$gnu_version" elf)"
+      expected="$(printf 'rt_cons\nrt_run')"
+    else
+      got="$(stand_in_names "$tmp/nm-xcode" "$xcode_version" macho)"
+      expected="$(printf 'rt_alias\nrt_alias_cctools\nrt_cons\nrt_run')"
+    fi
     [ "$got" = "$expected" ] || fail "self-test: a $format listing read as: $got"
     if (NM="$tmp/nm-fails" bare_names "$format" "$tmp/any.a") 2>/dev/null; then
       fail "self-test: a failed nm read passed as $format"
@@ -174,7 +223,7 @@ NM
       fail "self-test: a member with no global passed as $format"
     fi
   done
-  got="$(NM="$tmp/nm-macho" bare_names elf "$tmp/any.a")"
+  got="$(NM_DEFINED=(-U --no-llvm-bc); NM="$tmp/nm-xcode" bare_names elf "$tmp/any.a")"
   [ "$got" = rt_none ] || fail "self-test: a Mach-O listing read as ELF gave: $got"
   if (bare_names "$FORMAT" "$tmp/absent.a") 2>/dev/null; then fail "self-test: an absent archive read"; fi
   printf '!<arch>\n' >"$tmp/empty.a"

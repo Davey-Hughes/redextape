@@ -84,6 +84,7 @@ echo "$files" | sed 's/^/    /'
 
 force_full=""
 need_lint=0
+need_rtsymbols=0
 declare -a filterset=()
 declare -a doc_pkgs=()
 
@@ -124,7 +125,11 @@ while IFS= read -r f; do
       need_lint=1 ;;
     crates/*/src/*|crates/*/build.rs|crates/*/Cargo.toml)
       rest="${f#crates/}"; pkg="${rest%%/*}"
-      need_lint=1; add_term "rdeps(=$pkg)"; add_doc_pkg "$pkg" ;;
+      need_lint=1; add_term "rdeps(=$pkg)"; add_doc_pkg "$pkg"
+      # The runtime's staticlib and `rt_imports.rs`'s table are the two sides the rt symbol check compares.
+      if [ "$pkg" = redextape-native-rt ] || [ "$f" = crates/redextape-native/src/rt_imports.rs ]; then
+        need_rtsymbols=1
+      fi ;;
     *)
       # Workspace root manifests, rust-toolchain.toml, clippy.toml, rustfmt.toml, scripts/, .forgejo/,
       # Dockerfile, deploy/, .cargo/ — and anything nobody has classified yet. Default-deny.
@@ -168,6 +173,12 @@ fi
 for p in ${doc_pkgs[@]+"${doc_pkgs[@]}"}; do
   run cargo test -p "$p" --doc
 done
+
+# check-all.sh's `rtsymbols` leg, self-test first: no test the filterset selects reads the names the staticlib exports.
+if [ "$need_rtsymbols" -eq 1 ]; then
+  run scripts/check-native-rt-symbols.sh --self-test
+  run scripts/check-native-rt-symbols.sh
+fi
 
 echo
 echo "scoped check green for ${base}..${head}"

@@ -58,7 +58,9 @@ each configuration in its leg table, among them the workspace at default feature
 --features llvm`, plus wasm32 builds, the grammars, the native runtime's exported `rt_*` names with and without
 `link-names` (`scripts/check-native-rt-symbols.sh`) and a browser leg; `scripts/check-all.sh --list`
 prints every leg. CI runs this same script. Pass `--no-llvm` to skip the LLVM configurations when no
-LLVM 23 toolchain is installed, and `--no-browser` to skip the browser leg.
+LLVM 23 toolchain is installed, and `--no-browser` to skip the browser leg. The grammar leg needs Node.js
+with either flag: `tree-sitter generate` loads each `grammar.js` with `node` (or with the runtime
+`TREE_SITTER_JS_RUNTIME` names), and `scripts/setup-dev.sh` installs no JavaScript runtime.
 
 That gate covered **1,156 tests** at default features **when counted on 2026-08-24**
 (`redextape-core` 890, `redextape-cli` 78, `redextape-wasm` 67, `redextape-native` 66,

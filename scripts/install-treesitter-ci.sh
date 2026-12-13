@@ -109,9 +109,16 @@ archive="$workdir/tree-sitter.gz"
 curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$archive" \
   "https://github.com/tree-sitter/tree-sitter/releases/download/v${TREESITTER_VERSION}/${asset}"
 
+# Where `sha256sum` is missing, `shasum -a 256` reads the same `<hash>  <file>` line with `-c`.
+if command -v sha256sum >/dev/null 2>&1; then
+  check_sha256() { sha256sum -c -; }
+else
+  check_sha256() { shasum -a 256 -c -; }
+fi
+
 # Explicit failure rather than relying on the caller's shell being `bash -e`: a checksum check that
 # cannot fail the step is not a checksum check.
-echo "${sha256}  ${archive}" | sha256sum -c - \
+echo "${sha256}  ${archive}" | check_sha256 \
   || { echo "tree-sitter checksum mismatch — refusing to install" >&2; exit 1; }
 
 gunzip -c "$archive" > "$workdir/tree-sitter"

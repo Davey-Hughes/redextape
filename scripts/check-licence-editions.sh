@@ -3,7 +3,7 @@
 #
 # CI invokes this same script (.forgejo/workflows/ci.yml) and so does the pre-commit hook
 # (.pre-commit-config.yaml), so the local and CI gates cannot drift — the convention
-# `scripts/check-all.sh` states and the nine sibling `check-*.sh` scripts already follow.
+# `scripts/check-all.sh` states and its sibling `check-*.sh` scripts already follow.
 #
 #   scripts/check-licence-editions.sh              # compare the two files, then check each one's hash
 #   scripts/check-licence-editions.sh --self-test  # prove the comparison and the hash check still fire
@@ -74,7 +74,7 @@ print(len(txt))
 PY
 }
 
-# Print file $1's SHA-256. Python rather than `sha256sum`, which macOS does not ship, and `compare` needs Python already.
+# Print file $1's SHA-256. Python rather than `sha256sum`, which not every host has, since `compare` needs Python already.
 sha256() {
   python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }
