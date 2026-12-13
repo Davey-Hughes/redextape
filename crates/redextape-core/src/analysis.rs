@@ -205,7 +205,9 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::AndAnd
         | TokenKind::OrOr
         | TokenKind::Bang
-        | TokenKind::DotDot => TokenClass::Operator,
+        | TokenKind::DotDot
+        | TokenKind::Slash
+        | TokenKind::Percent => TokenClass::Operator,
         TokenKind::LParen
         | TokenKind::RParen
         | TokenKind::LBrace

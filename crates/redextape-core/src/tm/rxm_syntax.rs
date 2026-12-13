@@ -2,8 +2,8 @@
 //!
 //! **The parser dispatches on a table, and the table is checked against the printer.** `instr_parts`
 //! decides how an instruction is written; `MNEMONICS` decides how one is read. They are separate
-//! because they run in opposite directions — 24 mnemonics fold back into 16 `Instr` variants, since
-//! `Instr::Bin` prints as one of nine — and `table_agrees_with_the_printer` is what stops them
+//! because they run in opposite directions — 26 mnemonics fold back into 16 `Instr` variants, since
+//! `Instr::Bin` prints as one of eleven — and `table_agrees_with_the_printer` is what stops them
 //! drifting: it derives each mnemonic's operand shape from the printer's own output and compares.
 //!
 //! Iterative over a flat line grammar, no recursion, never panics — the shape `parse_tm_nav` established
@@ -49,8 +49,8 @@ impl Shape {
     }
 }
 
-/// Every mnemonic the printer can emit, with the operand shape that follows it. 24 entries against
-/// 16 `Instr` variants: the nine below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
+/// Every mnemonic the printer can emit, with the operand shape that follows it. 26 entries against
+/// 16 `Instr` variants: the eleven below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
 const MNEMONICS: &[(&str, Shape)] = &[
     ("li", Shape::RI),
     ("mov", Shape::RR),
@@ -76,6 +76,8 @@ const MNEMONICS: &[(&str, Shape)] = &[
     ("box", Shape::RR),
     ("box_get", Shape::RR),
     ("box_set", Shape::RR),
+    ("div", Shape::RRR), // Bin
+    ("mod", Shape::RRR), // Bin
 ];
 
 /// The shape `mnemonic` takes, or `None` if nothing prints it.
@@ -93,10 +95,10 @@ pub struct MnemonicDoc {
     pub operands: &'static [&'static str],
 }
 
-/// What each of the 24 spellings does.
+/// What each of the 26 spellings does.
 ///
-/// **24 ROWS AGAINST 16 `Instr` VARIANTS, AND THE NINE ARE WHY THIS IS AUTHORED.** `Instr::Bin`
-/// prints as one of nine and carries one doc comment — `rd <- ra op rb` — for all of them, so the
+/// **26 ROWS AGAINST 16 `Instr` VARIANTS, AND THE ELEVEN ARE WHY THIS IS AUTHORED.** `Instr::Bin`
+/// prints as one of eleven and carries one doc comment — `rd <- ra op rb` — for all of them, so the
 /// arithmetic and comparison spellings cannot be transcribed from it. Held to `MNEMONICS` by
 /// `every_mnemonic_has_a_doc_row_and_every_row_a_mnemonic`, and to `Shape` by its sibling.
 pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
@@ -204,6 +206,16 @@ pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
         summary: "Overwrites a box in place. Faults when the pointer is null or dangling.",
         operands: &["box", "value"],
     },
+    MnemonicDoc {
+        mnemonic: "div",
+        summary: "Divides the left register by the right, truncating, yielding a Nat. Faults when the right is 0.",
+        operands: &["destination", "left", "right"],
+    },
+    MnemonicDoc {
+        mnemonic: "mod",
+        summary: "The remainder of the left register divided by the right, a Nat. Faults when the right is 0.",
+        operands: &["destination", "left", "right"],
+    },
 ];
 
 /// The mnemonic on the line containing `offset`, with its doc row.
@@ -238,10 +250,10 @@ pub fn instr_at(src: &str, offset: usize) -> Option<(Span, &'static MnemonicDoc)
     None
 }
 
-/// The inverse of `bin_mnemonic`. `None` for a mnemonic that is not one of the nine.
+/// The inverse of `bin_mnemonic`. `None` for a mnemonic that is not one of the eleven.
 ///
 /// Spelled out rather than derived: this is the one fold in the form where a wrong answer is a
-/// program that runs and answers incorrectly rather than one that fails to parse, so the nine pairs
+/// program that runs and answers incorrectly rather than one that fails to parse, so the eleven pairs
 /// are written where a reader can check them against `bin_mnemonic` side by side, and
 /// `bin_op_for_inverts_bin_mnemonic` proves it for every variant.
 pub(super) fn bin_op_for(mnemonic: &str) -> Option<BinOp> {
@@ -255,6 +267,8 @@ pub(super) fn bin_op_for(mnemonic: &str) -> Option<BinOp> {
         "cmple" => BinOp::Le,
         "cmpgt" => BinOp::Gt,
         "cmpge" => BinOp::Ge,
+        "div" => BinOp::Div,
+        "mod" => BinOp::Mod,
         _ => return None,
     })
 }
@@ -592,7 +606,7 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
         "box" => Ok(Instr::Box(reg(0)?, reg(1)?)),
         "box_get" => Ok(Instr::BoxGet(reg(0)?, reg(1)?)),
         "box_set" => Ok(Instr::BoxSet(reg(0)?, reg(1)?)),
-        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 24 and
+        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 26 and
         // every one is handled here or by `bin_op_for`. Returning an error rather than
         // `unreachable!()` keeps the no-panic rule mechanical, and
         // `every_table_mnemonic_builds_an_instruction` is what proves the arm is dead.
@@ -627,12 +641,23 @@ mod tests {
     use crate::tm::rxm::{Instr, Operand, Reg, instr_parts};
     use crate::ty::Ty;
 
-    /// One instance of all 16 `Instr` variants, with all nine `BinOp`s for `Bin`. The differential
+    /// One instance of all 16 `Instr` variants, with all eleven `BinOp`s for `Bin`. The differential
     /// below is only as complete as this list, so it is written variant by variant rather than
     /// generated.
     fn every_instr() -> Vec<Instr> {
-        let ops =
-            [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge];
+        let ops = [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::Div,
+            BinOp::Mod,
+        ];
         let mut v = vec![
             Instr::Li(Reg::Loc(0), 7),
             Instr::Mov(Reg::Loc(1), Reg::Arg(0)),
@@ -687,15 +712,26 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), before, "duplicate mnemonic in MNEMONICS");
-        assert_eq!(before, 24, "24 mnemonics fold into 16 Instr variants (design §1)");
+        assert_eq!(before, 26, "26 mnemonics fold into 16 Instr variants");
     }
 
-    /// The nine-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
+    /// The eleven-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
     /// runs and answers wrongly rather than one that fails to parse (design §9 risk 1).
     #[test]
     fn bin_op_for_inverts_bin_mnemonic() {
-        for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge]
-        {
+        for op in [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::Div,
+            BinOp::Mod,
+        ] {
             // Bind the instruction: `instr_parts` returns operands borrowed from it, so passing a
             // temporary would not outlive the call.
             let instr = Instr::Bin(op, Reg::Rr, Reg::Rr, Reg::Rr);

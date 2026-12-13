@@ -205,6 +205,8 @@ fn bin_mnemonic(op: BinOp) -> &'static str {
         BinOp::Le => "cmple",
         BinOp::Gt => "cmpgt",
         BinOp::Ge => "cmpge",
+        BinOp::Div => "div",
+        BinOp::Mod => "mod",
     }
 }
 

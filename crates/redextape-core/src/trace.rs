@@ -24,7 +24,7 @@ use std::borrow::Borrow;
 mod rxm_cursor;
 mod zipper;
 
-pub use rxm_cursor::{RxmCap, RxmCursor, RxmFrame, RxmStatus, RxmStep, WordTag};
+pub use rxm_cursor::{RxmCap, RxmCursor, RxmFrame, RxmStatus, RxmStep, WordTag, ZeroDivisor, checked_div, checked_mod};
 pub use zipper::ZipperCursor;
 
 /// One step of either backend. `Delta`'s `state` is the state BEFORE the transition, matching the

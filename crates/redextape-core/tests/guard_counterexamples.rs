@@ -440,8 +440,8 @@ fn width_straddling_witness_src() -> String {
 /// **THE LATER-WIDTH REFUSAL, WITNESSED — `TmRun::TooLarge`'s doc claims a refusal can first surface
 /// at a width other than the first one tried.**
 ///
-/// `MAX_SLOTS`, `MAX_FRAME_LOC` and `MAX_MUL_INSTRS` are properties of the `Program` alone and
-/// refuse identically at every width, so `lower_and_size` refuses them before `run_tm_fitted`'s width
+/// `MAX_SLOTS`, `MAX_FRAME_LOC`, `MAX_MUL_INSTRS` and `MAX_DIV_INSTRS` are properties of the `Program`
+/// alone and refuse identically at every width, so `lower_and_size` refuses them before `run_tm_fitted`'s width
 /// search begins. `MAX_MACHINE_STATES` does not: a `Binary`-encoded machine's state count
 /// scales with the field width (`lower_tm::MAX_MUL_INSTRS`'s doc measures `Mul` alone as
 /// O(width^2)), so a program can lay out fine and run at a narrow width, overflow its value there,

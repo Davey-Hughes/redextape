@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | fourteen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | seventeen hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!` — compared span for span |
+| `tree-sitter test` | fifteen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | eighteen hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`

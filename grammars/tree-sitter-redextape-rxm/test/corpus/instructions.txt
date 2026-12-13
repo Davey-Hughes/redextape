@@ -90,3 +90,22 @@ a jump instruction, both mnemonics
     target: (identifier))
   (jump_instruction
     target: (identifier)))
+
+================================================================================
+a reg_reg_reg instruction, the two dividing mnemonics
+================================================================================
+
+    div	r0, r1, r2
+    mod	rr, a0, r1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register))
+  (reg_reg_reg_instruction
+    (register)
+    (register)
+    (register)))

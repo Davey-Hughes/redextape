@@ -28,6 +28,8 @@ pub enum TokenKind {
     Gt,     // >
     Ge,     // >=
     Assign, // =
+    Slash,
+    Percent,
     // Delimiters & punctuation.
     LParen,
     RParen,

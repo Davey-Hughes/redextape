@@ -377,6 +377,24 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
+            "value": "div"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
+            "value": "mod"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
             "value": "li"
           },
           "named": true,
@@ -574,6 +592,14 @@
             {
               "type": "STRING",
               "value": "cons"
+            },
+            {
+              "type": "STRING",
+              "value": "div"
+            },
+            {
+              "type": "STRING",
+              "value": "mod"
             }
           ]
         },

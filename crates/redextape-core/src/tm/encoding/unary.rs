@@ -750,6 +750,53 @@ fn inc_work(b: &mut Builder, from: StateId, label: &str) -> StateId {
     rewind_work(b, wrote, label) // WORK head on its trailing blank -> home, marks intact
 }
 
+/// `rd <- ra / rb` or `rd <- ra % rb` by repeated subtraction. `entry`/`exit`: both heads home. A zero
+/// `rb` has no value: it spins in `{l}.fault`, as `head_op` does on nil, never reaching the overflow
+/// guard (the program is fine; no wider bank would help). The running remainder lives in `rd`, which
+/// is fresh, so `ra` and `rb` are only read; `Div` counts the quotient in a field pushed on the STACK
+/// and popped before the exit, so the stack is as it was. Neither result exceeds `ra`, so the stores
+/// below never reach their overflow guard.
+#[allow(clippy::too_many_arguments)] // the trait's three-address shape, plus which of the two to keep.
+fn div_mod(b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+    let div = op == BinOp::Div;
+    let l = format!("{}{entry}", if div { "div" } else { "mod" });
+    let fault = b.state(format!("{l}.fault"));
+    b.add_rule(fault, RuleSpec::new(), fault); // wildcard reads / no writes / all Stay -> spins forever
+    let tested = copy_field_to_work(b, entry, rb, &format!("{l}.z")); // WORK <- rb
+    let go = b.state(format!("{l}.go"));
+    b.add_rule(tested, RuleSpec::new().on(WORK, Some(BLANK), None, Move::S), fault); // rb == 0
+    b.add_rule(tested, RuleSpec::new().on(WORK, Some(MARK), None, Move::S), go);
+    let loaded = copy_field_to_work(b, go, ra, &format!("{l}.a")); // WORK <- ra
+    let parked = append_work_to_field(b, loaded, rd, &format!("{l}.r")); // rd <- ra, the remainder
+    let counted = if div { stack_push_literal(b, parked, 0, &format!("{l}.q")) } else { parked }; // q <- 0
+    // Loop head, entered fresh so the back-edge below lands on the test's own entry, not on `counted`.
+    let head = b.state(format!("{l}.lp"));
+    b.add_rule(counted, RuleSpec::new(), head);
+    // `monus(rb, rd)` is nonzero exactly when `rb > rd`: the remainder is final.
+    let test = monus_to_work(b, head, rb, rd, &format!("{l}.t"));
+    let done = b.state(format!("{l}.done"));
+    let more = b.state(format!("{l}.more"));
+    b.add_rule(test, RuleSpec::new().on(WORK, Some(MARK), None, Move::S), done);
+    b.add_rule(test, RuleSpec::new().on(WORK, Some(BLANK), None, Move::S), more);
+    let less = monus_to_work(b, more, rd, rb, &format!("{l}.s")); // WORK <- rd - rb, no truncation here
+    let stored = append_work_to_field(b, less, rd, &format!("{l}.w")); // rd <- rd - rb
+    let again = if div {
+        let q = stack_pop_work(b, stored, &format!("{l}.po")); // WORK <- q
+        let q1 = inc_work(b, q, &format!("{l}.in")); // WORK <- q + 1
+        stack_push_work(b, q1, &format!("{l}.pu"))
+    } else {
+        stored
+    };
+    b.add_rule(again, RuleSpec::new(), head); // back-edge: test the new remainder
+    let fin = if div {
+        let q = stack_pop_work(b, done, &format!("{l}.qx")); // WORK <- q, the stack as on entry
+        append_work_to_field(b, q, rd, &format!("{l}.qd")) // rd <- q
+    } else {
+        done // rd already holds the remainder
+    };
+    b.add_rule(fin, RuleSpec::new(), exit);
+}
+
 #[allow(clippy::too_many_arguments)] // `arith`/`compare` mirror the trait's three-address signature.
 impl Encoding for Unary {
     fn write_literal(&self, b: &mut Builder, entry: StateId, exit: StateId, n: u64, rd: Slot) {
@@ -845,6 +892,7 @@ impl Encoding for Unary {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 unreachable!("comparison `{op:?}` dispatches to `compare`, not `arith`")
             }
+            BinOp::Div | BinOp::Mod => div_mod(b, entry, exit, op, ra, rb, rd),
         }
     }
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
@@ -881,7 +929,7 @@ impl Encoding for Unary {
                 let eq = eq_to_work(b, entry, ra, rb, rd, &l);
                 is_zero_work(b, eq, &format!("{l}.ne"))
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
                 unreachable!("arithmetic `{op:?}` dispatches to `arith`, not `compare`")
             }
         };
@@ -1184,6 +1232,18 @@ mod tests {
         result: Slot,
         body: impl FnOnce(&mut Builder, StateId, StateId),
     ) -> Option<u64> {
+        let (status, value) = run_gadget_to_status(slots, inits, result, body);
+        assert_eq!(status, Status::Halted, "gadget did not halt");
+        value
+    }
+    /// `run_gadget` without its halt assertion, so a gadget that faults (spins to the step cap) can be
+    /// told apart from one that halts with a value.
+    fn run_gadget_to_status(
+        slots: u32,
+        inits: &[(Slot, u64)],
+        result: Slot,
+        body: impl FnOnce(&mut Builder, StateId, StateId),
+    ) -> (Status, Option<u64>) {
         let enc = Unary::default();
         let mut b = Builder::new();
         // Chain: setup literals -> body -> halt. Build back-to-front so each `exit` is known.
@@ -1205,8 +1265,7 @@ mod tests {
         let mut init = vec![Vec::new(); TAPES];
         init[REG] = init_reg;
         let (tapes, _, status, _) = simulate_final(&m, &init, TM_DEFAULT_CAPS);
-        assert_eq!(status, Status::Halted, "gadget did not halt");
-        enc.decode_nat(&tapes[REG].snapshot().0, result)
+        (status, enc.decode_nat(&tapes[REG].snapshot().0, result))
     }
 
     #[test]
@@ -1269,6 +1328,35 @@ mod tests {
         assert_eq!(arith(BinOp::Mul, 0, 5), Some(0));
         assert_eq!(arith(BinOp::Mul, 4, 1), Some(4));
         assert_eq!(arith(BinOp::Mul, 1, 4), Some(4));
+    }
+
+    #[test]
+    fn div_and_mod_gadgets_truncate() {
+        for a in 0..8 {
+            for d in 1..8 {
+                assert_eq!(arith(BinOp::Div, a, d), Some(a / d), "{a} / {d}");
+                assert_eq!(arith(BinOp::Mod, a, d), Some(a % d), "{a} % {d}");
+            }
+        }
+    }
+
+    /// A zero divisor has no value: the machine spins to the step cap rather than halting, and never
+    /// reaches the overflow guard (which would halt). One test per operator, so each fails on its own.
+    fn spins_on_a_zero_divisor(op: BinOp) {
+        let run = run_gadget_to_status(3, &[(0, 7), (1, 0)], 2, move |bd, e, x| {
+            Unary::default().arith(bd, e, x, op, 0, 1, 2);
+        });
+        assert_eq!(run.0, Status::HitCap, "{op:?} by zero");
+    }
+
+    #[test]
+    fn div_by_zero_spins() {
+        spins_on_a_zero_divisor(BinOp::Div);
+    }
+
+    #[test]
+    fn mod_by_zero_spins() {
+        spins_on_a_zero_divisor(BinOp::Mod);
     }
 
     fn cmp(op: BinOp, a: u64, b: u64) -> Option<u64> {

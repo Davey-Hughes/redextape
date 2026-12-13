@@ -162,6 +162,8 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    Div,
+    Mod,
     /// `&&` and `||`: `Binary` like the rest, so a long chain reuses the iterative spine walks.
     And,
     Or,

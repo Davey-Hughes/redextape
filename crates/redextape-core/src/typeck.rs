@@ -593,6 +593,12 @@ mod tests {
     }
 
     #[test]
+    fn dividing_a_nat_by_a_bool_is_an_error() {
+        assert_err("1 / true", "expected `Nat`");
+        assert_ok("7 / 2 % 3");
+    }
+
+    #[test]
     fn unbound_variable_is_reported() {
         assert_err("nope + 1", "unbound variable `nope`");
     }

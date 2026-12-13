@@ -183,6 +183,97 @@ fn a_fault_ends_with_the_pc_of_the_call_that_faulted() {
     }
 }
 
+/// `7 / 0` and `7 % 0` end at the `rt_div` or `rt_mod` call lowered from the `div` or `mod` at pc 2,
+/// with the interpreter's text, as `head(nil)` does at its `rt_head`. The fault and its pc are latched at
+/// the call and read when main returns, so they would be the same had the run gone on; the steps show
+/// where it stopped, since an instruction after the call adds none.
+#[test]
+fn a_zero_divisor_ends_at_its_call() {
+    use redextape_core::core::BinOp;
+    use redextape_core::tm::{Instr, Program, Reg};
+    let (l0, l1, rr) = (Reg::Loc(0), Reg::Loc(1), Reg::Rr);
+    for (op, why) in [(BinOp::Div, "division by zero"), (BinOp::Mod, "remainder by zero")] {
+        let program = |after: &[Instr]| {
+            let mut code = vec![Instr::Li(l0, 7), Instr::Li(l1, 0), Instr::Bin(op, rr, l0, l1)];
+            code.extend_from_slice(after);
+            code.push(Instr::Halt);
+            Program { code, labels: vec![] }
+        };
+        let (stop, more) = (program(&[]), program(&[Instr::Bin(BinOp::Add, rr, rr, rr)]));
+        for listing in LISTINGS {
+            let (end, steps) = run_to_end(&build_listing(&stop, listing).unwrap(), DEFAULT_CAPS);
+            assert_eq!(end, ClifEnd::Fault { pc: Some(2), why: why.to_string() }, "{op:?} {}", listing.name());
+            let (more_end, more_steps) = run_to_end(&build_listing(&more, listing).unwrap(), DEFAULT_CAPS);
+            assert_eq!(more_end, end, "{op:?} {}", listing.name());
+            assert_eq!(more_steps, steps, "{op:?} {}: an instruction after the faulting call ran", listing.name());
+        }
+    }
+}
+
+/// Every runtime call that can fault is followed by a guard that sends the run to the exit, so once it
+/// faults nothing after it runs: a program with an instruction after the faulting one takes the steps of
+/// the program that halts right there, and ends with the same fault. The JIT's end cannot show this:
+/// once a fault is latched its runtime does nothing more (a faultable call answers 0, a guard diverts)
+/// and the driver reads the latched text when main returns. The stepper's step count can.
+#[test]
+fn nothing_after_a_faulting_call_is_stepped() {
+    use redextape_core::core::BinOp;
+    use redextape_core::tm::{Instr, Program, Reg};
+    let (l0, l1, rr) = (Reg::Loc(0), Reg::Loc(1), Reg::Rr);
+    let cases = [
+        ("head", vec![Instr::Nil(l0)], Instr::Head(rr, l0)),
+        ("tail", vec![Instr::Nil(l0)], Instr::Tail(rr, l0)),
+        ("box_get", vec![Instr::Li(l0, 0)], Instr::BoxGet(rr, l0)),
+        ("box_set", vec![Instr::Li(l0, 0), Instr::Li(l1, 1)], Instr::BoxSet(l0, l1)),
+        ("div", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Div, rr, l0, l1)),
+        ("mod", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Mod, rr, l0, l1)),
+    ];
+    for (name, setup, faulting) in cases {
+        let program = |after: &[Instr]| {
+            let mut code = setup.clone();
+            code.push(faulting.clone());
+            code.extend_from_slice(after);
+            code.push(Instr::Halt);
+            Program { code, labels: vec![] }
+        };
+        let (stop, more) = (program(&[]), program(&[Instr::Bin(BinOp::Add, rr, rr, rr)]));
+        for listing in LISTINGS {
+            let (stop_end, stop_steps) = run_to_end(&build_listing(&stop, listing).unwrap(), DEFAULT_CAPS);
+            let (more_end, more_steps) = run_to_end(&build_listing(&more, listing).unwrap(), DEFAULT_CAPS);
+            assert!(
+                matches!(stop_end, ClifEnd::Fault { .. }),
+                "precondition: {name} {} faults: {stop_end:?}",
+                listing.name()
+            );
+            assert_eq!(more_end, stop_end, "{name} {}", listing.name());
+            assert_eq!(more_steps, stop_steps, "{name} {}: an instruction after the faulting call ran", listing.name());
+        }
+    }
+}
+
+/// `17 / 5` and `17 % 5` end `Ran` with 3 and 2: the stepper answers `rt_div` and `rt_mod` with the
+/// runtime's own words, as the JIT's calls get them.
+#[test]
+fn a_nonzero_divisor_answers_the_quotient_and_the_remainder() {
+    use redextape_core::core::BinOp;
+    use redextape_core::tm::{Instr, Program, Reg};
+    for (op, want) in [(BinOp::Div, 3), (BinOp::Mod, 2)] {
+        let prog = Program {
+            code: vec![
+                Instr::Li(Reg::Loc(0), 17),
+                Instr::Li(Reg::Loc(1), 5),
+                Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        };
+        for listing in LISTINGS {
+            let (end, _) = run_to_end(&build_listing(&prog, listing).unwrap(), DEFAULT_CAPS);
+            assert!(matches!(end, ClifEnd::Ran(ref o) if o.result == want), "{op:?} {}: {end:?}", listing.name());
+        }
+    }
+}
+
 #[test]
 fn steps_count_every_instruction() {
     let corpus = corpus();

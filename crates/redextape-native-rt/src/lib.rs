@@ -23,8 +23,9 @@
 // production warnings still surface from the other one.
 #![cfg_attr(test, allow(clippy::pedantic))]
 
-use redextape_core::heap::{self, Heap, HeapCapped, HeapFault, NoTags, Tags};
+use redextape_core::heap::{self, Heap, HeapCapped, NoTags, Tags};
 use redextape_core::tm::{Caps, RxmOutcome};
+use redextape_core::trace::{checked_div, checked_mod};
 use redextape_core::ty::Ty;
 
 /// The native backend's runtime state: the heap, step/depth counters, and fault/cap flags.
@@ -93,7 +94,7 @@ impl<T: Tags> Runtime<T> {
 
     /// Record `fault` as the run's; `0` is the word a faulted access returns.
     #[inline]
-    fn latch(&mut self, fault: HeapFault) -> u64 {
+    fn latch(&mut self, fault: impl std::fmt::Display) -> u64 {
         self.fault = Some(fault.to_string());
         0
     }
@@ -194,6 +195,24 @@ impl<T: Tags> Runtime<T> {
             return 1;
         }
         0
+    }
+
+    /// `a / b`, through the rxm interpreter's `checked_div`, so a zero `b` latches the text it faults with.
+    #[inline]
+    pub fn div(&mut self, a: u64, b: u64) -> u64 {
+        if self.stopped() {
+            return 0;
+        }
+        checked_div(a, b).unwrap_or_else(|f| self.latch(f))
+    }
+
+    /// `a % b`, through `checked_mod`, faulting as `div` does.
+    #[inline]
+    pub fn modulo(&mut self, a: u64, b: u64) -> u64 {
+        if self.stopped() {
+            return 0;
+        }
+        checked_mod(a, b).unwrap_or_else(|f| self.latch(f))
     }
 
     #[inline]
@@ -361,6 +380,24 @@ pub unsafe extern "C" fn rt_leave(rt: *mut Runtime) {
 #[cfg_attr(feature = "link-names", unsafe(no_mangle))]
 pub unsafe extern "C" fn rt_faulted(rt: *mut Runtime) -> u64 {
     unsafe { &*rt }.faulted()
+}
+
+/// `rd <- ra / rb`, truncating. A zero `rb` latches "division by zero" and returns `0`.
+///
+/// # Safety
+/// `rt` must be a valid, non-null, non-aliased `*mut Runtime` for the duration of the call.
+#[cfg_attr(feature = "link-names", unsafe(no_mangle))]
+pub unsafe extern "C" fn rt_div(rt: *mut Runtime, a: u64, b: u64) -> u64 {
+    unsafe { &mut *rt }.div(a, b)
+}
+
+/// `rd <- ra % rb`. A zero `rb` latches "remainder by zero" and returns `0`.
+///
+/// # Safety
+/// `rt` must be a valid, non-null, non-aliased `*mut Runtime` for the duration of the call.
+#[cfg_attr(feature = "link-names", unsafe(no_mangle))]
+pub unsafe extern "C" fn rt_mod(rt: *mut Runtime, a: u64, b: u64) -> u64 {
+    unsafe { &mut *rt }.modulo(a, b)
 }
 
 /// Deserialize the CONFIG data blob `redextape_native::aot::emit_object` writes into an AOT
@@ -586,6 +623,26 @@ mod tests {
             let mut r = rt();
             assert_eq!(unsafe { op(&mut r, p) }, 0);
             assert_eq!(r.fault.as_deref(), Some(words));
+        }
+    }
+
+    #[test]
+    fn div_and_mod_truncate_and_leave_no_fault() {
+        let mut r = rt();
+        assert_eq!(unsafe { rt_div(&mut r, 7, 2) }, 3);
+        assert_eq!(unsafe { rt_mod(&mut r, 7, 2) }, 1);
+        assert_eq!(r.fault, None);
+    }
+
+    #[test]
+    fn a_zero_divisor_faults_with_its_text_and_the_word_0() {
+        let cases: [(unsafe extern "C" fn(*mut Runtime, u64, u64) -> u64, &str); 2] =
+            [(rt_div, "division by zero"), (rt_mod, "remainder by zero")];
+        for (op, words) in cases {
+            let mut r = rt();
+            assert_eq!(unsafe { op(&mut r, 7, 0) }, 0);
+            assert_eq!(r.fault.as_deref(), Some(words));
+            assert_eq!(unsafe { rt_faulted(&mut r) }, 1);
         }
     }
 

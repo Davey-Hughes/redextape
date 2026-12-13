@@ -38,7 +38,7 @@ use redextape_core::core::{BinOp, NodeId};
 use redextape_core::tm::{LowerError, Program, Reg, reg_str};
 
 use crate::analysis::{Subroutine, partition};
-use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, lower_subroutine};
+use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, div_mod_fault, lower_subroutine};
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, llvm_function_name, param_count, reg_over_cap};
 
@@ -464,6 +464,7 @@ impl LowerSink for FnWriter<'_> {
             BinOp::Le => self.cmp("ule", x, y),
             BinOp::Gt => self.cmp("ugt", x, y),
             BinOp::Ge => self.cmp("uge", x, y),
+            BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op).into()),
         })
     }
 
@@ -775,8 +776,19 @@ mod tests {
         .collect();
         out.push(("fn llvm".to_string(), program("fn llvm", "fn llvm(n) { n + 1 }\nllvm(41)\n")));
         out.push(("llvm.0 then $llvm.0".to_string(), call_both("llvm.0", "$llvm.0")));
-        let ops =
-            [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge];
+        let ops = [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::Div,
+            BinOp::Mod,
+        ];
         let mut code = vec![Instr::Li(Reg::Loc(0), u64::MAX), Instr::Li(Reg::Loc(1), 1 << 63)];
         code.extend(ops.iter().map(|&op| Instr::Bin(op, Reg::Loc(2), Reg::Loc(0), Reg::Loc(1))));
         code.extend([Instr::Jz(Reg::Loc(2), "next".to_string()), Instr::Mov(Reg::Rr, Reg::Loc(2)), Instr::Halt]);

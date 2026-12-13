@@ -109,12 +109,12 @@ pub const OVERFLOWING_NUMBER: &str = "a number the machine stores (a value, an a
 /// constant: 1 state for `Halt`/`Jmp`, and for `Call` it scales with the local bank (spec §4.1 has
 /// the figures, up to one `Call` at the largest `n_loc` that `MAX_FRAME_LOC` permits). A length that
 /// bounds the allocation is single digits; a length that admits real programs bounds nothing.
-/// `lower_tm_all`'s three guards bound the MULTIPLIERS (`MAX_SLOTS` the register footprint,
-/// `MAX_FRAME_LOC` the frame bank, `MAX_MUL_INSTRS` the `Mul` count) and nothing bounds the base, so
-/// their product would be unbounded. This bounds the product directly.
+/// `lower_tm_all`'s four guards bound the MULTIPLIERS (`MAX_SLOTS` the register footprint,
+/// `MAX_FRAME_LOC` the frame bank, `MAX_MUL_INSTRS` the `Mul` count, `MAX_DIV_INSTRS` the `Div` and
+/// `Mod` count) and nothing bounds the base, so their product would be unbounded. This bounds the product directly.
 ///
 /// **And why counting rather than predicting.** A `state_count_unrepresentable(prog, sm, enc)` that
-/// estimated the cost up front would be symmetric with those three and would refuse before
+/// estimated the cost up front would be symmetric with those four and would refuse before
 /// allocating anything. It would also duplicate per-gadget cost knowledge in a second place, which
 /// goes stale silently the first time a gadget changes. `Builder::state`/`accept` is the single choke
 /// point every state LOWERING builds goes through, so a ceiling here is exact and cannot drift from
@@ -233,7 +233,7 @@ impl Builder {
     /// caller that goes on to `add_rule` against the returned id indexes a live state instead of
     /// panicking. It builds nonsense, which is exactly why `overflowed()` must be checked before the
     /// machine is used; being total here and refusing at the caller is the same shape of answer
-    /// `lower_tm_all`'s three guards give.
+    /// `lower_tm_all`'s four guards give.
     ///
     /// See `MAX_MACHINE_STATES` and `docs/superpowers/specs/2026-08-11-count-bounds-design.md` §3.
     #[allow(clippy::cast_possible_truncation)]

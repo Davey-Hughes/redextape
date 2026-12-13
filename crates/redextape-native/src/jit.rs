@@ -344,6 +344,47 @@ mod tests {
         }
     }
 
+    /// `a op b` over two literals, into `rr`.
+    fn op_on(op: BinOp, a: u64, b: u64) -> Program {
+        Program {
+            code: vec![
+                Instr::Li(Reg::Loc(0), a),
+                Instr::Li(Reg::Loc(1), b),
+                Instr::Bin(op, Reg::Rr, Reg::Loc(0), Reg::Loc(1)),
+                Instr::Halt,
+            ],
+            labels: vec![],
+        }
+    }
+
+    /// `/` and `%` are runtime calls the optimizer cannot see through, so each level must still answer
+    /// the interpreter's words, including a dividend past 2^63 that a signed divide would misread.
+    #[test]
+    fn div_and_mod_agree_at_every_opt_level() {
+        for opt in OPT_LEVELS {
+            for (a, b) in [(17, 5), (4, 9), (u64::MAX, 1 << 63), (u64::MAX, 7)] {
+                agree_caps_at(op_on(BinOp::Div, a, b), DEFAULT_CAPS, opt);
+                agree_caps_at(op_on(BinOp::Mod, a, b), DEFAULT_CAPS, opt);
+            }
+            for (op, want) in [(BinOp::Div, 3), (BinOp::Mod, 2)] {
+                let got = compile_and_run(&op_on(op, 17, 5), DEFAULT_CAPS, opt);
+                assert!(matches!(got, NativeRun::Ran(ref o) if o.result == want), "17 {op:?} 5 at {opt:?}: {got:?}");
+            }
+        }
+    }
+
+    /// A zero divisor ends `Fault` with the interpreter's text at every level, like `head` of nil.
+    #[test]
+    fn a_zero_divisor_faults_at_every_opt_level() {
+        for opt in OPT_LEVELS {
+            for (op, text) in [(BinOp::Div, "division by zero"), (BinOp::Mod, "remainder by zero")] {
+                agree_caps_at(op_on(op, 7, 0), DEFAULT_CAPS, opt);
+                let got = compile_and_run(&op_on(op, 7, 0), DEFAULT_CAPS, opt);
+                assert!(matches!(got, NativeRun::Fault(ref t) if t == text), "{op:?} at {opt:?}: {got:?}");
+            }
+        }
+    }
+
     #[test]
     fn arithmetic() {
         // rr = 2 * 3 = 6

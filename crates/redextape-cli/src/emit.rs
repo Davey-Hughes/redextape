@@ -333,13 +333,7 @@ fn emit_tm(
             None => emit_described(&d, encoding, width, err),
         },
         Err(redextape_core::tm::TmRun::TooLarge) => {
-            writeln!(
-                err,
-                "error: this program lowers to more than {} TM states\n  \
-                 the ceiling is `MAX_MACHINE_STATES`; a balanced expression tree reaches it from \
-                 about 6 KB of source",
-                redextape_core::tm::MAX_MACHINE_STATES
-            )?;
+            writeln!(err, "error: {}", crate::run::tm_too_large(core))?;
             Ok(None)
         }
         // The same sentence `run --backend tm`, `--lang lambda` and `--lang rxm` use for this exact
@@ -738,6 +732,23 @@ mod tests {
         assert!(unary.contains("encoding unary"));
         assert!(binary.contains("encoding binary"));
         assert_ne!(unary, binary);
+    }
+
+    /// `emit --lang tm` refuses too many `/` and `%` in `run --backend tm`'s words, naming that count
+    /// rather than the state ceiling the program never reached.
+    #[test]
+    fn too_many_divisions_are_refused_by_their_count_not_the_state_ceiling() {
+        let n = redextape_core::tm::lower_tm::MAX_DIV_INSTRS;
+        let lets: Vec<String> = (0..=n).map(|i| format!("let x{i} = a / {};", i + 2)).collect();
+        let (out, err, outcome) =
+            emit_case("too-many-divs", &format!("let a = 100; {} x0", lets.join(" ")), Lang::Tm, None);
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "error: the TM backend refuses this program: its register file, call-frame bank, `*` count (over 32) \
+             or `/` and `%` count (over 20) is too large\n"
+        );
+        assert!(matches!(outcome, Outcome::ToolFailed));
     }
 
     #[test]

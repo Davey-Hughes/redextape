@@ -124,7 +124,7 @@ pub fn compare_printed(text: &str, want: &[(Span, TokenClass)]) -> Result<(), St
 ///
 /// **THIS IS WHAT REACHES `box`/`box_get`/`box_set`.** Those three `Instr` variants are emitted only
 /// by `defunc`'s mutable-capture boxing rewrite, so a builder that called `lower_rxm` alone would
-/// leave three of the sixteen variants — and three of the twenty-four mnemonics — outside every
+/// leave three of the sixteen variants — and three of the twenty-six mnemonics — outside every
 /// corpus in this crate.
 fn lower_via_program_template(core: &redextape_core::core::Core) -> Option<redextape_core::tm::Program> {
     redextape_core::tm::lower_program(core).ok()
@@ -176,7 +176,7 @@ pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, Toke
 }
 
 /// The FIXED list the headered corpus is built from. Fixed rather than generated because
-/// `arb_expr_over` is five arms over numeric leaves and reaches eight of the twenty-four mnemonics;
+/// `arb_expr_over` is five arms over numeric leaves and reaches eight of the twenty-six mnemonics;
 /// everything structurally interesting in this form is here.
 ///
 /// **THE FIRST TWELVE ARE `rxm_roundtrip.rs`'s `DEMOS`, IN ORDER**, reused because they were
@@ -184,10 +184,10 @@ pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, Toke
 /// There is no shared `const` between the two files, so the two lists can drift; that is accepted,
 /// since they answer different questions.
 ///
-/// **THE LAST EIGHT ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
+/// **THE LAST TEN ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
 /// closure is the only entry that needs the `defunc` retry and the only one that reaches
-/// `box`/`box_get`/`box_set`. The four comparisons reach `cmpne`, `cmplt`, `cmple` and `cmpge`,
-/// which `DEMOS` alone does not; `the_fixed_corpus_reaches_every_mnemonic` checks this list.
+/// `box`/`box_get`/`box_set`. The four comparisons reach `cmpne`, `cmplt`, `cmple` and `cmpge`, and the
+/// last two `div` and `mod`, which `DEMOS` alone does not; `the_fixed_corpus_reaches_every_mnemonic` checks it.
 pub const FIXED_CORPUS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
@@ -211,6 +211,8 @@ pub const FIXED_CORPUS: &[&str] = &[
     "|| 1",
     "|x, y| x + y",
     "[|f, b| if b { f(1) } else { 0 }]",
+    "17 / 5",
+    "17 % 5",
 ];
 
 #[cfg(test)]

@@ -372,8 +372,8 @@ mod tests {
         assert_eq!(
             labelled_by_name(&funcs),
             [
-                ("u0:11".to_string(), 5, regs(&["a0", "r0", "rr"])),
-                ("u0:12".to_string(), 19, regs(&["a0", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "rr"])),
+                ("u0:13".to_string(), 5, regs(&["a0", "r0", "rr"])),
+                ("u0:14".to_string(), 19, regs(&["a0", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "rr"])),
             ]
         );
     }
@@ -384,8 +384,8 @@ mod tests {
         assert_eq!(
             labelled_by_name(&funcs),
             [
-                ("u0:11".to_string(), 3, regs(&["a0", "r0", "rr"])),
-                ("u0:12".to_string(), 7, regs(&["a0", "r0", "r6", "r8", "rr"])),
+                ("u0:13".to_string(), 3, regs(&["a0", "r0", "rr"])),
+                ("u0:14".to_string(), 7, regs(&["a0", "r0", "r6", "r8", "rr"])),
             ]
         );
     }
@@ -415,7 +415,7 @@ mod tests {
         let prog = lower_program(&desugar(&parse("fn f(x) { x + 1 } f(2)").0.unwrap())).unwrap();
         let funcs = build_clif(&prog, isa_free_config()).unwrap();
         let names: Vec<String> = funcs.iter().map(|f| f.name.to_string()).collect();
-        assert_eq!(names, ["u0:11", "u0:12"]);
+        assert_eq!(names, ["u0:13", "u0:14"]);
         let main = &funcs[0];
         let colocated: Vec<String> = main
             .dfg
@@ -424,7 +424,7 @@ mod tests {
             .filter(|ext| ext.colocated)
             .map(|ext| ext.name.display(Some(&main.params)).to_string())
             .collect();
-        assert_eq!(colocated, ["u0:11", "u0:12"]);
+        assert_eq!(colocated, ["u0:13", "u0:14"]);
     }
 
     #[test]

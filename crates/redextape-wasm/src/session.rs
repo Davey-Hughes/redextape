@@ -686,8 +686,8 @@ impl Session {
         };
 
         // `described` ERRS ONLY FOR A PROGRAM THAT NEVER RAN. The lowering's `Err` is `LowerError`, and
-        // `run_tm_described_program` has TWO fallible calls: `sized` (the three pre-checked layout refusals,
-        // `Err(TooLarge)`) and `attempt`'s `Option` (the fourth — the state ceiling, only knowable once that
+        // `run_tm_described_program` has TWO fallible calls: `sized` (the four pre-checked layout refusals,
+        // `Err(TooLarge)`) and `attempt`'s `Option` (the fifth — the state ceiling, only knowable once that
         // width's gadgets are built — folded into `Err(TooLarge)` the same way); the pinned twin adds a width out
         // of range, also `TooLarge`. `Overflow` is NOT an `Err` — overflowing at the last width tried returns `Ok`
         // with a machine attached — so the decline for it is read off `d.run`: two matches, not one.

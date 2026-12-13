@@ -109,6 +109,8 @@ impl NativeRuntime {
                 (false, 0, None)
             }
             RtFn::Faulted => (true, self.rt.faulted(), None),
+            RtFn::Div => (true, self.rt.div(arg0, arg1), None),
+            RtFn::Mod => (true, self.rt.modulo(arg0, arg1), None),
         };
 
         let tripped = if !was_stopped && self.rt.hit_cap { tripped_kind } else { None };
@@ -235,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn all_eleven_rt_calls_execute_real_semantics_and_reject_unknown_index() {
+    fn all_thirteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
         let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat);
         let big = 0x1234_5678_9abc_def0_u64;
 
@@ -272,6 +274,9 @@ mod tests {
 
         assert_eq!(word(&rt.call(10, 0, 0).unwrap()), 0);
 
+        assert_eq!(word(&rt.call(11, 7, 2).unwrap()), 3);
+        assert_eq!(word(&rt.call(12, 7, 2).unwrap()), 1);
+
         let win = rt.heap_window(10, 10);
         assert_eq!(win.heap_len, 1);
         assert_eq!(win.cells[0].head.tag, WordTag::Value);
@@ -282,6 +287,12 @@ mod tests {
         assert!(win.result.is_none());
 
         assert!(rt.call(99, 0, 0).is_err());
+
+        for (index, text) in [(11, "division by zero"), (12, "remainder by zero")] {
+            let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat);
+            let zero = rt.call(index, 7, 0).unwrap();
+            assert_eq!((word(&zero), zero.tripped, zero.fault.as_deref()), (0, None, Some(text)));
+        }
     }
 
     #[test]

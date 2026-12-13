@@ -292,6 +292,28 @@ mod tests {
     }
 
     #[test]
+    fn div_and_modulo_truncate_over_small_operands() {
+        for a in 0..8 {
+            for b in 1..8 {
+                assert_eq!(nf(&app(app(div(), church(a)), church(b))), church(a / b), "{a} / {b}");
+                assert_eq!(nf(&app(app(modulo(), church(a)), church(b))), church(a % b), "{a} % {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn div_by_zero_hits_the_cap() {
+        let (_, status) = reduce_to_normal_form(&app(app(div(), church(7)), church(0)), 10_000);
+        assert!(matches!(status, Status::HitCap), "7 / 0 must reach Ω, as head(nil) does");
+    }
+
+    #[test]
+    fn modulo_by_zero_hits_the_cap() {
+        let (_, status) = reduce_to_normal_form(&app(app(modulo(), church(7)), church(0)), 10_000);
+        assert!(matches!(status, Status::HitCap), "7 % 0 must reach Ω, as head(nil) does");
+    }
+
+    #[test]
     fn comparisons_normalize_to_booleans() {
         use crate::core::BinOp;
         assert_eq!(nf(&app(app(binop(BinOp::Lt), church(1)), church(2))), tru());

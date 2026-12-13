@@ -33,6 +33,7 @@ pub const CORPUS: &[(&str, &str)] = &[
          k(1)(2) + j(1)(2) + h()(3) + g(4)()",
     ),
     ("for loop", "let mut s = 0;\nfor i in 0..3 { s = s + i; }\ns"),
+    ("division and remainder", "let q = 17 / 5; // a quotient\nq % 2"),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

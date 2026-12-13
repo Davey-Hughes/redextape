@@ -305,6 +305,57 @@ fn sub_is_monus_not_wrapping() {
     }
 }
 
+/// Run `a op bv` for `Div` or `Mod` and say how it ended: `None` on a cap (a fault spins), `Some(Ok(v))`
+/// at accept with field 2 decoded, `Some(Err(()))` at the overflow guard, which neither ever needs.
+fn divide(width: usize, op: redextape_core::core::BinOp, a: u64, bv: u64) -> Option<Result<u64, ()>> {
+    let enc = Binary::at(width);
+    let run = run_gadget_or_overflow(width, 3, |e, b, start, halt| {
+        let s1 = b.state("s1");
+        let s2 = b.state("s2");
+        e.write_literal(b, start, s1, a, 0);
+        e.write_literal(b, s1, s2, bv, 1);
+        e.arith(b, s2, halt, op, 0, 1, 2);
+    })?;
+    Some(run.map(|cells| enc.decode_nat(&cells, 2).expect("field 2 decodes")).map_err(|_| ()))
+}
+
+/// Division and remainder are exact over every pair with a nonzero divisor at width 4, and none of the
+/// 240 reaches the overflow guard: a quotient is at most `a` and a remainder below `bv`.
+#[test]
+fn div_and_mod_are_exact_and_never_reach_the_guard() {
+    use redextape_core::core::BinOp::{Div, Mod};
+    for a in 0..16u64 {
+        for bv in 1..16u64 {
+            assert_eq!(divide(4, Div, a, bv), Some(Ok(a / bv)), "{a} / {bv}");
+            assert_eq!(divide(4, Mod, a, bv), Some(Ok(a % bv)), "{a} % {bv}");
+        }
+    }
+}
+
+/// At the 64-cell ceiling with a divisor above 2^63, where every digit of both operands is live and the
+/// remainder's top digit is set when it is compared, and with a divisor of 1, where the quotient fills
+/// every digit.
+#[test]
+fn div_and_mod_hold_at_width_64() {
+    use redextape_core::core::BinOp::{Div, Mod};
+    for (a, bv) in [(u64::MAX, (1u64 << 63) + 5), ((1u64 << 63) + 4, (1u64 << 63) + 5), (u64::MAX, 1), (u64::MAX, 7)] {
+        assert_eq!(divide(64, Div, a, bv), Some(Ok(a / bv)), "{a} / {bv}");
+        assert_eq!(divide(64, Mod, a, bv), Some(Ok(a % bv)), "{a} % {bv}");
+    }
+}
+
+/// A zero divisor has no value: the gadget spins to a cap, as a nil dereference does, rather than
+/// halting at accept or at the overflow guard. One test per operator.
+#[test]
+fn a_zero_divisor_spins_to_a_cap_in_div() {
+    assert_eq!(divide(4, redextape_core::core::BinOp::Div, 7, 0), None);
+}
+
+#[test]
+fn a_zero_divisor_spins_to_a_cap_in_mod() {
+    assert_eq!(divide(4, redextape_core::core::BinOp::Mod, 7, 0), None);
+}
+
 /// The capability the binary encoding exists for, stated as a test: a 4-cell BINARY field computes
 /// 9 + 6 = 15, which a 4-cell unary field cannot represent at all (its strict bound stops at 3).
 #[test]

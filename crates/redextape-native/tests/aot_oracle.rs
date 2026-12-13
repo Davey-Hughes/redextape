@@ -81,6 +81,11 @@ fn aot_binary_matches_reference() {
     // Fault -> exit 2.
     let (_out, code) = run_binary("head(nil)", "fault");
     assert_eq!(code, 2, "head(nil) should fault with exit 2");
+    // A zero divisor faults through `rt_div` and `rt_mod`, the same exit.
+    for (src, name) in [("7 / 0", "div_by_zero"), ("7 % 0", "mod_by_zero")] {
+        let (_out, code) = run_binary(src, name);
+        assert_eq!(code, 2, "{src} should fault with exit 2");
+    }
     // Cap -> exit 3.
     let (_out, code) = run_binary("fn spin(n){ spin(n) } spin(0)", "cap");
     assert_eq!(code, 3, "infinite recursion should hit the cap with exit 3");

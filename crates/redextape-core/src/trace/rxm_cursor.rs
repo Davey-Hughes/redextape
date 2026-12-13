@@ -68,6 +68,12 @@ impl From<HeapFault> for RxmStatus {
     }
 }
 
+impl From<ZeroDivisor> for RxmStatus {
+    fn from(fault: ZeroDivisor) -> RxmStatus {
+        RxmStatus::Faulted(fault.to_string())
+    }
+}
+
 impl From<HeapCapped> for RxmStatus {
     fn from(_: HeapCapped) -> RxmStatus {
         RxmStatus::Capped(RxmCap::Heap)
@@ -200,7 +206,7 @@ impl Vm {
                 self.pc += 1;
             }
             Instr::Bin(op, rd, ra, rb) => {
-                let v = eval_bin(*op, self.read(*ra), self.read(*rb));
+                let v = eval_bin(*op, self.read(*ra), self.read(*rb))?;
                 self.write(*rd, v, WordTag::Value);
                 self.pc += 1;
             }
@@ -302,8 +308,8 @@ fn grow_set<T: Copy + Default>(v: &mut Vec<T>, i: usize, val: T) {
     }
 }
 
-fn eval_bin(op: BinOp, a: u64, b: u64) -> u64 {
-    match op {
+fn eval_bin(op: BinOp, a: u64, b: u64) -> Result<u64, ZeroDivisor> {
+    Ok(match op {
         BinOp::Add => a.saturating_add(b),
         BinOp::Sub => a.saturating_sub(b), // monus
         BinOp::Mul => a.saturating_mul(b),
@@ -313,7 +319,42 @@ fn eval_bin(op: BinOp, a: u64, b: u64) -> u64 {
         BinOp::Le => u64::from(a <= b),
         BinOp::Gt => u64::from(a > b),
         BinOp::Ge => u64::from(a >= b),
+        BinOp::Div => checked_div(a, b)?,
+        BinOp::Mod => checked_mod(a, b)?,
+    })
+}
+
+/// A `/` or `%` whose divisor was 0, which faults as `head` of nil does. `Display` is the fault's text, so
+/// every leg that divides through `checked_div` and `checked_mod` reports the same words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZeroDivisor {
+    Div,
+    Mod,
+}
+
+impl std::fmt::Display for ZeroDivisor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ZeroDivisor::Div => "division by zero",
+            ZeroDivisor::Mod => "remainder by zero",
+        })
     }
+}
+
+/// `a / b`, truncating; a zero `b` is the fault.
+///
+/// # Errors
+/// `ZeroDivisor::Div` when `b` is 0.
+pub fn checked_div(a: u64, b: u64) -> Result<u64, ZeroDivisor> {
+    a.checked_div(b).ok_or(ZeroDivisor::Div)
+}
+
+/// `a % b`, below `b`; a zero `b` is the fault.
+///
+/// # Errors
+/// `ZeroDivisor::Mod` when `b` is 0.
+pub fn checked_mod(a: u64, b: u64) -> Result<u64, ZeroDivisor> {
+    a.checked_rem(b).ok_or(ZeroDivisor::Mod)
 }
 
 /// The index a jump or call lands on, or the fault `run_rxm` reports for an undefined label.
@@ -805,6 +846,8 @@ mod tests {
             ("ran past end of program", prog(vec![Instr::Li(r0, 0), Instr::Li(r1, 0)]), 2, 2),
             ("ran past end of program", prog(vec![Instr::Li(r0, 0), Instr::Jmp(label("far"))]), 2, 7),
             ("register index exceeds MAX_REGISTERS", prog(vec![Instr::Halt, Instr::Li(Reg::Arg(u32::MAX), 1)]), 0, 0),
+            ("division by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Div, rr, r0, r1)]), 1, 1),
+            ("remainder by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Mod, rr, r0, r1)]), 1, 1),
         ];
         for (text, prog, steps, pc) in cases {
             let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
@@ -929,8 +972,19 @@ mod tests {
     /// it faults.
     fn arb_instr() -> impl Strategy<Value = Instr> {
         let label = prop::sample::select(vec!["a", "b", "c", "d"]).prop_map(str::to_string);
-        let ops =
-            vec![BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge];
+        let ops = vec![
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::Div,
+            BinOp::Mod,
+        ];
         let parts = (0u8..22, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
         parts.prop_map(|(kind, a, b, c, n, l, op)| match kind {
             0..=2 => Instr::Li(a, n),

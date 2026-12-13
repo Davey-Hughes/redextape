@@ -94,7 +94,7 @@ describe('the listing', () => {
   it('lists each Inst row and makes every other row a label', () => {
     const { source } = clifRows(listingOf(FACT, 'as-built'))
     expect(source.listing).toHaveLength(59)
-    expect(source.labels).toHaveLength(128)
+    expect(source.labels).toHaveLength(136)
   })
 
   it('puts a label before the Inst row after it, and the rows after the last one at the count', () => {
@@ -261,7 +261,7 @@ describe('the values', () => {
 describe('the call stack', () => {
   it('names each frame by its function and label, top first', () => {
     const view = clifStack(FACT_95, listingOf(FACT, 'as-built'))
-    expect(view.frames.map((f) => f.callee)).toEqual(['u0:12 fact.0', 'u0:12 fact.0', 'u0:12 fact.0', 'u0:11 $main'])
+    expect(view.frames.map((f) => f.callee)).toEqual(['u0:14 fact.0', 'u0:14 fact.0', 'u0:14 fact.0', 'u0:13 $main'])
     expect(view.count).toBe(frames(4))
   })
 
@@ -358,11 +358,11 @@ const HEX = 'let a = 100000; a'
 
 /** The rows the cases below read, each as the writer prints it, which the first case checks. */
 const FORMS: readonly (readonly [ClifRowKind, string])[] = [
-  ['Function', 'function u0:11(i64) -> i64 system_v {'],
+  ['Function', 'function u0:13(i64) -> i64 system_v {'],
   ['Decl', 'sig0 = (i64, i64, i64) -> i64 system_v'],
   ['Decl', 'sig6 = (i64, i64, i64) system_v'],
   ['Decl', 'fn0 = u0:0 sig0'],
-  ['Decl', 'fn11 = colocated u0:11 sig11'],
+  ['Decl', 'fn13 = colocated u0:13 sig13'],
   ['Blank', ''],
   ['Block', 'block0(v0: i64):'],
   ['Block', 'block1:'],
@@ -378,7 +378,7 @@ const FORMS: readonly (readonly [ClifRowKind, string])[] = [
   ['Inst', 'brif v6, block6, block7'],
   ['Inst', 'brif.i64 v17, block6, block8'],
   ['Inst', 'jump block3(v16, v17)  ; v17 = 0'],
-  ['Inst', 'v8 = call fn12(v0, v7)  ; v7 = 4'],
+  ['Inst', 'v8 = call fn14(v0, v7)  ; v7 = 4'],
   ['Inst', 'call fn9(v0)'],
   ['Inst', 'return v10  ; v10 = 0'],
 ]
@@ -401,8 +401,8 @@ describe('the tokens of a row', () => {
   })
 
   it('reads the function line, the declarations and the brace: names and punctuation, the rest plain', () => {
-    expect(coloured('function u0:11(i64) -> i64 system_v {', 'Function')).toEqual([
-      'sym u0:11',
+    expect(coloured('function u0:13(i64) -> i64 system_v {', 'Function')).toEqual([
+      'sym u0:13',
       'punct (',
       'punct )',
       'punct ->',
@@ -431,7 +431,7 @@ describe('the tokens of a row', () => {
       'sym u0:0',
       'sym sig0',
     ])
-    expect(coloured('fn11 = colocated u0:11 sig11', 'Decl')).toEqual(['sym fn11', 'punct =', 'sym u0:11', 'sym sig11'])
+    expect(coloured('fn13 = colocated u0:13 sig13', 'Decl')).toEqual(['sym fn13', 'punct =', 'sym u0:13', 'sym sig13'])
     expect(coloured('}', 'Close')).toEqual(['punct }'])
     expect(coloured('', 'Blank')).toEqual([])
   })
@@ -554,11 +554,11 @@ describe('the tokens of a row', () => {
       'punct )',
       'comment ; v17 = 0',
     ])
-    expect(coloured('v8 = call fn12(v0, v7)  ; v7 = 4', 'Inst')).toEqual([
+    expect(coloured('v8 = call fn14(v0, v7)  ; v7 = 4', 'Inst')).toEqual([
       'reg v8',
       'punct =',
       'mnemonic call',
-      'sym fn12',
+      'sym fn14',
       'punct (',
       'reg v0',
       'punct ,',

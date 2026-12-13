@@ -62,7 +62,7 @@
  * `Program::validate()` checks. Name resolution has an owner and it is not this grammar.
  */
 
-// The 24 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
+// The 26 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
 // operands follow and what each one IS. The grouping is the whole reason there are seven
 // instruction rules rather than one: an operand's kind comes from its mnemonic, never from its
 // spelling, so a rule that read operands generically could not tell `jz r0, retry` apart from
@@ -70,7 +70,7 @@
 const NULLARY = ['ret', 'halt'];
 const R       = ['nil'];
 const RR      = ['mov', 'head', 'tail', 'isempty', 'box', 'box_get', 'box_set'];
-const RRR     = ['add', 'sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons'];
+const RRR     = ['add', 'sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons', 'div', 'mod'];
 const RI      = ['li'];
 const RL      = ['jz'];
 const L       = ['jmp', 'call'];

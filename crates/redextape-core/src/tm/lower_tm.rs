@@ -51,10 +51,10 @@ pub(crate) fn frame_bank_unrepresentable(prog: &Program, sm: &SlotMap) -> bool {
 /// leave that path open — see `mul_count_unrepresentable`.
 ///
 /// 32 is far above any real program's `Mul` count (the corpus's demos and every property-test generator
-/// in this workspace never exceed 2 in one program), while keeping the worst case this permits to
-/// ~617k states under `Binary` at the 64-cell ceiling, comfortably inside what a single test process
-/// can build without risking the abort this guard exists to prevent.
-pub(crate) const MAX_MUL_INSTRS: u32 = 32;
+/// in this workspace never exceed 2 in one program), while keeping the worst case this permits under
+/// `MAX_MACHINE_STATES` at the 64-cell ceiling, inside what a single test process can build without
+/// risking the abort this guard exists to prevent.
+pub const MAX_MUL_INSTRS: u32 = 32;
 
 /// True when `lower_tm_mapped` will REFUSE to build `prog`'s arithmetic gadgets and return the
 /// degenerate halt-immediately machine instead: more `Mul` instructions than `MAX_MUL_INSTRS` (see its
@@ -69,6 +69,24 @@ pub(crate) fn mul_count_unrepresentable(prog: &Program) -> bool {
     // would truncate for a `prog.code` longer than `u32::MAX`, and a truncated count could silently
     // pass this guard instead of tripping it — the exact failure this function exists to prevent.
     n_mul > MAX_MUL_INSTRS as usize
+}
+
+/// Upper bound on the number of `Div` and `Mod` instructions, together, a single program may contain.
+///
+/// `Binary::arith`'s long division is O(width²) states, like `Mul`, and each of its two gadgets is larger
+/// than `Mul`'s. 20 is set so that a program of `Div`s alone builds fewer states than `MAX_MUL_INSTRS`
+/// `Mul`s do, which keeps that bound's headroom under `MAX_MACHINE_STATES`; a program with both is still
+/// bounded by `MAX_MACHINE_STATES` once its machine is built. A separate bound, so what each citation of
+/// `MAX_MUL_INSTRS` says of `Mul` stays true.
+pub const MAX_DIV_INSTRS: u32 = 20;
+
+/// True when `lower_tm_mapped` will REFUSE to build `prog`'s arithmetic gadgets and return the
+/// degenerate halt-immediately machine instead: more `Div` and `Mod` instructions than
+/// `MAX_DIV_INSTRS`. Mirrored by `sized` and `attribute` as `mul_count_unrepresentable` is.
+pub(crate) fn div_count_unrepresentable(prog: &Program) -> bool {
+    let n_div = prog.code.iter().filter(|i| matches!(i, Instr::Bin(BinOp::Div | BinOp::Mod, ..))).count();
+    // In `usize` space for the reason `mul_count_unrepresentable` gives.
+    n_div > MAX_DIV_INSTRS as usize
 }
 
 /// Maps the rxm register file onto REG-tape fields. Layout: slot 0 = `Rr` (the result), then the
@@ -133,7 +151,7 @@ fn instr_regs(i: &Instr) -> Vec<Reg> {
 
 /// True for the arithmetic `BinOp`s (dispatch to `enc.arith`); the rest are comparisons (`enc.compare`).
 fn is_arith(op: BinOp) -> bool {
-    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
 }
 
 /// The shape every refusal in `lower_tm_all` returns: the degenerate halt-immediately machine, a state
@@ -190,6 +208,10 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
     // `MAX_MUL_INSTRS`'s doc) — checked here, as early as `MAX_SLOTS`, since it depends on nothing built
     // below and refusing before laying out `pc` is strictly cheaper than refusing after.
     if mul_count_unrepresentable(prog) {
+        return refused(b, halt, overflow);
+    }
+    // `MAX_DIV_INSTRS`, for `MAX_MUL_INSTRS`'s reason and at its point.
+    if div_count_unrepresentable(prog) {
         return refused(b, halt, overflow);
     }
     // One `pc` entry state per instruction is a LOWER BOUND on the machine's size, so a `code`
@@ -341,7 +363,7 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
 }
 
 /// Lower `prog` to a Turing machine, returning the machine AND its state map (see `lower_tm_all`) — or
-/// `None` if the layout was REFUSED, the same four conditions `lower_tm_guarded` reports (see its doc).
+/// `None` if the layout was REFUSED, the same five conditions `lower_tm_guarded` reports (see its doc).
 ///
 /// `Option` RATHER THAN HANDING BACK A MAP OF ALL `None`s, for the same reason `lower_tm_guarded` is
 /// `Option` rather than a bool beside a usable-looking `Machine`: a refusal that merely LOOKS like an
@@ -369,8 +391,8 @@ pub fn lower_tm_mapped(prog: &Program, enc: &dyn Encoding) -> Option<(Machine, V
 /// at a wider one (`run_tm_fitted` does exactly that).
 ///
 /// `None` MEANS NO MACHINE EXISTS, and is a different thing from the guard state entirely: one is
-/// "this program is too big to lay out", the other is "this value is too wide for its field". Four
-/// conditions produce it — `MAX_SLOTS`, `MAX_FRAME_LOC`, `MAX_MUL_INSTRS` and `MAX_MACHINE_STATES`.
+/// "this program is too big to lay out", the other is "this value is too wide for its field". Five
+/// produce it: `MAX_SLOTS`, `MAX_FRAME_LOC`, `MAX_MUL_INSTRS`, `MAX_DIV_INSTRS`, `MAX_MACHINE_STATES`.
 ///
 /// `Option` RATHER THAN A THIRD TUPLE ELEMENT. A `bool` alongside a `Machine` that looks perfectly
 /// usable is the easiest thing in this design to ignore, and ignoring it gives a `Ran` over empty
@@ -399,18 +421,18 @@ pub fn n_slots_of(prog: &Program) -> u32 {
 /// this, `lower_tm_guarded` and `lower_tm_mapped`, so the three cannot drift on what a machine
 /// computes; they DO differ on refusal, and this is the one that hides it.
 ///
-/// **PAST ANY OF `lower_tm_mapped`'s FOUR LAYOUT REFUSALS, THIS DOES NOT FAIL.** `Builder::state`/
+/// **PAST ANY OF `lower_tm_mapped`'s FIVE LAYOUT REFUSALS, THIS DOES NOT FAIL.** `Builder::state`/
 /// `accept` is the one choke point every lowering function shares, so past a refusal this silently
 /// returns the degenerate machine that choke point built before giving up: a halt-immediately machine
 /// starting at `halt`. How many states depends on WHICH refusal fired. `MAX_SLOTS`, `MAX_MUL_INSTRS`,
-/// and the `code.len()` pre-check for `MAX_MACHINE_STATES` all run before `lower_tm_all`'s `pc` loop,
-/// so a refusal from any of those three returns with as few as two states (`halt`, `overflow`) —
+/// `MAX_DIV_INSTRS` and the `code.len()` pre-check for `MAX_MACHINE_STATES` all run before the `pc`
+/// loop, so a refusal from any of those four returns with as few as two states (`halt`, `overflow`) —
 /// nothing else laid out. `MAX_FRAME_LOC` is checked AFTER that loop, which allocates one `pc` state
 /// per instruction, so ITS refusal returns `code.len() + 2` states, itself capped at the ceiling —
 /// the one length where the formula does not hold is `code.len() == MAX_MACHINE_STATES - 1`, where
 /// the loop's last `state` call is refused and the count lands on `MAX_MACHINE_STATES` rather than
 /// one past it. That count SCALES WITH THE PROGRAM, which makes it the most convincing fake
-/// measurement of the four: more so than the fixed `MAX_MACHINE_STATES` a refusal caught only
+/// measurement of the five: more so than the fixed `MAX_MACHINE_STATES` a refusal caught only
 /// mid-layout, by `Builder::state`/`accept`'s own ceiling check, produces. Read bare —
 /// `.states.len()`, a state count printed in a report — any of these looks like a real measurement;
 /// each is the refusal `lower_tm_guarded` was built to make visible, wearing the costume of a number.
@@ -830,6 +852,44 @@ mod tests {
             assert!(m.validate().is_empty(), "{:?}", m.validate());
             assert!(m.states.len() > 100, "the boundary case must build a real machine, got {} states", m.states.len());
         }
+    }
+
+    /// `n` divisions alternating `Div` and `Mod`, in `mul_chain`'s shape, so the bound is seen to count
+    /// both together.
+    fn div_chain(n: u32) -> Program {
+        let mut code = vec![Instr::Li(Reg::Loc(0), 7), Instr::Li(Reg::Loc(1), 2)];
+        for i in 0..n {
+            let op = if i % 2 == 0 { BinOp::Div } else { BinOp::Mod };
+            code.push(Instr::Bin(op, Reg::Loc(i + 2), Reg::Loc(i + 1), Reg::Loc(1)));
+        }
+        code.push(Instr::Halt);
+        Program { code, labels: vec![] }
+    }
+
+    #[test]
+    fn program_with_too_many_divs_routes_to_degenerate_halt() {
+        use crate::tm::sim::simulate_final;
+        // One past MAX_DIV_INSTRS routes to a degenerate halt under EITHER encoding, as one past
+        // MAX_MUL_INSTRS does: the guard does not ask which encoding will run the machine.
+        let prog = div_chain(MAX_DIV_INSTRS + 1);
+        for m in [lower_tm(&prog, &Unary::default()), lower_tm(&prog, &Binary::default())] {
+            assert!(m.validate().is_empty(), "{:?}", m.validate());
+            assert!(m.states.len() < 10_000, "must route to a degenerate halt; got {}", m.states.len());
+            let (_tapes, _, status, _) = simulate_final(&m, &vec![Vec::new(); TAPES], CAPS);
+            assert_eq!(status, Status::Halted);
+        }
+    }
+
+    #[test]
+    fn at_the_div_bound_the_machine_still_builds() {
+        // Exactly MAX_DIV_INSTRS divisions lower to a genuine machine, under the state ceiling at the
+        // 64-cell width too (the bound is set by `Div`s alone, the larger gadget, so this mix is under it).
+        let prog = div_chain(MAX_DIV_INSTRS);
+        for m in [lower_tm(&prog, &Unary::default()), lower_tm(&prog, &Binary::default())] {
+            assert!(m.validate().is_empty(), "{:?}", m.validate());
+            assert!(m.states.len() > 100, "the boundary case must build a real machine, got {} states", m.states.len());
+        }
+        assert!(lower_tm_guarded(&prog, &Binary::default()).is_some(), "under the state ceiling at width 64");
     }
 
     #[test]

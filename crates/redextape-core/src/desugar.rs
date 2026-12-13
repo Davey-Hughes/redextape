@@ -52,6 +52,8 @@ fn map_op(op: ast::BinOp) -> Option<BinOp> {
         ast::BinOp::Le => BinOp::Le,
         ast::BinOp::Gt => BinOp::Gt,
         ast::BinOp::Ge => BinOp::Ge,
+        ast::BinOp::Div => BinOp::Div,
+        ast::BinOp::Mod => BinOp::Mod,
         ast::BinOp::And | ast::BinOp::Or => return None,
     })
 }

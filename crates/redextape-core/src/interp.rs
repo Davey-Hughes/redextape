@@ -238,6 +238,8 @@ fn eval_binop(op: BinOp, x: Value, y: Value) -> EResult {
         BinOp::Le => Value::Bool(a <= b),
         BinOp::Gt => Value::Bool(a > b),
         BinOp::Ge => Value::Bool(a >= b),
+        BinOp::Div => Value::Nat(a.checked_div(b).ok_or_else(|| RuntimeError::new("division by zero"))?),
+        BinOp::Mod => Value::Nat(a.checked_rem(b).ok_or_else(|| RuntimeError::new("remainder by zero"))?),
     })
 }
 
@@ -378,6 +380,30 @@ mod tests {
         let core = desugar(&prog.unwrap());
         let err = eval(&core).unwrap_err();
         assert!(err.message.contains("empty list"), "message: {}", err.message);
+    }
+
+    /// `a op b` over two literals, built as Core, so the test does not lean on the parser.
+    fn eval_nat_op(op: BinOp, a: u64, b: u64) -> Result<Value, RuntimeError> {
+        eval(&Core::BinOp(0, op, Box::new(Core::Nat(1, a)), Box::new(Core::Nat(2, b))))
+    }
+
+    #[test]
+    fn div_and_mod_truncate() {
+        assert_eq!(eval_nat_op(BinOp::Div, 17, 5).unwrap(), Value::Nat(3));
+        assert_eq!(eval_nat_op(BinOp::Mod, 17, 5).unwrap(), Value::Nat(2));
+        assert_eq!(eval_nat_op(BinOp::Div, 4, 9).unwrap(), Value::Nat(0));
+        assert_eq!(eval_nat_op(BinOp::Mod, 4, 9).unwrap(), Value::Nat(4));
+        assert_eq!(eval_nat_op(BinOp::Div, u64::MAX, 1).unwrap(), Value::Nat(u64::MAX));
+    }
+
+    #[test]
+    fn div_by_zero_is_a_runtime_error() {
+        assert_eq!(eval_nat_op(BinOp::Div, 7, 0).unwrap_err().message, "division by zero");
+    }
+
+    #[test]
+    fn mod_by_zero_is_a_runtime_error() {
+        assert_eq!(eval_nat_op(BinOp::Mod, 7, 0).unwrap_err().message, "remainder by zero");
     }
 
     #[test]

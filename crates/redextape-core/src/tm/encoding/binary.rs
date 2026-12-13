@@ -323,6 +323,93 @@ fn bit_is_one(
     b.add_rule(h0, RuleSpec::new(), if_zero);
 }
 
+/// Write the digit `d` at position `i` of field `slot` of `tape`. `from`/exit: the `tape` head home. A
+/// counted walk like `bit_is_one`'s; both old digits are read explicitly, as `write_literal` reads them.
+fn set_digit(b: &mut Builder, from: StateId, tape: usize, slot: Slot, i: usize, d: Symbol, label: &str) -> StateId {
+    let at = seek_slot(b, from, tape, BITS, slot, &format!("{label}.s"));
+    let mut cur = at;
+    for k in 0..i {
+        let nxt = b.state(format!("{label}.w{k}"));
+        for &old in BITS {
+            b.add_rule(cur, RuleSpec::new().on(tape, Some(old), None, Move::R), nxt);
+        }
+        cur = nxt;
+    }
+    let set = b.state(format!("{label}.set"));
+    for &old in BITS {
+        b.add_rule(cur, RuleSpec::new().on(tape, Some(old), Some(d), Move::S), set);
+    }
+    rewind_home(b, set, tape, BITS, slot, &format!("{label}.r"))
+}
+
+/// Branch on `W_ACC >= rb`, writing nothing. `entry` and both exits have REG and WORK home. The walk is
+/// `ripple_sub`'s, LSB to MSB with the borrow in the state, minus the writes: a borrow out of the top
+/// digit means `W_ACC < rb`. Long division tests before it subtracts because `ripple_sub` zeroes the
+/// accumulator on that borrow, which would lose the partial remainder.
+fn branch_on_acc_ge(b: &mut Builder, entry: StateId, rb: Slot, if_ge: StateId, if_lt: StateId, label: &str) {
+    let at_reg = seek_slot(b, entry, REG, BITS, rb, &format!("{label}.rs"));
+    let at_work = seek_slot(b, at_reg, WORK, BITS, W_ACC, &format!("{label}.ws"));
+    let d0 = b.state(format!("{label}.d0")); // no borrow pending
+    let d1 = b.state(format!("{label}.d1")); // borrow pending
+    b.add_rule(at_work, RuleSpec::new(), d0);
+    for (borrow_in, st) in [(0i64, d0), (1, d1)] {
+        for &x in BITS {
+            for &y in BITS {
+                let s = i64::from(y == MARK) - i64::from(x == MARK) - borrow_in;
+                let next = if s < 0 { d1 } else { d0 };
+                b.add_rule(st, RuleSpec::new().on(REG, Some(x), None, Move::R).on(WORK, Some(y), None, Move::R), next);
+            }
+        }
+    }
+    for (st, target, tag) in [(d0, if_ge, "ge"), (d1, if_lt, "lt")] {
+        let fin = b.state(format!("{label}.{tag}"));
+        b.add_rule(st, RuleSpec::new().on(REG, Some(SEP), None, Move::L).on(WORK, Some(SEP), None, Move::L), fin);
+        let h1 = rewind_home(b, fin, REG, BITS, rb, &format!("{label}.{tag}1"));
+        let h2 = rewind_home(b, h1, WORK, BITS, W_ACC, &format!("{label}.{tag}2"));
+        b.add_rule(h2, RuleSpec::new(), target);
+    }
+}
+
+/// `rd <- ra / rb` or `rd <- ra % rb`: MSB-first long division, unrolled over the width like `Mul`, so
+/// O(width²) states. `entry`/`exit`: REG and WORK home. A zero `rb` has no value and spins in
+/// `{l}.fault`, as `deref_op` does on nil, never reaching the overflow guard.
+///
+/// The partial remainder lives in `W_ACC`. Before digit `i` comes down at most `width - 1 - i` digits
+/// have, so the remainder is below `2^(width - 1)` and `shift_left_acc`'s overflow guard cannot fire;
+/// the quotient is at most `ra` and the remainder below `rb`, so nothing else can overflow either.
+/// `Div` zeroes `rd` (fresh, so `ra` and `rb` are only read) and sets each quotient digit it finds;
+/// `Mod` copies the remainder across at the end.
+#[allow(clippy::too_many_arguments)] // the trait's three-address shape, plus the width and which to keep.
+fn div_mod(b: &mut Builder, entry: StateId, exit: StateId, width: usize, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
+    let div = op == BinOp::Div;
+    let l = format!("b{}{entry}", if div { "div" } else { "mod" });
+    let fault = b.state(format!("{l}.fault"));
+    b.add_rule(fault, RuleSpec::new(), fault); // wildcard reads / no writes / all Stay -> spins forever
+    let go = b.state(format!("{l}.go"));
+    branch_on_zero(b, entry, REG, rb, fault, go, &format!("{l}.z"));
+    let cleared = zero_field(b, go, width, WORK, W_ACC, &format!("{l}.za")); // remainder <- 0
+    let mut cur = if div { zero_field(b, cleared, width, REG, rd, &format!("{l}.zd")) } else { cleared };
+    for i in (0..width).rev() {
+        // Bring down digit `i` of `ra`: shift the remainder left, then copy the digit into its bottom.
+        let shifted = shift_left_acc(b, cur, width, &format!("{l}.s{i}"));
+        let one = b.state(format!("{l}.o{i}"));
+        let down = b.state(format!("{l}.n{i}"));
+        bit_is_one(b, shifted, REG, ra, i, one, down, &format!("{l}.b{i}"));
+        let set = set_digit(b, one, WORK, W_ACC, 0, MARK, &format!("{l}.d{i}"));
+        b.add_rule(set, RuleSpec::new(), down);
+        // Subtract `rb` when it fits under the remainder, and record a 1 in the quotient.
+        let ge = b.state(format!("{l}.g{i}"));
+        let join = b.state(format!("{l}.j{i}"));
+        branch_on_acc_ge(b, down, rb, ge, join, &format!("{l}.c{i}"));
+        let less = ripple_sub(b, ge, rb, &format!("{l}.m{i}"));
+        let after = if div { set_digit(b, less, REG, rd, i, MARK, &format!("{l}.q{i}")) } else { less };
+        b.add_rule(after, RuleSpec::new(), join);
+        cur = join;
+    }
+    let fin = if div { cur } else { copy_field(b, cur, width, WORK, W_ACC, REG, rd, &format!("{l}.st")) };
+    b.add_rule(fin, RuleSpec::new(), exit);
+}
+
 // ---- STACK tape sub-primitives (free functions; each preserves the STACK "top" invariant) ----
 //
 // The STACK holds `[field]#[field]#…#[field]#` with the head on the BLANK immediately after the last
@@ -1093,6 +1180,7 @@ impl Encoding for Binary {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 unreachable!("comparison `{op:?}` dispatches to `compare`, not `arith`")
             }
+            BinOp::Div | BinOp::Mod => div_mod(b, entry, exit, self.width, op, ra, rb, rd),
         }
     }
 
@@ -1135,7 +1223,7 @@ impl Encoding for Binary {
                 self.write_literal(b, f, exit, 0, rd);
                 return;
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
                 unreachable!("arithmetic `{op:?}` dispatches to `arith`, not `compare`")
             }
         };

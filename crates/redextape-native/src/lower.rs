@@ -73,7 +73,8 @@ pub(crate) trait LowerSink {
     fn write(&mut self, r: Reg, v: Self::Value) -> Result<(), Self::Error>;
     fn constant(&mut self, n: u64) -> Result<Self::Value, Self::Error>;
     /// `x op y` as the rxm interpreter's `eval_bin` computes it: `Add` and `Mul` saturate at
-    /// `u64::MAX`, `Sub` is monus, and a comparison is unsigned and yields `0` or `1`.
+    /// `u64::MAX`, `Sub` is monus, and a comparison is unsigned and yields `0` or `1`. The walk
+    /// sends `Div` and `Mod` to the runtime instead, so a sink answers them with `div_mod_fault`.
     fn bin(&mut self, op: BinOp, x: Self::Value, y: Self::Value) -> Result<Self::Value, Self::Error>;
     /// Call `f`, which returns a word, on the runtime pointer followed by `words`.
     fn call_rt(&mut self, f: RtFn, words: &[Self::Value]) -> Result<Self::Value, Self::Error>;
@@ -150,6 +151,13 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
             Instr::Nil(rd) => {
                 let v = sink.constant(0)?;
                 sink.write(*rd, v)?;
+                sink.jump(next()?)
+            }
+            // A runtime call, never the sink's `bin`: no backend emits a divide instruction, and
+            // the runtime latches the zero divisor's text as `rt_head` latches nil's.
+            Instr::Bin(op @ (BinOp::Div | BinOp::Mod), rd, ra, rb) => {
+                binary(sink, if *op == BinOp::Div { RtFn::Div } else { RtFn::Mod }, *rd, *ra, *rb)?;
+                sink.guard(RtFn::Faulted)?;
                 sink.jump(next()?)
             }
             Instr::Bin(op, rd, ra, rb) => {
@@ -238,6 +246,20 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
             }
         }
     }
+}
+
+/// What a sink's `bin` answers for `Div` and `Mod`, which the walk never hands it: a lowering
+/// error rather than a panic, so a walk that stopped routing them fails a compile, not the process.
+pub(crate) fn div_mod_fault(op: BinOp) -> LowerFault {
+    LowerFault(format!("`{op:?}` is a runtime call, not a `bin`"))
+}
+
+/// `rd = f(ra, rb)`.
+fn binary<S: LowerSink>(sink: &mut S, f: RtFn, rd: Reg, ra: Reg, rb: Reg) -> Result<(), S::Error> {
+    let x = sink.read(ra)?;
+    let y = sink.read(rb)?;
+    let w = sink.call_rt(f, &[x, y])?;
+    sink.write(rd, w)
 }
 
 /// `rd = f(rs)`.

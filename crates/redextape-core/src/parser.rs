@@ -761,8 +761,8 @@ impl Parser<'_> {
 }
 
 /// Infix operators and their binding powers (higher binds tighter), Rust's order: `||` below `&&`,
-/// both below comparisons, comparisons below additive, additive below multiplicative. All are
-/// left-associative.
+/// both below comparisons, comparisons below additive, additive below multiplicative, where `/` and
+/// `%` bind as `*` does. All are left-associative.
 fn infix_op(kind: TokenKind) -> Option<(BinOp, u8)> {
     Some(match kind {
         TokenKind::Eq => (BinOp::Eq, 3),
@@ -774,6 +774,8 @@ fn infix_op(kind: TokenKind) -> Option<(BinOp, u8)> {
         TokenKind::Plus => (BinOp::Add, 4),
         TokenKind::Minus => (BinOp::Sub, 4),
         TokenKind::Star => (BinOp::Mul, 5),
+        TokenKind::Slash => (BinOp::Div, 5),
+        TokenKind::Percent => (BinOp::Mod, 5),
         TokenKind::OrOr => (BinOp::Or, 1),
         TokenKind::AndAnd => (BinOp::And, 2),
         _ => return None,

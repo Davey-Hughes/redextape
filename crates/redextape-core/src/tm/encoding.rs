@@ -29,12 +29,12 @@ pub use unary::Unary;
 pub trait Encoding {
     /// `slot rd <- n` (clear the field, write `n` in this encoding's representation).
     fn write_literal(&self, b: &mut Builder, entry: StateId, exit: StateId, n: u64, rd: Slot);
-    /// `slot rd <- (ra `op` rb)` for an arithmetic `BinOp` (Add/Sub/Mul); comparisons go to `compare`.
+    /// `slot rd <- (ra `op` rb)` for an arithmetic `BinOp` (Add/Sub/Mul/Div/Mod); comparisons go to
+    /// `compare`. A zero divisor spins in a fault state, as a nil `head_op` does, with `rd` unwritten.
     /// PRECONDITION: `rd` must be a fresh temporary, distinct from `ra` and `rb`, for every
-    /// implementation (`Unary::arith`'s `Mul` uses `rd` as a scratch/loop-counter register while
-    /// `ra`/`rb` are still being read, so it depends on this; `Binary::arith`'s `Mul` never touches
-    /// `rd` until a single final copy at the end, but the precondition is trait-wide and callers must
-    /// not assume any implementation is exempt from it).
+    /// implementation (`Unary::arith`'s `Mul` uses `rd` as a loop counter and its `Div`/`Mod` as the
+    /// running remainder while `ra`/`rb` are still being read, and `Binary::arith`'s `Div` zeroes `rd`
+    /// first; the precondition is trait-wide and callers must not assume any implementation is exempt).
     fn arith(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot);
     /// `slot rd <- (ra `op` rb) as 0/1` for a comparison `BinOp` (Eq/Ne/Lt/Le/Gt/Ge).
     /// PRECONDITION: `rd` must be a fresh temporary, distinct from `ra` and `rb` (`Eq`/`Ne` park an

@@ -361,6 +361,24 @@ const FUNCTION_RESULT_DEMOS: &[&str] = &[
 /// Runtime-faulting programs: the reference faults, both other backends diverge — all "no value".
 const FAULT_DEMOS: &[&str] = &["head(nil)", "tail(nil)"];
 
+/// `/` and `%` on `Nat`, truncating: a quotient, a remainder, a gcd by repeated `%`, and a call whose caller
+/// reads a local after it, run three-way
+/// as `FIRST_ORDER_DEMOS` is. `redextape-native/tests/native_oracle.rs` and
+/// `redextape-native/tests/llvm_oracle.rs` copy this list; see `div_mod_demos_stay_synced_with_every_copy`.
+const DIV_MOD_DEMOS: &[&str] = &[
+    "17 / 5",
+    "17 % 5",
+    // Euclid by `%`, through three calls: gcd(9, 6), gcd(6, 3), gcd(3, 0).
+    "fn gcd(a, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
+    // shifts the caller's frame and the sum comes out wrong.
+    "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+];
+
+/// A zero divisor faults as `head(nil)` does: the reference's `RuntimeError`, λ's Ω and the TM's
+/// `.fault` spin, so it runs as `FAULT_DEMOS` is. Copied with `DIV_MOD_DEMOS`.
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+
 /// Latent-trap programs the λ backend REJECTS in v1 (an immutable `let` shadowing a mutable
 /// variable; a `fn` inside a mutation region — λ returns `LowerError` rather than silently
 /// miscompile; and the two closures over a mutable commented below), while the reference and the TM
@@ -381,6 +399,13 @@ const LAMBDA_LIMITATION_DEMOS: &[&str] = &[
 #[test]
 fn three_way_oracle_on_the_first_order_suite() {
     for src in FIRST_ORDER_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn three_way_oracle_on_div_mod() {
+    for src in DIV_MOD_DEMOS {
         assert_three_way(src);
     }
 }
@@ -544,6 +569,28 @@ fn function_result_demos_stay_synced_with_every_copy() {
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
 
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy
+/// `DIV_MOD_DEMOS` and `DIV_MOD_FAULT_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy`
+/// gives. `git grep -l 'const DIV_MOD_DEMOS' -- crates` finds every copy, and the count is asserted for the
+/// reason that test gives.
+#[test]
+fn div_mod_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, len) in [("DIV_MOD_DEMOS", DIV_MOD_DEMOS.len()), ("DIV_MOD_FAULT_DEMOS", DIV_MOD_FAULT_DEMOS.len())] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
 /// The instructions the TM runs, in order, read off the states it enters. `lower_tm` builds one entry
 /// state `pc{i}` per instruction, meaning "about to execute instruction `i`", and names nothing else that
 /// way. An instruction is entered when the machine is in its `pc{i}` state on a step and was in a
@@ -635,6 +682,13 @@ fn the_result_register_is_tagged_by_the_result_type() {
 #[test]
 fn three_way_faults_diverge_on_all_backends() {
     for src in FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn three_way_zero_divisors_diverge_on_all_backends() {
+    for src in DIV_MOD_FAULT_DEMOS {
         assert_three_way_diverges(src);
     }
 }

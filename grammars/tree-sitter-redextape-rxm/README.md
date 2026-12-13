@@ -64,7 +64,7 @@ and an `@operator` row would fail `every_capture_row_is_used`.
 `add:` is a label, not a truncated `add` instruction. `word: $ => $.identifier` plus mnemonics written
 as string literals would otherwise let tree-sitter's automatic keyword extraction claim `add`
 everywhere the text `add` appears — including in label position, turning `add:` into an `ERROR` node.
-`_label_name`'s alias list, covering all 24 mnemonics plus `result`, is what keeps that from happening;
+`_label_name`'s alias list, covering all 26 mnemonics plus `result`, is what keeps that from happening;
 see *Divergences* below.
 
 **What the printers classify.** TWO PRINTER ENTRY POINTS, ONE PRINTER, as `src/rxm.rs`'s module doc
@@ -113,11 +113,11 @@ here.
 cargo nextest run -p redextape-grammar-check
 ```
 
-**This is the only DIFFERENTIAL in this tree that reaches all 24 mnemonics — every `Instr` variant
+**This is the only DIFFERENTIAL in this tree that reaches all 26 mnemonics — every `Instr` variant
 and every `BinOp`.** Not the only check: `rxm_syntax.rs` reaches the whole table by CONSTRUCTION three
 times over — `table_agrees_with_the_printer` builds every `Instr` variant with every `BinOp`,
 `every_table_mnemonic_builds_an_instruction` walks `MNEMONICS` row by row, and
-`the_table_has_one_row_per_mnemonic_and_no_duplicates` asserts the table holds 24 of them. What is
+`the_table_has_one_row_per_mnemonic_and_no_duplicates` asserts the table holds 26 of them. What is
 unique here is the route: real mini-language programs, lowered and printed, then compared span for
 span against a query result. `crates/redextape-core/tests/rxm_roundtrip.rs`'s own
 `the_demo_corpus_covers_thirteen_of_the_sixteen_instr_variants` asserts 13 of 16 `Instr` variants over
@@ -137,11 +137,11 @@ Three corpora, because three different things need checking:
 | corpus | used for | how it is built | size |
 |---|---|---|---|
 | `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 13 entries |
-| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, lowered through `lower_program` | 20 entries |
+| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, plus a quotient and a remainder, lowered through `lower_program` | 22 entries |
 | generated, header-less | the differential, `print_rxm_mapped` | `arb_expr_over` through the same lowering | 256 proptest cases |
 
-**20 is a measurement.** The fixed corpus prints 3,750 bytes and 912 spans over its 20 headered
-listings, about 188 bytes and 46 spans each, and reaches all 24 mnemonics; `FIXED_CORPUS` is fixed
+**22 is a measurement.** The fixed corpus prints 3,888 bytes and 946 spans over its 22 headered
+listings, about 177 bytes and 43 spans each, and reaches all 26 mnemonics; `FIXED_CORPUS` is fixed
 rather than generated because `arb_expr_over` is five arms over numeric leaves and reaches only
 eight of them: `li`, `add`, `sub`, `cmpgt`, `cmpeq`, `jz`, `jmp` and `halt`.
 
@@ -224,10 +224,10 @@ an editor's interest, since a file the authority reads shows a parse error:
 **Labels spelled like a reserved word are not among them.** Without `_label_name`'s aliases,
 `word: $ => $.identifier` would make `add:` an `ERROR` node while `parse_rxm_full` accepts it,
 since its `strip_suffix(':')` check deliberately runs before mnemonic dispatch. Aliasing every
-reserved word (all 24 mnemonics plus `result`, 25 spellings) to `$.identifier` inside `_label_name`
-closes it. Each of the 25 reserved spellings, written as `<word>:` followed by an instruction,
+reserved word (all 26 mnemonics plus `result`, 27 spellings) to `$.identifier` inside `_label_name`
+closes it. Each of the 27 reserved spellings, written as `<word>:` followed by an instruction,
 parses with no `ERROR` or `MISSING` node, and regenerating from `grammar.js` from scratch reproduces
-the committed `src/parser.c` byte for byte with no LR-conflict warning from the 25-word alias list.
+the committed `src/parser.c` byte for byte with no LR-conflict warning from the 27-word alias list.
 
 **A `result` type both refuse is recovered as an editor wants.** `result Banana` is an `ERROR` node
 here and a diagnostic there; a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
@@ -563,7 +563,7 @@ Three things worth knowing before taking the Zed route:
 **10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **68,048 bytes** at ABI 15. `test/corpus/` holds **25** `tree-sitter test` cases.
+is **69,516 bytes** at ABI 15. `test/corpus/` holds **26** `tree-sitter test` cases.
 
 **Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
 count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other

@@ -81,13 +81,13 @@ beforeAll(async () => {
 
 describe('the CLIF view in the app', () => {
   it("lists the program as built, its pcs in the rxm view's form", async () => {
-    await until(() => rowAt(29) !== null, 'the CLIF listing to draw')
-    expect(textOf(rowAt(29)).endsWith('v1 = iconst.i64 0')).toBe(true)
-    expect(pcOf(rowAt(29))).toBe('')
+    await until(() => rowAt(33) !== null, 'the CLIF listing to draw')
+    expect(textOf(rowAt(33)).endsWith('v1 = iconst.i64 0')).toBe(true)
+    expect(pcOf(rowAt(33))).toBe('')
 
     // THE FIVE ROWS WHOSE SRCLOC IS 13, read from the listing as built, and no other row of it.
     const pc13 = await rowsShowing('pc13')
-    expect([...pc13.keys()]).toEqual([161, 162, 165, 168, 169])
+    expect([...pc13.keys()]).toEqual([169, 170, 173, 176, 177])
     const rxmRow = rxm().querySelector<HTMLElement>('.rxm-row:has(.rxm-pc)') as HTMLElement
     for (const [row, offset] of pc13) {
       expect(Math.abs(offset - pcOffset(rxmRow)), `row ${row}'s pc column`).toBeLessThanOrEqual(1)
@@ -112,12 +112,12 @@ describe('the CLIF view in the app', () => {
 
       const frames = [...clif().querySelectorAll<HTMLElement>('.rxm-frame')]
       expect(frames).toHaveLength(4)
-      expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:12 fact.0')
+      expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:14 fact.0')
       expect(clif().querySelectorAll('.rxm-cell-line')).toHaveLength(0)
 
-      // THE FRAME'S `next`: `fact.0`'s instruction 27, row 152, lowered from pc 11.
+      // THE FRAME'S `next`: `fact.0`'s instruction 27, row 160, lowered from pc 11.
       const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-      expect(next?.getAttribute('aria-rowindex')).toBe('153')
+      expect(next?.getAttribute('aria-rowindex')).toBe('161')
       expect(pcOf(next)).toBe('pc11')
       expect(textOf(next).endsWith('v27 = isub.i64 v24, v26')).toBe(true)
 

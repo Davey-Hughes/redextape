@@ -131,7 +131,7 @@ describe('the CLIF view with a listing', () => {
     expect(notice(host)).toBeNull()
     const first = host.querySelector<HTMLElement>('.clif-row[aria-rowindex="1"] .clif-cell')
     // COMPACT, THE DEFAULT: the gutter's 6 columns, the pc column and the space after it, before the line.
-    expect(first?.textContent).toBe(`${' '.repeat(6)}function u0:11(i64) -> i64 system_v {`)
+    expect(first?.textContent).toBe(`${' '.repeat(6)}function u0:13(i64) -> i64 system_v {`)
   })
 })
 
@@ -176,9 +176,9 @@ describe('the CLIF listing’s colours', () => {
     }
     const drawn = (t: HTMLElement) => getComputedStyle(t)
 
-    const fn = await cellOf('function u0:11(i64) -> i64 system_v {')
-    expect(drawn(token(fn, 'sym', 'u0:11')).color).toBe(colour('--tok-ident'))
-    expect(drawn(token(fn, 'sym', 'u0:11')).fontWeight).toBe('600')
+    const fn = await cellOf('function u0:13(i64) -> i64 system_v {')
+    expect(drawn(token(fn, 'sym', 'u0:13')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(fn, 'sym', 'u0:13')).fontWeight).toBe('600')
     expect(drawn(token(fn, 'punct', '->')).color).toBe(colour('--tok-punct'))
     expect(drawn(fn).color, "the label's plain words dim").toBe(colour('--fg-dim'))
     expect(drawn(fn.querySelector('.clif-line') as HTMLElement).color, 'its line dim too').toBe(colour('--fg-dim'))
@@ -203,9 +203,9 @@ describe('the CLIF listing’s colours', () => {
     expect(drawn(token(iconst, 'imm', '4')).color).toBe(colour('--tok-nat'))
     expect(drawn(token(iconst, 'reg', 'v4')).color).toBe(colour('--tok-operator'))
 
-    const call = await cellOf('v8 = call fn12(v0, v7)  ; v7 = 4')
-    expect(drawn(token(call, 'sym', 'fn12')).color).toBe(colour('--tok-ident'))
-    expect(drawn(token(call, 'sym', 'fn12')).fontWeight).toBe('600')
+    const call = await cellOf('v8 = call fn14(v0, v7)  ; v7 = 4')
+    expect(drawn(token(call, 'sym', 'fn14')).color).toBe(colour('--tok-ident'))
+    expect(drawn(token(call, 'sym', 'fn14')).fontWeight).toBe('600')
     expect(drawn(token(call, 'punct', '(')).color).toBe(colour('--tok-punct'))
     expect(drawn(token(call, 'comment', '; v7 = 4')).color).toBe(colour('--fg-dim'))
     const tokens = [...call.querySelectorAll('[class^="listing-tok-"]')].map((t) => t.textContent)
@@ -213,7 +213,7 @@ describe('the CLIF listing’s colours', () => {
       'v8',
       '=',
       'call',
-      'fn12',
+      'fn14',
       '(',
       'v0',
       ',',

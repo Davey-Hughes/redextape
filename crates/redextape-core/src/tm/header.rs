@@ -576,9 +576,9 @@ impl HeaderParts {
             // ceiling is the auto-fit search's OWN: `run_tm_fitted` doubles from `MIN_FIELD_WIDTH` and
             // clamps at `MAX_FIELD_WIDTH`, so a file naming a wider field describes a bank this build
             // could not have produced and whose recipe it cannot evaluate.
-            // (NOT, despite the sibling arm below, a ceiling `lower_and_size` enforces — that function
-            // checks `MAX_SLOTS`, `frame_bank_unrepresentable` and `mul_count_unrepresentable`, and
-            // nothing about field width.) With `slots`, this bounds `init_reg`'s
+            // (NOT, despite the sibling arm below, a ceiling `lower_and_size` enforces — that function checks
+            // `MAX_SLOTS`, `frame_bank_unrepresentable`, `mul_count_unrepresentable` and `div_count_unrepresentable`,
+            // and nothing about field width.) With `slots`, this bounds `init_reg`'s
             // `slots * (width + 1)` allocation. A TOTALITY guard on untrusted input, not a language limit.
             "width" => Some(match (self.width, val.parse::<usize>()) {
                 (Some(_), _) => Err("duplicate `width` directive".into()),

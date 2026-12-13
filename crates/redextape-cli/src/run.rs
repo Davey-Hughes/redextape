@@ -699,21 +699,38 @@ fn run_tm_backend(
             )?;
             Ok(Outcome::ToolFailed)
         }
-        // Design §9.1. The ceiling is `MAX_MACHINE_STATES`.
+        // Design §9.1.
         redextape_core::tm::TmRun::TooLarge => {
-            writeln!(
-                err,
-                "error: this program lowers to more than {} TM states\n  \
-                 the ceiling is `MAX_MACHINE_STATES`; a balanced expression tree reaches it from \
-                 about 6 KB of source\n  try `--backend reference`, or a smaller program",
-                redextape_core::tm::MAX_MACHINE_STATES
-            )?;
+            writeln!(err, "error: {}\n  try `--backend reference`, or a smaller program", tm_too_large(&core))?;
             Ok(Outcome::ToolFailed)
         }
         redextape_core::tm::TmRun::LowerError(e) => {
             writeln!(err, "error: this program has no TM lowering: {e}")?;
             Ok(Outcome::ToolFailed)
         }
+    }
+}
+
+/// What `run --backend tm` and `emit --lang tm` say of `TmRun::TooLarge`, after `error: `. The variant does
+/// not say which bound refused the program, so this asks `refused_before_building`: a program one of the
+/// four pre-checked bounds refused never reached the state ceiling, so it gets the sentence that names
+/// those four and not the ceiling, whose figure would be false for it. Every other `TooLarge` these
+/// commands meet is the ceiling's (`main` refuses a pinned width out of range before either runs), and
+/// keeps its sentence.
+pub(crate) fn tm_too_large(core: &redextape_core::core::Core) -> String {
+    if redextape_core::tm::refused_before_building(core) {
+        format!(
+            "the TM backend refuses this program: its register file, call-frame bank, `*` count (over {}) \
+             or `/` and `%` count (over {}) is too large",
+            redextape_core::tm::lower_tm::MAX_MUL_INSTRS,
+            redextape_core::tm::lower_tm::MAX_DIV_INSTRS
+        )
+    } else {
+        format!(
+            "this program lowers to more than {} TM states\n  the ceiling is `MAX_MACHINE_STATES`; a balanced \
+             expression tree reaches it from about 6 KB of source",
+            redextape_core::tm::MAX_MACHINE_STATES
+        )
     }
 }
 
@@ -806,6 +823,58 @@ mod tests {
         assert_eq!(out, "");
         assert_ne!(err, "");
         assert!(matches!(outcome, Outcome::ProgramFailed));
+    }
+
+    /// A zero divisor faults as `head(nil)` does, and the reference's message names which operator.
+    #[test]
+    fn a_zero_divisor_is_the_programs_fault_and_names_it() {
+        for (case, src, text) in [("div-zero", "7 / 0", "division by zero"), ("mod-zero", "7 % 0", "remainder by zero")]
+        {
+            let (out, err, outcome) = run_case(case, "p.rxt", src, None);
+            assert_eq!(out, "", "{src}");
+            assert!(err.contains(text), "{src}: the message names the fault, got: {err}");
+            assert!(matches!(outcome, Outcome::ProgramFailed), "{src}");
+        }
+    }
+
+    /// One division more than the TM lowers, each kept by its own `let`. The reference answers 50.
+    fn too_many_divisions() -> String {
+        let n = redextape_core::tm::lower_tm::MAX_DIV_INSTRS;
+        let lets: Vec<String> = (0..=n).map(|i| format!("let x{i} = a / {};", i + 2)).collect();
+        format!("let a = 100; {} x0", lets.join(" "))
+    }
+
+    /// Any other `TooLarge` is the state ceiling's and keeps the ceiling's sentence. A program the front end
+    /// accepts takes a machine of about a million states to reach the ceiling end to end, so this asks for
+    /// the sentence for a program the pre-checked bounds admit.
+    #[test]
+    fn a_program_the_pre_checked_bounds_admit_is_blamed_on_the_state_ceiling() {
+        let (core, _) = analyzed("1 + 2", "p.rxt", &mut Vec::new(), false).unwrap().unwrap();
+        assert_eq!(
+            tm_too_large(&core),
+            "this program lowers to more than 1000000 TM states\n  \
+             the ceiling is `MAX_MACHINE_STATES`; a balanced expression tree reaches it from about 6 KB of source"
+        );
+    }
+
+    /// Too many `/` and `%` is the tool's refusal, at exit 2, and its message names that count among the
+    /// bounds the TM checks before building anything, not the state ceiling, which this program never
+    /// reached.
+    #[test]
+    fn too_many_divisions_are_refused_by_their_count_not_the_state_ceiling() {
+        let src = too_many_divisions();
+        let (out, err, outcome) = run_case("too-many-divs", "p.rxt", &src, Some(Backend::Tm));
+        assert_eq!(out, "");
+        assert_eq!(
+            err,
+            "error: the TM backend refuses this program: its register file, call-frame bank, `*` count (over 32) \
+             or `/` and `%` count (over 20) is too large\n  \
+             try `--backend reference`, or a smaller program\n"
+        );
+        assert!(matches!(outcome, Outcome::ToolFailed));
+        let (out, _, outcome) = run_case("too-many-divs-reference", "p.rxt", &src, None);
+        assert_eq!(out, "50\n", "the program is fine");
+        assert!(matches!(outcome, Outcome::Ran));
     }
 
     /// `format_value_capped` renders a closure as `<fn>`, which is a RESULT rather than a failure: the
@@ -1221,6 +1290,18 @@ mod tests {
         assert_eq!(out, "", "a faulted run prints no value");
         assert!(err.contains("faulted: head of empty list"), "the message names the fault, got: {err}");
         assert!(matches!(outcome, Outcome::ProgramFailed), "a faulted run is the program's fault");
+    }
+
+    /// A zero divisor in a `.rxm` file faults as `head` of nil does: exit 1, naming its text.
+    #[test]
+    fn a_zero_divisor_in_an_rxm_artifact_is_the_programs_fault_and_names_it() {
+        for (mnemonic, text) in [("div", "division by zero"), ("mod", "remainder by zero")] {
+            let src = format!("result Nat\n\n    li\tr0, #7\n    li\tr1, #0\n    {mnemonic}\trr, r0, r1\n    halt\n");
+            let (out, err, outcome) = run_case(&format!("rxm-{mnemonic}-zero"), "p.rxm", &src, None);
+            assert_eq!(out, "", "{mnemonic}: a faulted run prints no value");
+            assert!(err.contains(&format!("faulted: {text}")), "{mnemonic}: the message names the fault, got: {err}");
+            assert!(matches!(outcome, Outcome::ProgramFailed), "{mnemonic}: a faulted run is the program's fault");
+        }
     }
 
     #[test]

@@ -253,10 +253,10 @@ struct TmHalf {
 
 fn tm_half(rxm: &Lowered, enc: &dyn Encoding) -> TmHalf {
     let Lowered { program: prog, origins, synthetic } = rxm;
-    // `None` is any of `lower_tm_mapped`'s four layout refusals (`MAX_SLOTS`, `MAX_FRAME_LOC`,
-    // `MAX_MUL_INSTRS`, `MAX_MACHINE_STATES`; see its doc). NONE of the four is re-derived here:
-    // `rxm_half` handles a different error entirely, `LowerError`'s `Unsupported`/`TooDeep` from
-    // `tm::lower_program_mapped`. All four layout refusals arrive here, at this single `else`,
+    // `None` is any of `lower_tm_mapped`'s five layout refusals (`MAX_SLOTS`, `MAX_FRAME_LOC`, the
+    // `Mul` and `Div`/`Mod` counts, `MAX_MACHINE_STATES`; see its doc). NONE is re-derived here: `rxm_half`
+    // handles another error, `LowerError`'s `Unsupported`/`TooDeep` from `tm::lower_program_mapped`.
+    // All five layout refusals arrive here, at this single `else`,
     // deferred whole to `lower_tm_mapped`'s own `Option` — there is nothing here that could drift from
     // what it checks. It gives back empty TM maps, as `build` does when `rxm_half` refuses: a refused
     // program built no machine, so there is no state to own anything. The rxm half is unaffected — the

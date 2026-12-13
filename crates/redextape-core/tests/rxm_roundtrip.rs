@@ -352,7 +352,7 @@ fn every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked() {
 // ---------------------------------------------------------------------------
 
 /// Every program the web app runs reads back from serde's JSON as the program written, and so does
-/// `all_ops`, which holds each of the nine operators: no corpus program is shown to reach them all, and
+/// `all_ops`, which holds each of the eleven operators: no corpus program is shown to reach them all, and
 /// each is a name serde writes.
 #[cfg(feature = "serde")]
 #[test]
@@ -360,7 +360,19 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
     use redextape_core::core::BinOp;
     use redextape_core::tm::Reg;
 
-    let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge];
+    let ops = [
+        BinOp::Add,
+        BinOp::Sub,
+        BinOp::Mul,
+        BinOp::Eq,
+        BinOp::Ne,
+        BinOp::Lt,
+        BinOp::Le,
+        BinOp::Gt,
+        BinOp::Ge,
+        BinOp::Div,
+        BinOp::Mod,
+    ];
     // No wildcard arm: an operator added to `BinOp` fails to compile here until this match lists it, which is
     // the prompt to add it to `ops` too. The compiler holds the match, not `ops`.
     for op in ops {
@@ -373,7 +385,9 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
             | BinOp::Lt
             | BinOp::Le
             | BinOp::Gt
-            | BinOp::Ge => {}
+            | BinOp::Ge
+            | BinOp::Div
+            | BinOp::Mod => {}
         }
     }
     let all_ops = Program {

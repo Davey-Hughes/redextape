@@ -26,6 +26,7 @@
   "ret" "halt"
   "nil" "cons" "head" "tail" "isempty"
   "box" "box_get" "box_set"
+  "div" "mod"
 ] @function
 
 (register) @variable.builtin

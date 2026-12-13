@@ -53,7 +53,7 @@ use redextape_core::tm::{Program, Reg, reg_label};
 
 use crate::OptLevel;
 use crate::analysis::Subroutine;
-use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, lower_subroutine};
+use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, div_mod_fault, lower_subroutine};
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::param_count;
 
@@ -289,9 +289,9 @@ fn emit_cmp(b: &mut FunctionBuilder, cc: IntCC, x: Value, y: Value) -> Value {
 /// saturating monus `x - min(x, y)`; comparisons are UNSIGNED. Cranelift has no scalar `*_sat`
 /// (those are SIMD lane ops that don't lower for i64), so we detect overflow and clamp: `uadd_overflow`/
 /// `umul_overflow` return `(result, overflow_flag)`, and `select(of, MAX, result)` picks `u64::MAX`
-/// (`iconst(I64, -1)`) when the flag is set.
-fn emit_bin(b: &mut FunctionBuilder, op: BinOp, x: Value, y: Value) -> Value {
-    match op {
+/// (`iconst(I64, -1)`) when the flag is set. `Div` and `Mod` are runtime calls, never `bin`s.
+fn emit_bin(b: &mut FunctionBuilder, op: BinOp, x: Value, y: Value) -> Result<Value, LowerFault> {
+    Ok(match op {
         BinOp::Add => {
             let (r, of) = b.ins().uadd_overflow(x, y);
             let max = b.ins().iconst(types::I64, -1); // u64::MAX
@@ -312,7 +312,8 @@ fn emit_bin(b: &mut FunctionBuilder, op: BinOp, x: Value, y: Value) -> Value {
         BinOp::Le => emit_cmp(b, IntCC::UnsignedLessThanOrEqual, x, y),
         BinOp::Gt => emit_cmp(b, IntCC::UnsignedGreaterThan, x, y),
         BinOp::Ge => emit_cmp(b, IntCC::UnsignedGreaterThanOrEqual, x, y),
-    }
+        BinOp::Div | BinOp::Mod => return Err(div_mod_fault(op)),
+    })
 }
 
 /// Call a `(rt) -> u64` guard (`rt_tick`/`rt_enter`/`rt_faulted`); `brif` to `exit` on a nonzero
@@ -445,7 +446,7 @@ impl LowerSink for ClifSink<'_> {
     }
 
     fn bin(&mut self, op: BinOp, x: Value, y: Value) -> Result<Value, CodegenError> {
-        Ok(emit_bin(&mut self.b, op, x, y))
+        Ok(emit_bin(&mut self.b, op, x, y)?)
     }
 
     fn call_rt(&mut self, f: RtFn, words: &[Value]) -> Result<Value, CodegenError> {

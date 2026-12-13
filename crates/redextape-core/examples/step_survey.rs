@@ -1460,6 +1460,8 @@ fn canonical_kind(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> &'stat
         Core::BinOp(_, BinOp::Le, ..) => "BinOp(Le)",
         Core::BinOp(_, BinOp::Gt, ..) => "BinOp(Gt)",
         Core::BinOp(_, BinOp::Ge, ..) => "BinOp(Ge)",
+        Core::BinOp(_, BinOp::Div, ..) => "BinOp(Div)",
+        Core::BinOp(_, BinOp::Mod, ..) => "BinOp(Mod)",
         Core::If(..) => "If",
         Core::Lambda(..) => "Lambda",
         Core::Apply(id, ..) => classes.get(id).copied().unwrap_or(ApplyClass::Indirect).label(),

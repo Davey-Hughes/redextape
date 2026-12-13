@@ -156,7 +156,7 @@ fn the_frame_memory_cap_stops_a_call_before_it_pushes() {
         stopped.run(u64::MAX);
         assert_eq!(stopped.status(), Some(&ClifEnd::Capped(RxmCap::Mem)), "{name}");
         assert_eq!(stopped.state(WINDOW).depth, 5, "{name}");
-        assert_eq!(callee_index(&funcs, stopped.at()), 12, "{name}: the call of fact, u0:12");
+        assert_eq!(callee_index(&funcs, stopped.at()), 14, "{name}: the call of fact, u0:14");
         assert!(!stopped.step(), "{name}: a step at the pause");
     }
 }

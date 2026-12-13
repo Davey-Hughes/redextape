@@ -90,27 +90,27 @@ pub enum TmRun {
     /// `MAX_FIELD_WIDTH`, and must not suggest a remedy that only holds for the searching case, such
     /// as recommending a different encoding for a program a wider field would have accepted.
     Overflow,
-    /// `lower_tm` REFUSED to build a machine for this program at all. FOUR conditions produce it: an
-    /// absurd register file (`lower_tm::MAX_SLOTS`), an absurd `Loc` bank in a call-containing program
-    /// (`lower_tm::MAX_FRAME_LOC`), too many `Mul` instructions (`lower_tm::MAX_MUL_INSTRS`, each
-    /// O(width²) states under `Binary`), or a machine that exceeds `build::MAX_MACHINE_STATES`.
+    /// `lower_tm` REFUSED to build a machine for this program at all. FIVE conditions produce it: an absurd
+    /// register file (`lower_tm::MAX_SLOTS`), an absurd `Loc` bank in a call-containing program
+    /// (`lower_tm::MAX_FRAME_LOC`), too many `Mul`s (`MAX_MUL_INSTRS`, each O(width²) states under `Binary`)
+    /// or `Div`s and `Mod`s (`MAX_DIV_INSTRS`), or a machine that exceeds `build::MAX_MACHINE_STATES`.
     ///
-    /// THE FOURTH IS NOT LIKE THE OTHER THREE. Those bound a quantity readable off the `Program`, so
+    /// THE FIFTH IS NOT LIKE THE OTHER FOUR. Those bound a quantity readable off the `Program`, so
     /// `sized` pre-checks them before lowering. The state count is only known once the
     /// gadgets have been laid out, so it is reported BY the lowering — see `lower_tm_guarded`.
     ///
     /// `MAX_SLOTS` in particular would also make `init_reg` allocate an oversized bank were lowering to
-    /// proceed; `MAX_FRAME_LOC` and `MAX_MUL_INSTRS` would instead make `lower_tm` itself build an
-    /// oversized machine (the `O(n_loc²)` frame gadgets, the `O(width²)` `Mul` gadgets) — which is
-    /// exactly what the fourth condition, `MAX_MACHINE_STATES`, catches after the fact rather than
-    /// before. So lowering never proceeds for any of the four: the program never ran a single step.
+    /// proceed; `MAX_FRAME_LOC`, `MAX_MUL_INSTRS` and `MAX_DIV_INSTRS` would make `lower_tm` build an
+    /// oversized machine (the `O(n_loc²)` frame gadgets, the `O(width²)` `Mul`, `Div` and `Mod` gadgets),
+    /// which `MAX_MACHINE_STATES` catches after the fact rather than before. Lowering never proceeds for
+    /// any of the five: the program never ran a step.
     ///
     /// Distinct from `HitCap`, which reports a run that started and then hit a resource cap mid-flight
     /// — a program refused here never started. Distinct from `Overflow` too: the shared `search_width`
     /// both entry points drive widens the bank and tries again on `Overflow`, and never on this. A
     /// refusal returns straight out of the search, reporting no width — nothing was fitted.
     ///
-    /// Not necessarily at the first width. The three pre-checked conditions are properties of the
+    /// Not necessarily at the first width. The four pre-checked conditions are properties of the
     /// `Program` alone, so they refuse before the width search begins and would re-refuse identically
     /// at every width. `MAX_MACHINE_STATES` is not such a property: a gadget's state count scales with
     /// the field width (`lower_tm::MAX_MUL_INSTRS`'s doc records `Mul` as O(width²) under `Binary`), so
@@ -188,7 +188,7 @@ pub fn lower_program(core: &Core) -> Result<Program, LowerError> {
 
 /// One attempt at `enc`'s own width: lower, lay out the bank, simulate, and classify the halt.
 ///
-/// `None` IF THE LAYOUT WAS REFUSED. Three of the four refusals are pre-checked by `sized` and so
+/// `None` IF THE LAYOUT WAS REFUSED. Four of the five refusals are pre-checked by `sized` and so
 /// never reach here; `MAX_MACHINE_STATES` cannot be pre-checked — it is only known once the
 /// gadgets have been built — so this is where it surfaces.
 ///
@@ -217,19 +217,19 @@ fn attempt(
     Some((run, machine, init, steps))
 }
 
-/// Pre-check the THREE of `lower_tm`'s FOUR layout refusals that can be settled before lowering —
+/// Pre-check the FOUR of `lower_tm`'s FIVE layout refusals that can be settled before lowering —
 /// `MAX_SLOTS` (an absurd register file), `frame_bank_unrepresentable` (an absurd `Loc` bank in a
-/// call-containing program), and `mul_count_unrepresentable` (too many `Mul` instructions, each
-/// O(width²) states under `Binary`) — and give back the `SlotMap` whose slot count the run lays its
-/// bank out from. The fourth is `MAX_MACHINE_STATES` — see the third paragraph.
+/// call-containing program), `mul_count_unrepresentable` (too many `Mul`s, each O(width²) states under
+/// `Binary`) and `div_count_unrepresentable` (too many `Div`s and `Mod`s) — and give back the `SlotMap`
+/// whose slot count the run lays its bank out from. The fifth is `MAX_MACHINE_STATES` — see below.
 ///
 /// The single place every `run_tm_*` entry point PRE-CHECKS representability, so they cannot drift from
 /// each other or from the guards they mirror — the same reason `frame_bank_unrepresentable` is a shared
 /// predicate rather than re-derived at each call site.
 ///
-/// THREE OF THE FOUR REFUSALS, NOT ALL FOUR. `MAX_MACHINE_STATES` cannot be pre-checked: it bounds
+/// FOUR OF THE FIVE REFUSALS, NOT ALL FIVE. `MAX_MACHINE_STATES` cannot be pre-checked: it bounds
 /// the machine, and the machine does not exist until the gadgets are built. `attempt` reports it via
-/// `lower_tm_guarded`'s `None`. The three here are an early exit: `lower_tm_all` refuses them itself,
+/// `lower_tm_guarded`'s `None`. The four here are an early exit: `lower_tm_all` refuses them itself,
 /// before `attempt` (above) calls `init_reg`, so without them the first attempt answers the same
 /// `TooLarge`, after `lower_tm_all`'s setup and, for the frame bank, its `pc{i}` states.
 ///
@@ -241,6 +241,7 @@ fn sized(prog: &Program) -> Result<lower_tm::SlotMap, TmRun> {
     if sm.n_slots() > crate::tm::lower_tm::MAX_SLOTS
         || lower_tm::frame_bank_unrepresentable(prog, &sm)
         || lower_tm::mul_count_unrepresentable(prog)
+        || lower_tm::div_count_unrepresentable(prog)
     {
         return Err(TmRun::TooLarge);
     }
@@ -317,7 +318,7 @@ pub fn run_tm_fitted(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> (TmRun, O
     // Matched rather than flattened through `map_or` so the state-ceiling refusal (`None` —
     // `MAX_MACHINE_STATES`, only knowable once a width's gadgets are built) can be told apart from
     // every other outcome and report `None` for "the width that was fitted" too, the same as
-    // `lower_and_size`'s pre-checked refusal above returns for the other three conditions. `Some(width)`
+    // `lower_and_size`'s pre-checked refusal above returns for the other four conditions. `Some(width)`
     // there would claim a width was fitted when nothing was: `TmRun::TooLarge` means the program never
     // ran a single step, at ANY width, so no width is more "the" answer than another — reporting the
     // search's current width would just be exposing where it happened to be standing when the refusal
@@ -393,10 +394,10 @@ fn describe_at(
 /// `TmRun` outcomes that just never reached a configuration to describe: `Err(TmRun::LowerError(_))`
 /// if `core` could not be lowered to rxm (see `lower_program_mapped`'s doc — an unsupported higher-order
 /// construct or a too-deep program), and `Err(TmRun::TooLarge)` if `lower_tm` refused to build a
-/// machine at all (`MAX_SLOTS`/`MAX_FRAME_LOC`/`MAX_MUL_INSTRS`/`MAX_MACHINE_STATES` — see
-/// `TmRun::TooLarge`'s doc). Neither is recoverable by retrying: the caller's only recourse is
-/// rewriting `core`. `TmRun::Overflow` and `TmRun::HitCap`, by contrast, are NOT errors here — they
-/// are `Ok(DescribedRun)` results, because a run that started (even one that overflowed or hit a cap)
+/// machine at all (`MAX_SLOTS`/`MAX_FRAME_LOC`/`MAX_MUL_INSTRS`/`MAX_DIV_INSTRS`/`MAX_MACHINE_STATES`;
+/// see `TmRun::TooLarge`'s doc). Neither is recoverable by retrying: the only recourse is rewriting
+/// `core`. `TmRun::Overflow` and `TmRun::HitCap`, by contrast, are NOT errors here — they are
+/// `Ok(DescribedRun)` results, because a run that started (even one that overflowed or hit a cap)
 /// still has a configuration to describe.
 pub fn run_tm_described(core: &Core, kind: EncodingKind, result: Ty, caps: TmCaps) -> Result<DescribedRun, TmRun> {
     run_tm_described_program(&lower_program(core).map_err(TmRun::LowerError)?, kind, result, caps)
@@ -503,6 +504,18 @@ pub fn run_tm_at(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
         Err(e) => return e,
     };
     attempt(&prog, enc, sm.n_slots(), caps).map_or(TmRun::TooLarge, |a| a.0)
+}
+
+/// Whether `core` is refused before any machine is built: by one of the four bounds `sized` checks (the
+/// register file, the `Loc` bank of a program with calls, the `Mul` count, the `Div` and `Mod` count).
+/// `false` for a program those bounds admit, which the state ceiling can still refuse once its gadgets are
+/// built, and for one with no rxm lowering.
+///
+/// `TmRun::TooLarge` does not carry which bound refused, and a caller explaining the refusal needs it: the
+/// state ceiling's figure is false for a program a count refused before any state was built.
+#[must_use]
+pub fn refused_before_building(core: &Core) -> bool {
+    matches!(lower_and_size(core), Err(TmRun::TooLarge))
 }
 
 #[cfg(test)]
@@ -625,6 +638,47 @@ mod run_tm_tests {
         let (fitted, width) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
         assert!(matches!(fitted, TmRun::TooLarge), "got {fitted:?}");
         assert_eq!(width, None, "a refused program was never fitted to any width");
+    }
+
+    /// `2 / 2 % 2 / …`, one more division than `lower_tm::MAX_DIV_INSTRS`, alternating `Div` and `Mod`
+    /// so the bound is seen to count both. Built as `Core` directly, as the reference's own division
+    /// tests are, so nothing here leans on the front end.
+    fn too_many_divs() -> Core {
+        use crate::core::BinOp;
+        let n = crate::tm::lower_tm::MAX_DIV_INSTRS + 1;
+        (0..n).fold(Core::Nat(0, 2), |acc, i| {
+            let op = if i % 2 == 0 { BinOp::Div } else { BinOp::Mod };
+            Core::BinOp(2 * i + 1, op, Box::new(acc), Box::new(Core::Nat(2 * i + 2, 2)))
+        })
+    }
+
+    /// More divisions than `lower_tm::MAX_DIV_INSTRS` are `TooLarge` through every entry point, as too
+    /// many `Mul`s are: never `Ran`, and never retried as `Overflow`.
+    #[test]
+    fn too_many_divs_is_reported_as_too_large_not_ran_or_overflow() {
+        let core = too_many_divs();
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::TooLarge));
+        assert!(matches!(run_tm_at(&core, &Unary::default(), TM_DEFAULT_CAPS), TmRun::TooLarge));
+        let (fitted, width) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+        assert!(matches!(fitted, TmRun::TooLarge), "got {fitted:?}");
+        assert_eq!(width, None, "a refused program was never fitted to any width");
+    }
+
+    /// `refused_before_building` answers for the four pre-checked bounds, and not for a program they admit.
+    #[test]
+    fn refused_before_building_is_the_pre_checked_refusals() {
+        assert!(refused_before_building(&too_many_divs()));
+        assert!(refused_before_building(&core_of(&too_many_muls())));
+        assert!(refused_before_building(&core_of(&a_frame_bank_too_wide())));
+        assert!(!refused_before_building(&core_of("1 + 2")));
+    }
+
+    /// `sized` mirrors `div_count_unrepresentable` too, so the refusal above comes before `lower_tm_all`
+    /// builds anything, not from `lower_tm_all`'s own guard.
+    #[test]
+    fn sized_refuses_too_many_divs_before_a_machine_is_built() {
+        let prog = lower_program(&too_many_divs()).expect("lowers to rxm");
+        assert!(matches!(sized(&prog), Err(TmRun::TooLarge)), "`sized` lets the Div and Mod count through");
     }
 
     /// A call-containing program whose `Loc` bank is too wide to lay out (`MAX_FRAME_LOC`) is reported as

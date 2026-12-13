@@ -302,7 +302,7 @@ describe('rxmTokens', () => {
       { kind: 'plain', text: ' ' },
       { kind: 'reg', text: 'r2' },
     ])
-    for (const m of ['sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons']) {
+    for (const m of ['sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt', 'cmpge', 'cons', 'div', 'mod']) {
       expect(expectLossless(m, 'r0, a0, rr')).toEqual([
         { kind: 'reg', text: 'r0' },
         { kind: 'punct', text: ',' },

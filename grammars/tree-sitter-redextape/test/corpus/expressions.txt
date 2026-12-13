@@ -200,3 +200,21 @@ bang binds looser than a call and a method call
       (method_call
         (identifier)
         (identifier)))))
+
+================================================================================
+division and remainder bind as multiplication, and `//` stays a comment
+================================================================================
+
+1 + 7 / 2 % 3 // c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (number)
+    (binary_expression
+      (binary_expression
+        (number)
+        (number))
+      (number)))
+  (comment))

@@ -71,9 +71,9 @@ pub struct Attribution {
 impl Attribution {
     /// What to report for a program `lower_tm_mapped` refuses to lay out — `MAX_SLOTS` (an absurd
     /// register file), `MAX_FRAME_LOC` (an absurd `Loc` bank in a call-containing program),
-    /// `MAX_MUL_INSTRS` (too many `Mul` instructions, each O(width²) states under `Binary`), or
-    /// `MAX_MACHINE_STATES` (the built machine itself exceeds the state ceiling). Every one hands back
-    /// a degenerate machine that halts before doing anything, so nothing ran and nothing is
+    /// `MAX_MUL_INSTRS` and `MAX_DIV_INSTRS` (too many `Mul`s, or `Div`s and `Mod`s, each O(width²) states
+    /// under `Binary`), or `MAX_MACHINE_STATES` (the built machine itself exceeds the state ceiling).
+    /// Every one hands back a degenerate machine that halts before doing anything, so nothing ran and nothing is
     /// attributed — and `capped` says the histogram does not describe a complete execution.
     ///
     /// The alternative is to simulate the degenerate machine and report `{ histogram: {}, total: 0,
@@ -145,19 +145,19 @@ struct Mapped {
 /// REG tape. Mirroring it is the point — an attribution of a differently lowered machine would describe
 /// a program nobody executes.
 ///
-/// `Ok(None)` is a program `lower_tm_mapped` refuses to lay out — any of its four conditions
-/// (`MAX_SLOTS`, `MAX_FRAME_LOC`, `MAX_MUL_INSTRS`, `MAX_MACHINE_STATES`; see its doc), reported by its
+/// `Ok(None)` is a program `lower_tm_mapped` refuses to lay out — any of its five conditions (`MAX_SLOTS`,
+/// `MAX_FRAME_LOC`, `MAX_MUL_INSTRS`, `MAX_DIV_INSTRS`, `MAX_MACHINE_STATES`; see its doc), reported by its
 /// own `Option` rather than re-checked here: the machine halts before doing anything, so there is no
 /// run to attribute.
 fn lower_mapped(core: &Core, enc: &dyn Encoding) -> Result<Option<Mapped>, LowerError> {
     let Lowered { program: prog, origins, synthetic } = lower_program_mapped(core)?;
-    // `lower_tm_mapped` reports EVERY layout refusal through this `Option` — all four conditions
-    // (`MAX_SLOTS`, `frame_bank_unrepresentable`, `mul_count_unrepresentable`, and the state ceiling
-    // `MAX_MACHINE_STATES`). Re-deriving the first three here by hand would leave the FOURTH
-    // unmirrored: a program over the state ceiling would pass all three checks, simulate the degenerate
+    // `lower_tm_mapped` reports EVERY layout refusal through this `Option` — all five conditions
+    // (`MAX_SLOTS`, the frame bank, the `Mul` count, the `Div`/`Mod` count, and the state ceiling
+    // `MAX_MACHINE_STATES`). Re-deriving the first four here by hand would leave the FIFTH
+    // unmirrored: a program over the state ceiling would pass all four checks, simulate the degenerate
     // halt-immediately machine, and report `{ histogram: {}, total: 0, capped: false }` —
     // `Attribution::unrepresentable`'s documented wrong answer. Deferring to `lower_tm_mapped`'s own
-    // `Option` instead of re-deriving a fourth predicate here means this cannot drift from the guard it
+    // `Option` instead of re-deriving a fifth predicate here means this cannot drift from the guard it
     // mirrors — there is nothing left to keep in sync.
     let Some((machine, state_origins)) = lower_tm_mapped(&prog, enc) else {
         return Ok(None);
@@ -221,7 +221,7 @@ fn parse_core(src: &str) -> Result<Core, LowerError> {
 /// desugared program — see `lower_program_mapped`'s doc for the exact sequence and `defunc_mapped`'s
 /// `# Errors` for what each variant means. A caller cannot recover an `Attribution` for a program that
 /// fails here; a program `lower_tm_mapped` refuses to lay out (over `MAX_SLOTS`/`MAX_FRAME_LOC`/
-/// `MAX_MUL_INSTRS`/`MAX_MACHINE_STATES`) is NOT an error — it returns `Ok` with
+/// `MAX_MUL_INSTRS`/`MAX_DIV_INSTRS`/`MAX_MACHINE_STATES`) is NOT an error — it returns `Ok` with
 /// `Attribution::unrepresentable()`.
 pub fn attribute(src: &str) -> Result<Attribution, LowerError> {
     attribute_at(src, &Unary::default())
@@ -545,7 +545,7 @@ mod tests {
         assert!(!a.capped);
     }
 
-    /// `lower_tm_mapped` has FOUR layout refusals, and all four hand back a degenerate machine that
+    /// `lower_tm_mapped` has FIVE layout refusals, and all five hand back a degenerate machine that
     /// halts before doing anything. This program exceeds `MAX_FRAME_LOC`; a `lower_mapped` that
     /// mirrored only `MAX_SLOTS` would attribute it as `{ histogram: {}, total: 0, capped: false }`: a
     /// program that never ran, reported as one that ran and cost nothing.
@@ -562,7 +562,7 @@ mod tests {
         assert!(a.capped, "a program that never ran must not be reported as one that ran for free");
     }
 
-    /// Another of `lower_tm_mapped`'s four layout refusals, `MAX_MUL_INSTRS`: a program with too many
+    /// Another of `lower_tm_mapped`'s five layout refusals, `MAX_MUL_INSTRS`: a program with too many
     /// `Mul` instructions must also attribute as "never ran", not as a zero-cost run. Same shape as the
     /// frame-bank case above, and the same wrong answer would result if this refusal reached `attribute`
     /// unlabelled.
@@ -577,10 +577,10 @@ mod tests {
         assert!(a.capped, "a program that never ran must not be reported as one that ran for free");
     }
 
-    /// The fourth layout refusal: `MAX_MACHINE_STATES`, the state ceiling. It is the one
-    /// `lower_mapped` would be unable to see if it re-derived only
-    /// `MAX_SLOTS`/`frame_bank_unrepresentable`/`mul_count_unrepresentable` by hand: a program over
-    /// the state ceiling would pass all three, simulate the degenerate halt-immediately machine, and
+    /// The fifth layout refusal: `MAX_MACHINE_STATES`, the state ceiling. It is the one
+    /// `lower_mapped` would be unable to see if it re-derived only `MAX_SLOTS`/`frame_bank_unrepresentable`/
+    /// `mul_count_unrepresentable`/`div_count_unrepresentable` by hand: a program over
+    /// the state ceiling would pass all four, simulate the degenerate halt-immediately machine, and
     /// report `{ histogram: {}, total: 0, capped: false }`, `Attribution::unrepresentable`'s
     /// documented wrong answer.
     ///
@@ -613,10 +613,10 @@ mod tests {
         let src = balanced_tree(2_048);
         let enc = Unary::default();
 
-        // PIN WHICH OF THE FOUR GUARDS FIRES. `attribute_at` alone only proves the refusal SHAPE; it
+        // PIN WHICH OF THE FIVE GUARDS FIRES. `attribute_at` alone only proves the refusal SHAPE; it
         // says nothing about which guard produced it, and `lower_tm_mapped`'s `None` looks the same
-        // from any of the four. Lower the same source independently (mirroring `lower_and_size`'s own
-        // sequence — first-order here, so no `defunc` retry is needed) and rule the other three out by
+        // from any of the five. Lower the same source independently (mirroring `lower_and_size`'s own
+        // sequence — first-order here, so no `defunc` retry is needed) and rule the other four out by
         // measurement, not by hardcoding the numbers this shape happens to lower to today: a future
         // lowering change should move `code.len()`/`n_slots`, not silently relocate this test onto a
         // guard it no longer exercises while staying green.
@@ -640,11 +640,18 @@ mod tests {
              this test exists to pin"
         );
         assert!(
+            !prog.code.iter().any(|i| {
+                matches!(i, crate::tm::rxm::Instr::Bin(crate::core::BinOp::Div | crate::core::BinOp::Mod, ..))
+            }),
+            "must contain no `Div` or `Mod`, or `div_count_unrepresentable` could fire instead of the \
+             guard this test exists to pin"
+        );
+        assert!(
             !prog.code.iter().any(|i| matches!(i, crate::tm::rxm::Instr::Call(_))),
             "must contain no `Call`, or `frame_bank_unrepresentable` could fire instead of the guard \
              this test exists to pin (that guard is dormant on any call-free program)"
         );
-        // With the other three guards ruled out above, a refusal here can only be the remaining one:
+        // With the other four guards ruled out above, a refusal here can only be the remaining one:
         // the in-loop `Builder::overflowed()` ceiling check.
         assert!(
             crate::tm::lower_tm_guarded(&prog, &enc).is_none(),

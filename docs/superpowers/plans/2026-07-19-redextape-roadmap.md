@@ -54288,3 +54288,188 @@ otherwise; logs are kept outside the tree.
 | 275; 2295; 2 | Chromium files; tests; expected failures | `timeout 2400 pnpm run test:browser`: its `Test Files` and `Tests` lines |
 | 29 | `wasm-pack test --headless --chrome crates/redextape-wasm` | `scripts/check-all.sh --browser-only`: its `test result` line |
 | 1.100.1; 0.9.152; 23.1.7; v26.15.0 | rustc, cargo-nextest, LLVM, Node | `rustc --version`; `cargo nextest --version`; `llvm-config --version`; `node --version` |
+
+#### `/` AND `%` ON `Nat`, TRUNCATING; A ZERO DIVISOR FAULTS AS `head(nil)` DOES, ON EVERY LEG (2026-12-13 UTC, branch `lang-div-mod` on `main` at `0e695de` (#277), rebased onto it from `55c841e` (#270); `0e695de..cf7ec26`, 18 commits by `git rev-list --count`, among them `df0a674`, which also wrote this entry's first version, and `f17e094`, its rewrite; plus this entry's two updates after `cf7ec26`)
+
+On 2026-12-11 the user ruled that `/` and `%` work on `Nat` and that `x / 0` and `x % 0` fault as `head(nil)` does. `/`
+truncates. The two new `BinOp`s reach every leg that runs a program: the reference, rxm, λ, both TM encodings, the
+native walk in `lower.rs` that the Cranelift, LLVM and `.ll` text generators share, the clif stepper, and the runtime
+bridge behind the asm view.
+
+##### WHAT A PERSON SEES
+
+- `17 / 5` answers 3 and `17 % 5` answers 2 under `redextape run` with `--backend reference`, `lambda` and `tm`.
+- `7 / 0` ends each backend as `head([])` does: the reference exits 1 with `error: division by zero`
+  (`remainder by zero` for `7 % 0`), λ with its reduction cap and the TM with its step cap. The native legs latch the
+  same two texts, from `checked_div` and `checked_mod` in `trace/rxm_cursor.rs`, which the rxm interpreter and native-rt
+  both divide through.
+- rxm has the mnemonics `div` and `mod`, 26 in `MNEMONICS`. The mini-language's `highlights.scm` marks `/` and `%` as
+  operators and rxm's marks `div` and `mod` with its other mnemonics, and the asm view glosses `rt_div` as "divide,
+  faulting on 0" and `rt_mod` as "remainder, faulting on 0".
+- Every subroutine's clif name moves up two, `u0:11` to `u0:13`, and every function's clif listing gains the two
+  imports' declaration rows: `sum_to`'s `$main` has 30 where it had 26.
+- `run --backend tm` and `emit --lang tm` refuse a program with more than 20 `/` and `%` together. Where they printed
+  "this program lowers to more than 1000000 TM states" for every refusal, which is false for a program a count refused,
+  they now print "the TM backend refuses this program: its register file, call-frame bank, `*` count (over 32) or `/`
+  and `%` count (over 20) is too large" when one of the four bounds checked before building refuses it, and keep the old
+  sentence for a program those bounds admit and the state ceiling refuses.
+
+##### WHAT THE BRANCH DOES
+
+1. **Two runtime imports.** `rt_div` and `rt_mod` join the end of `rt_imports!`, 13 imports in all.
+   `trace/rxm_cursor.rs` gains public `checked_div` and `checked_mod` and the `ZeroDivisor` fault, whose `Display` is
+   the fault text. The clif stepper and mc's runtime bridge answer both calls, and the asm view's `RT_GLOSS` names them.
+2. **The operator below the surface.** `BinOp::Div` and `BinOp::Mod` in Core. The reference faults with the two texts;
+   rxm reads and writes `div` and `mod`; the native walk sends both to a runtime call and then guards `Faulted`, as it
+   does after `rt_head`; λ has closed terms `div` and `modulo` that select `diverge()` on a zero divisor, as `head` does
+   on nil.
+3. **The TM gadgets.** Unary divides by repeated subtraction: the running remainder lives in `rd`, and `Div` counts the
+   quotient in a STACK field it pops before the exit. Binary runs MSB-first long division unrolled over the width,
+   O(width²) states as `Mul` is. Both test the divisor first and spin in a `.fault` state on zero, as `head` does on
+   nil. `MAX_DIV_INSTRS`, 20, bounds `Div` and `Mod` together, a fourth bound checked before any machine is built,
+   beside the register file, the call-frame bank and `MAX_MUL_INSTRS`. `Div` and `Mod` join the bank-safety sweep's
+   `BIN_OPS`.
+4. **The syntax.** `Slash` and `Percent` take `Star`'s binding power, 5, in `infix_op`, and the printer's `bp_of_op`
+   follows. The mini-language grammar takes `/` and `%` in `*`'s `prec.left(5, …)` rule, and rxm's grammar takes `div`
+   and `mod` with its three-register mnemonics. Both grammars' generated `src/`, their `.wasm` and `wasm-manifest.json`
+   are regenerated with tree-sitter 0.25.10 and committed.
+5. **The TM's refusal text.** `tm::refused_before_building`, new, says whether one of the four pre-checked bounds
+   refuses a program. The CLI's `tm_too_large`, which `run` and `emit` both call, picks its sentence by it: the
+   count sentence prints `MAX_MUL_INSTRS` and `MAX_DIV_INSTRS`, and the ceiling's prints `MAX_MACHINE_STATES`. The
+   function and both bounds are public for it (`MAX_MUL_INSTRS` was `pub(crate)`).
+6. **Tests.** `DIV_MOD_DEMOS` (`17 / 5`, `17 % 5`, `gcd(9, 6)` by `%`, and
+   `fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a`) and `DIV_MOD_FAULT_DEMOS` (`7 / 0`, `7 % 0`) run three-way in
+   `three_way_oracle.rs`, four-way and against the rxm interpreter in `native_oracle.rs`, and against LLVM in
+   `llvm_oracle.rs`; `div_mod_demos_stay_synced_with_every_copy` holds the copies equal. The last demo reads `a` after
+   the call, so a unary gadget that leaves a field on the STACK shifts the caller's frame and changes the sum. In the
+   clif stepper's `agreement.rs`, `a_nonzero_divisor_answers_the_quotient_and_the_remainder` pins `17 / 5` and `17 % 5`,
+   `a_zero_divisor_ends_at_its_call` pins that `7 / 0` and `7 % 0` fault at the call's pc with their texts and that an
+   `add` after the call adds no steps, and `nothing_after_a_faulting_call_is_stepped` pins that a run stops at a
+   faulting `head`, `tail`, `box_get`, `box_set`, `/` or `%`: the program with an `add` after it ends with the same
+   fault in the same number of steps, in both listings. Six browser and three node test files under `web/tests/` move
+   their pins to the new clif names and rows and the two new mnemonics.
+
+##### THE TM STATE COUNTS
+
+Built at `c946aef` by `lower_tm` under `Binary::default()`, whose fields are 64 bits (`MAX_FIELD_WIDTH`). Each program
+is two `li`, then the instructions, each reading the one before, then `halt`: `mul_chain` and `div_chain` from
+`lower_tm.rs`'s tests, the second alternating `Div` and `Mod`, and the same shape for the other rows.
+
+| Program | States |
+| --- | --- |
+| `mul_chain(32)`: 32 `Mul`s, `MAX_MUL_INSTRS` | 330,321 |
+| 20 `Div`s, `MAX_DIV_INSTRS` | 306,325 |
+| 20 `Mod`s | 230,205 |
+| `div_chain(20)`: 10 `Div`s and 10 `Mod`s | 267,625 |
+| 21 `Div`s, and `div_chain(21)` | 2 each: refused, the degenerate machine that halts at once |
+| 32 `Mul`s, then 20 `Div`s | 842,581 |
+
+`lower_tm_guarded` builds every program in the table but the two refused, so each of those machines is under
+`MAX_MACHINE_STATES`, 1,000,000.
+
+##### DECISIONS
+
+- **The fault texts are "division by zero" and "remainder by zero",** worded like "head of empty list".
+- **Every native leg divides by a runtime call, asm included** (ruled for this branch). The runtime latches the zero
+  divisor's text as `rt_head` latches nil's, and none of the 219 `.clif`, `.ll` and `.opt.ll` snapshots holds `udiv`,
+  `sdiv`, `urem` or `srem`. An inline hardware divide would still need a call on the zero path to latch the text.
+- **The renumbering stays** (ruled for this branch). The two imports are already last in `rt_imports!`. A module
+  declares every runtime import before the subroutines (`module_free.rs`'s `index`), and every function imports every
+  runtime function (`codegen.rs`'s `translate_subroutine`), so any new import moves every subroutine's name and adds
+  declaration rows to every function.
+- **A separate `MAX_DIV_INSTRS`,** so what each citation of `MAX_MUL_INSTRS` says of `Mul` stays true. At 20, the
+  table's 20 `Div`s build fewer states than its `mul_chain(32)`: 306,325 against 330,321.
+- **`MAX_MUL_INSTRS`'s doc quotes no state count now.** At `55c841e` it said 32 `Mul`s build about 617k states; they
+  build 330,321. Both bounds' docs state the invariant, and the figures are in this entry.
+- **λ's slow division is accepted** (ruled for this branch). `run --backend lambda` answers `100 / 7` with 14, but on
+  `gcd(12, 18)` it exits 1, "reduction did not finish within 5000000 steps", where the reference and the TM answer 6. So
+  the gcd demo is `gcd(9, 6)`.
+
+##### THE SABOTAGES
+
+Each was applied before the rebase onto `0e695de`, at `c102ca2` (now `9716dfb`), and the guard's and both
+`refused_before_building` sabotages again at `c0e746b` (now `cf7ec26`); its crate's command was run, and the file
+restored from a saved copy and compared with `cmp`.
+The commands:
+`cargo nextest run --no-fail-fast -p redextape-core --test three_way_oracle --test tm_exhaustive_bank_safety -E 'test(/div_mod|zero_divisor|every_|length/)'`,
+which ran 8 tests there and runs 10 at `c946aef`, where #276's and #277's demo-sync tests also match;
+`cargo nextest run --no-fail-fast -p redextape-clif --test agreement -E 'test(/faulting_call|divisor/)'`, 3; and
+`cargo nextest run --no-fail-fast -p redextape-cli -E 'test(/too_many_divisions|state_ceiling/)'`, 3. Unsabotaged, each
+passed every test it ran, there and at `c946aef`.
+
+| Broken | File | Failed |
+| --- | --- | --- |
+| unary `Mod` pushes a 0 field on the STACK before its exit | `redextape-core/src/tm/encoding/unary.rs` | `three_way_oracle_on_div_mod`, on the last demo: unary TM 4, reference 11. The bank sweep's three fast-tier tests passed. |
+| unary `Div` pushes a 0 field on the STACK after storing the quotient | `redextape-core/src/tm/encoding/unary.rs` | the same |
+| the `Faulted` guard after the `/` and `%` runtime call removed | `redextape-native/src/lower.rs` | `nothing_after_a_faulting_call_is_stepped`: as built, the `/` program with an `add` after the call took 15 steps, the one ending at the call 11. At `c102ca2` `a_zero_divisor_ends_at_its_call` passed; at `c0e746b`, which gives it the same two programs, it fails too, at 15 and 11. |
+| the clif stepper answers `rt_div` with one more than the quotient | `redextape-clif/src/stepper.rs` | `a_nonzero_divisor_answers_the_quotient_and_the_remainder` |
+| `refused_before_building` answers `true` for every program | `redextape-core/src/tm.rs` | `a_program_the_pre_checked_bounds_admit_is_blamed_on_the_state_ceiling` |
+| `refused_before_building` answers `false` for every program | `redextape-core/src/tm.rs` | `too_many_divisions_are_refused_by_their_count_not_the_state_ceiling`, in `run.rs` and in `emit.rs` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The count refusal names four possible causes, not the one.** `TmRun::TooLarge` does not say which pre-checked
+  bound refused, so the sentence lists all four; naming the one needs the refusal to carry its reason. The register
+  file and the call-frame bank get no figure in it.
+- **The ceiling's own sentence is tested only through `tm_too_large`,** on `1 + 2`'s Core, which the bounds admit. A
+  ceiling refusal from source needs a machine of `MAX_MACHINE_STATES` states.
+- **Two other refusal texts name no count bound.** The CLI README's exit-2 list names "a lowering that exceeds
+  `MAX_MACHINE_STATES`", and the wasm session says "the machine this program needs is too large to build".
+- **The bank sweep cannot see a stray STACK field.** It checks the register bank: with either unary gadget made to leave
+  a field behind, its fast tier passed. The last `DIV_MOD_DEMOS` entry catches both; a STACK-depth check in the sweep is
+  left for later.
+- **`nothing_after_a_faulting_call_is_stepped` does not cover the guards after `cons` and `box`.**
+- **Not run on this machine:** Firefox, the Docker image build and a Mac.
+
+##### VERIFICATION
+
+At `c946aef`, after the rebase onto `0e695de`, whose code is `cf7ec26`'s (`git diff --name-only cf7ec26 c946aef`
+names only this roadmap): the three commands of THE SABOTAGES, unsabotaged, exited 0; the state counts above were taken
+there; and `redextape run`, built by `cargo build -p redextape-cli`, gave the answers and exit codes above, the texts
+for a zero divisor and for λ's cap, and the TM's count refusal for the 21-division program, as did `emit --lang tm`.
+`scripts/check-all.sh --no-browser` exited 0, its LLVM tier run and its browser tier skipped. It regenerated and tested
+the four grammars, found the four `.wasm` matching their `parser.c` and recorded bytes, and passed 2,277 workspace tests
+with 37 skipped and 144, 53 and 63 in its three LLVM runs. With `--features llvm`,
+`cargo nextest run -p redextape-native` passed the 8 tests of `llvm_oracle` and `size_baseline` and the 11 of
+`codegen_snapshots`, `built_llvm_ir_matches_the_snapshots` and
+`optimised_llvm_ir_matches_the_snapshots_on_the_recorded_llvm` among them; `native_oracle` passed 21.
+`scripts/check-slow.sh` exited 0, passing 37.
+`cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` exited 0 at 95.82% of lines.
+`scripts/check-all.sh --browser-only` exited 0, its 29 `wasm-pack test` cases passing. Biome, `pnpm run typecheck`,
+`pnpm run build:app`, `check-licences` and `check-licence-editions` exited 0, the node tier passed 2,313 tests in 104
+files, and `pnpm run test:browser` (Chromium) exited 0: 275 files, 2,295 tests passed and 2 expected to fail. Node
+v26.15.0, rustc 1.100.1.
+
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`;
+  `node --test scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and
+  `check-comments.mjs --self-test` and `--base 0e695de`.
+- Not run: Firefox, the Docker image build and a Mac.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `c946aef` unless the row names another
+commit. A log is the output of the command beside it, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 18; `0e695de` (#277) | the commits in `0e695de..cf7ec26`; the base | `git rev-list --count 0e695de..cf7ec26`; `git log -1 --format="%h %s" 0e695de` |
+| `df0a674`, `f17e094` | the commits that first wrote this entry and rewrote it | `git log --format=%h 0e695de..cf7ec26 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 3, 2; 14; 6; 50 | `17 / 5`, `17 % 5`; λ's `100 / 7`; `gcd(12, 18)` under `reference` and `tm`; the reference's answer to the 21-division program | `target/debug/redextape run --backend <backend> <file>` on a file holding the program; the 21-division program is `let a = 100; let x0 = a / 2; … let x20 = a / 22; x0` |
+| exit 1, exit 2; 5000000 | the exit codes and the λ step cap in the texts quoted | the same runs, with `7 / 0`, `7 % 0` and `head([])` |
+| 13; 26 | the entries of `rt_imports!`; of `MNEMONICS` | the macro call in `crates/redextape-native/src/rt_imports.rs`; the table in `crates/redextape-core/src/tm/rxm_syntax.rs` |
+| `u0:11`, `u0:13`; 26, 30 | `sum_to`'s `$main` name and declaration rows at `0e695de` and now | `git diff 0e695de c946aef -- crates/redextape-clif/tests/listing.rs` |
+| 20; 32; 1,000,000; 64 | `MAX_DIV_INSTRS`, `MAX_MUL_INSTRS`, `MAX_MACHINE_STATES`, `MAX_FIELD_WIDTH` | their `const` lines in `tm/lower_tm.rs` and `tm/build.rs` |
+| 330,321; 306,325; 230,205; 267,625; 2; 842,581 | the state counts | a test put in `lower_tm.rs`'s test module for the run and removed after, printing `lower_tm(&prog, &Binary::default()).states.len()` and whether `lower_tm_guarded` builds the program; `cargo nextest run -p redextape-core --lib --no-capture` on it |
+| about 617k | `MAX_MUL_INSTRS`'s doc at `55c841e` | `git show 55c841e:crates/redextape-core/src/tm/lower_tm.rs \| grep 617` |
+| 219, 0 | the `.clif`, `.ll` and `.opt.ll` snapshots; those holding a divide | `ls crates/redextape-native/snapshots/*.clif crates/redextape-native/snapshots/*.ll \| wc -l`; `rg -l -i '\b(udiv\|sdiv\|urem\|srem)\b' crates/redextape-native/snapshots`, which finds both lines of a two-line sample holding `udiv` and `urem` |
+| 6, 3 | the browser and node test files the branch changes | `git diff --stat 0e695de c946aef -- web/tests` |
+| 8, 3, 3; 10; 4, 11; 15, 11 | the tests each sabotage command ran at `c102ca2`; the core command's at `c946aef`; the unary sabotages' values; the guard sabotage's steps, at `c102ca2` and `c0e746b` | each run's `Summary` line and its failure message |
+| 275; 2,295, 2 | the browser tier's files; its passes and expected failures | its log's `Test Files` and `Tests` lines |
+| 2,277, 37; 144, 53, 63 | check-all's workspace tests passed and skipped; its three LLVM runs | its log's `Summary` lines |
+| 8; 11; 21 | the LLVM oracle and size tests; `codegen_snapshots` with `--features llvm`; `native_oracle` | their `Summary` lines |
+| 37 | the tests `check-slow.sh` passed | the sum of its log's `test result: ok` lines |
+| 95.82% | the lines llvm-cov covered | its log's `TOTAL` line |
+| 29 | the `wasm-pack test` cases | its log's `test result` line |
+| 2,313, 104 | the node tier's tests and files | its log's `Tests` and `Test Files` lines |
+| v26.15.0; 1.100.1; 0.25.10 | Node; rustc; tree-sitter | `node --version`; `rustc --version`; `.tools/tree-sitter --version`, the pinned binary |
+

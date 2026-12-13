@@ -78,6 +78,47 @@ pub fn monus() -> LambdaTerm {
     abs("m", abs("n", app(app(var(0), pred()), var(1))))
 }
 
+/// `pair = \a.\b.\s. s a b`; `p true` is the first, `p false` the second.
+fn pair() -> LambdaTerm {
+    abs("a", abs("b", abs("s", app(app(var(0), var(2)), var(1)))))
+}
+
+/// `div_mod_loop = \m.\n. m STEP (pair 0 m)`, `STEP = \p. p (\q.\r. le n r (pair (succ q) (monus r n)) (pair q r))`:
+/// `m` rounds of "take `n` from the remainder while it fits", ending at `pair (m / n) (m % n)`. `m`
+/// rounds suffice, as each that subtracts takes at least 1. At `n = 0` every round fits, so the bare
+/// loop ends at `pair m m`, which is why `div` and `modulo` test the divisor first.
+///
+/// STEP opens its pair rather than passing `p` to `fst` and `snd`: normal order substitutes an
+/// argument unreduced, so naming `p` three times would rebuild the previous round three times, and
+/// the rounds would cost 3^m.
+fn div_mod_loop() -> LambdaTerm {
+    // Under \m.\n.\p.\q.\r: r = 0, q = 1, p = 2, n = 3.
+    let fits = app(app(le(), var(3)), var(0));
+    let taken = app(app(pair(), app(succ(), var(1))), app(app(monus(), var(0)), var(3)));
+    let kept = app(app(pair(), var(1)), var(0));
+    let step = abs("p", app(var(0), abs("q", abs("r", app(app(fits, taken), kept)))));
+    abs("m", abs("n", app(app(var(1), step), app(app(pair(), church(0)), var(1)))))
+}
+
+/// `div = \m.\n. is_zero n DIVERGE (div_mod_loop m n true)`: truncating `/`. A zero divisor
+/// selects `diverge()`, as `head` does on nil, so the leg ends `HitCap` where the reference faults.
+#[must_use]
+pub fn div() -> LambdaTerm {
+    div_or_mod(tru())
+}
+
+/// `modulo = \m.\n. is_zero n DIVERGE (div_mod_loop m n false)`: `%`, faulting as `div` does.
+#[must_use]
+pub fn modulo() -> LambdaTerm {
+    div_or_mod(fls())
+}
+
+/// `\m.\n. is_zero n DIVERGE (div_mod_loop m n pick)`, `pick` a closed selector.
+fn div_or_mod(pick: LambdaTerm) -> LambdaTerm {
+    let pair = app(app(div_mod_loop(), var(1)), var(0));
+    abs("m", abs("n", app(app(app(is_zero(), var(0)), diverge()), app(pair, pick))))
+}
+
 /// `is_zero = \n. n (\x. false) true`
 #[must_use]
 pub fn is_zero() -> LambdaTerm {
@@ -140,8 +181,9 @@ pub fn is_empty() -> LambdaTerm {
     abs("l", app(app(var(0), tru()), abs("h", abs("t", fls()))))
 }
 
-/// A closed non-normalizing term used as the `nil` branch of `head`/`tail`. Never selected by a
-/// well-typed program that does not take `head`/`tail` of an empty list.
+/// A closed non-normalizing term used as the `nil` branch of `head`/`tail` and the zero-divisor
+/// branch of `div`/`modulo`. Never selected by a well-typed program that does not take `head`/`tail`
+/// of an empty list or divide by zero.
 fn diverge() -> LambdaTerm {
     // (\x. x x) (\x. x x)
     let omega = abs("x", app(var(0), var(0)));
@@ -171,6 +213,8 @@ pub fn binop(op: BinOp) -> LambdaTerm {
         BinOp::Le => le(),
         BinOp::Gt => abs("m", abs("n", app(app(le(), app(succ(), var(0))), var(1)))), // n+1 <= m
         BinOp::Ge => abs("m", abs("n", app(app(le(), var(0)), var(1)))),              // n <= m
+        BinOp::Div => div(),
+        BinOp::Mod => modulo(),
     }
 }
 
@@ -204,8 +248,19 @@ mod tests {
     fn binop_dispatches_arith_and_comparison() {
         use crate::core::BinOp;
         // Smoke: every operator produces some closed term without panicking.
-        for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Eq, BinOp::Ne, BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge]
-        {
+        for op in [
+            BinOp::Add,
+            BinOp::Sub,
+            BinOp::Mul,
+            BinOp::Eq,
+            BinOp::Ne,
+            BinOp::Lt,
+            BinOp::Le,
+            BinOp::Gt,
+            BinOp::Ge,
+            BinOp::Div,
+            BinOp::Mod,
+        ] {
             let _ = binop(op);
         }
     }

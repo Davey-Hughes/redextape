@@ -40,10 +40,11 @@ use redextape_core::tm::{
 /// spans all three regions and forces seeks and rewinds across several fields.
 const REGS: &[Reg] = &[Reg::Rr, Reg::Loc(0), Reg::Loc(1), Reg::Arg(0)];
 
-/// One representative per `BinOp` CLASS, not all nine. `Add` is the plain arithmetic shape; `Sub`
+/// One representative per `BinOp` CLASS, not all eleven. `Add` is the plain arithmetic shape; `Sub`
 /// alone truncates at zero; `Mul` alone uses `rd` as a scratch counter while `ra`/`rb` are still live;
 /// `Lt` stands for the comparison family, which all derive from the same `monus`/`is_zero` primitive.
-const BIN_OPS: &[BinOp] = &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Lt];
+/// `Div` and `Mod` each loop over `rd` as the running remainder (unary) and spin on a zero divisor.
+const BIN_OPS: &[BinOp] = &[BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Lt, BinOp::Div, BinOp::Mod];
 
 /// The widths swept for UNARY. Small on purpose: a narrow bank makes overflow the COMMON case rather
 /// than a rare one, which is the regime the guard exists for. Width 2 is the narrowest that can hold
@@ -288,15 +289,13 @@ fn measure_enumeration_cost() {
 /// corrupt the bank by itself; a length-2 one can corrupt it through a state the first instruction
 /// left behind, which is the whole class of defect that head-position reasoning gets wrong.
 ///
-/// Cost, measured: **305s in release**, a little over five minutes.
-///
-/// Enumerating length 2 outright rather than sampling it holds at five minutes in a tier that runs
-/// separately from the merge gate.
+/// Enumerating length 2 outright rather than sampling it is affordable because this runs in a tier
+/// separate from the merge gate.
 ///
 /// Reports the outcome mix rather than only pass/fail, because a sweep where every program instantly
 /// halted would be green while covering nothing.
 #[test]
-#[ignore = "slow tier: exhaustive over ~200k (program, encoding, width) triples, ~5 min release; run via scripts/check-slow.sh"]
+#[ignore = "slow tier: exhaustive over ~455k (program, encoding, width) triples, ~10 min release; run via scripts/check-slow.sh"]
 fn every_two_instruction_program_keeps_the_bank_well_formed() {
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     let mut total = 0usize;

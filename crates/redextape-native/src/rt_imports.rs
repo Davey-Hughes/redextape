@@ -12,7 +12,7 @@ use std::ops::Index;
 macro_rules! rt_imports {
     ($($variant:ident => $func:ident,)*) => {
         /// One runtime import. The order is the order both backends declare them in, which numbers
-        /// Cranelift's imports `u0:0`-`u0:10` and orders LLVM's declarations: the snapshots record it.
+        /// Cranelift's imports `u0:0`-`u0:12` and orders LLVM's declarations: the snapshots record it.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum RtFn {
             $($variant,)*
@@ -54,6 +54,8 @@ rt_imports! {
     Enter => rt_enter,
     Leave => rt_leave,
     Faulted => rt_faulted,
+    Div => rt_div,
+    Mod => rt_mod,
 }
 
 impl RtFn {
@@ -61,7 +63,7 @@ impl RtFn {
     #[must_use]
     pub fn word_params(self) -> usize {
         match self {
-            Self::Cons | Self::BoxSet => 2,
+            Self::Cons | Self::BoxSet | Self::Div | Self::Mod => 2,
             Self::Head | Self::Tail | Self::IsEmpty | Self::Box | Self::BoxGet => 1,
             Self::Tick | Self::Enter | Self::Leave | Self::Faulted => 0,
         }
@@ -87,6 +89,8 @@ impl RtFn {
             Self::BoxGet => "boxget",
             Self::BoxSet => "boxset",
             Self::Leave => "leave",
+            Self::Div => "div",
+            Self::Mod => "mod",
             Self::Tick | Self::Enter | Self::Faulted => "guard",
         }
     }

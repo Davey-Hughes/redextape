@@ -133,6 +133,23 @@ const FOR_RANGE_DEMOS: &[&str] = &[
     "let mut s = 0; for i in 0..3 { let f = |x| x + i; s = s + f(1); } s",
 ];
 
+/// `/` and `%` on `Nat`. A copy of `three_way_oracle.rs`'s `DIV_MOD_DEMOS`, kept equal to it by that
+/// file's `div_mod_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the
+/// reason `FUNCTION_RESULT_DEMOS` gives.
+const DIV_MOD_DEMOS: &[&str] = &[
+    "17 / 5",
+    "17 % 5",
+    // Euclid by `%`, through three calls: gcd(9, 6), gcd(6, 3), gcd(3, 0).
+    "fn gcd(a, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
+    // shifts the caller's frame and the sum comes out wrong.
+    "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+];
+
+/// A zero divisor, which native reports in the reference's words. A copy of `three_way_oracle.rs`'s
+/// `DIV_MOD_FAULT_DEMOS`, kept equal the same way.
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -361,6 +378,23 @@ fn native_matches_rxm_interp_on_for_loops() {
     }
 }
 
+/// Both encodings in one test, as for the function results.
+#[test]
+fn four_way_oracle_on_div_mod() {
+    for (_, kind) in encodings() {
+        for src in DIV_MOD_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_div_mod() {
+    for src in DIV_MOD_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
 #[test]
 fn native_matches_rxm_interp_on_the_first_order_suite() {
     for src in FIRST_ORDER_DEMOS {
@@ -480,7 +514,7 @@ fn past_the_u64_ceiling_the_backends_diverge_by_design() {
 /// from the heap core native shares with the rxm interpreter, so a changed message fails here.
 #[test]
 fn faults_diverge_on_native() {
-    for src in FAULT_DEMOS {
+    for src in FAULT_DEMOS.iter().chain(DIV_MOD_FAULT_DEMOS) {
         let reference = run(src);
         let core = core_of(src);
         match (reference, run_native(&core, DEFAULT_CAPS)) {

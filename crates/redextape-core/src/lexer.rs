@@ -125,6 +125,9 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
         b'|' => TokenKind::Pipe,
         b'.' => TokenKind::Dot,
         b'!' => TokenKind::Bang,
+        // `/` is division only here: `//` is a comment, matched in `lex` before this is consulted.
+        b'/' => TokenKind::Slash,
+        b'%' => TokenKind::Percent,
         _ => return None,
     })
 }
@@ -178,6 +181,12 @@ mod tests {
     fn lexes_operators_longest_match_first() {
         use TokenKind::*;
         assert_eq!(kinds("== != <= >= < > = + - *"), vec![Eq, Ne, Le, Ge, Lt, Gt, Assign, Plus, Minus, Star, Eof,]);
+    }
+
+    #[test]
+    fn slash_is_division_unless_doubled_into_a_comment() {
+        use TokenKind::*;
+        assert_eq!(kinds("7 / 2 % 3 // c"), vec![Nat(7), Slash, Nat(2), Percent, Nat(3), Eof]);
     }
 
     #[test]

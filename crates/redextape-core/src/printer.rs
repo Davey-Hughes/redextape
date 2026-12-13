@@ -721,7 +721,7 @@ fn bp_of_op(op: BinOp) -> u8 {
     match op {
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 3,
         BinOp::Add | BinOp::Sub => 4,
-        BinOp::Mul => 5,
+        BinOp::Mul | BinOp::Div | BinOp::Mod => 5,
         BinOp::Or => 1,
         BinOp::And => 2,
     }
@@ -738,6 +738,8 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Le => "<=",
         BinOp::Gt => ">",
         BinOp::Ge => ">=",
+        BinOp::Div => "/",
+        BinOp::Mod => "%",
         BinOp::And => "&&",
         BinOp::Or => "||",
     }
@@ -1595,6 +1597,10 @@ mod tests {
             ("(!a).m()", "(!a).m()"),
             ("!a.m()", "!a.m()"),
             ("!!a", "!!a"),
+            ("(12 / 2) * 3", "12 / 2 * 3"),
+            ("12 / (2 * 3)", "12 / (2 * 3)"),
+            ("1 + 7 % 4", "1 + 7 % 4"),
+            ("(1 + 7) % 4", "(1 + 7) % 4"),
         ] {
             assert_eq!(p(src), expected, "for {src:?}");
         }

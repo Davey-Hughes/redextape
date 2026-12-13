@@ -117,14 +117,14 @@ module.exports = grammar({
       $.boolean,
     ),
 
-    // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3,
-    // additive 4, multiplicative 5, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
+    // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
+    // multiplicative (`*`, `/`, `%`) 5, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
     binary_expression: $ => choice(
       prec.left(1, seq($._expression, '||', $._expression)),
       prec.left(2, seq($._expression, '&&', $._expression)),
       prec.left(3, seq($._expression, choice('==', '!=', '<', '<=', '>', '>='), $._expression)),
       prec.left(4, seq($._expression, choice('+', '-'), $._expression)),
-      prec.left(5, seq($._expression, '*', $._expression)),
+      prec.left(5, seq($._expression, choice('*', '/', '%'), $._expression)),
     ),
 
     // Prefix `!` binds tighter than every infix operator and looser than the postfixes, matching

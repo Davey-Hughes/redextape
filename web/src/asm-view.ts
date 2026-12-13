@@ -114,6 +114,8 @@ const RT_GLOSS: Readonly<Record<string, string>> = {
   rt_box_get: 'read box',
   rt_box_set: 'write box',
   rt_faulted: 'check latched fault',
+  rt_div: 'divide, faulting on 0',
+  rt_mod: 'remainder, faulting on 0',
 }
 
 export function formatFlags(flags: number): string {

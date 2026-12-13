@@ -139,6 +139,29 @@ fn reference_cranelift_llvm_agree_on_for_loops() {
     }
 }
 
+/// `/` and `%` on `Nat`. A copy of `redextape-core`'s `three_way_oracle.rs` `DIV_MOD_DEMOS`, kept equal
+/// to it by that file's `div_mod_demos_stay_synced_with_every_copy`, and run as `CASES` is.
+const DIV_MOD_DEMOS: &[&str] = &[
+    "17 / 5",
+    "17 % 5",
+    // Euclid by `%`, through three calls: gcd(9, 6), gcd(6, 3), gcd(3, 0).
+    "fn gcd(a, b) { if b == 0 { a } else { gcd(b, a % b) } } gcd(9, 6)",
+    // The caller reads `a` after the call, so a gadget that leaves the STACK other than it found it
+    // shifts the caller's frame and the sum comes out wrong.
+    "fn f(n) { n % 3 + n / 2 } let a = 7; f(a) + a",
+];
+
+/// A zero divisor, faulting as `head(nil)` does. A copy of `three_way_oracle.rs`'s `DIV_MOD_FAULT_DEMOS`,
+/// kept equal the same way, and run in `llvm_faults_and_caps_match`.
+const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_div_mod() {
+    for src in DIV_MOD_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}
+
 /// A function result as a bare closure, in a list, and holding a captured list in its environment:
 /// each function is a `cons(tag, env)` heap cell.
 const FUNCTION_RESULT_CASES: &[&str] = &["|x| x + 1", "[|x| x, |y| y + 1]", "let xs = [1, 2]; |y| head(xs) + y"];
@@ -175,7 +198,7 @@ fn llvm_faults_and_caps_match() {
     // runtime's, not either codegen's -- and it catches a whole "right class, wrong message"
     // regression class: a backend synthesizing its own fault, or tripping a DIFFERENT fault
     // condition than the other while landing in the same class.
-    for src in ["head(nil)", "tail(nil)"] {
+    for src in ["head(nil)", "tail(nil)"].iter().chain(DIV_MOD_FAULT_DEMOS) {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
         for opt in OPT_LEVELS {

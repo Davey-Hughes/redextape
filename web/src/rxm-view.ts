@@ -84,6 +84,8 @@ const OPERAND_SHAPES: ReadonlyMap<string, readonly OperandSlot[]> = new Map([
   ['jz', RL],
   ['jmp', L],
   ['call', L],
+  ['div', RRR],
+  ['mod', RRR],
 ])
 
 const REG_RE = /^(?:rr|[ra]\d+)$/
