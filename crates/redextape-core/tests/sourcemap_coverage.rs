@@ -46,6 +46,8 @@ const BOTH_BACKENDS: &[&str] = &[
     "let mut x = 1; x = if x > 0 { x } else { 0 }; x",
     "let a = 3; if !(a > 5) && a > 1 || a == 0 { 1 } else if a > 2 { 2 } else { 0 }",
     "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
+    // A string literal: a cons chain whose every character is a node of its own.
+    "let s = \"ab\"; string(chars(s))",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -85,6 +87,15 @@ fn find_first<'a>(core: &'a Core, pred: &dyn Fn(&Core) -> bool) -> Option<&'a Co
         n.for_each_child(&mut |c| stack.push(c));
     }
     None
+}
+
+/// The four conversions, the identity at run time: `lower_builtin_apply` lowers an `Apply` of one straight
+/// into `dst`, so the call emits nothing of its own and `classify` counts it transparent. No `BOTH_BACKENDS`
+/// program defines a function of one of these names, which would make its call a `Call`.
+const CONVERSIONS: [&str; 4] = ["chars", "string", "code", "char"];
+
+fn is_conversion(callee: &Core) -> bool {
+    matches!(callee, Core::Var(_, f) if CONVERSIONS.contains(&f.as_str()))
 }
 
 /// Split every node into (emits at least one instruction of its own, emits none), by the rule
@@ -132,6 +143,7 @@ fn classify(core: &Core) -> (Vec<NodeId>, Vec<NodeId>) {
         let emits_here = n.id() == core.id()
             || match n {
                 Core::Lambda(..) | Core::Seq(..) => false,
+                Core::Apply(_, callee, _) if is_conversion(callee) => false,
                 Core::Var(_, name) => !is_callee && target_name != Some(name.as_str()),
                 Core::Let { value, .. } => matches!(value.as_ref(), Core::Lambda(..)),
                 _ => true,

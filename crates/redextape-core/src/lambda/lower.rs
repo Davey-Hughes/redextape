@@ -304,6 +304,7 @@ fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
         "head" => Some(encode::head()),
         "tail" => Some(encode::tail()),
         "is_empty" => Some(encode::is_empty()),
+        "chars" | "string" | "code" | "char" => Some(encode::identity()),
         _ => None,
     }
 }
@@ -1693,6 +1694,31 @@ mod tests {
         };
         assert_eq!(what, format!("a literal above 2,998 (this one is {above})"));
         assert!(nat_nodes(&core).contains(&(node, above)), "the decline must name the literal's own node");
+    }
+
+    /// The character twin of the test above: a character is a numeral, so `'\u{bb6}'` (2,998) lowers and
+    /// `'\u{bb7}'` declines, and so does the `€` (8,364) inside `"a€"`. Each decline names a node whose
+    /// `desugar_mapped` span is exactly that character's bytes, so the editor marks the character rather
+    /// than the whole literal.
+    #[test]
+    fn a_character_above_the_bound_declines_at_its_own_bytes() {
+        assert!(lower(&core_of("'\\u{bb6}'")).is_ok(), "the bound itself must lower as a character");
+        for (src, at, code) in [("'\\u{bb7}'", 0..9, 2_999_u64), ("\"a€\"", 2..5, 8_364)] {
+            let (program, ds) = parse(src);
+            assert!(ds.is_empty(), "{src}: {ds:?}");
+            let (core, spans) = crate::desugar::desugar_mapped(&program.unwrap());
+            let Err(LowerError::Unsupported { node, what }) = lower(&core) else {
+                panic!("{src}: a character above the bound must decline as unsupported")
+            };
+            assert_eq!(what, format!("a literal above 2,998 (this one is {code})"), "{src}");
+            assert!(nat_nodes(&core).contains(&(node, code)), "{src}: the decline names the character's own node");
+            let span = spans.iter().find(|(id, _)| *id == node).map(|(_, span)| *span);
+            assert_eq!(
+                span,
+                Some(crate::span::Span { start: at.start, end: at.end }),
+                "{src}: the character's own bytes"
+            );
+        }
     }
 
     #[test]

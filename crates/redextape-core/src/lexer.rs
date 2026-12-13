@@ -1,5 +1,5 @@
-//! Hand-written lexer. Skips whitespace and COLLECTS `//` line comments; recognizes keywords, `Nat`
-//! literals, identifiers, the v1 operator set, and delimiters. Unknown characters become a
+//! Hand-written lexer. Skips whitespace and COLLECTS `//` line comments; recognizes keywords, `Nat`,
+//! character and string literals, identifiers, the v1 operator set, and delimiters. Unknown characters become a
 //! `Diagnostic` and are skipped (no token emitted).
 
 use crate::diagnostic::Diagnostic;
@@ -64,12 +64,40 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
             toks.push(Token { kind, span: Span::new(start, i) });
             continue;
         }
+        // Character and string literals. A malformed one is reported and its token still emitted, so the
+        // parser reads on without a second error of its own.
+        if c == b'\'' || c == b'"' {
+            let scanned = crate::escape::scan(src, i);
+            let span = Span::new(i, scanned.end);
+            let clean = scanned.diags.is_empty();
+            diags.extend(scanned.diags);
+            let kind = if c == b'"' {
+                TokenKind::Str
+            } else {
+                if clean && scanned.chars.len() != 1 {
+                    let message = if scanned.chars.is_empty() {
+                        "empty character literal"
+                    } else {
+                        "a character literal holds one character; use `\"…\"` for a string"
+                    };
+                    diags.push(Diagnostic::error(span, message));
+                }
+                TokenKind::Char(scanned.chars.first().map_or('\0', |(c, _)| *c))
+            };
+            toks.push(Token { kind, span });
+            i = scanned.end;
+            continue;
+        }
         // Anything else: one diagnostic per unknown character, then skip it.
         let ch_len = utf8_len(c);
-        diags.push(Diagnostic::error(
-            Span::new(i, i + ch_len),
-            format!("unexpected character `{}`", &src[i..i + ch_len]),
-        ));
+        let text = &src[i..i + ch_len];
+        let message = match text.chars().next() {
+            Some(ch) if crate::escape::hides_or_reorders(ch) => {
+                format!("unexpected character {}", crate::escape::code_point(ch))
+            }
+            _ => format!("unexpected character `{text}`"),
+        };
+        diags.push(Diagnostic::error(Span::new(i, i + ch_len), message));
         i += ch_len;
     }
 
@@ -210,6 +238,19 @@ mod tests {
         let (toks, _, _) = lex(src);
         assert_eq!(toks[0].kind, TokenKind::Ident);
         assert_eq!(&src[toks[0].span.start..toks[0].span.end], "count_down");
+    }
+
+    /// The message quotes the character unless it hides or reorders text, and names such a one by its code
+    /// point, so the message never holds a control, a format character or a separator. A character outside
+    /// those that draws nothing or looks like a space is quoted as it is.
+    #[test]
+    fn an_unknown_char_is_quoted_or_named_by_its_code_point() {
+        let messages = |src: &str| lex(src).2.into_iter().map(|d| d.message).collect::<Vec<_>>();
+        assert_eq!(messages("1 $ 2"), ["unexpected character `$`"]);
+        assert_eq!(messages("1 \u{a0} 2"), ["unexpected character `\u{a0}`"]);
+        assert_eq!(messages("1 \u{301} 2"), ["unexpected character `\u{301}`"]);
+        assert_eq!(messages("1 \u{202e} 2"), ["unexpected character U+202E"]);
+        assert_eq!(messages("1 \u{b} 2"), ["unexpected character U+000B"]);
     }
 
     #[test]

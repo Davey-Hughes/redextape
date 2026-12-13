@@ -181,6 +181,13 @@ pub fn is_empty() -> LambdaTerm {
     abs("l", app(app(var(0), tru()), abs("h", abs("t", fls()))))
 }
 
+/// `identity = \x. x`: `chars`, `string`, `code` and `char`. A `Char` is its Church numeral and a
+/// `String` its Scott list of them, so each conversion answers its argument.
+#[must_use]
+pub fn identity() -> LambdaTerm {
+    abs("x", var(0))
+}
+
 /// A closed non-normalizing term used as the `nil` branch of `head`/`tail` and the zero-divisor
 /// branch of `div`/`modulo`. Never selected by a well-typed program that does not take `head`/`tail`
 /// of an empty list or divide by zero.

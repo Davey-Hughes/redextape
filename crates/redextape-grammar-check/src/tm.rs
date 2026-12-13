@@ -95,6 +95,10 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a trailing comment on lines the printer never writes one on",
         "tapes 1  ; how many\nstart s  ; where it begins\n\nstate s:  ; the only state\n  [*] -> write [*], move [S], goto s  ; and its only rule\n",
     ),
+    (
+        "a string and a list of characters as result types",
+        "tapes 1\nstart s\nversion 1\nencoding binary\nwidth 4\nslots 1\nresult (String) -> List<Char>\n\nstate s: accept\n",
+    ),
 ];
 
 /// TM's highlight queries, compiled into the binary so the test needs no file I/O and cannot read a

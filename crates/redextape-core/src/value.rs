@@ -2,6 +2,8 @@
 //! matches the Scott encoding the λ backend uses.
 
 use crate::core::Core;
+use crate::escape::write_code;
+use crate::ty::Ty;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -23,6 +25,8 @@ pub enum Builtin {
     Box,
     BoxGet,
     BoxSet,
+    /// `chars`, `string`, `code` and `char`: each answers its argument, as the representations agree.
+    Identity,
 }
 
 #[derive(Clone)]
@@ -265,14 +269,17 @@ pub const MAX_PRINT_NODES: usize = 20_000_000;
 /// Lists render `[a, b, c]`; `Nat`/`Bool` plainly; `Unit` as `()`; any function as `<fn>`, so every
 /// backend prints a function-typed result alike; a box, which never reaches here as a result, `<non-value>`.
 ///
+/// Values are untyped, so `ty` is what prints a `Char` as `'a'` and a `String` as `"hi"`; a shape it does
+/// not fit prints untyped, and a `Ty::Var` (`&Ty::Var(0)`) asks for the untyped print.
+///
 /// `None` once the value's LOGICAL size exceeds `budget`, which the caller reports as the tool's limit,
 /// never the file's fault. Use a real budget on a value from a FILE. `usize::MAX` never refuses on a 64-bit
 /// target; on wasm32 it is only ~4.29e9, below logical sizes a small value can reach, so there it can.
 #[must_use]
-pub fn format_value_capped(v: &Value, budget: usize) -> Option<String> {
+pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> {
     let mut out = String::new();
     let mut left = budget;
-    fmt_into(v, &mut out, &mut left).then_some(out)
+    fmt_into(v, Some(ty), &mut out, &mut left).then_some(out)
 }
 
 /// The value-printing walk behind `format_value_capped`. Returns `false` once `budget` would go negative,
@@ -292,9 +299,33 @@ pub fn format_value_capped(v: &Value, budget: usize) -> Option<String> {
 /// `fmt_into(h, ..)` call) = `2L + 1`. Drop the spine-step charge and a long flat list is bounded
 /// only by the budget spent on its elements — the spine itself would be free to grow forever, which
 /// is exactly the shape a `.tm` file can hand this printer.
-fn fmt_into(v: &Value, out: &mut String, budget: &mut usize) -> bool {
+fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) -> bool {
     let Some(next) = budget.checked_sub(1) else { return false };
     *budget = next;
+    match (v, ty) {
+        (Value::Nat(n), Some(Ty::Char)) => {
+            out.push('\'');
+            write_code(out, *n, '\'');
+            out.push('\'');
+            return true;
+        }
+        (Value::Nil | Value::Cons(..), Some(Ty::String)) => {
+            // The entry charge is spent; the string's own walk charges what a list of its length does, so
+            // `MAX_PRINT_NODES` holds for it. A head that is not a number is a shape `String` does not fit,
+            // so the walk is undone and the value printed untyped, with the budget as it stood.
+            let (mark, left) = (out.len(), *budget);
+            if let Some(fits) = fmt_string(v, out, budget) {
+                return fits;
+            }
+            out.truncate(mark);
+            *budget = left;
+        }
+        _ => {}
+    }
+    let elem = match ty {
+        Some(Ty::List(elem)) => Some(elem.as_ref()),
+        _ => None,
+    };
     match v {
         Value::Nat(n) => out.push_str(&n.to_string()),
         Value::Bool(b) => out.push_str(&b.to_string()),
@@ -313,7 +344,7 @@ fn fmt_into(v: &Value, out: &mut String, budget: &mut usize) -> bool {
                     out.push_str(", ");
                 }
                 first = false;
-                if !fmt_into(h, out, budget) {
+                if !fmt_into(h, elem, out, budget) {
                     return false;
                 }
                 cur = t.as_ref();
@@ -326,24 +357,48 @@ fn fmt_into(v: &Value, out: &mut String, budget: &mut usize) -> bool {
     true
 }
 
+/// The quoted form of a `String`, a list whose every head is a code point. `Some(false)` when `budget`
+/// runs out, charged as `fmt_into` charges a list: once per spine step and once per head. `None` when a
+/// head is not a number (or the spine ends in something other than `Nil`), so the caller prints it
+/// untyped.
+fn fmt_string(v: &Value, out: &mut String, budget: &mut usize) -> Option<bool> {
+    out.push('"');
+    let mut cur = v;
+    while let Value::Cons(h, t) = cur {
+        let Value::Nat(code) = h.as_ref() else { return None };
+        let Some(next) = budget.checked_sub(2) else { return Some(false) };
+        *budget = next;
+        write_code(out, *code, '"');
+        cur = t.as_ref();
+    }
+    if !matches!(cur, Value::Nil) {
+        return None;
+    }
+    out.push('"');
+    Some(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn format_value_capped_canonical_forms() {
-        assert_eq!(format_value_capped(&Value::Nat(5050), usize::MAX).unwrap(), "5050");
-        assert_eq!(format_value_capped(&Value::Bool(true), usize::MAX).unwrap(), "true");
-        assert_eq!(format_value_capped(&Value::Bool(false), usize::MAX).unwrap(), "false");
-        assert_eq!(format_value_capped(&Value::Nil, usize::MAX).unwrap(), "[]");
-        assert_eq!(format_value_capped(&Value::list_of_nats(&[1, 2, 3]), usize::MAX).unwrap(), "[1, 2, 3]");
-        assert_eq!(format_value_capped(&Value::Unit, usize::MAX).unwrap(), "()");
+        assert_eq!(format_value_capped(&Value::Nat(5050), &Ty::Var(0), usize::MAX).unwrap(), "5050");
+        assert_eq!(format_value_capped(&Value::Bool(true), &Ty::Var(0), usize::MAX).unwrap(), "true");
+        assert_eq!(format_value_capped(&Value::Bool(false), &Ty::Var(0), usize::MAX).unwrap(), "false");
+        assert_eq!(format_value_capped(&Value::Nil, &Ty::Var(0), usize::MAX).unwrap(), "[]");
+        assert_eq!(
+            format_value_capped(&Value::list_of_nats(&[1, 2, 3]), &Ty::Var(0), usize::MAX).unwrap(),
+            "[1, 2, 3]"
+        );
+        assert_eq!(format_value_capped(&Value::Unit, &Ty::Var(0), usize::MAX).unwrap(), "()");
         // Nested lists: [[1], [2, 3]] — each element is itself rendered via the same recursive
         // walk, not just a flat top-level list of Nats.
         let inner1 = Value::list_of_nats(&[1]);
         let inner2 = Value::list_of_nats(&[2, 3]);
         let nested = Value::Cons(Rc::new(inner1), Rc::new(Value::Cons(Rc::new(inner2), Rc::new(Value::Nil))));
-        assert_eq!(format_value_capped(&nested, usize::MAX).unwrap(), "[[1], [2, 3]]");
+        assert_eq!(format_value_capped(&nested, &Ty::Var(0), usize::MAX).unwrap(), "[[1], [2, 3]]");
     }
 
     /// `PartialEq`/`Debug` depth tests, companions to the `Drop` impl's own doc comment above: "a list
@@ -470,7 +525,7 @@ mod tests {
             let shared = Rc::new(v);
             v = Value::Cons(Rc::clone(&shared), Rc::new(Value::Cons(shared, Rc::new(Value::Nil))));
         }
-        assert_eq!(format_value_capped(&v, MAX_PRINT_NODES), None);
+        assert_eq!(format_value_capped(&v, &Ty::Var(0), MAX_PRINT_NODES), None);
     }
 
     /// The cap does not refuse anything a correct program can produce. The derivation in
@@ -481,11 +536,12 @@ mod tests {
         for l in [0_u64, 1, 3, 50] {
             let ns: Vec<u64> = (1..=l).collect();
             let v = Value::list_of_nats(&ns);
-            assert_eq!(format_value_capped(&v, MAX_PRINT_NODES), format_value_capped(&v, usize::MAX));
+            let ty = Ty::List(Box::new(Ty::Nat));
+            assert_eq!(format_value_capped(&v, &ty, MAX_PRINT_NODES), format_value_capped(&v, &ty, usize::MAX));
             // `2L + 1` logical nodes: L `Nat`s, L `Cons`es, one `Nil`. One unit short must refuse.
             let exact = 2 * l as usize + 1;
-            assert!(format_value_capped(&v, exact).is_some(), "L={l} must fit in exactly 2L+1");
-            assert_eq!(format_value_capped(&v, exact - 1), None, "L={l} must refuse at 2L");
+            assert!(format_value_capped(&v, &ty, exact).is_some(), "L={l} must fit in exactly 2L+1");
+            assert_eq!(format_value_capped(&v, &ty, exact - 1), None, "L={l} must refuse at 2L");
         }
     }
 
@@ -498,13 +554,14 @@ mod tests {
         let builtin = crate::run("head").expect("evaluates");
         assert!(matches!(builtin, Value::Builtin(Builtin::Head)), "{builtin:?}");
         for v in [&closure, &builtin, &Value::Function] {
-            assert_eq!(format_value_capped(v, usize::MAX).unwrap(), "<fn>", "{v:?}");
-            assert_eq!(format_value_capped(v, MAX_PRINT_NODES).as_deref(), Some("<fn>"), "{v:?}");
+            assert_eq!(format_value_capped(v, &Ty::Var(0), usize::MAX).unwrap(), "<fn>", "{v:?}");
+            let ty = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
+            assert_eq!(format_value_capped(v, &ty, MAX_PRINT_NODES).as_deref(), Some("<fn>"), "{v:?}");
         }
         let list = Value::Cons(Rc::new(closure), Rc::new(Value::Cons(Rc::new(Value::Function), Rc::new(Value::Nil))));
-        assert_eq!(format_value_capped(&list, usize::MAX).unwrap(), "[<fn>, <fn>]");
+        assert_eq!(format_value_capped(&list, &Ty::Var(0), usize::MAX).unwrap(), "[<fn>, <fn>]");
         let boxed = Value::Box(Rc::new(RefCell::new(Value::Nat(1))));
-        assert_eq!(format_value_capped(&boxed, usize::MAX).unwrap(), "<non-value>");
+        assert_eq!(format_value_capped(&boxed, &Ty::Var(0), usize::MAX).unwrap(), "<non-value>");
     }
 
     /// `observable` is what the oracles compare: a closure or builtin becomes `Function` at any depth
@@ -520,7 +577,10 @@ mod tests {
             |items: Vec<Value>| items.into_iter().rev().fold(Value::Nil, |t, h| Value::Cons(Rc::new(h), Rc::new(t)));
         let want = list(vec![list(vec![Value::Function]), Value::Nil, list(vec![Value::Function, Value::Function])]);
         assert_eq!(nested.observable(), want);
-        assert_eq!(format_value_capped(&nested.observable(), usize::MAX).unwrap(), "[[<fn>], [], [<fn>, <fn>]]");
+        assert_eq!(
+            format_value_capped(&nested.observable(), &Ty::Var(0), usize::MAX).unwrap(),
+            "[[<fn>], [], [<fn>, <fn>]]"
+        );
         for plain in ["[1, 2]", "true", "7", "[]"] {
             let v = crate::run(plain).expect("evaluates");
             assert_eq!(v.observable(), v, "{plain} holds no function and must be unchanged");
@@ -552,5 +612,104 @@ mod tests {
             .expect("spawn a small-stack thread")
             .join()
             .expect("`observable` on a long list must not overflow its stack");
+    }
+
+    fn typed(v: &Value, ty: &Ty) -> String {
+        format_value_capped(v, ty, MAX_PRINT_NODES).expect("fits the cap")
+    }
+
+    fn string_of(codes: &[u64]) -> Value {
+        Value::list_of_nats(codes)
+    }
+
+    /// The type is what turns a number into a character and a list of them into a string; the value
+    /// alone prints as it always did.
+    #[test]
+    fn a_char_and_a_string_print_as_their_literals() {
+        let hi = string_of(&[104, 105]);
+        assert_eq!(typed(&Value::Nat(97), &Ty::Char), "'a'");
+        assert_eq!(typed(&hi, &Ty::String), "\"hi\"");
+        assert_eq!(typed(&Value::Nil, &Ty::String), "\"\"");
+        assert_eq!(typed(&hi, &Ty::List(Box::new(Ty::Char))), "['h', 'i']");
+        let list =
+            Value::Cons(Rc::new(string_of(&[97])), Rc::new(Value::Cons(Rc::new(Value::Nil), Rc::new(Value::Nil))));
+        assert_eq!(typed(&list, &Ty::List(Box::new(Ty::String))), "[\"a\", \"\"]");
+        assert_eq!(
+            format_value_capped(&hi, &Ty::Var(0), usize::MAX).unwrap(),
+            "[104, 105]",
+            "untyped, a string is the list it is"
+        );
+        assert_eq!(typed(&Value::Nat(97), &Ty::Nat), "97");
+    }
+
+    /// Every named escape, each quote inside the other literal and its own, and the codes written as
+    /// `\u{…}`: `U+007F`, characters that hide or reorder text (a bidi override, a zero-width space, a line
+    /// separator), a value past `U+10FFFF` and a surrogate, which `char(n)` can build. A combining mark and a
+    /// non-breaking space are written as themselves.
+    #[test]
+    fn each_escape_prints_as_the_lexer_reads_it() {
+        let cases: &[(u64, &str, &str)] = &[
+            (u64::from('\n'), r"'\n'", r#""\n""#),
+            (u64::from('\t'), r"'\t'", r#""\t""#),
+            (u64::from('\r'), r"'\r'", r#""\r""#),
+            (0, r"'\0'", r#""\0""#),
+            (u64::from('\\'), r"'\\'", r#""\\""#),
+            (u64::from('\''), r"'\''", r#""'""#),
+            (u64::from('"'), r#"'"'"#, r#""\"""#),
+            (0x7f, r"'\u{7f}'", r#""\u{7f}""#),
+            (0x9f, r"'\u{9f}'", r#""\u{9f}""#),
+            (0x1b, r"'\u{1b}'", r#""\u{1b}""#),
+            (0xe9, "'é'", "\"é\""),
+            (0x202e, r"'\u{202e}'", r#""\u{202e}""#),
+            (0x200b, r"'\u{200b}'", r#""\u{200b}""#),
+            (0x2028, r"'\u{2028}'", r#""\u{2028}""#),
+            (0x301, "'\u{301}'", "\"\u{301}\""),
+            (0xa0, "'\u{a0}'", "\"\u{a0}\""),
+            (0x11_0000, r"'\u{110000}'", r#""\u{110000}""#),
+            (0xd800, r"'\u{d800}'", r#""\u{d800}""#),
+        ];
+        for &(code, as_char, as_string) in cases {
+            assert_eq!(typed(&Value::Nat(code), &Ty::Char), as_char, "code {code:#x}");
+            assert_eq!(typed(&string_of(&[code]), &Ty::String), as_string, "code {code:#x}");
+        }
+    }
+
+    /// A string costs what a list of its length costs, `2L + 1`, so `MAX_PRINT_NODES`'s derivation
+    /// holds for it too.
+    #[test]
+    fn a_string_fits_in_2l_plus_1_and_is_refused_at_2l() {
+        for l in [0_u64, 1, 3, 50] {
+            let v = string_of(&vec![u64::from('x'); l as usize]);
+            let exact = 2 * l as usize + 1;
+            let want = format!("\"{}\"", "x".repeat(l as usize));
+            assert_eq!(format_value_capped(&v, &Ty::String, exact).as_deref(), Some(want.as_str()), "L={l}");
+            assert_eq!(format_value_capped(&v, &Ty::String, exact - 1), None, "L={l} must refuse at 2L");
+        }
+    }
+
+    /// A value the type does not fit prints untyped rather than as a wrong literal: a `String` whose
+    /// heads are not numbers, a `Char` that is a list.
+    #[test]
+    fn a_shape_the_type_does_not_fit_prints_untyped() {
+        let nested = Value::Cons(Rc::new(string_of(&[1])), Rc::new(Value::Nil));
+        assert_eq!(typed(&nested, &Ty::String), "[[1]]");
+        assert_eq!(typed(&string_of(&[1]), &Ty::Char), "[1]");
+        assert_eq!(typed(&Value::Nat(5), &Ty::String), "5");
+    }
+
+    /// `char(55296)` builds a surrogate, which no literal can hold; the rxm machine runs it like any
+    /// number, and the printer writes it as an escape rather than failing.
+    #[test]
+    fn a_surrogate_from_an_rxm_run_prints_as_an_escape() {
+        let src = "char(55296)";
+        let prog = crate::parser::parse(src).0.expect("parses");
+        let ty = crate::typeck::result_type(&prog).expect("typechecks");
+        assert_eq!(ty, Ty::Char);
+        let program = crate::tm::lower_program(&crate::desugar::desugar(&prog)).expect("lowers");
+        let crate::tm::RxmRun::Ran(outcome) = crate::tm::run_rxm(&program, crate::tm::DEFAULT_CAPS) else {
+            panic!("rxm did not run {src}")
+        };
+        let v = crate::tm::decode_rxm_ty_opaque(&outcome, &ty).expect("decodes");
+        assert_eq!(typed(&v, &ty), r"'\u{d800}'");
     }
 }

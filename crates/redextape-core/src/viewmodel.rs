@@ -832,14 +832,14 @@ pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize
     let mut out = BTreeSet::new();
     let mut todo = vec![(root, ty)];
     while let Some((word, cur_ty)) = todo.pop() {
-        let Ty::List(elem) = cur_ty else { continue };
+        let Some(elem) = crate::ty::list_elem(cur_ty) else { continue };
         let Some(i) = slot(word, cells.len()) else { continue };
         if !out.insert(i) {
             continue;
         }
         let (head, tail) = cells[i];
         todo.push((tail, cur_ty));
-        if matches!(elem.as_ref(), Ty::List(_)) {
+        if crate::ty::list_elem(elem).is_some() {
             todo.push((head, elem));
         }
     }
@@ -856,7 +856,7 @@ pub fn cells_light(ty: &Ty) -> bool {
     match ty {
         Ty::Fun(..) => false,
         Ty::List(elem) => cells_light(elem),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) => true,
+        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => true,
     }
 }
 
@@ -1222,7 +1222,9 @@ mod tests {
         assert_eq!(read(&[]), Ok(vec![]));
         let refused = |b: &[u8], why: &str| assert!(read(b).is_err_and(|e| e.contains(why)), "{b:?}: {:?}", read(b));
         refused(&words([0, 3, 3])[..11], "not a whole number of spans");
-        refused(&words([0, 3, 14]), "no such token class");
+        // One past the last class, so a class appended to `TokenClass` moves the refusal with it.
+        let past = u32::try_from(TokenClass::ALL.len()).expect("a few classes");
+        refused(&words([0, 3, past]), "no such token class");
         refused(&words([5, 3, 0]), "a span whose start is past its end");
     }
 
@@ -1250,6 +1252,22 @@ mod tests {
         assert!(reached_by_ty(4, &Ty::Nat, &cells).is_empty());
         let cycle = vec![(7, 1)];
         assert_eq!(reached_by_ty(1, &flat, &cycle), [0].into_iter().collect());
+    }
+
+    /// A String is a list of characters at run time, so its cells are walked as a `List<Char>`'s, and a
+    /// `List<String>`'s heads as lists; a character is a number and points at nothing.
+    #[test]
+    fn reached_by_ty_walks_a_string_as_its_list_of_characters() {
+        use crate::ty::Ty;
+        // "a" = cell 1 = (97, 0); "" = 0; ["a", ""] = cell 3 = (0, 0), cell 4 = (1, 3).
+        let cells = vec![(97, 0), (99, 0), (0, 0), (1, 3)];
+        assert_eq!(reached_by_ty(1, &Ty::String, &cells), [0].into_iter().collect());
+        let strings = Ty::List(Box::new(Ty::String));
+        assert_eq!(reached_by_ty(4, &strings, &cells), [0, 2, 3].into_iter().collect());
+        // `List<Char>` reads the 97 as a character, not a pointer, exactly as `List<Nat>` would.
+        let chars = Ty::List(Box::new(Ty::Char));
+        assert_eq!(reached_by_ty(4, &chars, &cells), [2, 3].into_iter().collect());
+        assert!(reached_by_ty(1, &Ty::Char, &cells).is_empty());
     }
 
     /// `cells_light` refuses a type that holds a function anywhere: bare, a list's element at any depth, or one that

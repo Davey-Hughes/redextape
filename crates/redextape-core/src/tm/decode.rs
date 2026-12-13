@@ -29,19 +29,24 @@ fn read_result(tapes: &[Tape], enc: &dyn Encoding) -> Option<(u64, Vec<(u64, u64
 /// The HEAP cells a list result reaches, as `from..to` runs of the HEAP tape's `Tape::snapshot` indices,
 /// ascending, adjacent cells merged into one run: the list results design lights them. `ty` says which
 /// heads are lists, as it does for `decode_tape_ty`: a cell's tail is followed always, its head only under a
-/// list of lists. Empty for a result that is not a list, for `nil`, and for tapes `enc` cannot read.
+/// list of lists or of strings. Empty for a result that is not a list, for `nil`, and for unreadable tapes.
 ///
 /// Cell `k` starts at the HEAP's `k`th `@`, as both encodings' `parse_heap_cells` read it, and ends at the
 /// next `@` or blank. A set of the cells visited, so a cyclic heap from a file ends the walk.
 #[must_use]
 pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usize, usize)> {
-    let (Ty::List(_), Some((word, conses)), Some(tape)) = (ty, read_result(tapes, enc), tapes.get(HEAP)) else {
+    let (Some(_), Some((word, conses)), Some(tape)) =
+        (crate::ty::list_elem(ty), read_result(tapes, enc), tapes.get(HEAP))
+    else {
         return Vec::new();
     };
     let mut reached = BTreeSet::new();
     let mut todo = vec![(word, ty)];
     while let Some((w, ty)) = todo.pop() {
-        let (Ty::List(elem), Some(i)) = (ty, w.checked_sub(1).and_then(|i| usize::try_from(i).ok())) else { continue };
+        let (Some(elem), Some(i)) = (crate::ty::list_elem(ty), w.checked_sub(1).and_then(|i| usize::try_from(i).ok()))
+        else {
+            continue;
+        };
         let Some(&(head, tail)) = conses.get(i) else { continue };
         if reached.insert(i) {
             todo.push((tail, ty));
@@ -420,7 +425,8 @@ mod tests {
     /// `result_heap_runs` lights the cells `rr`'s list reaches and no others, heads too under a list of
     /// lists, adjacent cells as one run, in either encoding: cell 1 and cell 4 are garbage, cells 2 and 3
     /// sit side by side, and cell 5 shares cell 2 as both its head and its tail's head. A `nil` beside a cell lights
-    /// none.
+    /// none. A `String` is walked as the list it is at run time: it lights what a `List<Nat>` does, and a
+    /// `List<String>` what a list of lists does.
     #[test]
     fn result_heap_runs_light_the_cells_the_result_reaches() {
         use crate::tm::encoding::Binary;
@@ -456,6 +462,8 @@ mod tests {
             assert_eq!(cells(&runs), [vec![(1, 0), (2, 0)], vec![(2, 3)]]);
             // Under `List<Nat>` no head is a pointer, so cell 2 is reached by nothing.
             assert_eq!(cells(&result_heap_runs(&tapes, &flat, &*enc)), [vec![(2, 0)], vec![(2, 3)]]);
+            assert_eq!(result_heap_runs(&tapes, &Ty::String, &*enc), result_heap_runs(&tapes, &flat, &*enc));
+            assert_eq!(result_heap_runs(&tapes, &Ty::List(Box::new(Ty::String)), &*enc), runs);
             assert!(result_heap_runs(&tapes, &Ty::Nat, &*enc).is_empty());
             if enc.heap_word_len().is_none() {
                 let text: Vec<String> = runs.iter().map(|&(from, to)| heap[from..to].iter().collect()).collect();

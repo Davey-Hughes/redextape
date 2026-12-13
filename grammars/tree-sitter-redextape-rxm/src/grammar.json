@@ -75,6 +75,14 @@
         {
           "type": "STRING",
           "value": "Unit"
+        },
+        {
+          "type": "STRING",
+          "value": "Char"
+        },
+        {
+          "type": "STRING",
+          "value": "String"
         }
       ]
     },

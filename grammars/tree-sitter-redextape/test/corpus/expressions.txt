@@ -218,3 +218,36 @@ division and remainder bind as multiplication, and `//` stays a comment
         (number))
       (number)))
   (comment))
+
+================================================================================
+string and character literals, escapes and non-ASCII included
+================================================================================
+
+f("h\"i\n", '\'', '\u{e9}', "é€", "")
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (call_expression
+    (identifier)
+    (arguments
+      (string)
+      (char)
+      (char)
+      (string)
+      (string))))
+
+================================================================================
+a list of characters and a conversion by method call
+================================================================================
+
+['a', 'b'].string()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (method_call
+    (list
+      (char)
+      (char))
+    (identifier)))

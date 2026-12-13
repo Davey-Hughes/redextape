@@ -83,7 +83,8 @@ const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH)
 /// Prelude functions that are always applied directly (never used as a bare value). The `$box*`
 /// trio joins them so `is_builtin_fn` keeps them as static direct-call callees — the
 /// boxing rewrite emits `$box`/`$box_get`/`$box_set` applications, never a bare value-use of them.
-const BUILTIN_FNS: [&str; 7] = ["cons", "head", "tail", "is_empty", "$box", "$box_get", "$box_set"];
+const BUILTIN_FNS: [&str; 11] =
+    ["cons", "head", "tail", "is_empty", "$box", "$box_get", "$box_set", "chars", "string", "code", "char"];
 
 fn is_builtin_fn(name: &str) -> bool {
     BUILTIN_FNS.contains(&name)

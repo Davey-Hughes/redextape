@@ -24,9 +24,9 @@ use crate::token::Comment;
 ///
 /// MEASURED IN BYTES, not display columns: every comparison against it goes through `col()`, which is
 /// `out.len() - line_start`. A non-ASCII comment therefore spends more of the budget than it occupies
-/// on screen — a line of two-byte characters is cut at 60 of them. Stated rather than fixed, because
-/// the only inputs this language admits outside comments are ASCII, and a grapheme-aware width would
-/// be a second measurement to keep in step with the first.
+/// on screen — a line of two-byte characters is cut at 60 of them, in a comment or a literal alike.
+/// Stated rather than fixed, because a grapheme-aware width would be a second measurement to keep in
+/// step with the first.
 ///
 /// **THIS IS THE DEFAULT, NOT THE RULE, AND IT IS BOTH OF THOSE WORDS THAT MATTER.** A caller may
 /// choose another width through `print_with_width`, so a reader who meets this constant learns what
@@ -280,6 +280,18 @@ impl<'a> Printer<'a> {
         match e {
             Expr::Nat { value, .. } => self.out.push_str(&value.to_string()),
             Expr::Bool { value, .. } => self.out.push_str(if *value { "true" } else { "false" }),
+            Expr::Char { value, .. } => {
+                self.out.push('\'');
+                crate::escape::write_code(&mut self.out, u64::from(*value), '\'');
+                self.out.push('\'');
+            }
+            Expr::Str { chars, .. } => {
+                self.out.push('"');
+                for (c, _) in chars {
+                    crate::escape::write_code(&mut self.out, u64::from(*c), '"');
+                }
+                self.out.push('"');
+            }
             Expr::Var { name, .. } => self.out.push_str(name),
             Expr::Binary { .. } => self.binary_chain(e),
             Expr::List { items, span } => self.list(items, *span),

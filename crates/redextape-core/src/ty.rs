@@ -12,7 +12,13 @@ pub enum Ty {
     Unit,
     List(Box<Ty>),
     Fun(Vec<Ty>, Box<Ty>),
+    /// A type variable. It names no shape, so a value printed at one prints untyped: `&Ty::Var(0)` is how
+    /// a caller asks `value::format_value_capped` for the untyped print.
     Var(u32),
+    /// A Unicode code point: a `Nat` at run time, so only the printer reads the difference.
+    Char,
+    /// A string: a `List<Char>` at run time, so only the printer reads the difference.
+    String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,8 +44,8 @@ impl Scheme {
 /// built it. Nothing the typechecker infers from real source comes close to 64.
 pub const MAX_TY_DEPTH: usize = 64;
 
-/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit` and a variable are 0, and a
-/// `List<…>` or a function type is one more than its deepest part. Iterative, as `parse_ty` is.
+/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit`, `Char`, `String` and a variable are 0,
+/// and a `List<…>` or a function type is one more than its deepest part. Iterative, as `parse_ty` is.
 #[must_use]
 pub fn depth(ty: &Ty) -> usize {
     let (mut deepest, mut todo) = (0, vec![(ty, 0usize)]);
@@ -48,7 +54,7 @@ pub fn depth(ty: &Ty) -> usize {
         match t {
             Ty::List(e) => todo.push((e, d + 1)),
             Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r]).map(|p| (p, d + 1))),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) => {}
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
         }
     }
     deepest
@@ -81,7 +87,7 @@ pub fn show(ty: &Ty) -> String {
 }
 
 /// Append `show(ty)` to `out`, pushing a span per part onto `spans`: `Ident` for each type name
-/// (`Nat`, `Bool`, `Unit`, `List`, a variable) and `Punct` for each `(` `)` `<` `>` `,` `->`.
+/// (`Nat`, `Bool`, `Unit`, `Char`, `String`, `List`, a variable) and `Punct` for each `(` `)` `<` `>` `,` `->`.
 ///
 /// The `result` directive's printers call this, so a header's type is classified a node per part, as
 /// both grammars parse it, and `show` is this with the spans dropped, so the text cannot drift from
@@ -103,6 +109,8 @@ pub(crate) fn show_mapped(out: &mut String, spans: &mut Classified, ty: &Ty) {
             Part::Ty(Ty::Bool) => push_span(out, spans, "Bool", Ident),
             Part::Ty(Ty::Unit) => push_span(out, spans, "Unit", Ident),
             Part::Ty(Ty::Var(v)) => push_span(out, spans, &format!("t{v}"), Ident),
+            Part::Ty(Ty::Char) => push_span(out, spans, "Char", Ident),
+            Part::Ty(Ty::String) => push_span(out, spans, "String", Ident),
             Part::Ty(Ty::List(e)) => {
                 todo.extend([
                     Part::Token(">", Punct),
@@ -142,11 +150,22 @@ pub fn ground(ty: Ty) -> Ty {
         Ty::Var(_) => Ty::Nat,
         Ty::List(t) => Ty::List(Box::new(ground(*t))),
         Ty::Fun(ps, r) => Ty::Fun(ps.into_iter().map(ground).collect(), Box::new(ground(*r))),
-        other @ (Ty::Nat | Ty::Bool | Ty::Unit) => other,
+        other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String) => other,
     }
 }
 
-/// Parse a type from its `show` form, `Nat | Bool | Unit | List<T> | ([T {, T}]) -> T`, with ASCII
+/// The element type of a type that is a list at run time: a `List<T>`'s `T`, and a `String`'s `Char`.
+/// `None` for every other type. For a walk over cells, which follows a `String`'s spine as a list's.
+#[must_use]
+pub fn list_elem(ty: &Ty) -> Option<&Ty> {
+    match ty {
+        Ty::List(elem) => Some(elem),
+        Ty::String => Some(&Ty::Char),
+        _ => None,
+    }
+}
+
+/// Parse a type from its `show` form, `Nat | Bool | Unit | Char | String | List<T> | ([T {, T}]) -> T`, with ASCII
 /// whitespace allowed between tokens. `None` for anything else, INCLUDING the well-formed `Var`: a file
 /// naming one is rejected where it is written rather than decoding to a silent `None` where it is read.
 ///
@@ -163,6 +182,8 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
             Tok::Nat => Ty::Nat,
             Tok::Bool => Ty::Bool,
             Tok::Unit => Ty::Unit,
+            Tok::Char => Ty::Char,
+            Tok::String => Ty::String,
             Tok::List => {
                 toks.expect(Tok::Lt)?;
                 push(&mut open, Open::List)?;
@@ -209,7 +230,8 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
 /// What a `.tm` or `.rxm` header reader says of a `result` line `parse_ty` refuses: one text for both.
 pub(crate) fn result_refusal(found: &str) -> String {
     format!(
-        "`result` must name a type (Nat | Bool | Unit | List<T> | (T, ...) -> T) nested at most {MAX_TY_DEPTH} \
+        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T) nested at most \
+         {MAX_TY_DEPTH} \
          deep, found `{found}`"
     )
 }
@@ -241,6 +263,8 @@ enum Tok {
     Arrow,
     End,
     Bad,
+    Char,
+    String,
 }
 
 /// `parse_ty`'s tokens. `->` holds a `>`, which is why the reader tokenises rather than peeling
@@ -272,6 +296,8 @@ impl Tokens<'_> {
                     b"Bool" => Tok::Bool,
                     b"Unit" => Tok::Unit,
                     b"List" => Tok::List,
+                    b"Char" => Tok::Char,
+                    b"String" => Tok::String,
                     _ => Tok::Bad,
                 };
                 (tok, len)
@@ -327,9 +353,17 @@ mod tests {
 
     #[test]
     fn value_types_round_trip_through_their_text_form() {
-        for ty in
-            [Ty::Nat, Ty::Bool, Ty::Unit, Ty::List(Box::new(Ty::Nat)), Ty::List(Box::new(Ty::List(Box::new(Ty::Bool))))]
-        {
+        for ty in [
+            Ty::Nat,
+            Ty::Bool,
+            Ty::Unit,
+            Ty::List(Box::new(Ty::Nat)),
+            Ty::List(Box::new(Ty::List(Box::new(Ty::Bool)))),
+            Ty::Char,
+            Ty::String,
+            Ty::List(Box::new(Ty::String)),
+            Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))),
+        ] {
             assert_eq!(parse_ty(&show(&ty)), Some(ty.clone()), "round-trip failed for {ty:?}");
         }
     }

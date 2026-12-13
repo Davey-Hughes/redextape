@@ -62,6 +62,10 @@ pub const CORPUS: &[(&str, &str)] = &[
         "    halt\t; done\nfoo:  ; here\n",
     ),
     ("labels spelled like reserved words", "halt:\nresult:\n    halt\n"),
+    (
+        "a string and a list of characters as result types",
+        "result (String) -> List<Char>\n\n    li\trr, #0\n    halt\n",
+    ),
 ];
 
 /// Rxm's highlight queries, compiled into the binary so the test needs no file I/O and cannot read

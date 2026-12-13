@@ -169,3 +169,21 @@ result (Nat) ->
       result: (primitive_type
         (MISSING "Nat"))))
   (nullary_instruction))
+
+================================================================================
+a string and a list of characters as result types
+================================================================================
+
+result (String) -> List<Char>
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (function_type
+      parameter: (primitive_type)
+      result: (list_type
+        element: (primitive_type))))
+  (nullary_instruction))

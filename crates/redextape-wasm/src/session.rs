@@ -393,7 +393,7 @@ impl RxmLeg {
     /// The run's answer: `rr` decoded by `ty` from the leg's own run, or from the cursor once a raised cap has
     /// carried it further — `Session::rxm_value` says why in that order.
     fn value(&self, ty: &redextape_core::ty::Ty) -> Decoded {
-        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, ty));
+        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, ty), ty);
         match &self.end {
             RxmEnd::Halted(outcome) => decode(outcome),
             RxmEnd::Faulted { pc, why } => rxm_fault(*pc, why),
@@ -866,7 +866,7 @@ impl Session {
         if self.lambda_status().run != Some(RunStatus::Ended) {
             return Ok(Decoded::Unfinished);
         }
-        Ok(decoded_or_undecodable(lambda::decode_lambda_ty_opaque(leg.cursor.term(), &self.ty)))
+        Ok(decoded_or_undecodable(lambda::decode_lambda_ty_opaque(leg.cursor.term(), &self.ty), &self.ty))
     }
 
     /// Rebuild the λ cursor with a small cap, so a test has something to raise from. TEST-ONLY: there
@@ -959,7 +959,7 @@ impl Session {
             // for a run `compile`'s cap stopped: it reads the cursor only once the cursor reports the halt.
             let marked = || {
                 matches!(
-                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc)),
+                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc), &self.ty),
                     Decoded::Value { .. }
                 )
             };
@@ -1029,7 +1029,7 @@ impl Session {
             RunEnd::NoHalt => return Ok(Decoded::Unfinished),
         };
         let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc)))
+        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc), &self.ty))
     }
 
     // --- the rxm leg --------------------------------------------------------------------------
@@ -1166,7 +1166,7 @@ impl Session {
     /// builds an `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to
     /// print it past `MAX_PRINT_NODES` rather than walking it uncapped.
     pub fn evaluate(&self) -> Decoded {
-        decoded_of(redextape_core::interp::eval(&self.core))
+        decoded_of(redextape_core::interp::eval(&self.core), &self.ty)
     }
 
     /// The reference interpreter's answer under a budget the CALLER chooses, instead of
@@ -1185,7 +1185,7 @@ impl Session {
     ///
     /// NOT CACHED, exactly like `evaluate`, and for the reason recorded there.
     pub fn evaluate_with_budget(&self, budget: u64) -> Decoded {
-        decoded_of(redextape_core::interp::eval_with_budget(&self.core, budget))
+        decoded_of(redextape_core::interp::eval_with_budget(&self.core, budget), &self.ty)
     }
 
     /// The source text a Core node came from. NOT a leg method — the map exists whenever a session
@@ -1524,6 +1524,29 @@ mod tests {
         assert_eq!(s.lambda_value(), Ok(want.clone()), "λ");
         assert_eq!(s.rxm_value(), Ok(want.clone()), "rxm");
         assert_eq!(s.tm_value(), Ok(want), "TM");
+    }
+
+    /// Strings and characters read as their literals on all four legs under Binary, which holds every
+    /// code point: the reference's `evaluate`, `lambda_value`, `rxm_value` and `tm_value` each print by the
+    /// program's type, since a value is only the numbers.
+    #[test]
+    fn strings_and_chars_read_as_their_literals_on_four_legs() {
+        for (src, text) in [
+            ("\"hi\"", "\"hi\""),
+            ("'\\''", "'\\''"),
+            ("chars(\"Ab\")", "['A', 'b']"),
+            ("[\"a\", \"\"]", "[\"a\", \"\"]"),
+            ("string(['\\t', '\"'])", "\"\\t\\\"\""),
+            ("code('a')", "97"),
+        ] {
+            let mut s = Session::compile(src, EncodingKind::Binary).session.expect("compiles");
+            let want = Decoded::Value { text: text.into() };
+            assert_eq!(s.evaluate(), want, "{src}: the reference's print");
+            assert_eq!(s.run_lambda(10_000_000).expect("λ leg present"), RunStatus::Ended, "{src}");
+            assert_eq!(s.lambda_value(), Ok(want.clone()), "{src}: λ");
+            assert_eq!(s.rxm_value(), Ok(want.clone()), "{src}: rxm");
+            assert_eq!(s.tm_value(), Ok(want), "{src}: TM");
+        }
     }
 
     /// An absent λ leg throws rather than aborting, the same as every other λ method.
@@ -2019,6 +2042,21 @@ mod tests {
             for src in ["tail(cons(1, nil))", "head(cons(7, nil))"] {
                 let mut s = Session::compile(src, kind).session.expect("compiles");
                 assert_eq!(last_tm_frames(&mut s).1.result, None, "{src} {kind:?}");
+            }
+        }
+    }
+
+    /// A String's cells are its result's, walked as a `List<Char>`'s, and a `List<String>`'s heads are lists:
+    /// `["ab", ""]` reaches the two cells of `"ab"` and the outer list's two.
+    #[test]
+    fn a_halted_tm_frame_names_a_strings_heap_cells() {
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            for (src, cells) in [("\"12\"", 2), ("[\"12\", \"\"]", 4)] {
+                let mut s = Session::compile(src, kind).session.expect("compiles");
+                let runs = last_tm_frames(&mut s).1.result.expect("a string is a list");
+                let ats =
+                    |from, to| s.tape_slice(tm::HEAP, from, to).expect("HEAP").iter().filter(|&&c| c == tm::AT).count();
+                assert_eq!(runs.iter().map(|r| ats(r.from, r.to)).sum::<usize>(), cells, "{src} {kind:?}: {runs:?}");
             }
         }
     }
@@ -3100,7 +3138,10 @@ mod tests {
     /// with the fixture rather than running a program that builds one.
     #[test]
     fn evaluate_reports_too_large_to_print_for_a_logically_enormous_value() {
-        assert_eq!(decoded_of(Ok(tiny_but_logically_enormous_dag())), Decoded::TooLargeToPrint);
+        assert_eq!(
+            decoded_of(Ok(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            Decoded::TooLargeToPrint
+        );
     }
 
     /// `lambda_value` sibling of the test above. `lambda_value` calls `decoded_or_undecodable` directly
@@ -3109,7 +3150,10 @@ mod tests {
     /// itself.
     #[test]
     fn lambda_value_reports_too_large_to_print_for_a_logically_enormous_decode() {
-        assert_eq!(decoded_or_undecodable(Some(tiny_but_logically_enormous_dag())), Decoded::TooLargeToPrint);
+        assert_eq!(
+            decoded_or_undecodable(Some(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            Decoded::TooLargeToPrint
+        );
     }
 
     /// `tm_value` sibling of the test above. `tm_value` calls the SAME `decoded_or_undecodable` with
@@ -3118,7 +3162,10 @@ mod tests {
     /// any run cap.
     #[test]
     fn tm_value_reports_too_large_to_print_for_a_logically_enormous_decode() {
-        assert_eq!(decoded_or_undecodable(Some(tiny_but_logically_enormous_dag())), Decoded::TooLargeToPrint);
+        assert_eq!(
+            decoded_or_undecodable(Some(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            Decoded::TooLargeToPrint
+        );
     }
 
     /// `RunError::Runtime` must arrive as a message rather than as an abort.

@@ -221,7 +221,7 @@ const FUNCTION_RESULT_DEMOS: &[&str] = &[
 #[test]
 fn a_function_result_reads_as_the_reference_prints_it() {
     for src in FUNCTION_RESULT_DEMOS {
-        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), usize::MAX).unwrap() };
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &Ty::Var(0), usize::MAX).unwrap() };
         let ty = result_type(&parse(src).0.unwrap()).unwrap();
         for listing in LISTINGS {
             let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
@@ -254,7 +254,7 @@ const BOOL_OP_DEMOS: &[&str] = &[
 #[test]
 fn a_bool_op_demo_ends_with_the_references_value() {
     for src in BOOL_OP_DEMOS {
-        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), usize::MAX).unwrap() };
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &Ty::Var(0), usize::MAX).unwrap() };
         let ty = result_type(&parse(src).0.unwrap()).unwrap();
         for listing in LISTINGS {
             let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
@@ -337,6 +337,22 @@ fn a_list_of_functions_result_carries_no_result_cells() {
     }
 }
 
+/// **A STRING READS AS ITS LITERAL AND LIGHTS ITS CELLS** in both listings: the leg prints by the type it is
+/// handed, and its last frame names the string's cells as a `List<Char>`'s, two here.
+#[test]
+fn a_string_result_reads_as_its_literal_and_carries_its_cells() {
+    for listing in LISTINGS {
+        let mut string_leg = leg("\"h\\n\"", Ty::String, DEFAULT_CAPS, listing);
+        step_to_stop(&mut string_leg);
+        assert_eq!(string_leg.value(), Decoded::Value { text: "\"h\\n\"".into() }, "{}", listing.name());
+        let st = string_leg.state(ClifWindow { result: 64, ..WINDOW });
+        assert!(st.result.is_some_and(|r| r.len == 2), "{}: the string's two cells", listing.name());
+        let mut char_leg = leg("char(39)", Ty::Char, DEFAULT_CAPS, listing);
+        step_to_stop(&mut char_leg);
+        assert_eq!(char_leg.value(), Decoded::Value { text: "'\\''".into() }, "{}", listing.name());
+    }
+}
+
 /// **A RESULT NO VIEW CAN MARK CARRIES NO CELLS, THOUGH ITS TYPE DECODES**: `[0, 0]` paired with itself 22 times, each
 /// pair holding the one before twice, is a list of lists 23 deep that decodes and is past `MAX_PRINT_NODES` printed, so
 /// the leg's last frame names no result cell and carries none, where typed as a list of numbers, which prints, the
@@ -382,7 +398,7 @@ const FOR_RANGE_DEMOS: &[&str] = &[
 fn a_for_range_demo_ends_with_the_references_value() {
     for src in FOR_RANGE_DEMOS {
         let want = Decoded::Value {
-            text: redextape_core::value::format_value_capped(&run(src).unwrap(), usize::MAX).unwrap(),
+            text: redextape_core::value::format_value_capped(&run(src).unwrap(), &Ty::Var(0), usize::MAX).unwrap(),
         };
         let ty = result_type(&parse(src).0.unwrap()).unwrap();
         for listing in LISTINGS {

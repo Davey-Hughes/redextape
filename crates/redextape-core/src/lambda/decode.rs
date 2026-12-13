@@ -72,12 +72,14 @@ pub fn decode_lambda_ty_opaque(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
 /// `Value::Function` or refuses.
 fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
     match ty {
-        Ty::Nat => decode_church(nf).map(Value::Nat),
+        // A `Char` is its code point and a `String` its `List<Char>` here, as on every backend.
+        Ty::Nat | Ty::Char => decode_church(nf).map(Value::Nat),
         Ty::Bool => decode_bool(nf).map(Value::Bool),
         // No encoding to read: `Unit` types statements (`while`, assignment), and a program of that
         // type has no value. Declaring it is legitimate, so the normal form is ignored, not rejected.
         Ty::Unit => Some(Value::Unit),
         Ty::List(elem) => decode_list_ty(nf, elem, fns),
+        Ty::String => decode_list_ty(nf, &Ty::Char, fns),
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
         // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.

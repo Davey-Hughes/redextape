@@ -188,6 +188,50 @@ fn reference_cranelift_llvm_agree_on_function_results() {
     }
 }
 
+/// Strings and characters. A copy of `redextape-core`'s `three_way_oracle.rs` `STRING_DEMOS`, kept
+/// equal to it by that file's `string_demos_stay_synced_with_every_copy`.
+const STRING_DEMOS: &[&str] = &[
+    "\"12 3\"",
+    "\"\"",
+    "'!'",
+    "chars(\"1+2\")",
+    "\"1+2\".chars()",
+    "[\"0\", \"\", \"#!\"]",
+    "string(['4', '2'])",
+    "['4', '2'].string()",
+    "code('0')",
+    "'0'.code()",
+    "char(33)",
+    "let n = 33; n.char()",
+    "\"\\t\\n\\\"\\'\\0\\u{21}\"",
+    "fn rev(xs, acc) { if is_empty(xs) { acc } else { rev(tail(xs), cons(head(xs), acc)) } } \
+     string(rev(chars(\"123\"), nil))",
+    "fn count(xs, n) { if is_empty(xs) { 0 } else { let here = if code(head(xs)) == n { 1 } else { 0 }; \
+     here + count(tail(xs), n) } } count(chars(\"1121\"), code('1'))",
+    "fn code(c) { 7 } code('0')",
+    "fn ap(g, x) { g(x) } ap(|s| chars(s), \"12\")",
+];
+
+/// A Char is a word and a String a chain of heap cells, so besides the decoded comparison each
+/// backend's raw result word and heap must equal the rxm interpreter's, at every `OptLevel`.
+#[test]
+fn reference_cranelift_llvm_agree_on_strings_and_chars() {
+    for src in STRING_DEMOS {
+        assert_cross_backend_agree(src);
+        let core = core_of(src);
+        let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        let RxmRun::Ran(rxm) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("rxm-interp did not run `{src}`") };
+        for opt in OPT_LEVELS {
+            for codegen in [Codegen::Cranelift { opt }, Codegen::Llvm { opt }] {
+                let NativeRun::Ran(outcome) = run_native_with(&core, DEFAULT_CAPS, codegen) else {
+                    panic!("{codegen:?} did not run `{src}`")
+                };
+                assert_eq!(outcome, rxm, "{codegen:?} vs rxm-interp result word or heap differ for: {src}");
+            }
+        }
+    }
+}
+
 #[test]
 fn llvm_faults_and_caps_match() {
     // `head(nil)`/`tail(nil)`: the reference faults at runtime, and every codegen backend, at every

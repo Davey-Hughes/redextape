@@ -136,6 +136,17 @@ pub enum Expr {
         name_span: Span,
         span: Span,
     },
+    /// A character literal, `'a'`: one Unicode scalar value.
+    Char {
+        value: char,
+        span: Span,
+    },
+    /// A string literal, `"hi"`: each character with the span of the source that spells it (one byte
+    /// for `h`, the whole `\u{e9}` for an escape), which is what desugaring gives each its own node.
+    Str {
+        chars: Vec<(char, Span)>,
+        span: Span,
+    },
     /// An expression the parser could not read, spanning the source it consumed trying.
     ///
     /// Its existence is what lets `let x = @@@;` still bind `x`: the `value` field needs something
@@ -251,7 +262,13 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
         }
         // Childless leaves.
-        Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. } | Expr::Error { .. } => {}
+        // A string's characters are values, not expressions.
+        Expr::Nat { .. }
+        | Expr::Bool { .. }
+        | Expr::Var { .. }
+        | Expr::Error { .. }
+        | Expr::Char { .. }
+        | Expr::Str { .. } => {}
     }
 }
 
@@ -304,7 +321,9 @@ impl Expr {
             | Expr::Call { span, .. }
             | Expr::Method { span, .. }
             | Expr::Error { span, .. }
-            | Expr::Not { span, .. } => *span,
+            | Expr::Not { span, .. }
+            | Expr::Char { span, .. }
+            | Expr::Str { span, .. } => *span,
         }
     }
 }

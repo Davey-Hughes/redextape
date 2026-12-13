@@ -176,7 +176,7 @@ impl NativeRuntime {
         }
         let heap = self.rt.heap();
         let outcome = RxmOutcome { result: raw_word, heap: heap.cells().to_vec() };
-        let decoded = decoded_or_undecodable(decode_rxm_ty_opaque(&outcome, &self.ty));
+        let decoded = decoded_or_undecodable(decode_rxm_ty_opaque(&outcome, &self.ty), &self.ty);
         // Only mark and carry result cells when the decoded value prints cleanly and holds no function, matching rxm.
         let (reached, carry) = if cells_light(&self.ty) && matches!(decoded, Decoded::Value { .. }) {
             (reached_by_ty(raw_word, &self.ty, heap.cells()), max_result)
@@ -293,6 +293,25 @@ mod tests {
             let zero = rt.call(index, 7, 0).unwrap();
             assert_eq!((word(&zero), zero.tripped, zero.fault.as_deref()), (0, None, Some(text)));
         }
+    }
+
+    /// A `List<String>` prints its strings as literals and marks every cell it reaches, each string's
+    /// as well as the outer list's, as the `List<List<Nat>>` above does.
+    #[test]
+    fn a_list_of_strings_decodes_as_literals_and_marks_each_strings_cells() {
+        let ty = Ty::List(Box::new(Ty::String));
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty);
+        let i = word(&rt.call(0, u64::from('i'), 0).unwrap());
+        let hi = word(&rt.call(0, u64::from('h'), i).unwrap());
+        let outer_tail = word(&rt.call(0, 0, 0).unwrap());
+        let outer = word(&rt.call(0, hi, outer_tail).unwrap());
+        let _unrelated = word(&rt.call(0, 99, 0).unwrap());
+
+        let outcome = rt.decode_result(outer, 10, 10, 10);
+        assert_eq!(outcome.decoded, Some(Decoded::Value { text: "[\"hi\", \"\"]".to_string() }));
+        let result = outcome.heap.result.expect("a list of strings marks its cells");
+        assert_eq!(result.shown, vec![4, 3, 2, 1]);
+        assert_eq!(result.len, 4);
     }
 
     #[test]

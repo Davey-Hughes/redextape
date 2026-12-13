@@ -88,9 +88,9 @@ pub(crate) fn parse_for_nav(src: &str) -> (Option<Parsed<'_>>, Vec<Diagnostic>) 
 enum Completeness {
     /// Clean lex, within `MAX_TOKENS`, nothing recovered.
     Complete,
-    /// The lex found an unknown character, the parser recovered from a syntax error, or both. The
+    /// The lex found an unknown character or a bad literal, the parser recovered, or both. The
     /// tree is partial only in the recovery case — a lexer diagnostic alone leaves the token
-    /// stream, minus the skipped character, as parseable as ever. Every name that made it into the
+    /// stream, minus any skipped character, as parseable as ever. Every name that made it into the
     /// tree is real.
     Recovered,
     /// The token cap refused the input before the parser ran. The tree is EMPTY, and that
@@ -652,6 +652,17 @@ impl Parser<'_> {
             TokenKind::Ident => {
                 self.bump();
                 Ok(Expr::Var { name: self.text(t.span), span: t.span })
+            }
+            TokenKind::Char(value) => {
+                self.bump();
+                Ok(Expr::Char { value, span: t.span })
+            }
+            TokenKind::Str => {
+                self.bump();
+                // The lexer read this literal once to find its end and report its faults; this reads it
+                // again for its characters. A malformed one has already stopped `parse_full`.
+                let chars = crate::escape::scan(self.src, t.span.start).chars;
+                Ok(Expr::Str { chars, span: t.span })
             }
             TokenKind::LParen => {
                 self.bump();

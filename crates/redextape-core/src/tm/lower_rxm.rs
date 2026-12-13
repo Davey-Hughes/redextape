@@ -301,7 +301,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
     //
     // `clippy::match_same_arms`: several names share an arity NUMBER here (`cons`/`$box_set` both 2;
     // `head`/`tail`/`is_empty`/`$head`/`$tail`/`$box`/`$box_get` all 1), but they are not the same
-    // case — the dispatch `match` just below sends every one of these names to a DIFFERENT `Instr`.
+    // case — the dispatch `match` below sends each name but the four conversions to a DIFFERENT `Instr`.
     // Keeping this table's grouping exactly as written (rather than merged by arity) is what lets a
     // reader check the two matches stay in sync by eye when a builtin is added or removed.
     #[allow(clippy::match_same_arms)]
@@ -311,10 +311,16 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
         "$head" | "$tail" => 1,
         "$box" | "$box_get" => 1,
         "$box_set" => 2,
+        "chars" | "string" | "code" | "char" => 1,
         _ => return Err(LowerError::Unsupported { node: id, what: format!("call of unknown function `{name}`") }),
     };
     if args.len() != expected_arity {
         return Err(LowerError::Unsupported { node: id, what: format!("arity mismatch calling `{name}`") });
+    }
+    // The four conversions are the identity on a word: a `Char` is its code point and a `String` its
+    // `List<Char>`. So the argument lowers straight into `dst`, with no instruction of its own.
+    if matches!(name, "chars" | "string" | "code" | "char") {
+        return lower_into(ctx, &args[0], dst);
     }
     // Lower the argument expressions into fresh locals first.
     let mut regs = Vec::with_capacity(args.len());

@@ -73,6 +73,22 @@ fn var_at(g: &mut NodeGen, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>
     Core::Var(id, name.to_string())
 }
 
+/// A string literal: the cons chain a list literal of its characters builds, each character a node of
+/// its own at the span that spells it, as a list's elements are. `nil` takes the whole literal's `at`.
+fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut acc = var_at(g, "nil", at, spans);
+    for (c, char_span) in chars.iter().rev() {
+        let id = g.fresh();
+        spans.push((id, *char_span));
+        let elem = Core::Nat(id, u64::from(*c));
+        let cons = var_at(g, "cons", *char_span, spans);
+        let id = g.fresh();
+        spans.push((id, *char_span));
+        acc = Core::Apply(id, Box::new(cons), vec![elem, acc]);
+    }
+    acc
+}
+
 /// Lower a block by processing its statements right-to-left into nested `Let`/`LetRec`/`Seq`, ending
 /// in the tail expression (or the unit value for a tail-less block). A `Block` always carries its own
 /// span, so it is read straight off `block` rather than taken as a parameter; it is what the tail-less
@@ -460,7 +476,7 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
     while let Some(item) = work.pop() {
         match item {
             Work::E(expr, scope) => match expr {
-                Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } => {}
+                Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
                 Expr::Var { name, .. } => note(&mut out, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } => work.extend(items.iter().map(|e| Work::E(e, scope))),
                 Expr::Binary { lhs, rhs, .. } => {
@@ -706,6 +722,13 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             }
             acc
         }
+        // A character is its code point.
+        Expr::Char { value, span } => {
+            let id = g.fresh();
+            spans.push((id, *span));
+            Core::Nat(id, u64::from(*value))
+        }
+        Expr::Str { chars, span } => str_at(g, chars, *span, spans),
         Expr::Binary { op, lhs, rhs, span } => {
             let l = Box::new(lower_expr_at(g, lhs, spans));
             let r = Box::new(lower_expr_at(g, rhs, spans));

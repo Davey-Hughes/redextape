@@ -201,8 +201,8 @@ token's value, which this grammar's rules do not make:
   (header directives come first) ``.
 - a second `result`: `` duplicate `result` directive ``.
 - a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
-  `Nat`: `` `result` must name a type (Nat | Bool | Unit | List<T> | (T, ...) -> T) nested at most 64
-  deep, found `…` ``.
+  `Nat`: `` `result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T)
+  nested at most 64 deep, found `…` ``.
 - an immediate or a register number too large for a `u64`: `#99999999999999999999999` is not an
   immediate, and `r99999999999999999999999` is not a register.
 
@@ -558,12 +558,12 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **178 lines** — against the mini-language's 197, and over twice λ's 77.
+`grammar.js` is **178 lines** — against the mini-language's 208, and over twice λ's 77.
 `queries/highlights.scm` holds **12 patterns** over **10 capture names**, and `rxm::CAPTURE_CLASSES` has
 **10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **69,516 bytes** at ABI 15. `test/corpus/` holds **26** `tree-sitter test` cases.
+is **74,344 bytes** at ABI 15. `test/corpus/` holds **27** `tree-sitter test` cases.
 
 **Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
 count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other

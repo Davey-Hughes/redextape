@@ -49,6 +49,10 @@ pub enum TokenKind {
     For,
     In,
     DotDot, // .. (range, in a `for` header only)
+    // Character and string literals. A string carries no payload: the parser reads its characters back
+    // from its span through `escape::scan`, which is what gives each one a span of its own.
+    Char(char),
+    Str,
     // End of input.
     Eof,
 }

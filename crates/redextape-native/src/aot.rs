@@ -29,7 +29,7 @@ use crate::{AotError, OptLevel};
 
 /// Append `ty`, tag-encoded, to `out`, as `redextape_native_rt::config::deserialize` reads it back:
 /// `0=Nat 1=Bool 2=Unit 3=List<elem follows>`, and `4=Fun`, its parameter count as a `u64` LE, each
-/// parameter, then its result. A function is written whole, though the runtime prints any as `<fn>`,
+/// parameter, then its result; `5=Char 6=String`. A function is written whole, though the runtime prints any as `<fn>`,
 /// so `deserialize` gives back the type that was written and no reader need know what the printer skips.
 ///
 /// A type variable has no tag: refused as `Unsupported` here, before any object is built, keeping
@@ -58,6 +58,8 @@ fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
                 redextape_core::ty::show(ty)
             )));
         }
+        Ty::Char => out.push(5),
+        Ty::String => out.push(6),
     }
     Ok(())
 }
@@ -421,6 +423,18 @@ mod tests {
         let mut want = vec![3u8, 4];
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[0, 1, 3, 2]);
+        assert_eq!(&b[32..], &want[..]);
+    }
+
+    /// A Char is tag 5 and a String tag 6, alone and inside the types around them; the bytes
+    /// `redextape-native-rt`'s `config_reads_char_and_string_back` reads back.
+    #[test]
+    fn char_and_string_are_tags_5_and_6() {
+        let ty = Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char))));
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let mut want = vec![4u8];
+        want.extend_from_slice(&1u64.to_le_bytes());
+        want.extend_from_slice(&[6, 3, 5]);
         assert_eq!(&b[32..], &want[..]);
     }
 

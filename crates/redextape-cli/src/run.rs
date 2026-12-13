@@ -19,11 +19,11 @@ pub enum Backend {
     #[default]
     Reference,
     /// Lower to the λ-calculus, reduce, and decode the normal form back to a value. The decode is
-    /// directed by the program's type and covers Nat, Bool, Unit and List<T>; a result that holds a
+    /// directed by the program's type and covers Nat, Bool, Unit, Char, String and List<T>; a result that holds a
     /// function prints its normal form as λ text instead, since a function is a value there.
     Lambda,
     /// Lower to a Turing machine, simulate it, and decode the final tapes. The decode is directed by
-    /// the program's type: a tape encodes Nat, Bool, Unit and List<T>, and a function prints as `<fn>`,
+    /// the program's type: a tape encodes Nat, Bool, Unit, Char, String and List<T>, and a function prints as `<fn>`,
     /// as it does under `reference`.
     Tm,
 }
@@ -232,7 +232,9 @@ fn report_tm_decode(
 ) -> std::io::Result<Outcome> {
     match result {
         Ok(v) => {
-            if let Some(text) = redextape_core::value::format_value_capped(&v, redextape_core::value::MAX_PRINT_NODES) {
+            if let Some(text) =
+                redextape_core::value::format_value_capped(&v, result_ty, redextape_core::value::MAX_PRINT_NODES)
+            {
                 writeln!(out, "{text}")?;
                 Ok(Outcome::Ran)
             } else {
@@ -369,7 +371,9 @@ fn report_rxm_decode(
 ) -> std::io::Result<Outcome> {
     match result {
         Ok(v) => {
-            if let Some(text) = redextape_core::value::format_value_capped(&v, redextape_core::value::MAX_PRINT_NODES) {
+            if let Some(text) =
+                redextape_core::value::format_value_capped(&v, result_ty, redextape_core::value::MAX_PRINT_NODES)
+            {
                 writeln!(out, "{text}")?;
                 Ok(Outcome::Ran)
             } else {
@@ -414,7 +418,7 @@ fn run_reference(
     color: bool,
 ) -> std::io::Result<Outcome> {
     match redextape_core::run(src) {
-        Ok(v) => print_reference_value(&v, label, out, err),
+        Ok(v) => print_reference_value(&v, &reference_result_ty(src), label, out, err),
         Err(RunError::Static(ds)) => {
             report::render(err, label, src, &ds, color)?;
             Ok(Outcome::ProgramFailed)
@@ -426,6 +430,16 @@ fn run_reference(
             Ok(Outcome::ProgramFailed)
         }
     }
+}
+
+/// The result type `run_reference` prints its value at, read as `analyzed` reads it. Only called once
+/// `redextape_core::run` has succeeded, so the program parses and typechecks; should that ever not hold,
+/// a type variable prints the value untyped rather than panicking.
+fn reference_result_ty(src: &str) -> redextape_core::ty::Ty {
+    redextape_core::parser::parse(src)
+        .0
+        .and_then(|program| redextape_core::typeck::result_type(&program).ok())
+        .unwrap_or(redextape_core::ty::Ty::Var(0))
 }
 
 /// `run_reference`'s "value in hand, print or refuse" step — extracted, like `report_tm_decode` and
@@ -446,11 +460,12 @@ fn run_reference(
 /// flags would hang on the uncapped walk (`format_value_capped` at `usize::MAX`).
 fn print_reference_value(
     v: &redextape_core::value::Value,
+    ty: &redextape_core::ty::Ty,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Outcome> {
-    if let Some(text) = redextape_core::value::format_value_capped(v, redextape_core::value::MAX_PRINT_NODES) {
+    if let Some(text) = redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
@@ -506,7 +521,7 @@ fn run_lambda_backend(
     let stopped = match reduce_capped(&term, redextape_core::lambda::MAX_REDUCTION_STEPS) {
         Reduction::Normal(nf) => {
             return if let Some(v) = redextape_core::lambda::decode_lambda_ty(&nf, &ty) {
-                print_lambda_value(&v, label, out, err)
+                print_lambda_value(&v, &ty, label, out, err)
             } else if has_function(&ty) {
                 print_normal_form(&nf, label, MAX_NORMAL_FORM_BYTES, out, err)
             } else {
@@ -515,7 +530,7 @@ fn run_lambda_backend(
                 writeln!(
                     err,
                     "error: `--backend lambda` cannot decode a result of type `{}`\n  \
-                         the encodings cover Nat, Bool, Unit and List<T>; this type has none\n  \
+                         the encodings cover Nat, Bool, Unit, Char, String and List<T>; this type has none\n  \
                          `--backend reference` will evaluate it",
                     redextape_core::ty::show(&ty)
                 )?;
@@ -577,7 +592,7 @@ fn has_function(ty: &redextape_core::ty::Ty) -> bool {
     match ty {
         Ty::Fun(..) => true,
         Ty::List(elem) => has_function(elem),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) => false,
+        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => false,
     }
 }
 
@@ -628,11 +643,12 @@ fn print_normal_form(
 /// because that bound is UNESTABLISHED, not because a program reaching it is known.
 fn print_lambda_value(
     v: &redextape_core::value::Value,
+    ty: &redextape_core::ty::Ty,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Outcome> {
-    if let Some(text) = redextape_core::value::format_value_capped(v, redextape_core::value::MAX_PRINT_NODES) {
+    if let Some(text) = redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
@@ -661,7 +677,7 @@ fn run_tm_backend(
             // `_opaque`, so a function reads as `<fn>`: the tape holds its heap cell, but nothing
             // another backend could name it by.
             if let Some(v) = redextape_core::tm::decode_tape_ty_opaque(&tapes, &ty, &enc) {
-                print_tm_value(&v, label, out, err)
+                print_tm_value(&v, &ty, label, out, err)
             } else {
                 // Left for tapes that do not match their own type, which is a lowering defect, and for a
                 // decode past `MAX_DECODE_NODES`, which `decode_tape_ty_opaque` folds into `None`: a
@@ -747,11 +763,12 @@ pub(crate) fn tm_too_large(core: &redextape_core::core::Core) -> String {
 /// call site cannot reach the cap.
 fn print_tm_value(
     v: &redextape_core::value::Value,
+    ty: &redextape_core::ty::Ty,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Outcome> {
-    if let Some(text) = redextape_core::value::format_value_capped(v, redextape_core::value::MAX_PRINT_NODES) {
+    if let Some(text) = redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         writeln!(out, "{text}")?;
         Ok(Outcome::Ran)
     } else {
@@ -1496,7 +1513,14 @@ mod tests {
     #[test]
     fn a_reference_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_reference_value(&tiny_but_logically_enormous_dag(), "p.rxt", &mut out, &mut err).unwrap();
+        let outcome = print_reference_value(
+            &tiny_but_logically_enormous_dag(),
+            &redextape_core::ty::Ty::Var(0),
+            "p.rxt",
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
@@ -1513,7 +1537,14 @@ mod tests {
     #[test]
     fn a_lambda_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_lambda_value(&tiny_but_logically_enormous_dag(), "p.rxt", &mut out, &mut err).unwrap();
+        let outcome = print_lambda_value(
+            &tiny_but_logically_enormous_dag(),
+            &redextape_core::ty::Ty::Var(0),
+            "p.rxt",
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");
@@ -1531,7 +1562,14 @@ mod tests {
     #[test]
     fn a_tm_run_whose_value_is_too_large_to_print_is_the_tools_limit() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = print_tm_value(&tiny_but_logically_enormous_dag(), "p.rxt", &mut out, &mut err).unwrap();
+        let outcome = print_tm_value(
+            &tiny_but_logically_enormous_dag(),
+            &redextape_core::ty::Ty::Var(0),
+            "p.rxt",
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(out.is_empty(), "a too-large-to-print value must print no output");
         assert!(matches!(outcome, Outcome::ToolFailed), "the tool's limit, not the program's: exit 2");

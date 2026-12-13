@@ -112,10 +112,10 @@ module.exports = grammar({
 
     // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
     // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
-    // four names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
+    // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
     _type: $ => choice($.primitive_type, $.list_type, $.function_type),
-    primitive_type: _ => choice('Nat', 'Bool', 'Unit'),
+    primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
     // A `(` always opens a parameter list, as in `parse_ty`, so `(Nat) -> (Nat) -> Nat` has one parse: a
     // function whose result is a function.

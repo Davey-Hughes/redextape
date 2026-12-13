@@ -793,7 +793,7 @@ select option {
   border-radius: 2px;
 }
 
-/* Six of the SEVEN the mini-language's own grammar reaches; `@comment` is the seventh, and the block
+/* Seven of the EIGHT the mini-language's own grammar reaches; `@comment` is the eighth, and the block
    below is what paints it. Named by that grammar; `theme.ts`'s `tokenClassName` has where the classes
    come from. */
 .tok-keyword {
@@ -804,6 +804,11 @@ select option {
   color: var(--tok-ident);
 }
 .tok-nat {
+  color: var(--tok-nat);
+}
+/* A string or character literal shares the number colour: a Char is a number at run time, and
+   `palettes.ts` gives strings no variable of their own, so every variant colours them as it does a Nat. */
+.tok-str {
   color: var(--tok-nat);
 }
 .tok-bool {

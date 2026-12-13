@@ -151,6 +151,7 @@
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{lower, print_lambda};
 use redextape_core::parser::parse;
+use redextape_core::ty::Ty;
 use redextape_core::value::{Value, format_value_capped};
 use std::rc::Rc;
 
@@ -624,8 +625,8 @@ fn foreign_reader_agrees_with_the_reference() {
         assert!(
             same_value(&got, &want),
             "`{src}`: foreign reader disagrees with the reference\n  foreign: {}\n  reference: {}\n  ({steps} β-steps, {} chars of printed text)\nprinted text:\n{text}",
-            format_value_capped(&got, usize::MAX).unwrap(),
-            format_value_capped(&want, usize::MAX).unwrap(),
+            format_value_capped(&got, &Ty::Var(0), usize::MAX).unwrap(),
+            format_value_capped(&want, &Ty::Var(0), usize::MAX).unwrap(),
             text.len()
         );
 

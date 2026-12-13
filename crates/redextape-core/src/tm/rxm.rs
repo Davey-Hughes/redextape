@@ -881,10 +881,10 @@ pub fn decode_rxm_ty_file_reason(
 /// Memo for the type-directed decode, keyed `(heap pointer, depth)`.
 ///
 /// **Depth identifies the type, and that is a property of this decoder rather than a convenience.**
-/// `decode_word_ty_at` recurses in exactly one arm, `Ty::List(elem)`, and recurses on `elem` — so the
-/// types visited from the root form a suffix chain of the root type, and a position in that chain
-/// names one of them uniquely. A `usize` is therefore a complete key, with no `Ty` hashing and no
-/// `Hash` impl on a public type.
+/// `decode_word_ty_at` goes a depth deeper in one arm, `Ty::List(elem)`, on `elem`; the `Char` and `String`
+/// arms re-enter at their depth as the `Nat` and `List<Char>` they are in a word. So the lists visited form a
+/// suffix chain of the root type, each `String` read as `List<Char>`, and a depth names one of them: a `usize`
+/// is a complete key, with no `Ty` hashing and no `Hash` impl on a public type.
 ///
 /// Only LIST values are memoized. A `Nat`/`Bool`/`Unit` leaf costs one construction, where an entry
 /// costs a hash, a key and a clone.
@@ -1125,6 +1125,10 @@ fn decode_word_ty_at(
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the word
         // against.
         Ty::Var(_) => Err(DecodeFailure::Mismatch),
+        // A `Char` is its code point and a `String` its `List<Char>` in a word, so each reads as that, at
+        // the same depth: the memo's key names the type's position, which these readings share.
+        Ty::Char => decode_word_ty_at(word, tag, cx, &Ty::Nat, depth, memo, budget),
+        Ty::String => decode_word_ty_at(word, tag, cx, &Ty::List(Box::new(Ty::Char)), depth, memo, budget),
     }
 }
 

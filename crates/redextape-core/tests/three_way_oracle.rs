@@ -379,6 +379,35 @@ const DIV_MOD_DEMOS: &[&str] = &[
 /// `.fault` spin, so it runs as `FAULT_DEMOS` is. Copied with `DIV_MOD_DEMOS`.
 const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
 
+/// Strings and characters, every code point below 64 so the unary leg holds it (a Char is its code
+/// point, a String the cons list of them). A String, `""`, a Char, `List<Char>` and `List<String>`
+/// results; each conversion called directly and by UFCS; the escapes; a reversed string; a character
+/// counted through `code`; a user `fn code` capturing the builtin; and `chars` in a program with a
+/// function value, which only `defunc` lowers and only it reads `BUILTIN_FNS`.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `string_demos_stay_synced_with_every_copy`.
+const STRING_DEMOS: &[&str] = &[
+    "\"12 3\"",
+    "\"\"",
+    "'!'",
+    "chars(\"1+2\")",
+    "\"1+2\".chars()",
+    "[\"0\", \"\", \"#!\"]",
+    "string(['4', '2'])",
+    "['4', '2'].string()",
+    "code('0')",
+    "'0'.code()",
+    "char(33)",
+    "let n = 33; n.char()",
+    "\"\\t\\n\\\"\\'\\0\\u{21}\"",
+    "fn rev(xs, acc) { if is_empty(xs) { acc } else { rev(tail(xs), cons(head(xs), acc)) } } \
+     string(rev(chars(\"123\"), nil))",
+    "fn count(xs, n) { if is_empty(xs) { 0 } else { let here = if code(head(xs)) == n { 1 } else { 0 }; \
+     here + count(tail(xs), n) } } count(chars(\"1121\"), code('1'))",
+    "fn code(c) { 7 } code('0')",
+    "fn ap(g, x) { g(x) } ap(|s| chars(s), \"12\")",
+];
+
 /// Latent-trap programs the λ backend REJECTS in v1 (an immutable `let` shadowing a mutable
 /// variable; a `fn` inside a mutation region — λ returns `LowerError` rather than silently
 /// miscompile; and the two closures over a mutable commented below), while the reference and the TM
@@ -414,6 +443,44 @@ fn three_way_oracle_on_div_mod() {
 fn three_way_oracle_on_function_results() {
     for src in FUNCTION_RESULT_DEMOS {
         assert_three_way(src);
+    }
+}
+
+#[test]
+fn three_way_oracle_on_strings_and_chars() {
+    for src in STRING_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// Letters, whose code points are 64 and up: reference == λ == binary-TM, each machine read by both
+/// decoders, while unary reports `Overflow` as the control, as `binary_computes_what_unary_cannot_represent`
+/// does for `100 * 100`. Without that half, this would pass as well if a String were somehow stored
+/// below the unary ceiling.
+#[test]
+fn letters_run_on_lambda_and_binary_while_unary_overflows() {
+    for src in ["\"hi\"", "'z'", "chars(\"Ab\")", "code('a')", "[\"ok\", \"\"]", "char(code('a') + 1)"] {
+        let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
+        let want = reference.observable();
+        let prog = parse(src).0.unwrap();
+        let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+        let core = desugar(&prog);
+        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not reduce {src}") };
+        assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
+        assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
+        assert!(
+            matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow),
+            "unary must report Overflow for {src}, or this test proves nothing about the letters"
+        );
+        let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+        let TmRun::Ran { tapes } = btm else { panic!("binary did not run {src}: {btm:?}") };
+        let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+        assert_eq!(
+            decode_tape_reason(&tapes, &reference, &benc).ok(),
+            Some(want.clone()),
+            "reference vs binary-TM for: {src}"
+        );
+        assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want), "binary-TM's type decode for: {src}");
     }
 }
 
@@ -591,6 +658,30 @@ fn div_mod_demos_stay_synced_with_every_copy() {
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
 
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy `STRING_DEMOS`,
+/// for the reason `first_order_demos_stay_synced_across_every_copy` gives. Read as text, the same way;
+/// `git grep -l 'const STRING_DEMOS' -- crates` finds every copy, and the count is asserted for the reason
+/// that test gives.
+#[test]
+fn string_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    let canonical = extract_str_array(&own, "STRING_DEMOS");
+    assert_eq!(canonical.len(), STRING_DEMOS.len(), "this file's own extraction lost or gained entries");
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "STRING_DEMOS"),
+            canonical,
+            "{path}'s STRING_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
 /// The instructions the TM runs, in order, read off the states it enters. `lower_tm` builds one entry
 /// state `pc{i}` per instruction, meaning "about to execute instruction `i`", and names nothing else that
 /// way. An instruction is entered when the machine is in its `pc{i}` state on a step and was in a
@@ -665,7 +756,7 @@ fn the_result_register_is_tagged_by_the_result_type() {
         let (_, ty, mut cursor) = rxm_run(src);
         cursor.by_ref().for_each(drop);
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..)) { WordTag::List } else { WordTag::Value };
+        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..) | Ty::String) { WordTag::List } else { WordTag::Value };
         assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
         seen.insert(match ty {
             Ty::Nat => "Nat",
@@ -674,9 +765,28 @@ fn the_result_register_is_tagged_by_the_result_type() {
             Ty::List(_) => "List",
             Ty::Fun(..) => "Fun",
             Ty::Var(_) => "other",
+            Ty::Char => "Char",
+            Ty::String => "String",
         });
     }
-    assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["Bool", "Fun", "List", "Nat", "Unit"], "the types the doc names");
+    // `STRING_DEMOS`: a String is a cons list, so its `rr` points at the heap; a Char is a number.
+    for src in STRING_DEMOS {
+        let (_, ty, mut cursor) = rxm_run(src);
+        cursor.by_ref().for_each(drop);
+        assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
+        let want = if matches!(ty, Ty::List(_) | Ty::Fun(..) | Ty::String) { WordTag::List } else { WordTag::Value };
+        assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
+        seen.insert(match ty {
+            Ty::Char => "Char",
+            Ty::String => "String",
+            _ => continue,
+        });
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        ["Bool", "Char", "Fun", "List", "Nat", "String", "Unit"],
+        "the types the doc names"
+    );
 }
 
 #[test]

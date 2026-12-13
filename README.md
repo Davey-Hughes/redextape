@@ -14,8 +14,9 @@ of the machine.
 ## What it does
 
 - `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if`, `while`, `for` loops over
-  a range, natural numbers, booleans with `&&`, `||` and `!`, and lists. The site has a few example programs
-  to start from.
+  a range, natural numbers, booleans with `&&`, `||` and `!`, lists, characters and strings. A character
+  `'a'` is its code point and a string `"hi"` a list of characters, and `chars`, `string`, `code` and
+  `char` convert between them. The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the
   matching parts of the others.
@@ -38,13 +39,14 @@ The compiler is written in Rust. It parses `.rxt`, infers types with Hindley–M
 program to a small core language. From there it goes two ways.
 
 The λ backend builds one term for the whole program. Numbers are Church numerals, booleans and lists
-are Scott-encoded, recursion goes through the Y combinator, and `mut` and `while` are compiled in
+are Scott-encoded, a character is the numeral of its code point and a string the list of its
+characters, recursion goes through the Y combinator, and `mut` and `while` are compiled in
 store-passing style. The term has to be reduced in normal order, because under call-by-value the Y
 combinator never stops unfolding and an `if` evaluates both of its branches. The answer is read back
-from the normal form using the program's type. A few programs that use `mut` have no λ-term,
-such as one where a closure changes a variable it captured, and neither does a program with a
-literal above 2,998, whose numeral is deeper than the reducer steps. For those, the λ view shows the
-reason in place of a term.
+from the normal form using the program's type. A few programs that use `mut` have no λ-term, such as
+one where a closure changes a variable it captured, and neither does a program with a literal above
+2,998, a character such as `'€'` included, whose numeral is deeper than the reducer steps. For
+those, the λ view shows the reason in place of a term.
 
 The Turing machine backend first compiles the program to rxm, a register machine with instructions
 for arithmetic, jumps, calls, pairs and mutable cells. A function used as a value becomes a tagged

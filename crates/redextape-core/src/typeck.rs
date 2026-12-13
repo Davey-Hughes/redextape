@@ -115,7 +115,7 @@ impl Infer {
             },
             Ty::List(t) => Ty::List(Box::new(self.resolve(t))),
             Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(r))),
-            Ty::Nat | Ty::Bool | Ty::Unit => ty.clone(),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
         }
     }
 
@@ -124,7 +124,7 @@ impl Infer {
             Ty::Var(w) => v == w,
             Ty::List(t) => self.occurs(v, &t),
             Ty::Fun(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
-            Ty::Nat | Ty::Bool | Ty::Unit => false,
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
         }
     }
 
@@ -145,7 +145,12 @@ impl Infer {
                     self.bind(*v, other.clone());
                 }
             }
-            (Ty::Nat, Ty::Nat) | (Ty::Bool, Ty::Bool) | (Ty::Unit, Ty::Unit) => {}
+            // Without `Char` and `String` here, `Char` meeting `Char` falls to the wildcard below as a mismatch.
+            (Ty::Nat, Ty::Nat)
+            | (Ty::Bool, Ty::Bool)
+            | (Ty::Unit, Ty::Unit)
+            | (Ty::Char, Ty::Char)
+            | (Ty::String, Ty::String) => {}
             (Ty::List(x), Ty::List(y)) => self.unify(x, y, span),
             (Ty::Fun(p1, r1), Ty::Fun(p2, r2)) => {
                 if p1.len() == p2.len() {
@@ -179,7 +184,7 @@ impl Infer {
                 }
                 self.free_vars(&r, out);
             }
-            Ty::Nat | Ty::Bool | Ty::Unit => {}
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
 
@@ -400,6 +405,8 @@ impl Infer {
         match expr {
             Expr::Nat { .. } => Ty::Nat,
             Expr::Bool { .. } => Ty::Bool,
+            Expr::Char { .. } => Ty::Char,
+            Expr::Str { .. } => Ty::String,
             Expr::Var { name, span } => {
                 if let Some(b) = env.lookup(name) {
                     let scheme = b.scheme.clone();
@@ -525,7 +532,7 @@ fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {
         Ty::Fun(ps, r) => {
             Ty::Fun(ps.iter().map(|p| subst_vars(p, mapping)).collect(), Box::new(subst_vars(r, mapping)))
         }
-        Ty::Nat | Ty::Bool | Ty::Unit => ty.clone(),
+        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
     }
 }
 

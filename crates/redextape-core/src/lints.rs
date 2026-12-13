@@ -201,7 +201,7 @@ impl Lints {
 
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } => {}
+            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } => {
                 for i in items {

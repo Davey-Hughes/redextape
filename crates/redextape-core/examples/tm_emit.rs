@@ -192,6 +192,6 @@ fn run(args: &[String]) -> Result<(), String> {
     let value = decode_reduced(&tapes, &h)
         .map_err(|_| format!("`{path}`'s final tapes did not decode to a `{}`", show_ty(&h.result)))?;
 
-    println!("{}", format_value_capped(&value, usize::MAX).unwrap());
+    println!("{}", format_value_capped(&value, &h.result, usize::MAX).unwrap());
     Ok(())
 }

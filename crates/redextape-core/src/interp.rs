@@ -258,6 +258,7 @@ fn apply_builtin(b: Builtin, args: &[Value]) -> EResult {
             *cell.borrow_mut() = v.clone();
             Ok(Value::Unit)
         }
+        (Builtin::Identity, [v]) => Ok(v.clone()),
         _ => Err(RuntimeError::new(format!("builtin {b:?} applied to bad arguments: {args:?}"))),
     }
 }

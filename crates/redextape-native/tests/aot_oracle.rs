@@ -9,15 +9,16 @@
 //! AOT pipeline: emit -> link -> run -> decode/print/exit.
 //!
 //! Exit-code taxonomy the linked binary uses (`redextape-native-rt`'s `rt_run`), asserted here:
-//!   0 = value (printed to stdout as `format_value_capped(result, MAX_PRINT_NODES)`), 2 = fault, 3 = cap hit.
+//!   0 = value (printed to stdout as `format_value_capped(result, ty, MAX_PRINT_NODES)`), 2 = fault, 3 = cap hit.
 //!
 //! Gated on `cc` being present on `$PATH` (the linker driver's own requirement); prints a SKIP notice
 //! rather than silently passing when it is absent, since `emit_object` alone is already covered by
 //! `aot.rs`'s unit tests (`emits_a_valid_object_with_main_and_rt_run` et al).
 
 use redextape_core::tm::{DEFAULT_CAPS, lower_program};
+use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
-use redextape_core::value::format_value_capped;
+use redextape_core::value::{MAX_PRINT_NODES, format_value_capped};
 use redextape_core::{desugar::desugar, parser::parse, run};
 use redextape_native::{LinkOptions, OptLevel, emit_object, link_executable};
 
@@ -71,9 +72,23 @@ fn aot_binary_matches_reference() {
         // A function result, bare and in a list, prints as the reference prints it, `<fn>`.
         ("function", "|x| x + 1"),
         ("function_list", "[|x| x]"),
+        // A String and a Char print as their literals, which the value alone cannot say: the expected text
+        // is the typed print, read at the program's result type as the binary reads it.
+        ("string", "[\"h\\ti\", \"\"]"),
+        ("char", "'\\''"),
     ];
     for (name, src) in value_cases {
-        let expected = format_value_capped(&run(src).unwrap(), usize::MAX).unwrap();
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        let expected = format_value_capped(&run(src).unwrap(), &ty, MAX_PRINT_NODES).unwrap();
+        match name {
+            "string" => assert_eq!(expected, "[\"h\\ti\", \"\"]", "the typed print of {src}"),
+            "char" => assert_eq!(expected, "'\\''", "the typed print of {src}"),
+            _ => assert_eq!(
+                expected,
+                format_value_capped(&run(src).unwrap(), &Ty::Var(0), usize::MAX).unwrap(),
+                "an untyped value prints as before: {src}"
+            ),
+        }
         let (stdout, code) = run_binary(src, name);
         assert_eq!(stdout, expected, "stdout mismatch for {name} ({src})");
         assert_eq!(code, 0, "exit code for a value should be 0 ({name})");

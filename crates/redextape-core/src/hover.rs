@@ -34,6 +34,9 @@ pub struct HoverAnswer {
 enum Lit {
     Nat(u64),
     Bool(bool),
+    Char(char),
+    /// A string literal, by its length in characters.
+    Str(usize),
 }
 
 /// Everything one walk of the tree answers.
@@ -54,9 +57,9 @@ struct Walked {
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
 /// along the way.
 ///
-/// **THE ANSWER IS THE UNIQUE LEAF WHOSE SPAN HOLDS `offset`.** Only `Expr::Nat` and `Expr::Bool`
-/// ever assign `out.literal` — every other arm exists to reach further into the tree, not to compete
-/// for the answer — and two literal spans cannot nest, so there is no outer/inner pair for a
+/// **THE ANSWER IS THE UNIQUE LEAF WHOSE SPAN HOLDS `offset`.** Only `Expr::Nat`, `Expr::Bool`,
+/// `Expr::Char` and `Expr::Str` ever assign `out.literal` — every other arm exists to reach further into
+/// the tree, not to compete for the answer — and two literal spans cannot nest, so there is no outer/inner pair for a
 /// "closest wins" rule to arbitrate. What has to be right is reaching that leaf at all: a literal
 /// sits inside a call inside a binary inside a `let`, and skipping any one of those constructs on
 /// the way down is a hover that silently never answers there.
@@ -140,6 +143,16 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Lambda { body, .. } => exprs.push(body),
                 Expr::Var { .. } | Expr::Error { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
+                Expr::Char { value, span } => {
+                    if holds(*span, offset) {
+                        out.literal = Some((*span, Lit::Char(*value)));
+                    }
+                }
+                Expr::Str { chars, span } => {
+                    if holds(*span, offset) {
+                        out.literal = Some((*span, Lit::Str(chars.len())));
+                    }
+                }
             }
         }
     }
@@ -161,6 +174,10 @@ fn builtin(name: &str) -> Option<(String, &'static str)> {
         "head" => "The first element. Faults on an empty list.",
         "tail" => "Everything after the first element. Faults on an empty list.",
         "is_empty" => "Whether a list has no elements.",
+        "chars" => "The characters of a string, as a list.",
+        "string" => "The string a list of characters spells.",
+        "code" => "A character's code point, as a number.",
+        "char" => "The character with a code point. Any number is accepted, including one no character has.",
         _ => return None,
     };
     Some((format!("{name} : {}", crate::ty::show(&scheme.ty)), description))
@@ -178,11 +195,16 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
     // `parse_for_nav`, not `parse_full`: the file hover is worth most on is the one being typed
     // into, which is exactly the file `parse_full` answers `None` for. This is the same choice
     // `nav_rxt` states for itself.
-    let (parsed, _diags) = crate::parser::parse_for_nav(src);
+    let (parsed, diags) = crate::parser::parse_for_nav(src);
     let parsed = parsed?;
 
     let walked = walk(&parsed.program, offset);
     if let Some((span, lit)) = walked.literal {
+        // A literal the lexer refused still stands in the tree, holding what it could read; it has no value to show.
+        let refused = diags.iter().any(|d| d.span.start < span.end && span.start < d.span.end);
+        if refused && matches!(lit, Lit::Char(_) | Lit::Str(_)) {
+            return None;
+        }
         return Some(match lit {
             Lit::Nat(n) => HoverAnswer {
                 title: "Nat".to_string(),
@@ -197,6 +219,17 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
                 // emits `Li(dst, u64::from(*b))`, so the value below is that arm's and not a
                 // convention invented here.
                 lines: vec![format!("lowers to {} in a register", u64::from(b))],
+                span,
+            },
+            // A character is its code point everywhere it runs, so the code point is what to show.
+            Lit::Char(c) => HoverAnswer {
+                title: "Char".to_string(),
+                lines: vec![format!("U+{:04X}  ·  {}", u32::from(c), u32::from(c))],
+                span,
+            },
+            Lit::Str(len) => HoverAnswer {
+                title: "String".to_string(),
+                lines: vec![format!("{len} character{}", if len == 1 { "" } else { "s" })],
                 span,
             },
         });
@@ -384,6 +417,35 @@ mod tests {
         let at = src.find("false").expect("fixture holds it");
         let a = rxt(src, at, None).expect("a literal answers");
         assert!(text(&a).contains('0'), "{}", text(&a));
+    }
+
+    /// A character hovers with its code point, as `U+` hex and as the number it runs as; a string with
+    /// its length, counted in characters rather than bytes. The cursor anywhere in the literal, quotes and
+    /// escapes included, answers for the whole literal.
+    #[test]
+    fn a_char_and_a_string_literal_hover_with_their_type() {
+        let src = "let c = 'h';
+let s = \"h\\né\";
+c\n";
+        let at = src.find("'h'").expect("fixture holds it");
+        let a = rxt(src, at + 2, None).expect("a character answers");
+        assert_eq!((a.title.as_str(), a.span), ("Char", Span { start: at, end: at + 3 }));
+        assert_eq!(a.lines, ["U+0068  ·  104"]);
+        let at = src.find('"').expect("fixture holds it");
+        let a = rxt(src, at + 3, None).expect("a string answers");
+        assert_eq!(a.title, "String");
+        assert_eq!(a.span, Span { start: at, end: src.rfind('"').expect("its closing quote") + 1 });
+        assert_eq!(a.lines, ["3 characters"]);
+        let a = rxt("\"!\"\n", 0, None).expect("a string answers");
+        assert_eq!(a.lines, ["1 character"]);
+    }
+
+    /// A literal the lexer refused answers nothing, rather than the character or length it was cut to.
+    #[test]
+    fn a_refused_literal_hovers_with_nothing() {
+        for src in ["''", "'ab'", "'\\u{d800}'", "\"\\q\"", "\"ab"] {
+            assert!(rxt(src, 1, None).is_none(), "{src:?} should answer nothing");
+        }
     }
 
     #[test]

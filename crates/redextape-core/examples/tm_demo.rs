@@ -22,6 +22,7 @@ use redextape_core::tm::{
     Machine, REG, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, lower_program, lower_rxm, lower_tm,
     print_rxm_mapped, run_tm_fitted,
 };
+use redextape_core::ty::Ty;
 use redextape_core::value::{Value, format_value_capped};
 
 #[path = "common/allocator.rs"]
@@ -120,7 +121,7 @@ fn main() {
             println!(
                 "\n   → decodes to {}   (reference says {}, they agree ✓)",
                 fmt_opt(&value),
-                format_value_capped(&Value::Nat(7), usize::MAX).unwrap()
+                format_value_capped(&Value::Nat(7), &Ty::Var(0), usize::MAX).unwrap()
             );
         }
         other => println!("   → unexpected: {other:?}"),
@@ -162,7 +163,7 @@ fn report(src: &str) {
     println!(
         "   {:<52} {:>9}  {:>7}  {:>10}  {}",
         truncate(src, 52),
-        format_value_capped(&reference, usize::MAX).unwrap(),
+        format_value_capped(&reference, &Ty::Var(0), usize::MAX).unwrap(),
         beta_steps.map_or("—".to_string(), |n| n.to_string()),
         states.map_or("—".to_string(), |n| n.to_string()),
         if lambda_ok && tm_ok { "✓ all agree" } else { "✗ DISAGREE" },
@@ -180,7 +181,7 @@ fn report_tm_only(src: &str) {
     println!(
         "   {:<64} {:>9}  {}",
         truncate(src, 64),
-        format_value_capped(&reference, usize::MAX).unwrap(),
+        format_value_capped(&reference, &Ty::Var(0), usize::MAX).unwrap(),
         if lambda_refuses && tm_ok { "✓ agree  (λ: refuses to lower)" } else { "✗ DISAGREE" },
     );
 }
@@ -203,5 +204,5 @@ fn truncate(s: &str, width: usize) -> String {
 }
 
 fn fmt_opt(v: &Option<Value>) -> String {
-    v.as_ref().map_or("<none>".to_string(), |v| format_value_capped(v, usize::MAX).unwrap())
+    v.as_ref().map_or("<none>".to_string(), |v| format_value_capped(v, &Ty::Var(0), usize::MAX).unwrap())
 }

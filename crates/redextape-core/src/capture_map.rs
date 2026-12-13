@@ -45,6 +45,8 @@ pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("function.call", TokenClass::Ident),
     ("variable", TokenClass::Ident),
     ("variable.parameter", TokenClass::Ident),
+    ("string", TokenClass::Str),
+    ("character", TokenClass::Str),
 ];
 
 /// λ. `@variable.parameter` is a `Binder` here and an `Ident` in the mini-language, because
@@ -176,8 +178,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_eleven_five_eleven_and_ten() {
+    fn the_row_counts_are_thirteen_five_eleven_and_ten() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [11, 5, 11, 10]);
+        assert_eq!(counts, [13, 5, 11, 10]);
     }
 }

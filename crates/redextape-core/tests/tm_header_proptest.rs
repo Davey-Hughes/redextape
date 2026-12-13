@@ -85,6 +85,10 @@ fn arb_result_ty() -> impl Strategy<Value = Ty> {
         Just(fun(Vec::new(), Ty::Nat)),
         Just(fun(vec![succ.clone(), Ty::List(Box::new(Ty::Bool))], succ.clone())),
         Just(Ty::List(Box::new(fun(vec![succ], Ty::Unit)))),
+        Just(Ty::Char),
+        Just(Ty::String),
+        Just(Ty::List(Box::new(Ty::String))),
+        Just(fun(vec![Ty::String], Ty::List(Box::new(Ty::Char)))),
     ]
 }
 

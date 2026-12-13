@@ -51,6 +51,9 @@ pub enum TokenClass {
     TapeSymbol,
     /// A TM head move (`L`, `R`, `S`).
     Move,
+    /// A character or string literal, the whole literal with its quotes and escapes: one span, as a
+    /// `Nat` literal is one.
+    Str,
 }
 
 /// Every `TokenClass` variant's name, in declaration order, so `names[c as usize] == name of c`.
@@ -82,13 +85,14 @@ pub fn token_class_names() -> &'static [&'static str] {
         "StateName",
         "TapeSymbol",
         "Move",
+        "Str",
     ]
 }
 
 impl TokenClass {
     /// Every variant in declaration order, so `ALL[c as usize] == c`: the inverse of `c as usize`, for a reader of a
     /// class that crossed a boundary as its index (`LinkIndex`'s classes, a λ frame's spans).
-    pub const ALL: [TokenClass; 14] = [
+    pub const ALL: [TokenClass; 15] = [
         TokenClass::Ident,
         TokenClass::Nat,
         TokenClass::Bool,
@@ -103,6 +107,7 @@ impl TokenClass {
         TokenClass::StateName,
         TokenClass::TapeSymbol,
         TokenClass::Move,
+        TokenClass::Str,
     ];
 
     /// The class whose discriminant is `index`, or `None` past the last.
@@ -218,6 +223,7 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Semi
         | TokenKind::Pipe
         | TokenKind::Dot => TokenClass::Punct,
+        TokenKind::Char(_) | TokenKind::Str => TokenClass::Str,
         // Kept apart from the real-punctuation arm above rather than merged into it, even though both
         // produce `Punct` today: `Eof` is a synthetic end-of-scan marker with no source character
         // behind it (and `classify_source` already filters it out before classifying), not a
@@ -308,6 +314,17 @@ mod tests {
         );
     }
 
+    /// A literal is one `Str` span, quotes and escapes and all, as a `Nat` literal is one span: the grammar
+    /// captures each as one node, and the two must meet span for span.
+    #[test]
+    fn classify_source_gives_each_literal_one_str_span() {
+        let src = "f('a', \"h\\n\u{e9}\", '\\'')";
+        let got = classify_source(src);
+        let strs: Vec<&str> =
+            got.iter().filter(|(_, c)| *c == TokenClass::Str).map(|(s, _)| &src[s.start..s.end]).collect();
+        assert_eq!(strs, ["'a'", "\"h\\n\u{e9}\"", "'\\''"]);
+    }
+
     #[test]
     fn token_class_names_is_indexed_by_discriminant() {
         // EVERY VARIANT, AND THE INDEX IS THE DISCRIMINANT. `LinkIndex` ships span classes across the
@@ -336,6 +353,7 @@ mod tests {
             (TokenClass::StateName, "StateName"),
             (TokenClass::TapeSymbol, "TapeSymbol"),
             (TokenClass::Move, "Move"),
+            (TokenClass::Str, "Str"),
         ];
         assert_eq!(names.len(), expected.len(), "a variant was added or removed without updating either list");
         for (class, spelling) in expected {

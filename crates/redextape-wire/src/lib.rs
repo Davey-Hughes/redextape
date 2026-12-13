@@ -265,8 +265,8 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc and `redextape-cli/src/run.rs`'s five capped
 /// print sites for the same fix on the CLI's own side of this hazard.
 #[must_use]
-pub fn decoded_value(v: &redextape_core::value::Value) -> Decoded {
-    match redextape_core::value::format_value_capped(v, redextape_core::value::MAX_PRINT_NODES) {
+pub fn decoded_value(v: &redextape_core::value::Value, ty: &redextape_core::ty::Ty) -> Decoded {
+    match redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         Some(text) => Decoded::Value { text },
         None => Decoded::TooLargeToPrint,
     }
@@ -279,9 +279,9 @@ pub fn decoded_value(v: &redextape_core::value::Value) -> Decoded {
 /// too-large-to-print refusal directly from a fixture `Value`, without an actual reduction or
 /// simulation that could build the shared DAG itself.
 #[must_use]
-pub fn decoded_or_undecodable(v: Option<redextape_core::value::Value>) -> Decoded {
+pub fn decoded_or_undecodable(v: Option<redextape_core::value::Value>, ty: &redextape_core::ty::Ty) -> Decoded {
     match v {
-        Some(v) => decoded_value(&v),
+        Some(v) => decoded_value(&v, ty),
         None => Decoded::Undecodable,
     }
 }
@@ -289,9 +289,12 @@ pub fn decoded_or_undecodable(v: Option<redextape_core::value::Value>) -> Decode
 /// The ONE place an interpreter run becomes a `Decoded`. `redextape-wasm`'s `evaluate` and `evaluate_with_budget`
 /// differ only in the budget they pass, so they must not be able to differ in the shape they answer with.
 #[must_use]
-pub fn decoded_of(run: Result<redextape_core::value::Value, redextape_core::interp::RuntimeError>) -> Decoded {
+pub fn decoded_of(
+    run: Result<redextape_core::value::Value, redextape_core::interp::RuntimeError>,
+    ty: &redextape_core::ty::Ty,
+) -> Decoded {
     match run {
-        Ok(v) => decoded_value(&v),
+        Ok(v) => decoded_value(&v, ty),
         Err(e) => Decoded::Fault { message: e.message },
     }
 }

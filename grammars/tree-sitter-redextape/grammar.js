@@ -115,6 +115,8 @@ module.exports = grammar({
       $.identifier,
       $.number,
       $.boolean,
+      $.string,
+      $.char,
     ),
 
     // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
@@ -193,5 +195,14 @@ module.exports = grammar({
     boolean: $ => choice('true', 'false'),
 
     comment: $ => token(seq('//', /[^\n]*/)),
+
+    // Each literal is ONE token with no escape child, so its one capture meets the one span
+    // `classify_source` gives the whole literal. An escape is a backslash and any one character but a
+    // line break, so in a string `\u{e9}` reads as `\u` and plain characters; a character literal holds
+    // one escape, so it spells `\u{…}` out. The lexer, not this grammar, judges whether an escape is
+    // known. Neither literal holds a raw line break: the lexer reports the literal unterminated there.
+    string: $ => token(seq('"', repeat(choice(/[^"\\\r\n]/, /\\[^\r\n]/)), '"')),
+
+    char: $ => token(seq("'", choice(/[^'\\\r\n]/, /\\u\{[0-9A-Fa-f]*\}/, /\\[^\r\n]/), "'")),
   },
 });

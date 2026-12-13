@@ -150,6 +150,32 @@ const DIV_MOD_DEMOS: &[&str] = &[
 /// `DIV_MOD_FAULT_DEMOS`, kept equal the same way.
 const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
 
+/// Strings and characters, every code point below 64 so the unary leg holds them. A copy of
+/// `redextape-core`'s `three_way_oracle.rs` `STRING_DEMOS`, kept equal to it by that file's
+/// `string_demos_stay_synced_with_every_copy`. Here and not in `common/corpus.rs`, for the reason
+/// `FUNCTION_RESULT_DEMOS` gives.
+const STRING_DEMOS: &[&str] = &[
+    "\"12 3\"",
+    "\"\"",
+    "'!'",
+    "chars(\"1+2\")",
+    "\"1+2\".chars()",
+    "[\"0\", \"\", \"#!\"]",
+    "string(['4', '2'])",
+    "['4', '2'].string()",
+    "code('0')",
+    "'0'.code()",
+    "char(33)",
+    "let n = 33; n.char()",
+    "\"\\t\\n\\\"\\'\\0\\u{21}\"",
+    "fn rev(xs, acc) { if is_empty(xs) { acc } else { rev(tail(xs), cons(head(xs), acc)) } } \
+     string(rev(chars(\"123\"), nil))",
+    "fn count(xs, n) { if is_empty(xs) { 0 } else { let here = if code(head(xs)) == n { 1 } else { 0 }; \
+     here + count(tail(xs), n) } } count(chars(\"1121\"), code('1'))",
+    "fn code(c) { 7 } code('0')",
+    "fn ap(g, x) { g(x) } ap(|s| chars(s), \"12\")",
+];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -391,6 +417,25 @@ fn four_way_oracle_on_div_mod() {
 #[test]
 fn native_matches_rxm_interp_on_div_mod() {
     for src in DIV_MOD_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_strings_and_chars() {
+    for (_, kind) in encodings() {
+        for src in STRING_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+/// The strings and characters, and letters past unary's ceiling, compared raw against the rxm
+/// interpreter: a Char is a word and a String a chain of heap cells.
+#[test]
+fn native_matches_rxm_interp_on_strings_and_letters() {
+    for src in STRING_DEMOS.iter().chain(&["\"hi\"", "'z'", "chars(\"Ab\")", "[\"ok\", \"\"]", "char(code('a') + 1)"]) {
         assert_native_matches_rxm(src);
     }
 }

@@ -345,6 +345,49 @@ fn emit_then_run_of_a_function_valued_program_prints_what_the_reference_prints()
     assert_eq!(got, want, "stderr:\n{stderr}");
 }
 
+/// Strings and characters print as their literals from every backend and every file form, each reading the
+/// value by the program's type: `--backend reference` and `lambda`, the `.rxm` file and the binary `.tm`
+/// file for every program, and the unary forms (`--backend tm`, the unary `.tm` file) for those whose code
+/// points are all below 64, which is all unary holds. Compared whole, as the function-valued table is.
+#[test]
+fn strings_and_chars_print_as_their_literals_from_every_backend_and_file() {
+    let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    let programs = [
+        ("\"hi\"", "\"hi\"\n", false),
+        ("chars(\"Ok\")", "['O', 'k']\n", false),
+        ("['!', '\\'']", "['!', '\\'']\n", true),
+        ("[\"1\\t2\", \"\"]", "[\"1\\t2\", \"\"]\n", true),
+        ("char(code('0') + 1)", "'1'\n", true),
+    ];
+    for (i, (program, printed, below_64)) in programs.into_iter().enumerate() {
+        let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-str-{i}")).unwrap();
+        let src = dir.join("p.rxt");
+        std::fs::write(&src, program).unwrap();
+        let backends: &[&str] = if below_64 { &["reference", "lambda", "tm"] } else { &["reference", "lambda"] };
+        for backend in backends {
+            let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", backend]);
+            got.push((program, (*backend).to_owned(), vec![code], out));
+            want.push((program, (*backend).to_owned(), vec![Some(0)], printed.to_owned()));
+            stderr += &err;
+        }
+        let forms: &[(&str, &[&str])] = if below_64 {
+            &[("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm", "--encoding", "binary"]), ("tm", &["--lang", "tm"])]
+        } else {
+            &[("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])]
+        };
+        for (j, (ext, args)) in forms.iter().enumerate() {
+            let art = dir.join(format!("p{j}.{ext}"));
+            let emitted =
+                redextape(&[&["emit", src.to_str().unwrap()][..], args, &["-o", art.to_str().unwrap()]].concat());
+            let ran = redextape(&["run", art.to_str().unwrap()]);
+            got.push((program, args.join(" "), vec![emitted.0, ran.0], ran.1));
+            want.push((program, args.join(" "), vec![Some(0), Some(0)], printed.to_owned()));
+            stderr += &(emitted.2 + &ran.2);
+        }
+    }
+    assert_eq!(got, want, "stderr:\n{stderr}");
+}
+
 /// `src` emitted as `--lang <lang>`, its `result` line replaced by `result <ty>`, then run: the exit
 /// code, stdout and stderr. A header that lies about a function is what this writes.
 #[allow(clippy::unwrap_used)]

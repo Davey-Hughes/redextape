@@ -27,6 +27,7 @@ use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{DEFAULT_CAPS, decode_rxm_reason};
+use redextape_core::ty::Ty;
 use redextape_core::value::format_value_capped;
 use redextape_native::{NativeRun, run_native};
 
@@ -117,7 +118,12 @@ fn report(src: &str) {
         NativeRun::Ran(o) => {
             let decoded = decode_rxm_reason(o, &reference).ok();
             let ok = decoded.as_ref() == Some(&reference);
-            (decoded.as_ref().map_or("<none>".to_string(), |v| format_value_capped(v, usize::MAX).unwrap()), ok)
+            (
+                decoded
+                    .as_ref()
+                    .map_or("<none>".to_string(), |v| format_value_capped(v, &Ty::Var(0), usize::MAX).unwrap()),
+                ok,
+            )
         }
         other => (format!("{other:?}"), false),
     };

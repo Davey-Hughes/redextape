@@ -14,6 +14,7 @@ use proptest::prelude::*;
 use redextape_core::analysis::{TokenClass, classify_source};
 use redextape_core::printer::MAX_WIDTH;
 use redextape_core::span::Span;
+use redextape_core::ty::Ty;
 use redextape_core::value::format_value_capped;
 use redextape_core::{format, format_with_width, run};
 use redextape_test_support::arb_expr_over;
@@ -121,8 +122,8 @@ fn formatting_does_not_change_what_a_program_computes() {
         let after = run(&out);
         match (before, after) {
             (Ok(a), Ok(b)) => assert_eq!(
-                format_value_capped(&a, usize::MAX).unwrap(),
-                format_value_capped(&b, usize::MAX).unwrap(),
+                format_value_capped(&a, &Ty::Var(0), usize::MAX).unwrap(),
+                format_value_capped(&b, &Ty::Var(0), usize::MAX).unwrap(),
                 "value changed for {src:?}"
             ),
             (Err(_), Err(_)) => {}
@@ -489,7 +490,7 @@ proptest! {
         let out = format(&src).expect("generated programs parse");
         match (run(&src), run(&out)) {
             (Ok(a), Ok(b)) => {
-                let (before, after) = (format_value_capped(&a, usize::MAX), format_value_capped(&b, usize::MAX));
+                let (before, after) = (format_value_capped(&a, &Ty::Var(0), usize::MAX), format_value_capped(&b, &Ty::Var(0), usize::MAX));
                 prop_assert_eq!(before.unwrap(), after.unwrap());
             }
             (Err(_), Err(_)) => {}

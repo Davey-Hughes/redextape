@@ -115,6 +115,7 @@ export const TOKEN_CLASSES = [
   'StateName',
   'TapeSymbol',
   'Move',
+  'Str',
 ] as const
 
 // Pins `TOKEN_CLASSES` to the generated `TokenClass` union in both directions (see the doc comment

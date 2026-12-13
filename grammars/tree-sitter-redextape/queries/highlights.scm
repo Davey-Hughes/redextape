@@ -13,6 +13,11 @@
 
 (number) @number
 
+; Both literals project to `Str`, one capture per literal, as `class_of` gives each one span.
+(string) @string
+
+(char) @character
+
 (comment) @comment
 
 ; `||` is `Operator` in `class_of` wherever it stands, also where it opens a closure with no

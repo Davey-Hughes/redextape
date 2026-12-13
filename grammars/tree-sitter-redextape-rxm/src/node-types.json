@@ -302,11 +302,19 @@
     "named": false
   },
   {
+    "type": "Char",
+    "named": false
+  },
+  {
     "type": "List",
     "named": false
   },
   {
     "type": "Nat",
+    "named": false
+  },
+  {
+    "type": "String",
     "named": false
   },
   {

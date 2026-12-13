@@ -6,7 +6,7 @@ use crate::ty::{Scheme, Ty};
 use crate::value::{Builtin, Value};
 
 /// Names of the builtin values, in a stable order.
-pub const BUILTIN_NAMES: [&str; 5] = ["nil", "cons", "head", "tail", "is_empty"];
+pub const BUILTIN_NAMES: [&str; 9] = ["nil", "cons", "head", "tail", "is_empty", "chars", "string", "code", "char"];
 
 /// The initial type environment: `name -> polymorphic scheme`.
 #[must_use]
@@ -20,6 +20,12 @@ pub fn type_env() -> Vec<(String, Scheme)> {
         ("head".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(a())) }),
         ("tail".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(list())) }),
         ("is_empty".into(), Scheme { vars: vec![0], ty: Ty::Fun(vec![list()], Box::new(Ty::Bool)) }),
+        // The four conversions. A `Char` is its code point and a `String` its `List<Char>` at run time, so
+        // each is the identity there; only these types tell the two readings apart.
+        ("chars".into(), Scheme::mono(Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))))),
+        ("string".into(), Scheme::mono(Ty::Fun(vec![Ty::List(Box::new(Ty::Char))], Box::new(Ty::String)))),
+        ("code".into(), Scheme::mono(Ty::Fun(vec![Ty::Char], Box::new(Ty::Nat)))),
+        ("char".into(), Scheme::mono(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Char)))),
     ]
 }
 
@@ -32,6 +38,10 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("head".into(), Value::Builtin(Builtin::Head)),
         ("tail".into(), Value::Builtin(Builtin::Tail)),
         ("is_empty".into(), Value::Builtin(Builtin::IsEmpty)),
+        ("chars".into(), Value::Builtin(Builtin::Identity)),
+        ("string".into(), Value::Builtin(Builtin::Identity)),
+        ("code".into(), Value::Builtin(Builtin::Identity)),
+        ("char".into(), Value::Builtin(Builtin::Identity)),
         ("$box".into(), Value::Builtin(Builtin::Box)),
         ("$box_get".into(), Value::Builtin(Builtin::BoxGet)),
         ("$box_set".into(), Value::Builtin(Builtin::BoxSet)),

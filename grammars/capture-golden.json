@@ -25,6 +25,21 @@
       "spans": [
         [0, 4, "Bool"]
       ]
+    },
+    "string and character literals with escapes": {
+      "src": "let s = \"h\\té\";\n['€', '\\'']\n",
+      "spans": [
+        [0, 3, "Keyword"],
+        [4, 5, "Ident"],
+        [6, 7, "Operator"],
+        [8, 14, "Str"],
+        [14, 15, "Punct"],
+        [16, 17, "Punct"],
+        [17, 20, "Str"],
+        [20, 21, "Punct"],
+        [22, 26, "Str"],
+        [26, 27, "Punct"]
+      ]
     }
   },
   "redextape_lambda": {

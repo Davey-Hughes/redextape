@@ -47,8 +47,8 @@ fn compile(src: &str) -> (redextape_core::core::Core, Ty) {
 fn the_reference_reports_each_program_as_a_function() {
     for &(src, printed) in PROGRAMS {
         let rv = run(src).unwrap_or_else(|e| panic!("{src} did not run: {e:?}"));
-        assert_eq!(format_value_capped(&rv, usize::MAX).unwrap(), printed, "{src}");
-        assert_eq!(format_value_capped(&rv.observable(), usize::MAX).unwrap(), printed, "{src}, opaque");
+        assert_eq!(format_value_capped(&rv, &Ty::Var(0), usize::MAX).unwrap(), printed, "{src}");
+        assert_eq!(format_value_capped(&rv.observable(), &Ty::Var(0), usize::MAX).unwrap(), printed, "{src}, opaque");
     }
 }
 

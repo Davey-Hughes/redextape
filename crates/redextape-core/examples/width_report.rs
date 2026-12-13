@@ -31,6 +31,7 @@ use redextape_core::tm::{
     WORK, decode_tape_reason, lower_program, lower_tm_guarded, n_slots_of, run_tm_fitted, simulate_counts,
     simulate_final,
 };
+use redextape_core::ty::Ty;
 use redextape_core::value::format_value_capped;
 
 #[path = "common/allocator.rs"]
@@ -131,7 +132,7 @@ fn fitted(src: &str, family: &dyn Encoding) -> (Option<usize>, String) {
     let dec_enc = family.at_width(width.unwrap_or(MAX_FIELD_WIDTH));
     let shown = match (&outcome, &expected) {
         (TmRun::Ran { tapes }, Some(v)) => match decode_tape_reason(tapes, v, dec_enc.as_ref()).ok() {
-            Some(got) if got == *v => format_value_capped(&got, usize::MAX).unwrap(),
+            Some(got) if got == *v => format_value_capped(&got, &Ty::Var(0), usize::MAX).unwrap(),
             other => format!("MISMATCH {other:?}"),
         },
         (TmRun::Overflow, _) => "overflow".to_string(),
@@ -164,7 +165,7 @@ fn measure(src: &str, family: &dyn Encoding) -> Measured {
             let expected = run(src).ok();
             let value = match &expected {
                 Some(v) => match decode_tape_reason(&tapes, v, enc.as_ref()).ok() {
-                    Some(got) if got == *v => format_value_capped(&got, usize::MAX).unwrap(),
+                    Some(got) if got == *v => format_value_capped(&got, &Ty::Var(0), usize::MAX).unwrap(),
                     other => format!("MISMATCH {other:?}"),
                 },
                 None => "no-reference".to_string(),

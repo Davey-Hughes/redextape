@@ -280,9 +280,16 @@ fn headered_text_reads_back_to_identical_text() {
 #[test]
 fn every_admissible_result_type_round_trips() {
     let prog = lower("1 + 2");
-    for ty in
-        [Ty::Nat, Ty::Bool, Ty::Unit, Ty::List(Box::new(Ty::Nat)), Ty::List(Box::new(Ty::List(Box::new(Ty::Bool))))]
-    {
+    for ty in [
+        Ty::Nat,
+        Ty::Bool,
+        Ty::Unit,
+        Ty::List(Box::new(Ty::Nat)),
+        Ty::List(Box::new(Ty::List(Box::new(Ty::Bool)))),
+        Ty::Char,
+        Ty::String,
+        Ty::List(Box::new(Ty::String)),
+    ] {
         let h = RxmHeader { result: ty.clone() };
         let doc = parse_rxm_full(&print_rxm_with(&prog, &h));
         let (header, ds) = (doc.header, doc.diagnostics);

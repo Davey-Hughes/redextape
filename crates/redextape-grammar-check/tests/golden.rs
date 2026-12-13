@@ -55,7 +55,7 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../grammars/captur
 /// Set this to `1` to rewrite the golden. CI does not set it, which is the whole gate.
 const WRITE: &str = "REDEXTAPE_WRITE_GOLDEN";
 
-/// The mini-language program three of the seven fixtures are a lowering of.
+/// The mini-language program three of the eight fixtures are a lowering of.
 ///
 /// **SMALL ON PURPOSE, AND `3` RATHER THAN `21` FOR ONE CONCRETE REASON**: `printed_term` prints a
 /// numeral in Church form, so the λ fixture's length is linear in the literal. It carries a comment, a
@@ -73,6 +73,12 @@ const PROGRAM: &str = "// doubles\nfn double(n) { n * 2 }\ndouble(3)\n";
 /// this stays one line rather than growing `PROGRAM` itself or joining the three lowered fixtures
 /// below at the size those already carry.
 const BOOL_PROGRAM: &str = "true\n";
+
+/// A third mini-language fixture, reaching `TokenClass::Str` through both captures, `@string` and
+/// `@character`, with an escape and a character outside ASCII in each. `é` is one UTF-16 code unit and
+/// two bytes, and `€` one unit and three bytes, so a span the golden got by counting bytes would be
+/// past the browser's by one or two units, and the comparison would say so.
+const STRING_PROGRAM: &str = "let s = \"h\\té\";\n['€', '\\'']\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
@@ -118,8 +124,8 @@ struct Computed {
     spans: Vec<(usize, usize, &'static str)>,
 }
 
-/// The seven fixtures: one per language, a second mini-language one for `Bool`, and a function-typed
-/// `result` line for each of TM and rxm.
+/// The eight fixtures: one per language, a second mini-language one for `Bool` and a third for `Str`,
+/// and a function-typed `result` line for each of TM and rxm.
 ///
 /// Panics rather than returning `Result` because a printer that stops lowering `PROGRAM` is a defect in
 /// the pipeline, not a fixture this test should skip. `clippy.toml` exempts panics inside `#[test]` fns
@@ -141,6 +147,12 @@ fn fixtures() -> Vec<Fixture> {
             src: PROGRAM.to_string(),
         },
         Fixture { language_id: "redextape", name: "a boolean literal", grammar: &MINI, src: BOOL_PROGRAM.to_string() },
+        Fixture {
+            language_id: "redextape",
+            name: "string and character literals with escapes",
+            grammar: &MINI,
+            src: STRING_PROGRAM.to_string(),
+        },
         Fixture {
             language_id: "redextape_lambda",
             name: "that program, lowered to λ",
@@ -408,7 +420,7 @@ fn the_golden_matches_this_crates_captures() {
 /// The spans the golden carries are the ones the hand-written front end would put there too.
 ///
 /// **WITHOUT THIS THE GOLDEN WOULD BE "WHATEVER TREE-SITTER SAID", AND THE BROWSER WOULD BE HELD TO
-/// THAT.** These seven fixtures are in no corpus — they are printed here — so no other test in this
+/// THAT.** These eight fixtures are in no corpus — they are printed here — so no other test in this
 /// crate compares them against an authority. `compare_printed` and `compare` are the same functions the
 /// existing differential uses, run over the same text the golden stores.
 #[test]
@@ -418,6 +430,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(BOOL_PROGRAM) {
         panic!("the boolean-literal fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(STRING_PROGRAM) {
+        panic!("the string-literal fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

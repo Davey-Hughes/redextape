@@ -410,7 +410,7 @@ pub unsafe extern "C" fn rt_mod(rt: *mut Runtime, a: u64, b: u64) -> u64 {
 /// [16..24) caps.heap   u64 LE
 /// [24..32) depth_cap   u64 LE
 /// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
-///          4=Fun<parameter count u64 LE, each parameter, then the result>
+///          4=Fun<parameter count u64 LE, each parameter, then the result> 5=Char 6=String
 /// ```
 pub(crate) mod config {
     use redextape_core::tm::Caps;
@@ -436,6 +436,8 @@ pub(crate) mod config {
                 let params = (0..count).map(|_| read_ty(b, at)).collect::<Option<Vec<Ty>>>()?;
                 Ty::Fun(params, Box::new(read_ty(b, at)?))
             }
+            5 => Ty::Char,
+            6 => Ty::String,
             _ => return None,
         })
     }
@@ -467,10 +469,11 @@ pub(crate) mod config {
 /// small-in-memory fixture `Value`, without a run that could build one itself.
 fn print_value_or_refuse(
     v: &redextape_core::value::Value,
+    ty: &redextape_core::ty::Ty,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> i32 {
-    if let Some(text) = redextape_core::value::format_value_capped(v, redextape_core::value::MAX_PRINT_NODES) {
+    if let Some(text) = redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         // The value is the sole thing on `out` (stdout) — exit 0.
         let _ = writeln!(out, "{text}");
         0
@@ -511,7 +514,7 @@ pub(crate) fn print_outcome(
     let Some(o) = outcome else { return 4 };
     // A function, bare or in a list, prints as `<fn>`, as `run --backend reference` prints it.
     if let Some(v) = redextape_core::tm::decode_rxm_ty_opaque(&o, ty) {
-        print_value_or_refuse(&v, out, err)
+        print_value_or_refuse(&v, ty, out, err)
     } else {
         // Decode failure is a diagnostic → `err` (stderr), NOT `out`, so it can't be mistaken
         // for a value by a caller grepping stdout — exit 4.
@@ -833,6 +836,24 @@ mod tests {
         assert!(super::config::deserialize(&bytes).is_none(), "a function with no result");
     }
 
+    /// The bytes `redextape-native`'s `char_and_string_are_tags_5_and_6` pins, read back as the type they
+    /// were written from: tag 5 a Char, tag 6 a String.
+    #[test]
+    fn config_reads_char_and_string_back() {
+        use redextape_core::ty::Ty;
+        let mut bytes = vec![0u8; 32];
+        bytes.push(4);
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&[6, 3, 5]);
+        let (_, _, ty) = super::config::deserialize(&bytes).unwrap();
+        assert_eq!(ty, Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))));
+        for (tag, want) in [(5, Ty::Char), (6, Ty::String)] {
+            let mut bytes = vec![0u8; 32];
+            bytes.push(tag);
+            assert_eq!(super::config::deserialize(&bytes).map(|(_, _, ty)| ty), Some(want), "tag {tag}");
+        }
+    }
+
     /// A function, bare or in a list, prints as `<fn>`, exit 0: its word points at the heap cell holding its
     /// closure, which is not read.
     #[test]
@@ -843,6 +864,26 @@ mod tests {
             (1, vec![(0, 0)], fun.clone(), "<fn>\n"),
             // `[f]`: the cons cell at 2 holds the closure at 1 and nil.
             (2, vec![(0, 0), (1, 0)], Ty::List(Box::new(fun)), "[<fn>]\n"),
+        ] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = super::print_outcome(Some(RxmOutcome { result: word, heap }), false, &ty, &mut out, &mut err);
+            assert_eq!((code, String::from_utf8(out).unwrap()), (0, want.to_string()), "{ty:?}");
+            assert!(err.is_empty(), "{ty:?}: a value run must write nothing to stderr");
+        }
+    }
+
+    /// A String prints as its literal and a Char as its quoted character, exit 0: the words are numbers and
+    /// heap cells, and the type is what reads them so.
+    #[test]
+    fn print_outcome_prints_strings_and_chars_as_their_literals() {
+        use redextape_core::ty::Ty;
+        for (word, heap, ty, want) in [
+            // `"hi"`: the cell at 2 holds `h` and the cell at 1, which holds `i` and nil.
+            (2, vec![(105, 0), (104, 1)], Ty::String, "\"hi\"\n"),
+            (0, vec![], Ty::String, "\"\"\n"),
+            (39, vec![], Ty::Char, "'\\''\n"),
+            (2, vec![(105, 0), (104, 1)], Ty::List(Box::new(Ty::Char)), "['h', 'i']\n"),
         ] {
             let mut out = Vec::new();
             let mut err = Vec::new();
@@ -911,7 +952,12 @@ mod tests {
     fn print_value_or_refuse_reports_a_logically_enormous_value_as_too_large_rather_than_hanging() {
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = super::print_value_or_refuse(&tiny_but_logically_enormous_dag(), &mut out, &mut err);
+        let code = super::print_value_or_refuse(
+            &tiny_but_logically_enormous_dag(),
+            &redextape_core::ty::Ty::Var(0),
+            &mut out,
+            &mut err,
+        );
         assert_eq!(code, 4);
         assert!(out.is_empty(), "a too-large-to-print value must write nothing to stdout");
         assert_eq!(String::from_utf8(err).unwrap(), "internal: decoded result is too large to print\n");

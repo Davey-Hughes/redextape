@@ -54473,3 +54473,177 @@ commit. A log is the output of the command beside it, kept outside the tree.
 | 2,313, 104 | the node tier's tests and files | its log's `Tests` and `Test Files` lines |
 | v26.15.0; 1.100.1; 0.25.10 | Node; rustc; tree-sitter | `node --version`; `rustc --version`; `.tools/tree-sitter --version`, the pinned binary |
 
+
+#### A PROGRAM CAN HOLD CHARACTERS AND STRINGS: `'a'` IS A `Char`, `"hi"` A `String`, FOUR BUILTINS CONVERT, AND A PRINTED RESULT WRITES THEM AS THEIR LITERALS (2026-12-12 to 2026-12-13 UTC, branch `lang-string-char` on `main` at `c9c6305` (#278), rebased onto it from `55c841e` (#270); `c9c6305..caa5d6b`, 21 commits by `git rev-list --count`, five of which, `720e9c2`, `43fea89`, `97bce83`, `7f65754` and `caa5d6b`, write or change this entry; plus this update of the entry)
+
+The design spec leaves strings out of v1 (its section 3.5). On 2026-12-11 the owner ruled for distinct `String` and
+`Char` types with `"hi"` and `'a'` literals, four conversions, `chars`, `string`, `code` and `char`, and literals
+in the number colour for now. A Char runs as its code point, a `Nat`, and a String as the cons list of its
+characters. Values stay untyped, so a Char and the `Nat` of its code point are the same value; the printer tells
+them apart by the program's result type.
+
+##### WHAT A PERSON SEES
+
+- `.rxt` reads `'a'` and `"hi"` with the escapes `\n`, `\t`, `\r`, `\\`, `\"`, `\'`, `\0` and `\u{…}`. An empty or
+  two-character character literal, an unknown escape, a `\u{…}` past U+10FFFF or in U+D800 to U+DFFF and an
+  unterminated literal are each an error at the literal; a raw line break ends a literal as unterminated.
+- `chars(s): List<Char>`, `string(l): String`, `code(c): Nat` and `char(n): Char` can also be called as
+  `s.chars()` and so on. A user `fn` with one of those names takes the name over.
+- A result prints a Char as `'a'`, a String as `"hi"` and a `List<String>` as `["a", ""]`: in the app's results
+  line, from `redextape run` under `--backend reference` and `lambda` and on an emitted `.rxm` or binary `.tm` file,
+  and from the AOT binary. `--backend tm` runs unary and refuses `"hi"`, whose codes do not fit unary's widest field.
+- The register, heap, tape and λ-term views still show a character as its number; a String's heap cells are marked
+  as a list's are.
+- The editor colours each literal as one `Str` span, in the number colour. Hovering `'h'` gives `U+0068  ·  104`, a
+  String its length in characters, and each conversion a line of its own.
+- `fmt` writes one spelling of each literal, so `"\u{e9}"` becomes `"é"`. It and the printer escape a backslash and
+  the literal's own quote, write `\n`, `\t`, `\r` and `\0` by name, and write `\u{…}` for a number that is no
+  character and for the rest of Unicode 18.0's general categories Cc, Cf, Zl and Zp, which hold 237 code points, the
+  bidi controls and the zero-width space among them. Every other character is written as itself, a combining mark and
+  a non-breaking space included. The lexer's messages for an unexpected character and an unknown escape name a
+  character of those four categories by its code point, as in "unexpected character U+202E", rather than quote it.
+
+##### DECISIONS
+
+- **Values stay untyped; the printer reads the type.** `format_value_capped(v, ty, budget)` takes the type second. The
+  wire crate's `decoded_value` and its wrappers, through which the wasm session reads a result's text for the app,
+  `redextape run`'s print sites and native-rt's `print_value_or_refuse` hand it the program's result type. A shape the
+  type does not fit prints untyped, and `&Ty::Var(0)` asks for the untyped print. Under `--backend reference`,
+  `redextape run` parses the program again for its type (`reference_result_ty`) and prints untyped if that fails.
+  The calls #275 left with two arguments pass the type at hand, the emitted file's header type in `emit.rs`'s test
+  and in the `tm_emit` example, and `&Ty::Var(0)` elsewhere.
+- **One escape module.** `escape.rs` reads a literal for the lexer and writes one for `fmt` and the printer. Its set
+  of characters that hide or reorder text, `hides_or_reorders`, spells out Unicode 18.0's Cc, Cf, Zl and Zp ranges
+  rather than reading the toolchain's tables, so a Rust update cannot change what `fmt` writes.
+- **The four conversions are one `Builtin::Identity`**: `λx. x` on λ, and on rxm the argument lowered straight into
+  the destination register, with no instruction of its own.
+- **`char(n)` is unchecked**, and stays so by the owner's ruling: any number gives a Char, and `char(55296)` prints as
+  `'\u{d800}'`.
+- **λ refuses a literal above 2,998** with the message any large literal gets, so `'€'` reads "the λ backend does not
+  support a literal above 2,998 (this one is 8364)". The owner ruled that it stays.
+- **One `TokenClass::Str`, last, coloured `--tok-nat`**, by the owner's number-colour ruling. AOT result tags 5 and 6
+  are `Char` and `String`.
+- **Merged match arms.** The task asked for the new arms in blocks of their own. `clippy::match_same_arms`, which the
+  workspace's `pedantic` level turns on and `-D warnings` makes an error, refuses an arm whose body equals
+  another's, so `Char` and `String` join an existing pattern wherever the body is the same, as in `unify`'s leaf
+  arm. The owner accepted this.
+
+##### THE TESTS
+
+- **Oracles.** `STRING_DEMOS`, 17 programs, run on reference, λ and TM through `assert_three_way`; copies in
+  `native_oracle.rs` and `llvm_oracle.rs` run them natively, and `string_demos_stay_synced_with_every_copy` holds
+  the three lists equal.
+- **Front end and printer.** `tests/string_char.rs`: each refusal, a raw line break, `fmt` canonical and idempotent,
+  the bidi controls escaped, the types of literals and conversions, and a literal's characters in order. Unit tests
+  in `escape.rs`, `value.rs` (each escape, a String fitting in 2L+1 print nodes and refused at 2L), `lexer.rs` and
+  `hover.rs`. `escape.rs`'s set test holds `hides_or_reorders` code point for code point against the 25 ranges
+  Unicode 18.0 lists for Cc, Cf, Zl and Zp.
+- **Display sites.** The wasm session's legs and a halted TM frame's String cells, the mc runtime, native-rt's
+  `print_outcome`, the CLI roundtrip over every backend and file kind, and an `aot_oracle` row.
+- **Grammars.** Corpus entries in the three grammars, grammar-check corpus entries and a capture-golden fixture with
+  an escape and non-ASCII characters; the parsers and `.wasm` are regenerated with tree-sitter 0.25.10 and committed.
+
+##### THE SABOTAGES
+
+Each was applied before the rebase, at `d88805b` (now `c426204`), `cargo nextest run --no-fail-fast` run with the
+arguments beside it, and the file restored from a saved copy and checked with `cmp`. The last column is every test
+that failed; at `caa5d6b`, unsabotaged, each of them passes in `check-all.sh`'s nextest runs.
+
+| Broken | Run | Failed |
+|---|---|---|
+| `value.rs`: a String's print charged one node per character, not two | `-p redextape-core --lib` | `a_string_fits_in_2l_plus_1_and_is_refused_at_2l` |
+| `desugar.rs`: a string literal's cons chain built without `.rev()`, so `"ab"` runs as `"ba"` | `-p redextape-core --lib --test string_char --test three_way_oracle` | `a_string_is_the_list_of_its_characters_in_order` |
+| `prelude.rs`: `chars` typed `String -> List<Nat>` | `-p redextape-core --test string_char` | `literals_and_conversions_have_their_types` |
+| `lexer.rs`: a two-character character literal accepted | `-p redextape-core --lib --test string_char` | `a_refused_literal_hovers_with_nothing`, `each_bad_literal_is_one_diagnostic_naming_its_fault` |
+| `escape.rs`: U+061C, U+200B to U+200F, U+202A to U+202E and U+2066 to U+206F out of `hides_or_reorders` | `-p redextape-core --lib --test string_char` | `the_set_is_unicode_18s_controls_format_characters_and_separators`, `the_writer_escapes_what_hides_or_reorders`, `an_unknown_char_is_quoted_or_named_by_its_code_point`, `each_bad_literal_is_one_diagnostic_naming_its_fault`, `fmt_canonicalises_literals_and_is_idempotent`, `fmt_escapes_each_bidi_control_and_the_zero_width_space`, `each_escape_prints_as_the_lexer_reads_it` |
+| `printer.rs`: `fmt` escaping a string's characters against `'` instead of `"` | `-p redextape-core --lib --test string_char` | `fmt_canonicalises_literals_and_is_idempotent` |
+| `analysis.rs`: literals classed `Nat` | `-p redextape-core --lib` | `classify_source_gives_each_literal_one_str_span` |
+| `tm/decode.rs`: `result_heap_runs` walking a `Ty::List` only | `-p redextape-core --lib` | `result_heap_runs_light_the_cells_the_result_reaches` |
+| `tm/lower_rxm.rs`: a conversion's argument lowered into a scratch register, the destination left unset | `-p redextape-core --test three_way_oracle` | `letters_run_on_lambda_and_binary_while_unary_overflows`, `the_result_register_is_tagged_by_the_result_type`, `three_way_oracle_on_strings_and_chars` |
+| native-rt: `print_outcome` printing untyped | `-p redextape-native-rt` | `print_outcome_prints_strings_and_chars_as_their_literals` |
+| `redextape-cli`'s `run.rs`: `--backend reference` printing untyped | `-p redextape-cli` | `strings_and_chars_print_as_their_literals_from_every_backend_and_file` |
+
+Before the rebase, after the review of the whole branch: at `bd4c069` (now `97bce83`), `escape.rs` with `'\u{6dd}'`
+moved to `'\u{6de}'` passed all 1,045 tests of `-p redextape-core --lib --test string_char`, as the set's test then
+only counted it; at `903a5de` (now `6d0f42b`), which holds the 25 ranges, the same change failed
+`the_set_is_unicode_18s_controls_format_characters_and_separators` on U+06DD.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Concatenation.** No operator or builtin joins two strings; the owner ruled it a later lane.
+- **Long literals meet the nesting limits**, as list literals do. 699 characters run under `--backend reference` and
+  `lambda`, and 700 exceed their depth of 700; `emit --lang rxm` takes 579 and refuses 580 ("nests deeper than the
+  rxm lowering's 580 levels"). A list literal of 699 elements runs under `reference` and one of 700 does not.
+- **The escape set is Unicode 18.0's.** A format character a later Unicode adds is written raw until someone adds it
+  to `hides_or_reorders`, and nothing flags it.
+- **A lone combining mark is written raw** in a character literal, so `fmt` and the printer write `'\u{301}'` as a
+  quote with the accent drawn on it.
+- **A stray non-breaking space** in source is quoted raw in the "unexpected character" message, where it looks like
+  an ordinary space; a combining mark is quoted raw there too.
+- **The views show a Char as its number.** The owner's ruling for Char took as its premise that stepping shows `'h'`,
+  not 104. Only the results line, `redextape run` and the AOT binary write `'h'`; the register, heap, tape and λ-term
+  views show 104.
+- **A character that draws nothing is written raw unless it is Cc, Cf, Zl or Zp**, as ruled: `fmt` and the printer
+  write the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, the combining grapheme joiner U+034F and the variation
+  selectors U+FE00 and U+FE0F as themselves.
+- **Not run after the rebase:** the app driven by hand in a browser, the Firefox tier, `pnpm run test:coverage`, the
+  docker image and a Mac.
+
+##### VERIFICATION
+
+At `caa5d6b`, whose code is `a9fd830`'s, on `c9c6305` (#278), with rustc 1.100.1, LLVM 23, tree-sitter 0.25.10 and
+Node v26.15.0:
+
+- `scripts/check-all.sh --no-browser` exited 0. Its grammar legs regenerated and tested the four grammars and found
+  the committed parsers equal to what each `grammar.js` produces, `check-grammar-wasm.sh` passed, and its LLVM tier
+  ran. Its 13 nextest runs passed 5,875 tests and failed none, the workspace run 2,322 passed and 37 skipped.
+  `scripts/check-all.sh --browser-only` exited 0, wasm-bindgen-test in Chrome passing 29.
+- `cargo nextest run -p redextape-native --features llvm` passed 9 with `--test llvm_oracle --test size_baseline`
+  and 11 with `--lib codegen_snapshots`, and `--test native_oracle` passed 23; no snapshot moved.
+- `scripts/check-slow.sh` exited 0: 37 passed.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90` exited 0: 2,332 passed,
+  37 skipped, 95.87% of lines.
+- From `web/`, after `pnpm run build:wasm`, `build:lsp-wasm`, `build:clif-wasm`, `build:mc-x86-wasm`,
+  `build:mc-arm64-wasm`, `build:llvm-wasm` and `build:bindings`: `pnpm exec biome ci --error-on-warnings` (567 files),
+  `pnpm run typecheck`, the node tier (104 files, 2,313 passed of 2,313), `pnpm run build:app`, `check-licences.sh`
+  and `check-licence-editions.sh` exited 0, and the Chromium tier, `pnpm run test:browser`, exited 0: 275 files,
+  2,296 cases passed and 2 expected to fail. `pnpm run test:coverage` ran before the rebase only, at `d88805b`: 379
+  files, 4,605 cases passed and 2 expected to fail (4,607).
+- `redextape`, built at `caa5d6b`, gave every program output and message this entry quotes, from probe programs kept
+  outside the tree; each output equals what the build of `d88805b` gave before the rebase (the characters that draw
+  nothing: `bd4c069`'s build, the same code).
+- The sabotages, before the rebase, at `d88805b`.
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm` and `check-lua`; `node --test scripts/forge-commit-message.test.mjs`;
+  `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test` and `--base c9c6305`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `caa5d6b` unless the row names another
+commit. A probe is `target/debug/redextape --no-config` on a program file kept outside the tree; a log is the output
+of the command beside it, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 21; `720e9c2`, `43fea89`, `97bce83`, `7f65754`, `caa5d6b` | the commits in `c9c6305..caa5d6b`; the ones among them that change this file | `git rev-list --count c9c6305..caa5d6b`; `git log --format=%h c9c6305..caa5d6b -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| #278; #270 | the PRs `c9c6305` and `55c841e` merged | `git log -1 --format=%s c9c6305`; the same for `55c841e` |
+| 3.5 | the design spec's section that leaves strings out of v1 | `rg -n 'Explicitly out of v1' docs/superpowers/specs/2026-07-19-tm-lambda-visualizer-design.md` |
+| U+10FFFF; U+D800 to U+DFFF | where the lexer refuses a `\u{…}` | probes: `lint` on `'\u{110000}'` and on `'\u{d800}'` |
+| `U+0068  ·  104` | the hover line of `'h'` | `hover.rs`'s test `a_char_and_a_string_literal_hover_with_their_type`, in the workspace run |
+| 237; 18.0 | the code points `hides_or_reorders` holds; the Unicode version its doc names | the sum of its 25 patterns' lengths, read from `crates/redextape-core/src/escape.rs`, and its test `the_set_is_unicode_18s_controls_format_characters_and_separators`, which holds them against the 25 ranges, in the workspace run; its doc |
+| 25; 65, 170, 2 | the Cc, Cf, Zl and Zp ranges Unicode 18.0 lists; the code points of its Cc, its Cf, and its Zl and Zp together | `grep -cE '^[0-9A-F.]+ +; (Cc\|Cf\|Zl\|Zp) '` on `DerivedGeneralCategory-18.0.0.txt` from unicode.org, kept outside the tree; the test's size assertion, which passes in the workspace run |
+| U+115F, U+1160, U+3164, U+FFA0; U+034F; U+FE00, U+FE0F | the Hangul fillers, the combining grapheme joiner and the variation selectors `fmt` and the printer write raw | probes, with `redextape` built at `caa5d6b`, the same output as before the rebase at `bd4c069`: `fmt -` and `run --backend reference` on `"a<c>b"` for each, the bytes read with `od -c` |
+| 1,045; 1; U+06DD | the tests the moved-range sabotage ran at `bd4c069` (all passed) and at `903a5de`; those that failed at `903a5de`; the failure's message | each run's `Summary` and `FAIL` lines and its panic message |
+| 55296; 2,998; 8364 | `char(55296)`'s code, printed `'\u{d800}'`; λ's largest literal; `'€'`'s code | probes: `run --backend reference` and `--backend lambda` on `char(55296)` and on `'€'` |
+| 5, 6 | the AOT result tags of `Char` and `String` | `rg -n 'Ty::(Char\|String) => out.push' crates/redextape-native/src/aot.rs` |
+| 17; 3 | the `STRING_DEMOS` programs; the copies of the list | the list's entries in `crates/redextape-core/tests/three_way_oracle.rs`; `git grep -l 'const STRING_DEMOS' -- crates` |
+| 2L+1, 2L | the print nodes a String of length L fits in, and is refused at | `value.rs`'s test `a_string_fits_in_2l_plus_1_and_is_refused_at_2l`, in the workspace run |
+| 699, 700; 579, 580 | the longest string literal that runs and the shortest that does not, under `reference` and `lambda`; the same through `emit --lang rxm` | probes: `run --backend reference` and `--backend lambda` on a literal of that many `a`s; `emit --lang rxm` on it, then `run` on the `.rxm` |
+| 699, 700 | a list literal's elements, one that runs and one that does not, under `reference` | probes: `run` on a list of that many `1`s |
+| each row of the sabotage table | the tests each sabotage failed | its run's `FAIL` lines, deduplicated |
+| 13; 5,875, none; 2,322, 37 | `check-all.sh --no-browser`'s nextest runs; their passed and failed; the workspace run's passed and skipped | its log's `Summary` lines |
+| 9; 11; 23 | the LLVM oracle and size baseline's passed; the codegen snapshots'; `native_oracle`'s | each run's `Summary` line |
+| 29 | wasm-bindgen-test's passed | `check-all.sh --browser-only`'s `test result` line |
+| 37 | `check-slow.sh`'s passed | the sum over its log's `test result` lines |
+| 2,332, 37; 95.87% | llvm-cov's passed and skipped; its lines covered | its log's `Summary` and `TOTAL` lines |
+| 567; 104, 2,313; 275, 2,296, 2; 379, 4,605, 2, 4,607 | Biome's files; the node tier's files and cases; the Chromium tier's files, passed and expected to fail; `test:coverage`'s files, passed, expected to fail and in all, before the rebase | Biome's `Checked` line; each run's `Test Files` and `Tests` lines |
+| 1.100.1; 23; 0.25.10; v26.15.0 | rustc; LLVM's major version; tree-sitter; Node | `rustc --version`; `llvm-config --version`; `check-all.sh`'s `using tree-sitter` line; `node --version` |

@@ -194,7 +194,9 @@ impl ClifLeg {
             Scout::Running(_) | Scout::Ended { .. } => runs.cursor.status(),
         };
         match end {
-            Some(ClifEnd::Ran(outcome)) => decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, &self.ty)),
+            Some(ClifEnd::Ran(outcome)) => {
+                decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, &self.ty), &self.ty)
+            }
             Some(ClifEnd::Fault { pc: Some(pc), why }) => rxm_fault(*pc as usize, why),
             Some(ClifEnd::Fault { pc: None, why }) => Decoded::Fault { message: why.clone() },
             Some(ClifEnd::Trap(text) | ClifEnd::Broken(text)) => Decoded::Fault { message: text.clone() },
