@@ -1619,6 +1619,66 @@ describe('recompile hold for clif and asm', () => {
     expect(drawn()).toBe(2)
   })
 
+  /**
+   * **THE HELD RING IS THE ONE THE RUN'S END LEFT**: a run that ended at a full cap put a copy of its newest frame with
+   * nothing next in the ring, and the hold keeps that copy, not the frame the worker sent, through the new program's
+   * `asm-listing`. The x86-64 case above pins the hold's end, at the new program's frames. The copy itself is pinned in
+   * `a chunk that ends a leg at a full cap`, so nothing here reads it before `compiled`.
+   */
+  it('holds an executable x86-64 asm leg that ended at a full cap with its newest frame still marking nothing next', () => {
+    const entry = freshSession()
+    const asm = entry.legs.asm as LegState<AsmState>
+    asm.status = { available: true, reason: '' }
+    entry.programs.asm = { kind: 'listing', listing: OLD_MC, config: X86_CFG, executable: true }
+    const { replies } = driver(entry, {
+      asm: { loaded: () => {}, settled: () => {}, absent: () => {}, target: () => 'x86-64' },
+    })
+
+    replies.onReply({
+      kind: 'frames',
+      leg: 'asm',
+      gen: 1,
+      epoch: 0,
+      frames: [{ ...SAMPLE_ASM_FRAME, step: 6 } as never, { ...SAMPLE_ASM_FRAME, step: 7 } as never],
+      done: 'stack-full',
+    })
+
+    const base = compiled(null, [])
+    replies.onReply({
+      ...base,
+      gen: 2,
+      statuses: {
+        ...base.statuses,
+        rxm: { available: true, reason: '', run: 'Running', cap: null, total_steps: 10 },
+        asm: { available: true, reason: '', run: null, cap: null, total_steps: null },
+      },
+    })
+
+    expect({ hold: asm.asmHold, length: asm.hist.length, done: asm.done }).toEqual({
+      hold: { rewinding: false },
+      length: 2,
+      done: 'stack-full',
+    })
+    const ended = { ...SAMPLE_ASM_FRAME, step: 7, next: null }
+    expect(asm.hist.newest).toEqual(ended)
+
+    replies.onReply({
+      kind: 'asm-listing',
+      gen: 2,
+      epoch: 0,
+      listing: NEW_MC,
+      config: X86_CFG,
+      executable: true,
+      error: null,
+    })
+    expect(asm.asmHold?.landing).toEqual({
+      gen: 2,
+      epoch: 0,
+      compiled: { kind: 'listing', listing: NEW_MC, config: X86_CFG, executable: true },
+    })
+    expect(asm.hist.newest).toEqual(ended)
+  })
+
   it('holds non-executable arm64 asm listing across compiled and swaps directly on asm-listing(executable: false)', () => {
     const entry = freshSession()
     const asm = entry.legs.asm as LegState<AsmState>

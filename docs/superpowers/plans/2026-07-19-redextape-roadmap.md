@@ -53132,3 +53132,100 @@ Each was run on the branch and the file restored from a saved copy, checked with
 On Node 22.23.5, `pnpm run typecheck`, `pnpm exec biome ci --error-on-warnings`, `scripts/check-attributions.sh` and
 `node scripts/check-comments.mjs` passed. The node tier passed but for three cases of `share-link.test.ts`, which fail
 the same way on `main` under Node 22.
+
+#### AN ASM LEG THAT ENDED AT A FULL CAP KEEPS ITS NEWEST FRAME WITH NOTHING NEXT WHILE A RECOMPILE HOLDS IT, NOW TESTED AS ONE PATH (2026-12-12 UTC, branch `asm-cap-held-test` on `main` at `55c841e` (#270); `55c841e..1e508f1`, 4 commits by `git rev-list --count`, among them `a5e4631`, this entry's first writing, and `925c8cc` and `2f77ad7`, its updates; plus this update of it, the commit after `1e508f1`)
+
+#267 put the asm leg's full-cap end on the page's copy of the newest frame with `next` null, and a `compiled` reply
+holds an executable asm leg's ring, its end included, until the new program's frames land. Each half had node tests:
+the copy in `replies.test.ts`'s full-cap describe (`a chunk that ends a leg at a full cap`) and on real runs in
+`full-cap-end.test.ts`, the hold in `replies.test.ts`'s x86-64 asm case, whose frames go straight into the ring with
+`done: 'ended'`. No node test held a frame the copy made. This branch adds one.
+
+##### WHAT A PERSON SEES
+
+- Nothing. The branch adds one node test case and this entry, and changes no other file.
+
+##### DECISIONS
+
+- **`stack-full` alone.** `recompileHoldLegs` and `resetLegs` do not read which full cap ended the run, and the
+  full-cap describe already covers all three caps.
+- **Fake frames in `replies.test.ts`, not a real run in `full-cap-end.test.ts`.** The hold needs a `compiled` reply,
+  and `replies.test.ts` has its builder and the hold describe's fixtures. `full-cap-end.test.ts`'s `page()` reaches
+  only the `frames` arm, by design.
+- **The held frame is read through `hist.newest`**, which `replaceNewest` sets to the copy.
+
+##### THE TEST
+
+`replies.test.ts`'s `recompile hold for clif and asm` gains a case after the x86-64 asm case, built from its pieces:
+an executable `X86_CFG` listing of `OLD_MC` as `programs.asm`, the `asm` dependency whose `target` answers `'x86-64'`,
+and the same gen-2 `compiled` reply. It needs no pane. In order:
+
+1. A `frames` reply on the asm leg at gen 1 and epoch 0 brings `SAMPLE_ASM_FRAME` at steps 6 and 7 with
+   `done: 'stack-full'`. `SAMPLE_ASM_FRAME` names its `followRow` as `next`, as a frame read before a refused
+   instruction does.
+2. The gen-2 `compiled` reply.
+3. `asmHold` is `{ rewinding: false }`, the ring holds 2 frames and `done` is still `'stack-full'`.
+4. The ring's newest frame is the step-7 frame with `next: null`.
+5. An executable `asm-listing` of `NEW_MC` at gen 2 and epoch 0 is stored as the landing, and the newest frame is still
+   that copy.
+
+Nothing is asserted about the copy before `compiled`: the full-cap describe pins it, and an assertion there would stop
+the first sabotage below before it reached the held frame.
+
+##### THE SABOTAGES
+
+Each was run at `a5e4631` against `replies.test.ts` and `full-cap-end.test.ts` (94 cases with the new one), with the
+broken file restored after from a saved copy and checked with `cmp`.
+
+| Broken | Failed | The new case |
+| --- | --- | --- |
+| `AT_A_FULL_CAP` without `asm` | 9 of 94: the six asm full-cap cases, the two real asm runs, the new case | passes step 3, fails at step 4: the held frame names `next: 1` |
+| `recompileHoldLegs` never adding `asm` to the hold | 4 of 94: the x86-64 and arm64 hold cases, the clear-on-unavailable case, the new case | fails at step 3: no `asmHold`, an empty ring |
+| `resetLegs`' hold branch setting `done` to null | 2 of 94: the clif hold case, the new case | fails at step 3: `done` null |
+| the `asm-listing` arm emptying a held ring as it stores the landing | 1 of 94: the new case | fails at step 5: no newest frame |
+
+The second shows the case exercises the hold and not only the copy. Of the asm cases in the two files, the new one is
+the only one the last two fail.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No node case holds a full-capped ring across the other holds.** A clif run that ends at a full cap gets the same
+  copy (`AT_A_FULL_CAP.clif`) and is held by the same `compiled` reply (`hold.add('clif')`). A listing switch holds
+  the clif ring (`holdClifLeg`) or an x86-64 asm ring (`holdAsmLeg`) through `sessions.ts`'s `beginHold`, which
+  raises the epoch and leaves the ring and its `done` alone. In `replies.test.ts` the clif recompile-hold case starts
+  from frames that ended with `done: 'ended'`, and no case names a full cap outside the copy describe and the new asm
+  case; the `holdClifLeg` and `holdAsmLeg` cases of `sessions.test.ts` and `share-positions.test.ts` end no run at a
+  full cap.
+
+##### VERIFICATION
+
+At `1e508f1` on Node v26.15.0, from `web/`: `replies.test.ts` and `full-cap-end.test.ts` passed, 94 tests; the node
+tier passed, 104 files and 2310 tests; and `pnpm run typecheck` and `pnpm exec biome ci --error-on-warnings` (567
+files) exited 0. At `a5e4631`, whose `web/` differs from `1e508f1`'s only in the new case's doc comment,
+`asm-cap.test.ts`, one of whose cases edits to the heap program after the stack cap and checks that the held listing
+marks nothing next, passed its 3 tests in Chromium.
+
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test`
+  and `--base 55c841e`.
+- Not run: Firefox, `pnpm run test:coverage`, `scripts/check-all.sh`, `scripts/check-slow.sh` and `cargo llvm-cov`.
+  The branch changes no file under `web/src`, `crates/` or `scripts/`.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `1e508f1`, the tests from `web/`, but
+the sabotage and Chromium rows at `a5e4631` (`git diff a5e4631 1e508f1 -- web` is the doc comment alone); a log is the
+output of the command above, kept outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 4; `55c841e` (#270) | the commits in `55c841e..1e508f1`; `main`, the base | `git rev-list --count 55c841e..1e508f1`; `git log -1 --format="%h %s" 55c841e` |
+| 1; 2 | the test cases the branch adds; the files it changes | `git diff 55c841e 1e508f1 -- web/tests/node/replies.test.ts \| grep -c '^+  it('`; `git diff --name-only 55c841e 1e508f1 \| wc -l` |
+| steps 6 and 7, 2 frames; `next: 1` | the frames the case's `frames` reply brings; `SAMPLE_ASM_FRAME`'s `next` and `followRow` | the case's own literals; `grep -n -A6 'const SAMPLE_ASM_FRAME' web/tests/node/replies.test.ts` |
+| 94 | the two files' tests | `pnpm exec vitest run --project node tests/node/replies.test.ts tests/node/full-cap-end.test.ts`: its `Tests` line |
+| each row of the sabotage table | each sabotage's failed tests and where the new case fails | its log's `Tests` line, `FAIL` lines and the `❯ tests/node/replies.test.ts:` line under the new case |
+| 2 | the lines of `replies.test.ts` outside the copy describe that name a full cap, both in the new case | `grep -n -E 'stack-full\|heap-full\|memory-full' web/tests/node/replies.test.ts` |
+| 104, 2310 | the node tier's files and tests | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines |
+| 567 | Biome's files | `grep Checked <…>.log` |
+| 3 | `asm-cap.test.ts`'s tests in Chromium | `pnpm exec vitest run --project browser tests/browser/asm-cap.test.ts`: its `Tests` line |
+| v26.15.0 | Node | `node --version` |
