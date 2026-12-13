@@ -177,6 +177,7 @@ impl<'a> Binder<'a> {
                 work.push(Work::E(recv, scope));
                 work.extend(args.iter().map(|a| Work::E(a, scope)));
             }
+            Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
         }
     }
 
@@ -543,5 +544,14 @@ mod tests {
         let n = nav_rxt("fn f(a) { a }").expect("within the token cap");
         let a = n.definitions().find(|o| o.name == "a").expect("the parameter is indexed");
         assert_eq!(a.extent(), None);
+    }
+
+    #[test]
+    fn a_name_under_a_bang_resolves_to_its_binding() {
+        // `let x = true; !x`
+        //      ^4         ^15
+        let n = nav_rxt("let x = true; !x").expect("within the token cap");
+        let operand = n.at(15).expect("a name at 15").0;
+        assert_eq!(n.get(n.definition_of(operand).expect("resolved")).map(|o| o.span), Some(Span::new(4, 5)));
     }
 }

@@ -236,6 +236,37 @@ fn a_function_result_reads_as_the_reference_prints_it() {
     }
 }
 
+/// `else if`, `&&`, `||` and `!`, a copy of `redextape-core`'s `three_way_oracle.rs` `BOOL_OP_DEMOS`, kept equal
+/// to it by that file's `bool_op_demos_stay_synced_with_every_copy`.
+const BOOL_OP_DEMOS: &[&str] = &[
+    "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9",
+    "let a = 3; a > 1 && a < 5 || a == 9",
+    "!(1 > 2) && !false",
+    "false && head(nil) > 0",
+    "true || head(nil) > 0",
+    "fn ev(n) { n == 0 || od(n - 1) } fn od(n) { n != 0 && ev(n - 1) } ev(4)",
+    "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)",
+];
+
+/// **A BOOL-OP DEMO ENDS WITH THE REFERENCE'S VALUE**: `value`, from the scout's end and the cursor's, in both
+/// listings. The stepper interprets the CLIF rather than running the JIT's machine code, so the native oracle's
+/// run of these demos does not cover it.
+#[test]
+fn a_bool_op_demo_ends_with_the_references_value() {
+    for src in BOOL_OP_DEMOS {
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), usize::MAX).unwrap() };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
 #[test]
 fn a_raised_step_cap_resumes_and_rewind_restores_the_caps() {
     let mut leg = leg(loop_src(), Ty::Nat, TIGHT, Listing::AsBuilt);

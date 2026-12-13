@@ -407,9 +407,11 @@ impl Infer {
             Expr::Binary { op, lhs, rhs, .. } => {
                 let lt = self.infer_expr(env, lhs);
                 let rt = self.infer_expr(env, rhs);
-                self.expect(&lt, &Ty::Nat, lhs.span());
-                self.expect(&rt, &Ty::Nat, rhs.span());
-                if op.is_comparison() { Ty::Bool } else { Ty::Nat }
+                // `&&` and `||` take and answer `Bool`; every other operator takes `Nat`.
+                let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
+                self.expect(&lt, &operand, lhs.span());
+                self.expect(&rt, &operand, rhs.span());
+                if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
             }
             Expr::If { cond, then_blk, else_blk, .. } => {
                 let ct = self.infer_expr(env, cond);
@@ -457,6 +459,11 @@ impl Infer {
             // of its own on top of the parse error already reported. This is the same answer this
             // function already gives an unbound variable and an over-deep expression.
             Expr::Error { .. } => self.fresh(),
+            Expr::Not { operand, .. } => {
+                let t = self.infer_expr(env, operand);
+                self.expect(&t, &Ty::Bool, operand.span());
+                Ty::Bool
+            }
         }
     }
 
@@ -481,6 +488,10 @@ impl Infer {
 impl BinOp {
     fn is_comparison(self) -> bool {
         matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
+    }
+
+    fn is_logical(self) -> bool {
+        matches!(self, BinOp::And | BinOp::Or)
     }
 }
 
@@ -535,6 +546,37 @@ mod tests {
     #[test]
     fn adding_a_bool_to_a_nat_is_an_error() {
         assert_err("1 + true", "expected `Nat`");
+    }
+
+    /// The one diagnostic `src` yields, as its message and the source it points at.
+    fn only_error(src: &str) -> (String, &str) {
+        let ds = diags(src);
+        assert_eq!(ds.len(), 1, "expected exactly one error, got: {ds:?}");
+        (ds[0].message.clone(), &src[ds[0].span.start..ds[0].span.end])
+    }
+
+    #[test]
+    fn a_nat_left_of_a_logical_operator_is_an_error_at_that_operand() {
+        assert_eq!(only_error("1 && true"), ("expected `Bool`, found `Nat`".to_string(), "1"));
+    }
+
+    #[test]
+    fn a_nat_right_of_a_logical_operator_is_an_error_at_that_operand() {
+        assert_eq!(only_error("true || 1 + 2"), ("expected `Bool`, found `Nat`".to_string(), "1 + 2"));
+    }
+
+    #[test]
+    fn a_bang_on_a_nat_is_an_error_at_the_operand() {
+        assert_eq!(only_error("!3"), ("expected `Bool`, found `Nat`".to_string(), "3"));
+    }
+
+    #[test]
+    fn the_logical_operators_take_and_answer_bool() {
+        assert_ok("true && 1 > 0");
+        assert_ok("if !true || false { 1 } else { 2 }");
+        assert_ok("let p = |x| x > 0 && !(x == 3); p(2)");
+        assert_err("(true && false) + 1", "expected `Nat`, found `Bool`");
+        assert_err("!true + 1", "expected `Nat`, found `Bool`");
     }
 
     #[test]
@@ -732,6 +774,7 @@ mod tests {
                     cond: Box::new(Expr::Error { span: Span::new(0, 3) }),
                     then_blk,
                     else_blk,
+                    else_if: false,
                     span: Span::new(0, 7),
                 })),
                 span: Span::new(0, 7),

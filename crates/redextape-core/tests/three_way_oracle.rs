@@ -1204,3 +1204,53 @@ proptest! {
         }
     }
 }
+
+/// `else if`, `&&`, `||` and `!`. All of it desugars to `Core::If` and `Core::Bool`, which every backend
+/// already runs, so these agree on every leg by construction; they are here to keep it so. The two
+/// `head(nil)` programs fault unless the right side is skipped, and `ev`/`od` never returns without
+/// short-circuit. `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and `redextape-clif/tests/leg.rs`
+/// copy this list; see `bool_op_demos_stay_synced_with_every_copy`.
+const BOOL_OP_DEMOS: &[&str] = &[
+    "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9",
+    "let a = 3; a > 1 && a < 5 || a == 9",
+    "!(1 > 2) && !false",
+    "false && head(nil) > 0",
+    "true || head(nil) > 0",
+    "fn ev(n) { n == 0 || od(n - 1) } fn od(n) { n != 0 && ev(n - 1) } ev(4)",
+    "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)",
+];
+
+#[test]
+fn three_way_oracle_on_the_bool_op_demos() {
+    for src in BOOL_OP_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and `redextape-clif/tests/leg.rs` copy
+/// `BOOL_OP_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const BOOL_OP_DEMOS' -- crates` finds every copy, and the count is asserted for the reason that
+/// test gives.
+#[test]
+fn bool_op_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = [
+        "redextape-native/tests/native_oracle.rs",
+        "redextape-native/tests/llvm_oracle.rs",
+        "redextape-clif/tests/leg.rs",
+    ];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    let canonical = extract_str_array(&own, "BOOL_OP_DEMOS");
+    assert_eq!(canonical.len(), BOOL_OP_DEMOS.len(), "this file's own extraction lost or gained entries");
+    for path in copies {
+        let copy =
+            std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        assert_eq!(
+            extract_str_array(&copy, "BOOL_OP_DEMOS"),
+            canonical,
+            "{path}'s BOOL_OP_DEMOS has drifted from this file's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}

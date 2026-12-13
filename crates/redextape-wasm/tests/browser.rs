@@ -491,7 +491,7 @@ fn a_malformed_program_marshals_its_diagnostics() {
 /// by hand and is recorded in the roadmap, not asserted here.
 ///
 /// NESTED PARENS RATHER THAN A LONG LIST LITERAL, and the difference is which guard is on trial.
-/// `MAX_PARSE_DEPTH` counts `parse_binary`/block nesting ONLY; a list literal is `Expr::List { items }`
+/// `MAX_PARSE_DEPTH` counts expression/block nesting ONLY; a list literal is `Expr::List { items }`
 /// — flat in the AST — so 2,000 elements still parse and typecheck with zero diagnostics. Nesting is
 /// what the front end bounds: counting literal parens WRITTEN, 299 is the deepest accepted and 300 is
 /// the first depth refused. (The parser's own internal depth counter is a different quantity — it

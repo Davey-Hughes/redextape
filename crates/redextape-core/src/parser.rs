@@ -131,12 +131,12 @@ pub fn parse(src: &str) -> (Option<Program>, Vec<Diagnostic>) {
     (parsed.map(|p| p.program), diags)
 }
 
-/// Maximum nesting depth (parens, brackets, nested calls, nested blocks — anything that recurses
-/// through `parse_binary`) `parse_binary` will descend before giving up. Every nested sub-expression
-/// passes through `parse_binary`, so counting its recursion depth bounds the parser's native stack
-/// usage; input nested deeper than this yields a `Diagnostic` instead of a parser stack overflow
-/// (an uncatchable process abort). Chosen at roughly half the depth that overflows an 8 MiB debug
-/// main thread.
+/// Maximum nesting depth (parens, brackets, nested calls, nested blocks, runs of `!`, `else if`
+/// links) the parser will descend before giving up. Sub-expressions pass through `parse_binary`, and
+/// `parse_prefix` and `parse_else_if`, which recurse without it, count on the same counter, so the
+/// count bounds the parser's native stack usage; input nested deeper than this yields a `Diagnostic`
+/// instead of a parser stack overflow (an uncatchable process abort). Chosen at roughly half the
+/// depth that overflows an 8 MiB debug main thread.
 pub const MAX_PARSE_DEPTH: u32 = 300;
 
 /// Recovered constructs past which diagnostics stop being recorded.
@@ -295,7 +295,11 @@ impl Parser<'_> {
                     // Without this, `fn (a) { 1; }` — which fails at the missing name, before its
                     // body — resyncs past the body's `}` and then keeps going, because there is no
                     // `;` after a braced construct. It would eat every following declaration.
-                    if depth == 0 {
+                    //
+                    // Unless an `else` follows: that `}` closed one branch of an `if` chain, and
+                    // stopping there would make every later `else if` link a statement of its own,
+                    // each costing another diagnostic.
+                    if depth == 0 && self.peek().kind != TokenKind::Else {
                         return;
                     }
                 }
@@ -464,7 +468,8 @@ impl Parser<'_> {
 
     fn parse_param_list(&mut self, close: TokenKind) -> PResult<Vec<Param>> {
         let mut params = Vec::new();
-        while self.peek().kind != close {
+        // A closure's list may also end at a `||`: `closing_pipe` splits it.
+        while self.peek().kind != close && !(close == TokenKind::Pipe && self.peek().kind == TokenKind::OrOr) {
             let tok = self.expect(TokenKind::Ident, "a parameter name")?;
             params.push(Param { name: self.text(tok.span), span: tok.span });
             if self.peek().kind == TokenKind::Comma {
@@ -476,13 +481,13 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    /// `fn`/`while`/`if`/block bodies all funnel through here, so it's the other recursion choke
-    /// point besides `parse_binary` — nested braced blocks never touch `parse_binary` themselves,
-    /// so without this guard they could recurse past the native stack limit uncaught. Shares
-    /// `self.depth`/`MAX_PARSE_DEPTH` with `parse_binary` so expression- and block-nesting accumulate
-    /// on one counter, bounding total nesting. Mirrors `parse_binary`'s wrapper/inner split: the
-    /// check wraps `parse_braced_block_inner` so every nesting level is counted and every return path
-    /// (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
+    /// `fn`/`while`/`if`/block bodies all funnel through here, so it's a recursion choke point
+    /// beside `parse_binary`, `parse_prefix` and `parse_else_if` — nested braced blocks never touch
+    /// `parse_binary` themselves, so without this guard they could recurse past the native stack limit
+    /// uncaught. Shares `self.depth`/`MAX_PARSE_DEPTH` with `parse_binary` so expression- and
+    /// block-nesting accumulate on one counter, bounding total nesting. Mirrors `parse_binary`'s
+    /// wrapper/inner split: the check wraps `parse_braced_block_inner` so every nesting level is
+    /// counted and every return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
     fn parse_braced_block(&mut self) -> PResult<Block> {
         self.depth += 1;
         if self.depth > MAX_PARSE_DEPTH {
@@ -514,7 +519,7 @@ impl Parser<'_> {
 
     /// Precedence climbing. `min_bp` is the minimum binding power this call will accept.
     ///
-    /// This is the recursion choke point: every nested sub-expression (parens, brackets, call/method
+    /// This is the main recursion choke point: every nested sub-expression (parens, brackets, call/method
     /// args, nested blocks, `if`/lambda bodies) passes back through here, so it's where the depth
     /// guard lives. The check wraps `parse_binary_inner` so every nesting level is counted and every
     /// return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
@@ -530,7 +535,7 @@ impl Parser<'_> {
     }
 
     fn parse_binary_inner(&mut self, min_bp: u8) -> PResult<Expr> {
-        let mut lhs = self.parse_postfix()?;
+        let mut lhs = self.parse_prefix()?;
         while let Some((op, bp)) = infix_op(self.peek().kind) {
             if bp < min_bp {
                 break;
@@ -541,6 +546,35 @@ impl Parser<'_> {
             lhs = Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), span };
         }
         Ok(lhs)
+    }
+
+    /// Any run of prefix `!` before a postfix expression: looser than calls and method calls, tighter
+    /// than every infix operator, so `!f(x)` is `!(f(x))` and `!a && b` is `(!a) && b`.
+    ///
+    /// Each `!` recurses here without passing through `parse_binary`, so each one counts against
+    /// `MAX_PARSE_DEPTH` itself, with the same wrapper/inner split; a run of `!` the guard did not see
+    /// would recurse past the native stack limit, in the printer and typeck as well as here.
+    fn parse_prefix(&mut self) -> PResult<Expr> {
+        if self.peek().kind != TokenKind::Bang {
+            return self.parse_postfix();
+        }
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
+        }
+        let r = self.parse_not();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_not(&mut self) -> PResult<Expr> {
+        let bang = self.expect(TokenKind::Bang, "`!`")?;
+        let operand = self.parse_prefix()?;
+        // To the last token consumed, not to `operand.span()`: a parenthesised operand's span stops
+        // inside its `)`, and `!(a)` should cover the `)` it was written with.
+        let span = bang.span.merge(self.tokens[self.pos - 1].span);
+        Ok(Expr::Not { operand: Box::new(operand), span })
     }
 
     /// Atoms followed by any run of call `(...)` and method `.m(...)` postfixes.
@@ -640,39 +674,92 @@ impl Parser<'_> {
             }
             TokenKind::If => {
                 self.bump();
-                let cond = self.parse_expr()?;
-                let then_blk = self.parse_braced_block()?;
-                self.expect(TokenKind::Else, "`else`")?;
-                let else_blk = self.parse_braced_block()?;
-                let span = t.span.merge(else_blk.span);
-                Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk, span })
+                self.parse_if_rest(t)
             }
             TokenKind::Pipe => {
                 self.bump();
                 let params = self.parse_param_list(TokenKind::Pipe)?;
-                self.expect(TokenKind::Pipe, "`|`")?;
+                self.closing_pipe()?;
                 let body = self.parse_expr()?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params, body: Box::new(body), span })
             }
+            // `||` is one token, so a closure with no parameters starts with it rather than with two
+            // `Pipe`s. After an operand the same token is the infix `||`, which `infix_op` claims
+            // before an atom is looked for.
+            TokenKind::OrOr => {
+                self.bump();
+                let body = self.parse_expr()?;
+                let span = t.span.merge(body.span());
+                Ok(Expr::Lambda { params: Vec::new(), body: Box::new(body), span })
+            }
             _ => Err(Diagnostic::error(t.span, "expected an expression")),
         }
     }
+
+    /// The `|` that closes a closure's parameter list. The lexer always takes `||` as one token, so in
+    /// `|x||y| x` the `|` closing `x` and the `|` opening `|y|` arrive together: as rustc does, take
+    /// the first half here and leave the second as a `Pipe` for the body to start with.
+    fn closing_pipe(&mut self) -> PResult<Token> {
+        let t = self.peek();
+        if t.kind != TokenKind::OrOr {
+            return self.expect(TokenKind::Pipe, "`|`");
+        }
+        let mid = t.span.start + 1;
+        self.tokens[self.pos] = Token { kind: TokenKind::Pipe, span: Span::new(mid, t.span.end) };
+        Ok(Token { kind: TokenKind::Pipe, span: Span::new(t.span.start, mid) })
+    }
+
+    /// The rest of an `if` after its keyword `kw`: condition, then-block, and the required `else`,
+    /// followed by a braced block or, for `else if`, the next `if` of the chain. A chain still needs
+    /// its final `else`.
+    fn parse_if_rest(&mut self, kw: Token) -> PResult<Expr> {
+        let cond = self.parse_expr()?;
+        let then_blk = self.parse_braced_block()?;
+        self.expect(TokenKind::Else, "`else`")?;
+        let (else_blk, else_if) = if self.peek().kind == TokenKind::If {
+            let nested = self.parse_else_if()?;
+            let span = nested.span();
+            (Block { stmts: Vec::new(), tail: Some(Box::new(nested)), span }, true)
+        } else {
+            (self.parse_braced_block()?, false)
+        };
+        let span = kw.span.merge(else_blk.span);
+        Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk, else_if, span })
+    }
+
+    /// One `else if` link. Links recurse here without passing through `parse_braced_block` or
+    /// `parse_binary`, so each counts against `MAX_PARSE_DEPTH` itself: the printer and typeck recurse
+    /// on nested `if`s bounded only by that limit, and `redextape fmt` reaches the printer without
+    /// typeck's guard.
+    fn parse_else_if(&mut self) -> PResult<Expr> {
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
+        }
+        let r = self.expect(TokenKind::If, "`if`").and_then(|kw| self.parse_if_rest(kw));
+        self.depth -= 1;
+        r
+    }
 }
 
-/// Infix operators and their binding powers (higher binds tighter). Comparisons sit below
-/// additive, additive below multiplicative.
+/// Infix operators and their binding powers (higher binds tighter), Rust's order: `||` below `&&`,
+/// both below comparisons, comparisons below additive, additive below multiplicative. All are
+/// left-associative.
 fn infix_op(kind: TokenKind) -> Option<(BinOp, u8)> {
     Some(match kind {
-        TokenKind::Eq => (BinOp::Eq, 1),
-        TokenKind::Ne => (BinOp::Ne, 1),
-        TokenKind::Lt => (BinOp::Lt, 1),
-        TokenKind::Le => (BinOp::Le, 1),
-        TokenKind::Gt => (BinOp::Gt, 1),
-        TokenKind::Ge => (BinOp::Ge, 1),
-        TokenKind::Plus => (BinOp::Add, 2),
-        TokenKind::Minus => (BinOp::Sub, 2),
-        TokenKind::Star => (BinOp::Mul, 3),
+        TokenKind::Eq => (BinOp::Eq, 3),
+        TokenKind::Ne => (BinOp::Ne, 3),
+        TokenKind::Lt => (BinOp::Lt, 3),
+        TokenKind::Le => (BinOp::Le, 3),
+        TokenKind::Gt => (BinOp::Gt, 3),
+        TokenKind::Ge => (BinOp::Ge, 3),
+        TokenKind::Plus => (BinOp::Add, 4),
+        TokenKind::Minus => (BinOp::Sub, 4),
+        TokenKind::Star => (BinOp::Mul, 5),
+        TokenKind::OrOr => (BinOp::Or, 1),
+        TokenKind::AndAnd => (BinOp::And, 2),
         _ => return None,
     })
 }
@@ -1264,5 +1351,160 @@ mod tests {
             panic!("expected a method call tail, got {:?}", block.tail)
         };
         assert_eq!(slice(*name_span), "method");
+    }
+
+    /// The tree as an S-expression of operators and names, so a precedence test reads as the grouping
+    /// it pins.
+    fn shape(e: &Expr) -> String {
+        let all = |es: &[Expr]| es.iter().map(|a| format!(" {}", shape(a))).collect::<String>();
+        match e {
+            Expr::Var { name, .. } => name.clone(),
+            Expr::Nat { value, .. } => value.to_string(),
+            Expr::Bool { value, .. } => value.to_string(),
+            Expr::Binary { op, lhs, rhs, .. } => format!("({op:?} {} {})", shape(lhs), shape(rhs)),
+            Expr::Not { operand, .. } => format!("(! {})", shape(operand)),
+            Expr::Call { callee, args, .. } => format!("(call {}{})", shape(callee), all(args)),
+            Expr::Method { recv, name, args, .. } => format!("(.{name} {}{})", shape(recv), all(args)),
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_logical_or_takes_a_logical_and_under_it() {
+        assert_eq!(shape(&expr("a || b && c")), "(Or a (And b c))");
+        assert_eq!(shape(&expr("a && b || c")), "(Or (And a b) c)");
+    }
+
+    #[test]
+    fn a_logical_and_takes_a_comparison_under_it() {
+        assert_eq!(shape(&expr("a && b == c")), "(And a (Eq b c))");
+        assert_eq!(shape(&expr("a < b || c")), "(Or (Lt a b) c)");
+    }
+
+    #[test]
+    fn the_logical_operators_are_left_associative() {
+        assert_eq!(shape(&expr("a || b || c")), "(Or (Or a b) c)");
+        assert_eq!(shape(&expr("a && b && c")), "(And (And a b) c)");
+    }
+
+    #[test]
+    fn a_bang_takes_a_call_or_a_method_call_under_it() {
+        assert_eq!(shape(&expr("!f(x)")), "(! (call f x))");
+        assert_eq!(shape(&expr("!xs.m()")), "(! (.m xs))");
+    }
+
+    #[test]
+    fn a_bang_sits_under_every_infix_operator() {
+        assert_eq!(shape(&expr("!a && b")), "(And (! a) b)");
+        // A type error until `==` takes `Bool`, but the grouping is the parser's.
+        assert_eq!(shape(&expr("!a == b")), "(Eq (! a) b)");
+        assert_eq!(shape(&expr("!!a")), "(! (! a))");
+        assert_eq!(shape(&expr("!(a || b)")), "(! (Or a b))");
+    }
+
+    #[test]
+    fn a_bang_spans_from_itself_to_the_end_of_its_operand() {
+        for (src, want) in [("x && !f(y)", "!f(y)"), ("x && !(y)", "!(y)"), ("x && !!y", "!!y")] {
+            let Expr::Binary { rhs, .. } = &expr(src) else { panic!() };
+            assert_eq!(&src[rhs.span().start..rhs.span().end], want);
+        }
+    }
+
+    #[test]
+    fn an_if_right_after_else_is_the_else_branch_and_sets_the_flag() {
+        let src = "if a { 1 } else if b { 2 } else { 3 }";
+        let Expr::If { else_blk, else_if, span, .. } = &expr(src) else { panic!() };
+        assert!(*else_if);
+        assert!(else_blk.stmts.is_empty(), "the else branch holds the nested `if` and nothing else");
+        let Some(nested @ Expr::If { else_if: inner_flag, .. }) = else_blk.tail.as_deref() else {
+            panic!("expected the nested `if` as the tail, got {else_blk:?}")
+        };
+        assert!(!*inner_flag, "the last link ends in a braced `else`");
+        assert_eq!(&src[nested.span().start..nested.span().end], "if b { 2 } else { 3 }");
+        assert_eq!(else_blk.span, nested.span(), "the else branch takes the nested `if`'s span");
+        assert_eq!(*span, Span::new(0, src.len()));
+    }
+
+    #[test]
+    fn a_braced_if_in_an_else_leaves_the_flag_clear() {
+        let Expr::If { else_if, .. } = &expr("if a { 1 } else { if b { 2 } else { 3 } }") else { panic!() };
+        assert!(!*else_if);
+    }
+
+    #[test]
+    fn an_else_if_chain_still_needs_its_final_else() {
+        let (parsed, diags) = parse_full("if a { 1 } else if b { 2 }");
+        assert!(parsed.is_none());
+        let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, vec!["expected `else`"]);
+    }
+
+    #[test]
+    fn a_deep_run_of_bangs_is_a_diagnostic_not_a_stack_overflow() {
+        let src = format!("{}true", "!".repeat(4 * MAX_PARSE_DEPTH as usize));
+        let (prog, diags) = parse(&src);
+        assert!(prog.is_none());
+        assert!(diags.iter().any(|d| d.message.contains("too deeply")), "diags: {diags:?}");
+    }
+
+    #[test]
+    fn a_long_else_if_chain_is_a_diagnostic_not_a_stack_overflow() {
+        let src = format!("{}{{ 0 }}", "if true { 1 } else ".repeat(4 * MAX_PARSE_DEPTH as usize));
+        let (prog, diags) = parse(&src);
+        assert!(prog.is_none());
+        assert!(diags.iter().any(|d| d.message.contains("too deeply")), "diags: {diags:?}");
+    }
+
+    #[test]
+    fn a_broken_else_if_link_costs_one_diagnostic() {
+        let src = "let a = true;\nif a { 1 } else if ) { 2 } else if a { 3 } else if a { 4 } else { 5 }\nlet b = ;";
+        let (prog, diags) = parse(src);
+        assert!(prog.is_none());
+        let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["expected an expression", "expected an expression"], "{diags:?}");
+        assert_eq!(&src[diags[1].span.start..diags[1].span.end], ";");
+    }
+
+    #[test]
+    fn an_over_deep_else_if_chain_costs_two_diagnostics_not_one_per_link() {
+        // One where the depth runs out inside a then-block, which recovers its own statements, and
+        // one at the next link's condition. Resync then runs past every later link.
+        let src = format!("{}{{ 0 }}", "if true { 1 } else ".repeat(4 * MAX_PARSE_DEPTH as usize));
+        let (_, diags) = parse(&src);
+        let messages: Vec<_> = diags.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(messages, ["expression nested too deeply", "expression nested too deeply"]);
+    }
+
+    #[test]
+    fn a_double_bar_at_the_start_of_an_expression_is_a_closure_with_no_parameters() {
+        let Expr::Lambda { params, body, .. } = &expr("|| 1") else { panic!() };
+        assert!(params.is_empty());
+        assert!(matches!(&**body, Expr::Nat { value: 1, .. }));
+        let prog = program("let f = || 2; f()");
+        assert!(
+            matches!(&prog.block.stmts[0], Stmt::Let { value: Expr::Lambda { params, .. }, .. } if params.is_empty())
+        );
+    }
+
+    /// The outer closure's parameter count, and the inner one's, with the inner closure's text from
+    /// its span: the second half of the split `||` must start it.
+    fn closure_in_closure(src: &str) -> (usize, usize, &str) {
+        let Expr::Lambda { params: outer, body, .. } = &expr(src) else { panic!("{src}: expected a closure") };
+        let Expr::Lambda { params: inner, span, .. } = &**body else {
+            panic!("{src}: expected a closure body: {body:?}")
+        };
+        (outer.len(), inner.len(), &src[span.start..span.end])
+    }
+
+    #[test]
+    fn a_double_bar_that_closes_closure_parameters_also_opens_the_next_closure() {
+        assert_eq!(closure_in_closure("|x||y| x"), (1, 1, "|y| x"));
+        assert_eq!(closure_in_closure("|x||| x"), (1, 0, "|| x"));
+    }
+
+    #[test]
+    fn a_closure_parameter_list_ends_before_a_double_bar() {
+        assert_eq!(closure_in_closure("|x,||y| x"), (1, 1, "|y| x"));
+        assert_eq!(closure_in_closure("| ||y| x"), (0, 1, "|y| x"));
     }
 }

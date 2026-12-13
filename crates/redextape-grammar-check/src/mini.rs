@@ -9,7 +9,8 @@ unsafe extern "C" {
 }
 
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, closures, UFCS
-/// chains, list literals, comments, and `mut`.
+/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, and closure
+/// bars run together into one `||`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -24,6 +25,13 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("trailing commas", "fn f(a, b,) { a + b }\nf(1, 2,)"),
     ("comments", "// leading\nlet x = 1; // trailing\nx + 1"),
     ("nested blocks", "let x = { let y = 1; y + 1 };\nx"),
+    ("else if chain", "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } }\nsign(3)"),
+    ("boolean operators", "let a = 3;\nlet t = || !(a > 5) && a > 1 || a == 0;\nt()"),
+    (
+        "closures returning closures through one `||`",
+        "let k = |x||y| x;\nlet j = |x,||y| x;\nlet h = | ||y| y;\nlet g = |x||| x;\n\
+         k(1)(2) + j(1)(2) + h()(3) + g(4)()",
+    ),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

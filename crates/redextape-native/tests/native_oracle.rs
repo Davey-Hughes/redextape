@@ -108,6 +108,19 @@ const FUNCTION_RESULT_DEMOS: &[&str] = &[
     "[[|x| x], [], [|y| y + 1, |z| z]]",
 ];
 
+/// `else if`, `&&`, `||` and `!`, a copy of `redextape-core`'s `three_way_oracle.rs` `BOOL_OP_DEMOS`, kept
+/// equal to it by that file's `bool_op_demos_stay_synced_with_every_copy`. Here and not in
+/// `common/corpus.rs`, because the codegen snapshots take every list there.
+const BOOL_OP_DEMOS: &[&str] = &[
+    "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9",
+    "let a = 3; a > 1 && a < 5 || a == 9",
+    "!(1 > 2) && !false",
+    "false && head(nil) > 0",
+    "true || head(nil) > 0",
+    "fn ev(n) { n == 0 || od(n - 1) } fn od(n) { n != 0 && ev(n - 1) } ev(4)",
+    "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)",
+];
+
 /// Every encoding this file's TM leg covers. THE single place that decides — the coverage guard
 /// (`every_encoding_has_a_four_way_test`) derives its expectation from here rather than from a second
 /// hard-coded list, because a guard that restates the list it is checking checks nothing.
@@ -618,4 +631,21 @@ fn the_unary_leg_of_the_random_test_actually_fires() {
          generator's small-leaf weight was probably reduced, which would make the ~60.4% figure in \
          `binary_tm_agrees_while_unary_tm_is_never_wrong_on_random_programs`'s doc comment false"
     );
+}
+
+/// Both encodings in one test, as `four_way_oracle_on_function_results`: the demos are few and small.
+#[test]
+fn four_way_oracle_on_the_bool_op_demos() {
+    for (_, kind) in encodings() {
+        for src in BOOL_OP_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_bool_op_demos() {
+    for src in BOOL_OP_DEMOS {
+        assert_native_matches_rxm(src);
+    }
 }

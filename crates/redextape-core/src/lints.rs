@@ -227,6 +227,7 @@ impl Lints {
                     self.expr(a);
                 }
             }
+            Expr::Not { operand, .. } => self.expr(operand),
         }
     }
 }
@@ -514,5 +515,11 @@ mod tests {
         let ds = check(&program);
         assert_eq!(ds.len(), 1, "only the unused-variable warning for `x`: {ds:?}");
         assert!(ds[0].message.contains("unused variable"), "got {:?}", ds[0].message);
+    }
+
+    #[test]
+    fn a_binding_read_only_under_a_bang_is_used() {
+        let ds = crate::analyze("let x = true; !x").diagnostics;
+        assert!(ds.is_empty(), "{ds:?}");
     }
 }

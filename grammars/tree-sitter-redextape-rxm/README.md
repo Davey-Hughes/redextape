@@ -558,7 +558,7 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **178 lines** — over the mini-language's 164, and over twice λ's 77.
+`grammar.js` is **178 lines** — against the mini-language's 185, and over twice λ's 77.
 `queries/highlights.scm` holds **12 patterns** over **10 capture names**, and `rxm::CAPTURE_CLASSES` has
 **10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern

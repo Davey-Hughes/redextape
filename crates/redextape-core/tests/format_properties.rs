@@ -56,23 +56,34 @@ const CORPUS: &[&str] = &[
     "let a = 1;\nlet xs = [ // inside\n];\nxs",
     // A block expression as a list element, with a comment just inside its `{`.
     "let a = 1;\nlet xs = [{ // c\nlet b = 2; b }, 2];\nxs",
-    // §15: a nested `if` inside an `else` branch, carrying a comment. Collapsing it into `else if` would
-    // print text this grammar's parser cannot read back.
+    // A nested `if` inside an `else` branch, carrying a comment. It stays braced: the printer prints
+    // what was written, and a braced else can hold comments and statements beside its `if`.
     "fn classify(n) { if n == 0 { 0 } else {\n    // nested branch\n    if n > 0 { 1 } else { 2 }\n} }\nclassify(5)",
+    // An `else if` chain with a comment in one of its branches: printed as `else if`, the comment in
+    // its own branch.
+    "fn grade(n) { if n > 5 { 2 } else if n > 0 {\n    // positive\n    1\n} else { 0 } }\ngrade(3)",
+    // The boolean operators, with a trailing comment and parens the printer must keep.
+    "let a = 3;\nlet b = !(a > 5) && a > 1 || a == 0; // mixed\nlet f = || !b;\nf()",
+    // A closure returning a closure, its bars run together into one `||` token the parser splits.
+    "let k = |x||y| x;\nk(1)(2)",
 ];
 
 /// Programs whose comments sit in a STATEMENT-INTERIOR position — between `=` and its value, in an
-/// `Assign`, after `|params|`. Design §17: the printer has no flush point inside a statement, so such
-/// a comment is emitted at the next one, by which time the statement is already printed. It therefore
-/// MOVES, and `every_comment_keeps_the_construct_it_was_written_against` fails on it by design.
+/// `Assign`, after `|params|`, between `else` and `if`. Design §17: with no flush point inside a
+/// statement, the printer emits such a comment at the next one, after the statement is printed. It
+/// therefore MOVES, and `every_comment_keeps_the_construct_it_was_written_against` fails on it by design.
 ///
 /// **SEPARATED RATHER THAN OMITTED, and that is the point.** Dropping these inputs would leave the
 /// divergence stated only in prose; listing them here runs every OTHER property over them — they are
 /// idempotent, they keep every comment byte for byte, they compute the same value, they reparse — so
 /// what is excluded is exactly one property and no more. If a fix ever gives statement interiors a
 /// flush point, these entries move into `CORPUS` and the exclusion goes away with them.
-const RELOCATING_TRIVIA: &[&str] =
-    &["let a = // c\n1;\na", "let mut a = 1;\na = // c\n2;\na", "let f = |x| // c\nx;\nf(1)"];
+const RELOCATING_TRIVIA: &[&str] = &[
+    "let a = // c\n1;\na",
+    "let mut a = 1;\na = // c\n2;\na",
+    "let f = |x| // c\nx;\nf(1)",
+    "let a = 3;\nlet c = if a > 5 { 2 } else // c\nif a > 0 { 1 } else { 0 };\nc",
+];
 
 /// Every `//` occurrence, in order, with trailing whitespace trimmed — the comparison design §10.2
 /// specifies. Counting `//` rather than re-lexing keeps this independent of the lexer under test.

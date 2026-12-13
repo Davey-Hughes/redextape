@@ -39,6 +39,10 @@ pub enum TokenKind {
     Semi,
     Pipe, // | (closure delimiter)
     Dot,  // . (UFCS method call)
+    // Boolean operators.
+    AndAnd, // &&
+    OrOr,   // || (also a closure with no parameters, or two closure bars run together: the parser splits it)
+    Bang,   // !
     // End of input.
     Eof,
 }

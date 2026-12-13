@@ -133,6 +133,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { body, .. } => exprs.push(body),
                 Expr::Var { .. } | Expr::Error { .. } => {}
+                Expr::Not { operand, .. } => exprs.push(operand),
             }
         }
     }
@@ -401,6 +402,7 @@ mod tests {
             ("fn f(a) { a }\nf(7);\n0\n", "a bare expression statement"),
             ("let x = if true { 7 } else { 0 };\nx\n", "an if branch"),
             ("let xs = [7];\nxs\n", "a list element"),
+            ("let b = !(7 > 1);\nb\n", "a bang's operand"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));

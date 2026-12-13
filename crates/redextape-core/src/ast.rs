@@ -99,6 +99,10 @@ pub enum Expr {
         cond: Box<Expr>,
         then_blk: Block,
         else_blk: Block,
+        /// True when the source wrote `else if`. `else_blk` then holds nothing but the nested `if`,
+        /// as its tail, with that `if`'s span. A flag rather than a span comparison, because the
+        /// printer must tell `else if` from `else { if … }` and nothing would enforce the spans.
+        else_if: bool,
         span: Span,
     },
     Block {
@@ -130,6 +134,12 @@ pub enum Expr {
     Error {
         span: Span,
     },
+    /// `!operand`. A node of its own rather than a `Binary`: it has one operand and its own binding
+    /// power, between the infix operators and the postfix calls.
+    Not {
+        operand: Box<Expr>,
+        span: Span,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +153,9 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    /// `&&` and `||`: `Binary` like the rest, so a long chain reuses the iterative spine walks.
+    And,
+    Or,
 }
 
 /// A dummy span for the trivial leaves that iterative drop swaps in for moved-out children. These
@@ -223,6 +236,9 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(*std::mem::replace(recv, Box::new(leaf_expr()))));
             work.extend(std::mem::take(args).into_iter().map(DropItem::E));
         }
+        Expr::Not { operand, .. } => {
+            work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
+        }
         // Childless leaves.
         Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. } | Expr::Error { .. } => {}
     }
@@ -271,7 +287,8 @@ impl Expr {
             | Expr::Lambda { span, .. }
             | Expr::Call { span, .. }
             | Expr::Method { span, .. }
-            | Expr::Error { span, .. } => *span,
+            | Expr::Error { span, .. }
+            | Expr::Not { span, .. } => *span,
         }
     }
 }

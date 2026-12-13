@@ -1,5 +1,5 @@
-//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, and the
-//! block/statement structure. Assumes the program has already parsed and typechecked.
+//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, `&&`, `||` and `!`
+//! (each an `if`), and the block/statement structure. Assumes the program has already parsed and typechecked.
 
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
@@ -38,8 +38,10 @@ pub fn desugar(program: &Program) -> Core {
     desugar_mapped(program).0
 }
 
-fn map_op(op: ast::BinOp) -> BinOp {
-    match op {
+/// The Core operator for a surface one, or `None` for `&&` and `||`, which short-circuit and so
+/// lower to `Core::If` rather than to an operator that evaluates both sides.
+fn map_op(op: ast::BinOp) -> Option<BinOp> {
+    Some(match op {
         ast::BinOp::Add => BinOp::Add,
         ast::BinOp::Sub => BinOp::Sub,
         ast::BinOp::Mul => BinOp::Mul,
@@ -49,7 +51,15 @@ fn map_op(op: ast::BinOp) -> BinOp {
         ast::BinOp::Le => BinOp::Le,
         ast::BinOp::Gt => BinOp::Gt,
         ast::BinOp::Ge => BinOp::Ge,
-    }
+        ast::BinOp::And | ast::BinOp::Or => return None,
+    })
+}
+
+/// A `Core::Bool` the desugar made up, answering for the operator expression at `at`.
+fn bool_at(g: &mut NodeGen, value: bool, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let id = g.fresh();
+    spans.push((id, at));
+    Core::Bool(id, value)
 }
 
 /// A `Var` with no source text of its own — `nil`/`cons` synthesized for a list literal, or a method
@@ -410,6 +420,7 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                     work.push(Work::E(recv, scope));
                     work.extend(args.iter().map(|e| Work::E(e, scope)));
                 }
+                Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
             },
             Work::B(block, scope) => {
                 // Statements bind progressively: a `let`'s name covers the rest of the block (but not
@@ -618,11 +629,21 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
         Expr::Binary { op, lhs, rhs, span } => {
             let l = Box::new(lower_expr_at(g, lhs, spans));
             let r = Box::new(lower_expr_at(g, rhs, spans));
+            if let Some(core_op) = map_op(*op) {
+                let id = g.fresh();
+                spans.push((id, *span));
+                return Core::BinOp(id, core_op, l, r);
+            }
+            // `a && b` is `if a { b } else { false }` and `a || b` is `if a { true } else { b }`, so
+            // `b` runs only when it decides the answer. The made-up `Bool` and the `If` take the
+            // whole operator expression's span: that is what the user wrote to produce them.
+            let or = *op == ast::BinOp::Or;
+            let made_up = Box::new(bool_at(g, or, *span, spans));
             let id = g.fresh();
             spans.push((id, *span));
-            Core::BinOp(id, map_op(*op), l, r)
+            if or { Core::If(id, l, made_up, r) } else { Core::If(id, l, r, made_up) }
         }
-        Expr::If { cond, then_blk, else_blk, span } => {
+        Expr::If { cond, then_blk, else_blk, span, .. } => {
             let c = Box::new(lower_expr_at(g, cond, spans));
             let t = Box::new(lower_block_at(g, then_blk, spans));
             let e = Box::new(lower_block_at(g, else_blk, spans));
@@ -666,6 +687,16 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             let id = g.fresh();
             spans.push((id, *span));
             Core::Var(id, "$error".into())
+        }
+        // `!a` is `if a { false } else { true }`. Both made-up `Bool`s and the `If` take the `!`
+        // expression's span, by the rule `Binary`'s `&&` and `||` follow.
+        Expr::Not { operand, span } => {
+            let c = Box::new(lower_expr_at(g, operand, spans));
+            let f = Box::new(bool_at(g, false, *span, spans));
+            let t = Box::new(bool_at(g, true, *span, spans));
+            let id = g.fresh();
+            spans.push((id, *span));
+            Core::If(id, c, f, t)
         }
     }
 }
@@ -1056,5 +1087,87 @@ mod tests {
         let core = desugar(&program);
         let err = interp::eval(&core).expect_err("an error node must not evaluate to a value");
         assert!(format!("{err:?}").contains("$error"), "the fault should name the node: {err:?}");
+    }
+
+    /// What `src` evaluates to through the reference interpreter. The oracles show that the backends
+    /// agree with each other; this is what shows that the desugar of `else if`, `&&`, `||` and `!`
+    /// computes the right answer in the first place.
+    fn value_of(src: &str) -> crate::value::Value {
+        crate::run(src).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+    }
+
+    fn bool_of(src: &str) -> bool {
+        match value_of(src) {
+            crate::value::Value::Bool(b) => b,
+            other => panic!("{src}: expected a Bool, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_else_if_chain_takes_the_first_branch_whose_condition_holds() {
+        let src = "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9";
+        assert_eq!(value_of(src), crate::value::Value::Nat(21));
+    }
+
+    #[test]
+    fn logical_and_answers_its_truth_table() {
+        for (src, want) in
+            [("true && true", true), ("true && false", false), ("false && true", false), ("false && false", false)]
+        {
+            assert_eq!(bool_of(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn logical_or_answers_its_truth_table() {
+        for (src, want) in
+            [("true || true", true), ("true || false", true), ("false || true", true), ("false || false", false)]
+        {
+            assert_eq!(bool_of(src), want, "{src}");
+        }
+    }
+
+    #[test]
+    fn bang_answers_its_truth_table() {
+        assert!(!bool_of("!true"));
+        assert!(bool_of("!false"));
+        assert!(bool_of("!!true"));
+    }
+
+    #[test]
+    fn the_operators_combine_by_their_precedence() {
+        assert!(bool_of("let a = 3; a > 1 && a < 5 || a == 9"));
+        assert!(bool_of("!(1 > 2) && !false"));
+        assert!(!bool_of("let a = 7; a > 1 && a < 5 || a == 9"));
+    }
+
+    #[test]
+    fn logical_and_skips_its_right_side_when_the_left_is_false() {
+        assert!(!bool_of("false && head(nil) > 0"));
+    }
+
+    #[test]
+    fn logical_or_skips_its_right_side_when_the_left_is_true() {
+        assert!(bool_of("true || head(nil) > 0"));
+    }
+
+    #[test]
+    fn short_circuit_is_what_ends_a_mutual_recursion() {
+        // Without short-circuit, `ev(0)` calls `od(0 - 1)`, then `ev` again, and never returns.
+        assert!(bool_of("fn ev(n) { n == 0 || od(n - 1) } fn od(n) { n != 0 && ev(n - 1) } ev(4)"));
+    }
+
+    #[test]
+    fn a_bang_on_a_call_keeps_the_mutual_recursion_it_hides() {
+        // `free_member_refs` has to walk through `!` to see that `a` and `b` call each other.
+        let src =
+            "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)";
+        assert!(!bool_of(src));
+    }
+
+    #[test]
+    fn a_closure_with_no_parameters_runs() {
+        assert_eq!(value_of("let f = || 2; f()"), crate::value::Value::Nat(2));
+        assert_eq!(value_of("(|| 1)()"), crate::value::Value::Nat(1));
     }
 }

@@ -45,9 +45,14 @@ const INDENT: usize = 4;
 const SHORT_ELEMENT: usize = 10;
 
 /// Binding power of an expression in operand position: the operator's own for a `Binary`, zero for a
-/// `Lambda` (its body is greedy, so it always parenthesises inside an operator), and above every
-/// operator for anything else.
-const ATOM_BP: u8 = 4;
+/// `Lambda` (its body is greedy, so it always parenthesises inside an operator), `NOT_BP` for a `!`,
+/// and above every operator for anything else.
+const ATOM_BP: u8 = 7;
+
+/// Binding power of a prefix `!`: above every infix operator and below `ATOM_BP`, as the parser reads
+/// it between the infix levels and the postfix calls. So `!(a + b)` keeps its parens, a `!` heading a
+/// postfix chain prints as `(!a).m()`, and `!a.m()` and `!!a` need none.
+const NOT_BP: u8 = 6;
 
 /// Everything a speculative print can mutate that must be undone if the attempt is discarded — see
 /// `Printer::mark`/`Printer::rewind`. The question for a field belonging here is never "is this a byte
@@ -286,7 +291,7 @@ impl<'a> Printer<'a> {
             }
             Expr::Call { .. } | Expr::Method { .. } => self.postfix_chain(e),
             Expr::Block { block, .. } => self.braced(block),
-            Expr::If { cond, then_blk, else_blk, .. } => self.if_chain(cond, then_blk, else_blk),
+            Expr::If { cond, then_blk, else_blk, else_if, .. } => self.if_chain(cond, then_blk, else_blk, *else_if),
             // Echo the source verbatim. Unreachable through `format`, which never sees a recovered
             // tree — written as a real echo so a formatter for broken files has the mechanism
             // rather than a crash. `self.src` is `&'a str`, so binding it out first keeps the
@@ -295,6 +300,10 @@ impl<'a> Printer<'a> {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
+            Expr::Not { operand, .. } => {
+                self.out.push('!');
+                self.expr_prec(operand, NOT_BP);
+            }
         }
     }
 
@@ -302,7 +311,7 @@ impl<'a> Printer<'a> {
     ///
     /// The spine is collected only while the left child's binding power is at least the parent's —
     /// which is exactly when no parens are needed — so a precedence drop ends the run and recurses
-    /// once. There are three precedence levels, so that recursion is bounded by three, not by the
+    /// once. There are five precedence levels, so that recursion is bounded by five, not by the
     /// chain's length.
     fn binary_chain(&mut self, e: &Expr) {
         let Expr::Binary { op, .. } = e else { return };
@@ -398,8 +407,8 @@ impl<'a> Printer<'a> {
             // to, so this is not an attempt at all — whatever it prints is KEPT, including an argument
             // list that broke internally, and a nested construct must not abort inside it.
             self.speculating += usize::from(breakable);
-            // A `Binary` or `Lambda` base would re-parse as something else without parens: `|x| x (1)`
-            // reads the call as part of the lambda body.
+            // A `Binary`, `Not` or `Lambda` base would re-parse as something else without parens:
+            // `|x| x (1)` reads the call as part of the lambda body, and `!a.m()` calls `m` on `a`.
             self.expr_prec(cur, ATOM_BP);
             let mut fits_inline = self.fits_inline_since(mark);
             for link in &links {
@@ -663,20 +672,19 @@ impl<'a> Printer<'a> {
         self.out.push('}');
     }
 
-    fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: &Block) {
+    fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: &Block, else_if: bool) {
         self.out.push_str("if ");
         self.expr_prec(cond, 0);
         self.out.push(' ');
         self.braced(then_blk);
         self.out.push_str(" else ");
-        // NOT collapsed into `else if cond { … }`, even though rustfmt would: `else { if c {…} else
-        // {…} }` and `else if c {…} else {…}` are the same tree only in a grammar where `else if` is
-        // itself valid syntax. This one's is not — the `If` arm in `parser.rs` always requires a literal `{`
-        // immediately after `else` (`expect(TokenKind::Else)` then `parse_braced_block()`, no special
-        // case for a following `if`) — so the collapsed text is not a reformatting of the input, it is
-        // a program this parser rejects. §7's invariant ("output always reparses") binds here just as
-        // much as it does for comments; always bracing the nested `if` is what keeps it true.
-        self.braced(else_blk);
+        // The printer prints what was written: `else if` when the source wrote it, and `else { if … }`
+        // braced otherwise, NOT collapsed the way rustfmt would. A braced else can hold comments and
+        // statements beside its `if`, and the parser's `else_if` flag is what tells the two apart.
+        match else_blk.tail.as_deref() {
+            Some(nested) if else_if => self.expr(nested),
+            _ => self.braced(else_blk),
+        }
     }
 }
 
@@ -699,6 +707,7 @@ fn width_of(item: &Expr) -> usize {
 fn bp_of(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => bp_of_op(*op),
+        Expr::Not { .. } => NOT_BP,
         // A lambda body runs as far as it can, so a lambda in operand position always parenthesises.
         Expr::Lambda { .. } => 0,
         _ => ATOM_BP,
@@ -710,9 +719,11 @@ fn bp_of(e: &Expr) -> u8 {
 /// precedence emits programs that mean something else.
 fn bp_of_op(op: BinOp) -> u8 {
     match op {
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 1,
-        BinOp::Add | BinOp::Sub => 2,
-        BinOp::Mul => 3,
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 3,
+        BinOp::Add | BinOp::Sub => 4,
+        BinOp::Mul => 5,
+        BinOp::Or => 1,
+        BinOp::And => 2,
     }
 }
 
@@ -727,6 +738,8 @@ fn op_text(op: BinOp) -> &'static str {
         BinOp::Le => "<=",
         BinOp::Gt => ">",
         BinOp::Ge => ">=",
+        BinOp::And => "&&",
+        BinOp::Or => "||",
     }
 }
 
@@ -1098,11 +1111,29 @@ mod tests {
         // rest because they share code. Here they don't: a transposition typo on any untested line
         // (e.g. `Le => "<"`) would silently print a program that computes something else, and nothing
         // would catch it. So every operator's text is enumerated one by one rather than sampled. `>`
-        // (`Gt`) is exercised by the `if` tests below; the remaining eight are asserted here.
+        // (`Gt`) is exercised by the `if` tests below; the remaining ten are asserted here.
         assert_eq!(p("1 != 2"), "1 != 2");
         assert_eq!(p("1 < 2"), "1 < 2");
         assert_eq!(p("1 <= 2"), "1 <= 2");
         assert_eq!(p("1 >= 2"), "1 >= 2");
+        assert_eq!(p("a && b"), "a && b");
+        assert_eq!(p("a || b"), "a || b");
+    }
+
+    #[test]
+    fn prints_bang_tight_and_keeps_the_parens_its_operand_needs() {
+        assert_eq!(p("! a"), "!a");
+        assert_eq!(p("!(a + b)"), "!(a + b)");
+        assert_eq!(p("!f(x) && !(a || b) == c"), "!f(x) && !(a || b) == c");
+        assert_eq!(p("!(|x| x)"), "!(|x| x)");
+    }
+
+    #[test]
+    fn an_else_if_prints_as_written() {
+        assert_eq!(
+            p("if a { 1 } else if b { 2 } else { 3 }"),
+            "if a {\n    1\n} else if b {\n    2\n} else {\n    3\n}"
+        );
     }
 
     #[test]
@@ -1140,9 +1171,8 @@ mod tests {
 
     #[test]
     fn a_nested_if_in_an_else_stays_fully_braced() {
-        // NOT collapsed to `else if b { … }`: this grammar has no such sugar (the `If` arm in `parser.rs`
-        // requires a literal `{` right after `else`), so the collapsed text would not reparse. Design
-        // doc §15.
+        // NOT collapsed to `else if b { … }`: the printer prints what was written, and a braced else
+        // can hold comments and statements beside its `if`.
         let out = p("if a { 1 } else { if b { 2 } else { 3 } }");
         assert_eq!(out, "if a {\n    1\n} else {\n    if b {\n        2\n    } else {\n        3\n    }\n}");
         let (program, diags) = parse(&out);
@@ -1538,6 +1568,13 @@ mod tests {
             ("1 == 2 + 3", "1 == 2 + 3"),
             ("(1 == 2) == 3", "1 == 2 == 3"),
             ("1 == (2 == 3)", "1 == (2 == 3)"),
+            ("(a || b) && c", "(a || b) && c"),
+            ("a || b && c", "a || b && c"),
+            ("!(a && b)", "!(a && b)"),
+            ("!(a * b)", "!(a * b)"),
+            ("(!a).m()", "(!a).m()"),
+            ("!a.m()", "!a.m()"),
+            ("!!a", "!!a"),
         ] {
             assert_eq!(p(src), expected, "for {src:?}");
         }

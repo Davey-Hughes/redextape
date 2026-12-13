@@ -233,3 +233,22 @@ proptest! {
         }
     }
 }
+
+/// `else if`, `&&`, `||` and `!`, a copy of `redextape-core`'s `three_way_oracle.rs` `BOOL_OP_DEMOS`, kept
+/// equal to it by that file's `bool_op_demos_stay_synced_with_every_copy`.
+const BOOL_OP_DEMOS: &[&str] = &[
+    "fn sign(n) { if n > 5 { 2 } else if n > 0 { 1 } else { 0 } } sign(0) + sign(3) * 3 + sign(9) * 9",
+    "let a = 3; a > 1 && a < 5 || a == 9",
+    "!(1 > 2) && !false",
+    "false && head(nil) > 0",
+    "true || head(nil) > 0",
+    "fn ev(n) { n == 0 || od(n - 1) } fn od(n) { n != 0 && ev(n - 1) } ev(4)",
+    "fn a(n) { if n == 0 { true } else { !b(n - 1) } } fn b(n) { if n == 0 { true } else { !a(n - 1) } } a(3)",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_bool_op_demos() {
+    for src in BOOL_OP_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}

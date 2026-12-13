@@ -92,6 +92,7 @@ module.exports = grammar({
     // Blocks are included; the module doc says why.
     _expression: $ => choice(
       $.binary_expression,
+      $.unary_expression,
       $.call_expression,
       $.method_call,
       $.if_expression,
@@ -104,13 +105,20 @@ module.exports = grammar({
       $.boolean,
     ),
 
-    // Binding powers mirror `parser.rs`'s `infix_op` exactly: comparisons 1, additive 2,
-    // multiplicative 3, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
+    // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3,
+    // additive 4, multiplicative 5, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
     binary_expression: $ => choice(
-      prec.left(1, seq($._expression, choice('==', '!=', '<', '<=', '>', '>='), $._expression)),
-      prec.left(2, seq($._expression, choice('+', '-'), $._expression)),
-      prec.left(3, seq($._expression, '*', $._expression)),
+      prec.left(1, seq($._expression, '||', $._expression)),
+      prec.left(2, seq($._expression, '&&', $._expression)),
+      prec.left(3, seq($._expression, choice('==', '!=', '<', '<=', '>', '>='), $._expression)),
+      prec.left(4, seq($._expression, choice('+', '-'), $._expression)),
+      prec.left(5, seq($._expression, '*', $._expression)),
     ),
+
+    // Prefix `!` binds tighter than every infix operator and looser than the postfixes, matching
+    // `parse_prefix` running in `parse_binary_inner`'s operand position and calling `parse_postfix`
+    // for its operand: `!a == b` is `(!a) == b`, `!f(x)` is `!(f(x))`.
+    unary_expression: $ => prec(6, seq('!', field('operand', $._expression))),
 
     // Postfix binds tighter than any infix operator, matching `parse_postfix` running inside
     // `parse_binary_inner`'s operand position.
@@ -130,16 +138,29 @@ module.exports = grammar({
       ')',
     )),
 
-    // `else` is REQUIRED — `parse_atom` calls `expect(TokenKind::Else)`. There is no `else if`.
+    // `else` is REQUIRED — `parse_if_rest` calls `expect(TokenKind::Else)`, so an `else if` chain
+    // still ends in a braced `else`. After `else` comes a block or another `if` (`else if`).
     if_expression: $ => seq(
       'if',
       field('condition', $._expression),
       field('consequence', $.block),
       'else',
-      field('alternative', $.block),
+      field('alternative', choice($.block, $.if_expression)),
     ),
 
-    closure: $ => seq('|', optional($.parameters), '|', field('body', $._expression)),
+    // `||` starts a closure with no parameters, as in Rust: the lexer takes `||` as one token, so
+    // `parse_atom` accepts it where `|` would open a parameter list. After a closure's parameters, a
+    // `||` is the `|` closing them run together with the `|` opening the body's closure, as in
+    // `|x||y| x`; `closing_pipe` splits it in the real parser. `classify_source` still reads one `||`
+    // token and calls it an operator, so the grammar takes it whole too, and the body's closure node
+    // starts at it.
+    closure: $ => choice(
+      seq('|', optional($.parameters), '|', field('body', $._expression)),
+      seq('||', field('body', $._expression)),
+      seq('|', optional($.parameters), field('body', alias($._closure_from_shared_bar, $.closure))),
+    ),
+
+    _closure_from_shared_bar: $ => seq('||', optional($.parameters), '|', field('body', $._expression)),
 
     // Deliberately NOT `optional($.arguments)`: `arguments` is a named node (see `call_expression`
     // and `method_call`), and reusing it here would wrap each element in an extra `arguments` node.

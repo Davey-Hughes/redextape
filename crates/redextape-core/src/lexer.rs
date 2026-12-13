@@ -99,6 +99,8 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'!', Some(b'=')) => Some(TokenKind::Ne),
         (b'<', Some(b'=')) => Some(TokenKind::Le),
         (b'>', Some(b'=')) => Some(TokenKind::Ge),
+        (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
+        (b'|', Some(b'|')) => Some(TokenKind::OrOr),
         _ => None,
     }
 }
@@ -121,6 +123,7 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
         b';' => TokenKind::Semi,
         b'|' => TokenKind::Pipe,
         b'.' => TokenKind::Dot,
+        b'!' => TokenKind::Bang,
         _ => return None,
     })
 }
@@ -261,5 +264,23 @@ mod tests {
         let (_, comments, _) = lex(src);
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].span.end - comments[0].span.start, 2);
+    }
+
+    #[test]
+    fn lexes_the_boolean_operators_and_keeps_bang_equals_one_token() {
+        use TokenKind::*;
+        // `!=` is in the two-character table, which runs before the one-character `!`.
+        assert_eq!(kinds("&& || ! != !x"), vec![AndAnd, OrOr, Bang, Ne, Bang, Ident, Eof]);
+    }
+
+    #[test]
+    fn a_lone_ampersand_is_still_an_unknown_character() {
+        let (toks, _, diags) = lex("a & b");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(&"a & b"[diags[0].span.start..diags[0].span.end], "&");
+        assert_eq!(
+            toks.iter().map(|t| t.kind).collect::<Vec<_>>(),
+            vec![TokenKind::Ident, TokenKind::Ident, TokenKind::Eof]
+        );
     }
 }

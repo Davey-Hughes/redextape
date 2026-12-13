@@ -53907,3 +53907,151 @@ commit. A log is the output of the command beside it, kept outside the tree.
 | 379; 4,604, 2, 4,606 | `test:coverage`'s files; its cases passed, expected to fail and in all | its `Test Files` and `Tests` lines |
 | 9 | `cargo doc`'s errors, at `55c841e` and at `481474e` | its `error:` lines but the last, `could not document` |
 | 1.100.1; 23 | rustc; LLVM's major version | `rustc --version`; `llvm-config --version` |
+
+#### `else if` CHAINS AND THE `&&`, `||` AND `!` OPERATORS, ALL LOWERED TO `if` IN CORE; `|x||y| x` IS TWO CLOSURES, AS RUSTC READS IT (2026-12-12 to 2026-12-13 UTC, branch `lang-else-if-bool-ops` on `main` at `7bebcd5` (#275), rebased onto it from `55c841e` (#270); `7bebcd5..2a95c5d`, 16 commits by `git rev-list --count`, among them `6c07b5e`, this entry's first writing, and `3ef9011` and `a20417a`, its updates; plus this entry's update after `2a95c5d`)
+
+A program can chain `else if` and use `&&`, `||` and `!`. Core lowers all four to `if`, so `Core`, rxm and the
+backends are unchanged. The lexer takes `||` as one token; after a closure's parameters the parser splits it again.
+
+##### WHAT A PERSON SEES
+
+- A program can write `if a { 1 } else if b { 2 } else { 3 }`. A chain still ends in a braced `else`; without one
+  the parser says "expected `else`".
+- `a && b`, `a || b` and `!a` take and answer `Bool`. `||` binds loosest, then `&&`, then the comparisons; `!` binds
+  tighter than every infix operator and looser than calls, so `!f(x)` is `!(f(x))` and `!a == b` is `(!a) == b`.
+  The right side of `&&` and `||` runs only when it decides the answer: `false && head(nil) > 0` is `false`.
+- A `Nat` beside `&&` or `||`, or under `!`, is "expected `Bool`, found `Nat`" at that operand.
+- `fmt` prints `else if` where it was written and `else { if … }` where that was written.
+- The grammar's highlight query, which the editor colours by, captures `&&`, `||` and `!` as `@operator`.
+- `|x||y| x` is a closure that returns a closure, as rustc reads it, and `fmt` prints it as `|x| |y| x`. `|| 1` is a
+  closure with no parameters.
+
+##### DECISIONS
+
+- **All four lower to `Core::If`**: `a && b` is `if a { b } else { false }`, `a || b` is `if a { true } else { b }`,
+  `!a` is `if a { false } else { true }`. The made-up `Bool`s and the `If` take the operator expression's span.
+- **`Expr::If` carries an `else_if` flag**, and the parser wraps the nested `if` as the else block's only tail. The
+  printer prints `else if` only when the flag is set.
+- **`!` and each `else if` link count against `MAX_PARSE_DEPTH`**, on the counter `parse_binary` and blocks use, so
+  a long run of either is a diagnostic.
+- **Error recovery runs past a `}` that an `else` follows**, so one broken link in a chain costs one diagnostic
+  rather than one per later link.
+- **`!`'s span runs to the last token it consumed**, so `!(a)` covers its `)`. `Binary` with a parenthesised right
+  side still ends at the inner expression, as before.
+- **A `||` right after a closure's parameters closes them and opens the next closure**: `closing_pipe` takes its
+  first `|` and leaves the second for the body. The grammar takes that `||` whole, as the start of the body's
+  closure, because `classify_source` reads one `||` token and classes it as an operator.
+
+##### THE TESTS
+
+- **Core:** lexer, parser (precedence, spans, the `else_if` flag, the missing final `else`, depth limits, recovery,
+  the split `||`), type checker (each operand's span), desugar (truth tables, precedence, short-circuit, mutual
+  recursion through `||` and through `!`, the `||` closure), printer (binding powers, `else if` as written), binder,
+  lints, hover and `classify_source` on the new forms.
+- **Across backends:** the 7 programs of `three_way_oracle.rs`'s `BOOL_OP_DEMOS`, copied into `native_oracle.rs`,
+  `llvm_oracle.rs` and `redextape-clif`'s `leg.rs` and kept equal by `bool_op_demos_stay_synced_with_every_copy`,
+  run in all three oracles and on the clif stepper, whose end `leg.rs` checks against the reference's value in both
+  listings. One program using all four constructs joins `sourcemap_coverage.rs`'s `BOTH_BACKENDS`, and a test there
+  pins the made-up nodes' spans. `format_properties.rs` gains 3 corpus programs (an `else if` chain with a comment,
+  the operators, `|x||y| x`) and 1 relocating-trivia case, a comment between `else` and `if`.
+- **Grammar:** 5 `tree-sitter test` cases (an `else if` chain, the operators' precedence, `||` opening a closure,
+  `||` after closure parameters, `!` below calls and method calls) and 3 `mini::CORPUS` programs for the
+  differential against `classify_source`.
+
+##### THE SABOTAGES
+
+Each was run before the rebase onto `7bebcd5`, at `3aeef9f` (now `f022a49`), with
+`cargo nextest run -p redextape-core --no-fail-fast --lib` (adding `--test sourcemap_coverage` or
+`--test format_properties` for the rows that name them), `cargo nextest run -p redextape-grammar-check --no-fail-fast`,
+or tree-sitter's `generate` then `test`; the last two rows at `f362ff3` (now `a7b6ae1`), with
+`cargo nextest run -p redextape-clif --no-fail-fast` and
+`cargo nextest run -p redextape-core --test three_way_oracle --no-fail-fast -E 'test(bool_op)'`. The broken file was
+restored after from a saved copy and checked with `cmp`, and the generated `src/` with `diff -r`.
+
+| Broken | Failed |
+| --- | --- |
+| `&&` at `\|\|`'s binding power in `infix_op` | `a_logical_or_takes_a_logical_and_under_it`, `binding_powers_match_the_parser` |
+| no depth count on `!` in `parse_prefix` | `a_deep_run_of_bangs_is_a_diagnostic_not_a_stack_overflow` |
+| no depth count on `else if` in `parse_else_if` | `a_long_else_if_chain_is_a_diagnostic_not_a_stack_overflow`, `an_over_deep_else_if_chain_costs_two_diagnostics_not_one_per_link` |
+| recovery stopping at a `}` that an `else` follows | `a_broken_else_if_link_costs_one_diagnostic`, `an_over_deep_else_if_chain_costs_two_diagnostics_not_one_per_link` |
+| a closure's parameter list not stopping at `\|\|` | `a_closure_parameter_list_ends_before_a_double_bar` |
+| `closing_pipe` never splitting a `\|\|` | that test and `a_double_bar_that_closes_closure_parameters_also_opens_the_next_closure` |
+| the `\|\|` closure arm dropped | a parser, a desugar and a printer test |
+| a lone `&` lexed as `&&` | `a_lone_ampersand_is_still_an_unknown_character` |
+| `is_logical` true for `&&` only, so `\|\|` takes `Nat`s | four desugar tests and two type checker tests |
+| the type checker not checking `!`'s operand | `a_bang_on_a_nat_is_an_error_at_the_operand` |
+| `\|\|` lowered as `if a { b } else { true }` | three desugar tests |
+| `!` lowered with its branches swapped | three desugar tests |
+| `!`'s made-up `false` taking the operand's span | `short_circuit_and_bang_lowerings_point_at_the_operator_expression` |
+| the printer's power for `!` at the multiplicative level, 5 for 6 | `binding_powers_match_the_parser` |
+| `if_chain` ignoring the `else_if` flag | `an_else_if_prints_as_written`, `every_comment_keeps_the_construct_it_was_written_against` |
+| hover walking nothing under `!` | `a_literal_hovers_in_every_construct_that_can_hold_one` |
+| `"!"` dropped from `highlights.scm`'s `@operator` | the grammar differential |
+| the grammar's `!` at precedence 11, above the postfixes' 10 | the `tree-sitter test` case for `!` below calls |
+| the grammar's closure alternative for a shared `\|\|` dropped | the grammar differential; `tree-sitter test` still passes |
+| the clif stepper's `branch_tags` reading a `brif`'s arms swapped | `a_bool_op_demo_ends_with_the_references_value` and 40 other `redextape-clif` tests, since the stepper has no path that only the operators take |
+| one program changed in `leg.rs`'s copy of `BOOL_OP_DEMOS` | `bool_op_demos_stay_synced_with_every_copy` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No example program shows `else if` or the operators.** Left for a later change.
+- **A `||` that opens a closure is coloured as an operator**, both `|| 1`'s and the one `|x||y| x`'s two closures
+  share, while a closure's single bars are punctuation: `classify_source` classes by token kind, and the highlight
+  query follows it.
+- **Kept, for the owner to confirm:** `|x||y| x` read as two closures rather than refused; recovery running past a
+  `}` that an `else` follows after any `if`, not only inside a chain; and `!`'s span covering a `)` that `Binary`'s
+  span does not.
+
+##### VERIFICATION
+
+Run on this machine at `2a95c5d`, after the rebase onto `7bebcd5`; a log is the output of the command named, kept
+outside the tree.
+
+- `scripts/check-all.sh --no-browser`, the base and LLVM tiers, exited 0. It regenerated and tested all four
+  grammars, `check-grammar-wasm` found the four `.wasm` matching their `parser.c`, the workspace nextest run passed
+  2190 tests with 37 skipped, and `redextape-native --features llvm` passed 136.
+- `scripts/check-all.sh --browser-only` exited 0: `wasm-pack test --headless --chrome` passed 29.
+- `scripts/check-slow.sh` exited 0 with 37 tests ok. Its first run failed `tm_parse_scaling`'s timing bound (state lines
+  10.52 times as slow at four times the lines, against a bound of 10); that test then passed alone, and the script
+  passed on the next run.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: 2200 passed and 37
+  skipped, lines 95.75%.
+- `cargo nextest run -p redextape-native --features llvm --test llvm_oracle`: 5 passed,
+  `reference_cranelift_llvm_agree_on_the_bool_op_demos` among them.
+- In `grammars/tree-sitter-redextape/`, the pinned tree-sitter 0.25.10's `generate` left `src/` unchanged and `test`
+  passed 13 of 13; `cargo nextest run -p redextape-grammar-check` passed 64.
+- From `web/`, on Node v26.15.0: the node tier passed, 104 files and 2313 tests; `pnpm exec biome ci
+  --error-on-warnings` (567 files), `pnpm run typecheck` and `pnpm run build:app` exited 0. `pnpm run test:browser`,
+  the Chromium tier, passed 275 files: 2295 passed and 2 expected fail (2297). Its first run, beside `check-slow.sh`
+  and `llvm-cov`, failed one case in `asm-fetch.test.ts` (a pointer precondition) and one in `editor-tab.test.ts`
+  (a 10-second wait); each file then passed alone, and the tier passed on the next run.
+- rustc 1.100.1 reads `|x: u32||y: u32| x + y` as a closure returning a closure: it fails only at borrowck (E0373).
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test`
+  and `--base 7bebcd5`.
+- Not run: the Firefox tier, `pnpm run test:coverage` and the Docker image build.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `2a95c5d`, except the sabotage rows,
+run at `3aeef9f` and `f362ff3` before the rebase; the web rows from `web/`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 16; `6c07b5e`, `3ef9011`, `a20417a` | the commits in `7bebcd5..2a95c5d`; the ones among them that change this file | `git rev-list --count 7bebcd5..2a95c5d`; `git log --format=%h 7bebcd5..2a95c5d -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 7 | the programs in `BOOL_OP_DEMOS` | `sed -n '/const BOOL_OP_DEMOS/,/^];/p' crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^    "'` |
+| 3; 1 | the corpus programs and relocating-trivia cases `format_properties.rs` gains | `git diff 7bebcd5 2a95c5d -- crates/redextape-core/tests/format_properties.rs` |
+| 5; 3 | the new `tree-sitter test` cases; the new `mini::CORPUS` programs | half of `git diff 7bebcd5 2a95c5d -- grammars/tree-sitter-redextape/test/corpus/expressions.txt \| grep -c '^+=\+$'`; `git diff 7bebcd5 2a95c5d -- crates/redextape-grammar-check/src/mini.rs` |
+| each row of the sabotage table | the tests each sabotage failed | its run's `FAIL` lines and `Summary` line, or tree-sitter's `✗` lines |
+| 11, 10; 5, 6 | the grammar's `!` precedence as sabotaged, and the postfixes'; the printer's power for `!` as sabotaged, and as written | the sabotage; `grep -n 'prec(10' grammars/tree-sitter-redextape/grammar.js`; `grep -n 'const NOT_BP' crates/redextape-core/src/printer.rs` |
+| 2190, 37; 136 | the workspace nextest run's passed and skipped; `redextape-native --features llvm`'s passed | `scripts/check-all.sh --no-browser`: its nextest `Summary` lines |
+| 29 | `wasm-pack test`'s passed | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 37 | the slow tier's tests | `grep -c ' ok$'` on `scripts/check-slow.sh`'s log |
+| 2200, 37; 95.75% | `llvm-cov`'s passed and skipped; its line coverage | its `Summary` and `TOTAL` lines |
+| 5 | `llvm_oracle`'s tests | its `Summary` line |
+| 0.25.10; 13; 64 | the tree-sitter CLI; its corpus parses; `redextape-grammar-check`'s tests | `.tools/tree-sitter --version`; the `Total parses` line; the `Summary` line |
+| 104, 2313; 567 | the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
+| 275; 2295, 2, 2297 | the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
+| 1.100.1; E0373 | rustc; its error on the closure | `rustc --version`; `rustc --edition 2021 --emit=metadata` on that one-line `main` |
+| v26.15.0 | Node | `node --version` |
+| 41; 40 | at `f362ff3`: the `redextape-clif` tests the `brif` sabotage failed; those besides the new one | its run's `Summary` line |

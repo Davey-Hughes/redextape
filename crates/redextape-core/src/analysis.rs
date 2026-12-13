@@ -196,7 +196,10 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Le
         | TokenKind::Gt
         | TokenKind::Ge
-        | TokenKind::Assign => TokenClass::Operator,
+        | TokenKind::Assign
+        | TokenKind::AndAnd
+        | TokenKind::OrOr
+        | TokenKind::Bang => TokenClass::Operator,
         TokenKind::LParen
         | TokenKind::RParen
         | TokenKind::LBrace
@@ -334,5 +337,14 @@ mod tests {
         }
         assert_eq!(TokenClass::ALL.len(), expected.len(), "`ALL` is missing a variant or has one twice");
         assert_eq!(TokenClass::from_index(expected.len()), None, "an index past the last variant is no class");
+    }
+
+    #[test]
+    fn the_boolean_operators_are_operators() {
+        let src = "!a && b || c";
+        let got = classify_source(src);
+        let ops: Vec<&str> =
+            got.iter().filter(|(_, c)| *c == TokenClass::Operator).map(|(s, _)| &src[s.start..s.end]).collect();
+        assert_eq!(ops, vec!["!", "&&", "||"]);
     }
 }

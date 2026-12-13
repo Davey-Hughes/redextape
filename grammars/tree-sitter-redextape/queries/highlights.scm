@@ -15,7 +15,9 @@
 
 (comment) @comment
 
-["==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "="] @operator
+; `||` is `Operator` in `class_of` wherever it stands, also where it opens a closure with no
+; parameters, so it is captured here and never with `|` below.
+["==" "!=" "<" "<=" ">" ">=" "+" "-" "*" "=" "&&" "||" "!"] @operator
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 

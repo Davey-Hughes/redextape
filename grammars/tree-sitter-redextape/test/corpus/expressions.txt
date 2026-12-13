@@ -1,5 +1,5 @@
 ================================================================================
-binary precedence is left-associative, comparisons loosest
+binary precedence is left-associative, comparisons below arithmetic
 ================================================================================
 
 1 + 2 * 3 == 4 - 5
@@ -113,3 +113,90 @@ while { a } { b }
       (identifier))
     (block
       (identifier))))
+
+================================================================================
+an else if chain nests the next if as the alternative and still ends in else
+================================================================================
+
+if a { 1 } else if b { 2 } else { 3 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (if_expression
+    (identifier)
+    (block
+      (number))
+    (if_expression
+      (identifier)
+      (block
+        (number))
+      (block
+        (number)))))
+
+================================================================================
+bang binds tighter than every infix operator, then comparisons, then && and then ||
+================================================================================
+
+!a || b && c == d
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (unary_expression
+      (identifier))
+    (binary_expression
+      (identifier)
+      (binary_expression
+        (identifier)
+        (identifier)))))
+
+================================================================================
+a double bar at the start of an expression is a closure with no parameters
+================================================================================
+
+|| 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (closure
+    (number)))
+
+================================================================================
+a double bar after closure parameters closes them and opens the body's closure
+================================================================================
+
+|x||y| x
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (closure
+    (parameters
+      (identifier))
+    (closure
+      (parameters
+        (identifier))
+      (identifier))))
+
+================================================================================
+bang binds looser than a call and a method call
+================================================================================
+
+!f(x) && !xs.m()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (unary_expression
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier))))
+    (unary_expression
+      (method_call
+        (identifier)
+        (identifier)))))

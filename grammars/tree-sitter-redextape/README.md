@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | eight tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | thirteen hand-written programs — `fn`, `while`, closures, UFCS chains, comments, `mut` — compared span for span |
+| `tree-sitter test` | thirteen tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | sixteen hand-written programs — `fn`, `while`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,10 +405,11 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 164 lines. Statements: `let` (with `mut`), `fn`, `while`, assignment, expression
-statements, and blocks. Expressions: binary operators with the front end's precedence, calls, method
-calls (UFCS chains), `if`/`else`, closures, list literals, parenthesized expressions, identifiers,
-numbers, booleans. `//` line comments are `extras`, so they may appear anywhere.
+`grammar.js` is 185 lines. Statements: `let` (with `mut`), `fn`, `while`, assignment, expression
+statements, and blocks. Expressions: binary operators (`||`, `&&`, comparisons, `+`, `-`, `*`) with the
+front end's precedence, prefix `!`, calls, method calls (UFCS chains), `if`/`else` and `else if` chains,
+closures (`|x| …` and `|| …`), list literals, parenthesized expressions, identifiers, numbers, booleans.
+`//` line comments are `extras`, so they may appear anywhere.
 
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with
@@ -419,6 +420,12 @@ A **bare block is a legal callee, receiver and while-condition** — `{ f }(1)`,
 Excluding blocks from those positions would turn all three into ERROR nodes, and the differential
 would not see it, because no program in `mini::CORPUS` puts a block in those positions.
 `test/corpus/expressions.txt` pins all three.
+
+**`|x||y| x` is two closures in both.** The real lexer always takes `||` as one token, as Rust's does,
+and the parser splits it where a closure's parameter list closes, as rustc's does: the first `|` closes
+`x`'s list and the second opens `|y|`. `classify_source` reads tokens, so it calls that `||` an operator;
+the grammar takes it as one token too, so the two colour it alike, and the inner `closure` node starts at
+it. `mini::CORPUS` and `test/corpus/expressions.txt` pin it.
 
 **Four field names are load-bearing for `queries/highlights.scm`**, so renaming one means editing both
 files and rerunning the differential: `call_expression` `function:`, `method_call` `method:`,

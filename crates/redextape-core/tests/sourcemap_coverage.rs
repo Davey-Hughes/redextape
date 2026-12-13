@@ -22,11 +22,12 @@ use redextape_core::tm::{
 mod common;
 use common::core_of;
 
-/// First-order demos, copied from `examples/tm_demo.rs`'s `first_order` array, plus three programs
+/// First-order demos, copied from `examples/tm_demo.rs`'s `first_order` array, plus four programs
 /// that array does not contain: a `Let`-bound lambda and a mutually recursive group, each nested under
 /// an outer `let` so the construct itself is NOT the root (the root always emits regardless of what
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
-/// and a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`.
+/// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
+/// and `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -42,6 +43,7 @@ const BOTH_BACKENDS: &[&str] = &[
     "let a = 1; fn even(n) { if n == 0 { 1 } else { odd(n - 1) } } \
      fn odd(n) { if n == 0 { 0 } else { even(n - 1) } } even(4) + a",
     "let mut x = 1; x = if x > 0 { x } else { 0 }; x",
+    "let a = 3; if !(a > 5) && a > 1 || a == 0 { 1 } else if a > 2 { 2 } else { 0 }",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -406,6 +408,40 @@ fn letrecgroup_span_is_the_hull_and_can_cover_an_interleaved_non_member() {
          Span cannot express the hole `indep` would need"
     );
     assert_eq!((group_span.start, group_span.end), (run_start, run_start + whole_run.len()));
+}
+
+/// The span of every node `src`'s desugar made, keyed by id.
+fn spans_of(src: &str) -> (Core, std::collections::BTreeMap<redextape_core::core::NodeId, redextape_core::span::Span>) {
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    (core, spans.into_iter().collect())
+}
+
+/// `&&`, `||` and `!` lower to a `Core::If` holding `Bool`s no source text wrote. The `If` and each
+/// made-up `Bool` answer for the whole operator expression, by `desugar_mapped`'s rule; the operands
+/// keep their own spans.
+#[test]
+fn short_circuit_and_bang_lowerings_point_at_the_operator_expression() {
+    let text = |src: &str, s: redextape_core::span::Span| src[s.start..s.end].to_string();
+    for (src, made_up_is_then) in [("1 > 0 && 2 > 1", false), ("1 > 0 || 2 > 1", true)] {
+        let (core, by_id) = spans_of(src);
+        let Core::If(id, cond, then, els) = &core else { panic!("{src}: expected an If, got {core:?}") };
+        assert_eq!(text(src, by_id[id]), src, "{src}: the If");
+        assert_eq!(text(src, by_id[&cond.id()]), "1 > 0", "{src}: the condition is the left operand");
+        let (made_up, rhs) = if made_up_is_then { (then, els) } else { (els, then) };
+        assert!(matches!(made_up.as_ref(), Core::Bool(..)), "{src}: expected a made-up Bool, got {made_up:?}");
+        assert_eq!(text(src, by_id[&made_up.id()]), src, "{src}: the made-up Bool");
+        assert_eq!(text(src, by_id[&rhs.id()]), "2 > 1", "{src}: the right operand");
+    }
+    let src = "!(1 > 0)";
+    let (core, by_id) = spans_of(src);
+    let Core::If(id, cond, then, els) = &core else { panic!("expected an If, got {core:?}") };
+    assert_eq!(text(src, by_id[id]), src, "the If");
+    assert_eq!(text(src, by_id[&cond.id()]), "1 > 0", "the condition is the operand");
+    assert!(matches!((then.as_ref(), els.as_ref()), (Core::Bool(_, false), Core::Bool(_, true))));
+    assert_eq!(text(src, by_id[&then.id()]), src, "the made-up false");
+    assert_eq!(text(src, by_id[&els.id()]), src, "the made-up true");
 }
 
 /// The other synthesized-node judgment calls: a tail-less block's `Core::Unit` is scoped to THAT

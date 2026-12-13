@@ -129,6 +129,9 @@ formatted file as one undifferentiated wall of statements, and the follow-up sli
    This grammar has no `else if` sugar, so the collapsed spelling does not reparse; a nested `if` in an
    `else` branch always prints fully braced. `else` is mandatory in this grammar (`parser.rs:354` calls
    `expect(TokenKind::Else)`), so there is no empty-else case to print around.
+   **2026-12-12:** the grammar now has `else if` (`Expr::If`'s `else_if` flag records it), printed as
+   written. A written `else { if … }` still prints braced: the printer prints what was written, and a
+   braced else can hold comments and statements beside its `if`.
 3. ~~**List literals fill** — several short elements per line — while **call and method argument lists break
    one-per-line**. rustfmt treats these two differently.~~ **FALSIFIED BY MEASUREMENT, 2026-08-19 — see
    §13.** rustfmt fills *both*, identically, at the same threshold. The rule is now: **a bracketed,
