@@ -12,13 +12,14 @@ mod common;
 use common::{TIGHT, program_of};
 use redextape_clif::{ClifInput, ClifLeg, ClifStatus, ClifWindow, decline_reason};
 use redextape_core::core::NodeId;
+use redextape_core::desugar::desugar;
 use redextape_core::parser::parse;
-use redextape_core::run;
-use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, LowerError, Program};
+use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, LowerError, Program, lower_program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::format_value_capped;
+use redextape_core::{RunError, run};
 use redextape_native::Listing;
 use redextape_native::measure::CORPUS;
 use redextape_wire::{Decoded, RunStatus};
@@ -503,6 +504,164 @@ fn a_for_range_demo_ends_with_the_references_value() {
             assert!(scouted.find_end(u64::MAX));
             assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
             let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
+/// Root names shadowing a builtin or an earlier root binder, and bindings named `nil`, copies of `redextape-core`'s
+/// `three_way_oracle.rs` `CAPTURE_DEMOS`, `CAPTURE_FAULT_DEMOS`, `CAPTURE_TM_ONLY_DEMOS`, `CAPTURE_BOX_DEMOS`,
+/// `CAPTURE_REFUSED_DEMOS` and `CAPTURE_LITERAL_DEMOS`, kept equal to them by that file's
+/// `capture_demos_stay_synced_with_every_copy`.
+const CAPTURE_DEMOS: &[&str] = &[
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn tail(x) { nil } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn is_empty(x) { true } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let xs = [1, 2]; fn cons(a, b) { b } xs.map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let xs = [1, 2]; fn nil(x) { x + 1 } xs.map(nil)",
+    "fn first(xs) { head(xs) } fn ap(g, x) { g(x) } let k = 0; fn head(x) { x + 10 } ap(first, [1, 2])",
+    "fn f(x) { x + 1 } fn g(h, x) { h(f(x)) } let k = 0; fn f(x) { x * 10 } g(|y| y + f(1), 2)",
+    "fn ap(f, x) { f(x) } fn twice(f, x) { ap(f, ap(f, x)) } let k = 0; fn ap(f, x) { f(x) * 10 } fn inc(x) { x + 1 } twice(inc, 1) + ap(inc, 1)",
+    "fn f(xs) { head(xs) } let head = 5; fn ap(g, x) { g(x) } ap(f, [head])",
+    "let f = 5; fn f(y) { y + 1 } fn ap(g, x) { g(x) } ap(f, 1)",
+    "fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } fn ap(g, x) { g(x) } let k = 0; fn ev(n) { n + 5 } ap(od, 3) + ev(1)",
+    "fn f(xs) { head(xs) } fn ap(g, x) { g(x) } let mut head = 5; head = head + 1; ap(f, [head])",
+    "fn f(xs) { head(xs) } let head = 5; fn ap(g, x) { g(x) } ap(|head| head + 1, 2) + ap(f, [head])",
+    "let a = 1; let a = a + 1; fn ap(g, x) { g(x) } ap(|y| y + a, 1)",
+    "fn f(x) { x + 1 } fn h(x) { f(x) } fn ap(g, x) { g(x) } let k = 0; fn f(n) { if n == 0 { 0 } else { f(n - 1) + 2 } } ap(f, 3) + ap(h, 1)",
+    "fn od(n) { n * 30 } fn ap(g, x) { g(x) } let k = od(1); fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } ap(ev, 4) + k",
+    "fn ap(g, x) { g(x) } fn m(xs) { head(xs) } let k = 0; fn head(x) { x + 10 } fn h(y) { let head = |z| z * 2; head(y) } h(5) + m([1]) + head(0) + ap(|w| w + 1, 0)",
+    "let nil = 3; let g = |x| x + nil; g(1)",
+    "fn f(x) { let nil = 5; let g = |y| y + nil; g(x) } f(1)",
+    "fn k(nil) { let g = |y| y + nil; g(1) } k(3)",
+    "let g = |nil| { let h = |y| y + nil; h(1) }; g(3)",
+    "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
+    "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
+    "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+];
+
+const CAPTURE_FAULT_DEMOS: &[&str] = &[
+    // The builtin `head` of `tail([1])`, the empty list.
+    "fn first(xs) { head(xs) } fn ap(g, x) { g(x) } let k = 0; fn head(x) { x + 1 } ap(first, tail([1]))",
+];
+
+const CAPTURE_TM_ONLY_DEMOS: &[&str] = &[
+    // `ap(n)` calls `fn n`, while `g` reads the mutable `n`.
+    "let mut n = 0; let g = |x| x + n; fn n(z) { z + 1 } fn ap(h) { h(0) } ap(n) + g(5)",
+];
+
+const CAPTURE_BOX_DEMOS: &[&str] = &[
+    // A closure made inside another reads the box the outer one captured.
+    "fn ap(f, x) { f(x) } let mut n = 1; let mk = |x| |y| x + y + n; n = 5; ap(mk(1), 2)",
+    // A closure calls a captured mutable named like a builtin function, at the root or in a `fn`, and from a
+    // closure made inside another: the call is the mutable's function, not the builtin. The last, under a name
+    // no builtin has.
+    "fn ap(f, x) { f(x) } let mut head = |x| x + 1; let g = |y| head(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut tail = |x| x + 1; let g = |y| tail(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut cons = |a, b| a + b; let g = |y| cons(y, 1); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut is_empty = |x| x + 1; let g = |y| is_empty(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } k(1)",
+    "fn ap(f, x) { f(x) } let mut head = |z| z + 1; let mk = |x| |y| head(y) + x; ap(mk(1), 2)",
+    "fn ap(f, x) { f(x) } let mut h = |x| x + 1; let g = |y| h(y); ap(g, 1)",
+    // A closure reads a captured mutable named like a builtin, `nil` included, at the root or in a `fn`.
+    "let mut head = 5; let g = |x| x + head; head = 6; g(1)",
+    "let mut nil = 5; let g = |x| x + nil; nil = 6; g(1)",
+    "fn k(z) { let mut nil = z; let g = |x| x + nil; nil = nil + 1; g(1) } k(5)",
+    // Outside the mutable's scope, in another `fn` or before its `let`, the name is still the builtin.
+    "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = 5; let g = |x| x + head; head = 6; ap(g, z) } m([1]) + k(1)",
+    "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } m([1]) + k(1)",
+    "fn ap(f, x) { f(x) } fn k(z) { let r = head([z]); let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) + r } k(1)",
+];
+
+const CAPTURE_REFUSED_DEMOS: &[&str] = &[
+    // A `fn` reads a root `let` or `let mut` named `nil`, itself or through a closure.
+    "let nil = 3; fn f(x) { nil + x } f(1)",
+    "let mut nil = 3; fn f(x) { nil + x } f(1)",
+    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
+    // A `fn nil` passed as a value in its own body, to a parameter named like a builtin.
+    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+];
+
+const CAPTURE_LITERAL_DEMOS: &[&str] = &[
+    "let nil = 3; is_empty(tail([7]))",
+    "let nil = 3; fn f(x) { head([x]) } f(4) + nil == 7",
+    "fn cons(a, b) { a + b } cons(1, 2) == 3 && head(tail([1, 2])) == 2",
+    "fn ap(f, x) { f(x) } fn cons(a, b) { a + b + 1 } ap(|x| head([x, 5]), 1) == 1",
+    "let nil = 5; is_empty(tail(tail(chars(\"\\n\\n\"))))",
+    "fn cons(a, b) { b } code(head(chars(\"\\n\"))) == 10",
+    "fn nil(x) { x } fn ap(g, x) { g(x) } is_empty(tail([1])) && ap(nil, 2) == 2",
+    "let nil = 3; let g = |x| [x]; is_empty(tail(g(nil)))",
+    "let mut nil = 0; let mut xs = [nil]; for i in 0..2 { nil = nil + 1; xs = cons(nil, xs); } head(xs) == 2 && is_empty(tail(tail(tail(xs))))",
+    "fn cons(a, b) { b } [1, 2] == [1, 2] && [1] != [2]",
+    "fn ap(f, x) { f(x) } fn k(z) { let mut nil = z; nil = nil + 1; nil } ap(|y| head([y]), 1) + k(1) == 3",
+];
+
+/// **A CAPTURE DEMO ENDS WITH THE REFERENCE'S VALUE**: `value`, from the scout's end and the cursor's, in both
+/// listings. The stepper interprets the CLIF rather than running the JIT's machine code, so the native oracle's run
+/// of these demos does not cover it.
+#[test]
+fn a_capture_demo_ends_with_the_references_value() {
+    for src in CAPTURE_DEMOS.iter().chain(CAPTURE_TM_ONLY_DEMOS).chain(CAPTURE_BOX_DEMOS) {
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &ty, usize::MAX).unwrap() };
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
+/// The fault demo ends in the reference's fault, from the scout's end and the cursor's, in both listings: its
+/// `head` is the builtin, so a stepper that called the user's `head` would end with a value instead.
+#[test]
+fn a_capture_fault_demo_faults_as_the_reference_does() {
+    for src in CAPTURE_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on {src}") };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            for (end, value) in [("scout", scouted.value()), ("cursor", stepped.value())] {
+                assert!(
+                    matches!(&value, Decoded::Fault { message } if message.starts_with(&fault.message)),
+                    "{}: the {end}'s end of {src} is {value:?}, not the reference's {:?}",
+                    listing.name(),
+                    fault.message
+                );
+            }
+        }
+    }
+}
+
+/// The refused demos do not lower, so no leg is built for them: the page shows the lowering's sentence, not a run
+/// that read the empty list for `nil`.
+#[test]
+fn a_refused_capture_demo_builds_no_leg() {
+    for src in CAPTURE_REFUSED_DEMOS {
+        let Err(e) = lower_program(&desugar(&parse(src).0.unwrap())) else { panic!("{src} lowered") };
+        assert!(!decline_reason(&e).is_empty(), "{src}: no sentence");
+    }
+}
+
+/// Each literal demo ends `true`, from the scout's end and the cursor's, in both listings: pinned to `true` for the
+/// reason `three_way_oracle.rs`' `CAPTURE_LITERAL_DEMOS` gives.
+#[test]
+fn a_capture_literal_demo_ends_true() {
+    let want = Decoded::Value { text: "true".to_string() };
+    for src in CAPTURE_LITERAL_DEMOS {
+        for listing in LISTINGS {
+            let mut scouted = leg(src, Ty::Bool, DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, Ty::Bool, DEFAULT_CAPS, listing);
             step_to_stop(&mut stepped);
             assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
         }

@@ -55120,3 +55120,283 @@ names; the web rows from `web/`.
 | 104, 2313; 567 | at `8f61030`, the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
 | 275; 2296, 2, 2298 | at `8f61030`, the Chromium tier's files; its cases passed, expected to fail, and in all | its `Test Files` and `Tests` lines |
 | v26.15.0 | Node | `node --version` |
+
+#### DEFUNC GIVES EACH ROOT BINDER OF A NAME THAT MEANS TWO THINGS ITS OWN SPELLING, `head$1`, BEFORE IT FLATTENS THE ROOT, SO `map`'S CALL OF THE BUILTIN `head` STAYS THE BUILTIN BESIDE A LATER `fn head`, A CLOSURE THAT CALLS A CAPTURED `let mut head` CALLS THE MUTABLE, NO BACKEND THAT LOWERS THROUGH RXM READS A BINDING NAMED `nil` AS THE EMPTY LIST, AND A LIST OR STRING LITERAL IS THE BUILTIN LIST WHATEVER THE PROGRAM BINDS (2026-12-13 UTC, branch `fix-capture-miscompile` on `main` at `5849675` (#281), rebased onto it from `0e695de` (#277); `5849675..95406e2`, 27 commits by `git rev-list --count`, six of which, `f01a5a4`, `a37b699`, `0a430a8`, `eb020c4`, `1e06eea` and `14221bc`, write or change this entry; plus three updates of the entry, `bb21b69`, `e791d1e` and the one that writes this count)
+
+`fn map(xs, f) {…} let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10)` is `[10, 20]` on the reference and λ. At
+`0e695de` it was `[120, 110]` on rxm and the binary TM, and the unary TM overflowed: in the rxm `emit` wrote, `map`
+called the program's `fn head` (`call head.4`) where the reference calls the builtin. `defunc` now resolves the root's
+names as the reference's scope does before it flattens them, and a call in a closure's arm finds a captured `let mut`
+through its box's handle, where `0e695de` took a builtin of the same name for it. `lower_rxm`, which every backend but
+the reference and λ lowers through, reads a bare `nil` as the empty list only when no binding of that name encloses it:
+`let nil = 3; let g = |x| x + nil; g(1)` gave 1 there for the reference's 4, and gives 4. And `desugar` builds a list or
+string literal from `$cons` and `$nil`, as `main` builds a tuple, so a binding named `cons` or `nil` no longer captures
+it on any backend, the reference included: `let nil = 3; tail([7])` printed 3 and prints `[]`.
+
+##### WHAT A PERSON SEES
+
+- On the TM routes, `redextape run --backend tm` and the `.rxm` and binary `.tm` files `redextape emit` writes, each
+  then run with `redextape run`, the 41 programs of `three_way_oracle.rs`'s first four capture lists give the
+  reference's value, but for the one in `CAPTURE_FAULT_DEMOS`, which faults on the reference: rxm faults with it, "head
+  of empty list", and both TMs hit their caps. The 4 of `CAPTURE_REFUSED_DEMOS` are refused, "function `f` references an
+  outer let binding" or "cyclic higher-order call graph through `ap`", as each is with `nil` renamed, and the 11 of
+  `CAPTURE_LITERAL_DEMOS` are `true`, as on the reference. At `0e695de`, on those routes, of the 43 programs the lists
+  held before the rebase (all but `CAPTURE_DEMOS`' last two and `CAPTURE_LITERAL_DEMOS`, which need `main`'s tuples,
+  strings or list comparisons), 26 gave another value, among them `map` above (whose unary TM overflowed instead), `fn
+  ap(f, x) { f(x) } let mut head = |x| x + 1; let g = |y| head(y); ap(g, 1)`, 0 for 2, and `let nil = 3; let g = |x| x +
+  nil; g(1)`, 1 for 4; the fault program gave 1; 12 were refused, with "ordered name `f` was emitted", "function `f`
+  references an outer let binding", "arm was rewritten for `f`", "`head` used as a value", "boxed mutable `n` is also
+  used as a parameter or function name", "unbound `$boxh0`" or "call of unbound `h`"; one faulted on rxm and hit the
+  caps on both TMs; and 3 were right.
+- At `e5df7e5`, this branch before its literal change, the reference faulted on 8 of the 11 literal demos, gave `false`
+  on one and `true` on two, which the TM routes refused ("function `f` references an outer let binding", "unbound
+  `$boxh0`"); the TM routes gave `false` on 5, `true` on 1, and hit a cap or faulted on 3. λ gave `true` on the same two
+  and `false` on the one; on the other 8 it hit its step cap or reduced to a normal form it could not decode.
+- The rxm listing labels a respelled function by its new name: `emit --lang rxm` labels the two `ap`s of
+  `CAPTURE_DEMOS`' eighth program `ap$1.4` and `ap$2.8`. Davey confirmed on 2026-12-13, after the alternatives were laid
+  out, that the views show a renamed root function as `head$1`; the app's views were not opened on this branch.
+- `let nil = 3; fn f(x) { head([x]) } f(4) + nil`, 7 on the reference, gives 7 on every route. Between `lower_rxm`'s
+  `nil` change and the literal change it was refused on the TM routes, "function `f` references an outer let binding":
+  the literal in `f` ended in a bare `nil`, which there is the root `let`.
+- λ prints at `b79bd3a` what it printed at `b1709c7`, before the rebase, on each of the 43, but for the wording `main`
+  gave its refusal to decode a result.
+- No file under `crates/redextape-native/snapshots` changed.
+
+##### DECISIONS
+
+- **The rename is in `defunc`.** `defunc` is the step that flattens the root chain (`peel`). The reference and λ read
+  `desugar`'s Core; the branch's one change to `desugar`, the literals below, is one they need too.
+- **Only names that mean two or more things are respelled.** A name's meanings are its root binders (each `Let`,
+  `LetRec` and `LetRecGroup` member of the chain `peel` takes) plus the builtin of that name when some reference
+  resolves to it, a builtin being a name in `prelude::BUILTIN_NAMES`. With two or more, the i-th root binder in source
+  order becomes `name$i`, from 1, and the references that resolve to it follow; the builtin keeps its name. Parameters,
+  binders below the root and node ids never change. When no name has two meanings, the step returns `None` and the rest
+  of `defunc` reads its input as it was.
+- **A `$`-named root binder is never a meaning** (the controller's choice at the rebase). `desugar` binds `$tuple` down
+  the root chain, once per root tuple pattern and once per part after the first; counted, its binders would be respelled
+  `$tuple$1`, `$tuple$2`, which keeps every value but changes `defunc`'s output for each higher-order program with a
+  root tuple pattern. No builtin has a `$` name and no `fn` reads one, so those rebindings already mean what the
+  reference's scope gives them; `$eq{n}` and `$for{n}` are bound once each.
+- **One resolver serves both walks.** `RootNames::walk` runs once to count meanings and once to respell, so the two
+  cannot resolve a name differently. It matches every `Core` variant with no catch-all arm, resolves an `Assign` target
+  as it resolves a read, and runs after `too_deep_node`'s depth check, which bounds its recursion as it bounds
+  `analyze`'s.
+- **`BUILTIN_NAMES` now has a reader**, this step, and a test holds it to `type_env`'s names in order, so a builtin
+  added to one and not the other fails it. `prelude.rs`'s comment that nothing read it, and hover's that leaned on that,
+  are corrected.
+- **The boxed-name guard stays.** A boxed `let mut n` beside a root `fn n` runs, as the two are different root binders;
+  a boxed mutable below the root named like a root `fn` is still refused, with a test of its own. "ordered name … was
+  emitted" stays, for hand-built Core.
+- **A call in a closure's arm asks whether its name is in scope, counting a captured box's handle**
+  (`Rewriter::in_scope`). A call of a captured `let mut`'s name there reads the box and dispatches, whatever builtin
+  shares the name; outside the mutable's scope, in another `fn` or before its `let`, the call stays the builtin's.
+  `0e695de` asked only whether the name was a local, so the call went to the builtin.
+- **A closure made inside a closure captures the box the outer one captured**, by the same test. `fn ap(f, x) { f(x) }
+  let mut n = 1; let mk = |x| |y| x + y + n; n = 5; ap(mk(1), 2)` is 8 on the reference; at `0e695de` the TM routes
+  refused it, "unbound `$boxh0`", and here they give 8. The call rule needs it: without it, a builtin-named mutable
+  called from the inner closure is the builtin again.
+- **Pending Davey's ruling:** the two decisions above on closures run programs `0e695de` answered wrongly or refused,
+  where refusing them was the other option.
+- **`lower_rxm` reads a bare `nil` as the empty list only when no binding of that name encloses it**, on Davey's "yes"
+  of 2026-12-13 to fixing it on this branch. A function body lowers with its caller's value scopes hidden, so a capture
+  is unbound and the program goes to `defunc`; a `nil` that resolved to nothing was the empty list instead, so a hidden
+  binding named `nil` became the builtin. `lower_rxm` now keeps the names a function boundary hides, and a `nil` that
+  one of them, a visible value or a function binds is unbound like any other capture. `defunc` then runs the closures,
+  and refuses a `fn` that reads a root `let` as it does when the name is not `nil`.
+- **A `fn nil` read as a value counts as a binding.** In its own body `lower_rxm` read it as the empty list where the
+  reference has the function: `fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else {
+  ap(nil, tail(xs)) } } nil(mk(1))` gave 1 on every backend but λ for the reference's 5, `ap`'s parameter `head` then
+  calling the builtin. It is now refused, "cyclic higher-order call graph through `ap`", as it is with `nil` renamed.
+- **`desugar` builds every list and string literal from `$cons` and `$nil`** (the controller's choice at the rebase;
+  Davey may overrule). `[x]` was `cons(x, nil)` with the bare names, so a binding named `cons` or `nil` in scope
+  captured the literal on every backend, the reference included, and the `nil` change above refused a `fn` whose literal
+  then read a root `let nil`. Tuples (#280) were already built from the aliases, and a projection and a comparison's
+  helper (#281) read through `$head`, `$tail` and `$is_empty`; a `for` loop mints no list, and the language has no range
+  expression. Every backend already reads the aliases (`prelude.rs`'s paragraph on them), and `binder.rs` never counted
+  a literal's cells as references, so navigation is unchanged. The step survey example now counts the four function
+  aliases as the builtins they are, so a literal's cells stay in its builtin column.
+
+##### THE TESTS
+
+- **defunc:** `a_root_that_shadows_nothing_is_left_alone` (`None` for the programs of
+  `a_user_fn_named_like_a_builtin_does_not_capture_scaffolding` and `map_over_a_list_defuncs_and_agrees`, and two root
+  tuple patterns), `two_root_fns_of_one_name_are_numbered_from_one`,
+  `a_root_fn_named_like_a_called_builtin_is_respelled_and_the_builtin_kept`,
+  `a_boxed_mutable_and_a_root_fn_of_its_name_run_apart` (`boxed_mutable_reused_as_a_function_name_is_unsupported`
+  renamed: its program now runs, to 6 on the rxm interpreter),
+  `a_boxed_mutable_below_the_root_named_like_a_root_fn_is_unsupported`,
+  `a_closure_calling_a_boxed_mutable_named_like_a_builtin_calls_the_mutable`,
+  `a_builtin_called_outside_a_boxed_mutables_scope_stays_the_builtin` and
+  `a_closure_inside_a_closure_reads_the_box_the_outer_one_captured`.
+- **lower_rxm:** `a_nil_binding_a_function_boundary_hides_is_unsupported_not_the_empty_list` (six programs, each
+  "unbound `nil`") and `a_nil_no_binding_encloses_is_the_empty_list` (three that must still lower without `defunc`).
+- **desugar:** `list_and_string_literals_desugar_to_dollar_cons_and_nil` (`list_literal_desugars_to_cons_nil` renamed: a
+  list, a string, and a nested list under a `let nil` and a `fn cons` give `$cons` cells and `$nil` ends and no bare
+  `cons` or `nil`); `a_list_comparison_calls_a_root_helper_over_dollar_names` counts `$cons` cells.
+  `sourcemap_coverage.rs`'s three literal tests name `$cons` and `$nil`.
+- **prelude:** `builtin_names_are_exactly_the_type_envs`.
+- **Across backends:** `three_way_oracle.rs` holds the six lists: `CAPTURE_DEMOS` (25 programs, through
+  `assert_three_way`), `CAPTURE_FAULT_DEMOS` (1, through `assert_three_way_diverges`), `CAPTURE_TM_ONLY_DEMOS` (1,
+  through `assert_tm_only`, as λ refuses it), `CAPTURE_BOX_DEMOS` (14, through `assert_tm_legs_agree`: the reference and
+  both TM encodings agree, and λ may refuse, cap or fail to decode but gives no other value), `CAPTURE_REFUSED_DEMOS`
+  (4, through `assert_tm_legs_refuse`: the reference runs it, λ gives no other value, and both TM encodings refuse it)
+  and `CAPTURE_LITERAL_DEMOS` (11, each `true` only when every literal in it is the builtin list: the reference must
+  give `true`, then `assert_three_way`; pinned to `true` because every leg runs the one desugared program, so the legs
+  would agree with a reference that read the binding). `CAPTURE_DEMOS`' 18th to 23rd and `CAPTURE_BOX_DEMOS`' 10th and
+  11th read a binding named `nil` in a closure, and `CAPTURE_DEMOS`' last two hold root tuple patterns and a root `fn
+  code` after a `fn` that calls the builtin `code`. `native_oracle.rs` runs `CAPTURE_DEMOS` through `assert_four_way` in
+  each encoding and the three value lists through `assert_native_matches_rxm`, chains the fault onto
+  `faults_diverge_on_native`, holds Cranelift to refusing the fifth list in `native_refuses_the_refused_capture_demos`
+  and runs the sixth through the same check of the reference, `assert_four_way` and `assert_native_matches_rxm` in
+  `every_leg_reads_a_capture_literal_demo_as_true`; `llvm_oracle.rs` runs the three value lists through
+  `assert_cross_backend_agree`, chains the fault onto `llvm_faults_and_caps_match`, and holds both codegens at every
+  level to refusing the fifth in `cranelift_and_llvm_refuse_the_refused_capture_demos` and the sixth to the reference in
+  `reference_cranelift_llvm_read_a_capture_literal_demo_as_true`; the clif leg's
+  `a_capture_demo_ends_with_the_references_value` and `a_capture_fault_demo_faults_as_the_reference_does` run them on
+  the stepper, from the scout's end and the cursor's, in both listings, `a_refused_capture_demo_builds_no_leg` holds the
+  fifth to not lowering, and `a_capture_literal_demo_ends_true` holds the stepper's own end of each of the sixth to
+  `true`. `capture_demos_stay_synced_with_every_copy` holds the three copies of the six lists equal.
+
+##### THE SABOTAGES
+
+Each was run with the file copied, the change made, the legs in the Run column run with `cargo nextest run
+--no-fail-fast`, and the copy put back and checked with `cmp`. The first 24 ran before the rebase: the first fifteen at
+`a638d6c` (now `89531d2`), the next three at `fc66ab6` (now `a4c193e`), which adds `CAPTURE_DEMOS` 17, and the next six
+on the tree that `b1709c7` (now `e96c4c2`) commits. Six of them, the thirteenth and the nineteenth to the twenty-third,
+ran again at `95406e2` on all four legs, "core" as in the last three rows, and their rows give what failed there; the
+other eighteen were not rerun after the rebase. Rerun at `14221bc` by the second whole-branch review, the twenty-second
+failed no test, as a literal reads no bare `nil` since `4a1ed84`; `4b34887` wrote the `[x]` in the programs of
+`a_nil_no_binding_encloses_is_the_empty_list` as `cons(x, nil)`, and that test fails under it again. The last four ran
+after the rebase: the first on the tree `cecf67b` commits, its "core" all of `-p redextape-core`; the other three on the
+tree `4a1ed84` commits, when `CAPTURE_LITERAL_DEMOS` held its first ten programs. Every test the table names passes at
+`95406e2`. "core" is `-p redextape-core --lib --test three_way_oracle -E
+'test(/tm::defunc::tests|prelude::tests|capture|builtin/)'`; "native" is `-p redextape-native --lib --test native_oracle
+-E 'test(/capture|faults|builtin/)'`; "clif" is `-p redextape-clif --test leg -E 'test(/capture/)'`; "llvm" is `-p
+redextape-native --features llvm --test llvm_oracle -E 'test(/capture|faults/)'`; "ll" is `-p redextape-native
+--features ll --lib -E 'test(/snapshot/)'`; from the nineteenth row "core" also takes `lower_rxm::tests::a_nil`, and in
+the last three `desugar::tests` and `--test sourcemap_coverage`. Where a list test failed, the parenthesis names the
+first program it failed on, by its place in its list.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| `rename_root_shadows`' result replaced by `None` | core, native, clif, llvm | `a_boxed_mutable_and_a_root_fn_of_its_name_run_apart`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 1); `four_way_oracle_on_the_capture_demos`, `native_matches_rxm_interp_on_the_capture_demos`, `faults_diverge_on_native`; `a_capture_demo_ends_with_the_references_value`, `a_capture_fault_demo_faults_as_the_reference_does`; `reference_cranelift_llvm_agree_on_the_capture_demos`, `llvm_faults_and_caps_match` |
+| a root `let` bound as a local | core, native, clif | `a_boxed_mutable_and_a_root_fn_of_its_name_run_apart`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 9); the native four-way and rxm tests; `a_capture_demo_ends_with_the_references_value` |
+| every name in `BUILTIN_NAMES` counted as a used builtin | core, ll | `a_root_that_shadows_nothing_is_left_alone`; `every_snapshot_is_the_writers_text` (a call of `@"head$1.0"`), while `clif_matches_the_snapshots` passed |
+| respellings numbered from 0 | core | `two_root_fns_of_one_name_are_numbered_from_one`, `a_root_fn_named_like_a_called_builtin_is_respelled_and_the_builtin_kept` |
+| an `Assign` target keeping its name | core, native | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 12, "unbound `$boxh0`"); the native four-way and rxm tests |
+| a closure's parameters left unbound | core, native | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 13, the unary TM 11 for 8); the native four-way and rxm tests |
+| a `fn`'s value walked outside its own binding | core, native | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 15, the unary TM 7 for 8); the native four-way and rxm tests |
+| a group's members bound one at a time | core, native | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 16); the native four-way and rxm tests |
+| a `let`'s value walked inside its own binding | core, native | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 14, "free variable `a$2` (capture)"); the native four-way and rxm tests |
+| `"is_empty"` dropped from `BUILTIN_NAMES` | core, native | `builtin_names_are_exactly_the_type_envs`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 3); the native four-way and rxm tests |
+| root `fn` names left out of the boxed-name guard's clash set | core | `a_boxed_mutable_below_the_root_named_like_a_root_fn_is_unsupported` only |
+| a called name in scope only when it is a local, `0e695de`'s rule | core, native, clif | `a_closure_calling_a_boxed_mutable_named_like_a_builtin_calls_the_mutable`, `a_builtin_called_outside_a_boxed_mutables_scope_stays_the_builtin`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_BOX_DEMOS` 2, the unary TM 0 for 2); `native_matches_rxm_interp_on_the_capture_demos`; `a_capture_demo_ends_with_the_references_value` |
+| a called name in scope whenever some `let mut` of that name is boxed | core, native, clif, llvm | `a_builtin_called_outside_a_boxed_mutables_scope_stays_the_builtin`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_BOX_DEMOS` 12, "unbound `$boxh0`"); `native_matches_rxm_interp_on_the_capture_demos`; `a_capture_demo_ends_with_the_references_value`; `reference_cranelift_llvm_agree_on_the_capture_demos` |
+| a closure capturing only locals, not a box an enclosing closure captured | core, native, clif | `a_closure_inside_a_closure_reads_the_box_the_outer_one_captured`, `a_closure_calling_a_boxed_mutable_named_like_a_builtin_calls_the_mutable` ("builtin Head applied to bad arguments"), `three_way_oracle_on_the_capture_demos` (`CAPTURE_BOX_DEMOS` 1); `native_matches_rxm_interp_on_the_capture_demos`; `a_capture_demo_ends_with_the_references_value` |
+| the clif leg's copy of `CAPTURE_BOX_DEMOS` changed | core | `capture_demos_stay_synced_with_every_copy` |
+| a `let` below the root left out of the scope | core, native, clif, llvm | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 17, the unary TM 27 for 22); the native four-way and rxm tests; `a_capture_demo_ends_with_the_references_value`; `reference_cranelift_llvm_agree_on_the_capture_demos` |
+| a root `fn` bound as a local | core | `a_boxed_mutable_and_a_root_fn_of_its_name_run_apart`, `a_root_fn_named_like_a_called_builtin_is_respelled_and_the_builtin_kept`, `two_root_fns_of_one_name_are_numbered_from_one`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 1, the unary TM overflowing) |
+| a root group's members bound as locals | core | `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 11, "ordered name `ev` was emitted") |
+| `lower_rxm` reading a `nil` that resolves to no visible value as the empty list, `0e695de`'s rule | core, native, clif, llvm | `a_nil_binding_a_function_boundary_hides_is_unsupported_not_the_empty_list`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 18, the unary TM 1 for 4); `native_refuses_the_refused_capture_demos` (`CAPTURE_REFUSED_DEMOS` 1, run to 1), `native_matches_rxm_interp_on_the_capture_demos`, `four_way_oracle_on_the_capture_demos`; `a_refused_capture_demo_builds_no_leg`, `a_capture_demo_ends_with_the_references_value`; `cranelift_and_llvm_refuse_the_refused_capture_demos`, `reference_cranelift_llvm_agree_on_the_capture_demos` |
+| the names a function boundary hid left out of that test | core, native, clif, llvm | the same nine tests, on the same programs |
+| function bindings left out of that test | core, native, clif, llvm | `a_nil_binding_a_function_boundary_hides_is_unsupported_not_the_empty_list`, `three_way_oracle_on_the_capture_demos`; `native_refuses_the_refused_capture_demos`; `a_refused_capture_demo_builds_no_leg`; `cranelift_and_llvm_refuse_the_refused_capture_demos`; each on `CAPTURE_REFUSED_DEMOS` 4, the `fn nil` |
+| a function's hidden names kept after its body | core, native, clif, llvm | `a_nil_no_binding_encloses_is_the_empty_list` only: a name kept too long sends a program to `defunc`, which gives the same value |
+| the enclosing functions' hidden names dropped at each function boundary | core, native, clif, llvm | `a_nil_binding_a_function_boundary_hides_is_unsupported_not_the_empty_list`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_DEMOS` 22, the unary TM 1 for 4); the native refusal, rxm and four-way tests; both clif tests; both LLVM tests (`CAPTURE_REFUSED_DEMOS` 3 run) |
+| the clif leg's copy of `CAPTURE_REFUSED_DEMOS` changed | core | `capture_demos_stay_synced_with_every_copy` |
+| a `$`-named root binder counted as a meaning | core | `a_root_that_shadows_nothing_is_left_alone` only |
+| list and string literals built from the bare `cons` and `nil`, `5849675`'s rule | core, native, clif, llvm | `a_list_comparison_calls_a_root_helper_over_dollar_names`, `list_and_string_literals_desugar_to_dollar_cons_and_nil`, `three_way_oracle_on_the_capture_demos` (`CAPTURE_LITERAL_DEMOS` 1, the reference not `true`); `every_leg_reads_a_capture_literal_demo_as_true` (the same check of the reference); `a_capture_literal_demo_ends_true` (the stepper's end `false`); `reference_cranelift_llvm_read_a_capture_literal_demo_as_true` (the same check of the reference) |
+| list literals alone built so | core, native, clif, llvm | the same six tests, on the same program |
+| string literals alone built so | core, native, clif, llvm | `list_and_string_literals_desugar_to_dollar_cons_and_nil`, `three_way_oracle_on_the_capture_demos`; the native, clif and LLVM literal tests; each on `CAPTURE_LITERAL_DEMOS` 5 |
+
+A `fn` or a group below the root left out of the scope fails no test in core or native at `fc66ab6`: `defunc` refuses a
+nested `fn` or group ("nested function definition"), and the resolver runs only in `defunc`, so no value depends on what
+those two arms bind.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A `let mut nil` is boxed as soon as any closure reads a `nil`, the builtin's included, and then `defunc` reads every
+  `nil` through its box.** So `fn ap(f, x) { f(x) } fn m(z) { head(cons(z, nil)) } fn k(z) { let mut nil = 3; let g =
+  |x| x + nil; nil = 4; ap(g, z) } m(1) + k(1)`, 6 on the reference, is refused on the TM routes, "unbound `$boxh0`", at
+  `0e695de` and here, and here so is `fn ap(f, x) { f(x) } fn k(z) { let mut nil = z; nil = nil + 1; nil } ap(|y|
+  head(cons(y, nil)), 1) + k(1)`, whose closure reads only the builtin, 3 on the reference. A list literal reads no
+  `nil` now: the same program with `[y]` for `cons(y, nil)`, refused the same way before the literal change, gives 3 on
+  every route. A refusal, not a wrong value; left for a change of its own.
+- **A parameter named like a root `fn` that is also used as a value is refused.** `fn od(n) { n + 1 } fn ev(od) { od + 5
+  } fn ap(g, x) { g(x) } ap(od, 3) + ev(1) + od(0)` is 11 on the reference and λ and "`od` used as a value" on the TM
+  routes, at `0e695de` and here: `lower_rxm`'s `reject_fn_value` ignores shadowing. A refusal, not a wrong value; left
+  for a change of its own.
+- **A root `fn` after a root statement** is still refused, "nested function definition": `fn a(x) { x } a(1); fn b(f) {
+  f(1) } b(a)` is 1 on the reference and λ.
+- **λ and a closure over a mutable:** on `CAPTURE_TM_ONLY_DEMOS` and `CAPTURE_BOX_DEMOS` λ refuses, hits its step cap or
+  reduces to a normal form it cannot decode, as at `0e695de`.
+- **Not looked at:** the app's views of a respelled function. The asm leg lists the program `lower_program` gives and
+  does not run it, so no capture list runs on it.
+
+##### VERIFICATION
+
+Run on this machine at `b79bd3a`, but where a line names another commit; a log is the output of the command named, kept
+outside the tree.
+
+- `cargo nextest run -p redextape-core -p redextape-cli -p redextape-wire -p redextape-mc -p redextape-clif -p
+  redextape-wasm --no-fail-fast`: 2028 passed, 37 skipped.
+- `cargo nextest run -p redextape-native --lib --test native_oracle --test aot_oracle --no-fail-fast`: 109 passed.
+  `cargo nextest run -p redextape-native --features ll --lib --no-fail-fast`: 84 passed, `clif_matches_the_snapshots`
+  and `every_snapshot_is_the_writers_text` among them. `cargo nextest run -p redextape-native --features llvm --lib
+  --test llvm_oracle --test size_baseline --no-fail-fast`, on LLVM 23.1.7: 129 passed.
+- At `4a1ed84`, the commit before `b79bd3a`, which adds one program to `CAPTURE_LITERAL_DEMOS` and its copies:
+  `scripts/check-all.sh --no-browser` exited 0, its workspace nextest run passing 2424 with 37 skipped;
+  `scripts/check-all.sh --browser-only` exited 0, `wasm-pack test --headless --chrome` passing 29;
+  `scripts/check-slow.sh` exited 0 with 37 tests ok; `cargo llvm-cov nextest --workspace --features redextape-mc/arm64
+  --fail-under-lines 90 --no-fail-fast` passed 2434 and skipped 37, lines 96.01%; and `pnpm run test:browser`, the
+  Chromium tier, with the app's wasm built there, passed 275 files, 2296 cases passing and 2 expected to fail.
+- From `web/`, on Node v26.15.0: the node tier passed 104 files and 2313 tests; `pnpm exec biome ci --error-on-warnings`
+  (567 files), `pnpm run typecheck` and `pnpm run build:app` exited 0.
+- CLIs built at `0e695de`, at `b1709c7` before the rebase, and at `e5df7e5` and `4a1ed84` ran the six lists' programs
+  (at `0e695de` and `b1709c7` the 43 that need nothing the rebase brought) and those under WHAT THIS DID NOT CLOSE
+  through `run --backend reference`, `lambda` and `tm`, and through `emit --lang rxm` and `emit --lang tm --encoding
+  binary`, each then `run`. They gave the values and messages this entry quotes.
+- Before the rebase, a probe test kept outside the tree, built at `d558456` (whose code is `2dcc599`'s) and at
+  `b1709c7`, ran the 12 programs that read a binding named `nil` on both TM encodings, rxm, Cranelift at O2, LLVM at O0
+  and O2 and the clif stepper in both listings: at `d558456` each gave another value on each of them, at `b1709c7` eight
+  give the reference's value and four are refused on each. Over the whole-branch review's five corpora, 3,229 programs,
+  the two builds' rows differ on 8 programs, each reading a binding named `nil` from a function: 7 go from another value
+  to the reference's on every leg but λ, and `let nil = 5; fn f(x) { nil + x } f(1)` from 1 to refused. Not rebuilt
+  after the rebase; the oracle tests run those legs on the six lists.
+- The rebase onto `5849675` stopped on `prelude.rs`'s alias paragraph, which `main` had rewritten (this branch's clause
+  applied to `main`'s text), on the fault loops of `native_oracle.rs` and `llvm_oracle.rs` (chained after `main`'s
+  `DIV_MOD_FAULT_DEMOS`), on the oracles' appends after `main`'s `EQUALITY_DEMOS` tests, and on this file (`main`'s file
+  plus this entry, whole). `333e149`'s clif test called the value printer without the type `main` added to it; `9074071`
+  passes it, and `230cb98`'s loop over the capture lists was rebased onto that line by hand.
+- `pre-commit run --from-ref 5849675 --to-ref b79bd3a` exited 0, each hook passing or, with no file of its kind in the
+  range, skipped. The hook passed on every commit made by hand: those the rebase stopped at, `9074071`, and the four
+  after the rebase.
+- At `95406e2`, whose code differs from `b79bd3a`'s by the programs of one `lower_rxm` test and by comments: the first
+  two bullets' four commands passed 2028 with 37 skipped, 109, 84 and 129, on LLVM 23.1.7; the snapshots are unchanged;
+  and the pre-commit hook passed on `4b34887` and `95406e2`.
+- Not run: the Firefox tier, Node 22, `pnpm run test:coverage`, the Docker image build, a Mac, and the app in a browser.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `95406e2`, the web rows from `web/`; a
+run's figures are from the commit VERIFICATION gives for it.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 27; `f01a5a4`, `a37b699`, `0a430a8`, `eb020c4`, `1e06eea`, `14221bc` | the commits in `5849675..95406e2`; the ones among them that change this file | `git rev-list --count 5849675..95406e2`; `git log --format=%h 5849675..95406e2 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| 25; 1; 1; 14; 4; 11 | the programs in `CAPTURE_DEMOS`, `CAPTURE_FAULT_DEMOS`, `CAPTURE_TM_ONLY_DEMOS`, `CAPTURE_BOX_DEMOS`, `CAPTURE_REFUSED_DEMOS`, `CAPTURE_LITERAL_DEMOS` | `sed -n '/^const CAPTURE_DEMOS/,/^];/p' crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^    "'`, and the same for the other five |
+| 41; 43; 12 | the programs in the first four lists; in the five lists before the rebase (`CAPTURE_DEMOS`' first 23 and the next four lists); that read a binding named `nil` (`CAPTURE_DEMOS`' 18th to 23rd, `CAPTURE_BOX_DEMOS`' 10th and 11th, `CAPTURE_REFUSED_DEMOS`) | the sums of the row above, less `CAPTURE_DEMOS`' last two for the 43; `git diff eb020c4 e96c4c2 -- crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^+    "'` |
+| 3 | the copies of the six lists | `git grep -l 'const CAPTURE_DEMOS' -- crates`: `three_way_oracle.rs` and three more |
+| 26; 1; 12; 1; 3 | of the 43, at `0e695de`: another value; a value for a fault; refused; a fault and two caps; right | the CLI runs in VERIFICATION, at `0e695de`: each program's `tm`, rxm and binary TM lines |
+| 8, 1, 2; 5, 1, 3; 2, 1, 8 | of the 11 literal demos at `e5df7e5`: the reference's faults, `false`s and `true`s; the TM routes' `false`s, `true`s, and caps or faults; λ's `true`s, `false`s, and caps or undecoded forms | the CLI runs in VERIFICATION, at `e5df7e5` |
+| `call head.4`; `ap$1.4`, `ap$2.8` | the call in `map` at `0e695de`; the two labels at `4a1ed84` | `redextape emit --lang rxm` on `CAPTURE_DEMOS` 1 at `0e695de`; on `CAPTURE_DEMOS` 8 at `4a1ed84` |
+| 4 | the programs quoted under WHAT THIS DID NOT CLOSE | that section |
+| 35, 294, 800, 1500, 600; 3,229; 8 | the whole-branch review's five corpora; their sum; the programs whose row differs between `d558456` and `b1709c7` | the probe test's `ROW` lines, `grep -c`; a row-by-row comparison of the two builds' logs |
+| every other value and message a program gives here | its result on a route | the CLI runs in VERIFICATION |
+| each row of the sabotage table | the tests each sabotage failed | each run's `FAIL` lines and `Summary` line |
+| 2028, 37 | the lane crates' run, passed and skipped | its `Summary` line |
+| 109; 84; 129 | the native oracle and AOT run; the native `ll` run; the LLVM oracle and size run | their `Summary` lines |
+| 2424, 37 | the workspace nextest run in `scripts/check-all.sh --no-browser`, passed and skipped | its nextest `Summary` line |
+| 29 | `wasm-pack test`'s passed | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 37 | the slow tier's tests | `grep -c ' ok$'` on `scripts/check-slow.sh`'s log |
+| 2434, 37; 96.01% | `llvm-cov`'s passed and skipped; its line coverage | its `Summary` and `TOTAL` lines |
+| 104, 2313; 567 | the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
+| 275; 2296, 2 | the Chromium tier's files; its cases passed and expected to fail | its `Test Files` and `Tests` lines |
+| 23.1.7; v26.15.0 | LLVM; Node | `llvm-config --version`; `node --version` |

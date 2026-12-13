@@ -33,6 +33,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use proptest::prelude::*;
+use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
 use redextape_core::parser::parse;
@@ -125,8 +126,28 @@ fn assert_tm_only(src: &str) {
         matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
         "λ should refuse the v1 latent trap: {src}"
     );
-    let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
-    let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    assert_tm_legs_match(src, reference, &core);
+}
+
+/// The reference and both TM legs agree on the value, and λ gives no other: a λ refusal, a cap or a normal form
+/// that does not decode passes, a different value fails.
+fn assert_tm_legs_agree(src: &str) {
+    let reference = run(src);
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let core = desugar(&prog.unwrap());
+    if let (Ok(rv), LambdaRun::Reduced(nf)) = (&reference, run_lambda(&core, MAX_REDUCTION_STEPS))
+        && let Some(value) = decode(&nf, rv)
+    {
+        assert_eq!(value, rv.observable(), "λ answered another value for {src}");
+    }
+    assert_tm_legs_match(src, reference, &core);
+}
+
+/// Both TM legs run `core` to the reference's value.
+fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Core) {
+    let tm = run_tm_fitted(core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let (btm, bwidth) = run_tm_fitted(core, &Binary::default(), TM_DEFAULT_CAPS);
     match (reference, tm, btm) {
         (Ok(rv), TmRun::Ran { tapes }, TmRun::Ran { tapes: btapes }) => {
             assert_eq!(
@@ -1629,6 +1650,190 @@ fn equality_demos_stay_synced_with_every_copy() {
             canonical,
             "{path}'s EQUALITY_DEMOS has drifted from this file's"
         );
+    }
+    assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// A root `fn` or `let` sharing a name with an earlier root binder or a builtin the program calls, which
+/// `defunc` must resolve as the reference's scope does (`rename_root_shadows`). The first five rebind
+/// a builtin `map` calls, the sixth a builtin an earlier `fn` calls, the seventh, eighth and eleventh
+/// an earlier `fn` (the eleventh's first `ev` a member of a mutually recursive group), the ninth a
+/// builtin with a `let`, and the tenth a `let` with a `fn`. Later ones, in groups under a comment, bind `nil`
+/// where a closure reads it, among others. `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and
+/// `redextape-clif/tests/leg.rs` copy all six capture lists; see `capture_demos_stay_synced_with_every_copy`.
+const CAPTURE_DEMOS: &[&str] = &[
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn tail(x) { nil } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let k = 0; fn is_empty(x) { true } [1, 2].map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let xs = [1, 2]; fn cons(a, b) { b } xs.map(|x| x * 10)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } let xs = [1, 2]; fn nil(x) { x + 1 } xs.map(nil)",
+    "fn first(xs) { head(xs) } fn ap(g, x) { g(x) } let k = 0; fn head(x) { x + 10 } ap(first, [1, 2])",
+    "fn f(x) { x + 1 } fn g(h, x) { h(f(x)) } let k = 0; fn f(x) { x * 10 } g(|y| y + f(1), 2)",
+    "fn ap(f, x) { f(x) } fn twice(f, x) { ap(f, ap(f, x)) } let k = 0; fn ap(f, x) { f(x) * 10 } fn inc(x) { x + 1 } twice(inc, 1) + ap(inc, 1)",
+    "fn f(xs) { head(xs) } let head = 5; fn ap(g, x) { g(x) } ap(f, [head])",
+    "let f = 5; fn f(y) { y + 1 } fn ap(g, x) { g(x) } ap(f, 1)",
+    "fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } fn ap(g, x) { g(x) } let k = 0; fn ev(n) { n + 5 } ap(od, 3) + ev(1)",
+    // One scope rule of the resolver each: an assignment names the binder a read would; a closure's
+    // parameter shadows a root name; a `let`'s value sees the binder before it, not itself; a `fn` sees
+    // itself; a group's members see one another; a `let` below the root shadows a root binder of its name.
+    "fn f(xs) { head(xs) } fn ap(g, x) { g(x) } let mut head = 5; head = head + 1; ap(f, [head])",
+    "fn f(xs) { head(xs) } let head = 5; fn ap(g, x) { g(x) } ap(|head| head + 1, 2) + ap(f, [head])",
+    "let a = 1; let a = a + 1; fn ap(g, x) { g(x) } ap(|y| y + a, 1)",
+    "fn f(x) { x + 1 } fn h(x) { f(x) } fn ap(g, x) { g(x) } let k = 0; fn f(n) { if n == 0 { 0 } else { f(n - 1) + 2 } } ap(f, 3) + ap(h, 1)",
+    "fn od(n) { n * 30 } fn ap(g, x) { g(x) } let k = od(1); fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } ap(ev, 4) + k",
+    "fn ap(g, x) { g(x) } fn m(xs) { head(xs) } let k = 0; fn head(x) { x + 10 } fn h(y) { let head = |z| z * 2; head(y) } h(5) + m([1]) + head(0) + ap(|w| w + 1, 0)",
+    // A binding named `nil` that a closure reads across a function boundary: a root `let`, a `let` in a `fn`, a
+    // parameter, a closure's parameter, one two closures out, and one a closure in a `for` body reads. Each is
+    // that binding, not the empty list.
+    "let nil = 3; let g = |x| x + nil; g(1)",
+    "fn f(x) { let nil = 5; let g = |y| y + nil; g(x) } f(1)",
+    "fn k(nil) { let g = |y| y + nil; g(1) } k(3)",
+    "let g = |nil| { let h = |y| y + nil; h(1) }; g(3)",
+    "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
+    "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
+    // Root tuple patterns, whose `$tuple` binders keep their spelling, and a root `fn` named like a string builtin
+    // an earlier `fn` calls.
+    "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
+    "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",
+];
+
+/// As `CAPTURE_DEMOS`, but the first `fn`'s `head` must stay the builtin, which faults on the empty list.
+const CAPTURE_FAULT_DEMOS: &[&str] = &[
+    // The builtin `head` of `tail([1])`, the empty list.
+    "fn first(xs) { head(xs) } fn ap(g, x) { g(x) } let k = 0; fn head(x) { x + 1 } ap(first, tail([1]))",
+];
+
+/// As `CAPTURE_DEMOS`, but λ refuses the closure over a mutable, so only the reference and TM legs run.
+const CAPTURE_TM_ONLY_DEMOS: &[&str] = &[
+    // `ap(n)` calls `fn n`, while `g` reads the mutable `n`.
+    "let mut n = 0; let g = |x| x + n; fn n(z) { z + 1 } fn ap(h) { h(0) } ap(n) + g(5)",
+];
+
+/// As `CAPTURE_DEMOS`, but each closure reads or calls a captured `let mut`, which the TM, rxm and native routes
+/// hold in a box. λ is held only to giving no other value: a refusal, a cap or a normal form that does not decode
+/// passes.
+const CAPTURE_BOX_DEMOS: &[&str] = &[
+    // A closure made inside another reads the box the outer one captured.
+    "fn ap(f, x) { f(x) } let mut n = 1; let mk = |x| |y| x + y + n; n = 5; ap(mk(1), 2)",
+    // A closure calls a captured mutable named like a builtin function, at the root or in a `fn`, and from a
+    // closure made inside another: the call is the mutable's function, not the builtin. The last, under a name
+    // no builtin has.
+    "fn ap(f, x) { f(x) } let mut head = |x| x + 1; let g = |y| head(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut tail = |x| x + 1; let g = |y| tail(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut cons = |a, b| a + b; let g = |y| cons(y, 1); ap(g, 1)",
+    "fn ap(f, x) { f(x) } let mut is_empty = |x| x + 1; let g = |y| is_empty(y); ap(g, 1)",
+    "fn ap(f, x) { f(x) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } k(1)",
+    "fn ap(f, x) { f(x) } let mut head = |z| z + 1; let mk = |x| |y| head(y) + x; ap(mk(1), 2)",
+    "fn ap(f, x) { f(x) } let mut h = |x| x + 1; let g = |y| h(y); ap(g, 1)",
+    // A closure reads a captured mutable named like a builtin, `nil` included, at the root or in a `fn`.
+    "let mut head = 5; let g = |x| x + head; head = 6; g(1)",
+    "let mut nil = 5; let g = |x| x + nil; nil = 6; g(1)",
+    "fn k(z) { let mut nil = z; let g = |x| x + nil; nil = nil + 1; g(1) } k(5)",
+    // Outside the mutable's scope, in another `fn` or before its `let`, the name is still the builtin.
+    "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = 5; let g = |x| x + head; head = 6; ap(g, z) } m([1]) + k(1)",
+    "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } m([1]) + k(1)",
+    "fn ap(f, x) { f(x) } fn k(z) { let r = head([z]); let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) + r } k(1)",
+];
+
+/// As `CAPTURE_DEMOS`' `nil` programs, but the binding is one only `defunc` could carry to where it is read, and
+/// `defunc` refuses these as it refuses them under any other name. Both TM legs refuse each rather than read the
+/// empty list for `nil`; λ is held only to giving no other value.
+const CAPTURE_REFUSED_DEMOS: &[&str] = &[
+    // A `fn` reads a root `let` or `let mut` named `nil`, itself or through a closure.
+    "let nil = 3; fn f(x) { nil + x } f(1)",
+    "let mut nil = 3; fn f(x) { nil + x } f(1)",
+    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
+    // A `fn nil` passed as a value in its own body, to a parameter named like a builtin.
+    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+];
+
+/// A list or string literal where the program binds `cons` or `nil`: desugar builds every literal from `$cons` and
+/// `$nil`, so each is the builtin list and each program is `true`. Pinned to `true`, not only to the reference: every
+/// leg runs the one desugared program, so the legs would agree with a reference that read the binding.
+const CAPTURE_LITERAL_DEMOS: &[&str] = &[
+    "let nil = 3; is_empty(tail([7]))",
+    "let nil = 3; fn f(x) { head([x]) } f(4) + nil == 7",
+    "fn cons(a, b) { a + b } cons(1, 2) == 3 && head(tail([1, 2])) == 2",
+    "fn ap(f, x) { f(x) } fn cons(a, b) { a + b + 1 } ap(|x| head([x, 5]), 1) == 1",
+    "let nil = 5; is_empty(tail(tail(chars(\"\\n\\n\"))))",
+    "fn cons(a, b) { b } code(head(chars(\"\\n\"))) == 10",
+    "fn nil(x) { x } fn ap(g, x) { g(x) } is_empty(tail([1])) && ap(nil, 2) == 2",
+    "let nil = 3; let g = |x| [x]; is_empty(tail(g(nil)))",
+    "let mut nil = 0; let mut xs = [nil]; for i in 0..2 { nil = nil + 1; xs = cons(nil, xs); } head(xs) == 2 && is_empty(tail(tail(tail(xs))))",
+    "fn cons(a, b) { b } [1, 2] == [1, 2] && [1] != [2]",
+    "fn ap(f, x) { f(x) } fn k(z) { let mut nil = z; nil = nil + 1; nil } ap(|y| head([y]), 1) + k(1) == 3",
+];
+
+/// The reference runs `src`, λ gives no other value, and both TM legs refuse it.
+fn assert_tm_legs_refuse(src: &str) {
+    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let core = desugar(&prog.unwrap());
+    if let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS)
+        && let Some(value) = decode(&nf, &reference)
+    {
+        assert_eq!(value, reference.observable(), "λ answered another value for {src}");
+    }
+    let unary = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    let binary = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS).0;
+    for (leg, tm) in [("unary", unary), ("binary", binary)] {
+        assert!(matches!(tm, TmRun::LowerError(_)), "{leg}-TM did not refuse {src}: {tm:?}");
+    }
+}
+
+#[test]
+fn three_way_oracle_on_the_capture_demos() {
+    for src in CAPTURE_DEMOS {
+        assert_three_way(src);
+    }
+    for src in CAPTURE_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+    for src in CAPTURE_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+    for src in CAPTURE_BOX_DEMOS {
+        assert_tm_legs_agree(src);
+    }
+    for src in CAPTURE_REFUSED_DEMOS {
+        assert_tm_legs_refuse(src);
+    }
+    for src in CAPTURE_LITERAL_DEMOS {
+        assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
+        assert_three_way(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and `redextape-clif/tests/leg.rs` copy all
+/// six capture lists, for the reason `first_order_demos_stay_synced_across_every_copy` gives. `git grep -l 'const CAPTURE_DEMOS' --
+/// crates` finds every copy, and the count is asserted for the reason that test gives.
+#[test]
+fn capture_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = [
+        "redextape-native/tests/native_oracle.rs",
+        "redextape-native/tests/llvm_oracle.rs",
+        "redextape-clif/tests/leg.rs",
+    ];
+    let lists = [
+        ("CAPTURE_DEMOS", CAPTURE_DEMOS),
+        ("CAPTURE_FAULT_DEMOS", CAPTURE_FAULT_DEMOS),
+        ("CAPTURE_TM_ONLY_DEMOS", CAPTURE_TM_ONLY_DEMOS),
+        ("CAPTURE_BOX_DEMOS", CAPTURE_BOX_DEMOS),
+        ("CAPTURE_REFUSED_DEMOS", CAPTURE_REFUSED_DEMOS),
+        ("CAPTURE_LITERAL_DEMOS", CAPTURE_LITERAL_DEMOS),
+    ];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, list) in lists {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
     }
     assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
 }

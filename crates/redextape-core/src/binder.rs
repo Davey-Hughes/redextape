@@ -146,10 +146,10 @@ impl<'a> Binder<'a> {
 
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
         match e {
-            // A string's synthetic `cons`/`nil` are no references, as a list literal's are not.
+            // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not.
             Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
-            // A list literal's synthetic `cons`/`nil` are deliberately not references: `typeck`
+            // A list literal's synthetic `$cons`/`$nil` are deliberately not references: `typeck`
             // types a list structurally without consulting either name, so recording them would
             // make navigation disagree with the scope the typechecker checked against.
             Expr::List { items, .. } => work.extend(items.iter().map(|i| Work::E(i, scope))),

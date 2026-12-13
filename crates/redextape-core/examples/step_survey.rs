@@ -1302,11 +1302,11 @@ fn classify_applies(core: &Core) -> BTreeMap<NodeId, ApplyClass> {
 }
 
 /// The callee-name test behind `ApplyClass`. `BUILTIN_FNS` in `defunc.rs` is the authority on which
-/// names are builtins; the four listed here are the ones that lower to a single HEAP instruction and
-/// are user-writable. `$box*` are builtins too, but defunc-synthesized, so they land in `Synthetic`.
+/// names are builtins; the four listed here, and the `$` aliases desugar writes a literal, tuple or comparison
+/// with, lower to a single HEAP instruction. `$box*` are builtins too, but defunc-synthesized: `Synthetic`.
 fn classify_callee(callee: &Core, rec: &[&str]) -> ApplyClass {
     let Core::Var(_, name) = callee else { return ApplyClass::Indirect };
-    if matches!(name.as_str(), "cons" | "head" | "tail" | "is_empty") {
+    if matches!(name.as_str(), "cons" | "head" | "tail" | "is_empty" | "$cons" | "$head" | "$tail" | "$is_empty") {
         return ApplyClass::Builtin;
     }
     if name.starts_with("$apply") {

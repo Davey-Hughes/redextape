@@ -55,6 +55,10 @@ struct Ctx {
     scopes: Vec<Vec<(String, Reg)>>,
     /// Function bindings in scope: name -> (label, arity). Innermost scope last.
     fn_scopes: Vec<Vec<(String, FnInfo)>>,
+    /// Names of the value bindings an enclosing function boundary hid from `scopes` (see
+    /// `lower_function_group`). They are still in scope in the source, so the `Var` arm must not
+    /// read a hidden `nil` as the empty list: that would be the builtin chosen over the binding.
+    hidden: Vec<String>,
     next_local: u32,
     next_label: u32,
     depth: u32,
@@ -73,6 +77,7 @@ impl Ctx {
             labels: Vec::new(),
             scopes: vec![Vec::new()],
             fn_scopes: vec![Vec::new()],
+            hidden: Vec::new(),
             next_local: 0,
             next_label: 0,
             depth: 0,
@@ -118,6 +123,12 @@ impl Ctx {
             }
         }
         None
+    }
+
+    /// Whether some binding of `name` encloses the point being lowered: a value in scope, a value an
+    /// enclosing function boundary hid, or a function. Only then may a builtin name mean the builtin.
+    fn binds(&self, name: &str) -> bool {
+        self.resolve(name).is_some() || self.resolve_fn(name).is_some() || self.hidden.iter().any(|n| n == name)
     }
 
     /// Resolve a function binding (innermost first).
@@ -229,6 +240,8 @@ fn lower_function_group(ctx: &mut Ctx, group: &[FnDef<'_>]) -> Result<(), LowerE
         // `fn_scopes` stays visible so recursion and calls to other functions still resolve — including
         // the other members of this same group.
         let saved_scopes = std::mem::replace(&mut ctx.scopes, vec![Vec::new()]);
+        let hidden_mark = ctx.hidden.len();
+        ctx.hidden.extend(saved_scopes.iter().flatten().map(|(n, _)| n.clone()));
         let saved_next = ctx.next_local;
         ctx.next_local = 0; // each activation has its own local space
         // Bounded by `params.len()`, an ACTUAL `Vec<String>` already resident in memory — unlike
@@ -247,6 +260,7 @@ fn lower_function_group(ctx: &mut Ctx, group: &[FnDef<'_>]) -> Result<(), LowerE
         ctx.emit(Instr::Ret);
         ctx.next_local = saved_next;
         ctx.scopes = saved_scopes;
+        ctx.hidden.truncate(hidden_mark);
     }
     ctx.place(&skip);
     Ok(())
@@ -371,7 +385,10 @@ fn lower_inner(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
                 ctx.emit(Instr::Nil(dst));
                 return Ok(());
             }
-            if name == "nil" && ctx.resolve(name).is_none() {
+            // Bare `nil` is the empty list only when no binding of that name encloses it. A binding the
+            // function boundary hid, or a function named `nil` (a function value here), falls through to
+            // `unbound` -> `Unsupported`, so `defunc`, which captures it, takes the program.
+            if name == "nil" && !ctx.binds(name) {
                 ctx.emit(Instr::Nil(dst));
                 return Ok(());
             }
@@ -765,6 +782,40 @@ mod tests {
         assert!(ds.is_empty(), "parse errors: {ds:?}");
         let core = desugar(&prog.unwrap());
         assert!(matches!(lower_rxm(&core), Err(LowerError::Unsupported { .. })));
+    }
+
+    /// The same capture under the name `nil`: the empty list must not stand in for a binding a function boundary
+    /// hid (a root `let`, a captured `let mut`, a parameter, one two closures out), nor for a `fn nil` read as a
+    /// value in its own body. Each is refused here so that `defunc` takes the program.
+    #[test]
+    fn a_nil_binding_a_function_boundary_hides_is_unsupported_not_the_empty_list() {
+        for src in [
+            "let nil = 3; fn f(x) { nil + x } f(1)",
+            "let nil = 3; let g = |x| x + nil; g(1)",
+            "let mut nil = 5; let g = |x| x + nil; nil = 6; g(1)",
+            "fn k(nil) { let g = |y| y + nil; g(1) } k(3)",
+            "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
+            "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+        ] {
+            let (prog, ds) = parse(src);
+            assert!(ds.is_empty(), "parse errors: {ds:?}");
+            let core = desugar(&prog.unwrap());
+            assert_eq!(lower_rxm(&core).err().map(|e| e.to_string()).as_deref(), Some("unbound `nil`"), "{src}");
+        }
+    }
+
+    /// A `nil` no binding encloses is the empty list and lowers directly, in a function body too: a root `let nil`
+    /// after the `fn` does not reach it, nor does a parameter `nil` of a function lowered before it. A parameter
+    /// `nil` in view is read as itself. The programs spell `cons(x, nil)`, not `[x]`: a literal ends in `$nil`,
+    /// which no binding can capture, so `[x]` reads no bare `nil` at all.
+    #[test]
+    fn a_nil_no_binding_encloses_is_the_empty_list() {
+        assert_eq!(run("fn f(x) { cons(x, nil) } let nil = 3; head(f(4)) + nil"), Value::Nat(7));
+        assert_eq!(
+            run("fn k(nil) { let g = |y| y + 1; g(nil) } fn m(x) { cons(x, nil) } head(m(k(3)))"),
+            Value::Nat(4)
+        );
+        assert_eq!(run("let g = |nil| nil + 1; g(3)"), Value::Nat(4));
     }
 
     /// The headline: a mutually recursive `fn` pair lowers and computes the reference's answer.

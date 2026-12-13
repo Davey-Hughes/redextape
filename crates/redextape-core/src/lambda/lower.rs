@@ -1603,7 +1603,7 @@ mod tests {
         desugar(&p.unwrap())
     }
 
-    /// A list literal of `n` elements — `cons(0, cons(1, … nil))`, a Core spine of depth `n + 1`.
+    /// A list literal of `n` elements — `$cons(0, $cons(1, … $nil))`, a Core spine of depth `n + 1`.
     /// Parsing and desugaring it are both iterative, so only the lowering's recursion is under test.
     fn deep_list(n: usize) -> Core {
         core_of(&format!("[{}]", (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ")))

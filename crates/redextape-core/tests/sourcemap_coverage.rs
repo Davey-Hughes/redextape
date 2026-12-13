@@ -530,7 +530,7 @@ fn a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_
 
 /// The other synthesized-node judgment calls: a tail-less block's `Core::Unit` is scoped to THAT
 /// block, not to whatever encloses it (pinning that "nearest enclosing" means the nearest one, not the
-/// outermost one); a list literal's synthetic `nil` inherits the whole list literal's span (its `cons`
+/// outermost one); a list literal's synthetic `$nil` inherits the whole list literal's span (its `$cons`
 /// cells instead inherit their own element's span — the one case where "nearest enclosing" and "what
 /// produced this node" diverge, pinned separately below by
 /// `list_literal_cons_cells_point_at_their_own_elements`); and a UFCS method call's synthesized callee
@@ -576,17 +576,17 @@ fn synthesized_leaves_inherit_the_span_of_what_caused_them() {
         "`f`'s body's Unit must span just `f`'s BODY block, not the whole (differently-tail-less) program"
     );
 
-    // `[1, 2]`: `nil` has no source text of its own — it marks the literal's END, not any element —
-    // so it inherits the whole literal. (Its `cons` cells are the divergent case, and get their own
+    // `[1, 2]`: `$nil` has no source text of its own — it marks the literal's END, not any element —
+    // so it inherits the whole literal. (Its `$cons` cells are the divergent case, and get their own
     // dedicated fixture below rather than being checked here.)
     let list_src = "[1, 2]";
     let (list_program, ds) = redextape_core::parser::parse(list_src);
     assert!(ds.is_empty(), "parse errors: {ds:?}");
     let (list_core, list_spans) = redextape_core::desugar::desugar_mapped(&list_program.expect("parses"));
     let list_by_id: std::collections::BTreeMap<_, _> = list_spans.into_iter().collect();
-    let nil = find_first(&list_core, &|n| matches!(n, Core::Var(_, name) if name == "nil")).expect("expected `nil`");
-    let nil_span = list_by_id.get(&nil.id()).copied().expect("`nil` has a span");
-    assert_eq!(&list_src[nil_span.start..nil_span.end], list_src, "`nil` must inherit the whole list literal");
+    let nil = find_first(&list_core, &|n| matches!(n, Core::Var(_, name) if name == "$nil")).expect("expected `$nil`");
+    let nil_span = list_by_id.get(&nil.id()).copied().expect("`$nil` has a span");
+    assert_eq!(&list_src[nil_span.start..nil_span.end], list_src, "`$nil` must inherit the whole list literal");
 
     // `helper(1).double()`: the synthesized UFCS callee `Var("double")` inherits the whole method-call
     // span. `helper` (a plain `Call`, whose callee `Var` keeps its own real, narrow span) is there so
@@ -609,7 +609,7 @@ fn synthesized_leaves_inherit_the_span_of_what_caused_them() {
     );
 }
 
-/// The list-literal `cons`-cell divergence `desugar_mapped`'s doc calls out: each cell answers "what
+/// The list-literal `$cons`-cell divergence `desugar_mapped`'s doc calls out: each cell answers "what
 /// element produced this node", not "which literal contains it". Attributing every cell to the whole
 /// literal would give a three-element list three IDENTICAL spans, which
 /// `every_core_node_resolves_to_an_in_bounds_source_span` (only "in bounds") does not check for. So
@@ -623,7 +623,7 @@ fn list_literal_cons_cells_point_at_their_own_elements() {
     let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
     let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
 
-    // cons(1, cons(2, cons(3, nil))): walk the spine directly (rather than searching) so which
+    // $cons(1, $cons(2, $cons(3, $nil))): walk the spine directly (rather than searching) so which
     // `Apply`/`Var` is cons_1 vs cons_3 is unambiguous — the desugar arm builds it outer-to-inner in
     // first-to-last element order, so the root `Apply` is cons_1.
     let Core::Apply(cons1_id, callee1, args1) = &core else {
@@ -632,14 +632,14 @@ fn list_literal_cons_cells_point_at_their_own_elements() {
     let Core::Var(callee1_id, name1) = callee1.as_ref() else {
         panic!("expected the outermost cons Var, got {callee1:?}")
     };
-    assert_eq!(name1, "cons");
+    assert_eq!(name1, "$cons");
     let [_, rest1] = args1.as_slice() else { panic!("expected two args, got {args1:?}") };
 
     let Core::Apply(cons2_id, callee2, args2) = rest1 else { panic!("expected the middle cons Apply, got {rest1:?}") };
     let Core::Var(callee2_id, name2) = callee2.as_ref() else {
         panic!("expected the middle cons Var, got {callee2:?}")
     };
-    assert_eq!(name2, "cons");
+    assert_eq!(name2, "$cons");
     let [_, rest2] = args2.as_slice() else { panic!("expected two args, got {args2:?}") };
 
     let Core::Apply(cons3_id, callee3, args3) = rest2 else {
@@ -648,10 +648,10 @@ fn list_literal_cons_cells_point_at_their_own_elements() {
     let Core::Var(callee3_id, name3) = callee3.as_ref() else {
         panic!("expected the innermost cons Var, got {callee3:?}")
     };
-    assert_eq!(name3, "cons");
+    assert_eq!(name3, "$cons");
     let [_, nil_node] = args3.as_slice() else { panic!("expected two args, got {args3:?}") };
     let Core::Var(nil_id, nil_name) = nil_node else { panic!("expected the nil Var, got {nil_node:?}") };
-    assert_eq!(nil_name, "nil");
+    assert_eq!(nil_name, "$nil");
 
     let span1 = by_id.get(cons1_id).copied().expect("cons_1's Apply has a span");
     let span2 = by_id.get(cons2_id).copied().expect("cons_2's Apply has a span");
@@ -661,7 +661,7 @@ fn list_literal_cons_cells_point_at_their_own_elements() {
     assert_eq!(&src[span1.start..span1.end], "1", "cons_1's Apply must point at its own element, `1`");
     assert_eq!(&src[span2.start..span2.end], "2", "cons_2's Apply must point at its own element, `2`");
     assert_eq!(&src[span3.start..span3.end], "3", "cons_3's Apply must point at its own element, `3`");
-    assert_eq!(&src[nil_span.start..nil_span.end], src, "`nil` must still point at the whole literal");
+    assert_eq!(&src[nil_span.start..nil_span.end], src, "`$nil` must still point at the whole literal");
 
     // Each cell's callee `Var` must match its own `Apply` — both were minted from the same
     // `elem_span`, not just one of the pair.
@@ -707,7 +707,7 @@ fn tuple_nodes_point_at_the_part_projection_or_name_that_made_them() {
     for texts in seen.values_mut() {
         texts.sort_unstable();
     }
-    let cells = vec!["1", "[2]", "a", "b", "t.1"];
+    let cells = vec!["1", "2", "[2]", "a", "b", "t.1"];
     let heads = vec!["a", "b", "t.1"];
     let tails = vec!["b", "t.1"];
     let want: std::collections::BTreeMap<String, Vec<&str>> = [
@@ -715,7 +715,7 @@ fn tuple_nodes_point_at_the_part_projection_or_name_that_made_them() {
         ("$cons(..)", cells),
         ("$head", heads.clone()),
         ("$head(..)", heads),
-        ("$nil", vec!["(1, [2])", "(a, b, t.1)"]),
+        ("$nil", vec!["(1, [2])", "(a, b, t.1)", "[2]"]),
         ("$tail", tails.clone()),
         ("$tail(..)", tails),
         ("let a", vec!["a"]),

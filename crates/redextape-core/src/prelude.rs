@@ -47,12 +47,12 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("$box_set".into(), Value::Builtin(Builtin::BoxSet)),
         // Uncapturable aliases of five list names, which a user program can otherwise bind
         // (`cons`/`head`/`tail`/`nil`/`is_empty`, all five in `BUILTIN_NAMES` above). Two passes synthesize calls to
-        // them and must not have those captured by a user `fn`/value of the same name: `desugar` builds every tuple
-        // from `$cons`/`$nil`, every projection and tuple pattern from `$head`/`$tail` and every `==`/`!=` helper from
-        // `$is_empty`/`$head`/`$tail`, and `defunc` builds its closure scaffolding (`$applyN`'s tag test, the
-        // `cons(tag, env)` representation, and the empty-list terminator that closes a closed closure's env / a
-        // captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is unforgeable in user
-        // source, so a user `fn head` cannot capture a projection; every OTHER synthesized name —
+        // them and must not have those captured by a user `fn`/value of the same name: `desugar` builds every list,
+        // string and tuple literal from `$cons`/`$nil`, every projection and tuple pattern from `$head`/`$tail` and
+        // every `==`/`!=` helper from `$is_empty`/`$head`/`$tail`, and `defunc` builds its closure scaffolding
+        // (`$applyN`'s tag test, the `cons(tag, env)` representation, and the empty-list terminator that closes a
+        // closed closure's env / a captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is
+        // unforgeable in user source, so a user `fn head` cannot capture a projection; every OTHER synthesized name —
         // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/
         // `$box_set`/`$tuple`/`$for{n}`/`$end{n}`/`$eq{n}`/`$xs`/`$ys` — is `$`-prefixed at its one and only spelling,
         // so it has no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
@@ -62,12 +62,25 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         // bare name's encoder, and `defunc` keeps the four functions as direct calls (`BUILTIN_FNS`) and `$nil` as the
         // empty list (`dollar_aliases_stay_direct_calls`). Runtime env ONLY, by convention rather than anything that
         // enforces it: like `$box*`, these are not added to the typecheck env or to `BUILTIN_NAMES` above, but neither
-        // omission is load-bearing — nothing in this workspace reads `BUILTIN_NAMES`, and `typeck` only ever sees a
-        // user AST, which the lexer already guarantees is `$`-free, and types tuples structurally.
+        // omission is load-bearing — `defunc` (`BUILTIN_NAMES`' one reader) counts a builtin only beside a root binder
+        // of its name, never an alias's, and `typeck` sees only a `$`-free user AST, typing tuples structurally.
         ("$cons".into(), Value::Builtin(Builtin::Cons)),
         ("$head".into(), Value::Builtin(Builtin::Head)),
         ("$tail".into(), Value::Builtin(Builtin::Tail)),
         ("$nil".into(), Value::Nil),
         ("$is_empty".into(), Value::Builtin(Builtin::IsEmpty)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `defunc` reads `BUILTIN_NAMES` to tell which free names are builtins, while the typechecker and
+    /// hover read `type_env`, so the two list exactly the same names, in the same order.
+    #[test]
+    fn builtin_names_are_exactly_the_type_envs() {
+        let typed: Vec<String> = type_env().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(typed, BUILTIN_NAMES);
+    }
 }

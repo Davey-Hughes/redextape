@@ -21,6 +21,15 @@
 //! exactly by-reference capture of the shared cell, matching the reference. A mutable NO lambda
 //! captures is left byte-for-byte unchanged (purely-imperative loop counters never box).
 //!
+//! **Root names are resolved before they are flattened**: hoisting every top-level `fn` and keying
+//! every later step on a bare name would let `map`'s call of the builtin `head` find a user `fn head`
+//! defined after `map`, or two top-level `fn`s of one name in different runs collide. So the first
+//! step (`rename_root_shadows`) gives each root binder of a name that means two or more things its
+//! own spelling, `head$1`, `head$2`, and points every reference at the binder the reference's scope
+//! gives it; the builtin keeps its name. A program that shadows nothing at the root passes this step
+//! unchanged. This is the shared layer under every front-end, so a front-end's builtins belong in
+//! `prelude::BUILTIN_NAMES`, where this step reads them.
+//!
 //! `Unsupported` (never a silent miscompile): a builtin used as a bare value, a nested/local
 //! function definition, a cyclic higher-order call graph, and (conservatively, to preserve the
 //! lets-around-main emission scoping) a top-level named function whose body references an outer `let`
@@ -57,7 +66,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::tm::lower_rxm::LowerError;
 
-/// Bounds every recursive tree-walk in this module (`analyze`, `free_vars`/`fv_into`,
+/// Bounds every recursive tree-walk in this module (`RootNames::walk`, `analyze`, `free_vars`/`fv_into`,
 /// `Rewriter::rewrite`/`rewrite_apply`/`rewrite_lambda_value`, `collect_calls`, `visit`) so `defunc`
 /// is TOTAL -- `LowerError::TooDeep`, never a native stack overflow -- on any Core, including a deep
 /// FIRST-order Core (that `run_tm_fitted` does not even route here, see `tm.rs::lower_program_mapped`) and a
@@ -66,8 +75,8 @@ use crate::tm::lower_rxm::LowerError;
 /// Rather than thread a live counter through every one of those functions, `defunc` measures the
 /// input's nesting depth ONCE, ITERATIVELY (`too_deep_node`, an explicit worklist -- no native
 /// recursion, mirroring the `Drop` impl in `core.rs` and this module's own `max_id`), before any
-/// recursive pass runs. `analyze`/`free_vars`/`Rewriter::rewrite`/`peel` all recurse only on `core`
-/// itself or its sub-trees, so bounding `core`'s own height bounds them too; `collect_calls`/`visit`
+/// recursive pass runs. `RootNames::walk`/`analyze`/`free_vars`/`Rewriter::rewrite`/`peel` recurse only on
+/// `core`, its sub-trees or a copy of its shape, so bounding `core`'s height bounds them too; `collect_calls`/`visit`
 /// walk the *rewritten* output instead (structurally close to the input, plus a small constant), so
 /// they additionally carry their own depth counter as defense-in-depth (cheap to add).
 ///
@@ -309,6 +318,12 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         return Err(LowerError::TooDeep { node });
     }
 
+    // 0b. Resolve the root's names before anything flattens them: each later step keys on a bare name,
+    // so a name with two meanings at the root gets one spelling per meaning first (see
+    // `rename_root_shadows`). Node ids do not change, so the seed below is the same either way.
+    let renamed = rename_root_shadows(core);
+    let core = renamed.as_ref().unwrap_or(core);
+
     let mut g = SynthGen::seeded(max_id(core).saturating_add(1));
 
     // 1. Peel the outer prelude: leading `let` value-bindings and `LetRec`-with-`Lambda` (`fn`) defs,
@@ -365,7 +380,10 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
     // 2. Guard: the hoisted functions are emitted OUTER of the `let` bindings (which wrap only main),
     // so no function body may reference a `let` name — it would be out of scope. Reject rather than
     // miscompile. (The lambda-in-a-fn-body capture path is unaffected: it captures the fn's *params*,
-    // which are in scope at the creation site, not the outer lets.)
+    // which are in scope at the creation site, not the outer lets.) Step 0b has already given a root
+    // `let` that shares a name with anything else at the root its own spelling, so a body's free name
+    // matches a `let` name only when the body really reads that `let`, not a builtin or an earlier `fn`
+    // of the same name.
     for f in &funcs {
         let mut fv = free_vars(f.body);
         for p in &f.params {
@@ -571,6 +589,9 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         };
         let mut bindings: Vec<(String, Core)> = Vec::with_capacity(names.len());
         for name in &names {
+            // Unreachable from source: two emitted functions of one name would be two root `fn`s of
+            // one name, which step 0b spells apart. Kept for hand-built Core, which can still name a
+            // `fn` like a dispatcher.
             let Some(Emitted { params, body, src, .. }) = by_name.remove(name) else {
                 return Err(LowerError::Unsupported {
                     node: main.id(),
@@ -618,6 +639,190 @@ pub fn defunc(core: &Core) -> Result<Core, LowerError> {
     defunc_mapped(core).map(|(c, _)| c)
 }
 
+// --- resolving the root's names before anything flattens them -----------------------------------
+
+/// What a name means at one point of the program, as the reference's scope gives it. A name in no
+/// scope at all is free: a builtin, if `BUILTIN_NAMES` lists it.
+#[derive(Clone, Copy, Debug)]
+enum Meaning {
+    /// The root binder at this index of the root chain, counted from 0 in chain order.
+    Root(usize),
+    /// A parameter, or a binder below the root. Shadows as usual and is never renamed.
+    Local,
+}
+
+/// The names in scope at one point of a walk, and what each means there.
+type Scope = BTreeMap<String, Meaning>;
+
+/// One resolver serves both of `rename_root_shadows`' walks, so the walk that counts meanings and the
+/// walk that renames cannot disagree about what a name means.
+#[derive(Default)]
+struct RootNames {
+    /// The new spelling of each root binder, by its index in chain order; a missing or `None` entry
+    /// keeps the binder's own name. Empty in the counting walk.
+    spelling: Vec<Option<String>>,
+    /// Each root binder's name, in chain order (its index here is its `Meaning::Root` index).
+    binders: Vec<String>,
+    /// The builtins some reference resolves to: a free name that `BUILTIN_NAMES` lists.
+    builtin_uses: BTreeSet<String>,
+}
+
+impl RootNames {
+    /// The spelling root binder `index` gets in the output.
+    fn spelled(&self, index: usize, name: &str) -> String {
+        self.spelling.get(index).cloned().flatten().unwrap_or_else(|| name.to_string())
+    }
+
+    /// Bind `name` in `scope`: as the next root binder when `at_root`, otherwise as a local.
+    fn bind(&mut self, name: &str, scope: &mut Scope, at_root: bool) -> String {
+        if !at_root {
+            scope.insert(name.to_string(), Meaning::Local);
+            return name.to_string();
+        }
+        let index = self.binders.len();
+        self.binders.push(name.to_string());
+        scope.insert(name.to_string(), Meaning::Root(index));
+        self.spelled(index, name)
+    }
+
+    /// Resolve one reference (a `Var`, or an `Assign` target, which names the same binder a read
+    /// would) and return its spelling in the output.
+    fn reference(&mut self, name: &str, scope: &Scope) -> String {
+        match scope.get(name) {
+            Some(Meaning::Root(index)) => self.spelled(*index, name),
+            Some(Meaning::Local) => name.to_string(),
+            None => {
+                if crate::prelude::BUILTIN_NAMES.contains(&name) {
+                    self.builtin_uses.insert(name.to_string());
+                }
+                name.to_string()
+            }
+        }
+    }
+
+    /// Rebuild `node` with every root binder and every reference to one respelled. `at_root` holds
+    /// along the root chain exactly as `peel` walks it: through each binder's body, never into a
+    /// value, and not past the first node that binds nothing (main). Every other binder, a parameter or a
+    /// `let` or `fn` in a body, is entered as `Local` so that it shadows a root binder of its name; an arm
+    /// for a new kind of binder must enter its names too, or the references under it reach the root
+    /// binder. Recursion is bounded by the up-front `too_deep_node` check (see `MAX_DEFUNC_DEPTH`), like
+    /// `analyze`.
+    fn walk(&mut self, node: &Core, scope: &Scope, at_root: bool) -> Core {
+        match node {
+            Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Bool(id, b) => Core::Bool(*id, *b),
+            Core::Unit(id) => Core::Unit(*id),
+            Core::Var(id, name) => Core::Var(*id, self.reference(name, scope)),
+            Core::Assign(id, name, value) => {
+                let name = self.reference(name, scope);
+                Core::Assign(*id, name, Box::new(self.walk(value, scope, false)))
+            }
+            Core::BinOp(id, op, a, b) => {
+                Core::BinOp(*id, *op, Box::new(self.walk(a, scope, false)), Box::new(self.walk(b, scope, false)))
+            }
+            Core::If(id, c, t, e) => Core::If(
+                *id,
+                Box::new(self.walk(c, scope, false)),
+                Box::new(self.walk(t, scope, false)),
+                Box::new(self.walk(e, scope, false)),
+            ),
+            Core::Seq(id, a, b) => {
+                Core::Seq(*id, Box::new(self.walk(a, scope, false)), Box::new(self.walk(b, scope, false)))
+            }
+            Core::While(id, c, b) => {
+                Core::While(*id, Box::new(self.walk(c, scope, false)), Box::new(self.walk(b, scope, false)))
+            }
+            Core::Apply(id, callee, args) => {
+                let callee = self.walk(callee, scope, false);
+                let args = args.iter().map(|a| self.walk(a, scope, false)).collect();
+                Core::Apply(*id, Box::new(callee), args)
+            }
+            Core::Lambda(id, params, body) => {
+                let mut inner = scope.clone();
+                for p in params {
+                    inner.insert(p.clone(), Meaning::Local);
+                }
+                Core::Lambda(*id, params.clone(), Box::new(self.walk(body, &inner, false)))
+            }
+            // The value is evaluated before the name is bound, so it sees the enclosing scope only.
+            Core::Let { id, name, mutable, value, body } => {
+                let value = self.walk(value, scope, false);
+                let mut inner = scope.clone();
+                let name = self.bind(name, &mut inner, at_root);
+                Core::Let {
+                    id: *id,
+                    name,
+                    mutable: *mutable,
+                    value: Box::new(value),
+                    body: Box::new(self.walk(body, &inner, at_root)),
+                }
+            }
+            // A `fn` sees itself; a group's members see one another. Both are bound before any value.
+            Core::LetRec { id, name, value, body } => {
+                let mut inner = scope.clone();
+                let name = self.bind(name, &mut inner, at_root);
+                let value = self.walk(value, &inner, false);
+                Core::LetRec { id: *id, name, value: Box::new(value), body: Box::new(self.walk(body, &inner, at_root)) }
+            }
+            Core::LetRecGroup(id, bindings, body) => {
+                let mut inner = scope.clone();
+                let names: Vec<String> =
+                    bindings.iter().map(|(name, _)| self.bind(name, &mut inner, at_root)).collect();
+                let bindings = names
+                    .into_iter()
+                    .zip(bindings)
+                    .map(|(name, (_, value))| (name, self.walk(value, &inner, false)))
+                    .collect();
+                Core::LetRecGroup(*id, bindings, Box::new(self.walk(body, &inner, at_root)))
+            }
+        }
+    }
+}
+
+/// Give each root name that means two or more things one spelling per meaning, so the later steps,
+/// which key on bare names, resolve names as the reference's scope does. A name's meanings are its root
+/// binders (the `Let`, `LetRec` and `LetRecGroup` members of `peel`'s chain) plus its builtin when some
+/// reference calls it; its i-th root binder in chain order (source order: `typeck` refuses one name twice
+/// in a run, and `desugar` reorders only within one) becomes `name$i` from 1, references follow, and the
+/// builtin keeps `name`. Parameters, nested binders and node ids never change. `None` when no name has two
+/// meanings, so this step leaves a program that shadows nothing as it was. `name$i` collides with no
+/// source name (no `$`) and no scaffolding name (a leading `$`).
+fn rename_root_shadows(core: &Core) -> Option<Core> {
+    let mut counted = RootNames::default();
+    counted.walk(core, &Scope::new(), true);
+    let RootNames { binders, builtin_uses, .. } = counted;
+
+    // `$`-named binders are desugar's (`$tuple`, `$eq{n}`, `$for{n}`): no builtin has their names and no `fn`
+    // reads one, so a rebinding down the root chain already means what the reference's scope gives it.
+    let mut meanings: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in binders.iter().filter(|name| !name.starts_with('$')) {
+        *meanings.entry(name).or_default() += 1;
+    }
+    for name in &builtin_uses {
+        if let Some(count) = meanings.get_mut(name.as_str()) {
+            *count += 1;
+        }
+    }
+
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    let spelling: Vec<Option<String>> = binders
+        .iter()
+        .map(|name| {
+            if meanings.get(name.as_str()).copied().unwrap_or(0) < 2 {
+                return None;
+            }
+            let nth = seen.entry(name).or_default();
+            *nth += 1;
+            Some(format!("{name}${nth}"))
+        })
+        .collect();
+    if spelling.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut renamer = RootNames { spelling, ..RootNames::default() };
+    Some(renamer.walk(core, &Scope::new(), true))
+}
+
 /// Peel the outermost prelude chain of `let name = value` value-bindings,
 /// `LetRec { name, Lambda(params, body), .. }` (`fn`) definitions and `LetRecGroup` binding groups, in
 /// whatever order they interleave; the first non-such node is the main tail expression. A `LetRec` (or
@@ -626,6 +831,8 @@ pub fn defunc(core: &Core) -> Result<Core, LowerError> {
 /// A group contributes EVERY member as its own `Func` — they are ordinary top-level functions to the
 /// rest of the pass (classified, rewritten and possibly inlined one by one); all that distinguishes
 /// them is the `Origin::Group` that re-assembles the survivors under one binder at the end.
+///
+/// Flattening is sound only after `rename_root_shadows`, so that no root name means two things.
 #[allow(clippy::type_complexity)]
 fn peel(core: &Core) -> Result<(Vec<LetBinding<'_>>, Vec<Func<'_>>, &Core), LowerError> {
     let mut lets = Vec::new();
@@ -758,6 +965,13 @@ struct Rewriter<'a> {
 }
 
 impl Rewriter<'_> {
+    /// Whether `name` is bound where `locals` is the scope. A boxed mutable is bound under its own name
+    /// in its `let`'s body, but a closure that captured it binds only the handle, so inside that
+    /// closure's arm the handle is what shows the name is in scope.
+    fn in_scope(&self, name: &str, locals: &BTreeSet<String>) -> bool {
+        locals.contains(name) || self.box_handle.get(name).is_some_and(|h| locals.contains(h))
+    }
+
     fn rewrite(&mut self, node: &Core, locals: &BTreeSet<String>) -> Result<Core, LowerError> {
         match node {
             Core::Nat(id, n) => Ok(Core::Nat(*id, *n)),
@@ -858,7 +1072,7 @@ impl Rewriter<'_> {
             let n = nil_scaffold(self.g);
             return Ok(cons(self.g, t, n));
         }
-        // `$nil` too: desugar ends every tuple with it, and `$` keeps it from naming any binding.
+        // `$nil` too: desugar ends every list, string and tuple literal with it; `$` keeps it from naming a binding.
         if name == "nil" || name == "$nil" {
             return Ok(Core::Var(id, name.to_string())); // the empty list
         }
@@ -884,8 +1098,9 @@ impl Rewriter<'_> {
         body: &Core,
         locals: &BTreeSet<String>,
     ) -> Result<Core, LowerError> {
-        // Captures = free variables of the lambda that resolve to an in-scope local (a prelude `let`
-        // or an enclosing parameter). Free names that are functions/builtins/`nil` are NOT captured —
+        // Captures = free variables of the lambda that resolve to an in-scope local (a prelude `let`,
+        // an enclosing parameter, or a box an enclosing closure captured, see `in_scope`). Free names
+        // that are functions/builtins/`nil` are NOT captured —
         // the recursive body rewrite turns them into nested closures or calls. Sorted (BTreeSet) so the
         // creation-site env order and the dispatcher-arm unpack order agree.
         let mut fv = free_vars(body);
@@ -897,7 +1112,7 @@ impl Rewriter<'_> {
         // of the underlying cell. An immutable capture stays by-value. The mapping preserves order, so the
         // creation-site env and the arm-unpack still pair up 1:1; and since a box handle is immutable, no
         // closure captures a mutable.
-        let raw_captures = fv.iter().filter(|v| locals.contains(*v));
+        let raw_captures = fv.iter().filter(|v| self.in_scope(v, locals));
         let mut captures: Vec<String> = Vec::new();
         for c in raw_captures {
             if let Some(h) = self.box_handle.get(c) {
@@ -966,7 +1181,9 @@ impl Rewriter<'_> {
         locals: &BTreeSet<String>,
     ) -> Result<Core, LowerError> {
         if let Core::Var(_, name) = callee {
-            let is_local = locals.contains(name);
+            // `in_scope`, not `locals` alone: inside a closure's arm a captured box is bound under its
+            // handle, and a builtin of the mutable's name must not take the call there.
+            let is_local = self.in_scope(name, locals);
             let is_value_fn = self.tags.contains_key(name.as_str());
             let is_static = self.kept.contains(name) || is_builtin_fn(name);
             if !is_local && is_static {
@@ -1933,29 +2150,85 @@ mod tests {
         }
     }
 
-    /// A boxed mutable whose NAME is ALSO a top-level `fn`/`LetRec` (FUNCTION) name cannot be boxed
-    /// safely: the same contract hole as the param case, one rung up. The by-name box interception in
-    /// `rewrite_value_name` fires on ANY value-use of that name — INCLUDING the FUNCTION's value-use —
-    /// rewriting it to `$box_get($boxh…)`, which is malformed Core `defunc` would otherwise return as
-    /// `Ok`, making `run_tm_fitted` diverge (HitCap) from the reference. `param_names` only collects `Lambda`
-    /// params, NOT function binder names, so the clash set also unions in `func_names`. Must degrade to
-    /// `Unsupported`, never `Ok` with a free/misbound `$boxh`.
+    /// A boxed `let mut n` beside a root `fn n` of the same name runs, because the two are different
+    /// root binders of one name and `rename_root_shadows` spells them `n$1` and `n$2` before the box
+    /// rewrite, which intercepts by name, can confuse the function's value-use with a read of the box.
+    /// The boxed-name guard still refuses a boxed mutable that shares its name with a parameter, or
+    /// with a root `fn` while the mutable itself is below the root (see the next test).
     #[test]
-    fn boxed_mutable_reused_as_a_function_name_is_unsupported() {
-        use crate::tm::lower_rxm::LowerError;
+    fn a_boxed_mutable_and_a_root_fn_of_its_name_run_apart() {
         // Well-typed, 0 diagnostics: the outer boxed `let mut n` (captured by `g`) shares its name with
         // the top-level `fn n`. Reference = ap(n) + g(5) = n(0) + (5 + 0) = 1 + 5 = 6.
         let src = "let mut n = 0; let g = |x| x + n; fn n(z) { z + 1 } fn ap(h) { h(0) } ap(n) + g(5)";
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "{src}: {ds:?}");
         let core = desugar(&prog.unwrap());
-        // Sanity: a meaningful program the reference evaluates to 6.
-        assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Nat(6), "{src}");
-        // MUST be Unsupported — not `Ok` (with a misbound `$boxh0` for the fn value-use), which would be
-        // a silent miscompile (`run_tm_fitted` then diverges to HitCap while the reference is 6).
+        let expected = crate::interp::eval(&core).unwrap();
+        assert_eq!(expected, crate::value::Value::Nat(6), "{src}");
+        let out = defunc(&core).unwrap_or_else(|e| panic!("a boxed mutable and a root fn of its name must run: {e:?}"));
+        let prog = crate::tm::lower_rxm(&out).expect("and then lower");
+        match crate::tm::run_rxm(&prog, crate::tm::DEFAULT_CAPS) {
+            crate::tm::RxmRun::Ran(o) => assert_eq!(crate::tm::decode_rxm_reason(&o, &expected).ok(), Some(expected)),
+            other => panic!("did not run: {other:?}"),
+        }
+    }
+
+    /// A boxed mutable below the root keeps its name, so one that shares it with a root `fn` is still
+    /// the function-name clash the boxed-name guard refuses: the box rewrite intercepts by name and would
+    /// read the function's value-use as a read of the box. Reference = n(0) + g(1) = 1 + (1 + 2) = 4.
+    #[test]
+    fn a_boxed_mutable_below_the_root_named_like_a_root_fn_is_unsupported() {
+        use crate::tm::lower_rxm::LowerError;
+        let src = "fn n(z) { z + 1 } fn f(y) { let mut n = y; let g = |x| x + n; g(1) } fn ap(h) { h(0) } ap(n) + f(2)";
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "{src}: {ds:?}");
+        let core = desugar(&prog.unwrap());
+        assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::Nat(4), "{src}");
         assert!(
             matches!(defunc(&core), Err(LowerError::Unsupported { .. })),
-            "a boxed mutable reused as a function name must be Unsupported (not Ok with a misbound $boxh): {src}"
+            "a boxed mutable named like a root fn must be Unsupported, not Ok with a misbound box: {src}"
+        );
+    }
+
+    /// A closure calling a boxed mutable named like a builtin function calls the function the mutable holds,
+    /// at the root, below it and from a closure made inside another: inside a closure's arm the box is bound
+    /// under its handle, and a call of the mutable's name there must read the box rather than take the name
+    /// for the builtin's. The reference answers 2, 2, 2, 2, 2 and 4.
+    #[test]
+    fn a_closure_calling_a_boxed_mutable_named_like_a_builtin_calls_the_mutable() {
+        for src in [
+            "fn ap(f, x) { f(x) } let mut head = |x| x + 1; let g = |y| head(y); ap(g, 1)",
+            "fn ap(f, x) { f(x) } let mut tail = |x| x + 1; let g = |y| tail(y); ap(g, 1)",
+            "fn ap(f, x) { f(x) } let mut cons = |a, b| a + b; let g = |y| cons(y, 1); ap(g, 1)",
+            "fn ap(f, x) { f(x) } let mut is_empty = |x| x + 1; let g = |y| is_empty(y); ap(g, 1)",
+            "fn ap(f, x) { f(x) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } k(1)",
+            "fn ap(f, x) { f(x) } let mut head = |z| z + 1; let mk = |x| |y| head(y) + x; ap(mk(1), 2)",
+        ] {
+            defunc_preserves_and_lowers(src);
+        }
+    }
+
+    /// Outside a boxed mutable's scope its name is still the builtin's: in another `fn`, and before the
+    /// mutable's `let` in its own. A box looked up by name alone would turn these calls into reads of a box
+    /// the call cannot see. The reference answers 8, 3 and 3.
+    #[test]
+    fn a_builtin_called_outside_a_boxed_mutables_scope_stays_the_builtin() {
+        for src in [
+            "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = 5; let g = |x| x + head; head = 6; ap(g, z) } m([1]) + k(1)",
+            "fn ap(f, x) { f(x) } fn m(xs) { head(xs) } fn k(z) { let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) } m([1]) + k(1)",
+            "fn ap(f, x) { f(x) } fn k(z) { let r = head([z]); let mut head = |x| x + z; let g = |y| head(y); ap(g, 1) + r } k(1)",
+        ] {
+            defunc_preserves_and_lowers(src);
+        }
+    }
+
+    /// A closure made inside a closure reads the box the outer one captured: the outer arm binds the box under
+    /// its handle, not the mutable's name, and the inner closure must capture it from there. The reference
+    /// answers 8.
+    #[test]
+    fn a_closure_inside_a_closure_reads_the_box_the_outer_one_captured() {
+        defunc_preserves_and_lowers(
+            "fn ap(f, x) { f(x) } let mut n = 1; let mk = |x| |y| x + y + n; n = 5; ap(mk(1), 2)",
         );
     }
 
@@ -2364,5 +2637,88 @@ mod tests {
                 push_children(node, &mut stack);
             }
         }
+    }
+
+    // --- `rename_root_shadows` ---------------------------------------------------------------------
+
+    /// `rename_root_shadows` on `src`'s Core.
+    fn root_renamed(src: &str) -> Option<Core> {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "{src}: {ds:?}");
+        rename_root_shadows(&desugar(&prog.unwrap()))
+    }
+
+    /// The root chain's binder names, in chain order.
+    fn root_binder_names(core: &Core) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut cur = core;
+        loop {
+            match cur {
+                Core::Let { name, body, .. } | Core::LetRec { name, body, .. } => {
+                    names.push(name.clone());
+                    cur = body;
+                }
+                Core::LetRecGroup(_, bindings, body) => {
+                    names.extend(bindings.iter().map(|(name, _)| name.clone()));
+                    cur = body;
+                }
+                _ => return names,
+            }
+        }
+    }
+
+    /// The `Lambda` body of the `fn` named `name`.
+    fn root_fn_body<'a>(core: &'a Core, name: &str) -> &'a Core {
+        let is_it = |c: &Core| matches!(c, Core::LetRec { name: n, .. } if n == name);
+        let Some(Core::LetRec { value, .. }) = find_first(core, &is_it) else { panic!("no `fn {name}` in {core:?}") };
+        let Core::Lambda(_, _, body) = value.as_ref() else { panic!("`fn {name}` is not a lambda") };
+        body
+    }
+
+    /// A program in which no name means two things at the root comes back `None`, so this step hands
+    /// `defunc` its input as it was. A root `fn` named like a builtin counts as one meaning when nothing
+    /// calls the builtin, and a list literal, which desugars to `$cons` and `$nil`, is no use of `cons` or
+    /// `nil`. The programs are those of `a_user_fn_named_like_a_builtin_does_not_capture_scaffolding`
+    /// and `map_over_a_list_defuncs_and_agrees`, and two root tuple patterns, which bind `$tuple` once per
+    /// pattern and once per part after the first.
+    #[test]
+    fn a_root_that_shadows_nothing_is_left_alone() {
+        for src in [
+            "fn head(x) { x + 1 } fn ap(g, x) { g(x) } fn add1(y) { y + 1 } head(1) + ap(add1, 2)",
+            "fn head(x) { x + 1 } fn ap(g, x) { g(x) } head(1) + ap(head, 2)",
+            "fn cons(a, b) { a + b } fn ap2(g, a, b) { g(a, b) } cons(1, 2) + ap2(cons, 3, 4)",
+            "let n = 7; fn tail(x) { x + 1 } fn ap(g, y) { g(y) } tail(3) + ap(tail, 2) + ap(|y| y + n, 5)",
+            "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }\n\
+             fn add1(x) { x + 1 }\n\
+             [3, 1, 2].map(add1)",
+            "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
+        ] {
+            assert!(root_renamed(src).is_none(), "nothing at the root of this program means two things: {src}");
+        }
+    }
+
+    /// Two root `fn`s of one name, in different runs, are numbered from 1 in source order, and each call
+    /// follows the binder the reference's scope gives it: `twice` calls the first `ap`, main the second.
+    #[test]
+    fn two_root_fns_of_one_name_are_numbered_from_one() {
+        let src = "fn ap(f, x) { f(x) } fn twice(f, x) { ap(f, ap(f, x)) } let k = 0; \
+                   fn ap(f, x) { f(x) * 10 } fn inc(x) { x + 1 } twice(inc, 1) + ap(inc, 1)";
+        let out = root_renamed(src).expect("`ap` has two meanings");
+        assert_eq!(root_binder_names(&out), ["ap$1", "twice", "k", "ap$2", "inc"]);
+        assert_eq!(count_calls_to(root_fn_body(&out, "twice"), "ap$1"), 2, "`twice` calls the first `ap`");
+        assert_eq!(count_calls_to(&out, "ap$2"), 1, "main calls the second `ap`");
+        assert_eq!(count_calls_to(&out, "ap"), 0, "no call is left on the bare name");
+    }
+
+    /// A root `fn` named like a builtin that an earlier `fn` calls: the user's `head` becomes `head$1`,
+    /// and `map`'s body still calls the builtin `head`.
+    #[test]
+    fn a_root_fn_named_like_a_called_builtin_is_respelled_and_the_builtin_kept() {
+        let src = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
+                   let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10)";
+        let out = root_renamed(src).expect("`head` has two meanings");
+        assert_eq!(root_binder_names(&out), ["map", "k", "head$1"]);
+        assert_eq!(count_calls_to(root_fn_body(&out, "map"), "head"), 1, "`map` still calls the builtin");
+        assert_eq!(count_calls_to(&out, "head$1"), 0, "nothing in this program calls the user's `head`");
     }
 }

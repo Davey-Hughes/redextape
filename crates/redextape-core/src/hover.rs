@@ -166,8 +166,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
 /// The signature and description of a builtin, or `None` for a name that is not one.
 ///
 /// **THE LOOKUP IS `type_env`, NOT `BUILTIN_NAMES`.** One lookup answers both "is this a builtin" and
-/// "what is its type", and `prelude.rs`'s own comment rests a paragraph on nothing reading
-/// `BUILTIN_NAMES`. Keeping that true costs nothing here.
+/// "what is its type", and `prelude`'s own test holds `BUILTIN_NAMES` to exactly `type_env`'s names, so
+/// the two cannot disagree on which names are builtins.
 fn builtin(name: &str) -> Option<(String, &'static str)> {
     let scheme = crate::prelude::type_env().into_iter().find(|(n, _)| n == name).map(|(_, s)| s)?;
     // Authored, because a type cannot say any of it. The `fault` halves are `interp`'s behaviour,

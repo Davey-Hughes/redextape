@@ -3,9 +3,9 @@
 //! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
 //! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
-//! A tuple is the cons list of its parts, built from the `$`-prefixed aliases `$cons`, `$head`,
-//! `$tail` and `$nil` rather than the bare builtin names: `$` is unforgeable in source, so a user
-//! `fn head` cannot capture a projection the way it would capture a call to `head`.
+//! A list, string or tuple literal is a cons list built from the `$`-prefixed aliases `$cons` and `$nil`, and a
+//! projection reads one with `$head` and `$tail`, rather than the bare builtin names: `$` is unforgeable in source, so
+//! a user `let nil` or `fn cons` cannot capture a literal, nor a user `fn head` a projection.
 
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
@@ -28,11 +28,11 @@ use std::ops::Range;
 ///
 /// MECHANICALLY, the answer is usually the nearest enclosing expression: the construct that caused a
 /// synthesized node is, in the ordinary case, whatever surrounds it. But "nearest enclosing" is a means
-/// to the purpose above, not the purpose itself, and the two diverge for a list literal's `cons` cells:
+/// to the purpose above, not the purpose itself, and the two diverge for a list literal's `$cons` cells:
 /// mechanically each cell is a CHILD of the literal, so "nearest enclosing" would point every cell at
 /// the whole literal. The honest answer to "what produced this cell" is not the literal as a whole,
-/// though — it is the one element the cell exists for. So the i-th `cons` cell takes the i-th element's
-/// own span; `nil` keeps the literal's span, since it marks the literal's END rather than any element.
+/// though — it is the one element the cell exists for. So the i-th `$cons` cell takes the i-th element's
+/// own span; `$nil` keeps the literal's span, since it marks the literal's END rather than any element.
 /// See `Expr::List`'s arm in `lower_expr_at`.
 #[must_use]
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
@@ -78,7 +78,7 @@ fn bool_at(g: &mut NodeGen, value: bool, at: Span, spans: &mut Vec<(NodeId, Span
     Core::Bool(id, value)
 }
 
-/// A `Var` with no source text of its own — `nil`/`cons` synthesized for a list literal, or a method
+/// A `Var` with no source text of its own — `$nil`/`$cons` synthesized for a literal, or a method
 /// call's UFCS callee — so the caller passes the span of the construct that caused it (`at`).
 fn var_at(g: &mut NodeGen, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let id = g.fresh();
@@ -87,14 +87,14 @@ fn var_at(g: &mut NodeGen, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>
 }
 
 /// A string literal: the cons chain a list literal of its characters builds, each character a node of
-/// its own at the span that spells it, as a list's elements are. `nil` takes the whole literal's `at`.
+/// its own at the span that spells it, as a list's elements are. `$nil` takes the whole literal's `at`.
 fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
-    let mut acc = var_at(g, "nil", at, spans);
+    let mut acc = var_at(g, "$nil", at, spans);
     for (c, char_span) in chars.iter().rev() {
         let id = g.fresh();
         spans.push((id, *char_span));
         let elem = Core::Nat(id, u64::from(*c));
-        let cons = var_at(g, "cons", *char_span, spans);
+        let cons = var_at(g, "$cons", *char_span, spans);
         let id = g.fresh();
         spans.push((id, *char_span));
         acc = Core::Apply(id, Box::new(cons), vec![elem, acc]);
@@ -102,8 +102,8 @@ fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(No
     acc
 }
 
-/// A tuple literal, built as a list literal is but through the aliases: cell `i` takes part `i`'s
-/// span, and `$nil` the tuple's `at`.
+/// A tuple literal, built as a list literal is: cell `i` takes part `i`'s span, and `$nil` the tuple's
+/// `at`.
 fn tuple_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut acc = var_at(g, "$nil", at, spans);
     for item in items.iter().rev() {
@@ -526,9 +526,9 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a st
 /// the program is long (`ast.rs`'s hand-written iterative `Drop` exists for the same reason), and a
 /// recursive walk here would abort the process with an uncatchable stack overflow.
 ///
-/// A list literal's synthetic `cons`/`nil` are deliberately NOT references: `typeck` types a list
-/// literal structurally without consulting either name, so counting them would make this analysis
-/// disagree with the scope the typechecker checked against. Nor are a tuple's `$` aliases.
+/// A literal's synthetic `$cons`/`$nil` are deliberately NOT references: `typeck` types a literal
+/// structurally without consulting either name, so counting them would make this analysis disagree
+/// with the scope the typechecker checked against.
 #[allow(clippy::too_many_lines)]
 // One arm per `Expr` and `Stmt` variant over one worklist, so the length tracks the surface syntax;
 // split, the scope rules would no longer read side by side.
@@ -798,19 +798,18 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             Core::Var(id, name.clone())
         }
         Expr::List { items, span } => {
-            // Build cons(i0, cons(i1, ... nil)) from the right. `nil` is synthesized with no source
-            // text of its own to point at — it marks the literal's END, not any element — so it
-            // inherits the whole list literal's span. Each `cons` cell is different: it exists BECAUSE
-            // its own element is in the list, so `desugar_mapped`'s doc names this the case where
-            // "what produced this node" and "nearest enclosing expression" diverge, and the i-th
-            // cell's callee `Var` AND its `Apply` take `item.span()` — that element's own span — rather
-            // than `*span`. `item.span()` is read before `item` is consumed by `lower_expr_at`, so
-            // taking it first costs nothing extra.
-            let mut acc = var_at(g, "nil", *span, spans);
+            // Build $cons(i0, $cons(i1, ... $nil)) from the right, through the aliases so that a program's own `cons`
+            // or `nil` cannot capture the literal. `$nil` has no source text of its own to point at — it marks the
+            // literal's END, not any element — so it inherits the whole literal's span. Each `$cons` cell exists
+            // BECAUSE its own element is in the list, so `desugar_mapped`'s doc names this the case where "what
+            // produced this node" and "nearest enclosing expression" diverge, and the i-th cell's callee `Var` AND its
+            // `Apply` take `item.span()` — that element's own span — rather than `*span`. `item.span()` is read before
+            // `item` is consumed by `lower_expr_at`, so taking it first costs nothing extra.
+            let mut acc = var_at(g, "$nil", *span, spans);
             for item in items.iter().rev() {
                 let elem_span = item.span();
                 let elem = lower_expr_at(g, item, spans);
-                let cons = var_at(g, "cons", elem_span, spans);
+                let cons = var_at(g, "$cons", elem_span, spans);
                 let id = g.fresh();
                 spans.push((id, elem_span));
                 acc = Core::Apply(id, Box::new(cons), vec![elem, acc]);
@@ -1329,16 +1328,22 @@ mod tests {
         assert_eq!(applies_of_map, 2);
     }
 
+    /// A list or string literal is `$cons` cells ending in `$nil`, so a program's own `cons` or `nil` cannot
+    /// capture it: no bare `cons` or `nil` is left.
     #[test]
-    fn list_literal_desugars_to_cons_nil() {
-        let c = core_of("[1, 2]");
-        // Expect cons(1, cons(2, nil)): two `cons` applications and one `nil` var.
-        let conses = count(
-            &c,
-            &|n| matches!(n, Core::Apply(_, callee, _) if matches!(callee.as_ref(), Core::Var(_, name) if name == "cons")),
-        );
-        let nils = count(&c, &|n| matches!(n, Core::Var(_, name) if name == "nil"));
-        assert_eq!((conses, nils), (2, 1));
+    fn list_and_string_literals_desugar_to_dollar_cons_and_nil() {
+        for (src, cells) in [("[1, 2]", 2), ("\"ab\"", 2), ("let nil = 3; fn cons(a, b) { b } [[1], []]", 2)] {
+            let c = core_of(src);
+            let calls_to = |want: &str| {
+                count(&c, &|n| matches!(n, Core::Apply(_, f, _) if matches!(f.as_ref(), Core::Var(_, v) if v == want)))
+            };
+            let vars = |want: &str| count(&c, &|n| matches!(n, Core::Var(_, v) if v == want));
+            let ends = if src.contains("[]") { 3 } else { 1 };
+            let nested = if src.contains("[[1]") { 1 } else { 0 };
+            assert_eq!(calls_to("$cons"), cells + nested, "{src}");
+            assert_eq!(vars("$nil"), ends, "{src}");
+            assert_eq!((calls_to("cons"), vars("nil")), (0, 0), "a bare `cons` or `nil` is left in {src}");
+        }
     }
 
     #[test]
@@ -1813,8 +1818,8 @@ mod tests {
         let call =
             count(body, &|n| matches!(n, Core::Apply(_, f, _) if matches!(f.as_ref(), Core::Var(_, v) if v == "$eq0")));
         assert_eq!(call, 1, "the comparison must call the helper: {body:?}");
-        // The literals keep their bare `cons` and `nil`.
-        assert_eq!(count(body, &|n| matches!(n, Core::Var(_, v) if v == "cons")), 4);
+        // The literals build from `$cons`, as every literal does.
+        assert_eq!(count(body, &|n| matches!(n, Core::Var(_, v) if v == "$cons")), 4);
     }
 
     /// A tuple of `n` parts steps `$tail` once per part after the first, on each side: `2(n - 1)` calls in
