@@ -1543,6 +1543,22 @@ state q1: accept
         assert_eq!(roots[0]["selectionRange"]["start"]["line"], 0);
     }
 
+    /// The binder walks into `return`'s value: `x` there goes to its `let`.
+    #[test]
+    fn definition_reaches_a_name_in_a_returns_value() {
+        let mut server = Server::new();
+        let src = "fn f(a) {\n    let x = a + 1;\n    return x;\n}\nf(1)\n";
+        did_open(&mut server, "file:///r.rxt", "redextape", src);
+        let out = server.handle(request(
+            2,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///r.rxt"}, "position": {"line": 2, "character": 11}}),
+        ));
+        let v = success_value(&out);
+        assert_eq!(v["range"]["start"], json!({"line": 1, "character": 8}), "the `let x`");
+        assert_eq!(v["range"]["end"], json!({"line": 1, "character": 9}));
+    }
+
     /// Shadowing, so a wrong answer is available: `x` is bound twice. `let x = x + 1;`'s
     /// right-hand `x` (line 1, character 8) is bound by the FIRST `let`, and line 2's bare `x`
     /// (character 0) is bound by the SECOND — the same fixture `nav_rxt`'s own doc names, one

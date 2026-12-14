@@ -7,7 +7,7 @@ use crate::language::Language;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
 use crate::ty::{Scheme, Ty};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[must_use]
 pub fn typecheck(program: &Program) -> Vec<Diagnostic> {
@@ -52,14 +52,37 @@ struct Inferred {
 }
 
 fn infer_program(program: &Program) -> Inferred {
-    let (inferred, mut shared) = infer_once(program, HashSet::new());
+    let (ty, mut inf) = infer_with_replay(|shared| {
+        let mut inf = Infer::new(program.language, shared);
+        let mut env = TyEnv::new();
+        for (name, scheme) in type_env() {
+            env.insert(name, scheme, false);
+        }
+        let ty = inf.infer_block(&env, &program.block);
+        (ty, inf)
+    });
+    // Exit placement diagnostics come first, but do not decide which inference pass to keep.
+    let mut diags = crate::exits::check(&program.block);
+    diags.append(&mut inf.diags);
+    inf.diags = diags;
+    inf.finish(&ty)
+}
+
+fn infer_with_replay<'a>(run: impl Fn(HashSet<Span>) -> (Ty, Infer<'a>)) -> (Ty, Infer<'a>) {
+    let checked = |shared| {
+        let (ty, mut inf) = run(shared);
+        let shared = inf.shared_projection_sources();
+        inf.settle_constraints();
+        (ty, inf, shared)
+    };
+    let (ty, inferred, mut shared) = checked(HashSet::new());
     while !shared.is_empty() {
         // Early generalization can hide constraints that source-order inference shares. Keep
         // the implicated ordinary signatures shared on a fresh pass, and use that pass only
         // if all of its constraints agree. Independent generic schemes retain their meaning.
-        let (retry, more) = infer_once(program, shared.clone());
+        let (retry_ty, retry, more) = checked(shared.clone());
         if retry.diags.is_empty() {
-            return retry;
+            return (retry_ty, retry);
         }
         // Resolving one projection can expose the shape needed by another. Each retry must
         // discover a new ordinary component; a fixed set cannot change on another pass.
@@ -69,20 +92,7 @@ fn infer_program(program: &Program) -> Inferred {
             break;
         }
     }
-    inferred
-}
-
-fn infer_once(program: &Program, shared: HashSet<Span>) -> (Inferred, HashSet<Span>) {
-    let mut inf = Infer::new(program.language, shared);
-    let mut env = TyEnv::new();
-    for (name, scheme) in type_env() {
-        env.insert(name, scheme, false);
-    }
-    let ty = inf.infer_block(&env, &program.block);
-    let shared = inf.shared_projection_sources();
-    inf.settle_eq_sites();
-    let ty = inf.resolve(&ty);
-    (Inferred { diags: inf.diags, ty, eq_types: inf.eq_types }, shared)
+    (ty, inferred)
 }
 
 fn contains_tuple(ty: &Ty) -> bool {
@@ -133,6 +143,8 @@ struct Binding {
     name: String,
     scheme: Scheme,
     mutable: bool,
+    /// A diagnostic-only suffix can capture this binding before its siblings finish inference.
+    fn_id: Option<u32>,
 }
 
 /// What `infer_fn_run`'s first pass builds for one `fn` of a run: its parameter, result and whole
@@ -142,6 +154,7 @@ struct Sig {
     ret: Ty,
     fun: Ty,
     declared: Vec<(Span, String, u32)>,
+    id: u32,
 }
 
 struct RecursiveParam {
@@ -171,7 +184,7 @@ impl TyEnv {
     }
 
     fn insert(&mut self, name: String, scheme: Scheme, mutable: bool) {
-        self.stack.push(Binding { name, scheme, mutable });
+        self.stack.push(Binding { name, scheme, mutable, fn_id: None });
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
@@ -195,7 +208,21 @@ impl TyEnv {
 /// abort). Set at roughly half the depth that overflows an 8 MiB debug main thread.
 const MAX_TYPE_DEPTH: u32 = 1500;
 
-struct Infer {
+#[derive(Clone, Copy)]
+enum ReturnSite {
+    None,
+    Single(Span),
+    Ambiguous,
+}
+
+struct DeadCode<'a> {
+    env: TyEnv,
+    stmts: &'a [Stmt],
+    tail: Option<&'a Expr>,
+    depth: u32,
+}
+
+struct Infer<'a> {
     subst: HashMap<u32, Ty>,
     next: u32,
     diags: Vec<Diagnostic>,
@@ -219,9 +246,20 @@ struct Infer {
     /// The rigid variables of the `fn` runs being checked, outermost first. `generalize` quantifies
     /// none of them: inside its `fn`, `T` is one type, not any type.
     live_rigid: Vec<u32>,
+    /// Results of active function bodies, innermost last, with enough provenance to place a mismatch.
+    returns: Vec<(Ty, ReturnSite)>,
+    /// Open `if` tails waiting for the type at this substitution root to become known.
+    unit_tails: HashMap<u32, Vec<Span>>,
+    /// Tails resolved to a value since the last diagnostic check.
+    value_tails: Vec<Span>,
+    /// Code already cut off within the current function, where returns cannot set its result type.
+    dead: bool,
+    dead_code: Vec<DeadCode<'a>>,
+    /// Only unfinished signatures captured by a discarded region need to be saved.
+    dead_signatures: HashMap<u32, Option<Scheme>>,
 }
 
-impl Infer {
+impl<'a> Infer<'a> {
     fn new(language: Language, shared_functions: HashSet<Span>) -> Self {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
         Infer {
@@ -240,6 +278,65 @@ impl Infer {
             rigid: HashMap::new(),
             recursive_params: HashMap::new(),
             live_rigid: Vec::new(),
+            returns: Vec::new(),
+            unit_tails: HashMap::new(),
+            value_tails: Vec::new(),
+            dead: false,
+            dead_code: Vec::new(),
+            dead_signatures: HashMap::new(),
+        }
+    }
+
+    fn settle_constraints(&mut self) {
+        self.settle_eq_sites();
+        self.report_value_tails();
+        for v in std::mem::take(&mut self.unit_tails).into_keys() {
+            self.bind(v, Ty::Unit);
+        }
+    }
+
+    fn finish(mut self, ty: &Ty) -> Inferred {
+        let ty = self.resolve(ty);
+        let mut pending = Vec::new();
+        self.prepare_dead_code(&mut pending);
+        while let Some((code, rigid, next)) = pending.pop() {
+            // Check against the completed live environment, but keep each discarded region's
+            // substitutions and deferred constraints local to it.
+            let (_, mut check) = infer_with_replay(|shared| {
+                let mut check = Self::new(self.language, shared);
+                check.next = next;
+                check.depth = code.depth;
+                check.dead = true;
+                check.live_rigid.extend(rigid.keys().copied());
+                check.rigid.clone_from(&rigid);
+                let ty = check.infer_items(&mut clone_env(&code.env), code.stmts, code.tail);
+                (ty, check)
+            });
+            check.prepare_dead_code(&mut pending);
+            self.diags.extend(check.diags);
+            self.eq_types.extend(check.eq_types);
+        }
+        Inferred { diags: self.diags, ty, eq_types: self.eq_types }
+    }
+
+    fn prepare_dead_code(&mut self, pending: &mut Vec<(DeadCode<'a>, HashMap<u32, String>, u32)>) {
+        for mut code in std::mem::take(&mut self.dead_code).into_iter().rev() {
+            let mut vars = Vec::new();
+            for binding in &mut code.env.stack {
+                if let Some(id) = binding.fn_id.take()
+                    && let Some(Some(scheme)) = self.dead_signatures.get(&id)
+                {
+                    binding.scheme = scheme.clone();
+                }
+                binding.scheme.ty = self.resolve(&binding.scheme.ty);
+                self.free_vars(&binding.scheme.ty, &mut vars);
+            }
+            for (_, ty) in &mut code.env.types {
+                *ty = self.resolve(ty);
+                self.free_vars(ty, &mut vars);
+            }
+            let rigid = vars.into_iter().filter_map(|v| self.rigid.get(&v).map(|name| (v, name.clone()))).collect();
+            pending.push((code, rigid, self.next));
         }
     }
 
@@ -290,6 +387,21 @@ impl Infer {
     }
 
     fn bind(&mut self, v: u32, ty: Ty) {
+        if let Some(mut tails) = self.unit_tails.remove(&v) {
+            match &ty {
+                Ty::Unit => {}
+                Ty::Var(w) if !self.is_rigid(*w) => {
+                    // Keep constraints on the representative so generalization can check them
+                    // without revisiting unrelated tails. Move the smaller list when roots merge.
+                    let root_tails = self.unit_tails.entry(*w).or_default();
+                    if tails.len() > root_tails.len() {
+                        std::mem::swap(&mut tails, root_tails);
+                    }
+                    root_tails.append(&mut tails);
+                }
+                _ => self.value_tails.append(&mut tails),
+            }
+        }
         if self.projections.iter().any(|scope| scope.ordinary_origins.contains_key(&v)) {
             // A part's shape can depend on an instance that was first used as a whole.
             let mut vars = Vec::new();
@@ -443,6 +555,7 @@ impl Infer {
     /// generalization it defaults to `Nat` unless an outer binding still holds it.
     fn generalize(&mut self, bindings: &[Binding], ty: &Ty, eq_default: EqDefault) -> Scheme {
         self.settle_projections();
+        self.report_value_tails();
         let mut env_free = self.env_free_vars(bindings);
         for signature in self.projections.iter().flat_map(|scope| &scope.shared_signatures) {
             self.free_vars(signature, &mut env_free);
@@ -468,7 +581,7 @@ impl Infer {
                 if matches!(eq_default, EqDefault::Nat) {
                     self.bind(v, Ty::Nat);
                 }
-            } else {
+            } else if !self.unit_tails.contains_key(&v) {
                 vars.push(v);
             }
         }
@@ -552,7 +665,7 @@ impl Infer {
     ///
     /// Wraps `infer_block_inner` with the depth guard so every nesting level (mutually recursive
     /// with `infer_expr`) is counted and every return path decrements `self.depth`.
-    fn infer_block(&mut self, env: &TyEnv, block: &Block) -> Ty {
+    fn infer_block(&mut self, env: &TyEnv, block: &'a Block) -> Ty {
         self.depth += 1;
         if self.depth > MAX_TYPE_DEPTH {
             // Only the first level over the limit reports, to avoid a flood of duplicate diagnostics.
@@ -567,31 +680,45 @@ impl Infer {
         ty
     }
 
-    fn infer_block_inner(&mut self, env: &TyEnv, block: &Block) -> Ty {
+    fn infer_block_inner(&mut self, env: &TyEnv, block: &'a Block) -> Ty {
         let mut env = clone_env(env);
-        let mark = env.mark();
+        let tail = block.tail.as_deref();
+        if let Some(cut) = crate::exits::first_always_exiting(&block.stmts) {
+            let (live, dead) = block.stmts.split_at(cut + 1);
+            self.infer_items(&mut env, live, None);
+            if !dead.is_empty() || tail.is_some() {
+                let refs = crate::desugar::discarded_scope_refs(dead, tail);
+                env.stack = visible_captures(env.stack, refs.values, |binding| &binding.name);
+                env.types = visible_captures(env.types, refs.types, |(name, _)| name);
+                for id in env.stack.iter().filter_map(|binding| binding.fn_id) {
+                    self.dead_signatures.entry(id).or_insert(None);
+                }
+                self.dead_code.push(DeadCode { env, stmts: dead, tail, depth: self.depth });
+            }
+            self.fresh()
+        } else {
+            self.infer_items(&mut env, &block.stmts, tail)
+        }
+    }
+
+    fn infer_items(&mut self, env: &mut TyEnv, stmts: &'a [Stmt], tail: Option<&'a Expr>) -> Ty {
         let mut i = 0;
-        while i < block.stmts.len() {
-            if matches!(&block.stmts[i], Stmt::Fn { .. }) {
+        while let Some(stmt) = stmts.get(i) {
+            if matches!(stmt, Stmt::Fn { .. }) {
                 // The maximal run of consecutive `Stmt::Fn`: pre-bind every name in the run
                 // monomorphically before checking any body, so a `fn` may forward-reference (or
                 // mutually recurse with) any other `fn` in the same run. A non-`fn` statement — a
                 // `let`, an `Assign`, a `while`, a bare `Expr` — ends the run; a `fn` after that
                 // point starts a fresh one and cannot see the earlier run's names.
-                let run = fn_run_at(&block.stmts, i);
+                let run = fn_run_at(stmts, i);
                 i = run.end;
-                self.infer_fn_run(&mut env, &block.stmts[run]);
+                self.infer_fn_run(env, &stmts[run]);
             } else {
-                self.infer_stmt(&mut env, &block.stmts[i]);
+                self.infer_stmt(env, stmt);
                 i += 1;
             }
         }
-        let ty = match &block.tail {
-            Some(e) => self.infer_expr(&env, e),
-            None => Ty::Unit,
-        };
-        env.truncate(mark);
-        ty
+        tail.map_or(Ty::Unit, |e| self.infer_expr(env, e))
     }
 
     /// Every name in a run is visible to every body. References inside a recursive component share
@@ -606,7 +733,7 @@ impl Infer {
     /// `a` to a `Nat`. There is no winner to pick, so the honest move is to reject, as Rust does
     /// ("the name `a` is defined multiple times"). Two runs separated by a non-`fn` statement are
     /// unaffected: those are ordinary shadowing, not a duplicate, and stay legal.
-    fn infer_fn_run(&mut self, env: &mut TyEnv, fns: &[Stmt]) {
+    fn infer_fn_run(&mut self, env: &mut TyEnv, fns: &'a [Stmt]) {
         let rec_mark = env.mark();
         let live_mark = self.live_rigid.len();
         // A written type builds its signature before any body is checked, including in a cycle.
@@ -631,8 +758,14 @@ impl Infer {
             let ret = self.annotated(&env.types, ret.as_ref());
             env.types.truncate(types_mark);
             let fun = Ty::Fun(param_tys.clone(), Box::new(ret.clone()));
-            env.insert(name.clone(), Scheme::mono(fun.clone()), false);
-            sigs.push(Sig { param_tys, ret, fun, declared });
+            let id = self.fresh_id();
+            env.stack.push(Binding {
+                name: name.clone(),
+                scheme: Scheme::mono(fun.clone()),
+                mutable: false,
+                fn_id: Some(id),
+            });
+            sigs.push(Sig { param_tys, ret, fun, declared, id });
         }
         // Keep source order for runs without generic parameters and for duplicate-name recovery.
         if defined.len() == fns.len() && sigs.iter().any(|sig| !sig.declared.is_empty()) {
@@ -647,7 +780,7 @@ impl Infer {
         self.finish_fn_run(env, fns, &sigs);
     }
 
-    fn infer_generic_dependencies(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig], mark: usize) {
+    fn infer_generic_dependencies(&mut self, env: &mut TyEnv, fns: &'a [Stmt], sigs: &[Sig], mark: usize) {
         let edges = crate::desugar::fn_run_dependencies(fns);
         let mut needed = vec![false; sigs.len()];
         let mut pending: Vec<_> =
@@ -685,7 +818,7 @@ impl Infer {
         }
     }
 
-    fn infer_fn_group(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig], mark: usize, group: &[usize]) {
+    fn infer_fn_group(&mut self, env: &mut TyEnv, fns: &'a [Stmt], sigs: &[Sig], mark: usize, group: &[usize]) {
         let declared = group.iter().flat_map(|&i| sigs[i].declared.iter().map(move |&(_, _, v)| (i, v)));
         if group.len() > 1
             && let Some((_, component)) = declared.clone().next()
@@ -745,7 +878,7 @@ impl Infer {
         }
     }
 
-    fn infer_fn_body(&mut self, env: &mut TyEnv, stmt: &Stmt, sig: &Sig) {
+    fn infer_fn_body(&mut self, env: &mut TyEnv, stmt: &'a Stmt, sig: &Sig) {
         let Stmt::Fn { params, body, span, ret, .. } = stmt else {
             return;
         };
@@ -756,12 +889,15 @@ impl Infer {
         for (p, pt) in params.iter().zip(&sig.param_tys) {
             env.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
         }
+        let was_dead = std::mem::take(&mut self.dead);
+        self.returns.push((sig.ret.clone(), ReturnSite::None));
         let body_ty = self.infer_block(env, body);
+        self.dead = was_dead;
         let at = match ret {
             Some(_) => body.tail.as_deref().map_or(body.span, Expr::span),
             None => *span,
         };
-        self.unify(&sig.ret, &body_ty, at);
+        self.finish_return(&body_ty, at, ret.is_some());
         env.truncate(body_mark);
         env.types.truncate(types_mark);
     }
@@ -809,6 +945,9 @@ impl Infer {
                     _ => None,
                 }));
                 scheme.ty = subst_vars(&scheme.ty, &recovered);
+            }
+            if let Some(slot) = self.dead_signatures.get_mut(&sig.id) {
+                *slot = Some(scheme.clone());
             }
             env.insert(name.clone(), scheme, false);
         }
@@ -898,7 +1037,7 @@ impl Infer {
         }
     }
 
-    fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &Stmt) {
+    fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &'a Stmt) {
         match stmt {
             Stmt::Let { name, mutable, value, ty, .. } => {
                 let vt = self.infer_expr(env, value);
@@ -989,7 +1128,7 @@ impl Infer {
 
     /// Wraps `infer_expr_inner` with the depth guard so every nesting level (mutually recursive with
     /// `infer_block`) is counted and every return path decrements `self.depth`.
-    fn infer_expr(&mut self, env: &TyEnv, expr: &Expr) -> Ty {
+    fn infer_expr(&mut self, env: &TyEnv, expr: &'a Expr) -> Ty {
         self.depth += 1;
         if self.depth > MAX_TYPE_DEPTH {
             if self.depth == MAX_TYPE_DEPTH + 1 {
@@ -1004,7 +1143,7 @@ impl Infer {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn infer_expr_inner(&mut self, env: &TyEnv, expr: &Expr) -> Ty {
+    fn infer_expr_inner(&mut self, env: &TyEnv, expr: &'a Expr) -> Ty {
         match expr {
             Expr::Nat { .. } => Ty::Nat,
             Expr::Bool { .. } => Ty::Bool,
@@ -1094,13 +1233,25 @@ impl Infer {
                 }
                 if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
             }
+            // An `if` whose branches have no value is `Unit`, as a tail-less block is; a position that
+            // needs a value says so itself. An open `if` (its chain ends without `else`) is `Unit`, and
+            // each of its blocks must be: the `else` links check their own.
             Expr::If { cond, then_blk, else_blk, .. } => {
                 let ct = self.infer_expr(env, cond);
                 self.expect(&ct, &Ty::Bool, cond.span());
                 let tt = self.infer_block(env, then_blk);
-                let et = self.infer_block(env, else_blk);
-                self.unify(&tt, &et, else_blk.span);
-                self.require_value(&tt, then_blk.span);
+                let et = else_blk.as_ref().map(|b| self.infer_block(env, b));
+                if expr.is_open_if() {
+                    if let Some(tail) = then_blk.tail.as_deref()
+                        && !crate::exits::block_always_exits(then_blk)
+                    {
+                        self.require_unit_tail(&tt, tail.span());
+                    }
+                    return Ty::Unit;
+                }
+                if let (Some(et), Some(else_blk)) = (et, else_blk) {
+                    self.unify(&tt, &et, else_blk.span);
+                }
                 tt
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
@@ -1112,8 +1263,14 @@ impl Infer {
                 for (p, pt) in params.iter().zip(&param_tys) {
                     env2.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
                 }
+                // The result is made before the body, so a `return` in it has a type to give its value.
+                let result = self.fresh();
+                let was_dead = std::mem::take(&mut self.dead);
+                self.returns.push((result.clone(), ReturnSite::None));
                 let body_ty = self.infer_expr(&env2, body);
-                Ty::Fun(param_tys, Box::new(body_ty))
+                self.dead = was_dead;
+                self.finish_return(&body_ty, body.span(), false);
+                Ty::Fun(param_tys, Box::new(result))
             }
             Expr::Call { callee, args, span } => {
                 let ft = self.infer_expr(env, callee);
@@ -1146,6 +1303,43 @@ impl Infer {
                 let t = self.infer_expr(env, operand);
                 self.expect(&t, &Ty::Bool, operand.span());
                 Ty::Bool
+            }
+            // `return`'s value goes to its fn or closure; outside one, `exits::check` has reported it.
+            Expr::Return { value, span } => {
+                let (vt, at) = match value {
+                    Some(v) => (self.infer_expr(env, v), v.span()),
+                    None => (Ty::Unit, *span),
+                };
+                if !self.dead
+                    && let Some((ret, site)) = self.returns.last().cloned()
+                {
+                    let site = match site {
+                        ReturnSite::None if matches!(self.resolve(&ret), Ty::Var(v) if !self.is_rigid(v)) => {
+                            ReturnSite::Single(at)
+                        }
+                        _ => ReturnSite::Ambiguous,
+                    };
+                    if let Some((_, last_site)) = self.returns.last_mut() {
+                        *last_site = site;
+                    }
+                    self.unify(&ret, &vt, at);
+                }
+                self.fresh()
+            }
+            // An exit produces no value where it stands, so it fits any context.
+            #[allow(clippy::match_same_arms)]
+            Expr::Break { .. } | Expr::Continue { .. } => self.fresh(),
+        }
+    }
+
+    fn finish_return(&mut self, body: &Ty, at: Span, written: bool) {
+        if let Some((result, site)) = self.returns.pop() {
+            // Written result types remain the authority. Otherwise a lone return that fixed the
+            // result can be shown against the fall-through type.
+            if let (false, ReturnSite::Single(value)) = (written, site) {
+                self.unify(body, &result, value);
+            } else {
+                self.unify(&result, body, at);
             }
         }
     }
@@ -1266,6 +1460,23 @@ impl Infer {
         }
     }
 
+    fn report_value_tails(&mut self) {
+        let mut tails = std::mem::take(&mut self.value_tails);
+        tails.sort_unstable_by_key(|span| span.start);
+        for span in tails {
+            self.error(span, "an `if` without `else` has no value");
+        }
+    }
+
+    /// Wait for inference so an open `if` reports a value at its tail rather than changing its type.
+    fn require_unit_tail(&mut self, ty: &Ty, span: Span) {
+        match self.resolve(ty) {
+            Ty::Unit => {}
+            Ty::Var(v) if !self.is_rigid(v) => self.unit_tails.entry(v).or_default().push(span),
+            _ => self.error(span, "an `if` without `else` has no value"),
+        }
+    }
+
     /// Report if a type is `Unit` in a position that needs a real value.
     fn require_value(&mut self, ty: &Ty, span: Span) {
         if self.resolve(ty) == Ty::Unit {
@@ -1312,10 +1523,26 @@ fn clone_env(env: &TyEnv) -> TyEnv {
         stack: env
             .stack
             .iter()
-            .map(|b| Binding { name: b.name.clone(), scheme: b.scheme.clone(), mutable: b.mutable })
+            .map(|b| Binding { name: b.name.clone(), scheme: b.scheme.clone(), mutable: b.mutable, fn_id: b.fn_id })
             .collect(),
         types: env.types.clone(),
     }
+}
+
+fn visible_captures<T>(bindings: Vec<T>, mut refs: BTreeSet<&str>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    // Match lookup's innermost-first order in one pass. Allocate only for captured bindings
+    // so queued suffixes cannot collectively retain the capacity of their original scopes.
+    let mut captures = Vec::new();
+    for binding in bindings.into_iter().rev() {
+        if refs.is_empty() {
+            break;
+        }
+        if refs.remove(name(&binding)) {
+            captures.push(binding);
+        }
+    }
+    captures.reverse();
+    captures
 }
 
 fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {
@@ -1608,7 +1835,7 @@ mod tests {
                 tail: Some(Box::new(Expr::If {
                     cond: Box::new(Expr::Error { span: Span::new(0, 3) }),
                     then_blk,
-                    else_blk,
+                    else_blk: Some(else_blk),
                     else_if: false,
                     span: Span::new(0, 7),
                 })),
@@ -1624,6 +1851,50 @@ mod tests {
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "parse errors: {ds:?}");
         super::result_type(&prog.unwrap()).map(|t| crate::ty::show(&t)).map_err(|ds| ds[0].message.clone())
+    }
+
+    #[test]
+    fn discarded_code_captures_only_the_visible_bindings_it_uses() {
+        let src = "fn outer<T, U, V, W, Unused>() { let value = 0; \
+                    fn inner<T>(x: T) { let value = true; let value = x; return 1; \
+                        let _save = |p: List<T>| p; let _empty: List<U> = []; \
+                        fn _result() -> List<V> { [] } fn _param(x: W) { x } value \
+                    } inner(7) \
+                   } outer()";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        let prog = prog.unwrap();
+        let mut inf = Infer::new(prog.language, HashSet::new());
+        let ty = inf.infer_block(&TyEnv::new(), &prog.block);
+        assert_eq!(inf.dead_code.len(), 1);
+        let captures = &inf.dead_code[0].env;
+        assert_eq!(captures.stack.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["value"]);
+        assert_eq!(captures.types.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["U", "V", "W", "T"]);
+        assert_eq!(captures.stack[0].scheme.ty, captures.types.last().unwrap().1);
+        inf.settle_constraints();
+        assert!(inf.finish(&ty).diags.is_empty());
+    }
+
+    #[test]
+    fn discarded_comparisons_keep_their_operand_types() {
+        let src = "fn f() { return 1; true == false } f() == 1";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        let types = eq_types(&prog.unwrap());
+        let dead = src.find("true == false").unwrap();
+        let live = src.find("f() == 1").unwrap();
+        assert_eq!(types.get(&Span::new(dead, dead + "true == false".len())), Some(&Ty::Bool));
+        assert_eq!(types.get(&Span::new(live, src.len())), Some(&Ty::Nat));
+    }
+
+    #[test]
+    fn a_return_gives_its_fn_its_type_and_a_block_that_always_exits_takes_any() {
+        assert_eq!(shown("fn f(x) { if x > 0 { return 1; } return 2; } f").as_deref(), Ok("(Nat) -> Nat"));
+        assert_eq!(shown("let f = |x| { if x { return [1]; } nil }; f").as_deref(), Ok("(Bool) -> List<Nat>"));
+        assert_eq!(shown("fn f() { return; } f()").as_deref(), Ok("Unit"));
+        assert_eq!(shown("fn f(x) { while true { if x { break; } } 3 } f(true)").as_deref(), Ok("Nat"));
+        assert!(shown("fn f(x) { if x > 0 { return true; } 1 } f(1)").is_err());
+        assert!(shown("fn f(x) { if x > 0 { return 1; } } f(1)").is_err(), "the fall-through gives `Unit`");
     }
 
     #[test]

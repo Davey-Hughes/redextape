@@ -2050,6 +2050,40 @@ fn three_way_oracle_on_mutable_variables() {
     }
 }
 
+/// `break`, `continue`, `return` and `if` without `else`, which desugar into flags, guards and loop
+/// tests every leg runs. Copied like `MUTABLE_DEMOS`; values stay below 64, unary's ceiling.
+const EXIT_DEMOS: &[&str] = &[
+    "fn pick<T>(yes: Bool, x: T, y: T) -> T { while yes { return x; } y } let f: fn(Nat) -> Nat = |n: Nat| { if n > 0 { return n + 1; } 0 }; (pick(true, f(3), 1), pick(false, true, false))",
+    "fn f(n) { if n == 0 { return 7; } n + 1 } f(0) + f(4) * 2",
+    "let mut s = 0; for i in 0..6 { if i == 2 { continue; } s = s + i; } s",
+    "let mut c = 0; for i in 0..3 { for j in 0..9 { if j == i { break; } c = c + 1; } } c",
+    "fn pair(n) { for i in 0..n { for j in 0..n { if i * j == 2 { return i * 10 + j; } } } 0 } pair(3) + pair(1)",
+    "let mut s = 0; let mut i = 0; while i < 5 { i = i + 1; if i > 1 { if i == 3 { continue; } s = s + 2; } else { s = s + 1; } s = s + 5; } s",
+    "fn g(n) { let mut r = 0; if n > 2 { if n == 5 { return 20; } r = 1; } else { r = 2; } r + 10 } g(5) + g(3) + g(1)",
+    "fn m(n) { if n > 1 { if n > 2 { return 3 } else { 1 } } else { 2 }; 9 } m(3) * 10 + m(2) + m(0)",
+    "fn h(n) { let f = |xs| { while true { if head(xs) > 1 { return head(xs); } xs = tail(xs); } 0 }; f(n) + 1 } h([1, 3]) * 10 + h([2])",
+    "fn firsts(xs) { while true { if is_empty(xs) { return [0]; } if head(xs) > 2 { return [head(xs), 1]; } xs = tail(xs); } [9] } firsts([1, 5])",
+    "let mut xs = [3, 1]; let mut n = 0; while head(xs) > 0 { n = n + 1; xs = tail(xs); if is_empty(xs) { break; } } n",
+    "let mut x = 0; let k = 2; if k == 1 { x = 10; } else if k == 2 { x = 20; } if false { x = 1; } else { x = x + 1; } x",
+];
+
+/// An early `return` whose value faults: every leg has no value, as `FAULT_DEMOS`' programs have none.
+const EXIT_FAULT_DEMOS: &[&str] = &["fn f(xs) { for i in 0..3 { if i == 1 { return head(xs); } } 0 } f(nil)"];
+
+#[test]
+fn three_way_oracle_on_early_exits() {
+    for src in EXIT_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn three_way_oracle_on_an_early_exit_that_faults() {
+    for src in EXIT_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
 /// The native oracles copy `MUTABLE_TM_ONLY_DEMOS` and `MUTABLE_DEMOS`, read as text for the reason
 /// `function_result_demos_stay_synced_with_every_copy` gives; `git grep -l 'const MUTABLE_DEMOS' --
 /// crates` finds every copy.
@@ -2121,14 +2155,24 @@ fn type_annotation_demos_read_back_from_their_files() {
 /// the reason that test gives.
 #[test]
 fn type_annotation_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS.len()),
+        ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// The native oracles copy `EXIT_DEMOS` and `EXIT_FAULT_DEMOS` as they copy `MUTABLE_DEMOS`.
+#[test]
+fn exit_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("EXIT_DEMOS", EXIT_DEMOS.len()), ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS.len())]);
+}
+
+fn assert_demos_stay_synced(arrays: &[(&str, usize)]) {
     let manifest = env!("CARGO_MANIFEST_DIR");
     let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
     let own =
         std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
-    for (name, len) in [
-        ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS.len()),
-        ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS.len()),
-    ] {
+    for &(name, len) in arrays {
         let canonical = extract_str_array(&own, name);
         assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
         for path in copies {

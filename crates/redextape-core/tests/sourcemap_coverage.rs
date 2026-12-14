@@ -27,8 +27,8 @@ use common::core_of;
 /// an outer `let` so the construct itself is NOT the root (the root always emits regardless of what
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
-/// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; and two
-/// nested `for` loops, whose desugared `while`s, hidden `let`s and steps hold no node the map may omit.
+/// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
+/// `for` loops and `EXIT_DEMOS`' fifth, whose `while`s, hidden `let`s, steps and flags hold no node to omit.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -48,6 +48,8 @@ const BOTH_BACKENDS: &[&str] = &[
     "let mut s = 0; for i in 0..3 { for j in 0..2 { s = s + i + j; } } s",
     // A string literal: a cons chain whose every character is a node of its own.
     "let s = \"ab\"; string(chars(s))",
+    // `continue` and an `if` without `else`: the flags, guards and loop tests desugar makes up.
+    "let mut s = 0; let mut i = 0; while i < 5 { i = i + 1; if i > 1 { if i == 3 { continue; } s = s + 2; } else { s = s + 1; } s = s + 5; } s",
     // A tuple, a projection and a destructuring `let`, which desugar to `$cons`, `$head` and `$tail`.
     "let t = (1, (2, 3)); let (a, b) = t.1; a + b + t.0",
     "true != false",

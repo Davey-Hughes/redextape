@@ -56047,3 +56047,119 @@ Run in a Linux container at `ecaa8a1` with LLVM 18 and the pinned tree-sitter 0.
   its check that the committed parsers match `grammar.js`.
 - Not run in that sandbox: `llvm_oracle` (needs LLVM 23), `check-all.sh` past its stale-parser check, the browser
   tiers, the `.wasm` rebuild and the Docker image.
+
+#### `break` AND `continue` LEAVE OR RESTART A LOOP, `return` LEAVES A FUNCTION OR CLOSURE, AND AN `if` WITHOUT `else` STANDS AS A STATEMENT, ALL DESUGARED INTO THE CORE THE BACKENDS ALREADY RUN (2026-12-14 UTC; originally developed from `3372f39` (#284), then stacked after type annotations)
+
+The front end gains `break`, `continue` and `return` and an `if` whose `else` is optional. Nothing after desugaring
+changes: an exit sets a flag, `$break{n}`, `$continue{n}` or `$return{f}` (a one-element list holding the value), the
+items after it run only while no flag is set, and a loop's test reads the flags before its condition. A guard clause,
+`if c { return a; } rest`, needs no flag at all. `crates/redextape-core/src/exits.rs` holds the check that an exit
+stands where it can leave something and the test that an item always exits; `desugar.rs`'s module doc gives the
+lowering's nine rules. The tree-sitter grammar learns the same forms.
+
+##### WHAT A PERSON SEES
+
+- `if c { x = 1; }` runs its block when `c` holds and has no value; its block may not end in one ("an `if` without
+  `else` has no value"). It takes no call, method or operator after it, so `if c { x = 1; } (1, 2)` is two items,
+  and it needs no `;`. `redextape fmt` prints it without one, and prints `(if a { b(); }).m()` with its parentheses.
+- `break` and `continue` leave or restart the innermost `while` or `for`; a `for`'s counter still steps after a
+  `continue`. `return e` and `return` leave the innermost `fn` or closure with `e` or the unit value. Each stands as a
+  statement or as a block's last item, at any depth of `if`, `else` and plain blocks inside its loop or function.
+- Anywhere else an exit is an error at the exit: "`break` outside a loop", "`return` outside a function",
+  "`break` cannot leave a closure or `fn`", "`return` cannot leave a loop that is part of a value", "`return` can only
+  be used as a statement or at the end of a block". `break 1` is "`break` takes no value", at the `1`.
+- A `return`'s value must have its function's type, including a written result such as the `T` in
+  `fn id<T>(x: T) -> T { return x; }`. An inferred result also has to agree with a reachable tail.
+  If a single `return` supplies the conflicting inferred type, the error points at the returned value.
+  A block that always exits fits any type.
+- Code after an item that always exits is dropped and warned about once, at its first item, as "unreachable code".
+- The editor colours `break`, `continue` and `return` as keywords, and hover and go-to-definition reach into a
+  `return`'s value.
+- A program with no exit lowers to the Core it lowered to before: `FIRST_ORDER_DEMOS` gain no flag, and every
+  codegen snapshot is as committed.
+
+##### DECISIONS
+
+- **Exits are desugared, not Core nodes**, as the handoff chose; `$return{f}` is a one-element list, so a pending
+  `return` of any type is the list's emptiness.
+- **Flags exist only where set:** `let mut $break{n}` and `$continue{n}` wrap the loop alone, `$return{f}` opens the
+  body, `n` the `While`'s id and `f` the `Lambda`'s, so nested loops and recursive calls never share one.
+- **A guard after an item that may exit is one `If` per flag that item can set,** each yielding `$head($return{f})`
+  outside loops and the unit value inside them; the rest of the block appears once.
+- **The last item of a block takes the block's place and gets no guard,** and a `return` in tail position is its
+  value: no flag is set for it.
+- **An exit inside a block that is a value** (`let v = { ... };`, an argument, an operand) is refused: those blocks
+  are lowered with no loop and no function to leave. `return` inside a loop that sits in such a block gets its own
+  message.
+- **`(` after `break` or `continue` is a value,** as in Rust's `break (1)`, so it is "takes no value";
+  `(break)(1)` and `(break).m()` keep their parentheses when printed. `return` prints at precedence 0, as a lambda
+  does.
+- **A closure's result type is made before its body is typed,** so a `return` inside it has a type to unify with;
+  `exits.rs`'s diagnostics come before inference's.
+- **New match arms stand at the end of their matches,** with `#[allow(clippy::match_same_arms)]` where they repeat a
+  leaf arm, so no existing line is rewrapped.
+
+##### THE SABOTAGES
+
+Each row was run at `d2d8a43`, the third commit with the fixes the review asked for squashed in: the file was
+changed, the Run column run, and the file put back with `git checkout` and checked clean. Unbroken, "lane" passed
+2030 with 35 skipped and "native" 40. "lane" is `cargo nextest run --no-fail-fast -p redextape-core -p redextape-lsp
+-p redextape-cli -p redextape-grammar-check`; "native" is `cargo nextest run --no-fail-fast -p redextape-native --test
+native_oracle`. The grammar row ran `cargo nextest run -p redextape-grammar-check` on `src/` regenerated with
+tree-sitter 0.25.10.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| the open `if` taking calls (`parse_postfix_inner`'s stop at `open_if_end` removed) | lane | `an_open_if_ends_at_its_brace_and_takes_no_call_after_it`, `an_open_if_takes_no_operator_or_method_but_parenthesised_it_does` |
+| `return` at `ATOM_BP` in `bp_of` | lane | `return_keeps_its_parens_as_an_operand_and_break_as_a_callee` |
+| `exits.rs` letting a closure inherit its loop (`Ctx::body` keeping `looped`) | lane | `an_exit_with_nothing_to_leave_says_what_is_missing`, `each_exit_message_points_at_its_exit`, `a_break_in_a_closure_in_a_loop_is_reported_over_the_break` |
+| typeck's block rule answering `Unit` for a block that always exits | lane | `a_return_gives_its_fn_its_type_and_a_block_that_always_exits_takes_any`, `a_fn_called_only_in_a_return_is_lowered_before_its_caller` |
+| rule 3 off (`guard_clause_at` always declining) | lane | `a_guard_clause_needs_no_flag`, `a_return_in_a_tail_and_a_continue_at_a_loops_end_set_no_flag`, `three_way_oracle_on_early_exits` |
+| rule 3 off (`guard_clause_at` always declining) | native | `four_way_oracle_on_early_exits` |
+| rule 4 copying the rest into both branches of each guard | lane | `each_literal_of_an_exiting_program_maps_to_one_node`, `each_demo_formats_to_a_fixed_point_that_runs_to_the_same_value`, `each_demo_runs_to_its_value`, `three_way_oracle_on_an_early_exit_that_faults`, `three_way_oracle_on_early_exits` |
+| rule 4 copying the rest into both branches of each guard | native | `four_way_oracle_on_early_exits` |
+| `$break{n}` tested after the loop's condition | lane | `each_demo_formats_to_a_fixed_point_that_runs_to_the_same_value`, `each_demo_runs_to_its_value`, `three_way_oracle_on_early_exits` |
+| `$break{n}` tested after the loop's condition | native | `four_way_oracle_on_early_exits`, `native_matches_rxm_interp_on_early_exits` |
+| a closure's `return` setting its enclosing fn's `$return{f}` | lane | `three_way_oracle_on_early_exits` |
+| a closure's `return` setting its enclosing fn's `$return{f}` | native | `four_way_oracle_on_early_exits` |
+| the third row dropped from `native_oracle.rs`'s `EXIT_DEMOS` | lane | `exit_demos_stay_synced_with_every_copy` |
+| the unreachable-code lint skipping a block's tail | lane | `code_after_an_item_that_always_exits_warns_once_at_its_first_item` |
+| `free_member_refs` skipping `return`'s value | lane | `a_fn_called_only_in_a_return_is_lowered_before_its_caller` |
+| `infer_program` dropping `exits.rs`'s diagnostics | lane | `each_exit_message_points_at_its_exit`, `a_break_in_a_closure_in_a_loop_is_reported_over_the_break` |
+| hover's walk skipping `return`'s value | lane | `a_literal_hovers_in_every_construct_that_can_hold_one` |
+| the binder skipping `return`'s value | lane | `definition_reaches_a_name_in_a_returns_value` |
+| the `for` step lowered as the body block's last item | lane | `a_fn_statement_with_no_earlier_mutable_after_it_still_lowers`, `a_skipped_fn_statement_block_may_read_an_earlier_mutable`, `a_bare_return_gives_unit_and_a_closure_returns_on_its_own`, `each_demo_formats_to_a_fixed_point_that_runs_to_the_same_value`, `each_demo_runs_to_its_value`, `a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_variable`, `three_way_oracle_on_early_exits` |
+| the `for` step lowered as the body block's last item | native | `four_way_oracle_on_early_exits`, `native_matches_rxm_interp_on_early_exits` |
+| `"return"` captured as `@variable` in `highlights.scm` | grammar | `the_grammar_agrees_with_classify_source_on_every_corpus_program` |
+
+A first version of the `for` row guarded the step with `$continue{n}`, which failed nothing: demo 2's `continue` is a
+guard clause and sets no flag. The row above moves the step into the body block, where rule 3 skips it.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The grammar reads more than the parser:** an `if` without `else` may take a call or operator there
+  (`if c { x = 1; } (1, 2)` is a call), and `return + 1` and `break (1)` parse. The colours agree.
+- **λ pays for exits in steps:** a loop that carries flags grows the term faster per turn than one written by hand
+  without them. The demos are well inside `MAX_REDUCTION_STEPS`; a long loop with several exits may not be.
+- The full verification matrix belongs to the final stack.
+
+##### ORIGINAL PATCH VERIFICATION
+
+Run in a Linux sandbox at `d2d8a43`, the last code commit, with LLVM 18, Node v22.23.5 and tree-sitter 0.25.10;
+`CARGO_TARGET_DIR` outside the tree.
+
+- At `3372f39`, before any change, the lane run passed 1995 with 35 skipped; at `d2d8a43` it passed 2030 with 35
+  skipped, with `src/` regenerated locally. The native run passed 40.
+- `cargo nextest run -p redextape-grammar-check` passed 66 on the regenerated `src/`; on the committed `src/` it
+  failed 12, all on parsing or capturing the new forms, as the stale-parser check expects until intake regenerates.
+  `tree-sitter test` in `grammars/tree-sitter-redextape` passed 23 of 23.
+- `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --all --check` exited 0; the hooks passed as
+  each commit was made.
+- `scripts/check-all.sh --no-llvm --no-browser` regenerated and tested all four grammars (6 parses in λ's, 28 in
+  rxm's, 27 in TM's, 23 in the editor grammar) and then exited 1 at the committed-`parser.c` check, as above. A copy
+  with the `grammar` and `grammarwasm` legs taken out exited 0 ("green, but PARTIAL", LLVM and browser skipped): the
+  workspace nextest run passed 2506 with 37 skipped, `redextape-core` under `serde` 1674 with 33 skipped and under
+  `ts` 1700 with 33 skipped.
+- Not run: `cargo nextest run -p redextape-native --features llvm --test llvm_oracle`, the full
+  `scripts/check-all.sh` with its LLVM and browser tiers, `scripts/check-grammar-wasm.sh --rebuild` (no Docker),
+  Firefox and a Mac.

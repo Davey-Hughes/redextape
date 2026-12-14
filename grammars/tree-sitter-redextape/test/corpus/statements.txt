@@ -206,3 +206,152 @@ k(1)()
       (identifier)
       (arguments
         (number)))))
+
+================================================================================
+an if without else is a statement, also at the end of an else-if chain
+================================================================================
+
+let mut n = 0;
+if n == 0 { n = 1; }
+if n > 0 { n = 2; } else if n > 5 { n = 3; }
+n
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (number))
+  (expression_statement
+    (if_expression
+      (binary_expression
+        (identifier)
+        (number))
+      (block
+        (assignment
+          (identifier)
+          (number)))))
+  (expression_statement
+    (if_expression
+      (binary_expression
+        (identifier)
+        (number))
+      (block
+        (assignment
+          (identifier)
+          (number)))
+      (if_expression
+        (binary_expression
+          (identifier)
+          (number))
+        (block
+          (assignment
+            (identifier)
+            (number))))))
+  (identifier))
+
+================================================================================
+an if with else ends its statement unless an operator or the block's end follows
+================================================================================
+
+let x = if true { 1 } else { 2 } + 3;
+if x > 3 { f(); } else { g(); } h();
+if x > 4 { 1 } else { 2 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (binary_expression
+      (if_expression
+        (boolean)
+        (block
+          (number))
+        (block
+          (number)))
+      (number)))
+  (expression_statement
+    (if_expression
+      (binary_expression
+        (identifier)
+        (number))
+      (block
+        (expression_statement
+          (call_expression
+            (identifier))))
+      (block
+        (expression_statement
+          (call_expression
+            (identifier))))))
+  (expression_statement
+    (call_expression
+      (identifier)))
+  (if_expression
+    (binary_expression
+      (identifier)
+      (number))
+    (block
+      (number))
+    (block
+      (number))))
+
+================================================================================
+break, continue and return, with and without a value
+================================================================================
+
+fn f(n) {
+    for i in 0..n {
+        if i == 1 { continue; }
+        if i == 3 { break; }
+    }
+    if n > 9 { return; }
+    return n * 2;
+}
+f(4)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier))
+    (block
+      (for_statement
+        (identifier)
+        (number)
+        (identifier)
+        (block
+          (expression_statement
+            (if_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (block
+                (expression_statement
+                  (continue_expression)))))
+          (if_expression
+            (binary_expression
+              (identifier)
+              (number))
+            (block
+              (expression_statement
+                (break_expression))))))
+      (expression_statement
+        (if_expression
+          (binary_expression
+            (identifier)
+            (number))
+          (block
+            (expression_statement
+              (return_expression)))))
+      (expression_statement
+        (return_expression
+          (binary_expression
+            (identifier)
+            (number))))))
+  (call_expression
+    (identifier)
+    (arguments
+      (number))))

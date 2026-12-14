@@ -114,7 +114,7 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
             Program { block: Block { stmts: Vec::new(), tail: None, span: whole }, language: Language::Redextape };
         return (Parsed { program, comments, src }, diags, Completeness::Refused);
     }
-    let mut p = Parser { src, tokens, pos: 0, depth: 0, diags: Vec::new(), recovered: 0 };
+    let mut p = Parser { src, tokens, pos: 0, depth: 0, diags: Vec::new(), recovered: 0, open_if_end: usize::MAX };
     let program = p.parse_program();
     p.finish_diagnostics();
     let completeness = if clean_lex && p.recovered == 0 { Completeness::Complete } else { Completeness::Recovered };
@@ -166,6 +166,11 @@ struct Parser<'a> {
     /// How many times recovery fired. `parse_full` answers `None` when this is non-zero, which is
     /// the whole of the contract split — see the module's two entry points.
     recovered: usize,
+    /// The token position just past the last open `if` (one whose chain ends without `else`), or
+    /// `usize::MAX`. Such an `if` ends at its `}`: the postfix and infix loops stop when they stand
+    /// here, so `if c { x = 1; } (1, 2)` is two items. A position rather than a look at the parsed
+    /// node, because `(if c { x = 1; }) + 1` hands back the same node from its parens and must go on.
+    open_if_end: usize,
 }
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -252,8 +257,8 @@ impl Parser<'_> {
         Program { block, language: Language::Redextape }
     }
 
-    /// What one turn of the statement loop produced.
-    fn parse_block_item(&mut self) -> PResult<BlockItem> {
+    /// What one turn of the statement loop produced. `close` is the token that ends the block.
+    fn parse_block_item(&mut self, close: TokenKind) -> PResult<BlockItem> {
         match self.peek().kind {
             TokenKind::Let => return Ok(BlockItem::Stmt(self.parse_let()?)),
             TokenKind::Fn => return Ok(BlockItem::Stmt(self.parse_fn()?)),
@@ -268,6 +273,13 @@ impl Parser<'_> {
         let e = self.parse_expr()?;
         if self.peek().kind == TokenKind::Semi {
             self.bump();
+            Ok(BlockItem::Stmt(Stmt::Expr(e)))
+        } else if e.is_open_if()
+            || (matches!(e, Expr::If { .. }) && ![close, TokenKind::Eof].contains(&self.peek().kind))
+        {
+            // An open `if` is a statement whatever follows it, and needs no `;`. An `if` with `else`
+            // is the block's value only when the block ends after it; before anything else it ends
+            // its statement, as `while` does.
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else {
             Ok(BlockItem::Tail(e))
@@ -395,7 +407,7 @@ impl Parser<'_> {
                 break;
             }
             let before = self.pos;
-            match self.parse_block_item() {
+            match self.parse_block_item(close) {
                 Ok(BlockItem::Stmt(s)) => stmts.push(s),
                 Ok(BlockItem::Tail(e)) => {
                     tail = Some(Box::new(e));
@@ -612,7 +624,7 @@ impl Parser<'_> {
     fn parse_binary_inner(&mut self, min_bp: u8) -> PResult<Expr> {
         let mut lhs = self.parse_prefix()?;
         while let Some((op, bp)) = infix_op(self.peek().kind) {
-            if bp < min_bp {
+            if bp < min_bp || self.pos == self.open_if_end {
                 break;
             }
             self.bump();
@@ -667,6 +679,9 @@ impl Parser<'_> {
 
     fn parse_postfix_inner(&mut self) -> PResult<Expr> {
         let mut e = self.parse_atom()?;
+        if self.pos == self.open_if_end {
+            return Ok(e);
+        }
         loop {
             match self.peek().kind {
                 TokenKind::LParen => {
@@ -714,6 +729,32 @@ impl Parser<'_> {
             }
         }
         Ok(args)
+    }
+
+    /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. `break` and
+    /// `continue` take no value; `return` takes one unless the statement or enclosing list ends.
+    fn parse_exit_rest(&mut self, t: Token) -> PResult<Expr> {
+        if t.kind == TokenKind::Return {
+            let ends = [
+                TokenKind::Semi,
+                TokenKind::RBrace,
+                TokenKind::RParen,
+                TokenKind::Comma,
+                TokenKind::RBracket,
+                TokenKind::Eof,
+            ];
+            if ends.contains(&self.peek().kind) {
+                return Ok(Expr::Return { value: None, span: t.span });
+            }
+            let value = self.parse_expr()?;
+            let span = t.span.merge(self.tokens[self.pos - 1].span);
+            return Ok(Expr::Return { value: Some(Box::new(value)), span });
+        }
+        if starts_value(self.peek().kind) {
+            let word = if t.kind == TokenKind::Break { "break" } else { "continue" };
+            return Err(Diagnostic::error(self.peek().span, format!("`{word}` takes no value")));
+        }
+        Ok(if t.kind == TokenKind::Break { Expr::Break { span: t.span } } else { Expr::Continue { span: t.span } })
     }
 
     fn parse_atom(&mut self) -> PResult<Expr> {
@@ -807,6 +848,10 @@ impl Parser<'_> {
             TokenKind::If => {
                 self.bump();
                 self.parse_if_rest(t)
+            }
+            TokenKind::Break | TokenKind::Continue | TokenKind::Return => {
+                self.bump();
+                self.parse_exit_rest(t)
             }
             TokenKind::Pipe => {
                 self.bump();
@@ -983,13 +1028,18 @@ impl Parser<'_> {
         Ok(Token { kind: TokenKind::Gt, span: Span::new(t.span.start, mid) })
     }
 
-    /// The rest of an `if` after its keyword `kw`: condition, then-block, and the required `else`,
-    /// followed by a braced block or, for `else if`, the next `if` of the chain. A chain still needs
-    /// its final `else`.
+    /// The rest of an `if` after its keyword `kw`: condition, then-block, and an optional `else`,
+    /// followed by a braced block or, for `else if`, the next `if` of the chain. A chain that ends
+    /// without `else` is open: see `open_if_end`.
     fn parse_if_rest(&mut self, kw: Token) -> PResult<Expr> {
         let cond = self.parse_expr()?;
         let then_blk = self.parse_braced_block()?;
-        self.expect(TokenKind::Else, "`else`")?;
+        if self.peek().kind != TokenKind::Else {
+            self.open_if_end = self.pos;
+            let span = kw.span.merge(then_blk.span);
+            return Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk: None, else_if: false, span });
+        }
+        self.bump();
         let (else_blk, else_if) = if self.peek().kind == TokenKind::If {
             let nested = self.parse_else_if()?;
             let span = nested.span();
@@ -998,7 +1048,7 @@ impl Parser<'_> {
             (self.parse_braced_block()?, false)
         };
         let span = kw.span.merge(else_blk.span);
-        Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk, else_if, span })
+        Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk: Some(else_blk), else_if, span })
     }
 
     /// One `else if` link. Links recurse here without passing through `parse_braced_block` or
@@ -1015,6 +1065,29 @@ impl Parser<'_> {
         self.depth -= 1;
         r
     }
+}
+
+/// True for a token that would start the value a `break` or `continue` cannot take. `(` counts, as in
+/// Rust's `break (1)`; an operator or `.` does not start a value, so `break + 1` reads as an operand.
+fn starts_value(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Nat(_)
+            | TokenKind::Ident
+            | TokenKind::True
+            | TokenKind::False
+            | TokenKind::Char(_)
+            | TokenKind::Str
+            | TokenKind::LParen
+            | TokenKind::LBracket
+            | TokenKind::LBrace
+            | TokenKind::If
+            | TokenKind::Pipe
+            | TokenKind::Bang
+            | TokenKind::Break
+            | TokenKind::Continue
+            | TokenKind::Return
+    )
 }
 
 /// Infix operators and their binding powers (higher binds tighter), Rust's order: `||` below `&&`,
@@ -1708,7 +1781,7 @@ mod tests {
     #[test]
     fn an_if_right_after_else_is_the_else_branch_and_sets_the_flag() {
         let src = "if a { 1 } else if b { 2 } else { 3 }";
-        let Expr::If { else_blk, else_if, span, .. } = &expr(src) else { panic!() };
+        let Expr::If { else_blk: Some(else_blk), else_if, span, .. } = &expr(src) else { panic!() };
         assert!(*else_if);
         assert!(else_blk.stmts.is_empty(), "the else branch holds the nested `if` and nothing else");
         let Some(nested @ Expr::If { else_if: inner_flag, .. }) = else_blk.tail.as_deref() else {
@@ -1727,11 +1800,20 @@ mod tests {
     }
 
     #[test]
-    fn an_else_if_chain_still_needs_its_final_else() {
-        let (parsed, diags) = parse_full("if a { 1 } else if b { 2 }");
-        assert!(parsed.is_none());
-        let messages: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
-        assert_eq!(messages, vec!["expected `else`"]);
+    fn an_else_if_chain_without_a_final_else_is_an_open_if_statement() {
+        let src = "if a { 1 } else if b { 2 }";
+        let p = program(src);
+        assert!(p.block.tail.is_none(), "an open `if` is a statement, not the block's value: {p:?}");
+        let [Stmt::Expr(e @ Expr::If { else_blk: Some(else_blk), else_if: true, .. })] = p.block.stmts.as_slice()
+        else {
+            panic!("one open `if` statement: {p:?}")
+        };
+        assert!(e.is_open_if());
+        let Some(Expr::If { else_blk: None, else_if: false, span, .. }) = else_blk.tail.as_deref() else {
+            panic!("the last link has no `else`: {else_blk:?}")
+        };
+        assert_eq!(&src[span.start..span.end], "if b { 2 }");
+        assert_eq!(e.span(), Span::new(0, src.len()));
     }
 
     #[test]
@@ -1990,5 +2072,79 @@ mod tests {
             let d = only_error(src);
             assert_eq!((d.message.as_str(), text_at(src, d.span)), (message, at), "{src}");
         }
+    }
+
+    /// The items of `src`'s top-level block, as statement texts and a tail text.
+    fn items(src: &str) -> (Vec<&str>, Option<&str>) {
+        let p = program(src);
+        let stmts = p.block.stmts.iter().map(|s| &src[s.span().start..s.span().end]).collect();
+        (stmts, p.block.tail.as_deref().map(|t| &src[t.span().start..t.span().end]))
+    }
+
+    #[test]
+    fn return_takes_a_value_unless_the_statement_or_block_ends() {
+        let p = program("fn f(x) { if x { return; } return x }");
+        let [Stmt::Fn { body, .. }] = p.block.stmts.as_slice() else { panic!("{p:?}") };
+        assert!(
+            matches!(body.tail.as_deref(), Some(Expr::Return { value: Some(v), .. }) if matches!(**v, Expr::Var { .. }))
+        );
+        let Some(Stmt::Expr(Expr::If { then_blk, .. })) = body.stmts.first() else { panic!("{body:?}") };
+        assert!(matches!(then_blk.stmts.as_slice(), [Stmt::Expr(Expr::Return { value: None, .. })]));
+        for src in ["f(return)", "[return]", "(return, 1)", "{ return }"] {
+            assert!(parse(src).1.is_empty(), "{src} should parse");
+        }
+        assert!(
+            matches!(&expr("return 1 + 2"), Expr::Return { value: Some(v), .. } if matches!(**v, Expr::Binary { .. }))
+        );
+    }
+
+    #[test]
+    fn break_and_continue_take_no_value() {
+        for (src, at) in [("while c { break 1; }", "1"), ("while c { continue (x); }", "(")] {
+            let (_, ds) = parse(src);
+            assert_eq!(ds.first().map(|d| &src[d.span.start..d.span.end]), Some(at), "{src}: {ds:?}");
+            let word = if src.contains("break") { "break" } else { "continue" };
+            assert_eq!(ds[0].message, format!("`{word}` takes no value"));
+        }
+        assert!(matches!(expr("break"), Expr::Break { .. }));
+        assert!(matches!(expr("continue"), Expr::Continue { .. }));
+    }
+
+    #[test]
+    fn an_open_if_ends_at_its_brace_and_takes_no_call_after_it() {
+        assert_eq!(items("if c { x = 1; } (1, 2)"), (vec!["if c { x = 1; }"], Some("(1, 2)")));
+        assert_eq!(items("if c { x = 1; } let y = 2;"), (vec!["if c { x = 1; }", "let y = 2;"], None));
+        assert_eq!(items("fn f() { if c { x = 1; } }"), (vec!["fn f() { if c { x = 1; } }"], None));
+        let p = program("fn f() { if c { x = 1; } }");
+        let [Stmt::Fn { body, .. }] = p.block.stmts.as_slice() else { panic!() };
+        assert!(body.tail.is_none() && body.stmts.len() == 1, "the open `if` is the body's statement: {body:?}");
+        // A `;` after one is accepted and printed away.
+        assert_eq!(items("if c { x = 1; }; 3"), (vec!["if c { x = 1; }"], Some("3")));
+    }
+
+    #[test]
+    fn an_open_if_takes_no_operator_or_method_but_parenthesised_it_does() {
+        assert!(parse("if c { x = 1; } + 1").0.is_none());
+        assert!(parse("if c { x = 1; }.m()").0.is_none());
+        let Expr::Binary { lhs, .. } = &expr("(if c { x = 1; }) + 1") else { panic!() };
+        assert!(lhs.is_open_if());
+    }
+
+    #[test]
+    fn an_open_if_on_the_right_still_ends_before_the_next_operator() {
+        assert!(parse("1 + if c {} + 2").0.is_none());
+        assert!(parse("1 + if c {} else if d {} + 2").0.is_none());
+        let Expr::Binary { lhs, .. } = &expr("1 + (if c {}) + 2") else { panic!() };
+        assert!(matches!(lhs.as_ref(), Expr::Binary { rhs, .. } if rhs.is_open_if()));
+    }
+
+    #[test]
+    fn an_if_with_else_ends_its_statement_unless_a_semicolon_or_the_blocks_end_follows() {
+        assert_eq!(items("if c { 1 } else { 2 } x"), (vec!["if c { 1 } else { 2 }"], Some("x")));
+        assert_eq!(items("if c { 1 } else { 2 }; x"), (vec!["if c { 1 } else { 2 }"], Some("x")));
+        assert_eq!(items("x; if c { 1 } else { 2 }"), (vec!["x"], Some("if c { 1 } else { 2 }")));
+        // As before, it still takes a call or an operator after it.
+        assert_eq!(items("if c { f } else { g } (1)"), (vec![], Some("if c { f } else { g } (1)")));
+        assert_eq!(items("if c { 1 } else { 2 } + 3"), (vec![], Some("if c { 1 } else { 2 } + 3")));
     }
 }

@@ -170,10 +170,12 @@ pub enum Expr {
     If {
         cond: Box<Expr>,
         then_blk: Block,
-        else_blk: Block,
+        /// `None` when the source wrote no `else`: the `if` is then a statement with no value.
+        else_blk: Option<Block>,
         /// True when the source wrote `else if`. `else_blk` then holds nothing but the nested `if`,
         /// as its tail, with that `if`'s span. A flag rather than a span comparison, because the
         /// printer must tell `else if` from `else { if … }` and nothing would enforce the spans.
+        /// False when `else_blk` is `None`.
         else_if: bool,
         span: Span,
     },
@@ -221,6 +223,19 @@ pub enum Expr {
     /// power, between the infix operators and the postfix calls.
     Not {
         operand: Box<Expr>,
+        span: Span,
+    },
+    /// `break`: leaves the innermost `while` or `for` of the same fn or closure body.
+    Break {
+        span: Span,
+    },
+    /// `continue`: ends this turn of the innermost `while` or `for`; a `for` still steps its counter.
+    Continue {
+        span: Span,
+    },
+    /// `return value`, or a bare `return` that gives `Unit`: leaves the innermost fn or closure.
+    Return {
+        value: Option<Box<Expr>>,
         span: Span,
     },
 }
@@ -308,7 +323,9 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         Expr::If { cond, then_blk, else_blk, .. } => {
             work.push(DropItem::E(*std::mem::replace(cond, Box::new(leaf_expr()))));
             work.push(DropItem::B(std::mem::replace(then_blk, leaf_block())));
-            work.push(DropItem::B(std::mem::replace(else_blk, leaf_block())));
+            if let Some(else_blk) = else_blk.take() {
+                work.push(DropItem::B(else_blk));
+            }
         }
         Expr::Block { block, .. } => {
             work.push(DropItem::B(*std::mem::replace(block, Box::new(leaf_block()))));
@@ -327,6 +344,11 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         Expr::Not { operand, .. } => {
             work.push(DropItem::E(*std::mem::replace(operand, Box::new(leaf_expr()))));
         }
+        Expr::Return { value, .. } => {
+            if let Some(value) = value.take() {
+                work.push(DropItem::E(*value));
+            }
+        }
         // Childless leaves.
         // A string's characters are values, not expressions.
         Expr::Nat { .. }
@@ -334,7 +356,9 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Var { .. }
         | Expr::Error { .. }
         | Expr::Char { .. }
-        | Expr::Str { .. } => {}
+        | Expr::Str { .. }
+        | Expr::Break { .. }
+        | Expr::Continue { .. } => {}
     }
 }
 
@@ -373,6 +397,25 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
 }
 
 impl Expr {
+    /// True for an `if` whose chain ends without an `else`: `if a { .. }` or `if a { .. } else if b
+    /// { .. }`. Such an `if` is a statement: it has no value and takes no operator, call or method.
+    ///
+    /// A loop over the `else if` links, not recursion: a chain is as long as the parser allows.
+    #[must_use]
+    pub fn is_open_if(&self) -> bool {
+        let mut e = self;
+        loop {
+            match e {
+                Expr::If { else_blk: None, .. } => return true,
+                Expr::If { else_blk: Some(b), else_if: true, .. } => match b.tail.as_deref() {
+                    Some(nested) => e = nested,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+    }
+
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -391,7 +434,10 @@ impl Expr {
             | Expr::Error { span, .. }
             | Expr::Not { span, .. }
             | Expr::Char { span, .. }
-            | Expr::Str { span, .. } => *span,
+            | Expr::Str { span, .. }
+            | Expr::Break { span }
+            | Expr::Continue { span }
+            | Expr::Return { span, .. } => *span,
         }
     }
 }

@@ -38,6 +38,8 @@ struct Local {
 struct Lints {
     scope: Vec<Local>,
     out: Vec<Diagnostic>,
+    /// Inside code already reported unreachable, which reports nothing unreachable again.
+    dead: bool,
 }
 
 /// Every binding this program declares `mut` and never assigns, plus every binding (`mut` or not)
@@ -54,9 +56,19 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 
 impl Lints {
     fn block(&mut self, b: &Block) {
+        // Desugaring drops the items after one that always exits; this says why they are gone.
+        let cut = crate::exits::first_always_exiting(&b.stmts);
+        if let Some(k) = cut {
+            let next = b.stmts.get(k + 1).map(Stmt::span).or_else(|| b.tail.as_deref().map(Expr::span));
+            if let (Some(span), false) = (next, self.dead) {
+                self.out.push(Diagnostic::warning(span, "unreachable code"));
+            }
+        }
+        let was_dead = self.dead;
         let mark = self.scope.len();
         let mut i = 0;
         while i < b.stmts.len() {
+            self.dead = was_dead || cut.is_some_and(|k| i > k);
             if matches!(b.stmts[i], Stmt::Fn { .. }) {
                 // Mirrors `infer_block_inner`: group the maximal run of consecutive `Stmt::Fn`s
                 // and scope it as one unit. See `fn_run`.
@@ -68,9 +80,11 @@ impl Lints {
                 i += 1;
             }
         }
+        self.dead = was_dead || cut.is_some();
         if let Some(tail) = &b.tail {
             self.expr(tail);
         }
+        self.dead = was_dead;
         self.close(mark);
     }
 
@@ -230,7 +244,9 @@ impl Lints {
             Expr::If { cond, then_blk, else_blk, .. } => {
                 self.expr(cond);
                 self.block(then_blk);
-                self.block(else_blk);
+                if let Some(else_blk) = else_blk {
+                    self.block(else_blk);
+                }
             }
             Expr::Block { block, .. } => self.block(block),
             Expr::Lambda { params, body, .. } => {
@@ -259,6 +275,13 @@ impl Lints {
                 }
             }
             Expr::Not { operand, .. } => self.expr(operand),
+            Expr::Return { value, .. } => {
+                if let Some(value) = value {
+                    self.expr(value);
+                }
+            }
+            #[allow(clippy::match_same_arms)]
+            Expr::Break { .. } | Expr::Continue { .. } => {}
         }
     }
 }

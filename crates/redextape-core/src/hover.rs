@@ -146,12 +146,15 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::If { cond, then_blk, else_blk, .. } => {
                     exprs.push(cond);
                     blocks.push(then_blk);
-                    blocks.push(else_blk);
+                    blocks.extend(else_blk);
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { body, .. } => exprs.push(body),
                 Expr::Var { .. } | Expr::Error { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
+                Expr::Return { value, .. } => exprs.extend(value.as_deref()),
+                #[allow(clippy::match_same_arms)]
+                Expr::Break { .. } | Expr::Continue { .. } => {}
                 Expr::Char { value, span } => {
                     if holds(*span, offset) {
                         out.literal = Some((*span, Lit::Char(*value)));
@@ -497,6 +500,8 @@ c\n";
             ("let t = (1, 7);\nt\n", "a tuple part"),
             ("let (a, b) = (1, 7);\na + b\n", "a destructured tuple"),
             ("let t = ((1, 2), 3);\nt.0.1 + (5, 7).1\n", "a projection's receiver"),
+            ("fn f(a) { if a > 1 { return 7; } 0 }\nf(1)\n", "a return's value"),
+            ("let mut i = 0;\nif i < 3 { i = 7; }\ni\n", "an if without else"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));

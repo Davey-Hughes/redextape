@@ -302,6 +302,7 @@ fn llvm_faults_and_caps_match() {
         .chain(DIV_MOD_FAULT_DEMOS)
         .chain(CAPTURE_FAULT_DEMOS)
         .chain(TYPE_ANNOTATION_FAULT_DEMOS)
+        .chain(EXIT_FAULT_DEMOS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -628,5 +629,31 @@ fn reference_cranelift_llvm_agree_on_type_annotations() {
                 assert_eq!(outcome, rxm, "{codegen:?} vs rxm-interp result word or heap differ for: {src}");
             }
         }
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `EXIT_DEMOS`, kept equal as `MUTABLE_DEMOS` is.
+const EXIT_DEMOS: &[&str] = &[
+    "fn pick<T>(yes: Bool, x: T, y: T) -> T { while yes { return x; } y } let f: fn(Nat) -> Nat = |n: Nat| { if n > 0 { return n + 1; } 0 }; (pick(true, f(3), 1), pick(false, true, false))",
+    "fn f(n) { if n == 0 { return 7; } n + 1 } f(0) + f(4) * 2",
+    "let mut s = 0; for i in 0..6 { if i == 2 { continue; } s = s + i; } s",
+    "let mut c = 0; for i in 0..3 { for j in 0..9 { if j == i { break; } c = c + 1; } } c",
+    "fn pair(n) { for i in 0..n { for j in 0..n { if i * j == 2 { return i * 10 + j; } } } 0 } pair(3) + pair(1)",
+    "let mut s = 0; let mut i = 0; while i < 5 { i = i + 1; if i > 1 { if i == 3 { continue; } s = s + 2; } else { s = s + 1; } s = s + 5; } s",
+    "fn g(n) { let mut r = 0; if n > 2 { if n == 5 { return 20; } r = 1; } else { r = 2; } r + 10 } g(5) + g(3) + g(1)",
+    "fn m(n) { if n > 1 { if n > 2 { return 3 } else { 1 } } else { 2 }; 9 } m(3) * 10 + m(2) + m(0)",
+    "fn h(n) { let f = |xs| { while true { if head(xs) > 1 { return head(xs); } xs = tail(xs); } 0 }; f(n) + 1 } h([1, 3]) * 10 + h([2])",
+    "fn firsts(xs) { while true { if is_empty(xs) { return [0]; } if head(xs) > 2 { return [head(xs), 1]; } xs = tail(xs); } [9] } firsts([1, 5])",
+    "let mut xs = [3, 1]; let mut n = 0; while head(xs) > 0 { n = n + 1; xs = tail(xs); if is_empty(xs) { break; } } n",
+    "let mut x = 0; let k = 2; if k == 1 { x = 10; } else if k == 2 { x = 20; } if false { x = 1; } else { x = x + 1; } x",
+];
+
+/// A copy of `three_way_oracle.rs`'s `EXIT_FAULT_DEMOS`, run with the other faults.
+const EXIT_FAULT_DEMOS: &[&str] = &["fn f(xs) { for i in 0..3 { if i == 1 { return head(xs); } } 0 } f(nil)"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_early_exits() {
+    for src in EXIT_DEMOS {
+        assert_cross_backend_agree(src);
     }
 }

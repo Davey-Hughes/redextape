@@ -211,7 +211,10 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Else
         | TokenKind::While
         | TokenKind::For
-        | TokenKind::In => TokenClass::Keyword,
+        | TokenKind::In
+        | TokenKind::Break
+        | TokenKind::Continue
+        | TokenKind::Return => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star

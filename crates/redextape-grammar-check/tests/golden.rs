@@ -83,6 +83,10 @@ const STRING_PROGRAM: &str = "let s = \"h\\té\";\n['€', '\\'']\n";
 /// Written types reach `@type` and the two annotation delimiters in the browser's query.
 const ANNOTATION_PROGRAM: &str = "fn id<T>(x: T) -> T { x }\nlet id: fn(Nat) -> Nat = id;\nid(3)\n";
 
+/// The open `if` and following tuple can have different tree shapes while sharing highlight spans.
+const EXIT_PROGRAM: &str = "fn f(n: Nat) -> Nat {\n    for i in 0..n {\n        if i == 1 { continue; }\n        \
+    if i == 2 { break; }\n    }\n    if n == 0 { return 1; }\n    n\n}\nif false {}\n(f(0), f(3))\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -161,6 +165,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "type annotations and a declared type parameter",
             grammar: &MINI,
             src: ANNOTATION_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "early exits and an open if before a tuple",
+            grammar: &MINI,
+            src: EXIT_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -445,6 +455,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(ANNOTATION_PROGRAM) {
         panic!("the type annotation fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(EXIT_PROGRAM) {
+        panic!("the early exit fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

@@ -174,6 +174,9 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "false" => TokenKind::False,
         "for" => TokenKind::For,
         "in" => TokenKind::In,
+        "break" => TokenKind::Break,
+        "continue" => TokenKind::Continue,
+        "return" => TokenKind::Return,
         _ => return None,
     })
 }

@@ -13,12 +13,14 @@ of the machine.
 
 ## What it does
 
-- `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if`, `while`, `for` loops over
-  a range, natural numbers, booleans with `&&`, `||` and `!`, lists, tuples, characters and strings. A
-  character `'a'` is its code point and a string `"hi"` a list of characters, and `chars`, `string`,
-  `code` and `char` convert between them. `t.0` takes a tuple's first part and `let (a, b) = t;` takes
-  them all. Types may be written, Rust style, and are checked: `let xs: List<Nat> = [];`,
-  `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`. The site has a few example programs to start from.
+- `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if` (an `if` with no `else`
+  stands as a statement), `while`, `for` loops over a range, `break` and `continue` in a loop, `return`
+  from a function or closure, natural numbers, booleans with `&&`, `||` and `!`, lists, tuples,
+  characters and strings. A character `'a'` is its code point and a string `"hi"` a list of characters,
+  and `chars`, `string`, `code` and `char` convert between them. `t.0` takes a tuple's first part and
+  `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
+  `let xs: List<Nat> = [];`, `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`.
+  The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the
   matching parts of the others.

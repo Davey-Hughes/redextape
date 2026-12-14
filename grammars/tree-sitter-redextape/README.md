@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | twenty-two tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | twenty-two hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%`, strings and characters, tuples, type annotations — compared span for span |
+| `tree-sitter test` | twenty-five tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | twenty-three hand-written programs, including type annotations, `if` without `else`, `break`, `continue` and `return` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,11 +405,12 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 291 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+`grammar.js` is 302 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
 more names), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
-`while`, `for` over a range, assignment, expression statements, and blocks. Expressions: binary operators
-(`||`, `&&`, comparisons, `+`, `-`, `*`) with the front end's precedence, prefix `!`, calls, method calls
-(UFCS chains), `if`/`else` and `else if` chains, closures (`|x| …` and `|| …`), list literals, tuples of
+`while`, `for` over a range, assignment, expression statements, an `if` with no `;` after it, and blocks.
+Expressions: binary operators (`||`, `&&`, comparisons, `+`, `-`, `*`) with the front end's precedence,
+prefix `!`, calls, method calls (UFCS chains), `if` with or without `else` and `else if` chains, `break`,
+`continue` and `return` with or without a value, closures (`|x| …` and `|| …`), list literals, tuples of
 two or more parts, `.0` projections on a number token, parenthesized expressions, identifiers, numbers,
 booleans, and string and character literals, each one token with its escapes inside it. A closure's
 parameters take optional types as a `fn`'s do. Types: a name (`type_identifier`, `_` included), a
@@ -435,6 +436,19 @@ A **bare block is a legal callee, receiver and while-condition** — `{ f }(1)`,
 Excluding blocks from those positions would turn all three into ERROR nodes, and the differential
 would not see it, because no program in `mini::CORPUS` puts a block in those positions.
 `test/corpus/expressions.txt` pins all three.
+
+**An `if` without `else` can have a different editor tree.** The parser ends
+such an `if` at its brace, so `if c { x = 1; } (1, 2)` is two items; the grammar takes the parentheses
+as a call on the `if`. Likewise, `if c {} || 1` is followed by a closure in the parser and is one
+binary expression in the grammar. The two readings use the same token classes; the capture golden
+checks the tuple case. Tree-sitter also accepts invalid exit expressions such as `break (1)` and
+`return + 1`; the hand-written parser supplies the diagnostics.
+
+**Parentheses can hide an `if` statement from Tree-sitter.** The hand-written parser discards
+grouping around an `if`, so `(if true { 1 } else { 2 }) 3` runs as an `if` statement followed by `3`.
+The editor grammar recognizes an unterminated `if` statement only when it starts with `if`, and
+marks that trailing `3` as an error. Add `;` after the parentheses to make the statement boundary
+explicit for both parsers. The formatter emits this boundary as a semicolon.
 
 **`|x||y| x` is two closures in both.** The real lexer always takes `||` as one token, as Rust's does,
 and the parser splits it where a closure's parameter list closes, as rustc's does: the first `|` closes

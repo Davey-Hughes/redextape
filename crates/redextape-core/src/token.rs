@@ -56,6 +56,10 @@ pub enum TokenKind {
     // Type annotations: `let x: T`, `fn f(x: T) -> R`, and a function type's `fn(A) -> R`.
     Colon, // :
     Arrow, // ->
+    // Early exits: `break` and `continue` leave or restart the innermost loop, `return` its fn or closure.
+    Break,
+    Continue,
+    Return,
     // End of input.
     Eof,
 }

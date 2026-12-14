@@ -6,10 +6,8 @@
  * enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify_source` span for span.
  *
- * `List<Nat>= e` captures `>` and `=` separately here. The source lexer emits one token and
- * `closing_angle` splits it in the front-end parser. The README also lists placeholder forms
- * this grammar accepts for highlighting but the front-end parser rejects.
- * Block callees, receivers and conditions parse as the front end reads them.
+ * See "What the grammar covers" in the README for compact type-annotation captures and the
+ * editor grammar's treatment of open `if`s and exit expressions.
  */
 module.exports = grammar({
   name: 'redextape',
@@ -103,7 +101,10 @@ module.exports = grammar({
       ';',
     ),
 
-    expression_statement: $ => seq($._expression, ';'),
+    // An `if` ends its statement with no `;`, as `parse_block_item` reads it. Before a block's `}` the
+    // lower precedence here makes any `if` the block's tail; the real parser calls an open one a
+    // statement there, and the colours are the same.
+    expression_statement: $ => choice(seq($._expression, ';'), prec(-1, $.if_expression)),
 
     block: $ => seq('{', repeat($._statement), optional($._expression), '}'),
 
@@ -132,6 +133,9 @@ module.exports = grammar({
       $.boolean,
       $.string,
       $.char,
+      $.break_expression,
+      $.continue_expression,
+      $.return_expression,
     ),
 
     // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
@@ -167,15 +171,22 @@ module.exports = grammar({
       ')',
     )),
 
-    // `else` is REQUIRED — `parse_if_rest` calls `expect(TokenKind::Else)`, so an `else if` chain
-    // still ends in a braced `else`. After `else` comes a block or another `if` (`else if`).
-    if_expression: $ => seq(
+    // `else` is optional, and after it comes a block or another `if` (`else if`). An `if` without one
+    // is a statement in `parse_if_rest`, which takes nothing after it; this grammar lets one stand as
+    // an operand too, which only widens what it accepts.
+    if_expression: $ => prec.right(seq(
       'if',
       field('condition', $._expression),
       field('consequence', $.block),
-      'else',
-      field('alternative', choice($.block, $.if_expression)),
-    ),
+      optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
+    )),
+
+    break_expression: _ => 'break',
+
+    continue_expression: _ => 'continue',
+
+    // `parse_exit_rest` reads the value with `parse_expr`, so it runs as far as an expression can.
+    return_expression: $ => prec.right(seq('return', optional(field('value', $._expression)))),
 
     // `||` starts a closure with no parameters, as in Rust: the lexer takes `||` as one token, so
     // `parse_atom` accepts it where `|` would open a parameter list. After a closure's parameters, a

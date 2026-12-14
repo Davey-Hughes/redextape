@@ -544,7 +544,7 @@ The grammar table key must be `snake_case`; `redextape_lambda` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is **77 lines** — under half the mini-language's 291, which is what a four-token
+`grammar.js` is **77 lines** — under half the mini-language's 302, which is what a four-token
 language costs.
 `queries/highlights.scm` holds **nine patterns** over **five capture names**, and
 `lambda::CAPTURE_CLASSES` has **five rows**, one per name, checked total in both directions

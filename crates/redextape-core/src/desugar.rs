@@ -1,11 +1,34 @@
 //! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `&&`, `||` and
-//! `!` (each an `if`), `for` loops, and the block/statement structure. Assumes the program has
+//! `!` (each an `if`), `for` loops, `break`, `continue` and `return` (flags and guards, see "Early
+//! exits" below), and the block/statement structure. Assumes the program has
 //! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
 //! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
 //! A list, string or tuple literal is a cons list built from the `$`-prefixed aliases `$cons` and `$nil`, and a
 //! projection reads one with `$head` and `$tail`, rather than the bare builtin names: `$` is unforgeable in source, so
 //! a user `let nil` or `fn cons` cannot capture a literal, nor a user `fn head` a projection.
+//!
+//! # Early exits
+//!
+//! `break`, `continue` and `return` lower to the `if`s and `while`s a person would write without
+//! them, so no backend sees an exit. The fold in `lower_items_at` knows, through `Cx`, which loop
+//! and which fn or closure each exit leaves, and whether anything of that target runs after the
+//! item. Then:
+//!
+//! 1. An item with no exit lowers as it always did, so a program without exits keeps its Core.
+//! 2. An item that always exits drops the items after it.
+//! 3. A guard clause, an `if` whose branches all always exit but one that has no exit at all,
+//!    takes the rest of its block into that one: `If(c, A', Seq(F', rest))`. No flag is tested.
+//! 4. Any other item that may exit is followed by a guard, `Seq(S', If(flag, v, rest))` per flag
+//!    S may set (`guard_at`): `v` is `$head($return{f})` outside loops and `Unit` inside them.
+//! 5. With nothing of its target after it, `return e` is `e` and `continue` is `Unit`; otherwise
+//!    `$return{f} = $cons(e, $nil)` and `$continue{n} = true`. `break` always sets `$break{n}`.
+//! 6. A flag exists only when set: `let mut $break{n}` and `$continue{n}` wrap the loop alone, and
+//!    `let mut $return{f} = $nil` opens the body. `n` is the `While`'s id, `f` the `Lambda`'s.
+//! 7. A loop's test reads `$break{n}`, then `$is_empty($return{f})` for a `return` inside it, then
+//!    its condition, which is not evaluated again once an exit is pending.
+//! 8. `while` and `for` share `loop_at`; a `for` hands it the step that runs after the body.
+//! 9. An exit outside a control position lowers as `Expr::Error` does: `exits::check` refused it.
 
 use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
@@ -146,17 +169,43 @@ fn lower_stmts_at(
     at: Span,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
+    lower_items_at(g, stmts, tail, at, Cx::VALUE, &mut Flags::new(), spans)
+}
+
+/// `lower_stmts_at` for a block whose items stand in control positions as `cx` says. The exits in
+/// it record the flags they set in `log`; see "Early exits" below for the rules.
+#[allow(clippy::too_many_lines)]
+fn lower_items_at(
+    g: &mut NodeGen,
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    at: Span,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    // Rule 2: nothing after an item that always exits runs, so it is not lowered at all.
+    let cut = crate::exits::first_always_exiting(stmts);
+    let (stmts, tail) = match cut {
+        Some(k) => (&stmts[..=k], None),
+        None => (stmts, tail),
+    };
+    // The last item is in the block's own tail position; every other item is followed by the rest.
+    let last = if tail.is_none() { stmts.len().checked_sub(1) } else { None };
+    let mut i = stmts.len();
     // A tail-less block appears only in statement (discarded) position; its value is the internal
     // unit. `Core::Unit` makes that explicit (and distinct from the literal 0). It has no source text
     // of its own, so it inherits `at`.
     let mut acc = if let Some(e) = tail {
-        lower_expr_at(g, e, spans)
+        lower_ctl_expr_at(g, e, cx, log, spans)
+    } else if let (Some(k), Some(Stmt::Expr(e))) = (cut, stmts.last()) {
+        i = k;
+        lower_ctl_expr_at(g, e, cx, log, spans)
     } else {
         let id = g.fresh();
         spans.push((id, at));
         Core::Unit(id)
     };
-    let mut i = stmts.len();
     while i > 0 {
         let Some(stmt) = stmts.get(i - 1) else { break };
         if matches!(stmt, Stmt::Fn { .. }) {
@@ -174,6 +223,18 @@ fn lower_stmts_at(
             continue;
         }
         i -= 1;
+        let item_cx = if last == Some(i) { cx } else { cx.inner() };
+        let mut flags = Flags::new();
+        if let Stmt::Expr(e) = stmt {
+            match guard_clause_at(g, e, cx, acc, &mut flags, spans) {
+                Ok(core) => {
+                    acc = core;
+                    log.extend(flags);
+                    continue;
+                }
+                Err(back) => acc = back,
+            }
+        }
         acc = match stmt {
             Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
                 let value = Box::new(lower_expr_at(g, value, spans));
@@ -241,18 +302,18 @@ fn lower_stmts_at(
                 // As in `Assign` above, `while_id` is read before `cond` and `body` are lowered, so it
                 // precedes every id minted inside them.
                 let while_id = g.fresh();
-                let while_ = Core::While(
-                    while_id,
-                    Box::new(lower_expr_at(g, cond, spans)),
-                    Box::new(lower_block_at(g, body, spans)),
-                );
+                let cond = lower_expr_at(g, cond, spans);
+                let mut inner = Flags::new();
+                let body = lower_ctl_block_at(g, body, item_cx.loop_body(while_id), &mut inner, spans);
+                let parts = LoopParts { id: while_id, span: *span, test: cond, body, step: None };
+                let while_ = loop_at(g, parts, |_, _, iter| iter, inner, &mut flags, spans);
                 spans.push((while_id, *span));
                 let seq_id = g.fresh();
                 spans.push((seq_id, *span));
                 Core::Seq(seq_id, Box::new(while_), Box::new(acc))
             }
             Stmt::Expr(e) => {
-                let first = lower_expr_at(g, e, spans);
+                let first = lower_ctl_expr_at(g, e, item_cx, &mut flags, spans);
                 let seq_id = g.fresh();
                 spans.push((seq_id, e.span()));
                 Core::Seq(seq_id, Box::new(first), Box::new(acc))
@@ -260,10 +321,318 @@ fn lower_stmts_at(
             // An error statement contributes no link to the chain: it bound nothing and computed
             // nothing, so the accumulator passes through unchanged.
             Stmt::Error { .. } => acc,
-            Stmt::For { var, start, end, body, span } => lower_for_at(g, var, start, end, body, *span, acc, spans),
+            Stmt::For { var, start, end, body, span } => {
+                lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
+            }
         };
+        // Rule 4: an item that may exit, with more of its block after it, skips that rest once it has.
+        if !flags.is_empty() && last != Some(i) {
+            acc = guard_at(g, acc, &flags, cx, stmt.span(), spans);
+        }
+        log.extend(flags);
     }
     acc
+}
+
+// Early exits: the rules `lower_items_at` and these helpers follow are in the module doc.
+
+/// Where an item stands, for its exits.
+#[derive(Clone, Copy)]
+struct Cx {
+    /// The `Lambda` id of the fn or closure a `return` leaves.
+    fn_id: Option<NodeId>,
+    /// The `While` id of the loop a `break` or `continue` leaves.
+    loop_id: Option<NodeId>,
+    /// Nothing of the fn or closure runs after this item.
+    ret_tail: bool,
+    /// Nothing of the loop's body runs after this item.
+    loop_tail: bool,
+}
+
+impl Cx {
+    /// A value position, or the program's top level: no exit has anything to leave.
+    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false };
+
+    /// The body of the fn or closure whose `Lambda` is `id`.
+    fn body(id: NodeId) -> Cx {
+        Cx { fn_id: Some(id), loop_id: None, ret_tail: true, loop_tail: false }
+    }
+
+    /// The body of the loop whose `While` is `id`.
+    fn loop_body(self, id: NodeId) -> Cx {
+        Cx { loop_id: Some(id), ret_tail: false, loop_tail: true, ..self }
+    }
+
+    /// An item with more of its block after it.
+    fn inner(self) -> Cx {
+        Cx { ret_tail: false, loop_tail: false, ..self }
+    }
+}
+
+/// A flag an exit sets, by the id of what it leaves.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Flag {
+    Break(NodeId),
+    Continue(NodeId),
+    Return(NodeId),
+}
+
+impl Flag {
+    fn name(self) -> String {
+        match self {
+            Flag::Break(n) => format!("$break{n}"),
+            Flag::Continue(n) => format!("$continue{n}"),
+            Flag::Return(f) => format!("$return{f}"),
+        }
+    }
+}
+
+/// The flags the exits lowered so far set, and that are still to be tested.
+type Flags = BTreeSet<Flag>;
+
+fn mint(g: &mut NodeGen, at: Span, spans: &mut Vec<(NodeId, Span)>) -> NodeId {
+    let id = g.fresh();
+    spans.push((id, at));
+    id
+}
+
+/// `flag = value`, the flag assignment an exit lowers to, at the exit's span.
+fn set_flag_at(g: &mut NodeGen, flag: Flag, value: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    Core::Assign(mint(g, at, spans), flag.name(), Box::new(value))
+}
+
+/// `let mut flag = value; body`, at the loop's or fn's span.
+fn flag_let_at(
+    g: &mut NodeGen,
+    flag: Flag,
+    value: Core,
+    body: Core,
+    at: Span,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    Core::Let { id: mint(g, at, spans), name: flag.name(), mutable: true, value: Box::new(value), body: Box::new(body) }
+}
+
+/// `$name(flag)`, a call of a list builtin on `$return{f}`.
+fn call_on_flag_at(g: &mut NodeGen, name: &str, flag: Flag, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let callee = var_at(g, name, at, spans);
+    let arg = var_at(g, &flag.name(), at, spans);
+    Core::Apply(mint(g, at, spans), Box::new(callee), vec![arg])
+}
+
+/// An exit lowered in a control position `cx`, or any other expression there. An `if` or block
+/// passes `cx` on to its blocks; everything else is a value position.
+fn lower_ctl_expr_at(g: &mut NodeGen, expr: &Expr, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    match expr {
+        Expr::Break { span } => match cx.loop_id {
+            Some(n) => {
+                log.insert(Flag::Break(n));
+                let t = bool_at(g, true, *span, spans);
+                set_flag_at(g, Flag::Break(n), t, *span, spans)
+            }
+            None => lower_expr_at(g, expr, spans),
+        },
+        Expr::Continue { span } => match cx.loop_id {
+            Some(_) if cx.loop_tail => Core::Unit(mint(g, *span, spans)),
+            Some(n) => {
+                log.insert(Flag::Continue(n));
+                let t = bool_at(g, true, *span, spans);
+                set_flag_at(g, Flag::Continue(n), t, *span, spans)
+            }
+            None => lower_expr_at(g, expr, spans),
+        },
+        Expr::Return { value, span } => match cx.fn_id {
+            Some(f) => {
+                let v = match value {
+                    Some(v) => lower_expr_at(g, v, spans),
+                    None => Core::Unit(mint(g, *span, spans)),
+                };
+                if cx.ret_tail {
+                    return v;
+                }
+                log.insert(Flag::Return(f));
+                let cons = var_at(g, "$cons", *span, spans);
+                let nil = var_at(g, "$nil", *span, spans);
+                let list = Core::Apply(mint(g, *span, spans), Box::new(cons), vec![v, nil]);
+                set_flag_at(g, Flag::Return(f), list, *span, spans)
+            }
+            None => lower_expr_at(g, expr, spans),
+        },
+        // In the order `lower_expr_at`'s `If` arm mints, so an `if` without exits lowers the same.
+        Expr::If { cond, then_blk, else_blk, span, .. } => {
+            let test = Box::new(lower_expr_at(g, cond, spans));
+            let then_c = Box::new(lower_ctl_block_at(g, then_blk, cx, log, spans));
+            let else_c = Box::new(match else_blk {
+                Some(b) => lower_ctl_block_at(g, b, cx, log, spans),
+                None => lower_else_at(g, None, *span, spans),
+            });
+            Core::If(mint(g, *span, spans), test, then_c, else_c)
+        }
+        Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
+        _ => lower_expr_at(g, expr, spans),
+    }
+}
+
+fn lower_ctl_block_at(g: &mut NodeGen, b: &Block, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    lower_items_at(g, &b.stmts, b.tail.as_deref(), b.span, cx, log, spans)
+}
+
+/// The body of the fn or closure whose `Lambda` is `id`, written at `at`, opened by
+/// `let mut $return{id} = $nil` when a `return` in it sets that flag.
+fn with_return_at(
+    g: &mut NodeGen,
+    id: NodeId,
+    body: Core,
+    log: &Flags,
+    at: Span,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let flag = Flag::Return(id);
+    if !log.contains(&flag) {
+        return body;
+    }
+    let nil = var_at(g, "$nil", at, spans);
+    flag_let_at(g, flag, nil, body, at, spans)
+}
+
+/// A fn's body block, lowered as `with_return_at` says.
+fn lower_fn_body_at(g: &mut NodeGen, id: NodeId, body: &Block, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut log = Flags::new();
+    let core = lower_ctl_block_at(g, body, Cx::body(id), &mut log, spans);
+    with_return_at(g, id, core, &log, at, spans)
+}
+
+/// Rule 3, when `e` is a guard clause: `if c { A } else { F } rest` where `A` always exits and `F`
+/// (perhaps missing) has no exit, or the other way round, is `if c { A' } else { F'; rest }`. `F'`
+/// is lowered on its own, so its `let`s do not reach `rest`. `Err` hands `acc` back otherwise.
+fn guard_clause_at(
+    g: &mut NodeGen,
+    expr: &Expr,
+    cx: Cx,
+    acc: Core,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Result<Core, Core> {
+    use crate::exits::{block_always_exits, has_exit};
+    let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { return Err(acc) };
+    if cx.fn_id.is_none() && cx.loop_id.is_none() {
+        return Err(acc);
+    }
+    let then_leaves = block_always_exits(then_blk) && !else_blk.as_ref().is_some_and(has_exit);
+    let else_leaves = else_blk.as_ref().is_some_and(block_always_exits) && !has_exit(then_blk);
+    if !then_leaves && !else_leaves {
+        return Err(acc);
+    }
+    let test = Box::new(lower_expr_at(g, cond, spans));
+    // The branch that falls through to `rest` stands before it, as any other item does.
+    let mut branch = |g: &mut NodeGen, b: &Block, leaves: bool, spans: &mut Vec<(NodeId, Span)>| {
+        lower_ctl_block_at(g, b, if leaves { cx } else { cx.inner() }, log, spans)
+    };
+    let then_c = branch(g, then_blk, then_leaves, spans);
+    let else_c = else_blk.as_ref().map(|b| branch(g, b, else_leaves, spans));
+    let rest = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, first: Option<Core>| match first {
+        Some(first) => Core::Seq(mint(g, *span, spans), Box::new(first), Box::new(acc)),
+        None => acc,
+    };
+    let (then_c, else_c) = if then_leaves {
+        (then_c, rest(g, spans, else_c))
+    } else {
+        (rest(g, spans, Some(then_c)), else_c.unwrap_or_else(|| Core::Unit(mint(g, *span, spans))))
+    };
+    Ok(Core::If(mint(g, *span, spans), test, Box::new(then_c), Box::new(else_c)))
+}
+
+/// Rule 4 on `item`, an item lowered as `Seq(id, S', rest)`: `rest` runs only while none of
+/// `flags` is set. Every node takes the item's span `at`.
+fn guard_at(g: &mut NodeGen, item: Core, flags: &Flags, cx: Cx, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut item = item;
+    let Core::Seq(_, _, slot) = &mut item else { return item };
+    // A placeholder, not a minted node: it is replaced below before anything can see it.
+    let mut rest = std::mem::replace(slot.as_mut(), Core::Unit(0));
+    for &flag in flags.iter().rev() {
+        let v = match (cx.loop_id, cx.fn_id) {
+            (None, Some(f)) => call_on_flag_at(g, "$head", Flag::Return(f), at, spans),
+            _ => Core::Unit(mint(g, at, spans)),
+        };
+        rest = match flag {
+            Flag::Return(_) => {
+                let empty = call_on_flag_at(g, "$is_empty", flag, at, spans);
+                Core::If(mint(g, at, spans), Box::new(empty), Box::new(rest), Box::new(v))
+            }
+            Flag::Break(_) | Flag::Continue(_) => {
+                let set = var_at(g, &flag.name(), at, spans);
+                Core::If(mint(g, at, spans), Box::new(set), Box::new(v), Box::new(rest))
+            }
+        };
+    }
+    **slot = rest;
+    item
+}
+
+/// A loop's parts as its statement gives them: the `While` id and span, the condition, the
+/// lowered body, and a `for`'s step with the span its `Seq` takes.
+struct LoopParts {
+    id: NodeId,
+    span: Span,
+    test: Core,
+    body: Core,
+    step: Option<(Core, Span)>,
+}
+
+/// A `for` statement's parts.
+#[derive(Clone, Copy)]
+struct ForParts<'a> {
+    var: &'a Param,
+    start: &'a Expr,
+    end: &'a Expr,
+    body: &'a Block,
+    span: Span,
+}
+
+/// Rules 6 to 8: the `While` for `parts`, its body's flags `inner` tested in its test and declared
+/// around it. `each` wraps one turn of the body (and step); a `return` flag goes on to `log`.
+fn loop_at(
+    g: &mut NodeGen,
+    parts: LoopParts,
+    each: impl FnOnce(&mut NodeGen, &mut Vec<(NodeId, Span)>, Core) -> Core,
+    mut inner: Flags,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let LoopParts { id, span, test, body, step } = parts;
+    let brk = inner.remove(&Flag::Break(id));
+    let cont = inner.remove(&Flag::Continue(id));
+    let ret = inner.iter().find(|f| matches!(f, Flag::Return(_))).copied();
+    log.extend(inner);
+    let mut turn = match step {
+        Some((step, at)) => Core::Seq(mint(g, at, spans), Box::new(body), Box::new(step)),
+        None => body,
+    };
+    if cont {
+        let f = bool_at(g, false, span, spans);
+        let reset = set_flag_at(g, Flag::Continue(id), f, span, spans);
+        turn = Core::Seq(mint(g, span, spans), Box::new(reset), Box::new(turn));
+    }
+    let turn = each(g, spans, turn);
+    let mut test = test;
+    if let Some(flag) = ret {
+        let empty = call_on_flag_at(g, "$is_empty", flag, span, spans);
+        let no = bool_at(g, false, span, spans);
+        test = Core::If(mint(g, span, spans), Box::new(empty), Box::new(test), Box::new(no));
+    }
+    if brk {
+        let set = var_at(g, &Flag::Break(id).name(), span, spans);
+        let no = bool_at(g, false, span, spans);
+        test = Core::If(mint(g, span, spans), Box::new(set), Box::new(no), Box::new(test));
+    }
+    let mut loop_ = Core::While(id, Box::new(test), Box::new(turn));
+    for (on, flag) in [(cont, Flag::Continue(id)), (brk, Flag::Break(id))] {
+        if on {
+            let f = bool_at(g, false, span, spans);
+            loop_ = flag_let_at(g, flag, f, loop_, span, spans);
+        }
+    }
+    loop_
 }
 
 /// `for var in start..end { body }` onto `acc`, as the `while` a person would write: `let mut $for{n} =
@@ -273,15 +642,12 @@ fn lower_stmts_at(
 /// store slot, so nested loops sharing one `$for` would share one counter. Spans: the hidden `let`s,
 /// the outer `Seq` and the `While` take the statement's; the test, the step and the `Seq` placing it
 /// take the range's; `let var` and its `Var` take the variable's.
-#[allow(clippy::too_many_arguments)]
 fn lower_for_at(
     g: &mut NodeGen,
-    var: &Param,
-    start: &Expr,
-    end: &Expr,
-    body: &Block,
-    span: Span,
+    f: ForParts<'_>,
+    cx: Cx,
     acc: Core,
+    log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
     fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
@@ -289,6 +655,7 @@ fn lower_for_at(
         spans.push((id, s));
         id
     }
+    let ForParts { var, start, end, body, span } = f;
     let while_id = at(g, spans, span);
     let counter = format!("$for{while_id}");
     let bound = format!("$end{while_id}");
@@ -301,7 +668,8 @@ fn lower_for_at(
         Box::new(Core::Var(at(g, spans, range), counter.clone())),
         Box::new(Core::Var(at(g, spans, range), bound.clone())),
     );
-    let body = lower_block_at(g, body, spans);
+    let mut inner = Flags::new();
+    let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
     let next = Core::BinOp(
         at(g, spans, range),
         BinOp::Add,
@@ -309,15 +677,16 @@ fn lower_for_at(
         Box::new(Core::Nat(at(g, spans, range), 1)),
     );
     let step = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
-    let rest = Core::Seq(at(g, spans, range), Box::new(body), Box::new(step));
-    let each = Core::Let {
+    // The step runs after the body, so a `continue` still steps the counter.
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
         mutable: false,
         value: Box::new(Core::Var(at(g, spans, var.span), counter.clone())),
-        body: Box::new(rest),
+        body: Box::new(iter),
     };
-    let loop_ = Core::While(while_id, Box::new(test), Box::new(each));
+    let loop_ = loop_at(g, parts, each, inner, log, spans);
     let with_end =
         Core::Let { id: at(g, spans, span), name: bound, mutable: false, value: Box::new(end), body: Box::new(loop_) };
     let with_start = Core::Let {
@@ -370,7 +739,7 @@ fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(No
                     let lam = Core::Lambda(
                         lam_id,
                         params.iter().map(|p| p.name.clone()).collect(),
-                        Box::new(lower_block_at(g, body, spans)),
+                        Box::new(lower_fn_body_at(g, lam_id, body, *span, spans)),
                     );
                     spans.push((lam_id, *span));
                     let id = g.fresh();
@@ -407,7 +776,7 @@ fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(No
                         let lam = Core::Lambda(
                             lam_id,
                             params.iter().map(|p| p.name.clone()).collect(),
-                            Box::new(lower_block_at(g, body, spans)),
+                            Box::new(lower_fn_body_at(g, lam_id, body, *span, spans)),
                         );
                         spans.push((lam_id, *span));
                         bindings.push((name.clone(), lam));
@@ -444,7 +813,7 @@ pub(crate) fn fn_run_dependencies(stmts: &[Stmt]) -> Vec<Vec<usize>> {
     for (i, stmt) in stmts.iter().enumerate() {
         let mut edges: Vec<usize> = Vec::new();
         if let Stmt::Fn { name: own, params, body, .. } = stmt {
-            for name in free_member_refs(&members, params, body) {
+            for name in free_member_refs(Some(&members), params, &body.stmts, body.tail.as_deref()).values {
                 // A member's reference to its OWN name is a SELF-reference, full stop: the
                 // `LetRec`/`LetRecGroup` this member is emitted into binds that name in its own
                 // value, so nothing outside the member can be meant. Decided BEFORE the lookup,
@@ -497,8 +866,8 @@ fn shadowed(chain: &[Shadow<'_>], scope: usize, name: &str) -> bool {
 
 /// Extend `scope` with a binding of `name`, if `name` could shadow a member reference. Returns the
 /// new scope (or `scope` unchanged when `name` is not a member name — nothing to track).
-fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a str>, name: &'a str) -> usize {
-    if members.contains(name) {
+fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: Option<&BTreeSet<&str>>, name: &'a str) -> usize {
+    if members.is_none_or(|set| set.contains(name)) {
         chain.push((scope, name));
         chain.len() - 1
     } else {
@@ -506,10 +875,19 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a st
     }
 }
 
-/// The `members` names that appear FREE in one `fn` body — the references that make this member
-/// depend on the others. Scope-aware: a name rebound inside the body (a parameter, a `let`, a lambda
-/// parameter, a nested `fn`) shadows the member of the same name and is NOT a dependency, exactly as
-/// the typechecker resolves it.
+#[derive(Default)]
+pub(crate) struct ScopeRefs<'a> {
+    pub(crate) values: BTreeSet<&'a str>,
+    pub(crate) types: BTreeSet<&'a str>,
+}
+
+/// Lexical value captures and type names mentioned by annotations in a discarded suffix.
+pub(crate) fn discarded_scope_refs<'a>(stmts: &'a [Stmt], tail: Option<&'a Expr>) -> ScopeRefs<'a> {
+    free_member_refs(None, &[], stmts, tail)
+}
+
+/// The names that appear free in these items. For the dependency graph, keep only references to
+/// `members` in reachable items. Bindings inside the items shadow names as in type checking.
 ///
 /// ITERATIVE: an explicit worklist over `Expr`/`Block`, never recursion. A surface tree is as deep as
 /// the program is long (`ast.rs`'s hand-written iterative `Drop` exists for the same reason), and a
@@ -521,9 +899,14 @@ fn bind<'a>(chain: &mut Vec<Shadow<'a>>, scope: usize, members: &BTreeSet<&'a st
 #[allow(clippy::too_many_lines)]
 // One arm per `Expr` and `Stmt` variant over one worklist, so the length tracks the surface syntax;
 // split, the scope rules would no longer read side by side.
-fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: &'a Block) -> BTreeSet<&'a str> {
-    let mut out: BTreeSet<&'a str> = BTreeSet::new();
-    if members.is_empty() {
+fn free_member_refs<'a>(
+    members: Option<&BTreeSet<&str>>,
+    params: &'a [Param],
+    stmts: &'a [Stmt],
+    tail: Option<&'a Expr>,
+) -> ScopeRefs<'a> {
+    let mut out = ScopeRefs::default();
+    if members.is_some_and(BTreeSet::is_empty) {
         return out;
     }
     let mut chain: Vec<Shadow<'a>> = Vec::new();
@@ -531,12 +914,12 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
     for p in params {
         scope = bind(&mut chain, scope, members, p.name.as_str());
     }
-    let mut work: Vec<Work<'a>> = vec![Work::B(body, scope)];
+    let mut work: Vec<Work<'a>> = vec![Work::B(stmts, tail, scope)];
     while let Some(item) = work.pop() {
         match item {
             Work::E(expr, scope) => match expr {
                 Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
-                Expr::Var { name, .. } => note(&mut out, members, &chain, scope, name.as_str()),
+                Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                     work.extend(items.iter().map(|e| Work::E(e, scope)));
                 }
@@ -547,13 +930,18 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                 }
                 Expr::If { cond, then_blk, else_blk, .. } => {
                     work.push(Work::E(cond, scope));
-                    work.push(Work::B(then_blk, scope));
-                    work.push(Work::B(else_blk, scope));
+                    work.push(Work::block(then_blk, scope));
+                    if let Some(else_blk) = else_blk {
+                        work.push(Work::block(else_blk, scope));
+                    }
                 }
-                Expr::Block { block, .. } => work.push(Work::B(block, scope)),
+                Expr::Block { block, .. } => work.push(Work::block(block, scope)),
                 Expr::Lambda { params, body, .. } => {
                     let mut inner = scope;
                     for p in params {
+                        if members.is_none() {
+                            work.extend(p.ty.as_ref().map(Work::Type));
+                        }
                         inner = bind(&mut chain, inner, members, p.name.as_str());
                     }
                     work.push(Work::E(body, inner));
@@ -565,22 +953,36 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                 Expr::Method { recv, name, args, .. } => {
                     // UFCS: `recv.m(args)` is a reference to whatever `m` names in scope, both here
                     // and in `typeck` (which looks `m` up in the environment).
-                    note(&mut out, members, &chain, scope, name.as_str());
+                    note(&mut out.values, members, &chain, scope, name.as_str());
                     work.push(Work::E(recv, scope));
                     work.extend(args.iter().map(|e| Work::E(e, scope)));
                 }
                 Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
+                Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
+                #[allow(clippy::match_same_arms)]
+                Expr::Break { .. } | Expr::Continue { .. } => {}
             },
-            Work::B(block, scope) => {
+            Work::B(stmts, tail, scope) => {
                 // Statements bind progressively: a `let`'s name covers the rest of the block (but not
                 // its own value), and a nested `fn` run's names cover the rest of the block AND every
                 // body in that run — the rule `typeck::infer_fn_run` applies.
+                // A discarded suffix must not create a recursive component in the live code.
+                let (stmts, tail) = if members.is_some()
+                    && let Some(cut) = crate::exits::first_always_exiting(stmts)
+                {
+                    (&stmts[..=cut], None)
+                } else {
+                    (stmts, tail)
+                };
                 let mut cur = scope;
                 let mut i = 0;
-                while let Some(stmt) = block.stmts.get(i) {
+                while let Some(stmt) = stmts.get(i) {
                     match stmt {
-                        Stmt::Let { name, value, .. } => {
+                        Stmt::Let { name, value, ty, .. } => {
                             work.push(Work::E(value, cur));
+                            if members.is_none() {
+                                work.extend(ty.as_ref().map(Work::Type));
+                            }
                             cur = bind(&mut chain, cur, members, name.as_str());
                             i += 1;
                         }
@@ -592,32 +994,38 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                             i += 1;
                         }
                         Stmt::Fn { .. } => {
-                            let range = fn_run_at(&block.stmts, i);
+                            let range = fn_run_at(stmts, i);
                             i = range.end;
-                            let nested = &block.stmts[range];
+                            let nested = &stmts[range];
                             for stmt in nested {
                                 if let Stmt::Fn { name, .. } = stmt {
                                     cur = bind(&mut chain, cur, members, name.as_str());
                                 }
                             }
                             for stmt in nested {
-                                if let Stmt::Fn { params, body, .. } = stmt {
+                                if let Stmt::Fn { params, body, ret, .. } = stmt {
                                     let mut inner = cur;
+                                    if members.is_none() {
+                                        work.extend(ret.as_ref().map(Work::Type));
+                                    }
                                     for p in params {
+                                        if members.is_none() {
+                                            work.extend(p.ty.as_ref().map(Work::Type));
+                                        }
                                         inner = bind(&mut chain, inner, members, p.name.as_str());
                                     }
-                                    work.push(Work::B(body, inner));
+                                    work.push(Work::block(body, inner));
                                 }
                             }
                         }
                         Stmt::Assign { target, value, .. } => {
-                            note(&mut out, members, &chain, cur, target.as_str());
+                            note(&mut out.values, members, &chain, cur, target.as_str());
                             work.push(Work::E(value, cur));
                             i += 1;
                         }
                         Stmt::While { cond, body, .. } => {
                             work.push(Work::E(cond, cur));
-                            work.push(Work::B(body, cur));
+                            work.push(Work::block(body, cur));
                             i += 1;
                         }
                         Stmt::Expr(e) => {
@@ -635,15 +1043,27 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
                             work.push(Work::E(start, cur));
                             work.push(Work::E(end, cur));
                             let inner = bind(&mut chain, cur, members, var.name.as_str());
-                            work.push(Work::B(body, inner));
+                            work.push(Work::block(body, inner));
                             i += 1;
                         }
                     }
                 }
-                if let Some(tail) = &block.tail {
+                if let Some(tail) = tail {
                     work.push(Work::E(tail, cur));
                 }
             }
+            Work::Type(ty) => match &ty.kind {
+                ast::TypeExprKind::Infer => {}
+                ast::TypeExprKind::Named { name, args, .. } => {
+                    out.types.insert(name.as_str());
+                    work.extend(args.iter().map(Work::Type));
+                }
+                ast::TypeExprKind::Tuple(parts) => work.extend(parts.iter().map(Work::Type)),
+                ast::TypeExprKind::Fun { params, ret } => {
+                    work.extend(params.iter().map(Work::Type));
+                    work.push(Work::Type(ret));
+                }
+            },
         }
     }
     out
@@ -652,18 +1072,25 @@ fn free_member_refs<'a>(members: &BTreeSet<&'a str>, params: &'a [Param], body: 
 /// A pending subtree in `free_member_refs`'s worklist, paired with the scope it sits in.
 enum Work<'a> {
     E(&'a Expr, usize),
-    B(&'a Block, usize),
+    B(&'a [Stmt], Option<&'a Expr>, usize),
+    Type(&'a ast::TypeExpr),
+}
+
+impl<'a> Work<'a> {
+    fn block(block: &'a Block, scope: usize) -> Self {
+        Self::B(&block.stmts, block.tail.as_deref(), scope)
+    }
 }
 
 /// Record `name` as a dependency if it names a member and is not shadowed at `scope`.
 fn note<'a>(
     out: &mut BTreeSet<&'a str>,
-    members: &BTreeSet<&'a str>,
+    members: Option<&BTreeSet<&str>>,
     chain: &[Shadow<'_>],
     scope: usize,
     name: &'a str,
 ) {
-    if members.contains(name) && !shadowed(chain, scope, name) {
+    if members.is_none_or(|set| set.contains(name)) && !shadowed(chain, scope, name) {
         out.insert(name);
     }
 }
@@ -769,6 +1196,18 @@ fn project_at(g: &mut NodeGen, base: Core, index: u64, at: Span, spans: &mut Vec
     Core::Apply(id, Box::new(head), vec![acc])
 }
 
+/// Lowers an `if`'s `else` block. A missing `else` does nothing: the unit value, at the `if`'s
+/// span `if_span`.
+fn lower_else_at(g: &mut NodeGen, else_blk: Option<&Block>, if_span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    if let Some(else_blk) = else_blk {
+        lower_block_at(g, else_blk, spans)
+    } else {
+        let id = g.fresh();
+        spans.push((id, if_span));
+        Core::Unit(id)
+    }
+}
+
 fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Nat { value, span } => {
@@ -837,7 +1276,7 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
         Expr::If { cond, then_blk, else_blk, span, .. } => {
             let c = Box::new(lower_expr_at(g, cond, spans));
             let t = Box::new(lower_block_at(g, then_blk, spans));
-            let e = Box::new(lower_block_at(g, else_blk, spans));
+            let e = Box::new(lower_else_at(g, else_blk.as_ref(), *span, spans));
             let id = g.fresh();
             spans.push((id, *span));
             Core::If(id, c, t, e)
@@ -847,7 +1286,9 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             // `id` is read before `body` is lowered, so `id` precedes every id minted inside `body`.
             let id = g.fresh();
             spans.push((id, *span));
-            let inner = Box::new(lower_expr_at(g, body, spans));
+            let mut log = Flags::new();
+            let inner = lower_ctl_expr_at(g, body, Cx::body(id), &mut log, spans);
+            let inner = Box::new(with_return_at(g, id, inner, &log, *span, spans));
             Core::Lambda(id, params.iter().map(|p| p.name.clone()).collect(), inner)
         }
         Expr::Call { callee, args, span } => {
@@ -889,6 +1330,8 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             spans.push((id, *span));
             Core::If(id, c, f, t)
         }
+        // Rule 9: an exit in a value position, which `exits::check` refused, lowers as an error does.
+        Expr::Break { span } | Expr::Continue { span } | Expr::Return { span, .. } => var_at(g, "$error", *span, spans),
     }
 }
 
@@ -2089,5 +2532,79 @@ mod tests {
             with_lists + 1 >= with_nats,
             "count ran to {with_lists} after the lists, to {with_nats} after the Nats"
         );
+    }
+
+    #[test]
+    fn a_guard_clause_needs_no_flag() {
+        let core = core_of("fn f(n) { if n == 0 { return 7; } n + 1 } f(0) + f(4) * 2");
+        let named = count(&core, &|c| match c {
+            Core::Var(_, n) | Core::Assign(_, n, _) | Core::Let { name: n, .. } => n.starts_with('$'),
+            _ => false,
+        });
+        assert_eq!(named, 0, "{core:?}");
+    }
+
+    /// No node is lowered twice: each number in the source becomes exactly one `Nat`.
+    #[test]
+    fn each_literal_of_an_exiting_program_maps_to_one_node() {
+        for src in [
+            "let mut s = 0; let mut i = 0; while i < 5 { i = i + 1; if i > 1 { if i == 3 { continue; } s = s + 2; } else { s = s + 1; } s = s + 5; } s",
+            "fn g(n) { let mut r = 0; if n > 2 { if n == 5 { return 20; } r = 1; } else { r = 2; } r + 10 } g(5) + g(3) + g(1)",
+            "fn m(n) { if n > 1 { if n > 2 { return 3 } else { 1 } } else { 2 }; 9 } m(3) * 10 + m(2) + m(0)",
+        ] {
+            let (core, spans) = desugar_mapped(&crate::parser::parse(src).0.unwrap());
+            let mut nats = Vec::new();
+            collect_nats(&core, &mut nats);
+            let mut at: Vec<Span> =
+                nats.iter().map(|id| spans.iter().find(|(i, _)| i == id).expect("a span").1).collect();
+            at.sort_by_key(|s| s.start);
+            let mut literals = Vec::new();
+            let bytes = src.as_bytes();
+            let mut k = 0;
+            while k < bytes.len() {
+                if bytes[k].is_ascii_digit() {
+                    let start = k;
+                    while k < bytes.len() && bytes[k].is_ascii_digit() {
+                        k += 1;
+                    }
+                    literals.push(Span::new(start, k));
+                } else {
+                    k += 1;
+                }
+            }
+            assert_eq!(at, literals, "{src}");
+        }
+    }
+
+    fn collect_nats(node: &Core, out: &mut Vec<NodeId>) {
+        if let Core::Nat(id, _) = node {
+            out.push(*id);
+        }
+        for c in children(node) {
+            collect_nats(c, out);
+        }
+    }
+
+    #[test]
+    fn a_return_in_a_tail_and_a_continue_at_a_loops_end_set_no_flag() {
+        for src in [
+            "fn f(x) { if x > 0 { return 1; } return 2; } f(1)",
+            "let mut s = 0; for i in 0..4 { if i == 2 { continue; } s = s + i; } s",
+            "fn f(x) { if x { 1 } else { return 2 } } f(true)",
+        ] {
+            let core = core_of(src);
+            let flags = count(
+                &core,
+                &|c| matches!(c, Core::Assign(_, n, _) if n.starts_with("$return") || n.starts_with("$continue")),
+            );
+            assert_eq!(flags, 0, "{src}: {core:?}");
+        }
+    }
+
+    #[test]
+    fn a_flag_is_declared_only_where_it_is_set() {
+        let core = core_of("let mut n = 0; while true { n = n + 1; if n == 3 { break; } } n");
+        let lets = |prefix: &str| count(&core, &|c| matches!(c, Core::Let { name, .. } if name.starts_with(prefix)));
+        assert_eq!((lets("$break"), lets("$continue"), lets("$return")), (1, 0, 0));
     }
 }

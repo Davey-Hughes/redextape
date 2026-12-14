@@ -41,7 +41,7 @@ calls, method chains and list literals
       (identifier))))
 
 ================================================================================
-if requires an else, and closures take one expression
+an if with an else, and closures take one expression
 ================================================================================
 
 let f = |x| if x > 0 { 1 } else { 0 };
@@ -115,7 +115,7 @@ while { a } { b }
       (identifier))))
 
 ================================================================================
-an else if chain nests the next if as the alternative and still ends in else
+an else if chain nests the next if as the alternative
 ================================================================================
 
 if a { 1 } else if b { 2 } else { 3 }

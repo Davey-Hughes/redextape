@@ -235,7 +235,9 @@ impl<'a> Binder<'a> {
             Expr::If { cond, then_blk, else_blk, .. } => {
                 work.push(Work::E(cond, scope));
                 work.push(Work::B(then_blk, scope));
-                work.push(Work::B(else_blk, scope));
+                if let Some(else_blk) = else_blk {
+                    work.push(Work::B(else_blk, scope));
+                }
             }
             Expr::Block { block, .. } => work.push(Work::B(block, scope)),
             Expr::Lambda { params, body, .. } => {
@@ -254,6 +256,10 @@ impl<'a> Binder<'a> {
                 work.extend(args.iter().map(|a| Work::E(a, scope)));
             }
             Expr::Not { operand, .. } => work.push(Work::E(operand, scope)),
+            Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
+            // An exit binds and names nothing.
+            #[allow(clippy::match_same_arms)]
+            Expr::Break { .. } | Expr::Continue { .. } => {}
         }
     }
 

@@ -9,8 +9,8 @@ unsafe extern "C" {
 }
 
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for`, closures, UFCS
-/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, closure
-/// bars run together into one `||`, and type annotations.
+/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, closure bars
+/// run together into one `||`, type annotations, an `if` without `else`, `break`, `continue` and `return`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -42,6 +42,11 @@ pub const CORPUS: &[(&str, &str)] = &[
         "type annotations",
         "fn pick<T, U,>(p: (T, U), f: fn(T) -> U) -> List<U> { [f(p.0), p.1] }\n\
          let xs: List<_> = pick((1, 2), |x: Nat| x);\nlet g: fn() -> (Nat) = || 1;\nxs.head() + g()",
+    ),
+    (
+        "early exits and an if without else",
+        "fn f(n) {\n    for i in 0..n {\n        if i == 1 { continue; }\n        if i == 3 { break; }\n    }\n\
+         if n > 9 { return; }\n    return n * 2;\n}\nf(4)",
     ),
 ];
 

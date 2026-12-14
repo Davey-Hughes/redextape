@@ -213,6 +213,18 @@ mod tests {
         assert_ne!(Language::Rxm.diagnostics(rxm), [] as [redextape_core::Diagnostic; 0]);
     }
 
+    #[test]
+    fn a_break_in_a_closure_in_a_loop_is_reported_over_the_break() {
+        let src = "while true { let f = || { break; }; }";
+        let errors: Vec<_> = Language::Source(Source::Redextape)
+            .diagnostics(src)
+            .into_iter()
+            .filter(|d| d.severity == redextape_core::Severity::Error)
+            .map(|d| (src[d.span.start..d.span.end].to_string(), d.message))
+            .collect();
+        assert_eq!(errors, [("break".to_string(), "`break` cannot leave a closure or `fn`".to_string())]);
+    }
+
     /// rxm's label marks join the parse's own, and a parse that fails does not hide them: the one line
     /// that does not parse and the jump to nothing are both reported, in that order.
     #[test]

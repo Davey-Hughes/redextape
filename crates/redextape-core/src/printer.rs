@@ -311,7 +311,9 @@ impl<'a> Printer<'a> {
             }
             Expr::Call { .. } | Expr::Method { .. } => self.postfix_chain(e),
             Expr::Block { block, .. } => self.braced(block),
-            Expr::If { cond, then_blk, else_blk, else_if, .. } => self.if_chain(cond, then_blk, else_blk, *else_if),
+            Expr::If { cond, then_blk, else_blk, else_if, .. } => {
+                self.if_chain(cond, then_blk, else_blk.as_ref(), *else_if);
+            }
             // Echo the source verbatim. Unreachable through `format`, which never sees a recovered
             // tree — written as a real echo so a formatter for broken files has the mechanism
             // rather than a crash. `self.src` is `&'a str`, so binding it out first keeps the
@@ -323,6 +325,15 @@ impl<'a> Printer<'a> {
             Expr::Not { operand, .. } => {
                 self.out.push('!');
                 self.expr_prec(operand, NOT_BP);
+            }
+            Expr::Break { .. } => self.out.push_str("break"),
+            Expr::Continue { .. } => self.out.push_str("continue"),
+            Expr::Return { value, .. } => {
+                self.out.push_str("return");
+                if let Some(value) = value {
+                    self.out.push(' ');
+                    self.expr_prec(value, 0);
+                }
             }
         }
     }
@@ -692,11 +703,12 @@ impl<'a> Printer<'a> {
         self.out.push('}');
     }
 
-    fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: &Block, else_if: bool) {
+    fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: Option<&Block>, else_if: bool) {
         self.out.push_str("if ");
         self.expr_prec(cond, 0);
         self.out.push(' ');
         self.braced(then_blk);
+        let Some(else_blk) = else_blk else { return };
         self.out.push_str(" else ");
         // The printer prints what was written: `else if` when the source wrote it, and `else { if … }`
         // braced otherwise, NOT collapsed the way rustfmt would. A braced else can hold comments and
@@ -730,6 +742,14 @@ fn bp_of(e: &Expr) -> u8 {
         Expr::Not { .. } => NOT_BP,
         // A lambda body runs as far as it can, so a lambda in operand position always parenthesises.
         Expr::Lambda { .. } => 0,
+        // An open `if` takes no operator, call or method after it, so in any of those it parenthesises.
+        Expr::If { .. } if e.is_open_if() => 0,
+        // `return` takes the rest as its value, or with none would take the operator after it.
+        #[allow(clippy::match_same_arms)]
+        Expr::Return { .. } => 0,
+        // `break (1)` and `break.m()` are not a call or method on `break`, so those keep their parens.
+        #[allow(clippy::match_same_arms)]
+        Expr::Break { .. } | Expr::Continue { .. } => NOT_BP,
         _ => ATOM_BP,
     }
 }
@@ -982,7 +1002,11 @@ impl Printer<'_> {
             }
             Stmt::Expr(e) => {
                 self.expr_prec(e, 0);
-                self.out.push(';');
+                // An open `if` ends at its `}`. An `if` with `else` keeps its `;`: a next statement
+                // starting `(` or `||` would otherwise continue it as a call or an operator.
+                if !e.is_open_if() {
+                    self.out.push(';');
+                }
             }
             Stmt::Error { span } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
@@ -2158,5 +2182,38 @@ mod tests {
         // appends: this program has a single top-level statement and no comments, so nothing else — no
         // indent (top-level, `level == 0`), no tail, no flushed comment — contributes any other byte.
         assert_eq!(print(&parsed), "@@@ nonsense\n");
+    }
+
+    #[test]
+    fn return_keeps_its_parens_as_an_operand_and_break_as_a_callee() {
+        assert_eq!(p("(return 1) + 2"), "(return 1) + 2");
+        assert_eq!(p("1 + (return)"), "1 + (return)");
+        assert_eq!(p("(break)(1)"), "(break)(1)");
+        assert_eq!(p("(continue).m()"), "(continue).m()");
+        assert_eq!(p("f(return 1, break)"), "f(return 1, break)");
+    }
+
+    #[test]
+    fn an_open_if_statement_prints_no_semicolon() {
+        assert_eq!(f("if a { b(); }; c"), "if a {\n    b();\n}\nc\n");
+        assert_eq!(f("if a { b(); } else if c { d(); }"), "if a {\n    b();\n} else if c {\n    d();\n}\n");
+    }
+
+    #[test]
+    fn an_if_with_else_as_a_statement_keeps_its_semicolon() {
+        // Without it, the next statement's `(` would call the `if`'s value.
+        assert_eq!(
+            f("if a { f } else { g } let x = (1, 2); x"),
+            "if a {\n    f\n} else {\n    g\n};\nlet x = (1, 2);\nx\n"
+        );
+    }
+
+    #[test]
+    fn an_open_if_keeps_its_parens_before_an_operator_a_call_or_a_method() {
+        assert_eq!(p("(if a { b(); }) + 1"), "(if a {\n    b();\n}) + 1");
+        assert_eq!(p("(if a { b(); })()"), "(if a {\n    b();\n})()");
+        // A base that breaks puts the method on the next line, as `postfix_chain` does for any.
+        assert_eq!(p("(if a { b(); }).m()"), "(if a {\n    b();\n})\n    .m()");
+        assert_eq!(p("(if a { 1 } else { 2 }) + 1"), "if a {\n    1\n} else {\n    2\n} + 1");
     }
 }

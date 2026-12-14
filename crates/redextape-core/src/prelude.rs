@@ -54,7 +54,7 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         // closed closure's env / a captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is
         // unforgeable in user source, so a user `fn head` cannot capture a projection; every OTHER synthesized name —
         // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/
-        // `$box_set`/`$tuple`/`$for{n}`/`$end{n}`/`$eq{n}`/`$xs`/`$ys` — is `$`-prefixed at its one and only spelling,
+        // `$box_set`/`$tuple`/`$for{n}`/`$end{n}`/`$eq{n}`/`$xs`/`$ys`/`$break{n}`/`$continue{n}`/`$return{f}` — is `$`-prefixed at its one and only spelling,
         // so it has no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
         // including faults (`$nil` is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function) —
         // see `lower_rxm.rs`'s `dollar_aliases_match_their_bare_builtins`, which pins both a value and a fault pair per

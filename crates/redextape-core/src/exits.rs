@@ -1,0 +1,329 @@
+//! Where `break`, `continue` and `return` may stand, and which code always leaves by one.
+//!
+//! An exit is allowed only in a control position: a statement, a block's tail, the blocks of an
+//! `if` or block that is itself in one, and the bodies of fns, closures and loops. Anywhere else (an
+//! operand, an argument, a condition, a bound or a `let`'s value) its value would be needed, and
+//! exits in value positions are out of scope for now. `check` reports those, and exits with no
+//! loop or fn to leave; `typeck::infer_program` adds its diagnostics to the type errors.
+//!
+//! `desugar` and the type checker rely on `always_exits`: the code after an item that always exits
+//! never runs, so a tail-less block ending in one has whatever type its context asks for.
+
+use crate::ast::{Block, Expr, Stmt};
+use crate::diagnostic::Diagnostic;
+
+/// True when `e` leaves its block on every path: an exit, a block with an item that always exits, or
+/// an `if` with `else` whose blocks both do. A loop never does: its condition may be false at once.
+///
+/// Recursive over nested blocks and `if`s only, so the parser's `MAX_PARSE_DEPTH` bounds it.
+#[must_use]
+pub fn always_exits(e: &Expr) -> bool {
+    match e {
+        Expr::Break { .. } | Expr::Continue { .. } | Expr::Return { .. } => true,
+        Expr::If { then_blk, else_blk: Some(else_blk), .. } => {
+            block_always_exits(then_blk) && block_always_exits(else_blk)
+        }
+        Expr::Block { block, .. } => block_always_exits(block),
+        _ => false,
+    }
+}
+
+/// True when some item of `b`, a statement or its tail, always exits.
+#[must_use]
+pub fn block_always_exits(b: &Block) -> bool {
+    b.stmts.iter().any(|s| matches!(s, Stmt::Expr(e) if always_exits(e))) || b.tail.as_deref().is_some_and(always_exits)
+}
+
+/// The index of the first of `stmts` that always exits, if any: every item after it is unreachable.
+#[must_use]
+pub fn first_always_exiting(stmts: &[Stmt]) -> Option<usize> {
+    stmts.iter().position(|s| matches!(s, Stmt::Expr(e) if always_exits(e)))
+}
+
+/// True when some exit in `b` would leave `b`: a `break` or `continue` outside every loop of `b`,
+/// or a `return` outside every fn and closure of `b`. A worklist, like `check`.
+#[must_use]
+pub fn has_exit(b: &Block) -> bool {
+    // The flag is whether a loop of `b` encloses the node.
+    let mut work: Vec<(&Expr, bool)> = Vec::new();
+    let mut blocks: Vec<(&Block, bool)> = vec![(b, false)];
+    loop {
+        if let Some((b, looped)) = blocks.pop() {
+            for s in &b.stmts {
+                match s {
+                    Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+                        work.push((value, looped));
+                    }
+                    Stmt::While { cond, body, .. } => {
+                        work.push((cond, looped));
+                        blocks.push((body, true));
+                    }
+                    Stmt::For { start, end, body, .. } => {
+                        work.push((start, looped));
+                        work.push((end, looped));
+                        blocks.push((body, true));
+                    }
+                    Stmt::Expr(e) => work.push((e, looped)),
+                    Stmt::Fn { .. } | Stmt::Error { .. } => {}
+                }
+            }
+            work.extend(b.tail.as_deref().map(|t| (t, looped)));
+        } else if let Some((e, looped)) = work.pop() {
+            match e {
+                Expr::Break { .. } | Expr::Continue { .. } if !looped => return true,
+                Expr::Return { .. } => return true,
+                Expr::If { cond, then_blk, else_blk, .. } => {
+                    work.push((cond, looped));
+                    blocks.push((then_blk, looped));
+                    blocks.extend(else_blk.iter().map(|b| (b, looped)));
+                }
+                Expr::Block { block, .. } => blocks.push((block, looped)),
+                Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
+                Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push((recv, looped)),
+                Expr::Binary { lhs, rhs, .. } => {
+                    work.push((lhs, looped));
+                    work.push((rhs, looped));
+                }
+                Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
+                    work.push((recv, looped));
+                    work.extend(args.iter().map(|a| (a, looped)));
+                }
+                _ => {}
+            }
+        } else {
+            return false;
+        }
+    }
+}
+
+/// The loop a `break` or `continue` would leave, as seen from where it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Loop {
+    /// No loop encloses it.
+    None,
+    /// A loop encloses it, in the same fn or closure body.
+    Here,
+    /// The nearest loop is outside the fn or closure it stands in.
+    Outside,
+}
+
+/// What the walk knows at one node.
+#[derive(Clone, Copy)]
+struct Ctx {
+    /// The node is in a control position.
+    control: bool,
+    /// A fn or closure encloses it.
+    in_fn: bool,
+    /// No value position lies between it and its fn or closure body. A loop body is a control
+    /// position even inside a value, but a `return` there would leave that value unfinished.
+    to_fn: bool,
+    looped: Loop,
+}
+
+impl Ctx {
+    /// A value position under this one: nothing in it may exit, until a body opens anew.
+    fn value(self) -> Ctx {
+        Ctx { control: false, to_fn: false, ..self }
+    }
+
+    /// A fn or closure body.
+    fn body(self) -> Ctx {
+        let looped = if self.looped == Loop::None { Loop::None } else { Loop::Outside };
+        Ctx { control: true, in_fn: true, to_fn: true, looped }
+    }
+
+    /// A loop body.
+    fn loop_body(self) -> Ctx {
+        Ctx { control: true, looped: Loop::Here, ..self }
+    }
+}
+
+enum Work<'a> {
+    E(&'a Expr, Ctx),
+    B(&'a Block, Ctx),
+}
+
+/// Every exit in `program_block` that stands outside a control position or has nothing to leave,
+/// in source order. A worklist, not recursion, so it is safe on any tree the parser returns.
+#[must_use]
+pub fn check(program_block: &Block) -> Vec<Diagnostic> {
+    let top = Ctx { control: true, in_fn: false, to_fn: false, looped: Loop::None };
+    let mut out = Vec::new();
+    let mut work = vec![Work::B(program_block, top)];
+    while let Some(w) = work.pop() {
+        match w {
+            Work::B(b, cx) => {
+                for s in &b.stmts {
+                    stmt(s, cx, &mut work);
+                }
+                if let Some(tail) = b.tail.as_deref() {
+                    work.push(Work::E(tail, cx));
+                }
+            }
+            Work::E(e, cx) => expr(e, cx, &mut work, &mut out),
+        }
+    }
+    out.sort_by_key(|d| d.span.start);
+    out
+}
+
+fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
+    match s {
+        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
+            work.push(Work::E(value, cx.value()));
+        }
+        Stmt::Fn { body, .. } => work.push(Work::B(body, cx.body())),
+        Stmt::While { cond, body, .. } => {
+            work.push(Work::E(cond, cx.value()));
+            work.push(Work::B(body, cx.loop_body()));
+        }
+        Stmt::For { start, end, body, .. } => {
+            work.push(Work::E(start, cx.value()));
+            work.push(Work::E(end, cx.value()));
+            work.push(Work::B(body, cx.loop_body()));
+        }
+        Stmt::Expr(e) => work.push(Work::E(e, cx)),
+        Stmt::Error { .. } => {}
+    }
+}
+
+fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagnostic>) {
+    let v = cx.value();
+    match e {
+        Expr::Break { span } | Expr::Continue { span } => {
+            let kw = if matches!(e, Expr::Break { .. }) { "break" } else { "continue" };
+            if !cx.control {
+                out.push(position(kw, *span));
+            } else if cx.looped == Loop::None {
+                out.push(Diagnostic::error(*span, format!("`{kw}` outside a loop")));
+            } else if cx.looped == Loop::Outside {
+                out.push(Diagnostic::error(*span, format!("`{kw}` cannot leave a closure or `fn`")));
+            }
+        }
+        Expr::Return { value, span } => {
+            if !cx.control {
+                out.push(position("return", *span));
+            } else if !cx.in_fn {
+                out.push(Diagnostic::error(*span, "`return` outside a function"));
+            } else if !cx.to_fn {
+                out.push(Diagnostic::error(*span, "`return` cannot leave a loop that is part of a value"));
+            }
+            if let Some(value) = value {
+                work.push(Work::E(value, v));
+            }
+        }
+        Expr::If { cond, then_blk, else_blk, .. } => {
+            work.push(Work::E(cond, v));
+            work.push(Work::B(then_blk, cx));
+            if let Some(else_blk) = else_blk {
+                work.push(Work::B(else_blk, cx));
+            }
+        }
+        Expr::Block { block, .. } => work.push(Work::B(block, cx)),
+        Expr::Lambda { body, .. } => work.push(Work::E(body, cx.body())),
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, v))),
+        Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push(Work::E(recv, v)),
+        Expr::Binary { lhs, rhs, .. } => {
+            work.push(Work::E(lhs, v));
+            work.push(Work::E(rhs, v));
+        }
+        Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
+            work.push(Work::E(recv, v));
+            work.extend(args.iter().map(|a| Work::E(a, v)));
+        }
+        Expr::Nat { .. }
+        | Expr::Bool { .. }
+        | Expr::Var { .. }
+        | Expr::Char { .. }
+        | Expr::Str { .. }
+        | Expr::Error { .. } => {}
+    }
+}
+
+fn position(word: &str, span: crate::span::Span) -> Diagnostic {
+    Diagnostic::error(span, format!("`{word}` can only be used as a statement or at the end of a block"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn messages(src: &str) -> Vec<(String, String)> {
+        let (program, diags) = crate::parser::parse(src);
+        assert!(diags.is_empty(), "{src}: {diags:?}");
+        check(&program.expect("parses").block)
+            .into_iter()
+            .map(|d| (src[d.span.start..d.span.end].to_string(), d.message))
+            .collect()
+    }
+
+    fn says(src: &str, at: &str, message: &str) {
+        assert_eq!(messages(src), vec![(at.to_string(), message.to_string())], "{src}");
+    }
+
+    #[test]
+    fn exits_in_control_positions_are_allowed() {
+        for src in [
+            "fn f(x) { if x > 0 { return 1; } return 2; } f(1)",
+            "fn f(x) { if x > 0 { return 1 } else { 2 } } f(1)",
+            "fn f(x) { { return x } } f(1)",
+            "while true { if true { break; } else { continue; } }",
+            "for i in 0..3 { { continue } }",
+            "let f = |x| return x; f(1)",
+            "let f = || { while true { break; } 1 }; f()",
+            "fn f() { while true { return 1; } 2 } f()",
+            "let v = { while true { break; } 1 }; v",
+            "fn f() { return; } f()",
+        ] {
+            assert_eq!(messages(src), Vec::new(), "{src}");
+        }
+    }
+
+    #[test]
+    fn an_exit_in_a_value_position_is_refused_at_the_exit() {
+        let msg = |w: &str| format!("`{w}` can only be used as a statement or at the end of a block");
+        says("fn f() { (return 1) + 2 } f()", "return 1", &msg("return"));
+        says("fn f(c) { let v = if c { 1 } else { return 0 }; v } f(true)", "return 0", &msg("return"));
+        says("while true { f(break); }", "break", &msg("break"));
+        says("while if true { continue } else { true } { }", "continue", &msg("continue"));
+        says("fn f() { let v = { return 1; }; v } f()", "return 1", &msg("return"));
+        says("fn f() { for i in 0..return 1 { } } f()", "return 1", &msg("return"));
+        says("fn f() { [return 1] } f()", "return 1", &msg("return"));
+    }
+
+    #[test]
+    fn an_exit_with_nothing_to_leave_says_what_is_missing() {
+        says("break", "break", "`break` outside a loop");
+        says("fn f() { continue; } f()", "continue", "`continue` outside a loop");
+        says("while true { let f = || { break; }; }", "break", "`break` cannot leave a closure or `fn`");
+        says("for i in 0..1 { fn g() { continue; } }", "continue", "`continue` cannot leave a closure or `fn`");
+        says("return 1", "return 1", "`return` outside a function");
+        says("while true { return; }", "return", "`return` outside a function");
+        says(
+            "fn f() { let v = { while true { return 1; } 2 }; v } f()",
+            "return 1",
+            "`return` cannot leave a loop that is part of a value",
+        );
+    }
+
+    #[test]
+    fn always_exits_needs_every_path_to_leave() {
+        let tail = |src: &str| {
+            let (program, _) = crate::parser::parse(src);
+            let block = program.expect("parses").block;
+            match (block.tail.as_deref(), block.stmts.last()) {
+                (Some(tail), _) => always_exits(tail),
+                (None, Some(Stmt::Expr(e))) => always_exits(e),
+                _ => panic!("{src} has no item"),
+            }
+        };
+        assert!(tail("return 1"));
+        assert!(tail("{ f(); break; }"));
+        assert!(tail("if c { return 1 } else { continue }"));
+        assert!(tail("if c { return 1 } else if d { break } else { { return 2; } }"));
+        assert!(!tail("if c { return 1 } else { 2 }"));
+        assert!(!tail("if c { return 1; }"));
+        assert!(!tail("{ while c { break; } }"));
+        assert!(!tail("{ let x = 1; x }"));
+    }
+}
