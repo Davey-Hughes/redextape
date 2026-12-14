@@ -25,6 +25,8 @@ of the machine.
   `|` alternatives and `if` guards. The checker names a value no arm covers and warns about arms
   that can never be taken. The reference interpreter evaluates the scrutinee even if no arm needs
   its value; normal-order λ can skip a fault there, as it can in an unused `let`.
+  In value positions, `a..b` and `a..=b` build lists. Lists have `len`, `append`, `reverse`, `map`,
+  `filter`, `fold`, `sum` and `zip`, written in the language itself and compiled in only when used.
   The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the

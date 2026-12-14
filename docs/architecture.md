@@ -53,7 +53,12 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
   `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
   the program's root, one per type, so every backend compares only numbers. A `match` is checked
   for missing and unreachable arms (`pattern.rs`, usefulness with a witness) and lowers arm by arm
-  to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. Every Core node carries
+  to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. A standard library
+  written in the language itself (`src/library/*.rxt`, checked by `library.rs`) answers a method call
+  no binding in scope answers, such as `xs.map(f)`, and the two functions a range `a..b` or `a..=b`
+  calls: desugar binds the functions a program uses, and what they reach, around the program under
+  `$` names no user name can capture, so a program that uses none keeps the Core it had, and library
+  nodes, which have no source text, carry no span. Every Core node carries
   a stable `NodeId`, and that id is the anchor everything downstream maps back to. Malformed input
   produces spanned `Diagnostic`s rather than a panic, and the rule is mechanical rather than
   documentary: `[workspace.lints.clippy]` warns on `unwrap`/`expect`/`panic`/`todo`/

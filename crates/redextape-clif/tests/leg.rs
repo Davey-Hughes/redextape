@@ -668,3 +668,64 @@ fn a_capture_literal_demo_ends_true() {
         }
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` `STDLIB_DEMOS` and `STDLIB_FAULT_DEMOS`, kept equal to them by
+/// that file's `stdlib_demos_stay_synced_with_every_copy`.
+const STDLIB_DEMOS: &[&str] = &[
+    "[3, 1, 2].map(|x| x + 1) == [4, 2, 3]",
+    "(1..6).filter(|x| x > 2).map(|x| x * x).sum() == 50",
+    "(1..=4).fold(0, |acc, x| acc + x) == 10",
+    "[1, 2, 3].reverse() == [3, 2, 1]",
+    "[1, 2].append([3]) == [1, 2, 3]",
+    "(4..2, 3..=2, 2..=2) == ([], [], [2])",
+    "fn total(xss) { xss.map(|xs| xs.sum()).sum() } total([[1, 2], [3]]) == 6",
+    "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
+    "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
+    "fn len(xs) { 42 } [1, 2].len() == 42",
+    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
+    "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
+];
+
+const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
+
+/// Each stdlib demo ends `true`, from the scout's end and the cursor's, in both listings: the library's functions
+/// are spliced in ahead of the program, so the stepper walks them as it walks the program's own.
+#[test]
+fn a_stdlib_demo_ends_true() {
+    let want = Decoded::Value { text: "true".to_string() };
+    for src in STDLIB_DEMOS {
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
+        }
+    }
+}
+
+/// The fault demo ends in the reference's fault, raised inside the library's `map`, from both ends in both listings.
+#[test]
+fn a_stdlib_fault_demo_faults_as_the_reference_does() {
+    for src in STDLIB_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on {src}") };
+        let ty = result_type(&parse(src).0.unwrap()).unwrap();
+        for listing in LISTINGS {
+            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            assert!(scouted.find_end(u64::MAX));
+            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+            step_to_stop(&mut stepped);
+            for (end, value) in [("scout", scouted.value()), ("cursor", stepped.value())] {
+                assert!(
+                    matches!(&value, Decoded::Fault { message } if message.starts_with(&fault.message)),
+                    "{}: the {end}'s end of {src} is {value:?}, not the reference's {:?}",
+                    listing.name(),
+                    fault.message
+                );
+            }
+        }
+    }
+}

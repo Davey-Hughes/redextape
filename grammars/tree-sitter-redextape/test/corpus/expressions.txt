@@ -441,3 +441,75 @@ match 0 { 0 => ({ 1 }) _ => 0 }
     (match_arm
       (identifier)
       (number))))
+
+================================================================================
+a range binds below every operator, and a method on one needs parentheses
+================================================================================
+
+a || b..c;
+(0..n).map(f);
+(match 0 { _ => 1 })..(match 0 { _ => 2 });
+1..=n + 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (range_expression
+      (binary_expression
+        (identifier)
+        (identifier))
+      (identifier)))
+  (expression_statement
+    (method_call
+      (parenthesized_expression
+        (range_expression
+          (number)
+          (identifier)))
+      (identifier)
+      (arguments
+        (identifier))))
+  (expression_statement
+    (range_expression
+      (parenthesized_expression
+        (match_expression
+          (number)
+          (match_arm
+            (identifier)
+            (number))))
+      (parenthesized_expression
+        (match_expression
+          (number)
+          (match_arm
+            (identifier)
+            (number))))))
+  (range_expression
+    (number)
+    (binary_expression
+      (identifier)
+      (number))))
+
+================================================================================
+a closure body takes a range whole
+================================================================================
+
+|| a..b
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (closure
+    (range_expression
+      (identifier)
+      (identifier))))
+
+================================================================================
+unparenthesized ranges do not chain
+:error
+================================================================================
+
+0..1..2
+
+--------------------------------------------------------------------------------
+
+(source_file)

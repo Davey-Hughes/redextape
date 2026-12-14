@@ -56386,3 +56386,82 @@ the editor grammar Wasm rebuild, check-all's grammar legs, check-licences, the b
 - `check-text-bytes`, `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`,
   `check-colours` and `check-grammar-wasm`, each with `--self-test` and then alone, and `check-comments.mjs
   --self-test` and `--base 3372f39`, exited 0 on this entry's tree.
+
+#### LIST RANGE EXPRESSIONS AND STANDARD LIBRARY METHODS (2026-12-14, `lang-stdlib`)
+
+Before this branch `a..b` was only a `for` loop's head, and a list had no methods: `[1, 2].len()` was "unbound variable
+`len`" unless the program wrote its own `fn len`. On the branch `a..b` and `a..=b` are lists of `Nat` wherever an
+expression stands, and every list has `len`, `append`, `reverse`, `map`, `filter`, `fold`, `sum` and `zip`. The methods
+and the two functions a range calls are redextape source, `crates/redextape-core/src/library/list.rxt` and
+`range.rxt`, checked when the library is built and compiled into a program only when it uses them.
+
+##### WHAT A PERSON SEES
+
+- `(1..6).filter(|x| x > 2).map(|x| x * x).sum()` runs to 50 on the reference, λ, both TMs, rxm, Cranelift and the
+  Cranelift stepper; `(4..2, 3..=2, 2..=2)` is `([], [], [2])`.
+- A program's own binding of a method's name wins: with `fn len(xs) { 42 }` in scope, `[1, 2].len()` is 42.
+- `fmt` prints a range unspaced and keeps the parentheses a method call or an operator needs, `(0..n).map(f)`;
+  a parenthesized range in a `for` head prints bare, keeping a counting loop.
+- `0..1..2` is "a range bound cannot be a range; add parentheses", and `true..2` is "expected `Nat`, found `Bool`".
+- Hovering a library method shows `List::map : (List<t0>, (t0) -> t1) -> List<t1>` with its doc line; a user
+  `fn map` hovers with its signature. Library methods have no definition; the language server lists the other
+  unresolved occurrences as references.
+- The editor grammar reads a `range_expression` with `start` and `end` fields and highlights `..=` as an operator.
+
+##### WHAT THE BRANCH DOES
+
+- **Parser:** `parse_expr` reads operators, then at most one `..` or `..=` and its end, so a range binds below `||`
+  and does not associate. A `for` head parsed as a range counts directly, whether exclusive or inclusive;
+  other heads evaluate to lists and are walked in order.
+- **Library:** `library.rs` reads each file, refuses what desugar could not include safely (see `Library::build`'s
+  doc), pins each function's scheme with its type variables numbered by first appearance, and binds each method as
+  `$list_<name>` and each range function as `$range` and `$range_inclusive`.
+- **Typeck:** a method call reads a binding in scope first and the library's method only on a miss.
+- **Desugar:** `include_library` renames each method call no binder answers to its library name, lowers the library
+  functions those reach, renames their builtin calls to the `$` aliases and splices the program in at the end of their
+  `letrec` chain.
+
+##### DECISIONS
+
+- **The library is per language.** `library::of` answers the redextape library for redextape and an empty one for
+  the C-like and ML-like front-ends, which ship their own or reuse these files when they land.
+- **A method call is found by its span**, an `Apply` whose callee `Var` has the call's own span, rather than by
+  noting its callee's id, so the lowering signatures stay as they were.
+- **The library refuses ranges, `==` and `!=`** in its own code: a range would call back into the library, and
+  desugar lowers an equality by type, which library code has no single one of.
+- **Library nodes have no span**, like `defunc`'s minted ids, so a program using the library has a root with none;
+  the program's own nodes keep theirs.
+- **A parenthesized `for` head leaves no node**, so `for i in (0..3)` prints as `for i in 0..3`.
+- **The editor grammar requires grouping for nested ranges**, just as the execution parser does.
+
+##### THE SABOTAGES
+
+On the standalone lane, each was an exact-string edit of the file named, run under `cargo nextest run --no-fail-fast` on the crates
+listed, then restored from a saved copy and compared with `cmp`.
+
+| Broken | Failed |
+| --- | --- |
+| lexer without its three-byte `..=` check | 9, among them `lexes_dot_dot_eq_as_one_token` and `three_way_oracle_on_the_stdlib_demos` |
+| a range binding above `\|\|` | `a_range_binds_below_or`, `a_range_prints_unspaced_and_its_operands_bare` |
+| no `Range` arm in the printer's `bp_of` | `a_method_on_a_range_keeps_its_parentheses`, `a_range_as_an_operand_keeps_its_parentheses`, `the_demos_format_to_themselves` |
+| `"..="` captured as punctuation | `the_grammar_agrees_with_classify_source_on_every_corpus_program` |
+| `fold` calling `f(head(xs), acc)` | `the_library_schemes_are_pinned` |
+| the library asked before `env.lookup` | `a_user_function_in_scope_wins_over_the_library` |
+| a bare self-call in included code | 4, among them `included_code_names_only_its_own_parameters_and_locals` and the identity test |
+| `$list_map` bound as `list_map` | 7; the mint check fails at demo 1 |
+| library builtin calls left bare | 2; the mint check fails at demo 1 |
+| `range_inclusive` without `b < a` | the reference reads demo 6 as `false`; also the Cranelift stepper's demo test |
+| the library wrapped inside the program | 8, among them `a_library_call_emits_the_text_of_its_hand_written_twin` |
+| library spans on the real list | `library_nodes_have_no_span_but_keep_their_rxm_links` |
+| the library hover row ahead of `definition_of` | the core and the language server's user-method hover tests |
+| no inclusion | 6, among them the λ corpus floor |
+| a library local checked against its own file's functions only | `build_refuses_a_local_named_like_a_function_in_another_file` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Library schemes are inferred per file as one run**, so a library function calling a sibling at one type would
+  pin the sibling's scheme. No shipped function calls a sibling, and the pinned-schemes test would catch it.
+- **An empty library still types a range**: if the library failed to build, typeck accepts `a..b` and the program
+  fails at run time on an unbound `$range`. Only `the_shipped_library_builds_clean` pins the build.
+- **UFCS messages count the receiver**: `[1].map()` is "this function takes 2 argument(s) but 1 were supplied".
+- The full gates are deferred until the final stack base.

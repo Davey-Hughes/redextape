@@ -6,6 +6,7 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
+use crate::library;
 use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
@@ -72,21 +73,21 @@ fn infer_program(program: &Program) -> Inferred {
     inf.finish(&ty)
 }
 
-fn infer_with_replay<'a>(run: impl Fn(HashSet<Span>) -> (Ty, Infer<'a>)) -> (Ty, Infer<'a>) {
+fn infer_with_replay<'a, Output>(run: impl Fn(HashSet<Span>) -> (Output, Infer<'a>)) -> (Output, Infer<'a>) {
     let checked = |shared| {
-        let (ty, mut inf) = run(shared);
+        let (output, mut inf) = run(shared);
         let shared = inf.shared_projection_sources();
         inf.settle_constraints();
-        (ty, inf, shared)
+        (output, inf, shared)
     };
-    let (ty, inferred, mut shared) = checked(HashSet::new());
+    let (output, inferred, mut shared) = checked(HashSet::new());
     while !shared.is_empty() {
         // Early generalization can hide constraints that source-order inference shares. Keep
         // the implicated ordinary signatures shared on a fresh pass, and use that pass only
         // if all of its constraints agree. Independent generic schemes retain their meaning.
-        let (retry_ty, retry, more) = checked(shared.clone());
+        let (retry_output, retry, more) = checked(shared.clone());
         if retry.diags.is_empty() {
-            return (retry_ty, retry);
+            return (retry_output, retry);
         }
         // Resolving one projection can expose the shape needed by another. Each retry must
         // discover a new ordinary component; a fixed set cannot change on another pass.
@@ -96,7 +97,7 @@ fn infer_with_replay<'a>(run: impl Fn(HashSet<Span>) -> (Ty, Infer<'a>)) -> (Ty,
             break;
         }
     }
-    (ty, inferred)
+    (output, inferred)
 }
 
 fn contains_tuple(ty: &Ty) -> bool {
@@ -106,6 +107,31 @@ fn contains_tuple(ty: &Ty) -> bool {
         Ty::Fun(params, result) => params.iter().any(contains_tuple) || contains_tuple(result),
         Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
     }
+}
+
+/// The generalized scheme of each top-level `fn` of `program`, in source order, and the diagnostics
+/// inference recorded: what `library::Library::build` keeps for a library file, which it checks
+/// against the builtins alone. Every statement is taken as one run of `fn`s, as `build` refuses any
+/// other statement before it asks; a non-`fn` statement here is skipped by `infer_fn_run`.
+pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagnostic>) {
+    let ((env, mark), mut inf) = infer_with_replay(|shared| {
+        let mut inf = Infer::new(program.language, shared);
+        let mut env = TyEnv::new();
+        for (name, scheme) in type_env() {
+            env.insert(name, scheme, false);
+        }
+        let mark = env.mark();
+        inf.infer_fn_run(&mut env, &program.block.stmts);
+        ((env, mark), inf)
+    });
+    let schemes = env.stack[mark..]
+        .iter()
+        .map(|b| (b.name.clone(), Scheme { vars: b.scheme.vars.clone(), ty: inf.resolve(&b.scheme.ty) }))
+        .collect();
+    let mut diags = crate::exits::check(&program.block);
+    diags.append(&mut inf.diags);
+    inf.diags = diags;
+    (schemes, inf.finish(&Ty::Unit).diags)
 }
 
 /// An `==` or `!=`: its span, its operator and its operands' type. It waits in `eq_pending` while
@@ -719,6 +745,13 @@ impl<'a> Infer<'a> {
         // A sibling's inferred parameter or result may resolve to a declared variable since the
         // signature entered the environment. Instantiate that variable in both positions.
         subst_vars(&self.resolve(&scheme.ty), &mapping)
+    }
+
+    fn instantiate_library(&mut self, scheme: &Scheme) -> Ty {
+        // Library IDs belong to a separate inference run; they have no caller substitutions or
+        // projection provenance.
+        let mapping: HashMap<u32, Ty> = scheme.vars.iter().map(|&v| (v, self.fresh())).collect();
+        subst_vars(&scheme.ty, &mapping)
     }
 
     // --- Inference ---
@@ -1379,9 +1412,13 @@ impl<'a> Infer<'a> {
             Expr::Method { recv, name, args, span, .. } => {
                 // UFCS: `recv.m(args)` types as `m(recv, args)`.
                 let recv_ty = self.infer_expr(env, recv);
+                // A user or builtin `m` in scope wins; only on a miss is the library asked, so a
+                // `fn len` the user wrote is the `len` a method call reaches.
                 let fun_ty = if let Some(b) = env.lookup(name) {
                     let scheme = b.scheme.clone();
                     self.instantiate(&scheme)
+                } else if let Some(f) = library::of(self.language).method(name) {
+                    self.instantiate_library(&f.scheme)
                 } else {
                     self.error(*span, format!("unbound variable `{name}`"));
                     return self.fresh();
@@ -1426,6 +1463,14 @@ impl<'a> Infer<'a> {
             // An exit produces no value where it stands, so it fits any context.
             #[allow(clippy::match_same_arms)]
             Expr::Break { .. } | Expr::Continue { .. } => self.fresh(),
+            // The list of the `Nat`s between two `Nat` bounds, whichever end is left out.
+            Expr::Range { start, end, .. } => {
+                let st = self.infer_expr(env, start);
+                self.expect(&st, &Ty::Nat, start.span());
+                let et = self.infer_expr(env, end);
+                self.expect(&et, &Ty::Nat, end.span());
+                Ty::List(Box::new(Ty::Nat))
+            }
         }
     }
 

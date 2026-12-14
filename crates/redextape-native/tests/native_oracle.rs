@@ -1344,3 +1344,63 @@ fn native_matches_rxm_interp_on_inclusive_ranges_ending_at_the_largest_number() 
         assert_native_matches_rxm(src);
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` `STDLIB_DEMOS` and `STDLIB_FAULT_DEMOS`, kept equal to them by
+/// that file's `stdlib_demos_stay_synced_with_every_copy`.
+const STDLIB_DEMOS: &[&str] = &[
+    "[3, 1, 2].map(|x| x + 1) == [4, 2, 3]",
+    "(1..6).filter(|x| x > 2).map(|x| x * x).sum() == 50",
+    "(1..=4).fold(0, |acc, x| acc + x) == 10",
+    "[1, 2, 3].reverse() == [3, 2, 1]",
+    "[1, 2].append([3]) == [1, 2, 3]",
+    "(4..2, 3..=2, 2..=2) == ([], [], [2])",
+    "fn total(xss) { xss.map(|xs| xs.sum()).sum() } total([[1, 2], [3]]) == 6",
+    "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
+    "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
+    "fn len(xs) { 42 } [1, 2].len() == 42",
+    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
+    "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
+];
+
+const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
+
+/// Ranges at the top of the 64-bit domain. The inclusive range must stop without incrementing the
+/// upper bound, since it has no representable successor.
+const STDLIB_WIDE_DEMOS: &[&str] = &[
+    "(18446744073709551614..=18446744073709551615).len() == 2",
+    "(18446744073709551615..18446744073709551615).len() == 0",
+];
+
+/// Both encodings in one test, as `four_way_oracle_on_the_capture_demos`.
+#[test]
+fn four_way_oracle_on_the_stdlib_demos() {
+    for src in STDLIB_DEMOS {
+        assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
+        for (_, kind) in encodings() {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_stdlib_demos() {
+    for src in STDLIB_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+    for src in STDLIB_WIDE_DEMOS {
+        assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// A fault inside a library function is native's fault, worded as the reference words it.
+#[test]
+fn a_stdlib_fault_diverges_on_native() {
+    for src in STDLIB_FAULT_DEMOS {
+        match (run(src), run_native(&core_of(src), DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
+            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
+    }
+}

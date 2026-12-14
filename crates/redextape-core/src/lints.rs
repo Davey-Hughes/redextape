@@ -295,6 +295,11 @@ impl Lints {
                     self.expr(a);
                 }
             }
+            // Both bounds are values, read left first.
+            Expr::Range { start, end, .. } => {
+                self.expr(start);
+                self.expr(end);
+            }
             Expr::Not { operand, .. } => self.expr(operand),
             Expr::Return { value, .. } => {
                 if let Some(value) = value {

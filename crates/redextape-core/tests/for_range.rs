@@ -213,11 +213,14 @@ fn a_broken_header_costs_one_diagnostic_and_the_rest_still_parses() {
     assert!(n.definitions().any(|o| o.name == "z"), "{n:?}");
 }
 
-/// A range is not an expression: outside a `for` header, `..` is a parse error where it stands,
-/// not a type error about what it would build.
+/// Outside a `for` header a range is the list it names, which the counting loop never builds.
 #[test]
-fn a_range_is_not_an_expression() {
-    let (_, diags) = redextape_core::parser::parse("let r = 0..3; 0");
-    let first = diags.first().map(|d| (d.message.as_str(), d.span.start));
-    assert_eq!(first, Some(("expected `;`", 9)), "{diags:?}");
+fn a_range_outside_a_for_header_is_a_list() {
+    let (program, diags) = redextape_core::parser::parse("let r = 0..3; r");
+    assert!(diags.is_empty(), "{diags:?}");
+    let program = program.expect("parses");
+    assert_eq!(
+        redextape_core::typeck::result_type(&program).map(|t| redextape_core::ty::show(&t)),
+        Ok("List<Nat>".to_string())
+    );
 }

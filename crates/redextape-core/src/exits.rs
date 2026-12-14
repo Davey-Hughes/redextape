@@ -100,7 +100,7 @@ pub fn has_exit(b: &Block) -> bool {
                 Expr::Block { block, .. } => blocks.push((block, looped)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
                 Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push((recv, looped)),
-                Expr::Binary { lhs, rhs, .. } => {
+                Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
                     work.push((lhs, looped));
                     work.push((rhs, looped));
                 }
@@ -254,7 +254,7 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         Expr::Lambda { body, .. } => work.push(Work::E(body, cx.body())),
         Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, v))),
         Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push(Work::E(recv, v)),
-        Expr::Binary { lhs, rhs, .. } => {
+        Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
             work.push(Work::E(lhs, v));
             work.push(Work::E(rhs, v));
         }

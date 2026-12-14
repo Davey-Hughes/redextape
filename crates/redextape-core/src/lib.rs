@@ -30,6 +30,7 @@ pub mod interp;
 pub mod lambda;
 pub mod language;
 pub mod lexer;
+pub mod library;
 pub mod lints;
 pub mod nav;
 pub mod parser;

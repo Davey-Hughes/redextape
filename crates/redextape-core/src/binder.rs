@@ -283,6 +283,12 @@ impl<'a> Binder<'a> {
                     work.push(Work::E(&arm.body, inner));
                 }
             }
+            // The functions a range is built by are no source binding, so the bounds are all it
+            // mentions.
+            Expr::Range { start, end, .. } => {
+                work.push(Work::E(start, scope));
+                work.push(Work::E(end, scope));
+            }
         }
     }
 

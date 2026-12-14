@@ -1,0 +1,19 @@
+// `a..b`: the `Nat`s from `a` up to `b`, leaving `b` out.
+fn range(a, b) {
+    if a < b {
+        cons(a, range(a + 1, b))
+    } else {
+        nil
+    }
+}
+
+// `a..=b`: the `Nat`s from `a` up to `b`, `b` included.
+fn range_inclusive(a, b) {
+    if a < b {
+        cons(a, range_inclusive(a + 1, b))
+    } else if b < a {
+        nil
+    } else {
+        cons(a, nil)
+    }
+}

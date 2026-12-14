@@ -55,6 +55,9 @@ struct Walked {
     /// the same declaration, which is what lets a hover on a CALL resolve to its definition and read
     /// that definition's head and arity.
     fns: Vec<(Span, String, usize)>,
+    /// The span of every method call's NAME: a library method is reached only as one, so a name
+    /// spelled like one elsewhere is not one.
+    methods: Vec<Span>,
 }
 
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
@@ -137,7 +140,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(callee);
                     exprs.extend(args);
                 }
-                Expr::Method { recv, args, .. } => {
+                Expr::Method { recv, args, name_span, .. } => {
+                    out.methods.push(*name_span);
                     exprs.push(recv);
                     exprs.extend(args);
                 }
@@ -150,6 +154,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Lambda { body, .. } => exprs.push(body),
                 Expr::Var { .. } | Expr::Error { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
+                Expr::Range { start, end, .. } => {
+                    exprs.push(start);
+                    exprs.push(end);
+                }
                 Expr::Return { value, .. } => exprs.extend(value.as_deref()),
                 #[allow(clippy::match_same_arms)]
                 Expr::Break { .. } | Expr::Continue { .. } => {}
@@ -297,6 +305,20 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
         && let Some((signature, description)) = builtin(language, &name)
     {
         return Some(HoverAnswer { title: signature, lines: vec![description.to_string()], span });
+    }
+
+    // A method call nothing in the document binds reaches the standard library, as `typeck` decides:
+    // a user `fn map` in scope is a definition, so it answers `fn map` below instead.
+    if nav.definition_of(i).is_none()
+        && walked.methods.contains(&span)
+        && let Some(method) = crate::library::of(language).method(&name)
+        && let crate::library::Kind::Methods(receiver) = method.kind
+    {
+        return Some(HoverAnswer {
+            title: format!("{}::{name} : {}", receiver.name(), language.type_text(&method.scheme.ty)),
+            lines: vec![method.doc.clone(), "standard library".to_string()],
+            span,
+        });
     }
 
     // **ARITY IS KEYED ON THE DEFINITION'S SPAN, NOT ON THE NAME.** `DefKind::Fn` is a bare

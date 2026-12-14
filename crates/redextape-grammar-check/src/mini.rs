@@ -11,7 +11,7 @@ unsafe extern "C" {
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=`
 /// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
-/// an `if` without `else`, `break`, `continue`, `return`, and `match` with its patterns.
+/// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, and ranges as values.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -34,6 +34,8 @@ pub const CORPUS: &[(&str, &str)] = &[
          k(1)(2) + j(1)(2) + h()(3) + g(4)()",
     ),
     ("for loop", "let mut s = 0;\nfor i in 0..3 { s = s + i; }\ns"),
+    ("for loop over a range in parentheses", "let mut s = 0;\nfor i in (0..3) { s = s + i; }\ns"),
+    ("ranges and list methods", "let xs = (1..=3).map(|x| x * 2);\nxs.len() + (0..(match 0 { _ => 2 })).sum()"),
     ("division and remainder", "let q = 17 / 5; // a quotient\nq % 2"),
     ("string and character literals", "let s = \"h\\\"i\\n\\u{e9}€\";\n['a', '\\'', '\\u{21}'].string()"),
     ("an empty string and a conversion", "code('0') + \"\".chars().fold(0, |a, c| a + code(c))"),

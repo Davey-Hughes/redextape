@@ -754,3 +754,47 @@ fn reference_cranelift_llvm_agree_on_loop_sugar() {
         assert_cross_backend_agree(src);
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` `STDLIB_DEMOS` and `STDLIB_FAULT_DEMOS`, kept equal to them by
+/// that file's `stdlib_demos_stay_synced_with_every_copy`.
+const STDLIB_DEMOS: &[&str] = &[
+    "[3, 1, 2].map(|x| x + 1) == [4, 2, 3]",
+    "(1..6).filter(|x| x > 2).map(|x| x * x).sum() == 50",
+    "(1..=4).fold(0, |acc, x| acc + x) == 10",
+    "[1, 2, 3].reverse() == [3, 2, 1]",
+    "[1, 2].append([3]) == [1, 2, 3]",
+    "(4..2, 3..=2, 2..=2) == ([], [], [2])",
+    "fn total(xss) { xss.map(|xs| xs.sum()).sum() } total([[1, 2], [3]]) == 6",
+    "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
+    "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
+    "fn len(xs) { 42 } [1, 2].len() == 42",
+    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
+    "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
+];
+
+const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
+
+/// Each stdlib demo is `true` on the reference, and both codegens give the reference's value at every level.
+#[test]
+fn reference_cranelift_llvm_read_a_stdlib_demo_as_true() {
+    for src in STDLIB_DEMOS {
+        assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
+        assert_cross_backend_agree(src);
+    }
+}
+
+/// A fault inside a library function: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_a_stdlib_fault_demo() {
+    for src in STDLIB_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}

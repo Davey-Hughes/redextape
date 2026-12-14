@@ -16,8 +16,8 @@ module.exports = grammar({
   word: $ => $.identifier,
 
   conflicts: $ => [
-    [$._expression, $._braced_match_body],
-    [$._expression, $._grouped_statement_match],
+    [$._range_bound, $._braced_match_body],
+    [$._range_bound, $._grouped_statement_match],
   ],
 
   // The class lists EXACTLY the code points `is_ascii_whitespace()` accepts — the WhatWG Infra set:
@@ -122,16 +122,12 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // `a..b` and `a..=b` are header syntax only, not expressions, as in the core parser's `parse_for`;
-    // a header with neither is a list to walk.
+    // A range head counts directly; other expressions supply a list to walk.
     for_statement: $ => seq(
       'for',
       field('variable', $.identifier),
       'in',
-      choice(
-        seq(field('start', $._expression), choice('..', '..='), field('end', $._expression)),
-        field('list', $._expression),
-      ),
+      field('list', $._expression),
       field('body', $.block),
     ),
 
@@ -167,7 +163,10 @@ module.exports = grammar({
     arguments: $ => seq($._expression, repeat(seq(',', $._expression)), optional(',')),
 
     // Blocks are included; the module doc says why.
-    _expression: $ => choice(
+    // A closure or return takes the entire range before reducing its first bound as a value.
+    _expression: $ => choice($.range_expression, prec.right($._range_bound)),
+
+    _range_bound: $ => choice(
       $.binary_expression,
       $.unary_expression,
       $.call_expression,
@@ -193,29 +192,36 @@ module.exports = grammar({
     // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
     // multiplicative (`*`, `/`, `%`) 5, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
     binary_expression: $ => choice(
-      prec.left(1, seq($._expression, '||', $._expression)),
-      prec.left(2, seq($._expression, '&&', $._expression)),
-      prec.left(3, seq($._expression, choice('==', '!=', '<', '<=', '>', '>='), $._expression)),
-      prec.left(4, seq($._expression, choice('+', '-'), $._expression)),
-      prec.left(5, seq($._expression, choice('*', '/', '%'), $._expression)),
+      prec.left(1, seq($._range_bound, '||', $._range_bound)),
+      prec.left(2, seq($._range_bound, '&&', $._range_bound)),
+      prec.left(3, seq($._range_bound, choice('==', '!=', '<', '<=', '>', '>='), $._range_bound)),
+      prec.left(4, seq($._range_bound, choice('+', '-'), $._range_bound)),
+      prec.left(5, seq($._range_bound, choice('*', '/', '%'), $._range_bound)),
     ),
+
+    // `a..b` binds below `||`; a nested range needs grouping.
+    range_expression: $ => prec.left(0, seq(
+      field('start', $._range_bound),
+      choice('..', '..='),
+      field('end', $._range_bound),
+    )),
 
     // Prefix `!` binds tighter than every infix operator and looser than the postfixes, matching
     // `parse_prefix` running in `parse_binary_inner`'s operand position and calling `parse_postfix`
     // for its operand: `!a == b` is `(!a) == b`, `!f(x)` is `!(f(x))`.
-    unary_expression: $ => prec(6, seq('!', field('operand', $._expression))),
+    unary_expression: $ => prec(6, seq('!', field('operand', $._range_bound))),
 
     // Postfix binds tighter than any infix operator, matching `parse_postfix` running inside
     // `parse_binary_inner`'s operand position.
     call_expression: $ => prec(10, seq(
-      field('function', $._expression),
+      field('function', $._range_bound),
       '(',
       optional($.arguments),
       ')',
     )),
 
     method_call: $ => prec(10, seq(
-      field('receiver', $._expression),
+      field('receiver', $._range_bound),
       '.',
       field('method', $.identifier),
       '(',
@@ -290,13 +296,15 @@ module.exports = grammar({
     // `|x||y| x`; `closing_pipe` splits it in the real parser. `classify_source` still reads one `||`
     // token and calls it an operator, so the grammar takes it whole too, and the body's closure node
     // starts at it.
-    closure: $ => choice(
+    // Right-associative at a range's precedence, so `|| a..b` returns `a..b`, as a lambda body runs
+    // as far as it can.
+    closure: $ => prec.right(0, choice(
       seq('|', optional($.parameters), '|', field('body', $._expression)),
       seq('||', field('body', $._expression)),
       seq('|', optional($.parameters), field('body', alias($._closure_from_shared_bar, $.closure))),
-    ),
+    )),
 
-    _closure_from_shared_bar: $ => seq('||', optional($.parameters), '|', field('body', $._expression)),
+    _closure_from_shared_bar: $ => prec.right(0, seq('||', optional($.parameters), '|', field('body', $._expression))),
 
     // Deliberately NOT `optional($.arguments)`: `arguments` is a named node (see `call_expression`
     // and `method_call`), and reusing it here would wrap each element in an extra `arguments` node.
@@ -323,7 +331,7 @@ module.exports = grammar({
     // `recv.k`: a postfix like a call or a method, so at the same precedence. The index is the lexer's
     // `Nat` token, which is why `1.0` is a projection on `1` here as in `parse_postfix`.
     field_expression: $ => prec(10, seq(
-      field('value', $._expression),
+      field('value', $._range_bound),
       '.',
       field('field', $.number),
     )),

@@ -1,0 +1,600 @@
+//! The standard library: functions written in redextape itself, in `library/*.rxt`, that a program
+//! reaches without defining them. Each file is a type's methods (`library/list.rxt`, called as
+//! `xs.map(f)`) or functions only `desugar` calls (`library/range.rxt`, which `a..b` and `a..=b`
+//! lower to).
+//!
+//! A library function is compiled in only when a program uses it: `desugar` lowers the functions a
+//! program names, and what they reach, as one `fn` run wrapped around the program, and a program
+//! using none keeps the Core it had before the library existed. Core binds each under a `$` name
+//! (`alias` below), and library code calls builtins only through their `$` aliases, so no user name
+//! captures library code and a library name never shadows a user's. Library nodes carry no source
+//! span, as `defunc`'s minted ones do not.
+//!
+//! **TYPE BEFORE NAME.** A method is reached only by `recv.m(args)` when no `m` is in scope
+//! (`typeck`'s `Expr::Method` arm), so a user `fn len` always wins over `List::len`, and a library
+//! name is never callable bare: `map([1], |x| x)` stays "unbound variable `map`".
+//!
+//! `Library::build` refuses a file it cannot honour all of that for, and `std_library` answers an
+//! empty library rather than panic when the shipped files are refused; the tests pin that they are
+//! not.
+
+use crate::ast::{BinOp, Block, Expr, Param, Pattern, Program, Stmt, fn_run_at};
+use crate::diagnostic::Severity;
+use crate::language::Language;
+use crate::parser::parse_full;
+use crate::prelude::{ALIASED_BUILTINS, BUILTIN_NAMES};
+use crate::ty::{Scheme, Ty};
+use crate::typeck::fn_schemes;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
+
+/// The `List` methods: `xs.len()`, `xs.map(f)` and the rest.
+const LIST_SRC: &str = include_str!("library/list.rxt");
+/// The two functions a range lowers to: `range` for `a..b`, `range_inclusive` for `a..=b`.
+const RANGE_SRC: &str = include_str!("library/range.rxt");
+
+/// The texts of the shipped library files, in the order `std_library` loads them.
+#[must_use]
+pub fn sources() -> [&'static str; 2] {
+    [LIST_SRC, RANGE_SRC]
+}
+
+/// A built-in type a library file gives methods to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receiver {
+    List,
+}
+
+impl Receiver {
+    /// The type's name as hover writes it: `List::map`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Receiver::List => "List",
+        }
+    }
+
+    /// The word in a method's Core name: `$list_map`.
+    fn prefix(self) -> &'static str {
+        match self {
+            Receiver::List => "list",
+        }
+    }
+
+    /// Whether `ty` is this type, whatever its parts.
+    fn holds(self, ty: &Ty) -> bool {
+        match self {
+            Receiver::List => matches!(ty, Ty::List(_)),
+        }
+    }
+}
+
+/// What a library file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Methods of one type, each taking that type first.
+    Methods(Receiver),
+    /// Functions only `desugar` calls, never reachable from source by name.
+    DesugarOnly,
+}
+
+impl Kind {
+    fn alias(self, name: &str) -> String {
+        match self {
+            Kind::Methods(receiver) => format!("${}_{name}", receiver.prefix()),
+            // Range syntax calls these two directly. Other library helpers must not alias
+            // compiler-generated names such as `$eq0`.
+            Kind::DesugarOnly if matches!(name, "range" | "range_inclusive") => format!("${name}"),
+            Kind::DesugarOnly => format!("$stdlib_{name}"),
+        }
+    }
+}
+
+/// One library file, read and not yet checked.
+#[derive(Debug)]
+pub struct File {
+    pub program: Program,
+    /// The doc line above each statement, or `None` where it has none: index `i` for statement `i`.
+    pub docs: Vec<Option<String>>,
+    pub kind: Kind,
+}
+
+impl File {
+    /// Parse `src` as a library file of `kind`. Each statement's doc line is the last own-line `//`
+    /// comment between it and the statement before it, its `//` and surrounding blanks dropped.
+    ///
+    /// # Errors
+    ///
+    /// The first diagnostic, when `src` does not parse.
+    pub fn read(src: &str, kind: Kind) -> Result<File, String> {
+        let (parsed, diags) = parse_full(src);
+        let Some(parsed) = parsed else {
+            return Err(diags.first().map_or_else(|| "the file does not parse".to_string(), |d| d.message.clone()));
+        };
+        let mut docs = Vec::with_capacity(parsed.program.block.stmts.len());
+        let mut after = 0;
+        for stmt in &parsed.program.block.stmts {
+            let span = stmt.span();
+            let doc = parsed
+                .comments
+                .iter()
+                .rfind(|c| c.own_line && c.span.start >= after && c.span.end <= span.start)
+                .and_then(|c| src.get(c.span.start..c.span.end))
+                .map(|text| text.trim_start_matches('/').trim().to_string());
+            docs.push(doc);
+            after = span.end;
+        }
+        Ok(File { program: parsed.program, docs, kind })
+    }
+}
+
+/// One checked library function.
+#[derive(Debug)]
+pub struct Function {
+    /// The name the file gives it: `map`.
+    pub name: String,
+    /// The name Core binds it under: `$list_map`, `$range`.
+    pub alias: String,
+    pub kind: Kind,
+    /// Its `Stmt::Fn`, as the file spells it: bare names throughout, which `desugar` renames.
+    pub stmt: Stmt,
+    /// Its scheme against the builtins alone, variables numbered from 0 by first appearance.
+    pub scheme: Scheme,
+    pub doc: String,
+    /// The library functions its live body refers to, as indices into `Library::functions`, itself left out.
+    pub deps: Vec<usize>,
+}
+
+/// A checked set of library files.
+#[derive(Debug, Default)]
+pub struct Library {
+    functions: Vec<Function>,
+    by_name: HashMap<String, usize>,
+    by_alias: HashMap<String, usize>,
+}
+
+impl Library {
+    /// Check `files` and keep each function, its scheme, doc line and dependencies.
+    ///
+    /// # Errors
+    ///
+    /// The reasons the build can fail. A file is refused for a
+    /// non-`fn` statement or a tail; a function for a duplicate source or Core name, a builtin name,
+    /// a missing doc line, a parameter or local named like a builtin or library function, a free
+    /// name other than a same-file function or one of `prelude::ALIASED_BUILTINS`' bare names,
+    /// an `==` or `!=` (which `desugar` lowers by type, and library code has no single one), a range
+    /// (which would call back into the library), a type error, and, in a file of methods, a first
+    /// parameter not of the file's type.
+    pub fn build(files: Vec<File>) -> Result<Library, Vec<String>> {
+        let mut errors = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        // Per function, in library order: its file's kind, its statement, scheme, doc and dependencies.
+        let mut kept: Vec<(Kind, Stmt, Scheme, String, Vec<usize>)> = Vec::new();
+        let every_fn = fn_names(&files);
+        for file in files {
+            let File { program, docs, kind } = file;
+            let before = errors.len();
+            if program.block.tail.is_some() {
+                errors.push("a library file holds only `fn`s, and this one ends in an expression".to_string());
+            }
+            let same_file: BTreeSet<&str> = program
+                .block
+                .stmts
+                .iter()
+                .filter_map(|s| match s {
+                    Stmt::Fn { name, .. } => Some(name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let mut file_fns = Vec::new();
+            for (i, stmt) in program.block.stmts.iter().enumerate() {
+                let Stmt::Fn { name, params, body, .. } = stmt else {
+                    errors.push("a library file holds only `fn`s, and this one has another statement".to_string());
+                    continue;
+                };
+                if BUILTIN_NAMES.contains(&name.as_str()) {
+                    errors.push(format!("`{name}` is named like a builtin"));
+                }
+                if !seen.insert(name.clone()) {
+                    errors.push(format!("`{name}` is defined twice in the library"));
+                }
+                let doc = docs.get(i).cloned().flatten().filter(|d| !d.is_empty());
+                let Some(doc) = doc else {
+                    errors.push(format!("`{name}` has no doc line"));
+                    continue;
+                };
+                errors.extend(check_body(&same_file, &every_fn, name, params, body));
+                file_fns.push((stmt, doc));
+            }
+            if errors.len() > before {
+                continue;
+            }
+            // Safe inside `std_library`'s initialiser only because `check_body` has already refused
+            // every free name, so typeck's `Expr::Method` arm never asks the library being built.
+            let (schemes, diags) = fn_schemes(&program);
+            let type_errors: Vec<String> = diags
+                .iter()
+                .filter(|d| d.severity == Severity::Error)
+                .map(|d| format!("type error: {}", d.message))
+                .collect();
+            if !type_errors.is_empty() {
+                errors.extend(type_errors);
+                continue;
+            }
+            // Validation checks even discarded syntax; inclusion follows the edges used in lowering.
+            let deps = crate::desugar::fn_run_dependencies(&program.block.stmts);
+            let file_offset = kept.len();
+            for (((stmt, doc), (name, scheme)), deps) in file_fns.into_iter().zip(schemes).zip(deps) {
+                let scheme = canonical(&scheme);
+                if let Kind::Methods(receiver) = kind {
+                    let first = match &scheme.ty {
+                        Ty::Fun(params, _) => params.first(),
+                        _ => None,
+                    };
+                    if !first.is_some_and(|ty| receiver.holds(ty)) {
+                        errors.push(format!(
+                            "`{name}` is a `{}` method, so its first parameter must be a `{}`",
+                            receiver.name(),
+                            receiver.name()
+                        ));
+                        continue;
+                    }
+                }
+                kept.push((kind, stmt.clone(), scheme, doc, deps.into_iter().map(|i| file_offset + i).collect()));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        let mut library = Library::default();
+        for (kind, stmt, scheme, doc, deps) in kept {
+            let Stmt::Fn { name, .. } = &stmt else { continue };
+            let alias = kind.alias(name);
+            if library.by_alias.contains_key(&alias) {
+                return Err(vec![format!("more than one library function has the Core name `{alias}`")]);
+            }
+            let index = library.functions.len();
+            library.by_name.insert(name.clone(), index);
+            library.by_alias.insert(alias.clone(), index);
+            library.functions.push(Function { name: name.clone(), alias, kind, stmt, scheme, doc, deps });
+        }
+        Ok(library)
+    }
+
+    /// Every function, in file order and then source order.
+    #[must_use]
+    pub fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+
+    /// The method a `recv.name(args)` reaches when no `name` is in scope.
+    #[must_use]
+    pub fn method(&self, name: &str) -> Option<&Function> {
+        self.by_name.get(name).and_then(|&i| self.functions.get(i)).filter(|f| matches!(f.kind, Kind::Methods(_)))
+    }
+
+    /// The index of the function Core binds as `alias`.
+    #[must_use]
+    pub fn index_of_alias(&self, alias: &str) -> Option<usize> {
+        self.by_alias.get(alias).copied()
+    }
+
+    /// The index of the function the library files name `name`.
+    #[must_use]
+    pub fn index_of_name(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied()
+    }
+
+    /// `roots` and every function they reach through `deps`, in library order.
+    #[must_use]
+    pub fn reach(&self, roots: &[usize]) -> Vec<usize> {
+        let mut found: BTreeSet<usize> = BTreeSet::new();
+        let mut work: Vec<usize> = roots.to_vec();
+        while let Some(i) = work.pop() {
+            if let Some(f) = self.functions.get(i)
+                && found.insert(i)
+            {
+                work.extend(f.deps.iter().copied());
+            }
+        }
+        found.into_iter().collect()
+    }
+
+    /// Every name library code may call bare, beside its Core name: each library function's, and
+    /// each aliased builtin's. `desugar` renames included code by it.
+    #[must_use]
+    pub fn renames(&self) -> HashMap<&str, &str> {
+        let mut out: HashMap<&str, &str> = ALIASED_BUILTINS.iter().copied().collect();
+        for f in &self.functions {
+            out.insert(f.name.as_str(), f.alias.as_str());
+        }
+        out
+    }
+}
+
+/// The shipped redextape library, loaded once. Empty when a shipped file is refused, since no library path
+/// may panic; `std_library_builds_clean` pins that none is.
+pub fn std_library() -> &'static Library {
+    static LIBRARY: OnceLock<Library> = OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        let files = [(LIST_SRC, Kind::Methods(Receiver::List)), (RANGE_SRC, Kind::DesugarOnly)]
+            .into_iter()
+            .map(|(src, kind)| File::read(src, kind))
+            .collect::<Result<Vec<_>, _>>();
+        files.ok().and_then(|files| Library::build(files).ok()).unwrap_or_default()
+    })
+}
+
+/// The library a program in `language` reaches. Each front-end ships its own; only redextape's is
+/// written, so a program in another reaches none, and a method call there stays the "unbound
+/// variable" it was.
+#[must_use]
+pub fn of(language: Language) -> &'static Library {
+    static NONE: OnceLock<Library> = OnceLock::new();
+    match language {
+        Language::Redextape => std_library(),
+        Language::C | Language::Ml => NONE.get_or_init(Library::default),
+    }
+}
+
+/// `scheme` with its quantified variables renumbered `0, 1, …` in the order they first appear as
+/// `ty::show` writes it, left to right, so a pinned scheme does not depend on how many variables
+/// inference happened to mint first.
+fn canonical(scheme: &Scheme) -> Scheme {
+    let mut order: Vec<u32> = Vec::new();
+    let mut work: Vec<&Ty> = vec![&scheme.ty];
+    while let Some(ty) = work.pop() {
+        match ty {
+            Ty::Var(v) => {
+                if !order.contains(v) {
+                    order.push(*v);
+                }
+            }
+            Ty::List(e) => work.push(e),
+            // Pushed last part first, so the first parameter is visited first and the result last.
+            Ty::Fun(ps, r) => {
+                work.push(r);
+                work.extend(ps.iter().rev());
+            }
+            Ty::Tuple(ps) => work.extend(ps.iter().rev()),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+        }
+    }
+    let renumber: HashMap<u32, u32> =
+        order.iter().filter(|v| scheme.vars.contains(v)).zip(0u32..).map(|(&v, n)| (v, n)).collect();
+    let mut ty = scheme.ty.clone();
+    let mut work: Vec<&mut Ty> = vec![&mut ty];
+    while let Some(ty) = work.pop() {
+        match ty {
+            Ty::Var(v) => {
+                if let Some(&n) = renumber.get(v) {
+                    *v = n;
+                }
+            }
+            Ty::List(e) => work.push(e),
+            Ty::Fun(ps, r) => {
+                work.push(r);
+                work.extend(ps.iter_mut());
+            }
+            Ty::Tuple(ps) => work.extend(ps.iter_mut()),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+        }
+    }
+    let mut vars: Vec<u32> = renumber.values().copied().collect();
+    vars.sort_unstable();
+    Scheme { vars, ty }
+}
+
+/// No enclosing local: the root of every scope chain.
+const NO_SCOPE: usize = usize::MAX;
+
+/// What is left to check in a body, with the scope it is checked in: an index into `Body::chain`.
+enum Work<'a> {
+    E(&'a Expr, usize),
+    B(&'a Block, usize),
+}
+
+/// The scope state of `check_body`: every local bound so far, each beside the scope it extends.
+struct Body<'a> {
+    same_file: &'a BTreeSet<&'a str>,
+    every_fn: &'a BTreeSet<String>,
+    /// `(name, parent)`: a scope is an index into this, read back through the parents.
+    chain: Vec<(&'a str, usize)>,
+    refusals: Vec<String>,
+    /// The function being checked, which each refusal names.
+    owner: &'a str,
+}
+
+impl<'a> Body<'a> {
+    /// Bind the local `name` in `scope`, refusing one named like a builtin or any library function:
+    /// `desugar` renames those names wherever they stand in included code, so a local of one would be
+    /// renamed with them.
+    fn bind(&mut self, scope: usize, name: &'a str) -> usize {
+        if BUILTIN_NAMES.contains(&name) || self.every_fn.contains(name) {
+            self.refusals.push(format!(
+                "`{}` has a parameter or local named `{name}`, like a builtin or library function",
+                self.owner
+            ));
+        }
+        self.chain.push((name, scope));
+        self.chain.len() - 1
+    }
+
+    fn bind_params(&mut self, scope: usize, params: &'a [Param]) -> usize {
+        params.iter().fold(scope, |s, p| self.bind(s, p.name.as_str()))
+    }
+
+    fn bind_pattern(&mut self, scope: usize, pattern: &'a Pattern) -> usize {
+        pattern.bindings().into_iter().fold(scope, |scope, (name, _)| self.bind(scope, name))
+    }
+
+    /// Check a reference to `name` in `scope`: a same-file function, an aliased
+    /// builtin, or a local. Anything else is a free name library code may not have.
+    fn refer(&mut self, scope: usize, name: &str) {
+        if self.same_file.contains(name) || ALIASED_BUILTINS.iter().any(|(bare, _)| *bare == name) {
+            return;
+        }
+        let mut at = scope;
+        while let Some((bound, parent)) = self.chain.get(at) {
+            if *bound == name {
+                return;
+            }
+            at = *parent;
+        }
+        self.refusals.push(format!(
+            "`{}` refers to `{name}`, which is neither a local, a same-file function nor an aliased builtin",
+            self.owner
+        ));
+    }
+
+    fn refuse(&mut self, what: &str) {
+        self.refusals.push(format!("`{}` has {what}, which library code may not", self.owner));
+    }
+
+    fn expr(&mut self, expr: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
+        match expr {
+            Expr::Nat { .. }
+            | Expr::Bool { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. } => {}
+            Expr::Error { .. } => self.refuse("an unparsed expression"),
+            Expr::Var { name, .. } => self.refer(scope, name),
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => {
+                work.extend(items.iter().map(|e| Work::E(e, scope)));
+            }
+            Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push(Work::E(recv, scope)),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.refuse("an `==` or `!=`");
+                }
+                work.push(Work::E(lhs, scope));
+                work.push(Work::E(rhs, scope));
+            }
+            Expr::If { cond, then_blk, else_blk, .. } => {
+                work.push(Work::E(cond, scope));
+                work.push(Work::B(then_blk, scope));
+                work.extend(else_blk.iter().map(|block| Work::B(block, scope)));
+            }
+            Expr::Block { block, .. } => work.push(Work::B(block, scope)),
+            Expr::Lambda { params, body, .. } => {
+                let inner = self.bind_params(scope, params);
+                work.push(Work::E(body, inner));
+            }
+            Expr::Call { callee, args, .. } => {
+                work.push(Work::E(callee, scope));
+                work.extend(args.iter().map(|e| Work::E(e, scope)));
+            }
+            Expr::Method { recv, name, args, .. } => {
+                self.refer(scope, name);
+                work.push(Work::E(recv, scope));
+                work.extend(args.iter().map(|e| Work::E(e, scope)));
+            }
+            Expr::Range { .. } => self.refuse("a range"),
+            Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
+            Expr::Match { scrutinee, arms, .. } => {
+                work.push(Work::E(scrutinee, scope));
+                for arm in arms {
+                    let inner = self.bind_pattern(scope, &arm.pattern);
+                    work.extend(arm.guard.as_ref().map(|guard| Work::E(guard, inner)));
+                    work.push(Work::E(&arm.body, inner));
+                }
+            }
+        }
+    }
+}
+
+/// Every function name in `files`: `desugar` renames each wherever it stands in included code,
+/// whichever file it is in, so no library local may share one.
+fn fn_names(files: &[File]) -> BTreeSet<String> {
+    files
+        .iter()
+        .flat_map(|f| &f.program.block.stmts)
+        .filter_map(|s| match s {
+            Stmt::Fn { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Check every part of a library function's body, even syntax that lowering discards.
+fn check_body<'a>(
+    same_file: &'a BTreeSet<&'a str>,
+    every_fn: &'a BTreeSet<String>,
+    owner: &'a str,
+    params: &'a [Param],
+    body: &'a Block,
+) -> Vec<String> {
+    let mut b = Body { same_file, every_fn, chain: Vec::new(), refusals: Vec::new(), owner };
+    let scope = b.bind_params(NO_SCOPE, params);
+    let mut work = vec![Work::B(body, scope)];
+    while let Some(item) = work.pop() {
+        match item {
+            Work::E(expr, scope) => b.expr(expr, scope, &mut work),
+            Work::B(block, scope) => {
+                let mut cur = scope;
+                let mut i = 0;
+                while let Some(stmt) = block.stmts.get(i) {
+                    match stmt {
+                        Stmt::Fn { .. } => {
+                            // A nested run's names cover every body in the run and the rest of the
+                            // block, as `typeck::infer_fn_run` binds them.
+                            let run = fn_run_at(&block.stmts, i);
+                            let members = block.stmts.get(run.clone()).unwrap_or_default();
+                            for member in members {
+                                if let Stmt::Fn { name, .. } = member {
+                                    cur = b.bind(cur, name.as_str());
+                                }
+                            }
+                            for member in members {
+                                if let Stmt::Fn { params, body, .. } = member {
+                                    let inner = b.bind_params(cur, params);
+                                    work.push(Work::B(body, inner));
+                                }
+                            }
+                            i = run.end;
+                            continue;
+                        }
+                        Stmt::Let { name, value, .. } => {
+                            work.push(Work::E(value, cur));
+                            cur = b.bind(cur, name.as_str());
+                        }
+                        Stmt::LetTuple { parts, value, .. } => {
+                            work.push(Work::E(value, cur));
+                            for part in parts {
+                                cur = b.bind_pattern(cur, part);
+                            }
+                        }
+                        Stmt::Assign { target, value, .. } => {
+                            b.refer(cur, target);
+                            work.push(Work::E(value, cur));
+                        }
+                        Stmt::While { cond, body, .. } => {
+                            work.push(Work::E(cond, cur));
+                            work.push(Work::B(body, cur));
+                        }
+                        Stmt::Expr(e) => work.push(Work::E(e, cur)),
+                        Stmt::For { var, start, end, body, .. } => {
+                            work.push(Work::E(start, cur));
+                            work.push(Work::E(end, cur));
+                            let inner = b.bind(cur, var.name.as_str());
+                            work.push(Work::B(body, inner));
+                        }
+                        Stmt::ForEach { var, list, body, .. } => {
+                            work.push(Work::E(list, cur));
+                            let inner = b.bind(cur, var.name.as_str());
+                            work.push(Work::B(body, inner));
+                        }
+                        Stmt::Error { .. } => b.refuse("an unparsed statement"),
+                    }
+                    i += 1;
+                }
+                if let Some(tail) = &block.tail {
+                    work.push(Work::E(tail, cur));
+                }
+            }
+        }
+    }
+    b.refusals
+}

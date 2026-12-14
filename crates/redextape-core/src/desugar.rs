@@ -35,9 +35,16 @@
 //! and each body's bindings reading the scrutinee's parts through `$head`, `$tail` and `$is_empty`, a part read
 //! twice bound once to `$part{n}`. Arms the checker proves unreachable are dropped, and a last arm that covers
 //! the rest is not tested. No new Core node is needed.
+//!
+//! # Standard library
+//!
+//! A method call no binding in scope answers, and a range, reach the standard library
+//! (`library.rs`): `include_library` binds the functions the program uses, and what they reach,
+//! around the whole program under their `$` names.
 
 use crate::ast::{self, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
+use crate::library::{self, Library};
 use crate::span::Span;
 use crate::ty::Ty;
 use crate::typeck::{EqTypes, eq_types};
@@ -68,6 +75,7 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let mut g = NodeGen::default();
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
+    let core = include_library(&mut g, core, &spans, library::of(program.language));
     let eq = eq_types(program);
     if eq.values().all(|ty| *ty == Ty::Nat) {
         return (core, spans);
@@ -1156,6 +1164,11 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         }
                     }
                 }
+                // A range calls a `$` function, which no member is named, so only its bounds refer.
+                Expr::Range { start, end, .. } => {
+                    work.push(Work::E(start, scope));
+                    work.push(Work::E(end, scope));
+                }
             },
             Work::Arm(arm, scope) => {
                 let mut inner = scope;
@@ -1421,6 +1434,23 @@ fn lower_else_at(g: &mut NodeGen, else_blk: Option<&Block>, if_span: Span, spans
     }
 }
 
+/// A range, `$range(start, end)` or `$range_inclusive(start, end)`, every node at the range's span.
+fn range_at(
+    g: &mut NodeGen,
+    start: &Expr,
+    end: &Expr,
+    inclusive: bool,
+    at: Span,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let name = if inclusive { "$range_inclusive" } else { "$range" };
+    let callee = Box::new(var_at(g, name, at, spans));
+    let args = vec![lower_expr_at(g, start, spans), lower_expr_at(g, end, spans)];
+    let id = g.fresh();
+    spans.push((id, at));
+    Core::Apply(id, callee, args)
+}
+
 fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Nat { value, span } => {
@@ -1503,6 +1533,10 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             spans.push((id, *span));
             Core::Apply(id, callee, all)
         }
+        // `a..b` is `$range(a, b)` and `a..=b` `$range_inclusive(a, b)`, the bounds lowered left
+        // first, so evaluated left first. The callee and the call both take the range's span, as a
+        // method call's do; `include_library` binds the function the name reaches.
+        Expr::Range { start, end, inclusive, span } => range_at(g, start, end, *inclusive, *span, spans),
         // An expression position demands a value, so this is the one desugar arm that must produce
         // a node. `Core` has no fault variant and adding one would ripple into `interp`,
         // `lambda/lower`, `tm/lower_rxm`, `tm/defunc` and `redextape-native`'s codegen. An unbound
@@ -1530,6 +1564,172 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
         // Rule 9: an exit in a value position, which `exits::check` refused, lowers as an error does.
         Expr::Break { span } | Expr::Continue { span } | Expr::Return { span, .. } => var_at(g, "$error", *span, spans),
     }
+}
+
+/// Bind the library functions `core` names, and what they reach, around it as ONE `fn` run, and answer
+/// `core` unchanged when it names none. The run lowers as a program's own does, callees first; its
+/// spans are thrown away, as a library node has no source text. Inside it every library function and
+/// aliased builtin is renamed to its `$` name, binders included: `Library::build` refuses a local
+/// spelled like one. `lower_typed_eq`'s helpers wrap the result, so they stay outermost.
+fn include_library(g: &mut NodeGen, mut core: Core, spans: &[(NodeId, Span)], library: &Library) -> Core {
+    if library.functions().is_empty() {
+        return core;
+    }
+    let roots = name_library_calls(&mut core, spans, library);
+    if roots.is_empty() {
+        return core;
+    }
+    let run: Vec<Stmt> =
+        library.reach(&roots).iter().filter_map(|&i| library.functions().get(i)).map(|f| f.stmt.clone()).collect();
+    let mut throwaway = Vec::new();
+    let mut included = lower_fn_run_at(g, &run, Core::Unit(0), &mut throwaway);
+    let renames = library.renames();
+    {
+        let mut work: Vec<&mut Core> = vec![&mut included];
+        while let Some(node) = work.pop() {
+            match node {
+                Core::Var(_, name) | Core::LetRec { name, .. } => {
+                    if let Some(alias) = renames.get(name.as_str()) {
+                        *name = (*alias).to_string();
+                    }
+                }
+                Core::LetRecGroup(_, bindings, _) => {
+                    for (name, _) in bindings.iter_mut() {
+                        if let Some(alias) = renames.get(name.as_str()) {
+                            *name = (*alias).to_string();
+                        }
+                    }
+                }
+                Core::Nat(..)
+                | Core::Bool(..)
+                | Core::Unit(..)
+                | Core::BinOp(..)
+                | Core::If(..)
+                | Core::Lambda(..)
+                | Core::Apply(..)
+                | Core::Let { .. }
+                | Core::Seq(..)
+                | Core::Assign(..)
+                | Core::While(..) => {}
+            }
+            push_children_mut(node, &mut work);
+        }
+    }
+    // The run is a chain of `LetRec`/`LetRecGroup` bodies ending at the placeholder: put the program
+    // there.
+    let mut slot = &mut included;
+    loop {
+        match slot {
+            Core::LetRec { body, .. } | Core::LetRecGroup(_, _, body) => slot = body,
+            Core::Nat(..)
+            | Core::Bool(..)
+            | Core::Unit(..)
+            | Core::Var(..)
+            | Core::BinOp(..)
+            | Core::If(..)
+            | Core::Lambda(..)
+            | Core::Apply(..)
+            | Core::Let { .. }
+            | Core::Seq(..)
+            | Core::Assign(..)
+            | Core::While(..) => {
+                *slot = core;
+                break;
+            }
+        }
+    }
+    included
+}
+
+/// Rename each method call no enclosing binder answers, and that names a library method, to the
+/// method's `$` name, and answer the index of every library function `core` names. ITERATIVE, with a
+/// scope chain as `free_member_refs` keeps one.
+///
+/// A method call is an `Apply` whose callee is a bare `Var` with the call's own span: the
+/// `Expr::Method` arm gives its callee the whole call's span, while a `Call`'s callee is an expression
+/// strictly inside the call. Reading it off the spans keeps the lowering signatures as they are.
+fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Library) -> Vec<usize> {
+    /// Push `body` with `names` bound, those among library methods only, as nothing else is looked up.
+    fn bind<'n>(
+        chain: &mut Vec<(String, usize)>,
+        mut scope: usize,
+        names: impl Iterator<Item = &'n String>,
+        library: &Library,
+    ) -> usize {
+        for name in names {
+            if library.method(name).is_some() {
+                chain.push((name.clone(), scope));
+                scope = chain.len() - 1;
+            }
+        }
+        scope
+    }
+    let mut span_of: Option<HashMap<NodeId, Span>> = None;
+    let mut chain: Vec<(String, usize)> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    let mut work: Vec<(&mut Core, usize)> = vec![(core, NO_SHADOW)];
+    while let Some((node, scope)) = work.pop() {
+        if let Core::Apply(call, callee, _) = &mut *node
+            && let Core::Var(id, name) = &mut **callee
+            && let Some(method) = library.method(name)
+        {
+            let mut at = scope;
+            let mut bound = false;
+            while let Some((b, parent)) = chain.get(at) {
+                if b == name {
+                    bound = true;
+                    break;
+                }
+                at = *parent;
+            }
+            let span_of = span_of.get_or_insert_with(|| spans.iter().copied().collect());
+            if !bound && span_of.get(id).is_some_and(|s| span_of.get(call) == Some(s)) {
+                *name = method.alias.clone();
+            }
+        }
+        match node {
+            Core::Var(_, name) => {
+                if let Some(i) = library.index_of_alias(name) {
+                    roots.push(i);
+                }
+            }
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+            Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+                work.push((a, scope));
+                work.push((b, scope));
+            }
+            Core::If(_, c, t, e) => {
+                work.push((c, scope));
+                work.push((t, scope));
+                work.push((e, scope));
+            }
+            Core::Lambda(_, params, body) => {
+                let inner = bind(&mut chain, scope, params.iter(), library);
+                work.push((body, inner));
+            }
+            Core::Assign(_, _, value) => work.push((value, scope)),
+            Core::Apply(_, callee, args) => {
+                work.push((callee, scope));
+                work.extend(args.iter_mut().map(|a| (a, scope)));
+            }
+            Core::Let { name, value, body, .. } => {
+                let inner = bind(&mut chain, scope, std::iter::once(&*name), library);
+                work.push((value, scope));
+                work.push((body, inner));
+            }
+            Core::LetRec { name, value, body, .. } => {
+                let inner = bind(&mut chain, scope, std::iter::once(&*name), library);
+                work.push((value, inner));
+                work.push((body, inner));
+            }
+            Core::LetRecGroup(_, bindings, body) => {
+                let inner = bind(&mut chain, scope, bindings.iter().map(|(n, _)| n), library);
+                work.extend(bindings.iter_mut().map(|(_, value)| (value, inner)));
+                work.push((body, inner));
+            }
+        }
+    }
+    roots
 }
 
 /// Rewrite every `==`/`!=` whose operands `eq` types as other than `Nat`, which the backends compare
@@ -2490,6 +2690,28 @@ mod tests {
     use super::*;
     use crate::core::NodeId;
     use crate::tm::test_fixtures::core_of;
+
+    #[test]
+    fn a_private_library_helper_cannot_capture_generated_equality() {
+        use crate::library::{File, Kind};
+        use crate::value::Value;
+
+        let file = File::read(
+            "// An endpoint for this test.\nfn eq0() { 0 }\n\
+             // A range with one item.\nfn range(a, b) { [a + eq0()] }\n",
+            Kind::DesugarOnly,
+        )
+        .unwrap();
+        let library = Library::build(vec![file]).unwrap();
+        let program = crate::parser::parse("(0..1) == [0]").0.unwrap();
+        let mut g = NodeGen::default();
+        let mut spans = Vec::new();
+        let core = lower_block_at(&mut g, &program.block, &mut spans);
+        let core = include_library(&mut g, core, &spans, &library);
+        let core = lower_typed_eq(&mut g, core, &eq_types(&program), &mut spans);
+
+        assert_eq!(crate::interp::eval(&core).unwrap(), Value::Bool(true));
+    }
 
     /// Count nodes of a shape matching `pred` in the tree.
     fn count(node: &Core, pred: &dyn Fn(&Core) -> bool) -> usize {

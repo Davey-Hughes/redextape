@@ -103,6 +103,14 @@ fn f(xs: List<Nat>) -> Nat {\n\
 }\n\
 f([3, 4])\n";
 
+const STDLIB_PROGRAM: &str = "\
+fn copy<T>(xs: List<T>) -> List<T> { xs.map(|x| x) }\n\
+let xs: List<Nat> = copy(1..=3);\n\
+let mut total = 0;\n\
+for i in (0..=2) { if i == 1 { continue; } total += i; }\n\
+for n in (0..xs.len()).map(|x| x + 1) { total += n; }\n\
+match xs { [h, t @ ..] => h + t.sum() + total, [] => total }\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -199,6 +207,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "match statement with guards, list rest and early exits",
             grammar: &MINI,
             src: MATCH_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "range expressions and standard library methods",
+            grammar: &MINI,
+            src: STDLIB_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -492,6 +506,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(MATCH_PROGRAM) {
         panic!("the match fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(STDLIB_PROGRAM) {
+        panic!("the standard library fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

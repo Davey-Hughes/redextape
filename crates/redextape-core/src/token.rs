@@ -45,10 +45,10 @@ pub enum TokenKind {
     AndAnd, // &&
     OrOr,   // || (also a closure with no parameters, or two closure bars run together: the parser splits it)
     Bang,   // !
-    // `for` loops over an exclusive range.
+    // `for` loops, and the exclusive range a counting one reads.
     For,
     In,
-    DotDot, // .. (range, in a `for` header only)
+    DotDot, // .. (an exclusive range, wherever an expression stands)
     // Character and string literals. A string carries no payload: the parser reads its characters back
     // from its span through `escape::scan`, which is what gives each one a span of its own.
     Char(char),

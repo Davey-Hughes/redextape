@@ -8,6 +8,12 @@ use crate::value::{Builtin, Value};
 /// Names of the builtin values, in a stable order.
 pub const BUILTIN_NAMES: [&str; 9] = ["nil", "cons", "head", "tail", "is_empty", "chars", "string", "code", "char"];
 
+/// The five builtins with an uncapturable `$` alias in `runtime_env`, each beside its alias. Standard
+/// library code calls a builtin only through its alias, so a user `fn head` cannot capture it; this
+/// is the map `desugar` renames by and `library::Library::build` checks against.
+pub const ALIASED_BUILTINS: [(&str, &str); 5] =
+    [("cons", "$cons"), ("nil", "$nil"), ("head", "$head"), ("tail", "$tail"), ("is_empty", "$is_empty")];
+
 /// The initial type environment: `name -> polymorphic scheme`.
 #[must_use]
 pub fn type_env() -> Vec<(String, Scheme)> {
@@ -45,25 +51,11 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("$box".into(), Value::Builtin(Builtin::Box)),
         ("$box_get".into(), Value::Builtin(Builtin::BoxGet)),
         ("$box_set".into(), Value::Builtin(Builtin::BoxSet)),
-        // Uncapturable aliases of five list names, which a user program can otherwise bind
-        // (`cons`/`head`/`tail`/`nil`/`is_empty`, all five in `BUILTIN_NAMES` above). Two passes synthesize calls to
-        // them and must not have those captured by a user `fn`/value of the same name: `desugar` builds every list,
-        // string and tuple literal from `$cons`/`$nil`, every projection and pattern from `$head`/`$tail`/`$is_empty` and
-        // every `==`/`!=` helper from `$is_empty`/`$head`/`$tail`, and `defunc` builds its closure scaffolding
-        // (`$applyN`'s tag test, the `cons(tag, env)` representation, and the empty-list terminator that closes a
-        // closed closure's env / a captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is
-        // unforgeable in user source, so a user `fn head` cannot capture a projection. Other synthesized names —
-        // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$match{n}`/`$part{n}`/`$for{n}`/`$end{n}`/
-        // `$eq{n}`/`$xs`/`$ys`/`$break{n}`/`$continue{n}`/`$return{f}`/`$more{n}`/`$rest{n}`/`$rhs{n}` — are `$`-prefixed,
-        // so they have no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
-        // including faults (`$nil` is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function) —
-        // see `lower_rxm.rs`'s `dollar_aliases_match_their_bare_builtins`, which pins both a value and a fault pair per
-        // alias. Every backend takes them: `lower_rxm` dispatches on them, `lambda::lower`'s `resolve` gives each its
-        // bare name's encoder, and `defunc` keeps the four functions as direct calls (`BUILTIN_FNS`) and `$nil` as the
-        // empty list (`dollar_aliases_stay_direct_calls`). Runtime env ONLY, by convention rather than anything that
-        // enforces it: like `$box*`, these are not added to the typecheck env or to `BUILTIN_NAMES` above, but neither
-        // omission is load-bearing — `defunc` (`BUILTIN_NAMES`' one reader) counts a builtin only beside a root binder
-        // of its name, never an alias's, and `typeck` sees only a `$`-free user AST, typing tuples structurally.
+        // `$` is unforgeable in source, so these aliases protect synthesized list operations in
+        // desugar, defunctionalization and library bodies from user bindings such as `fn head`.
+        // Every alias means the same thing as its bare builtin, including faults; `$nil` is a value.
+        // Typechecking sees surface names only. Other Core names such as `$list_{name}`, `$range`,
+        // and `$range_inclusive` have no bare builtin counterpart.
         ("$cons".into(), Value::Builtin(Builtin::Cons)),
         ("$head".into(), Value::Builtin(Builtin::Head)),
         ("$tail".into(), Value::Builtin(Builtin::Tail)),

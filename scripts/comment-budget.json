@@ -3,7 +3,7 @@
   "crates/redextape-clif": 0.1756,
   "crates/redextape-clif-wasm": 0.3495,
   "crates/redextape-core": 0.3078,
-  "crates/redextape-grammar-check": 0.4312,
+  "crates/redextape-grammar-check": 0.4070,
   "crates/redextape-llvm": 0.1618,
   "crates/redextape-llvm-wasm": 0.2727,
   "crates/redextape-lsp": 0.3079,

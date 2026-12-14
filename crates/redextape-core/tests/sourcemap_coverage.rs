@@ -984,3 +984,32 @@ fn a_map_built_at_another_width_misses_the_states_only_this_width_names() {
         "`tm_owner` has the same hole, and the same fix"
     );
 }
+
+/// A library function's nodes have no source of their own, like `defunc`'s minted ids: no span, so a
+/// click in the library never lights the program's text. They keep their rxm links, so the rxm and TM
+/// panes still show which instructions `map` ran.
+#[test]
+fn library_nodes_have_no_span_but_keep_their_rxm_links() {
+    let src = "fn add1(x) { x + 1 } [3, 1, 2].map(add1)";
+    let program = redextape_core::parser::parse(src).0.expect("parses");
+    let enc = redextape_core::tm::encoding::Unary::at(64);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
+    let core = prepared.into_parts().0;
+    let Some(Core::LetRec { id, value, .. }) =
+        find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "$list_map"))
+    else {
+        panic!("no `$list_map` in {src}")
+    };
+    let mut library = all_ids(value);
+    library.push(*id);
+    for id in &library {
+        assert_eq!(map.source_span(*id), None, "library node {id} has a span");
+        assert!(!map.node_to_source.contains_key(id), "library node {id} is in the source leg");
+    }
+    assert!(library.iter().any(|id| map.node_to_rxm.contains_key(id)), "no library node owns an rxm instruction");
+    // The root is now the library's own `letrec`, spliced in ahead of the program, so pin a node of
+    // the program's instead.
+    let add1 = find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "add1")).unwrap();
+    assert!(map.source_span(add1.id()).is_some(), "the program's own `fn add1` keeps its span");
+}

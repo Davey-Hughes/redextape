@@ -77,10 +77,11 @@ s
     (number))
   (for_statement
     (identifier)
-    (number)
-    (binary_expression
-      (identifier)
-      (number))
+    (range_expression
+      (number)
+      (binary_expression
+        (identifier)
+        (number)))
     (block
       (assignment
         (identifier)
@@ -88,6 +89,23 @@ s
           (identifier)
           (identifier)))))
   (identifier))
+
+================================================================================
+a for loop over a range in parentheses
+================================================================================
+
+for i in (0..3) { }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (for_statement
+    (identifier)
+    (parenthesized_expression
+      (range_expression
+        (number)
+        (number)))
+    (block)))
 
 ================================================================================
 a let destructures a tuple into names
@@ -320,8 +338,9 @@ f(4)
     (block
       (for_statement
         (identifier)
-        (number)
-        (identifier)
+        (range_expression
+          (number)
+          (identifier))
         (block
           (expression_statement
             (if_expression
@@ -372,10 +391,11 @@ s
     value: (number))
   (for_statement
     variable: (identifier)
-    start: (number)
-    end: (binary_expression
-      (identifier)
-      (number))
+    list: (range_expression
+      start: (number)
+      end: (binary_expression
+        (identifier)
+        (number)))
     body: (block
       (assignment
         target: (identifier)
@@ -496,8 +516,9 @@ for i in 1..=5 {
 (source_file
   (for_statement
     (identifier)
-    (number)
-    (number)
+    (range_expression
+      (number)
+      (number))
     (block
       (expression_statement
         (match_expression

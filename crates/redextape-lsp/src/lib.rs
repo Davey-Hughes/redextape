@@ -1937,4 +1937,93 @@ state q1: accept
         assert!(v["contents"].to_string().contains("Nat"), "{v}");
         assert_eq!(v["range"]["start"], json!({"line": 0, "character": at}));
     }
+
+    // --- The standard library: a library method is an unresolved mention, hover names it ---
+
+    /// A program that calls two library methods and builds a range.
+    const STDLIB: &str = "let a = [1].map(|x| x).len();\n(0..2).len() + a";
+
+    /// The server's answer to `method` at `line`/`character` in `file:///s.rxt`, holding `STDLIB`.
+    fn ask_stdlib(method: &str, line: u64, character: u64) -> serde_json::Value {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///s.rxt", "redextape", STDLIB);
+        let out = server.handle(request(
+            4,
+            method,
+            &json!({
+                "textDocument": {"uri": "file:///s.rxt"},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        success_value(&out)
+    }
+
+    #[test]
+    fn a_program_using_the_library_has_no_diagnostics() {
+        let mut server = Server::new();
+        let out = did_open(&mut server, "file:///s.rxt", "redextape", STDLIB);
+        assert_eq!(published(&out).diagnostics, vec![]);
+    }
+
+    #[test]
+    fn a_library_method_hovers_as_the_library_one() {
+        let value = ask_stdlib("textDocument/hover", 0, 12);
+        let text = value["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains("List::map : (List<t0>, (t0) -> t1) -> List<t1>"), "{value}");
+        assert!(text.contains("standard library"), "{value}");
+    }
+
+    #[test]
+    fn a_library_method_has_no_definition() {
+        assert_eq!(ask_stdlib("textDocument/definition", 0, 12), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn references_on_a_library_method_list_each_call_of_it() {
+        let value = ask_stdlib("textDocument/references", 0, 24);
+        let lines: Vec<_> =
+            value.as_array().expect("an array").iter().map(|l| l["range"]["start"]["line"].clone()).collect();
+        assert_eq!(lines, vec![json!(0), json!(1)], "{value}");
+    }
+
+    #[test]
+    fn the_outline_holds_only_the_programs_own_names() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///s.rxt", "redextape", STDLIB);
+        let out = server.handle(request(
+            5,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///s.rxt"}}),
+        ));
+        let value = success_value(&out);
+        let names: Vec<_> = value.as_array().expect("an array").iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(names, vec![json!("a")]);
+    }
+
+    #[test]
+    fn formatting_keeps_a_ranges_parentheses() {
+        let mut server = Server::new();
+        did_open(&mut server, "file:///s.rxt", "redextape", STDLIB);
+        let edits = format_edits(&mut server, "file:///s.rxt").expect("a formattable file");
+        assert_eq!(edits[0].new_text, "let a = [1].map(|x| x).len();\n(0..2).len() + a\n");
+    }
+
+    #[test]
+    fn a_user_method_of_a_library_name_hovers_as_the_users_function() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let head = "fn map<T>(xs: List<T>, f: fn(T) -> T) -> List<T>";
+        let src = format!("{head} {{ xs }}\n(0..2).map(|x| x)");
+        did_open(&mut server, "file:///u.rxt", "redextape", &src);
+        let out = server.handle(request(
+            6,
+            "textDocument/hover",
+            &json!({"textDocument": {"uri": "file:///u.rxt"}, "position": {"line": 1, "character": 8}}),
+        ));
+        let value = success_value(&out);
+        assert!(value["contents"]["value"].as_str().unwrap_or_default().contains(head), "{value}");
+    }
 }

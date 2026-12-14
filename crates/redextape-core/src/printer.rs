@@ -338,6 +338,7 @@ impl<'a> Printer<'a> {
                 }
             }
             Expr::Match { scrutinee, arms, span } => self.match_arms(scrutinee, arms, *span),
+            Expr::Range { start, end, inclusive, .. } => self.range(start, end, *inclusive),
         }
     }
 
@@ -454,6 +455,15 @@ impl<'a> Printer<'a> {
             self.pattern(part);
         }
         self.out.push(close);
+    }
+
+    /// `start..end` or `start..=end`, unspaced as rustfmt prints a range. Each bound prints at `||`'s
+    /// binding power, so an operator chain stays bare and a range or a lambda as a bound takes parens.
+    fn range(&mut self, start: &Expr, end: &Expr, inclusive: bool) {
+        let bound = bp_of_op(BinOp::Or);
+        self.expr_prec(start, bound);
+        self.out.push_str(if inclusive { "..=" } else { ".." });
+        self.expr_prec(end, bound);
     }
 
     /// A left-nested `Binary` run at one precedence level, printed without recursing down the spine.
@@ -858,8 +868,8 @@ fn bp_of(e: &Expr) -> u8 {
     match e {
         Expr::Binary { op, .. } => bp_of_op(*op),
         Expr::Not { .. } => NOT_BP,
-        // A lambda body runs as far as it can, so a lambda in operand position always parenthesises.
-        Expr::Lambda { .. } => 0,
+        // A lambda body runs as far as it can, and a range binds below every operator.
+        Expr::Lambda { .. } | Expr::Range { .. } => 0,
         // An open `if` takes no operator, call or method after it, so in any of those it parenthesises.
         Expr::If { .. } if e.is_open_if() => 0,
         // `return` takes the rest as its value, or with none would take the operator after it.
@@ -1146,14 +1156,11 @@ impl Printer<'_> {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }
-            // No spaces around `..`, as rustfmt prints a range.
             Stmt::For { var, start, end, inclusive, body, .. } => {
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
                 self.out.push_str(" in ");
-                self.expr_prec(start, 0);
-                self.out.push_str(if *inclusive { "..=" } else { ".." });
-                self.expr_prec(end, 0);
+                self.range(start, end, *inclusive);
                 self.out.push(' ');
                 self.braced(body);
             }

@@ -37,13 +37,17 @@ use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
 use redextape_core::language::{Language, ParseFor};
+use redextape_core::lexer::lex;
+use redextape_core::library;
 use redextape_core::parser::parse;
+use redextape_core::prelude::BUILTIN_NAMES;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun, TM_DEFAULT_CAPS,
     TmCaps, TmRun, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque, lower_program,
     parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted,
     simulate_final, value_of_run,
 };
+use redextape_core::token::TokenKind;
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
@@ -69,6 +73,7 @@ fn assert_three_way_in(language: Language, src: &str) {
     let prog = parsed(language, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
+    assert_mints_no_bindable_name(src, &core);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     // Decoded at the width `run_tm_fitted` settled on, a convention
@@ -100,6 +105,55 @@ fn assert_three_way_in(language: Language, src: &str) {
     }
 }
 
+/// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
+/// name must start with `$` or be an identifier `src` spells, or one the library's own text spells
+/// that is neither a builtin nor a library function. Desugar mints only `$` names, so a bare
+/// library call or a `$list_map` bound as `list_map` is caught here before any leg runs.
+fn assert_mints_no_bindable_name(src: &str, core: &Core) {
+    let idents = |text: &str| -> Vec<String> {
+        let (tokens, _, _) = lex(text);
+        tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Ident)
+            .map(|t| text[t.span.start..t.span.end].to_string())
+            .collect()
+    };
+    let lib = library::std_library();
+    let mut allowed = idents(src);
+    for text in library::sources() {
+        allowed.extend(
+            idents(text).into_iter().filter(|name| {
+                !BUILTIN_NAMES.contains(&name.as_str()) && lib.functions().iter().all(|f| f.name != *name)
+            }),
+        );
+    }
+    let mut work = vec![core];
+    while let Some(node) = work.pop() {
+        let names: Vec<&String> = match node {
+            Core::Var(_, name) | Core::Assign(_, name, _) | Core::Let { name, .. } | Core::LetRec { name, .. } => {
+                vec![name]
+            }
+            Core::Lambda(_, params, _) => params.iter().collect(),
+            Core::LetRecGroup(_, bindings, _) => bindings.iter().map(|(name, _)| name).collect(),
+            Core::Nat(..)
+            | Core::Bool(..)
+            | Core::Unit(..)
+            | Core::BinOp(..)
+            | Core::If(..)
+            | Core::Apply(..)
+            | Core::Seq(..)
+            | Core::While(..) => Vec::new(),
+        };
+        for name in names {
+            assert!(
+                name.starts_with('$') || allowed.contains(name),
+                "desugar minted `{name}`, which a program could bind, for: {src}"
+            );
+        }
+        node.for_each_child(&mut |child| work.push(child));
+    }
+}
+
 /// A runtime-faulting program: the reference faults (Runtime), λ's head/tail of nil is Ω (no normal
 /// form), and both TM legs' deref fault state spins — all the same "no value" outcome. Small caps keep
 /// the divergences fast.
@@ -111,6 +165,7 @@ fn assert_three_way_diverges(src: &str) {
 fn assert_three_way_diverges_in(language: Language, src: &str) {
     let reference = run_in(language, src);
     let core = desugar(&parsed(language, src, &reference));
+    assert_mints_no_bindable_name(src, &core);
     let lambda = run_lambda(&core, 20_000);
     let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
     let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
@@ -132,6 +187,7 @@ fn assert_tm_only(src: &str) {
 fn assert_tm_only_in(language: Language, src: &str) {
     let reference = run_in(language, src);
     let core = desugar(&parsed(language, src, &reference));
+    assert_mints_no_bindable_name(src, &core);
     assert!(
         matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
         "λ should refuse the v1 latent trap: {src}"
@@ -2436,4 +2492,111 @@ fn loop_sugar_wide_demos_stay_synced_between_the_native_oracles() {
         );
     }
     assert_eq!(copies.len() + 1, 2, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// Programs over the standard library: methods on lists, ranges as values, and user functions or
+/// bindings named like a library function or a builtin, which must not reach the library's own
+/// calls. Each is `true`, pinned as `CAPTURE_LITERAL_DEMOS` is.
+const STDLIB_DEMOS: &[&str] = &[
+    "[3, 1, 2].map(|x| x + 1) == [4, 2, 3]",
+    "(1..6).filter(|x| x > 2).map(|x| x * x).sum() == 50",
+    "(1..=4).fold(0, |acc, x| acc + x) == 10",
+    "[1, 2, 3].reverse() == [3, 2, 1]",
+    "[1, 2].append([3]) == [1, 2, 3]",
+    "(4..2, 3..=2, 2..=2) == ([], [], [2])",
+    "fn total(xss) { xss.map(|xs| xs.sum()).sum() } total([[1, 2], [3]]) == 6",
+    "[1, 2, 3].zip([true, false]) == [(1, true), (2, false)]",
+    "let mut s = 0; for i in (0..3) { s = s + i; } s == 3",
+    "fn len(xs) { 42 } [1, 2].len() == 42",
+    "let n = [1].map(|x| x).len(); fn len(xs) { 40 } n + [5].len() == 41",
+    "let k = 0; fn head(x) { x + 10 } [1, 2].map(|x| x * 10) == [10, 20]",
+    "fn rev<T>(xs: List<T>) -> List<T> { xs.reverse() } let ys: List<Nat> = rev(1..=3); let mut s = 0; for i in (0..=3) { if i == 1 { continue; } s += i; } match ys { [h, t @ ..] => h + t.sum() + s == 11, [] => false }",
+];
+
+/// A library function that only passes a fault on: `head` of an empty range, reached from inside `map`.
+const STDLIB_FAULT_DEMOS: &[&str] = &["[0, 1].map(|x| head(0..x))"];
+
+#[test]
+fn three_way_oracle_on_the_stdlib_demos() {
+    for src in STDLIB_DEMOS {
+        assert!(matches!(run(src), Ok(Value::Bool(true))), "the reference must read {src} as `true`");
+        assert_three_way(src);
+    }
+    for src in STDLIB_FAULT_DEMOS {
+        let reference = run(src);
+        assert!(
+            matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains("head of empty list")),
+            "the reference must fault on {src}: {reference:?}"
+        );
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn inclusive_list_ranges_stop_at_both_tm_ceilings() {
+    for (last, enc) in [(63, &Unary::default() as &dyn Encoding), (u64::MAX, &Binary::default())] {
+        let prev = last - 1;
+        for (src, literal) in [
+            (format!("{last}..={last}"), format!("[{last}]")),
+            (format!("{prev}..={last}"), format!("[{prev}, {last}]")),
+        ] {
+            let expected = run(&literal).expect("the list literal runs");
+            assert_eq!(run(&src).expect("the reference runs the range"), expected, "{src}");
+            assert_eq!(tm_val_with(&src, enc), Some(expected), "{src} on the TM");
+        }
+    }
+}
+
+/// `stdlib.rs` formats the value demos, and the native oracles and the Cranelift leg run both lists,
+/// read as text for the reason `first_order_demos_stay_synced_across_every_copy` gives. `git grep -l
+/// 'const STDLIB_DEMOS' -- crates` finds every copy.
+#[test]
+fn stdlib_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = [
+        ("redextape-core/tests/stdlib.rs", &["STDLIB_DEMOS"][..]),
+        ("redextape-native/tests/native_oracle.rs", &["STDLIB_DEMOS", "STDLIB_FAULT_DEMOS"][..]),
+        ("redextape-native/tests/llvm_oracle.rs", &["STDLIB_DEMOS", "STDLIB_FAULT_DEMOS"][..]),
+        ("redextape-clif/tests/leg.rs", &["STDLIB_DEMOS", "STDLIB_FAULT_DEMOS"][..]),
+    ];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, list) in [("STDLIB_DEMOS", STDLIB_DEMOS), ("STDLIB_FAULT_DEMOS", STDLIB_FAULT_DEMOS)] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
+        for (path, names) in copies {
+            if !names.contains(&name) {
+                continue;
+            }
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 5, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// The library's `map` is the twin's hand-written `map` (`FIRST_ORDER_DEMOS`), so a program calling it emits the twin's
+/// λ, rxm and TM text, `$list_map` read as `map`: the library's functions are spliced in ahead of the program, outside
+/// it, as the twin defines its own `map` first. 3,203 unary TM states at the base.
+#[test]
+fn a_library_call_emits_the_text_of_its_hand_written_twin() {
+    let library = "fn add1(x) { x + 1 } [3, 1, 2].map(add1)";
+    let twin = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn add1(x) { x + 1 } [3, 1, 2].map(add1)";
+    let emitted = |src: &str| {
+        let prog = parse(src).0.unwrap();
+        let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
+        let lambda = redextape_core::lambda::print_lambda(&redextape_core::lambda::lower(&core).unwrap());
+        let header = RxmHeader::for_type(&ty).unwrap();
+        let rxm = print_rxm_with(&lower_program(&core).unwrap(), &header);
+        let d = run_tm_described(&core, EncodingKind::Unary, ty, TM_DEFAULT_CAPS).unwrap();
+        (lambda, rxm, print_tm_with(&d.machine, &d.header), d.machine.states.len())
+    };
+    let (lambda, rxm, tm, states) = emitted(library);
+    let (twin_lambda, twin_rxm, twin_tm, twin_states) = emitted(twin);
+    assert!(lambda.contains("$list_map"), "the library's `map` keeps its alias: {lambda}");
+    assert_eq!(lambda.replace("$list_map", "map"), twin_lambda, "λ");
+    assert_eq!(rxm.replace("$list_map", "map"), twin_rxm, "rxm");
+    assert_eq!(tm.replace("$list_map", "map"), twin_tm, "TM");
+    assert_eq!((states, twin_states), (3_203, 3_203), "unary TM states");
 }

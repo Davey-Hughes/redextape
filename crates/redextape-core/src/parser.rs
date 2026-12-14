@@ -534,30 +534,23 @@ impl Parser<'_> {
         Ok(Stmt::While { cond, body, span })
     }
 
-    /// `for NAME in START..END { BODY }`, `for NAME in START..=END { BODY }` or `for NAME in LIST { BODY }`:
-    /// the head is read as one expression, and a `..` or `..=` after it makes it a range's start. A
-    /// header error propagates, as `parse_while`'s does, so the statement loop resyncs; the body keeps
-    /// `parse_braced_block`'s unclosed-brace recovery.
+    /// A range head counts without allocating a list, even if it was parenthesized. Every other
+    /// head is a list expression. Propagate header errors for the statement loop to recover.
     fn parse_for(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::For, "`for`")?;
         let var_tok = self.expect(TokenKind::Ident, "a loop variable name")?;
         let var = Param { name: self.text(var_tok.span), span: var_tok.span, ty: None };
         self.expect(TokenKind::In, "`in`")?;
-        let head = Box::new(self.parse_expr()?);
-        let inclusive = match self.peek().kind {
-            TokenKind::DotDot => false,
-            TokenKind::DotDotEq => true,
-            _ => {
-                let body = self.parse_braced_block()?;
-                let span = kw.span.merge(body.span);
-                return Ok(Stmt::ForEach { var, list: head, body, span });
-            }
-        };
-        self.bump();
-        let end = Box::new(self.parse_expr()?);
+        let mut head = self.parse_expr()?;
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
-        Ok(Stmt::For { var, start: head, end, inclusive, body, span })
+        let Expr::Range { start, end, inclusive, span: range_span } = &mut head else {
+            return Ok(Stmt::ForEach { var, list: Box::new(head), body, span });
+        };
+        // `Expr` has a `Drop`, so its fields are swapped out rather than moved.
+        let hole = || Box::new(Expr::Error { span: *range_span });
+        let (start, end) = (std::mem::replace(start, hole()), std::mem::replace(end, hole()));
+        Ok(Stmt::For { var, start, end, inclusive: *inclusive, body, span })
     }
 
     fn parse_assign(&mut self) -> PResult<Stmt> {
@@ -623,8 +616,26 @@ impl Parser<'_> {
 
     // --- Expression parsing (precedence climbing) ---
 
+    /// A whole expression: operators, then at most one `..` or `..=` and its end. A range binds below
+    /// `||` and does not associate, so `0..n + 1` ends at `n + 1`, `a || b..c` starts at `a || b`, and
+    /// a bound that is itself a range needs parentheses.
     fn parse_expr(&mut self) -> PResult<Expr> {
-        self.parse_binary(0)
+        let start = self.parse_binary(0)?;
+        if self.pos == self.open_if_end {
+            return Ok(start);
+        }
+        let inclusive = match self.peek().kind {
+            TokenKind::DotDot => false,
+            TokenKind::DotDotEq => true,
+            _ => return Ok(start),
+        };
+        self.bump();
+        let end = self.parse_binary(0)?;
+        if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+            return Err(Diagnostic::error(self.peek().span, "a range bound cannot be a range; add parentheses"));
+        }
+        let span = start.span().merge(end.span());
+        Ok(Expr::Range { start: Box::new(start), end: Box::new(end), inclusive, span })
     }
 
     /// Precedence climbing. `min_bp` is the minimum binding power this call will accept.
@@ -2445,12 +2456,10 @@ mod tests {
         assert!(!*inclusive, "`..` is exclusive");
     }
 
-    /// A range is header syntax, so parentheses cannot hold one: the `(` reads an expression and then
-    /// wants its `)`.
     #[test]
-    fn a_parenthesized_range_is_not_a_for_head() {
-        let d = only_error("for i in (0..3) { i; } 0");
-        assert_eq!(d.message, "expected `)`");
+    fn a_method_on_a_parenthesized_range_is_a_list_for_head() {
+        let prog = program("for i in (0..3).reverse() { i; } 0");
+        assert!(matches!(&prog.block.stmts[0], Stmt::ForEach { list, .. } if matches!(**list, Expr::Method { .. })));
     }
 
     /// Each compound token records its operator; `=` records none.

@@ -1,0 +1,75 @@
+// The number of items in the list.
+fn len(xs) {
+    if is_empty(xs) {
+        0
+    } else {
+        1 + len(tail(xs))
+    }
+}
+
+// The list's items, then the items of `ys`.
+fn append(xs, ys) {
+    if is_empty(xs) {
+        ys
+    } else {
+        cons(head(xs), append(tail(xs), ys))
+    }
+}
+
+// The list's items in the opposite order.
+fn reverse(xs) {
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = cons(head(rest), out);
+        rest = tail(rest);
+    }
+    out
+}
+
+// The list of `f` applied to each item.
+fn map(xs, f) {
+    if is_empty(xs) {
+        nil
+    } else {
+        cons(f(head(xs)), map(tail(xs), f))
+    }
+}
+
+// The items for which `p` is true, in order.
+fn filter(xs, p) {
+    if is_empty(xs) {
+        nil
+    } else if p(head(xs)) {
+        cons(head(xs), filter(tail(xs), p))
+    } else {
+        filter(tail(xs), p)
+    }
+}
+
+// `f` applied to `acc` and each item in turn, left to right.
+fn fold(xs, acc, f) {
+    if is_empty(xs) {
+        acc
+    } else {
+        fold(tail(xs), f(acc, head(xs)), f)
+    }
+}
+
+// The total of the items.
+fn sum(xs) {
+    if is_empty(xs) {
+        0
+    } else {
+        head(xs) + sum(tail(xs))
+    }
+}
+
+// Pairs of items at the same place, as long as the shorter list.
+fn zip(xs, ys) {
+    if is_empty(xs) || is_empty(ys) {
+        nil
+    } else {
+        cons((head(xs), head(ys)), zip(tail(xs), tail(ys)))
+    }
+}

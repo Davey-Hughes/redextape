@@ -123,9 +123,8 @@ pub enum Stmt {
     Error {
         span: Span,
     },
-    /// `for var in start..end { body }`, or `start..=end` when `inclusive`. The range is header syntax,
-    /// not an expression: it exists only here. `desugar` lowers it to a `while`, so no `Core` variant
-    /// answers it.
+    /// An exclusive or inclusive range head counts directly, even in parentheses. The loop does
+    /// not build the list that a range expression would.
     For {
         var: Param,
         start: Box<Expr>,
@@ -256,6 +255,13 @@ pub enum Expr {
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
+        span: Span,
+    },
+    /// The natural numbers between `start` and `end`, including `end` only when `inclusive`.
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        inclusive: bool,
         span: Span,
     },
 }
@@ -474,6 +480,10 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
                 work.push(DropItem::E(body));
             }
         }
+        Expr::Range { start, end, .. } => {
+            work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
+            work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
+        }
         // Childless leaves.
         // A string's characters are values, not expressions.
         Expr::Nat { .. }
@@ -567,7 +577,8 @@ impl Expr {
             | Expr::Break { span }
             | Expr::Continue { span }
             | Expr::Return { span, .. }
-            | Expr::Match { span, .. } => *span,
+            | Expr::Match { span, .. }
+            | Expr::Range { span, .. } => *span,
         }
     }
 }
