@@ -6,10 +6,10 @@
  * enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify_source` span for span.
  *
- * NO KNOWN DIVERGENCE FROM THE REAL PARSER. `parse_postfix` runs its call and method postfixes on any
- * atom `parse_atom` produced, blocks included, so `{ f }(1)`, `{ f }.m(1)` and `while { a } { b }`
- * are all legal, and the generated parser resolves callee, receiver and condition position with no
- * declared conflict.
+ * `List<Nat>= e` captures `>` and `=` separately here. The source lexer emits one token and
+ * `closing_angle` splits it in the front-end parser. The README also lists placeholder forms
+ * this grammar accepts for highlighting but the front-end parser rejects.
+ * Block callees, receivers and conditions parse as the front end reads them.
  */
 module.exports = grammar({
   name: 'redextape',
@@ -51,7 +51,7 @@ module.exports = grammar({
     let_statement: $ => seq(
       'let',
       choice(
-        seq(optional('mut'), field('name', $.identifier)),
+        seq(optional('mut'), field('name', $.identifier), optional(seq(':', field('type', $._type)))),
         field('pattern', $.tuple_pattern),
       ),
       '=',
@@ -71,9 +71,11 @@ module.exports = grammar({
     function_definition: $ => seq(
       'fn',
       field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
       '(',
       optional($.parameters),
       ')',
+      optional(seq('->', field('return_type', $._type))),
       field('body', $.block),
     ),
 
@@ -105,11 +107,10 @@ module.exports = grammar({
 
     block: $ => seq('{', repeat($._statement), optional($._expression), '}'),
 
-    parameters: $ => seq(
-      field('parameter', $.identifier),
-      repeat(seq(',', field('parameter', $.identifier))),
-      optional(','),
-    ),
+    // `fn` and closure parameters alike, each with an optional `: T`, as `parse_param_list` reads both.
+    parameters: $ => seq($._parameter, repeat(seq(',', $._parameter)), optional(',')),
+
+    _parameter: $ => seq(field('parameter', $.identifier), optional(seq(':', field('type', $._type)))),
 
     arguments: $ => seq($._expression, repeat(seq(',', $._expression)), optional(',')),
 
@@ -219,6 +220,56 @@ module.exports = grammar({
       '.',
       field('field', $.number),
     )),
+
+    // Types, as `parse_type` reads them. A type parameter list takes at least one name, a trailing
+    // comma allowed; `_` there is `parse_type_params`' error, not this grammar's, as a known escape is
+    // the lexer's. `<` and `>` are the lexer's `Lt` and `Gt` here too, so they capture as operators.
+    type_parameters: $ => seq(
+      '<',
+      field('parameter', $._type_identifier),
+      repeat(seq(',', field('parameter', $._type_identifier))),
+      optional(','),
+      '>',
+    ),
+
+    _type: $ => choice(
+      $._type_identifier,
+      $.generic_type,
+      $.tuple_type,
+      $.function_type,
+      $.parenthesized_type,
+    ),
+
+    // A type's name is an `identifier` to the lexer, `_` included, so it is the same token aliased.
+    // Hidden, so the alias is the one node and does not wrap a second `type_identifier`.
+    _type_identifier: $ => alias($.identifier, $.type_identifier),
+
+    // One or more arguments: `List<>` is `parse_type`'s error.
+    generic_type: $ => seq(
+      field('name', $._type_identifier),
+      '<',
+      $._type,
+      repeat(seq(',', $._type)),
+      optional(','),
+      '>',
+    ),
+
+    // Two or more parts, a trailing comma after the second allowed, as for an expression's tuple.
+    tuple_type: $ => seq('(', $._type, repeat1(seq(',', $._type)), optional(','), ')'),
+
+    // `(T)` is grouping, the type `T`, as `(e)` is for an expression.
+    parenthesized_type: $ => seq('(', $._type, ')'),
+
+    // The result is required: there is no writable unit type. It is a whole type, so a function type
+    // that returns one runs to the right, as `parse_type` reads it.
+    function_type: $ => seq(
+      'fn',
+      '(',
+      optional(seq($._type, repeat(seq(',', $._type)), optional(','))),
+      ')',
+      '->',
+      field('return_type', $._type),
+    ),
 
     identifier: $ => /[_A-Za-z][_A-Za-z0-9]*/,
 

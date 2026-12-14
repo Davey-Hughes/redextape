@@ -55,7 +55,7 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../grammars/captur
 /// Set this to `1` to rewrite the golden. CI does not set it, which is the whole gate.
 const WRITE: &str = "REDEXTAPE_WRITE_GOLDEN";
 
-/// The mini-language program three of the eight fixtures are a lowering of.
+/// The mini-language program that supplies the lowered λ and rxm fixtures.
 ///
 /// **SMALL ON PURPOSE, AND `3` RATHER THAN `21` FOR ONE CONCRETE REASON**: `printed_term` prints a
 /// numeral in Church form, so the λ fixture's length is linear in the literal. It carries a comment, a
@@ -79,6 +79,9 @@ const BOOL_PROGRAM: &str = "true\n";
 /// two bytes, and `€` one unit and three bytes, so a span the golden got by counting bytes would be
 /// past the browser's by one or two units, and the comparison would say so.
 const STRING_PROGRAM: &str = "let s = \"h\\té\";\n['€', '\\'']\n";
+
+/// Written types reach `@type` and the two annotation delimiters in the browser's query.
+const ANNOTATION_PROGRAM: &str = "fn id<T>(x: T) -> T { x }\nlet id: fn(Nat) -> Nat = id;\nid(3)\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
@@ -124,8 +127,8 @@ struct Computed {
     spans: Vec<(usize, usize, &'static str)>,
 }
 
-/// The eight fixtures: one per language, a second mini-language one for `Bool` and a third for `Str`,
-/// and a function-typed `result` line for each of TM and rxm.
+/// The fixtures cover every language, including source-only tokens and function-typed `result`
+/// lines for TM and rxm.
 ///
 /// Panics rather than returning `Result` because a printer that stops lowering `PROGRAM` is a defect in
 /// the pipeline, not a fixture this test should skip. `clippy.toml` exempts panics inside `#[test]` fns
@@ -152,6 +155,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "string and character literals with escapes",
             grammar: &MINI,
             src: STRING_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "type annotations and a declared type parameter",
+            grammar: &MINI,
+            src: ANNOTATION_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -420,7 +429,7 @@ fn the_golden_matches_this_crates_captures() {
 /// The spans the golden carries are the ones the hand-written front end would put there too.
 ///
 /// **WITHOUT THIS THE GOLDEN WOULD BE "WHATEVER TREE-SITTER SAID", AND THE BROWSER WOULD BE HELD TO
-/// THAT.** These eight fixtures are in no corpus — they are printed here — so no other test in this
+/// THAT.** These fixtures are in no corpus — they are supplied here — so no other test in this
 /// crate compares them against an authority. `compare_printed` and `compare` are the same functions the
 /// existing differential uses, run over the same text the golden stores.
 #[test]
@@ -433,6 +442,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(STRING_PROGRAM) {
         panic!("the string-literal fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(ANNOTATION_PROGRAM) {
+        panic!("the type annotation fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

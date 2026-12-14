@@ -113,6 +113,15 @@ impl Language {
         }
     }
 
+    /// `type_text`, with each variable `names` holds written as its name rather than `t{v}`: how a
+    /// message spells a declared type parameter, `T`.
+    #[must_use]
+    pub fn type_text_named(self, ty: &Ty, names: &std::collections::HashMap<u32, String>) -> String {
+        match self {
+            Language::Redextape | Language::C | Language::Ml => crate::ty::show_named(ty, names),
+        }
+    }
+
     /// A value, spelled as this language writes one, or `None` past `budget` logical nodes, as
     /// `value::format_value_capped` refuses.
     #[must_use]

@@ -28,8 +28,8 @@
 
 ; `.` and `|` are `Punct` in `class_of`, NOT `Operator` — `TokenKind::Dot` and `TokenKind::Pipe` fall
 ; in the punctuation arm. Capturing either as `@operator` is the single most likely way to fail
-; the differential.
-["," ";" "." "|"] @punctuation.delimiter
+; the differential. `:` and `->` before a type are `Punct` there too.
+["," ";" "." "|" ":" "->"] @punctuation.delimiter
 
 ; Every identifier, whatever its role. Required: without it, an identifier in a position no narrow
 ; pattern below names would go uncaptured and the differential would fail on a length mismatch.
@@ -41,3 +41,7 @@
 (method_call method: (identifier) @function.call)
 (function_definition name: (identifier) @function)
 (parameters parameter: (identifier) @variable.parameter)
+
+; A type's name, a declared type parameter's included. It projects to `Ident` like every identifier
+; role; the capture is for an editor, which colours a type apart from a value.
+(type_identifier) @type

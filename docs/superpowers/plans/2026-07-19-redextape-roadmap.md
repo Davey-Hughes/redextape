@@ -55950,3 +55950,100 @@ commit, the web rows from `web/`.
 | 568; 105, 2318 | Biome's files; the node tier's files and tests | Biome's `Checked` line; `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines |
 | 380; 4614, 2, 4616; 99.46% | `test:coverage`'s files; its tests passed, expected to fail, and in all; its line coverage | its `Test Files`, `Tests` and `All files` lines |
 | 23.1.7; v26.15.0; v0.14.0-dev-6+g8a7d6a827f | LLVM; Node; Neovim | `llvm-config --version`; `node --version`; `nvim --version` |
+
+#### TYPES MAY BE WRITTEN: `let xs: List<Nat> = [];`, `|p: (Nat, Nat)| p.0` AND `fn id<T>(x: T) -> T { x }`, CHECKED, WITH A DECLARED TYPE PARAMETER RIGID INSIDE ITS FN (2026-12-14 UTC, branch `lang-type-annotations` on `main` at `3372f39` (#284); four patches in the original sandbox delivery)
+
+A `let`, a fn or closure parameter and a fn's result may carry a type, and a fn may declare type parameters.
+Annotations are checked and erased before Core. They can fix an inferred type that guides decoding or lowering,
+without adding a backend instruction or changing a wire format.
+
+##### WHAT A PERSON SEES
+
+- `fn id<T>(x: T) -> T { x } let n: Nat = id(3); n` runs and prints `3`; `let xs: List<Nat> = []; let f = |p: (Nat,
+  Bool)| p.0; f((7, true))` prints `7`. The type names are `Nat`, `Bool`, `Char`, `String`, `List<T>`, a tuple
+  `(A, B)`, a function type `fn(A, B) -> R`, `_` for "infer this part", and a type parameter in scope. Diagnostics
+  still spell function types `(A, B) -> R`.
+- `fn bad<T>(x: T) -> Nat { x }` is "type mismatch: expected `Nat`, found `T`", at `x`: inside its fn a type parameter
+  is one fixed, unknown type. `x < y` on two `T`s is "expected `Nat`, found
+  `T`" at each, and `p.0` on a `T` is "`.0` needs a tuple, found `T`".
+- `let x: Nt = 1;` is "unknown type `Nt`" at `Nt`, and the program reports nothing else. `fn k<Nat>(x: Nat) { x }` is
+  "`Nat` is a built-in type and cannot name a type parameter". `let n: Nat = true;` is "type mismatch: expected
+  `Nat`, found `Bool`" at `true`.
+- A type parameter tied to a binding outside its fn, as in `let mut keep = []; fn put<T>(x: T) -> Nat { keep = [x];
+  0 }`, is "type parameter `T` of `put` is tied to a binding outside `put`", once, at the parameter.
+- `fmt` prints annotations in one spelling, `x: T` and `-> T` with one space; hover on a fn shows its written head,
+  and on a type parameter, the parameter. Go-to-definition and references keep a type parameter apart from a value of
+  the same name. The outline lists no type parameter.
+- The editor grammar parses every annotation form and highlights a type name as `@type`.
+- In the original sandbox comparison, the CLIs built at `ecaa8a1` and at `3372f39` gave byte-identical output
+  and exit codes on 316 programs under six commands, except that a TM file read as a program no longer reports its
+  `:` as an unexpected character, since `:` is now a token.
+
+##### DECISIONS
+
+- **A declared type parameter is rigid while its fn's body is checked**; unification cannot specialize it,
+  generalisation does not quantify one that belongs to an enclosing fn, and the comparison default leaves it alone.
+  After the run, any rigid variable bound to something outside its fn is reported at the parameter, and the fn stays
+  quantified over it, so its calls at other types add no second error.
+- **Recursive calls share one type per function**, including calls through sibling functions. The checker can align
+  different parameter names that stand for the same unknown type across a cycle. Nonrecursive callers can
+  instantiate checked generic functions and their acyclic helpers independently.
+- **Type names live in a namespace of their own** in the binder (`Ns::Type`); a built-in name has no definition.
+- **An annotated `let` whose value is a statement block** checks the annotation only against a value that is not unit,
+  so the statement's own error is the one error; the binding takes the declared type.
+- **`(T)` groups**, kept as a `parenthesized_type` node in the editor grammar; `(Nat,)` is an error at the comma; a fn
+  type needs its `-> R`; an unused type parameter does not warn.
+- **Editor grammar divergences:** in `List<List<Nat>>=`, the grammar emits separate captures for `>` and `=`, whereas
+  the source classifier emits one span for `>=`. The front-end parser splits that token. It also rejects `<_>` as a
+  parameter declaration and `_<Nat>` as a type; the editor grammar highlights both as written.
+- **New AST fields go at the end** of `Stmt::Let` and `Stmt::Fn`.
+
+##### THE TESTS
+
+Parser, printer, type checker, binder, hover and LSP unit tests; `tests/type_annotations.rs`; the three-way, native
+and LLVM oracles over seven annotated demos and one fault demo, kept in sync with their copies; two editor corpus
+cases and one mini-program.
+
+##### ORIGINAL SANDBOX SABOTAGES
+
+Each was applied, its tests run, and the file restored byte-identical; all 18 were caught.
+
+| Sabotage | Tests that failed |
+| --- | --- |
+| `parse_type` drops type arguments | 2 parser |
+| the printer omits a fn's result type | 2 `type_annotations` |
+| unify binds a rigid variable | 5 type checker |
+| generalise quantifies an enclosing fn's parameter | 1 type checker |
+| the comparison default binds a rigid variable | 1 type checker |
+| no escape check | 2 type checker |
+| a rigid `T` printed as `t5` | 5 type checker |
+| `resolve_type` maps `Bool` to `Nat` | 1 `type_annotations` |
+| one demo dropped from `native_oracle.rs`' copy | 1 sync test |
+| type parameters bound in the value namespace | 2 binder |
+| `fn_head` drops annotations | 1 hover |
+| the outline lists type parameters | 2 LSP |
+| the binder skips `let` annotations | 1 LSP |
+| no `@type` highlight | 2 grammar-check |
+| siblings see a generic fn at its rigid parameters | 1 type checker |
+| a projection on a rigid parameter asks for an annotation | 1 type checker |
+| an escaped parameter is not quantified | 1 type checker |
+| an annotated statement value is unified anyway | 1 type checker |
+
+##### WHAT THIS DID NOT CLOSE
+
+- Annotations on a `for` variable, a `let (a, b)` pattern or a closure's result; bounds; polymorphic recursion.
+
+##### ORIGINAL SANDBOX VERIFICATION
+
+Run in a Linux container at `ecaa8a1` with LLVM 18 and the pinned tree-sitter 0.25.10.
+
+- `cargo nextest run -p redextape-core -p redextape-lsp -p redextape-cli -p redextape-wasm`: 2089 passed, 35 skipped
+  (2055 and 35 at `3372f39`). `cargo test -p redextape-lsp`: 79. `cargo nextest run -p redextape-native --test
+  native_oracle`: 39. `cargo nextest run -p redextape-grammar-check`, against the regenerated parser: 66.
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed, and every pre-commit
+  hook passed as each commit was made.
+- With `src/` regenerated and not committed, `tree-sitter test` passed 22 of 22 in the editor grammar, and
+  `scripts/check-all.sh --no-llvm --no-browser` parsed every corpus (6, 28, 27, 22) and then stopped, as expected, at
+  its check that the committed parsers match `grammar.js`.
+- Not run in that sandbox: `llvm_oracle` (needs LLVM 23), `check-all.sh` past its stale-parser check, the browser
+  tiers, the `.wasm` rebuild and the Docker image.

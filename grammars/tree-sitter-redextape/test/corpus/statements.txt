@@ -110,3 +110,99 @@ a
         (number))
       (number)))
   (identifier))
+
+================================================================================
+annotated lets and a generic fn with a written result type
+================================================================================
+
+fn swap<A, B,>(p: (A, B), f: fn(A) -> B) -> (B, A) { (f(p.0), p.0) }
+let mut xs: List<(Nat, _)> = [];
+let y: (Nat) = 1;
+y
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (type_parameters
+      (type_identifier)
+      (type_identifier))
+    (parameters
+      (identifier)
+      (tuple_type
+        (type_identifier)
+        (type_identifier))
+      (identifier)
+      (function_type
+        (type_identifier)
+        (type_identifier)))
+    (tuple_type
+      (type_identifier)
+      (type_identifier))
+    (block
+      (tuple
+        (call_expression
+          (identifier)
+          (arguments
+            (field_expression
+              (identifier)
+              (number))))
+        (field_expression
+          (identifier)
+          (number)))))
+  (let_statement
+    (identifier)
+    (generic_type
+      (type_identifier)
+      (tuple_type
+        (type_identifier)
+        (type_identifier)))
+    (list))
+  (let_statement
+    (identifier)
+    (parenthesized_type
+      (type_identifier))
+    (number))
+  (identifier))
+
+================================================================================
+closure parameters with and without types, and a function type returning one
+================================================================================
+
+let k: fn(Nat) -> fn() -> Nat = |x: Nat, | || x;
+let h = |a, b: Bool||c: Nat| c;
+k(1)()
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (function_type
+      (type_identifier)
+      (function_type
+        (type_identifier)))
+    (closure
+      (parameters
+        (identifier)
+        (type_identifier))
+      (closure
+        (identifier))))
+  (let_statement
+    (identifier)
+    (closure
+      (parameters
+        (identifier)
+        (identifier)
+        (type_identifier))
+      (closure
+        (parameters
+          (identifier)
+          (type_identifier))
+        (identifier))))
+  (call_expression
+    (call_expression
+      (identifier)
+      (arguments
+        (number)))))

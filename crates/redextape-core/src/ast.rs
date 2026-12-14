@@ -30,6 +30,40 @@ pub struct Block {
 pub struct Param {
     pub name: String,
     pub span: Span,
+    /// The parameter's written type, `x: T`, or `None` when it has none. A `let (a, b)` name and a
+    /// `for` variable are `Param`s that never have one.
+    pub ty: Option<TypeExpr>,
+}
+
+/// A written type, as an annotation spells it. Front-end neutral: a C-like `unsigned` and an ML-like
+/// `int list` map onto the same nodes, and `typeck::resolve_type` gives each its `Ty`. Holds no `Expr`
+/// or `Block`, and its nesting is bounded by the parser's `MAX_PARSE_DEPTH`, so the default recursive
+/// `Drop` is safe here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
+    /// The whole written type. A grouping `(T)` is `T`'s node, with `T`'s span.
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TypeExprKind {
+    /// A type name with its type arguments, if any: `Nat`, `T`, `List<Nat>`. Whether the name is a
+    /// declared type parameter, a built-in or neither is typeck's question, not the parser's.
+    Named { name: String, name_span: Span, args: Vec<TypeExpr> },
+    /// Two or more parts.
+    Tuple(Vec<TypeExpr>),
+    /// A function type: its parameter types and its result type.
+    Fun { params: Vec<TypeExpr>, ret: Box<TypeExpr> },
+    /// A type left for inference to fill in: a fresh flexible variable.
+    Infer,
+}
+
+/// One declared type parameter, `T` in `fn f<T>`: a rigid type variable inside its declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeParam {
+    pub name: String,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +75,8 @@ pub enum Stmt {
         /// The span of the NAME, not of the statement. `span` above covers the whole statement.
         name_span: Span,
         span: Span,
+        /// The written type, `let x: T = e;`, or `None`.
+        ty: Option<TypeExpr>,
     },
     Fn {
         name: String,
@@ -49,6 +85,10 @@ pub enum Stmt {
         /// The span of the NAME, not of the statement. `span` above covers the whole statement.
         name_span: Span,
         span: Span,
+        /// The declared type parameters, `<T, U>`; empty without `<`.
+        type_params: Vec<TypeParam>,
+        /// The written result type, `-> R`, or `None`.
+        ret: Option<TypeExpr>,
     },
     Assign {
         target: String,

@@ -157,6 +157,20 @@ pub fn show(ty: &Ty) -> String {
 /// both grammars parse it, and `show` is this with the spans dropped, so the text cannot drift from
 /// them. Iterative, as `parse_ty` and `depth` are.
 pub(crate) fn show_mapped(out: &mut String, spans: &mut Classified, ty: &Ty) {
+    show_parts(out, spans, ty, &HashMap::new());
+}
+
+/// `show(ty)`, except that a variable `names` holds prints as its name: a declared type parameter is
+/// `T` in a message rather than `t5`. Only messages call this; a header never holds a named variable.
+#[must_use]
+pub(crate) fn show_named(ty: &Ty, names: &HashMap<u32, String>) -> String {
+    let mut out = String::new();
+    show_parts(&mut out, &mut Vec::new(), ty, names);
+    out
+}
+
+/// `show_mapped`, with `names` for the variables that have one.
+fn show_parts(out: &mut String, spans: &mut Classified, ty: &Ty, names: &HashMap<u32, String>) {
     use TokenClass::{Ident, Punct};
     /// What is left to write, last part first.
     enum Part<'a> {
@@ -172,7 +186,10 @@ pub(crate) fn show_mapped(out: &mut String, spans: &mut Classified, ty: &Ty) {
             Part::Ty(Ty::Nat) => push_span(out, spans, "Nat", Ident),
             Part::Ty(Ty::Bool) => push_span(out, spans, "Bool", Ident),
             Part::Ty(Ty::Unit) => push_span(out, spans, "Unit", Ident),
-            Part::Ty(Ty::Var(v)) => push_span(out, spans, &format!("t{v}"), Ident),
+            Part::Ty(Ty::Var(v)) => match names.get(v) {
+                Some(name) => push_span(out, spans, name, Ident),
+                None => push_span(out, spans, &format!("t{v}"), Ident),
+            },
             Part::Ty(Ty::Char) => push_span(out, spans, "Char", Ident),
             Part::Ty(Ty::String) => push_span(out, spans, "String", Ident),
             Part::Ty(Ty::List(e)) => {

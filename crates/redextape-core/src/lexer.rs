@@ -130,6 +130,7 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'&', Some(b'&')) => Some(TokenKind::AndAnd),
         (b'|', Some(b'|')) => Some(TokenKind::OrOr),
         (b'.', Some(b'.')) => Some(TokenKind::DotDot),
+        (b'-', Some(b'>')) => Some(TokenKind::Arrow),
         _ => None,
     }
 }
@@ -156,6 +157,7 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
         // `/` is division only here: `//` is a comment, matched in `lex` before this is consulted.
         b'/' => TokenKind::Slash,
         b'%' => TokenKind::Percent,
+        b':' => TokenKind::Colon,
         _ => return None,
     })
 }

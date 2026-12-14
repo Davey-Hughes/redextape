@@ -2,7 +2,7 @@
 //! diagnostics; `parse_full`/`parse` return `Some` only when complete, the test-only `parse_recovering`
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
-use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt};
+use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam};
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
 use crate::lexer::lex;
@@ -444,10 +444,11 @@ impl Parser<'_> {
         // the value, below.
         let name_tok = self.expect(TokenKind::Ident, "a variable name")?;
         let name = self.text(name_tok.span);
+        let ty = self.parse_annotation()?;
         self.expect(TokenKind::Assign, "`=`")?;
         let value = self.parse_expr_recovering();
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
-        Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi) })
+        Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi), ty })
     }
 
     /// `let (a, b, ...) = value;`, entered at the `(` with `let` (and any `mut`) consumed.
@@ -466,7 +467,7 @@ impl Parser<'_> {
                 let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} names");
                 return Err(Diagnostic::error(tok.span, msg));
             }
-            names.push(Param { name: self.text(tok.span), span: tok.span });
+            names.push(Param { name: self.text(tok.span), span: tok.span, ty: None });
             if self.peek().kind != TokenKind::Comma {
                 break;
             }
@@ -492,12 +493,19 @@ impl Parser<'_> {
         let kw = self.expect(TokenKind::Fn, "`fn`")?;
         let name_tok = self.expect(TokenKind::Ident, "a function name")?;
         let name = self.text(name_tok.span);
+        let type_params = self.parse_type_params()?;
         self.expect(TokenKind::LParen, "`(`")?;
         let params = self.parse_param_list(TokenKind::RParen)?;
         self.expect(TokenKind::RParen, "`)`")?;
+        let ret = if self.peek().kind == TokenKind::Arrow {
+            self.bump();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
-        Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span })
+        Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span, type_params, ret })
     }
 
     fn parse_while(&mut self) -> PResult<Stmt> {
@@ -513,7 +521,7 @@ impl Parser<'_> {
     fn parse_for(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::For, "`for`")?;
         let var_tok = self.expect(TokenKind::Ident, "a loop variable name")?;
-        let var = Param { name: self.text(var_tok.span), span: var_tok.span };
+        let var = Param { name: self.text(var_tok.span), span: var_tok.span, ty: None };
         self.expect(TokenKind::In, "`in`")?;
         let start = Box::new(self.parse_expr()?);
         self.expect(TokenKind::DotDot, "`..`")?;
@@ -537,7 +545,8 @@ impl Parser<'_> {
         // A closure's list may also end at a `||`: `closing_pipe` splits it.
         while self.peek().kind != close && !(close == TokenKind::Pipe && self.peek().kind == TokenKind::OrOr) {
             let tok = self.expect(TokenKind::Ident, "a parameter name")?;
-            params.push(Param { name: self.text(tok.span), span: tok.span });
+            let ty = self.parse_annotation()?;
+            params.push(Param { name: self.text(tok.span), span: tok.span, ty });
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
             } else {
@@ -831,6 +840,147 @@ impl Parser<'_> {
         let mid = t.span.start + 1;
         self.tokens[self.pos] = Token { kind: TokenKind::Pipe, span: Span::new(mid, t.span.end) };
         Ok(Token { kind: TokenKind::Pipe, span: Span::new(t.span.start, mid) })
+    }
+
+    // --- Types ---
+
+    /// `: T` after a name, or `None` when no `:` follows it.
+    fn parse_annotation(&mut self) -> PResult<Option<TypeExpr>> {
+        if self.peek().kind != TokenKind::Colon {
+            return Ok(None);
+        }
+        self.bump();
+        self.parse_type().map(Some)
+    }
+
+    /// `<T, U>` after a declaration's name, or no parameters when no `<` follows it. Any declaration
+    /// that takes type parameters reads them here. A trailing comma is accepted, an empty list and `_`
+    /// are not: `_` asks inference for a type, which a declared parameter cannot be.
+    fn parse_type_params(&mut self) -> PResult<Vec<TypeParam>> {
+        if self.peek().kind != TokenKind::Lt {
+            return Ok(Vec::new());
+        }
+        self.bump();
+        let mut params = Vec::new();
+        loop {
+            let tok = self.expect(TokenKind::Ident, "a type parameter name")?;
+            let name = self.text(tok.span);
+            if name == "_" {
+                return Err(Diagnostic::error(tok.span, "`_` cannot name a type parameter"));
+            }
+            params.push(TypeParam { name, span: tok.span });
+            if self.peek().kind != TokenKind::Comma {
+                break;
+            }
+            self.bump();
+            if matches!(self.peek().kind, TokenKind::Gt | TokenKind::Ge) {
+                break;
+            }
+        }
+        self.closing_angle()?;
+        Ok(params)
+    }
+
+    /// One type: `Name`, `Name<A, ...>`, `_`, `(T)` (grouping), `(A, B, ...)` or `fn(A, ...) -> R`.
+    ///
+    /// A recursion choke point like `parse_braced_block`, sharing `self.depth`/`MAX_PARSE_DEPTH` with it,
+    /// so a type nested in a type nested in a closure all counts against one limit. A function type's
+    /// result is a whole type, so it runs to whatever cannot continue one: `,` `)` `>` `|` `=` `{`.
+    fn parse_type(&mut self) -> PResult<TypeExpr> {
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(Diagnostic::error(self.peek().span, "type nested too deeply"));
+        }
+        let r = self.parse_type_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_type_inner(&mut self) -> PResult<TypeExpr> {
+        let t = self.peek();
+        match t.kind {
+            TokenKind::Ident => {
+                self.bump();
+                let name = self.text(t.span);
+                if name == "_" {
+                    return Ok(TypeExpr { kind: TypeExprKind::Infer, span: t.span });
+                }
+                let mut span = t.span;
+                let mut args = Vec::new();
+                if self.peek().kind == TokenKind::Lt {
+                    self.bump();
+                    args = self.parse_type_list(TokenKind::Gt)?;
+                    if args.is_empty() {
+                        return Err(Diagnostic::error(self.peek().span, "expected a type"));
+                    }
+                    span = span.merge(self.closing_angle()?.span);
+                }
+                Ok(TypeExpr { kind: TypeExprKind::Named { name, name_span: t.span, args }, span })
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let mut parts = vec![self.parse_type()?];
+                if self.peek().kind == TokenKind::Comma {
+                    let comma = self.bump();
+                    if self.peek().kind == TokenKind::RParen {
+                        return Err(Diagnostic::error(comma.span, "a tuple type needs two or more parts"));
+                    }
+                    parts.extend(self.parse_type_list(TokenKind::RParen)?);
+                }
+                let close = self.expect(TokenKind::RParen, "`)`")?;
+                if parts.len() == 1 {
+                    // `(T)` is grouping: the type itself, its span unwidened, as `(e)` is for an expression.
+                    return Ok(parts.remove(0));
+                }
+                if parts.len() > MAX_TUPLE_PARTS {
+                    let msg = format!("a tuple type has at most {MAX_TUPLE_PARTS} parts");
+                    return Err(Diagnostic::error(parts[MAX_TUPLE_PARTS].span, msg));
+                }
+                Ok(TypeExpr { kind: TypeExprKind::Tuple(parts), span: t.span.merge(close.span) })
+            }
+            TokenKind::Fn => {
+                self.bump();
+                self.expect(TokenKind::LParen, "`(`")?;
+                let params = self.parse_type_list(TokenKind::RParen)?;
+                self.expect(TokenKind::RParen, "`)`")?;
+                // No writable unit type means no function type without a result.
+                self.expect(TokenKind::Arrow, "`->` and the function type's result")?;
+                let ret = self.parse_type()?;
+                let span = t.span.merge(ret.span);
+                Ok(TypeExpr { kind: TypeExprKind::Fun { params, ret: Box::new(ret) }, span })
+            }
+            _ => Err(Diagnostic::error(t.span, "expected a type")),
+        }
+    }
+
+    /// Types separated by commas, a trailing comma allowed, up to (not including) `close`. A `>=` ends
+    /// a list closed by `>`, since `closing_angle` splits it.
+    fn parse_type_list(&mut self, close: TokenKind) -> PResult<Vec<TypeExpr>> {
+        let at_close = |k: TokenKind| k == close || (close == TokenKind::Gt && k == TokenKind::Ge);
+        let mut types = Vec::new();
+        while !at_close(self.peek().kind) {
+            types.push(self.parse_type()?);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        Ok(types)
+    }
+
+    /// The `>` that closes a type argument or type parameter list. The lexer takes `>=` as one token,
+    /// so in `let xs: List<Nat>= []` the `>` closing the arguments and the `=` of the `let` arrive
+    /// together: take the `>` here and leave the `=` as an `Assign`, as `closing_pipe` splits `||`.
+    fn closing_angle(&mut self) -> PResult<Token> {
+        let t = self.peek();
+        if t.kind != TokenKind::Ge {
+            return self.expect(TokenKind::Gt, "`>`");
+        }
+        let mid = t.span.start + 1;
+        self.tokens[self.pos] = Token { kind: TokenKind::Assign, span: Span::new(mid, t.span.end) };
+        Ok(Token { kind: TokenKind::Gt, span: Span::new(t.span.start, mid) })
     }
 
     /// The rest of an `if` after its keyword `kw`: condition, then-block, and the required `else`,
@@ -1754,5 +1904,91 @@ mod tests {
         assert_eq!(only_error("let t = (1, 2); let mut (a, b) = t; 0").message, "`let mut` cannot destructure a tuple");
         assert_eq!(only_error("let (a) = 1; 0").message, "a tuple pattern needs two or more names");
         assert_eq!(only_error("let (a,) = 1; 0").message, "a tuple pattern needs two or more names");
+    }
+
+    /// `src`'s text under `span`, so the span assertions below read as the source they point at.
+    fn text_at(src: &str, span: Span) -> &str {
+        &src[span.start..span.end]
+    }
+
+    /// The written type as the same notation, so one assertion covers a whole nested type.
+    fn written(t: &TypeExpr) -> String {
+        let list = |ts: &[TypeExpr]| ts.iter().map(written).collect::<Vec<_>>().join(", ");
+        match &t.kind {
+            TypeExprKind::Infer => "_".to_string(),
+            TypeExprKind::Named { name, args, .. } if args.is_empty() => name.clone(),
+            TypeExprKind::Named { name, args, .. } => format!("{name}<{}>", list(args)),
+            TypeExprKind::Tuple(parts) => format!("({})", list(parts)),
+            TypeExprKind::Fun { params, ret } => format!("fn({}) -> {}", list(params), written(ret)),
+        }
+    }
+
+    #[test]
+    fn each_annotation_form_parses_with_its_spans() {
+        let src = "let x: List<(Nat, fn(Bool) -> _)> = []; 0";
+        let prog = program(src);
+        let Stmt::Let { ty: Some(ty), mutable: false, .. } = &prog.block.stmts[0] else { panic!("{:?}", prog.block) };
+        assert_eq!(written(ty), "List<(Nat, fn(Bool) -> _)>");
+        assert_eq!(text_at(src, ty.span), "List<(Nat, fn(Bool) -> _)>");
+        let TypeExprKind::Named { name_span, args, .. } = &ty.kind else { panic!("{ty:?}") };
+        assert_eq!(text_at(src, *name_span), "List");
+        assert_eq!(text_at(src, args[0].span), "(Nat, fn(Bool) -> _)");
+
+        let src = "let mut y: Nat = 1; y";
+        let Stmt::Let { ty: Some(ty), mutable: true, .. } = &program(src).block.stmts[0] else { panic!() };
+        assert_eq!(written(ty), "Nat");
+
+        let src = "fn f<T, U>(x: T, y: U) -> (U, T) { (y, x) } 0";
+        let prog = program(src);
+        let Stmt::Fn { type_params, params, ret: Some(ret), .. } = &prog.block.stmts[0] else { panic!() };
+        let tps: Vec<&str> = type_params.iter().map(|tp| text_at(src, tp.span)).collect();
+        assert_eq!(tps, ["T", "U"]);
+        assert_eq!(type_params.iter().map(|tp| tp.name.as_str()).collect::<Vec<_>>(), ["T", "U"]);
+        let pts: Vec<String> = params.iter().map(|p| written(p.ty.as_ref().unwrap())).collect();
+        assert_eq!(pts, ["T", "U"]);
+        assert_eq!(written(ret), "(U, T)");
+        assert_eq!(text_at(src, ret.span), "(U, T)");
+
+        // A closure may annotate some parameters and not others.
+        let src = "|x: Nat, y| x + y";
+        let e = expr(src);
+        let Expr::Lambda { params, .. } = &e else { panic!() };
+        assert_eq!(params.iter().map(|p| p.ty.as_ref().map(written)).collect::<Vec<_>>(), [Some("Nat".into()), None]);
+    }
+
+    #[test]
+    fn a_grouping_type_is_its_inner_type_and_a_trailing_comma_is_allowed() {
+        let Stmt::Let { ty: Some(ty), .. } = &program("let y: (Nat) = 1; y").block.stmts[0] else { panic!() };
+        assert_eq!(written(ty), "Nat");
+        let Stmt::Fn { type_params, .. } = &program("fn f<T,>(x: T) -> T { x } 0").block.stmts[0] else { panic!() };
+        assert_eq!(type_params.len(), 1);
+    }
+
+    /// `>=` lexes as one token, so the annotation's closing `>` is split from the `=` that follows.
+    #[test]
+    fn a_generic_type_closed_by_a_greater_equal_splits_it() {
+        let src = "let xs: List<Nat>= []; xs";
+        let Stmt::Let { ty: Some(ty), value, .. } = &program(src).block.stmts[0] else { panic!() };
+        assert_eq!(written(ty), "List<Nat>");
+        assert_eq!(text_at(src, value.span()), "[]");
+        let Stmt::Let { ty: Some(ty), .. } = &program("let xs: List<List<Nat>>= []; xs").block.stmts[0] else {
+            panic!()
+        };
+        assert_eq!(written(ty), "List<List<Nat>>");
+    }
+
+    #[test]
+    fn each_malformed_type_is_a_parse_error_at_its_place() {
+        for (src, message, at) in [
+            ("let x: () = 1;", "expected a type", ")"),
+            ("let x: (Nat,) = 1;", "a tuple type needs two or more parts", ","),
+            ("let f: fn(Nat) = 1;", "expected `->` and the function type's result", "="),
+            ("let x: List<> = [];", "expected a type", ">"),
+            ("fn f<>() { 1 }", "expected a type parameter name", ">"),
+            ("fn f<_>() { 1 }", "`_` cannot name a type parameter", "_"),
+        ] {
+            let d = only_error(src);
+            assert_eq!((d.message.as_str(), text_at(src, d.span)), (message, at), "{src}");
+        }
     }
 }

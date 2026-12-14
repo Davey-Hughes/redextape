@@ -50,10 +50,11 @@ enum Lit {
 #[derive(Default)]
 struct Walked {
     literal: Option<(Span, Lit)>,
-    /// Every `fn` declaration, as the span of its NAME and its parameter count. The span is the key
-    /// because it is exactly what `NameIndex` stores for the same declaration, which is what lets a
-    /// hover on a CALL resolve to its definition and read that definition's arity.
-    fns: Vec<(Span, usize)>,
+    /// Every `fn` declaration, as the span of its NAME, its head as written (`fn id<T>(x: T) -> T`)
+    /// and its parameter count. The span is the key because it is exactly what `NameIndex` stores for
+    /// the same declaration, which is what lets a hover on a CALL resolve to its definition and read
+    /// that definition's head and arity.
+    fns: Vec<(Span, String, usize)>,
 }
 
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
@@ -87,8 +88,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } => {
                     exprs.push(value);
                 }
-                Stmt::Fn { params, body, name_span, .. } => {
-                    out.fns.push((*name_span, params.len()));
+                Stmt::Fn { name, params, body, name_span, type_params, ret, .. } => {
+                    let mut head = String::new();
+                    crate::printer::fn_head(&mut head, name, type_params, params, ret.as_ref());
+                    out.fns.push((*name_span, head, params.len()));
                     blocks.push(body);
                 }
                 // A `while` holds both an expression and a block: a walk that visited neither would
@@ -269,10 +272,14 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // `NameIndex` stores for a declaration is the same `name_span` the AST carries, so matching on
     // it is exact. A cursor on a `let` resolves to a definition no `fn` declares, and falls through.
     let definition = nav.get(nav.definition_of(i)?)?;
-    let arity = walked.fns.iter().find(|(s, _)| *s == definition.span).map(|(_, n)| *n)?;
+    // A type parameter has nothing to show but what it is: its `fn`'s head already says where.
+    if matches!(definition.role, crate::nav::Role::Definition { kind: crate::nav::DefKind::TypeParam, .. }) {
+        return Some(HoverAnswer { title: format!("type parameter {name}"), lines: Vec::new(), span });
+    }
+    let (_, head, arity) = walked.fns.iter().find(|(s, _, _)| *s == definition.span)?;
     Some(HoverAnswer {
-        title: format!("fn {name}"),
-        lines: vec![format!("{arity} parameter{}", if arity == 1 { "" } else { "s" })],
+        title: head.clone(),
+        lines: vec![format!("{arity} parameter{}", if *arity == 1 { "" } else { "s" })],
         span,
     })
 }
@@ -721,5 +728,27 @@ f:
 
         // The two arms answer differently; the `line {g_line}` assertion above is what pins the location.
         assert_ne!(text(&reference), text(&definition));
+    }
+
+    /// The title is the head as written, annotations and all, wherever the name is hovered.
+    #[test]
+    fn a_fn_name_hovers_with_its_written_head_on_a_call() {
+        let src = "fn id<T>(x: T) -> T { x }\nid(1)\n";
+        let call = src.rfind("id").expect("fixture holds it twice");
+        let a = rxt_with_nav(src, call).expect("a call answers");
+        assert_eq!(a.title, "fn id<T>(x: T) -> T");
+        let decl = src.find("id").expect("fixture holds it");
+        assert_eq!(rxt_with_nav(src, decl).expect("the declaration answers").title, "fn id<T>(x: T) -> T");
+    }
+
+    /// A type parameter answers as one, both where it is declared and where a type uses it.
+    #[test]
+    fn a_type_parameter_hovers_as_one() {
+        let src = "fn id<T>(x: T) -> T { x }\nid(1)\n";
+        let decl = src.find('T').expect("fixture holds it");
+        let a = rxt_with_nav(src, decl).expect("the declaration answers");
+        assert_eq!((a.title.as_str(), a.span), ("type parameter T", Span { start: decl, end: decl + 1 }));
+        let used = src.find(": T").expect("fixture holds it") + 2;
+        assert_eq!(rxt_with_nav(src, used).expect("a use answers").title, "type parameter T");
     }
 }

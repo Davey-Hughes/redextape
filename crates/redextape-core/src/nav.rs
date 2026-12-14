@@ -61,6 +61,8 @@ pub enum DefKind {
     Fn,
     /// A `.rxt` `fn` or lambda parameter, or a `for` loop's variable.
     Param,
+    /// A declared type parameter, `T` in `fn f<T>`. Like a parameter, it has no extent.
+    TypeParam,
 }
 
 /// Whether an occurrence introduces a name or mentions one.

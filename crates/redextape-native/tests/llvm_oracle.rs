@@ -297,7 +297,12 @@ fn llvm_faults_and_caps_match() {
     // runtime's, not either codegen's -- and it catches a whole "right class, wrong message"
     // regression class: a backend synthesizing its own fault, or tripping a DIFFERENT fault
     // condition than the other while landing in the same class.
-    for src in ["head(nil)", "tail(nil)"].iter().chain(DIV_MOD_FAULT_DEMOS).chain(CAPTURE_FAULT_DEMOS) {
+    for src in ["head(nil)", "tail(nil)"]
+        .iter()
+        .chain(DIV_MOD_FAULT_DEMOS)
+        .chain(CAPTURE_FAULT_DEMOS)
+        .chain(TYPE_ANNOTATION_FAULT_DEMOS)
+    {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
         for opt in OPT_LEVELS {
@@ -586,5 +591,42 @@ const MUTABLE_DEMOS: &[&str] = &[
 fn reference_cranelift_llvm_agree_on_mutable_variables() {
     for src in MUTABLE_TM_ONLY_DEMOS.iter().chain(MUTABLE_DEMOS) {
         assert_cross_backend_agree(src);
+    }
+}
+
+/// Programs with type annotations and declared type parameters. A copy of `redextape-core`'s
+/// `three_way_oracle.rs` `TYPE_ANNOTATION_DEMOS`, kept equal to it by that file's
+/// `type_annotation_demos_stay_synced_with_every_copy`.
+const TYPE_ANNOTATION_DEMOS: &[&str] = &[
+    "fn id<T>(x: T) -> T { x } let a: Nat = id(3); let b: Bool = id(true); if b { a } else { 0 }",
+    "fn compose<A, B, C>(f: fn(B) -> C, g: fn(A) -> B) -> fn(A) -> C { |x: A| f(g(x)) } compose(|n: Nat| n * 2, |n: Nat| n + 1)(4)",
+    "fn count<T>(xs: List<T>) -> Nat { if xs.is_empty() { 0 } else { 1 + count(xs.tail()) } } count([true, false]) + count([[1], [], [2, 3]])",
+    "fn swap<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) } let q: (Bool, Nat) = swap((7, true)); q.1",
+    "let f = |p: (Nat, Nat)| p.0 * p.1; let ps: List<(Nat, Nat)> = [(1, 2), (3, 4)]; f(ps.head()) + f(ps.tail().head())",
+    "let xs: List<_> = [1, 2]; let f: fn(_) -> _ = |x| x; f(xs.tail().head())",
+    "fn outer<U>(y: U) -> U { let keep = |x: U| x; let z: U = keep(y); z } outer(5)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `TYPE_ANNOTATION_FAULT_DEMOS`, kept equal the same way.
+const TYPE_ANNOTATION_FAULT_DEMOS: &[&str] = &["fn first<T>(xs: List<T>) -> T { xs.head() } \
+    let e: List<Nat> = []; first(e)"];
+
+/// Each demo agrees across both backends at every level, and each backend's raw result word and heap
+/// equal the rxm interpreter's, as for the tuples.
+#[test]
+fn reference_cranelift_llvm_agree_on_type_annotations() {
+    for src in TYPE_ANNOTATION_DEMOS {
+        assert_cross_backend_agree(src);
+        let core = core_of(src);
+        let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        let RxmRun::Ran(rxm) = run_rxm(&prog, DEFAULT_CAPS) else { panic!("rxm-interp did not run `{src}`") };
+        for opt in OPT_LEVELS {
+            for codegen in [Codegen::Cranelift { opt }, Codegen::Llvm { opt }] {
+                let NativeRun::Ran(outcome) = run_native_with(&core, DEFAULT_CAPS, codegen) else {
+                    panic!("{codegen:?} did not run `{src}`")
+                };
+                assert_eq!(outcome, rxm, "{codegen:?} vs rxm-interp result word or heap differ for: {src}");
+            }
+        }
     }
 }

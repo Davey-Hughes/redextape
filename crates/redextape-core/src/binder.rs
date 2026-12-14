@@ -29,9 +29,11 @@
 //! nothing here, which is the right answer for a name with no definition in the source.
 
 use crate::Span;
-use crate::ast::{Block, Expr, Param, Program, Stmt, fn_run_at};
+use crate::ast::{Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at};
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
+use crate::prelude::BUILTIN_TYPES;
+use std::collections::HashSet;
 
 /// One binding in the shadow chain: `(enclosing scope, the name it binds, the event that defines
 /// it)`. Scopes live in a flat arena addressed by index, and `ROOT` is an index no slot can have.
@@ -40,8 +42,20 @@ use crate::nav::{DefKind, NameIndex};
 /// push/pop scope stack needs the walk to visit in tree order; a worklist does not, so each work
 /// item carries its own scope index instead. `free_member_refs`'s `Shadow` is the same structure
 /// with one field fewer.
-type Scope<'a> = (usize, &'a str, usize);
+///
+/// The fourth field is the binding's namespace. A type parameter and a value may share a name, as in
+/// `fn f<x>(x: x)`, and each occurrence resolves only among bindings of its own namespace.
+type Scope<'a> = (usize, &'a str, usize, Ns);
 const ROOT: usize = usize::MAX;
+
+/// Which kind of name a binding introduces: a value (`let`, `fn`, a parameter) or a type (a declared
+/// type parameter; wave 2's declared types join it). A built-in type name binds nothing here, so it
+/// resolves to nothing and is no occurrence at all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ns {
+    Value,
+    Type,
+}
 
 /// One name occurrence, before it has an index. `Ref`'s `def` is an EVENT id, not an occurrence
 /// index: occurrences are numbered only once the events are in source order.
@@ -91,9 +105,10 @@ impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
+        let ns = if kind == DefKind::TypeParam { Ns::Type } else { Ns::Value };
         let ev = self.events.len();
         self.events.push(Ev::Def { name, span, kind, extent });
-        self.chain.push((scope, name, ev));
+        self.chain.push((scope, name, ev, ns));
         self.chain.len() - 1
     }
 
@@ -114,11 +129,11 @@ impl<'a> Binder<'a> {
     /// pass exists for — never reaches `lints.rs`, so this pass pays a cost there that `lints.rs`
     /// does not. It is written down because the obvious reading of an arena chain — that it holds
     /// only enclosing blocks — is the wrong one.
-    fn resolve(&self, scope: usize, name: &str) -> Option<usize> {
+    fn resolve(&self, scope: usize, name: &str, ns: Ns) -> Option<usize> {
         let mut cur = scope;
         // `get` answers `None` for `ROOT`, which ends the walk.
-        while let Some(&(parent, bound, ev)) = self.chain.get(cur) {
-            if bound == name {
+        while let Some(&(parent, bound, ev, bound_ns)) = self.chain.get(cur) {
+            if bound == name && bound_ns == ns {
                 return Some(ev);
             }
             cur = parent;
@@ -126,18 +141,66 @@ impl<'a> Binder<'a> {
         None
     }
 
-    /// Record a mention, resolved against `scope` as it is written.
+    /// Record a mention of a value, resolved against `scope` as it is written.
     fn note(&mut self, scope: usize, name: &'a str, span: Span) {
-        let def = self.resolve(scope, name);
+        let def = self.resolve(scope, name, Ns::Value);
         self.events.push(Ev::Ref { name, span, def });
     }
 
+    /// Each parameter's written type against `scope`, then the parameters themselves.
     fn params(&mut self, scope: usize, params: &'a [Param]) -> usize {
         let mut inner = scope;
         for p in params {
+            self.types(scope, p.ty.as_ref());
             inner = self.bind(inner, p.name.as_str(), p.span, DefKind::Param, None);
         }
         inner
+    }
+
+    /// Bind a declaration's `<T, U>` in the type namespace, without extent, as `typeck`'s
+    /// `declare_type_params` does, and answer the scope that has them. A `fn`'s go on a scope branched
+    /// for its signature and body alone; wave 2's declarations reuse this.
+    fn type_params(&mut self, scope: usize, params: &'a [TypeParam]) -> usize {
+        let mut inner = scope;
+        let mut seen = HashSet::new();
+        for p in params {
+            // Resolve even invalid source the same way as the type checker: a duplicate cannot
+            // replace its first declaration, and a built-in cannot acquire a definition.
+            if !BUILTIN_TYPES.iter().any(|(name, _)| *name == p.name) && seen.insert(p.name.as_str()) {
+                inner = self.bind(inner, p.name.as_str(), p.span, DefKind::TypeParam, None);
+            }
+        }
+        inner
+    }
+
+    /// Every name in a written type, against `scope`, as `typeck::resolve_type` reads it. A name that
+    /// resolves to a type parameter is a reference to it; a built-in or unknown name is no occurrence,
+    /// since it has no definition in the source and an `Occurrence` names no namespace. Recursive,
+    /// bounded by the parser's `MAX_PARSE_DEPTH`, which every written type passed through.
+    fn types(&mut self, scope: usize, ty: Option<&'a TypeExpr>) {
+        let Some(ty) = ty else { return };
+        match &ty.kind {
+            TypeExprKind::Named { name, name_span, args } => {
+                if let Some(def) = self.resolve(scope, name, Ns::Type) {
+                    self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
+                }
+                for a in args {
+                    self.types(scope, Some(a));
+                }
+            }
+            TypeExprKind::Tuple(parts) => {
+                for p in parts {
+                    self.types(scope, Some(p));
+                }
+            }
+            TypeExprKind::Fun { params, ret } => {
+                for p in params {
+                    self.types(scope, Some(p));
+                }
+                self.types(scope, Some(ret));
+            }
+            TypeExprKind::Infer => {}
+        }
     }
 }
 
@@ -216,15 +279,19 @@ impl<'a> Binder<'a> {
                         }
                     }
                     for stmt in run {
-                        if let Stmt::Fn { params, body, .. } = stmt {
+                        if let Stmt::Fn { params, body, type_params, ret, .. } = stmt {
                             // Each body gets its OWN parameter scope branching off the run's
-                            // shared one, so one member's parameters never reach the next.
-                            let inner = self.params(cur, params);
+                            // shared one, so one member's parameters never reach the next. Its type
+                            // parameters come first, so its signature and body both see them.
+                            let sig = self.type_params(cur, type_params);
+                            let inner = self.params(sig, params);
+                            self.types(sig, ret.as_ref());
                             work.push(Work::B(body, inner));
                         }
                     }
                 }
-                Stmt::Let { name, name_span, span, value, .. } => {
+                Stmt::Let { name, name_span, span, value, ty, .. } => {
+                    self.types(cur, ty.as_ref());
                     work.push(Work::E(value, cur));
                     cur = self.bind(cur, name.as_str(), *name_span, DefKind::Let, Some(*span));
                     i += 1;
@@ -621,5 +688,57 @@ mod tests {
         let n = nav_rxt("let x = true; !x").expect("within the token cap");
         let operand = n.at(15).expect("a name at 15").0;
         assert_eq!(n.get(n.definition_of(operand).expect("resolved")).map(|o| o.span), Some(Span::new(4, 5)));
+    }
+
+    /// The span of the definition that the name at `offset` resolves to.
+    fn resolves_to(n: &NameIndex, offset: usize) -> Option<Span> {
+        let at = n.at(offset)?.0;
+        n.get(n.definition_of(at)?).map(|o| o.span)
+    }
+
+    /// Types and values are separate namespaces: every `x` in a type position reaches `<x>`, and the
+    /// `x` in the value reaches the parameter, though all five are spelled the same.
+    #[test]
+    fn a_type_parameter_and_a_value_of_the_same_name_resolve_apart() {
+        let src = "fn f<x>(x: x) -> x { let y: x = x; y }";
+        let n = nav_rxt(src).expect("within the token cap");
+        let type_param = Span::new(5, 6);
+        let value_param = Span::new(8, 9);
+        for offset in [11, 17, 28] {
+            assert_eq!(resolves_to(&n, offset), Some(type_param), "the type `x` at {offset}");
+        }
+        assert_eq!(resolves_to(&n, 32), Some(value_param), "the value `x`");
+        assert_eq!(n.get(n.at(5).unwrap().0).and_then(crate::nav::Occurrence::def_kind), Some(DefKind::TypeParam));
+        assert_eq!(n.references_to(n.at(5).unwrap().0).count(), 3);
+    }
+
+    #[test]
+    fn a_nested_type_parameter_shadows_the_outer_one_in_its_own_fn_only() {
+        let src = "fn f<T>(a: T) -> T { fn g<T>(b: T) -> T { b } a }";
+        let n = nav_rxt(src).expect("within the token cap");
+        let outer = Span::new(5, 6);
+        let inner = Span::new(26, 27);
+        assert_eq!(&src[inner.start..inner.end], "T");
+        assert_eq!(resolves_to(&n, 11), Some(outer), "`a: T`");
+        assert_eq!(resolves_to(&n, 17), Some(outer), "the outer result");
+        assert_eq!(resolves_to(&n, 32), Some(inner), "`b: T`");
+        assert_eq!(resolves_to(&n, 38), Some(inner), "the inner result");
+    }
+
+    /// A built-in type name is not a name occurrence: nothing defines it, so nothing navigates.
+    #[test]
+    fn a_built_in_type_name_is_no_occurrence() {
+        let n = nav_rxt("let n: List<Nat> = []; n").expect("within the token cap");
+        assert!(n.at(7).is_none(), "`List`");
+        assert!(n.at(12).is_none(), "`Nat`");
+        assert!(n.at(4).is_some(), "the binding `n` still is one");
+    }
+
+    #[test]
+    fn malformed_declarations_do_not_shadow_valid_type_names() {
+        let src = "fn f<T, T, Nat>(x: T, y: Nat) -> T { x }";
+        let n = nav_rxt(src).expect("within the token cap");
+        assert_eq!(resolves_to(&n, src.find(": T").unwrap() + 2), Some(Span::new(5, 6)));
+        assert!(n.at(src.rfind("Nat").unwrap()).is_none());
     }
 }

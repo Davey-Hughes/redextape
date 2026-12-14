@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | twenty tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | twenty-one hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%`, strings and characters, tuples — compared span for span |
+| `tree-sitter test` | twenty-two tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | twenty-two hand-written programs — `fn`, `while`, `for`, closures, UFCS chains, comments, `mut`, `else if`, `&&`, `\|\|`, `!`, `/`, `%`, strings and characters, tuples, type annotations — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,13 +405,26 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 240 lines. Statements: `let` (with `mut`, or a tuple pattern of two or more names), `fn`,
+`grammar.js` is 291 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+more names), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
 `while`, `for` over a range, assignment, expression statements, and blocks. Expressions: binary operators
 (`||`, `&&`, comparisons, `+`, `-`, `*`) with the front end's precedence, prefix `!`, calls, method calls
 (UFCS chains), `if`/`else` and `else if` chains, closures (`|x| …` and `|| …`), list literals, tuples of
 two or more parts, `.0` projections on a number token, parenthesized expressions, identifiers, numbers,
-booleans, and string and character literals, each one token with its escapes inside it. `//` line
-comments are `extras`, so they may appear anywhere.
+booleans, and string and character literals, each one token with its escapes inside it. A closure's
+parameters take optional types as a `fn`'s do. Types: a name (`type_identifier`, `_` included), a
+`generic_type` such as `List<Nat>`, a `tuple_type` of two or more parts, a `function_type` `fn(A, …) -> R`
+with its result required, and a `parenthesized_type` for grouping. `//` line comments are `extras`, so they
+may appear anywhere.
+
+**A `>=` closing a type's arguments differs in captures.** In `let xs: List<Nat>= []` the real
+lexer takes `>=` as one token and `closing_angle` splits it; this grammar lexes `>` and `=` separately.
+The tree is right, but there are two captures where `classify_source` gives one span, so the corpora
+spell it `List<Nat> = []`.
+
+**The editor grammar also accepts two invalid uses of `_`.** It treats `_` as a `type_identifier`,
+so it highlights `fn f<_>() { 1 }` and `let x: _<Nat> = 1;`. The front-end parser rejects both:
+`_` is a placeholder type, not a declared parameter or a name that can take type arguments.
 
 `word: $ => $.identifier` is set, which is what keeps a keyword-prefixed name from lexing as a keyword —
 `let iffy = 1; let letter = 2;` parses as two `let_statement`s with `identifier` names, checked with
@@ -432,7 +445,9 @@ it. `mini::CORPUS` and `test/corpus/expressions.txt` pin it.
 **Four field names are load-bearing for `queries/highlights.scm`**, so renaming one means editing both
 files and rerunning the differential: `call_expression` `function:`, `method_call` `method:`,
 `function_definition` `name:`, `parameters` `parameter:`. The grammar defines more fields than that —
-`let_statement` `name:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition` `body:`,
+`let_statement` `name:`/`type:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition`
+`type_parameters:`/`return_type:`/`body:`, `parameters` `type:`, `type_parameters` `parameter:`,
+`generic_type` `name:`, `function_type` `return_type:`,
 `assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
 `value:`/`field:`, `closure` `body:` — and no query reads them today. They exist for a consumer that

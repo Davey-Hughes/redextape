@@ -237,7 +237,9 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Comma
         | TokenKind::Semi
         | TokenKind::Pipe
-        | TokenKind::Dot => TokenClass::Punct,
+        | TokenKind::Dot
+        | TokenKind::Colon
+        | TokenKind::Arrow => TokenClass::Punct,
         TokenKind::Char(_) | TokenKind::Str => TokenClass::Str,
         // Kept apart from the real-punctuation arm above rather than merged into it, even though both
         // produce `Punct` today: `Eof` is a synthetic end-of-scan marker with no source character

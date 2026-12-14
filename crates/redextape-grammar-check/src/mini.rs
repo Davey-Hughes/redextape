@@ -9,8 +9,8 @@ unsafe extern "C" {
 }
 
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for`, closures, UFCS
-/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, and closure
-/// bars run together into one `||`.
+/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, closure
+/// bars run together into one `||`, and type annotations.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -37,6 +37,12 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("string and character literals", "let s = \"h\\\"i\\n\\u{e9}€\";\n['a', '\\'', '\\u{21}'].string()"),
     ("an empty string and a conversion", "code('0') + \"\".chars().fold(0, |a, c| a + code(c))"),
     ("tuples and projections", "let t = ((1, 2), [3],);\nlet (a, b,) = t.0;\n(a + b, t.1)"),
+    // No `>=` closing a type's arguments: the grammar's module doc says why that one spelling differs.
+    (
+        "type annotations",
+        "fn pick<T, U,>(p: (T, U), f: fn(T) -> U) -> List<U> { [f(p.0), p.1] }\n\
+         let xs: List<_> = pick((1, 2), |x: Nat| x);\nlet g: fn() -> (Nat) = || 1;\nxs.head() + g()",
+    ),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

@@ -175,7 +175,7 @@ fn lower_stmts_at(
         }
         i -= 1;
         acc = match stmt {
-            Stmt::Let { name, mutable, value, name_span: _, span } => {
+            Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
                 let value = Box::new(lower_expr_at(g, value, spans));
                 let id = g.fresh();
                 spans.push((id, *span));
@@ -335,7 +335,7 @@ fn lower_for_at(
 ///
 /// The right-to-left accumulator discipline is preserved: each component WRAPS `acc`, so the
 /// component emitted LAST ends up OUTERMOST — and an outer binding is exactly the one an inner one
-/// can see. `fn_run_groups` returns components callees-first, so we wrap them in REVERSE, putting
+/// can see. `strongly_connected` returns components callees-first, so we wrap them in reverse, putting
 /// callees outermost where every caller in the run can reach them.
 ///
 /// Hoisting a run's members above each other decides what a name inside the run means, in two
@@ -353,7 +353,7 @@ fn lower_for_at(
 ///    INNERMOST while a sibling that calls the name wants it OUTERMOST, and no nesting satisfies
 ///    both. See `infer_fn_run`'s doc comment for the unsound shape it closes.
 fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
-    let groups = fn_run_groups(run);
+    let groups = strongly_connected(&fn_run_dependencies(run));
     let mut acc = acc;
     for group in groups.iter().rev() {
         acc = match group.as_slice() {
@@ -415,12 +415,8 @@ fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(No
                 }
                 let group_id = g.fresh();
                 // `group_span` is `None` only if `group` held no `Stmt::Fn` at all, which cannot
-                // happen — `lower_stmts_at` only ever hands `lower_fn_run_at` (and so `fn_run_groups`) a
-                // `run` slice that is ALL `Stmt::Fn`: the run-boundary scan that builds it stops at the
-                // first non-`Fn` statement, so every index `fn_run_groups` returns names a `Stmt::Fn`
-                // (`fn_run_groups` itself indexes every statement in `run`, not just the `Fn` ones — it
-                // is the caller's slice, not a filter inside it, that guarantees this). `Span::new(0, 0)`
-                // is an unreachable, total fallback rather than a panic on that impossible case.
+                // happen: `lower_stmts_at` passes a run of only `Stmt::Fn`, and the graph preserves
+                // the indices into that slice.
                 spans.push((group_id, group_span.unwrap_or(Span::new(0, 0))));
                 Core::LetRecGroup(group_id, bindings, Box::new(acc))
             }
@@ -429,17 +425,10 @@ fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(No
     acc
 }
 
-/// For one maximal run of adjacent `Stmt::Fn`, return its strongly connected components in
-/// DEPENDENCY ORDER — callees before callers — as indices into the run.
-///
-/// Dependency order matters as much as the grouping: `desugar` nests bindings, so a component must
-/// be emitted OUTSIDE every component that calls it. Source order is not enough — `fn a(n){ b(n) }
-/// fn b(n){ n }` has no cycle but still needs `b` outermost.
-///
 /// An edge `i -> j` means member `i`'s body references member `j`'s name free — by call or as a
 /// value (`free_member_refs`). Self-edges are dropped: a lone self-recursive `fn` is a component of
 /// one, and `LetRec` already handles it.
-fn fn_run_groups(stmts: &[Stmt]) -> Vec<Vec<usize>> {
+pub(crate) fn fn_run_dependencies(stmts: &[Stmt]) -> Vec<Vec<usize>> {
     // name -> index. `typeck::infer_fn_run` rejects a run that binds the same name twice, so on any
     // program that got here from source this is a bijection and the insert never collides. It stays
     // last-wins for the raw-AST case (`desugar` is `pub`), matching `TyEnv::lookup`'s reverse scan
@@ -478,7 +467,7 @@ fn fn_run_groups(stmts: &[Stmt]) -> Vec<Vec<usize>> {
         }
         adj.push(edges);
     }
-    strongly_connected(&adj)
+    adj
 }
 
 /// A scope in `free_member_refs`'s shadow chain: `(enclosing scope, the one name it shadows)`.
@@ -687,7 +676,7 @@ fn note<'a>(
 /// before every component with an edge INTO it, so with `i -> j` meaning "i calls j", callees are
 /// emitted before their callers. Roots are visited in index order, so a graph with no edges yields
 /// one singleton per node IN SOURCE ORDER. Each component's indices are sorted ascending (source order).
-fn strongly_connected(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn strongly_connected(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = adj.len();
     let mut index: Vec<Option<usize>> = vec![None; n];
     let mut low: Vec<usize> = vec![0; n];
@@ -1457,7 +1446,7 @@ mod tests {
     fn a_duplicate_fn_name_keeps_the_later_definition_innermost() {
         // `typeck` REJECTS two members of one run sharing a name (see `infer_fn_run`), so no
         // program reaching the compiler from source can hit this. `desugar` is `pub` and runs on a
-        // raw AST though, so it must still not scramble the shape — which is what `fn_run_groups`'s
+        // raw AST though, so it must still not scramble the shape — which is what `fn_run_dependencies`'
         // own-name check buys, and this test is its guard. Asserted structurally, since `crate::run`
         // does not get this far.
         //
@@ -1624,11 +1613,11 @@ mod tests {
     #[test]
     fn an_edgeless_run_keeps_source_order() {
         // With no dependencies at all, the components are singletons in source order. This is the
-        // shape `fn_run_groups` actually hands over for a run of independent `fn`s — it strips
+        // shape `fn_run_dependencies` actually hands over for a run of independent `fn`s — it strips
         // self-edges, so its graphs are genuinely edgeless, not self-looping.
         assert_eq!(strongly_connected(&vec![Vec::new(); 4]), vec![vec![0], vec![1], vec![2], vec![3]]);
         // Self-loops must not change that (they cannot reach `strongly_connected` from
-        // `fn_run_groups`, but a self-loop is still a legitimate SCC input and must stay a singleton).
+        // `fn_run_dependencies`, but a self-loop is still a legitimate SCC input and must stay a singleton).
         let with_self_loops: Vec<Vec<usize>> = vec![Vec::new(), vec![1], Vec::new(), vec![3]];
         assert_eq!(strongly_connected(&with_self_loops), vec![vec![0], vec![1], vec![2], vec![3]]);
     }

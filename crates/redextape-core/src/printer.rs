@@ -15,7 +15,7 @@
 //!     `postfix_chain` walk their spines iteratively. Everything else recurses, bounded by the
 //!     parser's own `MAX_PARSE_DEPTH`.
 
-use crate::ast::{BinOp, Block, Expr, Program, Stmt};
+use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam};
 use crate::parser::Parsed;
 use crate::span::Span;
 use crate::token::Comment;
@@ -305,7 +305,7 @@ impl<'a> Printer<'a> {
             }
             Expr::Lambda { params, body, .. } => {
                 self.out.push('|');
-                self.out.push_str(&params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+                param_list(&mut self.out, params);
                 self.out.push_str("| ");
                 self.expr_prec(body, 0);
             }
@@ -939,9 +939,13 @@ impl Printer<'_> {
     fn stmt(&mut self, s: &Stmt) {
         self.visit(s.span());
         match s {
-            Stmt::Let { name, mutable, value, .. } => {
+            Stmt::Let { name, mutable, value, ty, .. } => {
                 self.out.push_str(if *mutable { "let mut " } else { "let " });
                 self.out.push_str(name);
+                if let Some(ty) = ty {
+                    self.out.push_str(": ");
+                    type_expr(&mut self.out, ty);
+                }
                 self.out.push_str(" = ");
                 self.expr_prec(value, 0);
                 self.out.push(';');
@@ -965,12 +969,9 @@ impl Printer<'_> {
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
-            Stmt::Fn { name, params, body, .. } => {
-                self.out.push_str("fn ");
-                self.out.push_str(name);
-                self.out.push('(');
-                self.out.push_str(&params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
-                self.out.push_str(") ");
+            Stmt::Fn { name, params, body, type_params, ret, .. } => {
+                fn_head(&mut self.out, name, type_params, params, ret.as_ref());
+                self.out.push(' ');
                 self.braced(body);
             }
             Stmt::While { cond, body, .. } => {
@@ -1065,6 +1066,80 @@ pub fn print_with_width(parsed: &Parsed<'_>, width: usize) -> String {
     let mut p = Printer::with_width(parsed.src, &parsed.comments, width);
     p.program(&parsed.program);
     p.out
+}
+
+/// `<T, U>`, or nothing for no type parameters.
+fn type_params(out: &mut String, params: &[TypeParam]) {
+    if params.is_empty() {
+        return;
+    }
+    out.push('<');
+    out.push_str(&params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    out.push('>');
+}
+
+/// A written type, on one line: `List<Nat>`, `(Nat, Bool)`, `fn(Nat) -> Nat`, `_`. A grouping `(T)`
+/// left no node, so it prints `T`. Recursive, bounded by the parser's `MAX_PARSE_DEPTH`.
+fn type_expr(out: &mut String, ty: &TypeExpr) {
+    let list = |out: &mut String, types: &[TypeExpr]| {
+        for (i, t) in types.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            type_expr(out, t);
+        }
+    };
+    match &ty.kind {
+        TypeExprKind::Named { name, args, .. } => {
+            out.push_str(name);
+            if !args.is_empty() {
+                out.push('<');
+                list(out, args);
+                out.push('>');
+            }
+        }
+        TypeExprKind::Tuple(parts) => {
+            out.push('(');
+            list(out, parts);
+            out.push(')');
+        }
+        TypeExprKind::Fun { params, ret } => {
+            out.push_str("fn(");
+            list(out, params);
+            out.push_str(") -> ");
+            type_expr(out, ret);
+        }
+        TypeExprKind::Infer => out.push('_'),
+    }
+}
+
+/// Parameters as a `fn` or a closure writes them: `x: T, y`.
+fn param_list(out: &mut String, params: &[Param]) {
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&p.name);
+        if let Some(ty) = &p.ty {
+            out.push_str(": ");
+            type_expr(out, ty);
+        }
+    }
+}
+
+/// A `fn`'s head as written, on one line: `fn id<T>(x: T) -> T`. The printer's `Fn` arm and hover's
+/// title both write it here, so a hover cannot spell a signature the formatter would not.
+pub(crate) fn fn_head(out: &mut String, name: &str, tps: &[TypeParam], params: &[Param], ret: Option<&TypeExpr>) {
+    out.push_str("fn ");
+    out.push_str(name);
+    type_params(out, tps);
+    out.push('(');
+    param_list(out, params);
+    out.push(')');
+    if let Some(ret) = ret {
+        out.push_str(" -> ");
+        type_expr(out, ret);
+    }
 }
 
 #[cfg(test)]

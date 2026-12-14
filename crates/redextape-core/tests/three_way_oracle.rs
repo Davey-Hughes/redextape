@@ -2070,3 +2070,72 @@ fn mutable_demos_stay_synced_with_every_copy() {
     }
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
+
+/// Optional type annotations and declared type parameters: a generic identity used at two types, a
+/// generic `compose` over function types, a generic recursion over lists of two element types, a
+/// generic tuple swap, an annotated closure that projects its tuple parameter, `_` in a list and a
+/// function type, and a closure annotated with an enclosing `fn`'s parameter. Annotations are checked
+/// in typeck and erased by desugar, so every backend runs the same Core it would without them. No demo
+/// nests a `fn`: defunc refuses one, so a nested `<T>` is typeck's and the binder's to test.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and
+/// `TYPE_ANNOTATION_FAULT_DEMOS`; see `type_annotation_demos_stay_synced_with_every_copy`.
+const TYPE_ANNOTATION_DEMOS: &[&str] = &[
+    "fn id<T>(x: T) -> T { x } let a: Nat = id(3); let b: Bool = id(true); if b { a } else { 0 }",
+    "fn compose<A, B, C>(f: fn(B) -> C, g: fn(A) -> B) -> fn(A) -> C { |x: A| f(g(x)) } compose(|n: Nat| n * 2, |n: Nat| n + 1)(4)",
+    "fn count<T>(xs: List<T>) -> Nat { if xs.is_empty() { 0 } else { 1 + count(xs.tail()) } } count([true, false]) + count([[1], [], [2, 3]])",
+    "fn swap<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) } let q: (Bool, Nat) = swap((7, true)); q.1",
+    "let f = |p: (Nat, Nat)| p.0 * p.1; let ps: List<(Nat, Nat)> = [(1, 2), (3, 4)]; f(ps.head()) + f(ps.tail().head())",
+    "let xs: List<_> = [1, 2]; let f: fn(_) -> _ = |x| x; f(xs.tail().head())",
+    "fn outer<U>(y: U) -> U { let keep = |x: U| x; let z: U = keep(y); z } outer(5)",
+];
+
+/// An annotated generic `fn` that faults: the reference's `RuntimeError`, λ's Ω and the TM's spin, as
+/// `FAULT_DEMOS` runs. Copied with `TYPE_ANNOTATION_DEMOS`. The `\` continuation keeps `&[` on the
+/// `const` line, where `extract_str_array` looks for it; rustfmt would otherwise move it below.
+const TYPE_ANNOTATION_FAULT_DEMOS: &[&str] = &["fn first<T>(xs: List<T>) -> T { xs.head() } \
+    let e: List<Nat> = []; first(e)"];
+
+#[test]
+fn three_way_oracle_on_type_annotations() {
+    for src in TYPE_ANNOTATION_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn three_way_type_annotation_faults_diverge_on_all_backends() {
+    for src in TYPE_ANNOTATION_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// Each file's header names the result type that typeck found through the annotations.
+#[test]
+fn type_annotation_demos_read_back_from_their_files() {
+    read_back_from_files(TYPE_ANNOTATION_DEMOS);
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy `TYPE_ANNOTATION_DEMOS` and
+/// `TYPE_ANNOTATION_FAULT_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const TYPE_ANNOTATION_DEMOS' -- crates` finds every copy, and the count is asserted for
+/// the reason that test gives.
+#[test]
+fn type_annotation_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, len) in [
+        ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS.len()),
+        ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS.len()),
+    ] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}

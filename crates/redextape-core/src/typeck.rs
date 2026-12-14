@@ -1,10 +1,10 @@
 //! Hindley–Milner type inference (Algorithm W) over the surface AST. Immutable `let`/`fn`
 //! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
 
-use crate::ast::{BinOp, Block, Expr, Program, Stmt, fn_run_at};
+use crate::ast::{BinOp, Block, Expr, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at};
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
-use crate::prelude::type_env;
+use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
 use crate::ty::{Scheme, Ty};
 use std::collections::{HashMap, HashSet};
@@ -52,15 +52,46 @@ struct Inferred {
 }
 
 fn infer_program(program: &Program) -> Inferred {
-    let mut inf = Infer::new(program.language);
+    let (inferred, mut shared) = infer_once(program, HashSet::new());
+    while !shared.is_empty() {
+        // Early generalization can hide constraints that source-order inference shares. Keep
+        // the implicated ordinary signatures shared on a fresh pass, and use that pass only
+        // if all of its constraints agree. Independent generic schemes retain their meaning.
+        let (retry, more) = infer_once(program, shared.clone());
+        if retry.diags.is_empty() {
+            return retry;
+        }
+        // Resolving one projection can expose the shape needed by another. Each retry must
+        // discover a new ordinary component; a fixed set cannot change on another pass.
+        let previous = shared.len();
+        shared.extend(more);
+        if shared.len() == previous {
+            break;
+        }
+    }
+    inferred
+}
+
+fn infer_once(program: &Program, shared: HashSet<Span>) -> (Inferred, HashSet<Span>) {
+    let mut inf = Infer::new(program.language, shared);
     let mut env = TyEnv::new();
     for (name, scheme) in type_env() {
         env.insert(name, scheme, false);
     }
     let ty = inf.infer_block(&env, &program.block);
+    let shared = inf.shared_projection_sources();
     inf.settle_eq_sites();
     let ty = inf.resolve(&ty);
-    Inferred { diags: inf.diags, ty, eq_types: inf.eq_types }
+    (Inferred { diags: inf.diags, ty, eq_types: inf.eq_types }, shared)
+}
+
+fn contains_tuple(ty: &Ty) -> bool {
+    match ty {
+        Ty::Tuple(_) => true,
+        Ty::List(elem) => contains_tuple(elem),
+        Ty::Fun(params, result) => params.iter().any(contains_tuple) || contains_tuple(result),
+        Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
+    }
 }
 
 /// An `==` or `!=`: its span, its operator and its operands' type. It waits in `eq_pending` while
@@ -74,6 +105,29 @@ struct EqSite {
     check: bool,
 }
 
+struct ProjectionSite {
+    recv: Ty,
+    result: Ty,
+    index: u64,
+    span: Span,
+    body: Option<usize>,
+}
+
+#[derive(Default)]
+struct ProjectionScope {
+    body: Option<usize>,
+    early_env_mark: Option<usize>,
+    pending: Vec<ProjectionSite>,
+    shared_signatures: Vec<Ty>,
+    /// Quantified variables of provisional ordinary schemes and their fresh instances.
+    ordinary_origins: HashMap<u32, HashSet<Span>>,
+}
+
+struct OrdinaryInstances {
+    group: Span,
+    vars: Vec<u32>,
+}
+
 /// One `let`-scope entry.
 struct Binding {
     name: String,
@@ -81,9 +135,34 @@ struct Binding {
     mutable: bool,
 }
 
+/// What `infer_fn_run`'s first pass builds for one `fn` of a run: its parameter, result and whole
+/// function types, and its declared type parameters as `(span, name, rigid variable)`.
+struct Sig {
+    param_tys: Vec<Ty>,
+    ret: Ty,
+    fun: Ty,
+    declared: Vec<(Span, String, u32)>,
+}
+
+struct RecursiveParam {
+    // The first declared parameter's fresh id identifies the component even during nested runs.
+    component: u32,
+    // A class can include one parameter from each member, never two of the same member.
+    owners: HashSet<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum EqDefault {
+    Defer,
+    Nat,
+}
+
 #[derive(Default)]
 struct TyEnv {
     stack: Vec<Binding>,
+    /// The type names in scope for annotations, innermost last: each declared type parameter with the
+    /// rigid variable it stands for. Built-in names are not here; `resolve_type` falls back to them.
+    types: Vec<(String, Ty)>,
 }
 
 impl TyEnv {
@@ -125,12 +204,25 @@ struct Infer {
     eq_pending: Vec<EqSite>,
     /// `==`/`!=` sites whose operand type is ground, checked and final.
     eq_types: EqTypes,
+    /// An early-checked helper can need an input type its sibling has not yet supplied.
+    projections: Vec<ProjectionScope>,
+    shared_functions: HashSet<Span>,
+    projection_sources: HashSet<Span>,
+    tuple_sources: HashSet<Span>,
+    ordinary_instances: HashMap<u32, OrdinaryInstances>,
     /// What a message spells a type in: every type in a message goes through `type_text`.
     language: Language,
+    /// Rigid parameters cannot become concrete types. A flexible variable can bind to one.
+    rigid: HashMap<u32, String>,
+    /// Equivalence classes of rigid parameters in recursive groups still being checked.
+    recursive_params: HashMap<u32, RecursiveParam>,
+    /// The rigid variables of the `fn` runs being checked, outermost first. `generalize` quantifies
+    /// none of them: inside its `fn`, `T` is one type, not any type.
+    live_rigid: Vec<u32>,
 }
 
 impl Infer {
-    fn new(language: Language) -> Self {
+    fn new(language: Language, shared_functions: HashSet<Span>) -> Self {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
         Infer {
             subst: HashMap::new(),
@@ -139,18 +231,34 @@ impl Infer {
             depth: 0,
             eq_pending: Vec::new(),
             eq_types: HashMap::new(),
+            projections: Vec::new(),
+            shared_functions,
+            projection_sources: HashSet::new(),
+            tuple_sources: HashSet::new(),
+            ordinary_instances: HashMap::new(),
             language,
+            rigid: HashMap::new(),
+            recursive_params: HashMap::new(),
+            live_rigid: Vec::new(),
         }
     }
 
     fn type_text(&self, ty: &Ty) -> String {
-        self.language.type_text(ty)
+        self.language.type_text_named(ty, &self.rigid)
+    }
+
+    fn is_rigid(&self, v: u32) -> bool {
+        self.rigid.contains_key(&v)
     }
 
     fn fresh(&mut self) -> Ty {
+        Ty::Var(self.fresh_id())
+    }
+
+    fn fresh_id(&mut self) -> u32 {
         let v = self.next;
         self.next += 1;
-        Ty::Var(v)
+        v
     }
 
     fn error(&mut self, span: Span, msg: impl Into<String>) {
@@ -182,7 +290,42 @@ impl Infer {
     }
 
     fn bind(&mut self, v: u32, ty: Ty) {
+        if self.projections.iter().any(|scope| scope.ordinary_origins.contains_key(&v)) {
+            // A part's shape can depend on an instance that was first used as a whole.
+            let mut vars = Vec::new();
+            self.free_vars(&ty, &mut vars);
+            let shaped = contains_tuple(&ty);
+            for scope in &mut self.projections {
+                if let Some(origins) = scope.ordinary_origins.get(&v).cloned() {
+                    if shaped {
+                        self.tuple_sources.extend(&origins);
+                    }
+                    for &w in &vars {
+                        scope.ordinary_origins.entry(w).or_default().extend(&origins);
+                    }
+                }
+            }
+        }
         self.subst.insert(v, ty);
+    }
+
+    fn align_recursive_params(&mut self, a: u32, b: u32) -> bool {
+        let (Some(left), Some(right)) = (self.recursive_params.get(&a), self.recursive_params.get(&b)) else {
+            return false;
+        };
+        if left.component != right.component || !left.owners.is_disjoint(&right.owners) {
+            return false;
+        }
+        // Attach the smaller class to keep substitution chains short in long recursive runs.
+        let (from, to) = if left.owners.len() < right.owners.len() { (a, b) } else { (b, a) };
+        if let Some(from_class) = self.recursive_params.remove(&from)
+            && let Some(to_class) = self.recursive_params.get_mut(&to)
+        {
+            to_class.owners.extend(from_class.owners);
+            self.bind(from, Ty::Var(to));
+            return true;
+        }
+        false
     }
 
     /// Unify `a` and `b`; on failure report a mismatch at `span` and continue.
@@ -191,13 +334,17 @@ impl Infer {
         let b = self.resolve(b);
         match (&a, &b) {
             (Ty::Var(v), Ty::Var(w)) if v == w => {}
-            (Ty::Var(v), other) | (other, Ty::Var(v)) => {
+            // Only a flexible variable is bound. The guard is tried for each side, so a flexible
+            // variable meeting a rigid one is bound to it.
+            (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) => {
                 if self.occurs(*v, other) {
                     self.error(span, "recursive type (occurs check failed)");
                 } else {
                     self.bind(*v, other.clone());
                 }
             }
+            // Recursive siblings can spell the same unknown type with different parameter names.
+            (Ty::Var(v), Ty::Var(w)) if self.align_recursive_params(*v, *w) => {}
             // Without `Char` and `String` here, `Char` meeting `Char` falls to the wildcard below as a mismatch.
             (Ty::Nat, Ty::Nat)
             | (Ty::Bool, Ty::Bool)
@@ -237,8 +384,15 @@ impl Infer {
                 }
             }
             _ => {
-                let message =
-                    format!("type mismatch: expected `{}`, found `{}`", self.type_text(&a), self.type_text(&b));
+                let (expected, found) = (self.type_text(&a), self.type_text(&b));
+                let mut message = format!("type mismatch: expected `{expected}`, found `{found}`");
+                if let (Ty::Var(v), Ty::Var(w)) = (&a, &b)
+                    && self.is_rigid(*v)
+                    && self.is_rigid(*w)
+                    && expected == found
+                {
+                    message.push_str(" (distinct type parameters)");
+                }
                 self.error(span, message);
             }
         }
@@ -268,9 +422,9 @@ impl Infer {
         }
     }
 
-    fn env_free_vars(&self, env: &TyEnv) -> Vec<u32> {
+    fn env_free_vars(&self, bindings: &[Binding]) -> Vec<u32> {
         let mut out = Vec::new();
-        for b in &env.stack {
+        for b in bindings {
             let mut vs = Vec::new();
             self.free_vars(&b.scheme.ty, &mut vs);
             for v in vs {
@@ -284,23 +438,36 @@ impl Infer {
 
     /// Generalize `ty` over the variables not free in `env`.
     ///
-    /// A variable about to be quantified that an `==`/`!=` site's operand type holds is bound to `Nat`
-    /// first, so a comparison inside a function is monomorphic: `fn same(x, y) { x == y }` is
-    /// `(Nat, Nat) -> Bool`, since a quantified operand type would leave desugar no single lowering. A
-    /// variable still free in `env` is left alone, as a later use may yet fix it (`|y| x == y` called
-    /// with a `Bool` makes `x` a `Bool`).
-    fn generalize(&mut self, env: &TyEnv, ty: &Ty) -> Scheme {
-        let env_free = self.env_free_vars(env);
+    /// A variable in a comparison operand cannot be quantified: desugar needs one lowering.
+    /// At a provisional function boundary it stays open for callers in the run; at final
+    /// generalization it defaults to `Nat` unless an outer binding still holds it.
+    fn generalize(&mut self, bindings: &[Binding], ty: &Ty, eq_default: EqDefault) -> Scheme {
+        self.settle_projections();
+        let mut env_free = self.env_free_vars(bindings);
+        for signature in self.projections.iter().flat_map(|scope| &scope.shared_signatures) {
+            self.free_vars(signature, &mut env_free);
+        }
         let mut ty_free = Vec::new();
         self.free_vars(ty, &mut ty_free);
+        // Sibling uses must share these variables until the receiver's shape is known.
+        let mut projection_vars = Vec::new();
+        for site in self.projections.iter().flat_map(|scope| &scope.pending) {
+            self.free_vars(&site.recv, &mut projection_vars);
+            self.free_vars(&site.result, &mut projection_vars);
+        }
         let mut site_vars = Vec::new();
         for site in &self.eq_pending {
             self.free_vars(&site.ty, &mut site_vars);
         }
         let mut vars = Vec::new();
-        for v in ty_free.into_iter().filter(|v| !env_free.contains(v)) {
-            if site_vars.contains(&v) {
-                self.bind(v, Ty::Nat);
+        // A parameter of a `fn` still being checked is not quantified though no binding in `env` holds it:
+        // `|x: T| x` inside `fn f<T>` is `(T) -> T` for that `T` alone. A rigid one is never bound to `Nat`.
+        ty_free.retain(|v| !env_free.contains(v) && !self.live_rigid.contains(v) && !projection_vars.contains(v));
+        for v in ty_free {
+            if site_vars.contains(&v) && !self.is_rigid(v) {
+                if matches!(eq_default, EqDefault::Nat) {
+                    self.bind(v, Ty::Nat);
+                }
             } else {
                 vars.push(v);
             }
@@ -330,6 +497,7 @@ impl Infer {
         for site in &pending {
             let mut vs = Vec::new();
             self.free_vars(&site.ty, &mut vs);
+            vs.retain(|v| !self.is_rigid(*v));
             for v in vs {
                 self.bind(v, Ty::Nat);
             }
@@ -344,7 +512,7 @@ impl Infer {
     /// `fn g(x) { let b = x == x; x(1) } 0` compares functions.
     fn settle_eq_site(&mut self, site: &EqSite) {
         let ty = self.resolve(&site.ty);
-        if site.check && !comparable(&ty) {
+        if site.check && !comparable(&ty, &self.rigid) {
             let op = if site.op == BinOp::Ne { "!=" } else { "==" };
             self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", self.type_text(&ty)));
         }
@@ -353,8 +521,29 @@ impl Infer {
 
     /// Instantiate a scheme with fresh variables for each quantified variable.
     fn instantiate(&mut self, scheme: &Scheme) -> Ty {
-        let mapping: HashMap<u32, Ty> = scheme.vars.iter().map(|&v| (v, self.fresh())).collect();
-        subst_vars(&scheme.ty, &mapping)
+        let mapping: HashMap<u32, Ty> = scheme
+            .vars
+            .iter()
+            .map(|&v| {
+                let fresh = self.fresh_id();
+                if let Some(instances) = self.ordinary_instances.get_mut(&v) {
+                    instances.vars.push(fresh);
+                }
+                // A local alias can re-generalize the instance of a provisional scheme.
+                for scope in &mut self.projections {
+                    if let Some(origins) = scope.ordinary_origins.get(&v).cloned() {
+                        scope.ordinary_origins.insert(fresh, origins);
+                    }
+                }
+                (v, Ty::Var(fresh))
+            })
+            .collect();
+        if mapping.is_empty() {
+            return scheme.ty.clone();
+        }
+        // A sibling's inferred parameter or result may resolve to a declared variable since the
+        // signature entered the environment. Instantiate that variable in both positions.
+        subst_vars(&self.resolve(&scheme.ty), &mapping)
     }
 
     // --- Inference ---
@@ -405,14 +594,9 @@ impl Infer {
         ty
     }
 
-    /// Typecheck a maximal run of consecutive `Stmt::Fn` as a single mutually-recursive group: every
-    /// name in the run is bound monomorphically (its own `param_tys`/`ret`/`fun`) before any body is
-    /// checked, then each body is checked in turn against that shared, fully-bound environment. This
-    /// is what lets `fn a(n){ b(n) }` (or a genuine cycle) see a name defined later in the same run.
-    ///
-    /// Everything else is the per-`fn` discipline: `rec_mark`/`body_mark`,
-    /// `unify(&ret, &body_ty, *span)`, and re-binding each name with a generalized scheme once all
-    /// bodies are checked. `fns` is non-empty and every element is `Stmt::Fn` (the caller's run).
+    /// Every name in a run is visible to every body. References inside a recursive component share
+    /// monotypes. Generic components and the helpers they depend on can be generalized as soon as
+    /// the component is checked. Unrelated functions still share inference in source order.
     ///
     /// Two members of one run may NOT share a name — that is an error, reported here. Pre-binding the
     /// whole run makes `fn a … fn a …` genuinely ambiguous rather than just shadowing: last-wins
@@ -424,12 +608,12 @@ impl Infer {
     /// unaffected: those are ordinary shadowing, not a duplicate, and stay legal.
     fn infer_fn_run(&mut self, env: &mut TyEnv, fns: &[Stmt]) {
         let rec_mark = env.mark();
-        // Pass 1: create every function's type and bind its name monomorphically, all before any
-        // body is checked (monomorphic mutual recursion).
-        let mut sigs: Vec<(Vec<Ty>, Ty, Ty)> = Vec::with_capacity(fns.len());
+        let live_mark = self.live_rigid.len();
+        // A written type builds its signature before any body is checked, including in a cycle.
+        let mut sigs: Vec<Sig> = Vec::with_capacity(fns.len());
         let mut defined: HashSet<&str> = HashSet::with_capacity(fns.len());
         for stmt in fns {
-            let Stmt::Fn { name, params, span, .. } = stmt else {
+            let Stmt::Fn { name, params, span, type_params, ret, .. } = stmt else {
                 continue;
             };
             if !defined.insert(name.as_str()) {
@@ -440,46 +624,305 @@ impl Infer {
                     format!("the name `{name}` is defined multiple times in the same group of functions"),
                 );
             }
-            let param_tys: Vec<Ty> = params.iter().map(|_| self.fresh()).collect();
-            let ret = self.fresh();
+            let declared = self.declare_type_params(type_params);
+            let types_mark = env.types.len();
+            env.types.extend(declared.iter().map(|(_, name, v)| (name.clone(), Ty::Var(*v))));
+            let param_tys: Vec<Ty> = params.iter().map(|p| self.annotated(&env.types, p.ty.as_ref())).collect();
+            let ret = self.annotated(&env.types, ret.as_ref());
+            env.types.truncate(types_mark);
             let fun = Ty::Fun(param_tys.clone(), Box::new(ret.clone()));
             env.insert(name.clone(), Scheme::mono(fun.clone()), false);
-            sigs.push((param_tys, ret, fun));
+            sigs.push(Sig { param_tys, ret, fun, declared });
         }
-        // Pass 2: check each body in turn. Parameters are assignable locals within the function
-        // body (e.g. `count_down` reassigns its own `n`), even though they aren't declared with
-        // `let mut`.
-        for (stmt, (param_tys, ret, _)) in fns.iter().zip(&sigs) {
-            let Stmt::Fn { params, body, span, .. } = stmt else {
-                continue;
-            };
-            let body_mark = env.mark();
-            for (p, pt) in params.iter().zip(param_tys) {
-                env.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
+        // Keep source order for runs without generic parameters and for duplicate-name recovery.
+        if defined.len() == fns.len() && sigs.iter().any(|sig| !sig.declared.is_empty()) {
+            self.infer_generic_dependencies(env, fns, &sigs, rec_mark);
+        } else {
+            for (stmt, sig) in fns.iter().zip(&sigs) {
+                self.infer_fn_body(env, stmt, sig);
             }
-            let body_ty = self.infer_block(env, body);
-            self.unify(ret, &body_ty, *span);
-            env.truncate(body_mark);
         }
-        // Re-bind every name in the run with a generalized scheme for the rest of the block, once
-        // all of the run's monomorphic bindings (and the last body's params) are out of the way.
         env.truncate(rec_mark);
-        for (stmt, (_, _, fun)) in fns.iter().zip(&sigs) {
+        self.live_rigid.truncate(live_mark);
+        self.finish_fn_run(env, fns, &sigs);
+    }
+
+    fn infer_generic_dependencies(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig], mark: usize) {
+        let edges = crate::desugar::fn_run_dependencies(fns);
+        let mut needed = vec![false; sigs.len()];
+        let mut pending: Vec<_> =
+            sigs.iter().enumerate().filter(|(_, sig)| !sig.declared.is_empty()).map(|(i, _)| i).collect();
+        while let Some(i) = pending.pop() {
+            if !std::mem::replace(&mut needed[i], true) {
+                pending.extend(&edges[i]);
+            }
+        }
+        self.projections.push(ProjectionScope::default());
+        for group in crate::desugar::strongly_connected(&edges) {
+            if needed[group[0]] {
+                self.infer_fn_group(env, fns, sigs, mark, &group);
+            }
+        }
+        // A forward ordinary call can determine its callee's type before an operation in the
+        // callee needs it, as in `proj((1, true))` before a body containing `p.0`.
+        for (i, (stmt, sig)) in fns.iter().zip(sigs).enumerate() {
+            if !needed[i] {
+                if let Some(scope) = self.projections.last_mut() {
+                    scope.body = Some(i);
+                }
+                self.infer_fn_body(env, stmt, sig);
+                self.settle_projections();
+            }
+        }
+        if let Some(scope) = self.projections.pop() {
+            for site in scope.pending {
+                if let Ty::Var(recv) = self.resolve(&site.recv) {
+                    self.projection_sources.extend(scope.ordinary_origins.get(&recv).into_iter().flatten());
+                    self.note_active_projection_sources(recv);
+                }
+                self.unknown_projection(site.index, site.span);
+            }
+        }
+    }
+
+    fn infer_fn_group(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig], mark: usize, group: &[usize]) {
+        let declared = group.iter().flat_map(|&i| sigs[i].declared.iter().map(move |&(_, _, v)| (i, v)));
+        if group.len() > 1
+            && let Some((_, component)) = declared.clone().next()
+        {
+            for (i, v) in declared.clone() {
+                self.recursive_params.insert(v, RecursiveParam { component, owners: HashSet::from([i]) });
+            }
+        }
+        for &i in group {
+            let body_mark = env.mark();
+            if let Some(scope) = self.projections.last_mut() {
+                scope.body = Some(i);
+                scope.early_env_mark = Some(body_mark);
+            }
+            self.infer_fn_body(env, &fns[i], &sigs[i]);
+            self.settle_projections();
+        }
+        if let Some(scope) = self.projections.last_mut() {
+            scope.body = None;
+            scope.early_env_mark = None;
+        }
+        let ordinary_origin = match &fns[group[0]] {
+            Stmt::Fn { span, .. } if declared.clone().next().is_none() => Some(*span),
+            _ => None,
+        };
+        if ordinary_origin.is_some_and(|origin| self.shared_functions.contains(&origin)) {
+            if let Some(scope) = self.projections.last_mut() {
+                scope.shared_signatures.extend(group.iter().map(|&i| sigs[i].fun.clone()));
+            }
+            return;
+        }
+        // Publish a scheme only after all bodies in the component share their constraints.
+        // A helper used by two generic callers must not retain either caller's rigid parameter.
+        // Keep captured outer types monomorphic and quantify this group's own rigid parameters.
+        let mut quantified = HashSet::new();
+        for (_, v) in declared {
+            self.recursive_params.remove(&v);
+            if let Ty::Var(w) = self.resolve(&Ty::Var(v)) {
+                quantified.insert(w);
+            }
+        }
+        for &i in group {
+            let mut scheme = self.generalize(&env.stack[..mark], &sigs[i].fun, EqDefault::Defer);
+            let mut own = Vec::new();
+            self.free_vars(&scheme.ty, &mut own);
+            own.retain(|v| quantified.contains(v));
+            scheme.vars.extend(own);
+            if let Some(origin) = ordinary_origin
+                && let Some(scope) = self.projections.last_mut()
+            {
+                for &v in &scheme.vars {
+                    scope.ordinary_origins.entry(v).or_default().insert(origin);
+                    self.ordinary_instances.entry(v).or_insert(OrdinaryInstances { group: origin, vars: Vec::new() });
+                }
+            }
+            env.stack[mark + i].scheme = scheme;
+        }
+    }
+
+    fn infer_fn_body(&mut self, env: &mut TyEnv, stmt: &Stmt, sig: &Sig) {
+        let Stmt::Fn { params, body, span, ret, .. } = stmt else {
+            return;
+        };
+        let body_mark = env.mark();
+        let types_mark = env.types.len();
+        env.types.extend(sig.declared.iter().map(|(_, name, v)| (name.clone(), Ty::Var(*v))));
+        // Parameters are assignable within their own function, even without `let mut`.
+        for (p, pt) in params.iter().zip(&sig.param_tys) {
+            env.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
+        }
+        let body_ty = self.infer_block(env, body);
+        let at = match ret {
+            Some(_) => body.tail.as_deref().map_or(body.span, Expr::span),
+            None => *span,
+        };
+        self.unify(&sig.ret, &body_ty, at);
+        env.truncate(body_mark);
+        env.types.truncate(types_mark);
+    }
+
+    fn finish_fn_run(&mut self, env: &mut TyEnv, fns: &[Stmt], sigs: &[Sig]) {
+        let outer_free =
+            if sigs.iter().any(|sig| !sig.declared.is_empty()) { self.env_free_vars(&env.stack) } else { vec![] };
+        let mut escaped = HashSet::new();
+        for (stmt, sig) in fns.iter().zip(sigs) {
             let Stmt::Fn { name, .. } = stmt else {
                 continue;
             };
-            let scheme = self.generalize(env, fun);
+            for (span, tp, v) in &sig.declared {
+                if let Ty::Var(w) = self.resolve(&Ty::Var(*v))
+                    && outer_free.contains(&w)
+                {
+                    self.error(
+                        *span,
+                        format!("type parameter `{tp}` of `{name}` is tied to a binding outside `{name}`"),
+                    );
+                    escaped.insert(w);
+                }
+            }
+        }
+        // Keep a private copy of the escaped parameters in the inferred signatures and pending
+        // comparisons. The original variables still reach outer bindings, which need to recover
+        // as flexible types without losing any aliases between those bindings.
+        let mut recovered = HashMap::new();
+        for v in escaped {
+            let copy = self.fresh_id();
+            self.rigid.insert(copy, self.rigid[&v].clone());
+            recovered.insert(v, Ty::Var(copy));
+        }
+        for (stmt, sig) in fns.iter().zip(sigs) {
+            let Stmt::Fn { name, .. } = stmt else {
+                continue;
+            };
+            let mut scheme = self.generalize(&env.stack, &sig.fun, EqDefault::Nat);
+            // Quantify escaped parameters for recovery so callers do not repeat the error.
+            if !recovered.is_empty() {
+                let mut free = Vec::new();
+                self.free_vars(&scheme.ty, &mut free);
+                scheme.vars.extend(free.into_iter().filter_map(|v| match recovered.get(&v) {
+                    Some(Ty::Var(copy)) => Some(*copy),
+                    _ => None,
+                }));
+                scheme.ty = subst_vars(&scheme.ty, &recovered);
+            }
             env.insert(name.clone(), scheme, false);
+        }
+        if !recovered.is_empty() {
+            let mut pending = std::mem::take(&mut self.eq_pending);
+            for site in &mut pending {
+                site.ty = subst_vars(&self.resolve(&site.ty), &recovered);
+            }
+            self.eq_pending = pending;
+            for v in recovered.into_keys() {
+                let recovery = self.fresh();
+                self.bind(v, recovery);
+            }
+        }
+    }
+
+    /// A `fn`'s `<T, U>`: a fresh rigid variable per name, live until its run is generalized, with
+    /// each name's span. A name declared twice, or one a built-in type has, is reported and skipped,
+    /// so the first `T`, or the built-in, is what the name means.
+    fn declare_type_params(&mut self, type_params: &[TypeParam]) -> Vec<(Span, String, u32)> {
+        let mut declared: Vec<(Span, String, u32)> = Vec::with_capacity(type_params.len());
+        for tp in type_params {
+            if BUILTIN_TYPES.iter().any(|(n, _)| *n == tp.name) {
+                let msg = format!("`{}` is a built-in type and cannot name a type parameter", tp.name);
+                self.error(tp.span, msg);
+                continue;
+            }
+            if declared.iter().any(|(_, n, _)| *n == tp.name) {
+                self.error(tp.span, format!("type parameter `{}` is declared twice", tp.name));
+                continue;
+            }
+            let v = self.fresh_id();
+            self.rigid.insert(v, tp.name.clone());
+            self.live_rigid.push(v);
+            declared.push((tp.span, tp.name.clone(), v));
+        }
+        declared
+    }
+
+    /// The type a written annotation stands for, or a fresh variable where none is written.
+    fn annotated(&mut self, scope: &[(String, Ty)], ty: Option<&TypeExpr>) -> Ty {
+        match ty {
+            Some(ty) => self.resolve_type(scope, ty),
+            None => self.fresh(),
+        }
+    }
+
+    /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
+    /// a built-in from `prelude::BUILTIN_TYPES`; `_` is a fresh flexible variable. A part that names no
+    /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
+    /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
+    /// `MAX_PARSE_DEPTH`, which every written type passed through.
+    fn resolve_type(&mut self, scope: &[(String, Ty)], ty: &TypeExpr) -> Ty {
+        match &ty.kind {
+            TypeExprKind::Infer => self.fresh(),
+            TypeExprKind::Tuple(parts) => Ty::Tuple(parts.iter().map(|p| self.resolve_type(scope, p)).collect()),
+            TypeExprKind::Fun { params, ret } => {
+                let params = params.iter().map(|p| self.resolve_type(scope, p)).collect();
+                Ty::Fun(params, Box::new(self.resolve_type(scope, ret)))
+            }
+            TypeExprKind::Named { name, name_span, args } => {
+                let arg_tys: Vec<Ty> = args.iter().map(|a| self.resolve_type(scope, a)).collect();
+                if let Some((_, param)) = scope.iter().rev().find(|(n, _)| n == name) {
+                    if args.is_empty() {
+                        return param.clone();
+                    }
+                    self.error(*name_span, format!("type parameter `{name}` takes no type arguments"));
+                    return self.fresh();
+                }
+                let Some(&(_, arity)) = BUILTIN_TYPES.iter().find(|(n, _)| n == name) else {
+                    self.error(*name_span, format!("unknown type `{name}`"));
+                    return self.fresh();
+                };
+                let found = arg_tys.len();
+                if let Some(built) = builtin_type(name, arg_tys) {
+                    return built;
+                }
+                let msg = if arity == 0 {
+                    format!("`{name}` takes no type arguments")
+                } else {
+                    let s = if arity == 1 { "" } else { "s" };
+                    format!("`{name}` takes {arity} type argument{s}, found {found}")
+                };
+                self.error(*name_span, msg);
+                self.fresh()
+            }
         }
     }
 
     fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, mutable, value, .. } => {
+            Stmt::Let { name, mutable, value, ty, .. } => {
                 let vt = self.infer_expr(env, value);
                 // A `let` binding a tail-less block (`Unit`) is using a statement as a value.
                 self.require_value(&vt, value.span());
-                let scheme = if *mutable { Scheme::mono(self.resolve(&vt)) } else { self.generalize(env, &vt) };
+                // The value is inferred unaided and then meets its annotation, so a mismatch reads
+                // "expected <the annotation>, found <the value's type>" at the value.
+                // A statement used as a value is reported once, above, and the annotation then stands
+                // for the value.
+                let vt = match ty {
+                    Some(ty) => {
+                        let declared = self.resolve_type(&env.types, ty);
+                        if self.resolve(&vt) != Ty::Unit {
+                            self.unify(&declared, &vt, value.span());
+                        }
+                        declared
+                    }
+                    None => vt,
+                };
+                let scheme = if *mutable {
+                    Scheme::mono(self.resolve(&vt))
+                } else {
+                    self.generalize(&env.stack, &vt, EqDefault::Nat)
+                };
                 env.insert(name.clone(), scheme, *mutable);
             }
             // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
@@ -497,7 +940,7 @@ impl Infer {
                     }
                 }
                 for (p, part) in names.iter().zip(&parts) {
-                    let scheme = self.generalize(env, part);
+                    let scheme = self.generalize(&env.stack, part, EqDefault::Nat);
                     env.insert(p.name.clone(), scheme, false);
                 }
             }
@@ -605,36 +1048,27 @@ impl Infer {
                 {
                     return self.fresh();
                 }
-                // NO ROW TYPES: the receiver's type as the substitution stands HERE decides, so a
-                // projection whose tuple is only learned later (`|p| p.0`) is refused.
-                match self.resolve(&rt) {
-                    Ty::Tuple(ps) => {
-                        if let Some(part) = usize::try_from(*index).ok().and_then(|k| ps.get(k)) {
-                            part.clone()
-                        } else {
-                            let ty = Ty::Tuple(ps);
-                            self.error(
-                                *span,
-                                format!("`.{index}` is out of range: `{}` has no part {index}", self.type_text(&ty)),
-                            );
-                            self.fresh()
+                self.settle_projections();
+                let rt = self.resolve(&rt);
+                if let Ty::Var(v) = rt
+                    && !self.is_rigid(v)
+                {
+                    if self.can_defer_projection(env, v) {
+                        let result = self.fresh();
+                        if let Some(scope) = self.projections.last_mut() {
+                            scope.pending.push(ProjectionSite {
+                                recv: rt,
+                                result: result.clone(),
+                                index: *index,
+                                span: *span,
+                                body: scope.body,
+                            });
+                            return result;
                         }
                     }
-                    Ty::Var(_) => {
-                        self.error(
-                            *span,
-                            format!(
-                                "`.{index}` needs a tuple, but this value's type is not known yet here; \
-                                 `let (a, b) = ...` destructures one without needing it"
-                            ),
-                        );
-                        self.fresh()
-                    }
-                    other => {
-                        self.error(*span, format!("`.{index}` needs a tuple, found `{}`", self.type_text(&other)));
-                        self.fresh()
-                    }
+                    self.note_active_projection_sources(v);
                 }
+                self.project_type(rt, *index, *span).unwrap_or_else(|| self.fresh())
             }
             Expr::Binary { op, lhs, rhs, span } => {
                 let lt = self.infer_expr(env, lhs);
@@ -671,7 +1105,9 @@ impl Infer {
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
             Expr::Lambda { params, body, .. } => {
-                let param_tys: Vec<Ty> = params.iter().map(|_| self.fresh()).collect();
+                // Each parameter's type is set before the body is checked, so `|p: (Nat, Nat)| p.0`
+                // knows `p` is a tuple when it projects.
+                let param_tys: Vec<Ty> = params.iter().map(|p| self.annotated(&env.types, p.ty.as_ref())).collect();
                 let mut env2 = clone_env(env);
                 for (p, pt) in params.iter().zip(&param_tys) {
                     env2.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
@@ -714,10 +1150,115 @@ impl Infer {
         }
     }
 
-    /// Unify but phrase the failure as "expected `expected`" (used for operator operands).
+    /// Only variables visible to another body can receive a delayed shape. The environment on
+    /// entry includes monomorphic parameters, siblings and captures; local lets and fresh
+    /// polymorphic instances cannot supply cross-body constraints by themselves.
+    fn can_defer_projection(&self, env: &TyEnv, recv: u32) -> bool {
+        let Some(scope) = self.projections.last() else { return false };
+        if let Some(mark) = scope.early_env_mark
+            && self.env_free_vars(&env.stack[..mark]).contains(&recv)
+        {
+            return true;
+        }
+        let mut results = Vec::new();
+        for site in &scope.pending {
+            self.free_vars(&site.result, &mut results);
+        }
+        results.contains(&recv)
+    }
+
+    fn note_active_projection_sources(&mut self, recv: u32) {
+        for scope in &self.projections {
+            self.projection_sources.extend(scope.ordinary_origins.get(&recv).into_iter().flatten());
+        }
+    }
+
+    fn shared_projection_sources(&self) -> HashSet<Span> {
+        // A forwarding function can carry provenance without supplying any shape, or already
+        // have distinct instances. In either case it should keep generalizing on replay.
+        let mut shared: HashSet<_> = self.projection_sources.intersection(&self.tuple_sources).copied().collect();
+        let mut trials = HashMap::new();
+        for (&prototype, instances) in &self.ordinary_instances {
+            if !shared.contains(&instances.group) {
+                continue;
+            }
+            let trial = trials.entry(instances.group).or_insert_with(|| {
+                let mut trial = Self::new(self.language, HashSet::new());
+                trial.rigid.clone_from(&self.rigid);
+                trial
+            });
+            for &instance in &instances.vars {
+                trial.unify(&Ty::Var(prototype), &self.resolve(&Ty::Var(instance)), instances.group);
+                if !trial.diags.is_empty() {
+                    shared.remove(&instances.group);
+                    break;
+                }
+            }
+        }
+        shared
+    }
+
+    fn settle_projections(&mut self) {
+        // One projection can reveal the tuple type needed by another one.
+        loop {
+            let mut ready = Vec::new();
+            for i in 0..self.projections.len() {
+                let pending = std::mem::take(&mut self.projections[i].pending);
+                for site in pending {
+                    let recv = self.resolve(&site.recv);
+                    if matches!(recv, Ty::Var(v) if !self.is_rigid(v)) {
+                        self.projections[i].pending.push(site);
+                    } else {
+                        let same_body = site.body.is_some() && site.body == self.projections[i].body;
+                        ready.push((recv, site, same_body));
+                    }
+                }
+            }
+            if ready.is_empty() {
+                break;
+            }
+            for (recv, site, same_body) in ready {
+                // Within one body the receiver still has to be known at the projection site.
+                if same_body {
+                    self.unknown_projection(site.index, site.span);
+                } else if let Some(part) = self.project_type(recv, site.index, site.span) {
+                    self.unify(&site.result, &part, site.span);
+                }
+            }
+        }
+    }
+
+    fn project_type(&mut self, recv: Ty, index: u64, span: Span) -> Option<Ty> {
+        match recv {
+            Ty::Tuple(ps) => {
+                if let Some(part) = usize::try_from(index).ok().and_then(|k| ps.get(k)) {
+                    return Some(part.clone());
+                }
+                let ty = Ty::Tuple(ps);
+                self.error(span, format!("`.{index}` is out of range: `{}` has no part {index}", self.type_text(&ty)));
+            }
+            Ty::Var(v) if !self.is_rigid(v) => self.unknown_projection(index, span),
+            other => self.error(span, format!("`.{index}` needs a tuple, found `{}`", self.type_text(&other))),
+        }
+        None
+    }
+
+    fn unknown_projection(&mut self, index: u64, span: Span) {
+        self.error(
+            span,
+            format!(
+                "`.{index}` needs a tuple, but this value's type is not known yet here; \
+                 a type annotation where it is bound gives it one, as in `|p: (Nat, Nat)| p.{index}`, \
+                 and `let (a, b) = ...` destructures one without needing it"
+            ),
+        );
+    }
+
+    /// Unify but phrase the failure as "expected `expected`" (used for operator operands). A rigid
+    /// variable is a concrete type here, so `x + 1` with `x: T` expects `Nat` and finds `T`.
     fn expect(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let a = self.resolve(actual);
-        if matches!(a, Ty::Var(_)) {
+        if matches!(a, Ty::Var(v) if !self.is_rigid(v)) {
             self.unify(&a, expected, span);
         } else if a != *expected {
             let message = format!("expected `{}`, found `{}`", self.type_text(expected), self.type_text(&a));
@@ -749,11 +1290,14 @@ impl BinOp {
 /// to answer here.
 ///
 /// A worklist, not recursion: nothing bounds how deep an inferred type nests.
-fn comparable(ty: &Ty) -> bool {
+///
+/// A declared type parameter, a variable in `rigid`, is not comparable: `T` may be a function type.
+fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
     let mut work = vec![ty];
     while let Some(ty) = work.pop() {
         match ty {
-            // `settle_eq_sites` binds every variable left in a site, so `Var` is never met here.
+            Ty::Var(v) if rigid.contains_key(v) => return false,
+            // `settle_eq_sites` binds every flexible variable left in a site, so one is never met here.
             Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
             Ty::List(elem) => work.push(elem),
             Ty::Tuple(parts) => work.extend(parts),
@@ -770,6 +1314,7 @@ fn clone_env(env: &TyEnv) -> TyEnv {
             .iter()
             .map(|b| Binding { name: b.name.clone(), scheme: b.scheme.clone(), mutable: b.mutable })
             .collect(),
+        types: env.types.clone(),
     }
 }
 
@@ -1209,5 +1754,401 @@ mod tests {
         // At `let g`, the operand type is `x`'s, which `env` still holds; `g(true)` makes it `Bool`.
         let src = "fn f(x) { let g = |y| x == y; g(true) } f(false)";
         assert_eq!(crate::run(src).unwrap(), crate::value::Value::Bool(false));
+    }
+
+    #[test]
+    fn annotations_agree_with_what_they_annotate() {
+        assert_ok("let x: Nat = 1; x");
+        assert_ok("let mut xs: List<Bool> = []; xs = [true]; xs");
+        assert_ok("let f: fn(Nat, Nat) -> Bool = |a: Nat, b| a == b; f(1, 2)");
+        assert_ok("let p: (Nat, (Bool, _)) = (1, (true, 'c')); p.1.1");
+        assert_ok("fn id<T>(x: T) -> T { x } (id(1), id(true))");
+        assert_eq!(shown("fn pair<A, B>(a: A, b: B) -> (A, B) { (a, b) } pair(1, true)"), Ok("(Nat, Bool)".into()));
+    }
+
+    #[test]
+    fn a_wrong_annotation_is_an_error_at_the_value() {
+        assert_eq!(only_error("let x: Bool = 1; x"), ("type mismatch: expected `Bool`, found `Nat`".into(), "1"));
+    }
+
+    /// The written result type is unified at the body's tail, so a mismatch points there.
+    #[test]
+    fn a_body_that_disagrees_with_its_result_type_is_an_error_at_its_tail() {
+        let src = "fn f(x) -> Bool { x + 1 } f(1)";
+        assert_eq!(only_error(src), ("type mismatch: expected `Bool`, found `Nat`".into(), "x + 1"));
+    }
+
+    /// A declared parameter is rigid: the body may not pick a type for it, and it prints by its name.
+    #[test]
+    fn a_type_parameter_cannot_become_a_concrete_type() {
+        let src = "fn f<T>(x: T) -> Nat { x } f(1)";
+        assert_eq!(only_error(src), ("type mismatch: expected `Nat`, found `T`".into(), "x"));
+        let src = "fn f<T>(x: T) -> Nat { x + 1 } f(1)";
+        assert_eq!(only_error(src), ("expected `Nat`, found `T`".into(), "x"));
+        let src = "fn f<T, U>(x: T, y: U) -> T { y } f(1, 2)";
+        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `U`".into(), "y"));
+    }
+
+    /// Inside its `fn`, a closure over `T` stays at `T`: the `let` does not generalise it.
+    #[test]
+    fn a_closure_over_a_type_parameter_is_not_generalised_inside_its_fn() {
+        let src = "fn f<T>() -> Nat { let g = |y: T| 1; g(2) } f()";
+        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `Nat`".into(), "g(2)"));
+    }
+
+    /// Equality needs a type it can compare, and a declared parameter is not one: it is not defaulted
+    /// to `Nat` the way an inferred operand is.
+    #[test]
+    fn values_of_a_type_parameter_cannot_be_compared() {
+        let src = "fn eq<T>(x: T, y: T) -> Bool { x == y } eq(1, 2)";
+        assert_eq!(only_error(src), ("cannot compare values of type `T` with `==`".into(), "x == y"));
+    }
+
+    /// The escape is reported once, at the parameter, and does not cascade to the uses of `inner`.
+    #[test]
+    fn a_type_parameter_tied_to_an_outer_binding_is_an_error_at_the_parameter() {
+        let src = "fn outer(y) { fn inner<T>(x: T) -> T { y } inner(1) } outer(2)";
+        let (message, at) = only_error(src);
+        assert_eq!(message, "type parameter `T` of `inner` is tied to a binding outside `inner`");
+        assert_eq!(at, "T");
+        assert_eq!(&src[src.find("<T>").unwrap() + 1..][..1], at);
+    }
+
+    /// Recursion uses the `fn` at its declared parameters, not a fresh instance of them.
+    #[test]
+    fn a_generic_fn_calls_itself_at_its_own_parameters() {
+        let src = "fn f<T>(x: T) -> T { f(1) } f(true)";
+        assert_eq!(only_error(src), ("type mismatch: expected `T`, found `Nat`".into(), "f(1)"));
+        assert_ok("fn f<T>(x: T, n: Nat) -> T { if n == 0 { x } else { f(x, n - 1) } } f(true, 3)");
+    }
+
+    /// A nested `fn` may declare its own `T`, which hides the outer one in its own signature and body.
+    #[test]
+    fn a_nested_type_parameter_hides_the_outer_one() {
+        assert_ok("fn outer<T>(x: T) -> T { fn inner<T>(y: T) -> T { y } inner(1); x } outer(true)");
+        let src = "fn outer<T>(x: T) -> Nat { fn inner(y: T) -> T { y } inner(x); 1 } outer(true)";
+        assert_ok(src);
+    }
+
+    #[test]
+    fn each_bad_type_name_is_an_error_at_the_name() {
+        for (src, message, at) in [
+            ("let x: Foo = 1; x", "unknown type `Foo`", "Foo"),
+            ("let x: Unit = 1; x", "unknown type `Unit`", "Unit"),
+            ("let x: List<Nat, Nat> = []; x", "`List` takes 1 type argument, found 2", "List"),
+            ("let x: List = []; x", "`List` takes 1 type argument, found 0", "List"),
+            ("let x: Nat<Bool> = 1; x", "`Nat` takes no type arguments", "Nat"),
+            ("fn f<T>(x: T<Nat>) -> Nat { 1 } 0", "type parameter `T` takes no type arguments", "T"),
+            ("fn f<T, T>(x: T) -> T { x } 0", "type parameter `T` is declared twice", "T"),
+            ("fn f<Nat>(x: Nat) -> Nat { x } 0", "`Nat` is a built-in type and cannot name a type parameter", "Nat"),
+            ("fn f(x: T) -> Nat { 1 } 0", "unknown type `T`", "T"),
+        ] {
+            assert_eq!(only_error(src), (message.into(), at), "{src}");
+        }
+        // The second `T` of `<T, T>` is the one reported.
+        let src = "fn f<T, T>(x: T) -> T { x } 0";
+        assert_eq!(diags(src)[0].span.start, 8);
+    }
+
+    /// An unknown name stands for a fresh type, so it adds no error of its own and the rest of the
+    /// annotation still checks.
+    #[test]
+    fn a_bad_type_name_adds_no_other_error() {
+        assert_eq!(only_error("let x: List<Foo> = [1]; x").0, "unknown type `Foo`");
+        let messages: Vec<String> = diags("let x: (Foo, Bool) = (1, 2); x").into_iter().map(|d| d.message).collect();
+        assert_eq!(messages, ["unknown type `Foo`", "type mismatch: expected `Bool`, found `Nat`"]);
+    }
+
+    /// A projection on a value of unknown type asks for an annotation, and one makes it typecheck.
+    #[test]
+    fn a_projection_on_an_unknown_type_asks_for_an_annotation() {
+        let (message, at) = only_error("|p| p.0");
+        assert!(message.contains("a type annotation where it is bound gives it one, as in `|p: (Nat, Nat)| p.0`"));
+        assert_eq!(at, "p.0");
+        assert_ok("|p: (Nat, Nat)| p.0");
+    }
+
+    /// A sibling outside the recursive component can instantiate a generic function like a later
+    /// statement can.
+    #[test]
+    fn a_sibling_calls_a_generic_fn_at_any_type() {
+        assert_ok("fn id<T>(x: T) -> T { x } fn main() -> Nat { id(1) } main()");
+        assert_ok("fn id<T>(x: T) -> T { x } fn both() -> (Nat, Bool) { (id(1), id(true)) } both()");
+        assert_ok("fn f<T>(x: T) -> T { x } fn g(z) { f(z) == f(z) } g(1)");
+    }
+
+    #[test]
+    fn even_and_odd_can_share_one_type_parameter() {
+        assert_ok(
+            "fn even<T>(n: Nat, x: T) -> T { if n == 0 { x } else { odd(n - 1, x) } } \
+             fn odd<T>(n: Nat, x: T) -> T { if n == 0 { x } else { even(n - 1, x) } } even(3, true)",
+        );
+    }
+
+    #[test]
+    fn sibling_calls_instantiate_a_generics_inferred_result_in_either_order() {
+        let id = "fn id<T>(x: T) { x }";
+        let both = "fn both() -> (Nat, Bool) { (id(1), id(true)) }";
+        assert_ok(&format!("{id} {both} both()"));
+        assert_ok(&format!("{both} {id} both()"));
+    }
+
+    #[test]
+    fn recursive_siblings_cannot_change_the_type_at_each_call() {
+        let f = "fn f<T>(x: T) -> Nat { g([x]) }";
+        let g = "fn g<U>(x: U) -> Nat { f(x) }";
+        for src in [format!("{f} {g} f(true)"), format!("{g} {f} f(true)")] {
+            let (message, at) = only_error(&src);
+            assert!(message.contains("type mismatch"), "{message}");
+            assert_eq!(at, "g([x])");
+        }
+    }
+
+    #[test]
+    fn indirect_recursive_calls_through_a_sibling_value_cannot_change_types() {
+        let src = "fn first<T>(x: T) -> Nat { let next = second; next([x]) } \
+                   fn second<U>(x: U) -> Nat { third(x) } \
+                   fn third<V>(x: V) -> Nat { first(x) } first(true)";
+        let (message, at) = only_error(src);
+        assert!(message.contains("type mismatch"), "{message}");
+        assert_eq!(at, "next([x])");
+    }
+
+    #[test]
+    fn recursion_cannot_identify_two_parameters_of_one_function() {
+        let src = "fn f<T, U>(x: T, y: U) -> Nat { g(x, x) } \
+                   fn g<V, W>(x: V, y: W) -> Nat { f(x, y) } f(1, true)";
+        assert_err(src, "type mismatch");
+    }
+
+    #[test]
+    fn type_preserving_recursive_siblings_infer_results_in_either_order() {
+        let f = "fn f<T>(n: Nat, x: T) { if n == 0 { x } else { g(n - 1, x) } }";
+        let g = "fn g<U>(n: Nat, x: U) { f(n, x) }";
+        let calls = "fn both() -> (Bool, Nat) { (f(3, true), g(3, 7)) } both()";
+        for src in [format!("{f} {g} {calls}"), format!("{g} {f} {calls}")] {
+            assert_ok(&src);
+        }
+    }
+
+    #[test]
+    fn recursive_siblings_can_preserve_parameters_in_different_positions() {
+        assert_ok(
+            "fn f<A, B>(n: Nat, a: A, b: B) -> A { if n == 0 { a } else { g(n - 1, b, a) } } \
+             fn g<C, D>(n: Nat, c: C, d: D) -> D { f(n, d, c) } \
+             (f(3, true, 7), g(3, true, 7))",
+        );
+    }
+
+    #[test]
+    fn shadowing_a_sibling_name_does_not_make_a_cycle() {
+        let f = "fn f<T>(x: T) -> T { let g = |y| y; g(x) }";
+        let g = "fn g<U>(x: U) -> (U, Nat) { (f(x), f(1)) }";
+        for src in [format!("{f} {g} g(true)"), format!("{g} {f} g(true)")] {
+            assert_ok(&src);
+        }
+    }
+
+    #[test]
+    fn an_unrelated_generic_does_not_reorder_inference() {
+        let run = "fn caller() { proj((1, true)) } fn proj(p) { p.0 }";
+        for src in [format!("{run} caller()"), format!("fn id<T>(x: T) {{ x }} {run} caller()")] {
+            let (prog, errors) = parse(&src);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_generic_caller_can_supply_a_projection_helpers_tuple() {
+        let caller = "fn f<T>() { proj((1, true)) }";
+        let proj = "fn proj(p) { p.0 }";
+        for src in [format!("{caller} {proj} f()"), format!("{proj} {caller} f()")] {
+            let (prog, errors) = parse(&src);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_sibling_can_supply_a_captured_projection_receivers_shape() {
+        let f = "fn f<T>() { xs = [(1, true)]; proj() }";
+        for run in [
+            format!("{f} fn proj() {{ xs.head().0 }}"),
+            format!("fn proj() {{ xs.head().0 }} {f}"),
+            format!("fn get() {{ xs.head() }} fn proj() {{ let read = get; read().0 }} {f}"),
+        ] {
+            let src = format!("let mut xs = []; {run} f()");
+            let (prog, errors) = parse(&src);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_siblings_result_can_supply_a_projection_receivers_shape() {
+        let src = "fn f<T>() { let pair: (Nat, Bool) = make(); proj() } \
+                   fn proj() { let read = make; read().0 } fn make() { [].head() } f()";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+    }
+
+    #[test]
+    fn projection_shape_sources_survive_sibling_and_local_wrappers() {
+        let f = "fn f<T>() { let items: List<(Nat, Bool)> = make(); \
+                 let _ = (id(1), id(true), id((2, false))); proj() }";
+        let proj = "fn proj() { let read = || relay(); id(read()).head().0 }";
+        let helpers = "fn make() { [].head() } fn relay() { make() } fn id(x) { x }";
+        for src in [format!("{f} {proj} {helpers} f()"), format!("{helpers} {proj} {f} f()")] {
+            let (prog, errors) = parse(&src);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat), "{src}");
+        }
+    }
+
+    #[test]
+    fn one_projected_result_can_supply_another_siblings_tuple() {
+        let src = "fn root<T>() { let _: ((Nat, Bool), Bool) = outer(); \
+                   let projected = cut_outer(); let _ = if true { inner() } else { projected }; \
+                   cut_inner() } fn cut_outer() { outer().0 } fn cut_inner() { inner().0 } \
+                   fn outer() { [].head() } fn inner() { [].head() } root()";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Nat));
+    }
+
+    #[test]
+    fn independent_result_instantiations_do_not_share_projection_shapes() {
+        let src = "fn f<T>() { let pair: (Nat, Bool) = make(); proj() } \
+                   fn proj() { let read = make; read().0 } fn make<U>() -> U { [].head() } f()";
+        assert_eq!(only_error(src).1, "read().0");
+        let src = "fn f<T>() { let make = || [].head(); let pair: (Nat, Bool) = make(); make().0 } f()";
+        assert_eq!(only_error(src).1, "make().0");
+    }
+
+    #[test]
+    fn a_projection_retry_cannot_discard_constraints_or_relax_its_own_body() {
+        let src = "fn f<T>() { let pair: (Nat, Bool) = make(); proj() } \
+                   fn proj() { make().0 } fn make() { [].head() } \
+                   fn g<U>() -> Bool { make() } (f(), g())";
+        assert_eq!(only_error(src).1, "make().0");
+        let src = "fn f<T>() { let first = make().0; let pair: (Nat, Bool) = make(); first } \
+                   fn make() { [].head() } f()";
+        assert_eq!(only_error(src).1, "make().0");
+        assert_ok(
+            "fn f<T>() { let n: Nat = make(); let b: Bool = make(); (n, b) } \
+             fn make() { [].head() } f()",
+        );
+    }
+
+    #[test]
+    fn several_callers_can_supply_a_transitive_projection_helpers_tuple() {
+        let first = "fn f<T>() { relay((1, true)) }";
+        let second = "fn g<U>() { relay((2, false)) }";
+        let relay = "fn relay(p) { proj(p) }";
+        let proj = "fn proj(p) { p.0 }";
+        for run in [
+            format!("{first} {second} {relay} {proj}"),
+            format!("{proj} {relay} {second} {first}"),
+            format!("{relay} {first} {proj} {second}"),
+        ] {
+            let src = format!("{run} (f(), g())");
+            let (prog, errors) = parse(&src);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Nat, Ty::Nat])), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_sibling_supplies_both_shapes_for_a_nested_projection() {
+        let src = "fn f<T>(x: T) { proj(((x, true), 1)) } \
+                   fn proj(p) { p.0.0 } \
+                   fn both() { (f(1), f(false)) } both()";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(result_type(&prog.unwrap()), Ok(Ty::Tuple(vec![Ty::Nat, Ty::Bool])));
+    }
+
+    #[test]
+    fn a_deferred_projection_checks_its_shape_and_preserves_its_result_constraint() {
+        let proj = "fn proj(p) { let part = p.1; !part }";
+        assert_err(&format!("fn f<T>() {{ proj((1, 2)) }} {proj} f()"), "type mismatch");
+        assert_err(&format!("fn f<T>() {{ proj(true) }} {proj} f()"), "needs a tuple, found `Bool`");
+        assert_err("fn f<T>() { proj((1, true)) } fn proj(p) { p.2 } f()", "is out of range");
+    }
+
+    #[test]
+    fn a_projection_in_a_generic_run_still_needs_a_tuple_shape() {
+        let src = "fn f<T>(p) { p.0 } f((1, true))";
+        assert_eq!(only_error(src).1, "p.0");
+        let src = "fn f<T>(p) { let part = p.0; p = (1, true); part } f((1, true))";
+        assert_eq!(only_error(src).1, "p.0");
+    }
+
+    #[test]
+    fn generic_siblings_use_independent_instances_of_an_acyclic_helper() {
+        let f = "fn f<T>(x: T) -> Nat { keep(x) }";
+        let keep = "fn keep(y) { 0 }";
+        let g = "fn g<U>(x: U) -> Nat { keep(x) }";
+        assert_ok(&format!("{f} {keep} {g} (f(1), g(true))"));
+        assert_ok(&format!("{g} {f} {keep} (f(1), g(true))"));
+        assert_ok(
+            "fn f<T>(x: T) -> T { proj((x, true)) } fn proj(p: (_, Bool)) { p.0 } \
+             fn g<U>(x: U) -> U { proj((x, false)) } (f(1), g(true))",
+        );
+    }
+
+    #[test]
+    fn an_equality_helper_can_get_its_operand_type_from_a_generic_caller() {
+        let eq = "fn eq(x) { x == x }";
+        let f = "fn f<T>(x: T) -> Bool { eq(true) }";
+        assert_ok(&format!("{f} {eq} f(1)"));
+        assert_ok(&format!("{eq} {f} f(1)"));
+        assert_err(
+            &format!("{eq} fn f<T>(x: T) -> Bool {{ eq(x) }} f(1)"),
+            "cannot compare values of type `T` with `==`",
+        );
+    }
+
+    #[test]
+    fn an_unannotated_helper_cannot_change_a_generic_type_in_a_cycle() {
+        let src = "fn f<T>(x: T) -> Nat { keep([x]) } fn keep(y) { f(y) } f(true)";
+        let (message, at) = only_error(src);
+        assert!(message.contains("type mismatch"), "{message}");
+        assert_eq!(at, "f(y)");
+    }
+
+    #[test]
+    fn a_mismatch_distinguishes_same_spelled_type_parameters() {
+        let src = "fn outer<T>(x: T) { fn inner<T>(y: T) -> T { x } inner(true) } outer(1)";
+        let (message, at) = only_error(src);
+        assert!(message.contains("distinct type parameters"), "{message}");
+        assert_eq!(at, "x");
+    }
+
+    #[test]
+    fn a_projection_on_a_type_parameter_names_it() {
+        assert_eq!(only_error("fn f<T>(x: T) -> Nat { x.0 } 1"), ("`.0` needs a tuple, found `T`".into(), "x.0"));
+    }
+
+    /// After the escape is reported, the `fn` is still generic, so calls at two types add nothing.
+    #[test]
+    fn an_escaped_type_parameter_adds_no_error_at_its_calls() {
+        let src = "fn outer(y) { fn inner<T>(x: T) -> T { y } (inner(1), inner(true)) } outer(2)";
+        assert_eq!(only_error(src).0, "type parameter `T` of `inner` is tied to a binding outside `inner`");
+    }
+
+    #[test]
+    fn an_escaped_type_parameter_adds_no_error_at_outer_assignments() {
+        let src = "let mut keep = []; fn put<T>(x: T) -> Nat { keep = [x]; 0 } keep = [true]; put(1)";
+        assert_eq!(only_error(src).0, "type parameter `T` of `put` is tied to a binding outside `put`");
+    }
+
+    /// A statement used as an annotated value is reported once, and the name then has the annotation's type.
+    #[test]
+    fn an_annotated_statement_value_is_reported_once() {
+        let src = "let x: Nat = { 1; }; x + 1";
+        assert_eq!(only_error(src), ("expected a value, found a statement (`Unit`)".into(), "{ 1; }"));
     }
 }

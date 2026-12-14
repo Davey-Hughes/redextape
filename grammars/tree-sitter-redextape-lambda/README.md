@@ -24,7 +24,7 @@ ident       := [_$A-Za-z][_$A-Za-z0-9]*
 
 **There are no comments and no literals.** Four token shapes: a binder head, an identifier, `.`, and
 parentheses. No `//`, no numbers, no booleans, no operators — so this grammar's entire capture
-vocabulary is **five names**, against the mini-language's thirteen, and there is no `@comment` gap of the
+vocabulary is **five names**, against the mini-language's fourteen, and there is no `@comment` gap of the
 kind design §6.3 records for TM because there is nothing to comment with.
 
 **`\` and `λ` are interchangeable to the parser; the printer emits only `λ`.** That asymmetry is
@@ -544,7 +544,7 @@ The grammar table key must be `snake_case`; `redextape_lambda` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is **77 lines** — under half the mini-language's 240, which is what a four-token
+`grammar.js` is **77 lines** — under half the mini-language's 291, which is what a four-token
 language costs.
 `queries/highlights.scm` holds **nine patterns** over **five capture names**, and
 `lambda::CAPTURE_CLASSES` has **five rows**, one per name, checked total in both directions

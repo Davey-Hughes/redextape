@@ -31,7 +31,7 @@ pub struct LanguageCaptures {
     pub rows: &'static [(&'static str, TokenClass)],
 }
 
-/// The mini-language. `@function.call` and `@variable` both project to `Ident`, so the extra
+/// The mini-language. `@function.call`, `@variable` and `@type` all project to `Ident`, so the extra
 /// granularity on the left is deliberately unchecked by the differential.
 pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
@@ -47,6 +47,7 @@ pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("variable.parameter", TokenClass::Ident),
     ("string", TokenClass::Str),
     ("character", TokenClass::Str),
+    ("type", TokenClass::Ident),
 ];
 
 /// λ. `@variable.parameter` is a `Binder` here and an `Ident` in the mini-language, because
@@ -178,8 +179,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_thirteen_five_eleven_and_ten() {
+    fn the_row_counts_are_fourteen_five_eleven_and_ten() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [13, 5, 11, 10]);
+        assert_eq!(counts, [14, 5, 11, 10]);
     }
 }

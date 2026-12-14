@@ -17,7 +17,8 @@ of the machine.
   a range, natural numbers, booleans with `&&`, `||` and `!`, lists, tuples, characters and strings. A
   character `'a'` is its code point and a string `"hi"` a list of characters, and `chars`, `string`,
   `code` and `char` convert between them. `t.0` takes a tuple's first part and `let (a, b) = t;` takes
-  them all. The site has a few example programs to start from.
+  them all. Types may be written, Rust style, and are checked: `let xs: List<Nat> = [];`,
+  `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`. The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the
   matching parts of the others.

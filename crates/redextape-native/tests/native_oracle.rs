@@ -676,16 +676,22 @@ fn past_the_u64_ceiling_the_backends_diverge_by_design() {
     }
 }
 
-/// Native reports the reference's words for each fault. The reference's text is its own code, apart
-/// from the heap core native shares with the rxm interpreter, so a changed message fails here.
+/// Compare both engines with the reference's own fault text, independent of the heap core the
+/// native and rxm engines share.
 #[test]
 fn faults_diverge_on_native() {
-    for src in FAULT_DEMOS.iter().chain(DIV_MOD_FAULT_DEMOS).chain(CAPTURE_FAULT_DEMOS) {
+    for src in
+        FAULT_DEMOS.iter().chain(DIV_MOD_FAULT_DEMOS).chain(CAPTURE_FAULT_DEMOS).chain(TYPE_ANNOTATION_FAULT_DEMOS)
+    {
         let reference = run(src);
         let core = core_of(src);
-        match (reference, run_native(&core, DEFAULT_CAPS)) {
-            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
-            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                assert_eq!(rxm, e.message, "rxm fault for {src}");
+                assert_eq!(native, e.message, "native fault for {src}");
+            }
+            (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
         }
     }
 }
@@ -1115,6 +1121,43 @@ fn four_way_oracle_on_mutable_variables() {
 #[test]
 fn native_matches_rxm_interp_on_mutable_variables() {
     for src in MUTABLE_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Programs with type annotations and declared type parameters. A copy of `redextape-core`'s
+/// `three_way_oracle.rs` `TYPE_ANNOTATION_DEMOS`, kept equal to it by that file's
+/// `type_annotation_demos_stay_synced_with_every_copy`. Here and not in `common/corpus.rs`, for the
+/// reason `FUNCTION_RESULT_DEMOS` gives.
+const TYPE_ANNOTATION_DEMOS: &[&str] = &[
+    "fn id<T>(x: T) -> T { x } let a: Nat = id(3); let b: Bool = id(true); if b { a } else { 0 }",
+    "fn compose<A, B, C>(f: fn(B) -> C, g: fn(A) -> B) -> fn(A) -> C { |x: A| f(g(x)) } compose(|n: Nat| n * 2, |n: Nat| n + 1)(4)",
+    "fn count<T>(xs: List<T>) -> Nat { if xs.is_empty() { 0 } else { 1 + count(xs.tail()) } } count([true, false]) + count([[1], [], [2, 3]])",
+    "fn swap<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) } let q: (Bool, Nat) = swap((7, true)); q.1",
+    "let f = |p: (Nat, Nat)| p.0 * p.1; let ps: List<(Nat, Nat)> = [(1, 2), (3, 4)]; f(ps.head()) + f(ps.tail().head())",
+    "let xs: List<_> = [1, 2]; let f: fn(_) -> _ = |x| x; f(xs.tail().head())",
+    "fn outer<U>(y: U) -> U { let keep = |x: U| x; let z: U = keep(y); z } outer(5)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `TYPE_ANNOTATION_FAULT_DEMOS`, kept equal the same way. Its fault is
+/// checked in `faults_diverge_on_native`.
+const TYPE_ANNOTATION_FAULT_DEMOS: &[&str] = &["fn first<T>(xs: List<T>) -> T { xs.head() } \
+    let e: List<Nat> = []; first(e)"];
+
+/// Both encodings in one test, as for the tuples. Annotations are erased before Core, so this is the
+/// same check as any other demo's, on programs only annotations make typecheck.
+#[test]
+fn four_way_oracle_on_type_annotations() {
+    for (_, kind) in encodings() {
+        for src in TYPE_ANNOTATION_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_type_annotations() {
+    for src in TYPE_ANNOTATION_DEMOS {
         assert_native_matches_rxm(src);
     }
 }

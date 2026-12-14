@@ -72,6 +72,24 @@ pub fn runtime_env() -> Vec<(String, Value)> {
     ]
 }
 
+/// The built-in type names an annotation can write, each with how many type arguments it takes. `Unit`
+/// is not one: it stays internal, typing statements, and no annotation can name it.
+pub const BUILTIN_TYPES: [(&str, usize); 5] = [("Nat", 0), ("Bool", 0), ("Char", 0), ("String", 0), ("List", 1)];
+
+/// The type a name in `BUILTIN_TYPES` stands for, given its arguments, or `None` for a name not in the
+/// table or a count of arguments it does not take. `typeck::resolve_type` reports those two cases.
+#[must_use]
+pub fn builtin_type(name: &str, mut args: Vec<Ty>) -> Option<Ty> {
+    match (name, args.len()) {
+        ("Nat", 0) => Some(Ty::Nat),
+        ("Bool", 0) => Some(Ty::Bool),
+        ("Char", 0) => Some(Ty::Char),
+        ("String", 0) => Some(Ty::String),
+        ("List", 1) => args.pop().map(|elem| Ty::List(Box::new(elem))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +100,19 @@ mod tests {
     fn builtin_names_are_exactly_the_type_envs() {
         let typed: Vec<String> = type_env().into_iter().map(|(name, _)| name).collect();
         assert_eq!(typed, BUILTIN_NAMES);
+    }
+
+    /// Every name in `BUILTIN_TYPES` builds a type at its own arity and at no other, so the table and
+    /// `builtin_type` cannot disagree about which names are types.
+    #[test]
+    fn builtin_types_build_at_exactly_their_arity() {
+        for (name, arity) in BUILTIN_TYPES {
+            for n in 0..3 {
+                let built = builtin_type(name, vec![Ty::Nat; n]);
+                assert_eq!(built.is_some(), n == arity, "{name} with {n} arguments: {built:?}");
+            }
+        }
+        assert_eq!(builtin_type("List", vec![Ty::Bool]), Some(Ty::List(Box::new(Ty::Bool))));
+        assert_eq!(builtin_type("Unit", Vec::new()), None);
     }
 }

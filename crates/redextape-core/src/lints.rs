@@ -140,7 +140,7 @@ impl Lints {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             // The value is inferred in the scope BEFORE the binding exists, so it is walked first.
-            Stmt::Let { name, mutable, value, name_span: _, span } => {
+            Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
                 self.expr(value);
                 self.scope.push(Local {
                     name: name.clone(),
@@ -536,6 +536,7 @@ mod tests {
                         value: Expr::Nat { value: 1, span: Span::new(8, 9) },
                         name_span: Span::new(4, 5),
                         span: Span::new(0, 10),
+                        ty: None,
                     },
                     Stmt::Error { span: Span::new(11, 15) },
                 ],

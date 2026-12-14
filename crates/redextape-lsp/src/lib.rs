@@ -1614,6 +1614,68 @@ state q1: accept
         );
     }
 
+    /// A type parameter and a value parameter share the name `x`, so a namespace-blind binder has a
+    /// wrong answer for every type use: five `x`s are types (`<x>` and four uses) and one, the first
+    /// parameter, is a value.
+    const NAV_RXT_TYPE_PARAM: &str = "fn pick<x>(x: x, y: x) -> x {\n    let z: x = y;\n    z\n}\n";
+
+    #[test]
+    fn a_type_parameter_navigates_apart_from_a_value_of_its_name() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///t.rxt", "redextape", NAV_RXT_TYPE_PARAM);
+
+        // `z: x` on line 2 is a type use, so its definition is `<x>`, not the parameter `x`.
+        let out = server.handle(request(
+            2,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///t.rxt"}, "position": {"line": 1, "character": 11}}),
+        ));
+        let v = success_value(&out);
+        assert_eq!(v["range"]["start"], json!({"line": 0, "character": 8}), "`<x>`, not the value `x`");
+
+        // `<x>`'s references are the four type uses and not the value parameter at character 11.
+        let out = server.handle(request(
+            3,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": "file:///t.rxt"},
+                "position": {"line": 0, "character": 8},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        let refs: Vec<_> = success_value(&out)
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| (l["range"]["start"]["line"].as_u64(), l["range"]["start"]["character"].as_u64()))
+            .collect();
+        assert_eq!(refs, vec![(Some(0), Some(14)), (Some(0), Some(20)), (Some(0), Some(26)), (Some(1), Some(11))]);
+
+        // The outline holds the `fn` and its `let`, and neither kind of parameter.
+        let out = server.handle(request(
+            4,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///t.rxt"}}),
+        ));
+        let value = success_value(&out);
+        let roots = value.as_array().expect("the hierarchical arm is an array");
+        let names: Vec<_> = roots.iter().map(|s| s["name"].as_str().expect("a name")).collect();
+        assert_eq!(names, vec!["pick"]);
+        let children: Vec<_> = roots[0]["children"]
+            .as_array()
+            .expect("`pick` has children")
+            .iter()
+            .map(|s| s["name"].as_str().expect("a name"))
+            .collect();
+        assert_eq!(children, vec!["z"]);
+
+        // The fixture is already canonical, annotations included, so formatting writes it back unchanged.
+        let edits = format_edits(&mut server, "file:///t.rxt").expect("a formattable file");
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].new_text, NAV_RXT_TYPE_PARAM);
+    }
+
     #[test]
     fn hover_off_anything_this_server_can_say_nothing_about_is_null() {
         let mut server = Server::new();

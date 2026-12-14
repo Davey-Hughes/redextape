@@ -53,6 +53,9 @@ pub enum TokenKind {
     // from its span through `escape::scan`, which is what gives each one a span of its own.
     Char(char),
     Str,
+    // Type annotations: `let x: T`, `fn f(x: T) -> R`, and a function type's `fn(A) -> R`.
+    Colon, // :
+    Arrow, // ->
     // End of input.
     Eof,
 }
