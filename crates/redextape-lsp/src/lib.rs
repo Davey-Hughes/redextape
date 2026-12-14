@@ -1834,4 +1834,107 @@ state q1: accept
         // assertion can catch the separator itself going wrong.
         assert_eq!(md.markup(&answer).value, "```\nt\n```\n\nl");
     }
+
+    // --- `match` ---
+
+    const MATCH_SUM: &str = "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])";
+
+    #[test]
+    fn definition_survives_a_malformed_match_statement() {
+        for broken_match in ["match 0 { | 0 => {} }", "match 0 {}"] {
+            let src = format!("fn f() {{ {broken_match} let y = 1; y }} f()");
+            let mut server = Server::new();
+            did_open(&mut server, "file:///m.rxt", "redextape", &src);
+            let use_at = src.rfind('y').expect("fixture");
+            let out = server.handle(request(
+                2,
+                "textDocument/definition",
+                &json!({"textDocument": {"uri": "file:///m.rxt"}, "position": {"line": 0, "character": use_at}}),
+            ));
+            let def_at = src.find('y').expect("fixture");
+            let v = success_value(&out);
+            assert_eq!(v["range"]["start"], json!({"line": 0, "character": def_at}), "{src}");
+            assert_eq!(v["range"]["end"], json!({"line": 0, "character": def_at + 1}), "{src}");
+        }
+    }
+
+    /// The `t` in `sum(t)` is bound by the list pattern's rest, not by anything outside the arm.
+    #[test]
+    fn definition_from_an_arm_body_lands_on_its_pattern() {
+        let mut server = Server::new();
+        did_open(&mut server, "file:///m.rxt", "redextape", MATCH_SUM);
+        let use_at = MATCH_SUM.find("sum(t)").expect("fixture") + 4;
+        let out = server.handle(request(
+            2,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///m.rxt"}, "position": {"line": 0, "character": use_at}}),
+        ));
+        let v = success_value(&out);
+        let def_at = MATCH_SUM.find("t @").expect("fixture");
+        assert_eq!(v["range"]["start"], json!({"line": 0, "character": def_at}));
+        assert_eq!(v["range"]["end"], json!({"line": 0, "character": def_at + 1}));
+    }
+
+    /// Alternatives that bind the same name bind one variable: references from the first `x` list the
+    /// second alternative's `x` and the body's.
+    #[test]
+    fn references_from_an_alternative_list_every_alternative_and_the_body() {
+        let src = "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }";
+        let mut server = Server::new();
+        did_open(&mut server, "file:///m.rxt", "redextape", src);
+        let xs: Vec<usize> = src.match_indices('x').map(|(i, _)| i).collect();
+        let out = server.handle(request(
+            3,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": "file:///m.rxt"},
+                "position": {"line": 0, "character": xs[0]},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        let got: Vec<_> = success_value(&out)
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| l["range"]["start"]["character"].as_u64())
+            .collect();
+        assert_eq!(got, vec![Some(xs[1] as u64), Some(xs[2] as u64)]);
+    }
+
+    /// A pattern's names are an arm's locals, as a closure's parameters are, so the outline holds `sum`
+    /// and nothing under it.
+    #[test]
+    fn a_patterns_names_stay_out_of_the_outline() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///m.rxt", "redextape", MATCH_SUM);
+        let out = server.handle(request(
+            4,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///m.rxt"}}),
+        ));
+        let value = success_value(&out);
+        let roots = value.as_array().expect("the hierarchical arm is an array");
+        let names: Vec<_> = roots.iter().map(|s| s["name"].as_str()).collect();
+        assert_eq!(names, vec![Some("sum")]);
+        let children = roots[0]["children"].as_array().map_or(0, Vec::len);
+        assert_eq!(children, 0, "no pattern name under `sum`: {value}");
+    }
+
+    /// A literal in a pattern hovers as one in an expression does.
+    #[test]
+    fn a_pattern_literal_hovers() {
+        let src = "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]";
+        let mut server = Server::new();
+        did_open(&mut server, "file:///m.rxt", "redextape", src);
+        let at = src.find("0 |").expect("fixture");
+        let out = server.handle(request(
+            5,
+            "textDocument/hover",
+            &json!({"textDocument": {"uri": "file:///m.rxt"}, "position": {"line": 0, "character": at}}),
+        ));
+        let v = success_value(&out);
+        assert!(v["contents"].to_string().contains("Nat"), "{v}");
+        assert_eq!(v["range"]["start"], json!({"line": 0, "character": at}));
+    }
 }

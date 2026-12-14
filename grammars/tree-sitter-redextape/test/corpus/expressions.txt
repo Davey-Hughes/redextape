@@ -297,3 +297,147 @@ a projection follows a call, and a number's fraction is a projection on it
         (arguments
           (identifier)))
       (number))))
+
+================================================================================
+a match over a list, with a rest binding
+================================================================================
+
+fn sum(xs) {
+    match xs {
+        [] => 0,
+        [h, t @ ..] => h + sum(t),
+    }
+}
+sum([1, 2, 3])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier))
+    (block
+      (match_expression
+        (identifier)
+        (match_arm
+          (list_pattern)
+          (number))
+        (match_arm
+          (list_pattern
+            (identifier)
+            (rest_pattern
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier))))))))
+  (call_expression
+    (identifier)
+    (arguments
+      (list
+        (number)
+        (number)
+        (number)))))
+
+================================================================================
+a match with alternatives, a guard and every literal pattern
+================================================================================
+
+match t {
+    (0 | 1, _) => 10,
+    (x, y) if x > y => 20,
+    ("a", 'b', true, [_, ..], (z)) => z,
+    _ => 30,
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (tuple_pattern
+        (or_pattern
+          (number)
+          (number))
+        (identifier))
+      (number))
+    (match_arm
+      (tuple_pattern
+        (identifier)
+        (identifier))
+      (binary_expression
+        (identifier)
+        (identifier))
+      (number))
+    (match_arm
+      (tuple_pattern
+        (string)
+        (char)
+        (boolean)
+        (list_pattern
+          (identifier)
+          (rest_pattern))
+        (parenthesized_pattern
+          (identifier)))
+      (identifier))
+    (match_arm
+      (identifier)
+      (number))))
+
+================================================================================
+a braced arm body leaves out its comma, and a nested match is a body
+================================================================================
+
+match xs {
+    [x, ..] => match x {
+        0 => 1,
+        _ => 2,
+    }
+    [] => { 0 }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (identifier)
+    (match_arm
+      (list_pattern
+        (identifier)
+        (rest_pattern))
+      (match_expression
+        (identifier)
+        (match_arm
+          (number)
+          (number))
+        (match_arm
+          (identifier)
+          (number))))
+    (match_arm
+      (list_pattern)
+      (block
+        (number)))))
+
+================================================================================
+an arm with a grouped block may omit its comma
+================================================================================
+
+match 0 { 0 => ({ 1 }) _ => 0 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (number)
+    (match_arm
+      (number)
+      (parenthesized_expression
+        (block
+          (number))))
+    (match_arm
+      (identifier)
+      (number))))

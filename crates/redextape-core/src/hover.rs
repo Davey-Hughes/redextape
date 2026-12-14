@@ -12,7 +12,7 @@
 //! **`None` IS THE ORDINARY ANSWER.** A cursor on whitespace, on a keyword, or in `.rxlambda` has
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
-use crate::ast::{Block, Expr, Program, Stmt};
+use crate::ast::{Block, Expr, Pattern, PatternKind, Program, Stmt};
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
@@ -71,10 +71,6 @@ struct Walked {
 /// rather than a construct hover silently never reaches — the same argument `outline_kind` makes for
 /// matching `DefKind` exhaustively.
 fn walk(program: &Program, offset: usize) -> Walked {
-    fn holds(span: Span, offset: usize) -> bool {
-        offset >= span.start && offset < span.end
-    }
-
     // An explicit worklist rather than recursion: `ast.rs` builds trees up to roughly `MAX_TOKENS`/2
     // deep and states that its own `Drop` is iterative for exactly that reason. A recursive walk here
     // would overflow on the documents that module already guards against.
@@ -85,8 +81,14 @@ fn walk(program: &Program, offset: usize) -> Walked {
     while let Some(block) = blocks.pop() {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::LetTuple { value, .. } => {
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
                     exprs.push(value);
+                }
+                Stmt::LetTuple { parts, value, .. } => {
+                    exprs.push(value);
+                    for part in parts {
+                        pattern_literal(part, offset, &mut out);
+                    }
                 }
                 Stmt::Fn { name, params, body, name_span, type_params, ret, .. } => {
                     let mut head = String::new();
@@ -122,16 +124,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
 
         while let Some(expr) = exprs.pop() {
             match expr {
-                Expr::Nat { value, span } => {
-                    if holds(*span, offset) {
-                        out.literal = Some((*span, Lit::Nat(*value)));
-                    }
-                }
-                Expr::Bool { value, span } => {
-                    if holds(*span, offset) {
-                        out.literal = Some((*span, Lit::Bool(*value)));
-                    }
-                }
+                Expr::Nat { value, span } => record_literal(&mut out, offset, *span, Lit::Nat(*value)),
+                Expr::Bool { value, span } => record_literal(&mut out, offset, *span, Lit::Bool(*value)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => exprs.extend(items),
                 // The index is not a literal: `t.0` names a part, it does not hold the number 0.
                 Expr::Project { recv, .. } => exprs.push(recv),
@@ -159,20 +153,52 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Return { value, .. } => exprs.extend(value.as_deref()),
                 #[allow(clippy::match_same_arms)]
                 Expr::Break { .. } | Expr::Continue { .. } => {}
-                Expr::Char { value, span } => {
-                    if holds(*span, offset) {
-                        out.literal = Some((*span, Lit::Char(*value)));
-                    }
-                }
-                Expr::Str { chars, span } => {
-                    if holds(*span, offset) {
-                        out.literal = Some((*span, Lit::Str(chars.len())));
+                Expr::Char { value, span } => record_literal(&mut out, offset, *span, Lit::Char(*value)),
+                Expr::Str { chars, span } => record_literal(&mut out, offset, *span, Lit::Str(chars.len())),
+                // A literal in a pattern hovers as one in an expression does.
+                Expr::Match { scrutinee, arms, .. } => {
+                    exprs.push(scrutinee);
+                    for arm in arms {
+                        pattern_literal(&arm.pattern, offset, &mut out);
+                        exprs.extend(arm.guard.as_ref());
+                        exprs.push(&arm.body);
                     }
                 }
             }
         }
     }
     out
+}
+
+fn record_literal(out: &mut Walked, offset: usize, span: Span, literal: Lit) {
+    if offset >= span.start && offset < span.end {
+        out.literal = Some((span, literal));
+    }
+}
+
+/// Record the literal in `pattern` whose span holds `offset`, if one does. A worklist, as `walk` is.
+///
+/// **EXHAUSTIVE, NO `_` ARM**, for `walk`'s reason: a new kind of pattern must answer here.
+fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
+    let mut pats = vec![pattern];
+    while let Some(p) = pats.pop() {
+        let lit = match &p.kind {
+            PatternKind::Nat(value) => Lit::Nat(*value),
+            PatternKind::Bool(value) => Lit::Bool(*value),
+            PatternKind::Char(value) => Lit::Char(*value),
+            PatternKind::Str(chars) => Lit::Str(chars.len()),
+            PatternKind::Tuple(subpatterns) | PatternKind::Or(subpatterns) => {
+                pats.extend(subpatterns);
+                continue;
+            }
+            PatternKind::List { items, .. } => {
+                pats.extend(items);
+                continue;
+            }
+            PatternKind::Wildcard | PatternKind::Binding(_) => continue,
+        };
+        record_literal(out, offset, p.span, lit);
+    }
 }
 
 /// The signature and description of a builtin, or `None` for a name that is not one.
@@ -503,6 +529,11 @@ c\n";
             ("let mut s = 0;\nfor i in 0..3 { s = s + i + 7; }\ns\n", "a for body"),
             ("let t = (1, 7);\nt\n", "a tuple part"),
             ("let (a, b) = (1, 7);\na + b\n", "a destructured tuple"),
+            ("match 1 {\n    7 => 0,\n    _ => 1,\n}\n", "a match pattern"),
+            ("match 7 {\n    _ => 0,\n}\n", "a match scrutinee"),
+            ("match 1 {\n    x if x > 7 => 0,\n    _ => 1,\n}\n", "a match guard"),
+            ("match 1 {\n    _ => 7,\n}\n", "a match arm's body"),
+            ("match [1] {\n    [_, (2, 7), ..] => 0,\n    _ => 1,\n}\n", "a nested pattern"),
             ("let t = ((1, 2), 3);\nt.0.1 + (5, 7).1\n", "a projection's receiver"),
             ("fn f(a) { if a > 1 { return 7; } 0 }\nf(1)\n", "a return's value"),
             ("let mut i = 0;\nif i < 3 { i = 7; }\ni\n", "an if without else"),
@@ -762,5 +793,17 @@ f:
         assert_eq!((a.title.as_str(), a.span), ("type parameter T", Span { start: decl, end: decl + 1 }));
         let used = src.find(": T").expect("fixture holds it") + 2;
         assert_eq!(rxt_with_nav(src, used).expect("a use answers").title, "type parameter T");
+    }
+
+    #[test]
+    fn a_literal_in_a_pattern_hovers_as_one_in_an_expression() {
+        let src = "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]";
+        let at = src.find("0 |").unwrap();
+        let a = rxt(src, at, None).expect("a pattern literal answers");
+        assert_eq!(a.span, Span { start: at, end: at + 1 });
+        assert!(text(&a).contains("Nat"), "{}", text(&a));
+        let src = "match 'c' { 'c' => 1, _ => 0 }";
+        let at = src.rfind("'c'").unwrap();
+        assert!(text(&rxt(src, at, None).expect("a char pattern answers")).contains("Char"));
     }
 }

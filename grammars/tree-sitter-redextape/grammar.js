@@ -15,6 +15,11 @@ module.exports = grammar({
   // `word` makes the generated parser extract keywords from this token.
   word: $ => $.identifier,
 
+  conflicts: $ => [
+    [$._expression, $._braced_match_body],
+    [$._expression, $._grouped_statement_match],
+  ],
+
   // The class lists EXACTLY the code points `is_ascii_whitespace()` accepts — the WhatWG Infra set:
   // TAB, LF, FF, CR, SPACE. `/\s/` is nearly right and diverges on ONE code point, U+000B VERTICAL
   // TAB: `/\s/` accepts it and the lexer's `is_ascii_whitespace()` rejects it. POSIX counts VT as
@@ -57,14 +62,48 @@ module.exports = grammar({
       ';',
     ),
 
-    // Two or more names, a trailing comma after the second allowed, as `parse_let_tuple` reads them.
+    // Two or more patterns, a trailing comma after the second allowed, as `parse_tuple_pattern` reads
+    // them. `let` takes one as `match` does; the type checker, not the parser, refuses a refutable one.
     tuple_pattern: $ => seq(
       '(',
-      field('name', $.identifier),
-      repeat1(seq(',', field('name', $.identifier))),
+      $._pattern,
+      repeat1(seq(',', $._pattern)),
       optional(','),
       ')',
     ),
+
+    // A pattern is one atom or alternatives of them, as `parse_pattern` reads it: `|` binds loosest,
+    // and `(p)` groups.
+    _pattern: $ => choice($._pattern_atom, $.or_pattern),
+
+    or_pattern: $ => seq($._pattern_atom, repeat1(seq('|', $._pattern_atom))),
+
+    // `_` is an identifier here as in the lexer, so it needs no rule of its own.
+    _pattern_atom: $ => choice(
+      $.identifier,
+      $.number,
+      $.boolean,
+      $.string,
+      $.char,
+      $.tuple_pattern,
+      $.list_pattern,
+      $.parenthesized_pattern,
+    ),
+
+    parenthesized_pattern: $ => seq('(', $._pattern, ')'),
+
+    // Items, then optionally the rest, which comes last; a trailing comma may follow either, as in
+    // `parse_list_pattern`.
+    list_pattern: $ => seq('[', optional($._list_pattern_items), ']'),
+
+    // Right-recursive, so each comma decides on the next token alone whether an item or the rest follows.
+    _list_pattern_items: $ => choice(
+      seq($.rest_pattern, optional(',')),
+      seq($._pattern, optional(seq(',', optional($._list_pattern_items)))),
+    ),
+
+    // `..`, or `name @ ..` binding the rest of the list.
+    rest_pattern: $ => choice('..', seq(field('name', $.identifier), '@', '..')),
 
     function_definition: $ => seq(
       'fn',
@@ -103,10 +142,20 @@ module.exports = grammar({
       ';',
     ),
 
-    // An `if` ends its statement with no `;`, as `parse_block_item` reads it. Before a block's `}` the
-    // lower precedence here makes any `if` the block's tail; the real parser calls an open one a
-    // statement there, and the colours are the same.
-    expression_statement: $ => choice(seq($._expression, ';'), prec(-1, $.if_expression)),
+    // An `if` or `match` can end a statement with no `;`. Lower precedence leaves it as the
+    // block's tail before `}`; the source parser treats an open `if` there as a statement instead.
+    expression_statement: $ => choice(
+      seq($._expression, ';'),
+      prec(-1, choice($.if_expression, $.match_expression)),
+      // A grouped match can be a statement too, but its value still wins at the end of a block.
+      prec.dynamic(-1, alias($._grouped_statement_match, $.parenthesized_expression)),
+    ),
+
+    _grouped_statement_match: $ => seq(
+      '(',
+      choice($.match_expression, alias($._grouped_statement_match, $.parenthesized_expression)),
+      ')',
+    ),
 
     block: $ => seq('{', repeat($._statement), optional($._expression), '}'),
 
@@ -124,6 +173,7 @@ module.exports = grammar({
       $.call_expression,
       $.method_call,
       $.if_expression,
+      $.match_expression,
       $.closure,
       $.list,
       $.parenthesized_expression,
@@ -189,6 +239,50 @@ module.exports = grammar({
 
     // `parse_exit_rest` reads the value with `parse_expr`, so it runs as far as an expression can.
     return_expression: $ => prec.right(seq('return', optional(field('value', $._expression)))),
+
+    // At least one arm. An arm whose body is a block, an `if` or a `match` may leave out its comma,
+    // as `parse_match_arms` lets it; any other arm takes one unless it is the last.
+    match_expression: $ => seq(
+      'match',
+      field('value', $._expression),
+      '{',
+      choice(
+        seq(repeat($._match_arm_before_another), $.match_arm),
+        repeat1($._match_arm_before_another),
+      ),
+      '}',
+    ),
+
+    _match_arm_before_another: $ => choice(
+      seq($.match_arm, ','),
+      alias($._braced_match_arm, $.match_arm),
+    ),
+
+    match_arm: $ => seq(
+      field('pattern', $._pattern),
+      optional(seq('if', field('guard', $._expression))),
+      '=>',
+      field('body', $._expression),
+    ),
+
+    // Lower than any expression, so a braced body still takes a postfix, as `parse_postfix` gives it one:
+    // `{ f } (a, b) => …` reads `{ f } (a, b)` as a call, and the real parser then wants a comma.
+    _braced_match_arm: $ => prec(-1, seq(
+      field('pattern', $._pattern),
+      optional(seq('if', field('guard', $._expression))),
+      '=>',
+      field('body', choice(
+        $.block, $.if_expression, $.match_expression,
+        alias($._grouped_braced_match_body, $.parenthesized_expression),
+      )),
+    )),
+
+    _braced_match_body: $ => choice(
+      $.block, $.if_expression, $.match_expression,
+      alias($._grouped_braced_match_body, $.parenthesized_expression),
+    ),
+
+    _grouped_braced_match_body: $ => seq('(', $._braced_match_body, ')'),
 
     // `||` starts a closure with no parameters, as in Rust: the lexer takes `||` as one token, so
     // `parse_atom` accepts it where `|` would open a parameter list. After a closure's parameters, a

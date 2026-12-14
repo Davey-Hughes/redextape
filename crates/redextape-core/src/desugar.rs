@@ -1,6 +1,5 @@
-//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `&&`, `||` and
-//! `!` (each an `if`), `for` loops, `break`, `continue` and `return` (flags and guards, see "Early
-//! exits" below), and the block/statement structure. Assumes the program has
+//! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `match` and tuple
+//! patterns, `&&`, `||` and `!` (each an `if`), `for` loops, early exits, and the block/statement structure. Assumes the program has
 //! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
 //! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
@@ -29,8 +28,15 @@
 //!    its condition, which is not evaluated again once an exit is pending.
 //! 8. `while` and `for` share `loop_at`; a `for` hands it the step that runs after the body.
 //! 9. An exit outside a control position lowers as `Expr::Error` does: `exits::check` refused it.
+//!
+//! # Patterns
+//!
+//! A `match` lowers arm by arm: `let $match{n} = scrutinee;` then `if test1 { body1 } else if ...`, each test
+//! and each body's bindings reading the scrutinee's parts through `$head`, `$tail` and `$is_empty`, a part read
+//! twice bound once to `$part{n}`. Arms the checker proves unreachable are dropped, and a last arm that covers
+//! the rest is not tested. No new Core node is needed.
 
-use crate::ast::{self, Block, Expr, Param, Program, Stmt, fn_run_at};
+use crate::ast::{self, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::span::Span;
 use crate::ty::Ty;
@@ -125,9 +131,9 @@ fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(No
     acc
 }
 
-/// A tuple literal, built as a list literal is: cell `i` takes part `i`'s span, and `$nil` the tuple's
-/// `at`.
-fn tuple_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+/// A list or tuple literal: each `$cons` and its call exist for one element, so both take its span.
+/// The terminating `$nil` takes the whole literal's span.
+fn sequence_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut acc = var_at(g, "$nil", at, spans);
     for item in items.iter().rev() {
         let elem_span = item.span();
@@ -242,47 +248,24 @@ fn lower_items_at(
                 spans.push((id, *span));
                 Core::Let { id, name: name.clone(), mutable: *mutable, value, body: Box::new(acc) }
             }
-            // `let (a, b) = e; rest` is `let $tuple = e; let a = $head($tuple);
-            // let $tuple = $tail($tuple); let b = $head($tuple); rest`. Each later name steps one
-            // `$tail` on from the one before, rather than taking `k` of its own, so a pattern of `n`
-            // names costs `O(n)` nodes, not `O(n^2)`. Lowered in the order that `let` sequence would
-            // be — last binding first, as this fold meets statements — so ids keep the same shape.
-            // Each name's `let`, its `$head` and the step before it take the name's span; the first
-            // `$tuple` binding takes the statement's.
-            Stmt::LetTuple { names, value, span } => {
-                for (k, p) in names.iter().enumerate().rev() {
-                    let base = var_at(g, "$tuple", p.span, spans);
-                    let part = project_at(g, base, 0, p.span, spans);
-                    let id = g.fresh();
-                    spans.push((id, p.span));
-                    acc = Core::Let {
-                        id,
-                        name: p.name.clone(),
-                        mutable: false,
-                        value: Box::new(part),
-                        body: Box::new(acc),
-                    };
-                    if k > 0 {
-                        let base = var_at(g, "$tuple", p.span, spans);
-                        let tail = var_at(g, "$tail", p.span, spans);
-                        let app = g.fresh();
-                        spans.push((app, p.span));
-                        let step = Core::Apply(app, Box::new(tail), vec![base]);
-                        let id = g.fresh();
-                        spans.push((id, p.span));
-                        acc = Core::Let {
-                            id,
-                            name: "$tuple".into(),
-                            mutable: false,
-                            value: Box::new(step),
-                            body: Box::new(acc),
-                        };
-                    }
-                }
-                let value = Box::new(lower_expr_at(g, value, spans));
+            // `let (a, b) = e; rest` is `let $match{n} = e; let a = $head($match{n}); let b =
+            // $head($tail($match{n})); rest`, the binding half of a `match` arm: a spine position read
+            // twice is bound to `$part{n}` first, so a pattern of `n` names costs `n - 1` `$tail`s, not
+            // `O(n^2)`. Each name's `let`, its `$head` and the step before it take the part's span; the
+            // `$match{n}` binding takes the statement's.
+            Stmt::LetTuple { parts, value, span } => {
                 let id = g.fresh();
                 spans.push((id, *span));
-                Core::Let { id, name: "$tuple".into(), mutable: false, value, body: Box::new(acc) }
+                let root = format!("$match{id}");
+                let value = Box::new(lower_expr_at(g, value, spans));
+                let mut plan = Plan::default();
+                let mut binds = Vec::new();
+                plan.bind_parts(parts, ROOT, &mut binds);
+                let mut emit = Emit::new(g, spans, &plan, &root);
+                let mut steps = Vec::new();
+                emit.binds(&binds, &mut steps);
+                let body = emit.fold(steps, acc);
+                Core::Let { id, name: root, mutable: false, value, body: Box::new(body) }
             }
             // Unreachable: the branch above consumes every `Stmt::Fn` as part of a run. Routing a
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
@@ -434,8 +417,8 @@ fn call_on_flag_at(g: &mut NodeGen, name: &str, flag: Flag, at: Span, spans: &mu
     Core::Apply(mint(g, at, spans), Box::new(callee), vec![arg])
 }
 
-/// An exit lowered in a control position `cx`, or any other expression there. An `if` or block
-/// passes `cx` on to its blocks; everything else is a value position.
+/// An exit lowered in a control position `cx`, or any other expression there. Blocks, `if` branches,
+/// and `match` arm bodies inherit `cx`.
 fn lower_ctl_expr_at(g: &mut NodeGen, expr: &Expr, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Break { span } => match cx.loop_id {
@@ -483,6 +466,7 @@ fn lower_ctl_expr_at(g: &mut NodeGen, expr: &Expr, cx: Cx, log: &mut Flags, span
             Core::If(mint(g, *span, spans), test, then_c, else_c)
         }
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
+        Expr::Match { scrutinee, arms, span } => lower_match_at(g, scrutinee, arms, *span, cx, log, spans),
         _ => lower_expr_at(g, expr, spans),
     }
 }
@@ -1012,7 +996,7 @@ pub(crate) fn fn_run_dependencies(stmts: &[Stmt]) -> Vec<Vec<usize>> {
     for (i, stmt) in stmts.iter().enumerate() {
         let mut edges: Vec<usize> = Vec::new();
         if let Stmt::Fn { name: own, params, body, .. } = stmt {
-            for name in free_member_refs(Some(&members), params, &body.stmts, body.tail.as_deref()).values {
+            for name in free_member_refs(Some(&members), params, Work::block(body, NO_SHADOW)).values {
                 // A member's reference to its OWN name is a SELF-reference, full stop: the
                 // `LetRec`/`LetRecGroup` this member is emitted into binds that name in its own
                 // value, so nothing outside the member can be meant. Decided BEFORE the lookup,
@@ -1082,7 +1066,11 @@ pub(crate) struct ScopeRefs<'a> {
 
 /// Lexical value captures and type names mentioned by annotations in a discarded suffix.
 pub(crate) fn discarded_scope_refs<'a>(stmts: &'a [Stmt], tail: Option<&'a Expr>) -> ScopeRefs<'a> {
-    free_member_refs(None, &[], stmts, tail)
+    free_member_refs(None, &[], Work::B(stmts, tail, NO_SHADOW))
+}
+
+pub(crate) fn discarded_arm_refs(arm: &MatchArm) -> ScopeRefs<'_> {
+    free_member_refs(None, &[], Work::Arm(arm, NO_SHADOW))
 }
 
 /// The names that appear free in these items. For the dependency graph, keep only references to
@@ -1098,12 +1086,7 @@ pub(crate) fn discarded_scope_refs<'a>(stmts: &'a [Stmt], tail: Option<&'a Expr>
 #[allow(clippy::too_many_lines)]
 // One arm per `Expr` and `Stmt` variant over one worklist, so the length tracks the surface syntax;
 // split, the scope rules would no longer read side by side.
-fn free_member_refs<'a>(
-    members: Option<&BTreeSet<&str>>,
-    params: &'a [Param],
-    stmts: &'a [Stmt],
-    tail: Option<&'a Expr>,
-) -> ScopeRefs<'a> {
+fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], root: Work<'a>) -> ScopeRefs<'a> {
     let mut out = ScopeRefs::default();
     if members.is_some_and(BTreeSet::is_empty) {
         return out;
@@ -1113,7 +1096,11 @@ fn free_member_refs<'a>(
     for p in params {
         scope = bind(&mut chain, scope, members, p.name.as_str());
     }
-    let mut work: Vec<Work<'a>> = vec![Work::B(stmts, tail, scope)];
+    // Parameters exist only for a function dependency walk, whose root is its body.
+    let mut work = vec![match root {
+        Work::B(stmts, tail, _) => Work::B(stmts, tail, scope),
+        other => other,
+    }];
     while let Some(item) = work.pop() {
         match item {
             Work::E(expr, scope) => match expr {
@@ -1160,7 +1147,24 @@ fn free_member_refs<'a>(
                 Expr::Return { value, .. } => work.extend(value.as_deref().map(|v| Work::E(v, scope))),
                 #[allow(clippy::match_same_arms)]
                 Expr::Break { .. } | Expr::Continue { .. } => {}
+                Expr::Match { scrutinee, arms, .. } => {
+                    work.push(Work::E(scrutinee, scope));
+                    let coverage = members.and_then(|_| crate::pattern::check_arms(arms).ok());
+                    for (i, arm) in arms.iter().enumerate() {
+                        if coverage.as_ref().is_none_or(|report| report.is_reachable(i)) {
+                            work.push(Work::Arm(arm, scope));
+                        }
+                    }
+                }
             },
+            Work::Arm(arm, scope) => {
+                let mut inner = scope;
+                for (name, _) in arm.pattern.bindings() {
+                    inner = bind(&mut chain, inner, members, name);
+                }
+                work.extend(arm.guard.as_ref().map(|guard| Work::E(guard, inner)));
+                work.push(Work::E(&arm.body, inner));
+            }
             Work::B(stmts, tail, scope) => {
                 // Statements bind progressively: a `let`'s name covers the rest of the block (but not
                 // its own value), and a nested `fn` run's names cover the rest of the block AND every
@@ -1185,10 +1189,12 @@ fn free_member_refs<'a>(
                             cur = bind(&mut chain, cur, members, name.as_str());
                             i += 1;
                         }
-                        Stmt::LetTuple { names, value, .. } => {
+                        Stmt::LetTuple { parts, value, .. } => {
                             work.push(Work::E(value, cur));
-                            for p in names {
-                                cur = bind(&mut chain, cur, members, p.name.as_str());
+                            for part in parts {
+                                for (name, _) in part.bindings() {
+                                    cur = bind(&mut chain, cur, members, name);
+                                }
                             }
                             i += 1;
                         }
@@ -1279,6 +1285,7 @@ fn free_member_refs<'a>(
 enum Work<'a> {
     E(&'a Expr, usize),
     B(&'a [Stmt], Option<&'a Expr>, usize),
+    Arm(&'a MatchArm, usize),
     Type(&'a ast::TypeExpr),
 }
 
@@ -1431,25 +1438,7 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             spans.push((id, *span));
             Core::Var(id, name.clone())
         }
-        Expr::List { items, span } => {
-            // Build $cons(i0, $cons(i1, ... $nil)) from the right, through the aliases so that a program's own `cons`
-            // or `nil` cannot capture the literal. `$nil` has no source text of its own to point at — it marks the
-            // literal's END, not any element — so it inherits the whole literal's span. Each `$cons` cell exists
-            // BECAUSE its own element is in the list, so `desugar_mapped`'s doc names this the case where "what
-            // produced this node" and "nearest enclosing expression" diverge, and the i-th cell's callee `Var` AND its
-            // `Apply` take `item.span()` — that element's own span — rather than `*span`. `item.span()` is read before
-            // `item` is consumed by `lower_expr_at`, so taking it first costs nothing extra.
-            let mut acc = var_at(g, "$nil", *span, spans);
-            for item in items.iter().rev() {
-                let elem_span = item.span();
-                let elem = lower_expr_at(g, item, spans);
-                let cons = var_at(g, "$cons", elem_span, spans);
-                let id = g.fresh();
-                spans.push((id, elem_span));
-                acc = Core::Apply(id, Box::new(cons), vec![elem, acc]);
-            }
-            acc
-        }
+        Expr::List { items, span } | Expr::Tuple { items, span } => sequence_at(g, items, *span, spans),
         // A character is its code point.
         Expr::Char { value, span } => {
             let id = g.fresh();
@@ -1457,7 +1446,6 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             Core::Nat(id, u64::from(*value))
         }
         Expr::Str { chars, span } => str_at(g, chars, *span, spans),
-        Expr::Tuple { items, span } => tuple_at(g, items, *span, spans),
         Expr::Project { recv, index, span, .. } => {
             let base = lower_expr_at(g, recv, spans);
             project_at(g, base, *index, *span, spans)
@@ -1525,6 +1513,9 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             let id = g.fresh();
             spans.push((id, *span));
             Core::Var(id, "$error".into())
+        }
+        Expr::Match { scrutinee, arms, span } => {
+            lower_match_at(g, scrutinee, arms, *span, Cx::VALUE, &mut Flags::new(), spans)
         }
         // `!a` is `if a { false } else { true }`. Both made-up `Bool`s and the `If` take the `!`
         // expression's span, by the rule `Binary`'s `&&` and `||` follow.
@@ -1898,6 +1889,599 @@ impl EqLowering<'_> {
             core = Core::LetRec { id, name: helper.name, value: Box::new(helper.lambda), body: Box::new(core) };
         }
         core
+    }
+}
+
+/// `match e { … }` as `let $match{n} = e;` then `if T1 { B1 } else if T2 { B2 } … else { Bk }`, `n` the
+/// `Let`'s id. Bodies appear once, in order. Tests read with `$is_empty`, `$head` and `$tail`, never
+/// the bare builtins; a guard comes last, inside the arm's bindings. Unreachable arms are not lowered,
+/// an exhaustive match's last arm is tested by nothing, and a match the checker could not pass ends in
+/// `$error`. Spans: a test takes its sub-pattern's, a binding's `let` its name's, arm i's `If` the
+/// arm's, `let $match{n}` the match's; a minted `==` takes a literal's, which keys no `eq_types` entry.
+fn lower_match_at(
+    g: &mut NodeGen,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    span: Span,
+    cx: Cx,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let id = g.fresh();
+    spans.push((id, span));
+    let root = format!("$match{id}");
+    let value = Box::new(lower_expr_at(g, scrutinee, spans));
+    let (kept, exhaustive): (Vec<&MatchArm>, bool) = match crate::pattern::check_arms(arms) {
+        Ok(report) => (report.reachable_arms(arms).collect(), report.missing.is_none()),
+        Err(_) => (arms.iter().collect(), false),
+    };
+    // A checked program's last arm is unguarded: a guarded one after arms that cover everything would
+    // itself be unreachable. Tested anyway when it is not, so an unchecked program cannot skip a guard.
+    let untested_last = exhaustive && kept.last().is_some_and(|a| a.guard.is_none());
+    let mut lowered: Vec<(Option<Core>, Core, Span)> = Vec::with_capacity(kept.len());
+    for (i, arm) in kept.iter().enumerate() {
+        let mut plan = Plan::default();
+        let mut binds = Vec::new();
+        plan.binds(&arm.pattern, ROOT, &mut binds);
+        let test = if untested_last && i + 1 == kept.len() {
+            None
+        } else {
+            let mut test_plan = Plan::default();
+            let mut tests = Vec::new();
+            test_plan.test(&arm.pattern, ROOT, &mut tests);
+            let mut emit = Emit::new(g, spans, &test_plan, &root);
+            let mut steps = Vec::new();
+            emit.tests(&tests, &mut steps);
+            let guard = arm.guard.as_ref().map(|guard| {
+                let mut emit = Emit::new(emit.g, emit.spans, &plan, &root);
+                let mut bound = Vec::new();
+                emit.binds(&binds, &mut bound);
+                let guard = lower_expr_at(emit.g, guard, emit.spans);
+                emit.fold(bound, guard)
+            });
+            Some(emit.fold_test(steps, guard, arm.pattern.span))
+        };
+        let mut emit = Emit::new(g, spans, &plan, &root);
+        let mut bound = Vec::new();
+        emit.binds(&binds, &mut bound);
+        let body = lower_ctl_expr_at(emit.g, &arm.body, cx, log, emit.spans);
+        let body = emit.fold(bound, body);
+        lowered.push((test, body, arm.span));
+    }
+    let mut acc: Option<Core> = None;
+    for (test, body, arm_span) in lowered.into_iter().rev() {
+        acc = Some(match (test, acc) {
+            (None, _) => body,
+            (Some(test), rest) => {
+                let rest = rest.unwrap_or_else(|| var_at(g, "$error", span, spans));
+                let id = g.fresh();
+                spans.push((id, arm_span));
+                Core::If(id, Box::new(test), Box::new(body), Box::new(rest))
+            }
+        });
+    }
+    let chain = acc.unwrap_or_else(|| var_at(g, "$error", span, spans));
+    Core::Let { id, name: root, mutable: false, value, body: Box::new(chain) }
+}
+
+/// The scrutinee itself, read from its `$match{n}` binding.
+const ROOT: usize = 0;
+
+/// One value an arm reads, bound to `$part{n}` when needed more than once.
+struct Access<'a> {
+    source: AccessSource<'a>,
+    span: Span,
+    uses: usize,
+}
+
+enum AccessSource<'a> {
+    Project {
+        parent: usize,
+        op: &'static str,
+    },
+    /// Select the first matching alternative's varying bindings together.
+    Select(Vec<BindingCase<'a>>),
+}
+
+struct BindingCase<'a> {
+    tests: Vec<Test<'a>>,
+    fields: Vec<(usize, Span)>,
+}
+
+/// A test on one read, at a sub-pattern's span.
+enum Check {
+    Empty,
+    NonEmpty,
+    True,
+    False,
+    Nat(u64),
+}
+
+enum Test<'a> {
+    Check(Check, usize, Span),
+    /// A string literal: tested a character at a time, iteratively.
+    Str(usize, &'a [(char, Span)], Span),
+    /// Alternatives, any one of which passes.
+    Any(Vec<Vec<Test<'a>>>, Span),
+}
+
+type Binding<'a> = (&'a str, usize, Span);
+
+/// The reads one half of an arm makes, its test or its bindings, numbered from the scrutinee.
+struct Plan<'a> {
+    accesses: Vec<Access<'a>>,
+    children: HashMap<(usize, &'static str), usize>,
+}
+
+impl Default for Plan<'_> {
+    fn default() -> Self {
+        Plan {
+            accesses: vec![Access {
+                source: AccessSource::Project { parent: ROOT, op: "" },
+                span: Span::new(0, 0),
+                uses: 0,
+            }],
+            children: HashMap::new(),
+        }
+    }
+}
+
+/// Does `p` test anything, or does every value of its type match it?
+fn refutable(p: &Pattern) -> bool {
+    match &p.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => false,
+        PatternKind::Nat(_) | PatternKind::Bool(_) | PatternKind::Char(_) | PatternKind::Str(_) => true,
+        PatternKind::Tuple(parts) => parts.iter().any(refutable),
+        PatternKind::List { items, tail } => tail.is_none() || !items.is_empty(),
+        PatternKind::Or(alternatives) => alternatives.iter().all(refutable),
+    }
+}
+
+/// Does `p` bind a name?
+fn binds_any(p: &Pattern) -> bool {
+    !p.bindings().is_empty()
+}
+
+impl<'a> Plan<'a> {
+    fn child(&mut self, parent: usize, op: &'static str, span: Span) -> usize {
+        if let Some(&id) = self.children.get(&(parent, op)) {
+            return id;
+        }
+        self.accesses[parent].uses += 1;
+        self.accesses.push(Access { source: AccessSource::Project { parent, op }, span, uses: 0 });
+        let id = self.accesses.len() - 1;
+        self.children.insert((parent, op), id);
+        id
+    }
+
+    fn read(&mut self, at: usize) {
+        self.accesses[at].uses += 1;
+    }
+
+    fn check(&mut self, check: Check, at: usize, span: Span, out: &mut Vec<Test<'a>>) {
+        self.read(at);
+        out.push(Test::Check(check, at, span));
+    }
+
+    /// The tests `p` makes of the value read at `at`. Recursion is per nested pattern, which the
+    /// parser bounds; a list's items are iterated.
+    fn test(&mut self, p: &'a Pattern, at: usize, out: &mut Vec<Test<'a>>) {
+        match &p.kind {
+            PatternKind::Wildcard | PatternKind::Binding(_) => {}
+            PatternKind::Nat(n) => self.check(Check::Nat(*n), at, p.span, out),
+            PatternKind::Char(c) => self.check(Check::Nat(u64::from(*c)), at, p.span, out),
+            PatternKind::Bool(b) => self.check(if *b { Check::True } else { Check::False }, at, p.span, out),
+            PatternKind::Str(chars) => {
+                self.read(at);
+                out.push(Test::Str(at, chars, p.span));
+            }
+            PatternKind::Tuple(parts) => {
+                let Some(last) = parts.iter().rposition(refutable) else { return };
+                let mut cur = at;
+                for (i, part) in parts.iter().enumerate().take(last + 1) {
+                    if i > 0 {
+                        cur = self.child(cur, "$tail", part.span);
+                    }
+                    if refutable(part) {
+                        let head = self.child(cur, "$head", part.span);
+                        self.test(part, head, out);
+                    }
+                }
+            }
+            PatternKind::List { items, tail } => {
+                let mut cur = at;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        cur = self.child(cur, "$tail", item.span);
+                    }
+                    self.check(Check::NonEmpty, cur, item.span, out);
+                    if refutable(item) {
+                        let head = self.child(cur, "$head", item.span);
+                        self.test(item, head, out);
+                    }
+                }
+                if tail.is_none() {
+                    let end = if items.is_empty() { at } else { self.child(cur, "$tail", p.span) };
+                    self.check(Check::Empty, end, p.span, out);
+                }
+            }
+            PatternKind::Or(alternatives) => {
+                if !refutable(p) {
+                    return;
+                }
+                let tests = alternatives
+                    .iter()
+                    .map(|alt| {
+                        let mut v = Vec::new();
+                        self.test(alt, at, &mut v);
+                        v
+                    })
+                    .collect();
+                out.push(Test::Any(tests, p.span));
+            }
+        }
+    }
+
+    /// The names `p` binds, with where each one's value is read, in the order the pattern writes them.
+    fn binds(&mut self, p: &'a Pattern, at: usize, out: &mut Vec<Binding<'a>>) {
+        match &p.kind {
+            PatternKind::Binding(name) => {
+                self.read(at);
+                out.push((name.as_str(), at, p.span));
+            }
+            PatternKind::Wildcard
+            | PatternKind::Nat(_)
+            | PatternKind::Bool(_)
+            | PatternKind::Char(_)
+            | PatternKind::Str(_) => {}
+            PatternKind::Tuple(parts) => self.bind_parts(parts, at, out),
+            PatternKind::List { items, tail } => {
+                let rest = tail.as_ref().and_then(|t| t.binding.as_ref().map(|b| (b, t.span)));
+                let last = if rest.is_some() { Some(items.len()) } else { items.iter().rposition(binds_any) };
+                let Some(last) = last else { return };
+                let mut cur = at;
+                for (i, item) in items.iter().enumerate().take(last + 1) {
+                    if i > 0 {
+                        cur = self.child(cur, "$tail", item.span);
+                    }
+                    if binds_any(item) {
+                        let head = self.child(cur, "$head", item.span);
+                        self.binds(item, head, out);
+                    }
+                }
+                if let Some((binding, rest_span)) = rest {
+                    let end = if items.is_empty() { at } else { self.child(cur, "$tail", rest_span) };
+                    self.read(end);
+                    out.push((binding.name.as_str(), end, binding.span));
+                }
+            }
+            PatternKind::Or(alternatives) => self.bind_alternatives(alternatives, at, p.span, out),
+        }
+    }
+
+    /// Names at the same read need no choice. For the other names, choose one binding tuple so all
+    /// their reads share the alternative's tests and projections.
+    fn bind_alternatives(&mut self, alternatives: &'a [Pattern], at: usize, span: Span, out: &mut Vec<Binding<'a>>) {
+        let each: Vec<Vec<Binding<'a>>> = alternatives
+            .iter()
+            .map(|alt| {
+                let mut bindings = Vec::new();
+                self.binds(alt, at, &mut bindings);
+                bindings
+            })
+            .collect();
+        let Some((first, others)) = each.split_first() else { return };
+        let mut fields = vec![Vec::new(); each.len()];
+        let mut bindings = Vec::with_capacity(first.len());
+        for &(name, read, name_span) in first {
+            let other_reads = others.iter().map(|bindings| {
+                bindings.iter().find(|(n, ..)| *n == name).map_or((at, name_span), |&(_, read, span)| (read, span))
+            });
+            let reads = std::iter::once((read, name_span)).chain(other_reads).collect::<Vec<_>>();
+            let common = reads.iter().all(|&(other, _)| other == read);
+            if !common {
+                for (field, read) in fields.iter_mut().zip(reads) {
+                    field.push(read);
+                }
+            }
+            bindings.push((name, common.then_some(read), name_span));
+        }
+        let varying = fields[0].len();
+        if varying == 0 {
+            out.extend(first.iter().copied());
+            return;
+        }
+
+        let mut cases = Vec::with_capacity(fields.len());
+        for (i, (alt, fields)) in alternatives.iter().zip(fields).enumerate() {
+            let mut tests = Vec::new();
+            // The last alternative needs no test: these bindings open only after the pattern matched.
+            if i + 1 < alternatives.len() {
+                self.test(alt, at, &mut tests);
+            }
+            cases.push(BindingCase { tests, fields });
+        }
+        let selected = self.accesses.len();
+        self.accesses.push(Access { source: AccessSource::Select(cases), span, uses: 0 });
+        let mut spine = selected;
+        let mut field = 0;
+        for (name, common, name_span) in bindings {
+            let read = match common {
+                Some(read) => read,
+                None if varying == 1 => {
+                    self.read(selected);
+                    selected
+                }
+                None => {
+                    if field > 0 {
+                        spine = self.child(spine, "$tail", name_span);
+                    }
+                    field += 1;
+                    let head = self.child(spine, "$head", name_span);
+                    self.read(head);
+                    head
+                }
+            };
+            out.push((name, read, name_span));
+        }
+    }
+
+    /// A tuple's parts, read as far along its spine as the last part that binds a name.
+    fn bind_parts(&mut self, parts: &'a [Pattern], at: usize, out: &mut Vec<Binding<'a>>) {
+        let Some(last) = parts.iter().rposition(binds_any) else { return };
+        let mut cur = at;
+        for (i, part) in parts.iter().enumerate().take(last + 1) {
+            if i > 0 {
+                cur = self.child(cur, "$tail", part.span);
+            }
+            if binds_any(part) {
+                let head = self.child(cur, "$head", part.span);
+                self.binds(part, head, out);
+            }
+        }
+    }
+}
+
+/// One link of a test or a body's bindings, folded into Core from the last.
+enum Step {
+    Let(NodeId, String, Core),
+    /// A condition the rest needs, or needs false when the flag is set.
+    Check(Core, bool, Span),
+}
+
+/// Core for a `Plan`'s reads, binding a read used twice to `$part{n}` the first time it is needed.
+/// The binding is local to the chain it is made in, so an alternative's test starts from a copy.
+struct Emit<'g, 'p> {
+    g: &'g mut NodeGen,
+    spans: &'g mut Vec<(NodeId, Span)>,
+    plan: &'p Plan<'p>,
+    root: &'p str,
+    bound: HashMap<usize, String>,
+}
+
+impl<'g, 'p> Emit<'g, 'p> {
+    fn new(g: &'g mut NodeGen, spans: &'g mut Vec<(NodeId, Span)>, plan: &'p Plan<'p>, root: &'p str) -> Self {
+        Emit { g, spans, plan, root, bound: HashMap::new() }
+    }
+
+    fn at(&mut self, span: Span) -> NodeId {
+        let id = self.g.fresh();
+        self.spans.push((id, span));
+        id
+    }
+
+    fn var(&mut self, name: &str, span: Span) -> Core {
+        var_at(self.g, name, span, self.spans)
+    }
+
+    fn call(&mut self, f: &str, arg: Core, span: Span) -> Core {
+        let f = self.var(f, span);
+        Core::Apply(self.at(span), Box::new(f), vec![arg])
+    }
+
+    /// The value read at `a`; the scrutinee's own `Var` takes `span`, the span of what reads it.
+    /// Recursion follows the plan's reads back toward the scrutinee and stops at a bound read.
+    fn read(&mut self, a: usize, span: Span, steps: &mut Vec<Step>) -> Core {
+        if a == ROOT {
+            return self.var(self.root, span);
+        }
+        let access = &self.plan.accesses[a];
+        let (own, uses) = (access.span, access.uses);
+        if let Some(name) = self.bound.get(&a).cloned() {
+            return self.var(&name, own);
+        }
+        let value = self.access_value(access, steps);
+        if uses < 2 {
+            return value;
+        }
+        let id = self.at(own);
+        let name = format!("$part{id}");
+        steps.push(Step::Let(id, name.clone(), value));
+        self.bound.insert(a, name.clone());
+        self.var(&name, own)
+    }
+
+    /// The name the value read at `a` is bound to, binding it to `$part{n}` now if it is not yet.
+    fn read_name(&mut self, a: usize, steps: &mut Vec<Step>) -> String {
+        if a == ROOT {
+            return self.root.to_string();
+        }
+        if let Some(name) = self.bound.get(&a) {
+            return name.clone();
+        }
+        let access = &self.plan.accesses[a];
+        let own = access.span;
+        let value = self.access_value(access, steps);
+        let id = self.at(own);
+        let name = format!("$part{id}");
+        steps.push(Step::Let(id, name.clone(), value));
+        self.bound.insert(a, name.clone());
+        name
+    }
+
+    fn access_value(&mut self, access: &Access<'_>, steps: &mut Vec<Step>) -> Core {
+        match &access.source {
+            AccessSource::Project { parent, op } => {
+                let base = self.read(*parent, access.span, steps);
+                self.call(op, base, access.span)
+            }
+            AccessSource::Select(cases) => self.select(cases, access.span),
+        }
+    }
+
+    fn tests(&mut self, tests: &[Test<'_>], steps: &mut Vec<Step>) {
+        for t in tests {
+            match t {
+                Test::Check(check, a, span) => {
+                    let value = self.read(*a, *span, steps);
+                    let (cond, negated) = match check {
+                        Check::Empty => (self.call("$is_empty", value, *span), false),
+                        Check::NonEmpty => (self.call("$is_empty", value, *span), true),
+                        Check::True => (value, false),
+                        Check::False => (value, true),
+                        Check::Nat(n) => {
+                            let k = Core::Nat(self.at(*span), *n);
+                            (Core::BinOp(self.at(*span), BinOp::Eq, Box::new(value), Box::new(k)), false)
+                        }
+                    };
+                    steps.push(Step::Check(cond, negated, *span));
+                }
+                Test::Str(a, chars, span) => {
+                    let mut cur = self.read_name(*a, steps);
+                    let mut end = None;
+                    for (i, (c, c_span)) in chars.iter().enumerate() {
+                        let v = self.var(&cur, *c_span);
+                        let empty = self.call("$is_empty", v, *c_span);
+                        steps.push(Step::Check(empty, true, *c_span));
+                        let v = self.var(&cur, *c_span);
+                        let head = self.call("$head", v, *c_span);
+                        let k = Core::Nat(self.at(*c_span), u64::from(*c));
+                        let eq = Core::BinOp(self.at(*c_span), BinOp::Eq, Box::new(head), Box::new(k));
+                        steps.push(Step::Check(eq, false, *c_span));
+                        let v = self.var(&cur, *c_span);
+                        let rest = self.call("$tail", v, *c_span);
+                        if i + 1 == chars.len() {
+                            end = Some(rest);
+                        } else {
+                            let id = self.at(*c_span);
+                            let name = format!("$part{id}");
+                            steps.push(Step::Let(id, name.clone(), rest));
+                            cur = name;
+                        }
+                    }
+                    let end = match end {
+                        Some(rest) => rest,
+                        None => self.var(&cur, *span),
+                    };
+                    let empty = self.call("$is_empty", end, *span);
+                    steps.push(Step::Check(empty, false, *span));
+                }
+                Test::Any(alternatives, span) => {
+                    let mut options = Vec::with_capacity(alternatives.len());
+                    for alt in alternatives {
+                        let saved = self.bound.clone();
+                        let mut inner = Vec::new();
+                        self.tests(alt, &mut inner);
+                        options.push(self.fold_test(inner, None, *span));
+                        self.bound = saved;
+                    }
+                    let mut acc = options.pop().unwrap_or_else(|| Core::Bool(self.at(*span), true));
+                    while let Some(option) = options.pop() {
+                        let yes = Core::Bool(self.at(*span), true);
+                        acc = Core::If(self.at(*span), Box::new(option), Box::new(yes), Box::new(acc));
+                    }
+                    steps.push(Step::Check(acc, false, *span));
+                }
+            }
+        }
+    }
+
+    /// A `let` per name, in the order the pattern writes them.
+    fn binds(&mut self, binds: &[Binding<'_>], steps: &mut Vec<Step>) {
+        for (name, read, span) in binds {
+            let value = self.read(*read, *span, steps);
+            let id = self.at(*span);
+            steps.push(Step::Let(id, (*name).to_string(), value));
+        }
+    }
+
+    fn select(&mut self, cases: &[BindingCase<'_>], span: Span) -> Core {
+        let Some((last, earlier)) = cases.split_last() else { return self.var("$error", span) };
+        let mut acc = self.binding_values(&last.fields, span);
+        for case in earlier.iter().rev() {
+            let saved = self.bound.clone();
+            let mut steps = Vec::new();
+            self.tests(&case.tests, &mut steps);
+            let test = self.fold_test(steps, None, span);
+            self.bound = saved;
+            let values = self.binding_values(&case.fields, span);
+            acc = Core::If(self.at(span), Box::new(test), Box::new(values), Box::new(acc));
+        }
+        acc
+    }
+
+    fn binding_values(&mut self, fields: &[(usize, Span)], span: Span) -> Core {
+        let saved = self.bound.clone();
+        let mut steps = Vec::new();
+        let result = if let [(read, at)] = fields {
+            // A single varying binding needs no tuple.
+            self.read(*read, *at, &mut steps)
+        } else {
+            let values: Vec<_> = fields.iter().map(|&(read, at)| (self.read(read, at, &mut steps), at)).collect();
+            let mut tuple = self.var("$nil", span);
+            for (value, at) in values.into_iter().rev() {
+                let cons = self.var("$cons", at);
+                tuple = Core::Apply(self.at(at), Box::new(cons), vec![value, tuple]);
+            }
+            tuple
+        };
+        self.bound = saved;
+        self.fold(steps, result)
+    }
+
+    /// `steps` around `last`: each `let` binds over the rest, and each check guards it, `false` when it
+    /// fails.
+    fn fold(&mut self, steps: Vec<Step>, last: Core) -> Core {
+        let mut acc = last;
+        for step in steps.into_iter().rev() {
+            acc = match step {
+                Step::Let(id, name, value) => {
+                    Core::Let { id, name, mutable: false, value: Box::new(value), body: Box::new(acc) }
+                }
+                Step::Check(cond, negated, span) => {
+                    let no = Core::Bool(self.at(span), false);
+                    let id = self.at(span);
+                    if negated {
+                        Core::If(id, Box::new(cond), Box::new(no), Box::new(acc))
+                    } else {
+                        Core::If(id, Box::new(cond), Box::new(acc), Box::new(no))
+                    }
+                }
+            };
+        }
+        acc
+    }
+
+    /// A test's steps as one `Bool`, ending in `last` (a guard) when there is one. Without, a final check
+    /// is the value itself, negated by an `if` when it must fail, and no steps at all are `true` at `span`.
+    fn fold_test(&mut self, mut steps: Vec<Step>, last: Option<Core>, span: Span) -> Core {
+        if let Some(last) = last {
+            return self.fold(steps, last);
+        }
+        let last = match steps.pop() {
+            None => Core::Bool(self.at(span), true),
+            Some(Step::Check(cond, false, _)) => cond,
+            Some(Step::Check(cond, true, at)) => {
+                let no = Core::Bool(self.at(at), false);
+                let yes = Core::Bool(self.at(at), true);
+                Core::If(self.at(at), Box::new(cond), Box::new(no), Box::new(yes))
+            }
+            Some(step @ Step::Let(..)) => {
+                steps.push(step);
+                Core::Bool(self.at(span), true)
+            }
+        };
+        self.fold(steps, last)
     }
 }
 
@@ -2431,6 +3015,15 @@ mod tests {
         assert!(contains_group(&core_of(src)), "{:?}", core_of(src));
     }
 
+    #[test]
+    fn a_shadowed_match_arm_does_not_emit_a_recursive_group() {
+        for arm in ["false => g(x)", "false if g(x) == 1 => x"] {
+            let src =
+                format!("fn f(x: Nat) -> Nat {{ match true {{ _ => x, {arm} }} }} fn g(x: Nat) -> Nat {{ f(x) }} g(1)");
+            assert!(!contains_group(&core_of(&src)), "{src}");
+        }
+    }
+
     /// A pattern of `n` names steps `$tail` once between each name and the next, so it costs `n - 1`
     /// `$tail` calls in all. Taking `k` of them for name `k` would cost `n(n - 1)/2`, which
     /// grows with the square of the pattern's length.
@@ -2828,5 +3421,146 @@ mod tests {
         let core = core_of("let mut n = 0; while true { n = n + 1; if n == 3 { break; } } n");
         let lets = |prefix: &str| count(&core, &|c| matches!(c, Core::Let { name, .. } if name.starts_with(prefix)));
         assert_eq!((lets("$break"), lets("$continue"), lets("$return")), (1, 0, 0));
+    }
+
+    // --- `match` ---
+
+    const MATCH_SOURCES: &[&str] = &[
+        "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
+        "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]",
+        "fn g(s) { match s { \"12\" => 1, \"\" => 0, _ => 2 } } [g(\"12\"), g(\"\"), g(\"1\")]",
+        "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+        "fn zip(xs, ys) { match (xs, ys) { ([x, xt @ ..], [y, yt @ ..]) => cons((x, y), zip(xt, yt)), _ => [] } } zip([1], [true])",
+        "let (a, (b, c)) = (1, (2, 3)); a + b + c",
+    ];
+
+    /// The body of the recursive function the program opens with.
+    fn fn_body(c: &Core) -> &Core {
+        let Core::LetRec { value, .. } = c else { panic!("expected a LetRec at the root, got {c:?}") };
+        let Core::Lambda(_, _, body) = value.as_ref() else { panic!("expected a Lambda, got {value:?}") };
+        body
+    }
+
+    #[test]
+    fn a_two_arm_list_match_is_one_if_on_is_empty() {
+        let c = core_of(MATCH_SOURCES[0]);
+        let body = fn_body(&c);
+        assert_eq!(count(body, &|n| matches!(n, Core::If(..))), 1, "{body:?}");
+        let Core::Let { name, body: chain, .. } = body else { panic!("expected the `$match` let, got {body:?}") };
+        assert!(name.starts_with("$match"), "{name}");
+        let Core::If(_, cond, _, _) = chain.as_ref() else { panic!("expected an If, got {chain:?}") };
+        let Core::Apply(_, f, args) = cond.as_ref() else { panic!("expected a call, got {cond:?}") };
+        assert!(matches!(f.as_ref(), Core::Var(_, v) if v == "$is_empty"), "{f:?}");
+        assert!(matches!(&args[..], [Core::Var(_, v)] if v == name), "{args:?}");
+        // The last arm covers what the first misses, so it is not tested and nothing is left for `$error`.
+        assert_eq!(count(body, &|n| matches!(n, Core::Var(_, v) if v == "$error")), 0, "{body:?}");
+    }
+
+    #[test]
+    fn a_match_calls_no_bare_builtin() {
+        for src in MATCH_SOURCES {
+            let c = core_of(src);
+            let bare = count(
+                &c,
+                &|n| matches!(n, Core::Var(_, v) if matches!(v.as_str(), "head" | "tail" | "is_empty" | "error")),
+            );
+            assert_eq!(bare, 0, "{src}: {c:?}");
+        }
+    }
+
+    /// A part read twice is bound once, so a long list pattern steps its tail once per item in its test
+    /// and once per item in its bindings, rather than once per item per read.
+    #[test]
+    fn a_long_list_pattern_steps_its_tail_once_per_item() {
+        let n = 60;
+        let items = (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
+        let list = (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let c = core_of(&format!("match [{list}] {{ [{items}, ..] => a{}, _ => 0 }}", n - 1));
+        let tails = count(&c, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
+        assert_eq!(tails, 2 * (n - 1), "{n} items: {} in the test, {} in the bindings", n - 1, n - 1);
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(v)) if v == (n - 1) as u64));
+    }
+
+    #[test]
+    fn list_alternatives_share_projections_across_their_bindings() {
+        let n = 60;
+        let names = |start| (start..start + n).map(|i| format!("x{}", i % n)).collect::<Vec<_>>().join(", ");
+        let src = format!(
+            "match [1, {}] {{ [0, {}, ..] | [1, {}, ..] => x0 + 62, _ => 0 }}",
+            "1, ".repeat(n),
+            names(0),
+            names(1)
+        );
+        let (program, diags) = crate::parser::parse(&src);
+        assert!(diags.is_empty(), "{diags:?}");
+        let (core, spans) = desugar_mapped(&program.unwrap());
+        let tails = count(&core, &|node| matches!(node, Core::Var(_, name) if name == "$tail"));
+        // Two predicate paths, one selection test, two binding paths, and one tuple to unpack.
+        assert!(tails <= 6 * n, "two {n}-binding alternatives emitted {tails} tail reads");
+        assert_eq!(count(&core, &|node| matches!(node, Core::Nat(_, 62))), 1, "the arm body is emitted once");
+        assert!(matches!(crate::interp::eval(&core), Ok(crate::value::Value::Nat(63))));
+        let mut ids = Vec::new();
+        collect_ids(&core, &mut ids);
+        let mut mapped = HashMap::new();
+        for (id, span) in spans {
+            assert!(mapped.insert(id, span).is_none(), "duplicate span entry for {id}");
+        }
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            assert!(seen.insert(id), "duplicate node {id}");
+            let span = mapped[&id];
+            assert!(span.start < span.end && span.end <= src.len(), "node {id}: {span:?}");
+        }
+        let binding_names = count(&core, &|node| {
+            let Core::Let { id, name, .. } = node else { return false };
+            if !name.starts_with('x') {
+                return false;
+            }
+            let span = mapped[id];
+            assert_eq!(&src[span.start..span.end], name);
+            true
+        });
+        assert_eq!(binding_names, n);
+    }
+
+    #[test]
+    fn match_node_ids_are_unique_and_every_one_has_a_span_in_the_source() {
+        for src in MATCH_SOURCES {
+            let (program, diags) = crate::parser::parse(src);
+            assert!(diags.is_empty(), "{src}: {diags:?}");
+            let (c, spans) = desugar_mapped(&program.unwrap());
+            let mut ids = Vec::new();
+            collect_ids(&c, &mut ids);
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(ids.len(), sorted.len(), "duplicate NodeIds in {src}");
+            let mapped: std::collections::HashMap<NodeId, Span> = spans.into_iter().collect();
+            for id in &ids {
+                let span = mapped.get(id).unwrap_or_else(|| panic!("{src}: node {id:?} has no span"));
+                assert!(span.start <= span.end && span.end <= src.len(), "{src}: {span:?}");
+            }
+        }
+    }
+
+    /// An arm the checker proves unreachable is dropped, so its body is not in the Core at all.
+    #[test]
+    fn an_unreachable_arm_is_not_lowered() {
+        let c = core_of("match true { true => 0, false => 1, _ => 2 }");
+        assert_eq!(count(&c, &|n| matches!(n, Core::Nat(_, 2))), 0, "{c:?}");
+        assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Nat(0))));
+    }
+
+    /// Each arm's `If` carries the arm's span, and the scrutinee's `let` the whole `match`'s.
+    #[test]
+    fn a_match_maps_to_its_arms() {
+        let src = "match 3 { 0 => 1, _ => 2 }";
+        let (program, _) = crate::parser::parse(src);
+        let (c, spans) = desugar_mapped(&program.unwrap());
+        let mapped: std::collections::HashMap<NodeId, Span> = spans.into_iter().collect();
+        let Core::Let { id, body, .. } = &c else { panic!("expected the `$match` let, got {c:?}") };
+        assert_eq!(&src[mapped[id].start..mapped[id].end], src);
+        let Core::If(arm, ..) = body.as_ref() else { panic!("expected an If, got {body:?}") };
+        assert_eq!(&src[mapped[arm].start..mapped[arm].end], "0 => 1");
     }
 }

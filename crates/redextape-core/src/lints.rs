@@ -14,7 +14,7 @@
 //! first, and `check` never sees it. `check` is `pub`: a caller that skips that gate and hands it an
 //! unchecked tree loses this guarantee and can recurse without bound.
 
-use crate::ast::{Block, Expr, Program, Stmt, fn_run_at};
+use crate::ast::{Block, Expr, Pattern, Program, Stmt, fn_run_at};
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 
@@ -166,16 +166,10 @@ impl Lints {
             }
             // Each name its own binding, warned at its own span: the statement's span would put
             // two names' warnings on the same squiggle. Never mutable — the parser refuses `mut`.
-            Stmt::LetTuple { names, value, .. } => {
+            Stmt::LetTuple { parts, value, .. } => {
                 self.expr(value);
-                for p in names {
-                    self.scope.push(Local {
-                        name: p.name.clone(),
-                        span: p.span,
-                        used: false,
-                        assigned: false,
-                        mutable: Some(false),
-                    });
+                for part in parts {
+                    self.push_pattern(part);
                 }
             }
             // An assignment is not a READ. `let mut x = 1; x = 2;` never reads `x`, and both rules
@@ -227,6 +221,19 @@ impl Lints {
                 self.block(body);
                 self.close(mark);
             }
+        }
+    }
+
+    /// Every name `p` binds, each an immutable local warned at its own span. A name a later
+    /// alternative binds again is the first one's, as typeck types it, so it is pushed once.
+    fn push_pattern(&mut self, p: &Pattern) {
+        let mut pushed: Vec<&str> = Vec::new();
+        for (name, span) in p.bindings() {
+            if pushed.contains(&name) {
+                continue;
+            }
+            pushed.push(name);
+            self.scope.push(Local { name: name.to_string(), span, used: false, assigned: false, mutable: Some(false) });
         }
     }
 
@@ -296,6 +303,26 @@ impl Lints {
             }
             #[allow(clippy::match_same_arms)]
             Expr::Break { .. } | Expr::Continue { .. } => {}
+            // Each arm's names live over its guard and body. An arm no earlier unguarded arm leaves
+            // anything for warns at its pattern; typeck has already refused a match too large or too
+            // complex to check, so a limit here only means there is nothing to add.
+            Expr::Match { scrutinee, arms, .. } => {
+                self.expr(scrutinee);
+                for arm in arms {
+                    let mark = self.scope.len();
+                    self.push_pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
+                    self.expr(&arm.body);
+                    self.close(mark);
+                }
+                if let Ok(report) = crate::pattern::check_arms(arms) {
+                    for i in report.unreachable {
+                        self.out.push(Diagnostic::warning(arms[i].pattern.span, "unreachable pattern"));
+                    }
+                }
+            }
         }
     }
 }
@@ -616,5 +643,28 @@ mod tests {
             ds[0].span.start, 0,
             "the outer `let a`, which nothing reads, warned at its statement as a `let` is"
         );
+    }
+
+    // --- `match` ---
+
+    #[test]
+    fn an_arm_that_can_never_be_taken_warns_on_its_pattern() {
+        for (src, at) in [
+            ("match [1] { _ => 0, [] => 1 }", "[] => 1"),
+            ("match 1 { 0 => 1, 0 => 2, _ => 3 }", "0 => 2"),
+            ("match true { true => 0, false => 1, _ => 2 }", "_ => 2"),
+        ] {
+            let ds = crate::analyze(src).diagnostics;
+            assert_eq!(ds.len(), 1, "{src}: {ds:?}");
+            assert_eq!(ds[0].severity, Severity::Warning);
+            assert_eq!(ds[0].message, "unreachable pattern");
+            assert_eq!(ds[0].span.start, src.find(at).unwrap(), "{src}");
+        }
+    }
+
+    #[test]
+    fn a_guarded_arm_covers_nothing_so_the_arm_after_it_is_reachable() {
+        let ds = crate::analyze("match 1 { x if x > 0 => 1, _ => 2 }").diagnostics;
+        assert!(ds.is_empty(), "{ds:?}");
     }
 }

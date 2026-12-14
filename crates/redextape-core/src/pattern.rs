@@ -1,0 +1,654 @@
+//! Exhaustiveness and reachability for `match` arms and `let` patterns, by Maranget's usefulness
+//! ("Warnings for pattern matching", 2007), with one witness for a miss.
+//!
+//! The checker reads no types. A constructor names its own signature: `true` and `false` make up
+//! `Bool`, a tuple of `n` parts is the only constructor of its type, and `[]` and a cons make up a
+//! list. Nat, Char and String literals have infinite signatures, so a column of them is complete only
+//! with a `_`. Typeck runs `check` once a `match`'s arms typed cleanly, so every column holds
+//! constructors of one type.
+//!
+//! Recursion here is per pattern node, so `lower` refuses an arm of more than `MAX_PATTERN_NODES`
+//! nodes, and usefulness stops past `MAX_USEFULNESS_DEPTH` levels, since arms nesting deep in
+//! different parts add up, and after `MAX_USEFULNESS_STEPS` steps: 64 parts of `true | false` would
+//! otherwise be 2^64 rows.
+
+use crate::ast::{MatchArm, Pattern, PatternKind};
+
+/// The most checker nodes one arm may lower to. Each literal, binding, `_`, tuple, list item, list end
+/// and alternative group is a node; a list item is two (its cons and itself).
+pub const MAX_PATTERN_NODES: usize = 256;
+
+/// The most steps one `match`'s check may cost: a usefulness call is one step and one per row it
+/// copies, and an or-pattern expansion is one per alternative.
+pub const MAX_USEFULNESS_STEPS: usize = 100_000;
+
+/// The deepest usefulness may recurse. One arm's nodes bound the depth its own check reaches, but
+/// arms that nest deep in different parts add up to a deeper check than any one arm, so the depth has
+/// a cap of its own: a little over one arm's worth, which a 512 KiB stack holds in a debug build.
+pub const MAX_USEFULNESS_DEPTH: usize = MAX_PATTERN_NODES + 32;
+
+/// A constructor of a checked type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ctor {
+    Bool(bool),
+    Nat(u64),
+    Char(char),
+    Str(String),
+    /// A tuple of this many parts.
+    Tuple(usize),
+    /// `[]`.
+    Nil,
+    /// A list's first item and its rest.
+    Cons,
+}
+
+impl Ctor {
+    /// How many fields the constructor has.
+    #[must_use]
+    pub fn arity(&self) -> usize {
+        match self {
+            Ctor::Bool(_) | Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) | Ctor::Nil => 0,
+            Ctor::Tuple(n) => *n,
+            Ctor::Cons => 2,
+        }
+    }
+
+    /// Every constructor of this one's type, in the order a witness tries them; `None` when the type
+    /// has infinitely many.
+    #[must_use]
+    pub fn signature(&self) -> Option<Vec<Ctor>> {
+        match self {
+            Ctor::Bool(_) => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
+            Ctor::Tuple(n) => Some(vec![Ctor::Tuple(*n)]),
+            Ctor::Nil | Ctor::Cons => Some(vec![Ctor::Nil, Ctor::Cons]),
+            Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) => None,
+        }
+    }
+}
+
+/// A pattern as the checker sees it: names are wildcards, and a list is a chain of cons cells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pat {
+    /// `_`, a name, or a list's `..` rest.
+    Wild,
+    Ctor(Ctor, Vec<Pat>),
+    /// Alternatives, two or more.
+    Or(Vec<Pat>),
+}
+
+/// Why a check gave up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The arm at this index lowers to more than `MAX_PATTERN_NODES` nodes.
+    TooLarge(usize),
+    /// Usefulness took more than `MAX_USEFULNESS_STEPS` steps or recursed past `MAX_USEFULNESS_DEPTH`.
+    TooComplex,
+}
+
+impl Limit {
+    /// The message a diagnostic carries.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Limit::TooLarge(_) => "pattern too large to check",
+            Limit::TooComplex => "this `match` is too complex to check",
+        }
+    }
+}
+
+/// What `check` found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The first value no unguarded arm covers, spelled as a pattern, when the arms miss one.
+    pub missing: Option<String>,
+    /// The indices of arms no earlier unguarded arm leaves anything for.
+    pub unreachable: Vec<usize>,
+}
+
+impl Report {
+    pub(crate) fn is_reachable(&self, index: usize) -> bool {
+        self.unreachable.binary_search(&index).is_err()
+    }
+
+    pub(crate) fn reachable_arms<'a>(&self, arms: &'a [MatchArm]) -> impl Iterator<Item = &'a MatchArm> {
+        arms.iter().enumerate().filter(|(i, _)| self.is_reachable(*i)).map(|(_, arm)| arm)
+    }
+}
+
+pub(crate) fn check_arms(arms: &[MatchArm]) -> Result<Report, Limit> {
+    let patterns: Vec<_> = arms.iter().map(|arm| (&arm.pattern, arm.guard.is_some())).collect();
+    check(&patterns)
+}
+
+/// How many checker nodes `p` lowers to, saturating. Recursion is bounded by the parser's depth limit,
+/// which counts each nested pattern; a list's items are iterated.
+fn nodes(p: &Pattern) -> usize {
+    match &p.kind {
+        PatternKind::Wildcard
+        | PatternKind::Binding(_)
+        | PatternKind::Nat(_)
+        | PatternKind::Bool(_)
+        | PatternKind::Char(_)
+        | PatternKind::Str(_) => 1,
+        PatternKind::Tuple(parts) => parts.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
+        PatternKind::List { items, .. } => {
+            items.iter().fold(1usize, |n, q| n.saturating_add(1).saturating_add(nodes(q)))
+        }
+        PatternKind::Or(alternatives) => alternatives.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
+    }
+}
+
+/// `p` as the checker's `Pat`. A list `[a, b]` is `Cons(a, Cons(b, Nil))`, and `[a, ..]` ends in `Wild`.
+pub fn lower(p: &Pattern) -> Pat {
+    match &p.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => Pat::Wild,
+        PatternKind::Nat(n) => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
+        PatternKind::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
+        PatternKind::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
+        PatternKind::Str(chars) => Pat::Ctor(Ctor::Str(chars.iter().map(|(c, _)| *c).collect()), Vec::new()),
+        PatternKind::Tuple(parts) => Pat::Ctor(Ctor::Tuple(parts.len()), parts.iter().map(lower).collect()),
+        PatternKind::List { items, tail } => {
+            let end = if tail.is_some() { Pat::Wild } else { Pat::Ctor(Ctor::Nil, Vec::new()) };
+            items.iter().rev().fold(end, |rest, item| Pat::Ctor(Ctor::Cons, vec![lower(item), rest]))
+        }
+        PatternKind::Or(alternatives) => Pat::Or(alternatives.iter().map(lower).collect()),
+    }
+}
+
+/// Check a `match`'s arms, each with whether it has a guard. A guarded arm covers nothing, but is
+/// itself unreachable when earlier unguarded arms leave nothing for it.
+///
+/// # Errors
+///
+/// `Limit::TooLarge` with the arm's index when an arm's pattern has more than `MAX_PATTERN_NODES`
+/// nodes, and `Limit::TooComplex` when the check takes more than `MAX_USEFULNESS_STEPS` steps.
+pub fn check(arms: &[(&Pattern, bool)]) -> Result<Report, Limit> {
+    let mut lowered = Vec::with_capacity(arms.len());
+    for (i, (p, guarded)) in arms.iter().enumerate() {
+        if nodes(p) > MAX_PATTERN_NODES {
+            return Err(Limit::TooLarge(i));
+        }
+        lowered.push((lower(p), *guarded));
+    }
+    let mut checker = Checker { steps: 0, depth: 0 };
+    let mut report = Report::default();
+    let mut rows: Vec<Vec<&Pat>> = Vec::new();
+    for (i, (p, guarded)) in lowered.iter().enumerate() {
+        if checker.useful(&rows, &[p])?.is_none() {
+            report.unreachable.push(i);
+        } else if !guarded {
+            rows.push(vec![p]);
+        }
+    }
+    report.missing = checker.useful(&rows, &[&WILD])?.map(|w| show(&w[0]));
+    Ok(report)
+}
+
+/// Check a `let`'s tuple of parts: the first value they miss, spelled as a pattern, if any.
+///
+/// # Errors
+///
+/// `Limit::TooLarge(0)` when the parts have more than `MAX_PATTERN_NODES` nodes between them, and
+/// `Limit::TooComplex` when the check takes more than `MAX_USEFULNESS_STEPS` steps.
+pub fn check_let(parts: &[Pattern]) -> Result<Option<String>, Limit> {
+    let total = parts.iter().fold(1usize, |n, p| n.saturating_add(nodes(p)));
+    if total > MAX_PATTERN_NODES {
+        return Err(Limit::TooLarge(0));
+    }
+    let tuple = Pat::Ctor(Ctor::Tuple(parts.len()), parts.iter().map(lower).collect());
+    let mut checker = Checker { steps: 0, depth: 0 };
+    Ok(checker.useful(&[vec![&tuple]], &[&WILD])?.map(|w| show(&w[0])))
+}
+
+static WILD: Pat = Pat::Wild;
+
+struct Checker {
+    steps: usize,
+    depth: usize,
+}
+
+impl Checker {
+    fn step(&mut self, n: usize) -> Result<(), Limit> {
+        self.steps = self.steps.saturating_add(n);
+        if self.steps > MAX_USEFULNESS_STEPS { Err(Limit::TooComplex) } else { Ok(()) }
+    }
+
+    /// Is there a value `q` matches that no row does? Returns one such value, a pattern per column.
+    ///
+    /// Recursion here is one level per pattern node, so each case is a function of its own: a level's
+    /// frame holds only the case it took, which is what lets `MAX_PATTERN_NODES` levels fit a small stack.
+    fn useful(&mut self, rows: &[Vec<&Pat>], q: &[&Pat]) -> Result<Option<Vec<Pat>>, Limit> {
+        // A call copies every row, so it costs one step and one per row.
+        self.step(1 + rows.len())?;
+        if rows.is_empty() {
+            // Nothing covers anything: `q` itself is the witness, taking each alternative's first.
+            return Ok(Some(q.iter().map(|p| instance(p)).collect()));
+        }
+        let Some((&head, rest)) = q.split_first() else { return Ok(None) };
+        if self.depth == MAX_USEFULNESS_DEPTH {
+            return Err(Limit::TooComplex);
+        }
+        self.depth += 1;
+        let rows = self.expand(rows)?;
+        let found = match head {
+            Pat::Or(alternatives) => self.useful_or(&rows, alternatives, rest),
+            Pat::Ctor(c, fields) => self.useful_ctor(&rows, c, fields, rest),
+            Pat::Wild => self.useful_wild(&rows, rest),
+        };
+        self.depth -= 1;
+        found
+    }
+
+    /// The rows with alternatives in their first column split into a row each, here and nowhere earlier.
+    fn expand<'p>(&mut self, rows: &[Vec<&'p Pat>]) -> Result<Vec<Vec<&'p Pat>>, Limit> {
+        let mut expanded: Vec<Vec<&Pat>> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut pending = vec![row.clone()];
+            while let Some(r) = pending.pop() {
+                if let Some(Pat::Or(alternatives)) = r.first() {
+                    self.step(alternatives.len())?;
+                    for alt in alternatives.iter().rev() {
+                        let mut split = r.clone();
+                        split[0] = alt;
+                        pending.push(split);
+                    }
+                } else {
+                    expanded.push(r);
+                }
+            }
+        }
+        Ok(expanded)
+    }
+
+    fn useful_or(
+        &mut self,
+        rows: &[Vec<&Pat>],
+        alternatives: &[Pat],
+        rest: &[&Pat],
+    ) -> Result<Option<Vec<Pat>>, Limit> {
+        for alt in alternatives {
+            let mut q = Vec::with_capacity(rest.len() + 1);
+            q.push(alt);
+            q.extend_from_slice(rest);
+            if let Some(w) = self.useful(rows, &q)? {
+                return Ok(Some(w));
+            }
+        }
+        Ok(None)
+    }
+
+    fn useful_ctor(
+        &mut self,
+        rows: &[Vec<&Pat>],
+        c: &Ctor,
+        fields: &[Pat],
+        rest: &[&Pat],
+    ) -> Result<Option<Vec<Pat>>, Limit> {
+        let mut q: Vec<&Pat> = fields.iter().collect();
+        q.extend_from_slice(rest);
+        let w = self.useful(&specialize(rows, c), &q)?;
+        Ok(w.map(|w| rebuild(c, w)))
+    }
+
+    fn useful_wild(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat]) -> Result<Option<Vec<Pat>>, Limit> {
+        let heads = heads(rows);
+        if let Some(sig) = complete(&heads) {
+            for c in &sig {
+                let mut q = vec![&WILD; c.arity()];
+                q.extend_from_slice(rest);
+                if let Some(w) = self.useful(&specialize(rows, c), &q)? {
+                    return Ok(Some(rebuild(c, w)));
+                }
+            }
+            return Ok(None);
+        }
+        let default: Vec<Vec<&Pat>> =
+            rows.iter().filter(|r| matches!(r[0], Pat::Wild)).map(|r| r[1..].to_vec()).collect();
+        let Some(mut w) = self.useful(&default, rest)? else { return Ok(None) };
+        w.insert(0, missed(&heads));
+        Ok(Some(w))
+    }
+}
+
+/// The distinct constructors heading `rows`, in the order they first appear.
+fn heads<'p>(rows: &[Vec<&'p Pat>]) -> Vec<&'p Ctor> {
+    let mut heads: Vec<&Ctor> = Vec::new();
+    for row in rows {
+        if let Pat::Ctor(c, _) = row[0]
+            && !heads.contains(&c)
+        {
+            heads.push(c);
+        }
+    }
+    heads
+}
+
+/// The signature `heads` spell out in full, or `None` when one of its constructors is missing or the
+/// signature is infinite.
+fn complete(heads: &[&Ctor]) -> Option<Vec<Ctor>> {
+    let sig = heads.first()?.signature()?;
+    sig.iter().all(|c| heads.contains(&c)).then_some(sig)
+}
+
+/// A value of the column's type that no constructor in `heads` makes: the first missing one of a finite
+/// signature, the smallest missing Nat, or `_` for a column with no constructor or another infinite type.
+fn missed(heads: &[&Ctor]) -> Pat {
+    let Some(first) = heads.first() else { return Pat::Wild };
+    match first.signature() {
+        Some(sig) => match sig.into_iter().find(|c| !heads.contains(&c)) {
+            Some(c) => {
+                let fields = vec![Pat::Wild; c.arity()];
+                Pat::Ctor(c, fields)
+            }
+            None => Pat::Wild,
+        },
+        None => match first {
+            Ctor::Nat(_) => {
+                let mut n = 0u64;
+                while heads.contains(&&Ctor::Nat(n)) {
+                    n += 1;
+                }
+                Pat::Ctor(Ctor::Nat(n), Vec::new())
+            }
+            _ => Pat::Wild,
+        },
+    }
+}
+
+/// A value `p` matches: `p` with each set of alternatives replaced by its first.
+fn instance(p: &Pat) -> Pat {
+    match p {
+        Pat::Wild => Pat::Wild,
+        Pat::Ctor(c, fields) => Pat::Ctor(c.clone(), fields.iter().map(instance).collect()),
+        Pat::Or(alternatives) => alternatives.first().map_or(Pat::Wild, instance),
+    }
+}
+
+/// The rows that can match constructor `c` in the first column, with that column replaced by `c`'s
+/// fields: a `_` stands for as many `_`s.
+fn specialize<'p>(rows: &[Vec<&'p Pat>], c: &Ctor) -> Vec<Vec<&'p Pat>> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row[0] {
+            Pat::Ctor(d, fields) if d == c => {
+                let mut r: Vec<&Pat> = fields.iter().collect();
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            Pat::Wild => {
+                let mut r = vec![&WILD; c.arity()];
+                r.extend_from_slice(&row[1..]);
+                out.push(r);
+            }
+            // `useful` expands alternatives before specialising, so none is met here.
+            Pat::Ctor(..) | Pat::Or(_) => {}
+        }
+    }
+    out
+}
+
+/// A witness for `c`'s fields followed by the rest, folded back into one for `c` and the rest.
+fn rebuild(c: &Ctor, mut w: Vec<Pat>) -> Vec<Pat> {
+    let rest = w.split_off(c.arity());
+    let mut out = vec![Pat::Ctor(c.clone(), w)];
+    out.extend(rest);
+    out
+}
+
+/// A witness in redextape's spelling: `[a, b]` for a list that ends, `[a, ..]` for one that goes on.
+#[must_use]
+pub fn show(p: &Pat) -> String {
+    let mut out = String::new();
+    write(&mut out, p);
+    out
+}
+
+fn write(out: &mut String, p: &Pat) {
+    match p {
+        Pat::Wild => out.push('_'),
+        Pat::Or(alternatives) => {
+            for (i, alt) in alternatives.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(" | ");
+                }
+                write(out, alt);
+            }
+        }
+        Pat::Ctor(c, fields) => match c {
+            Ctor::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Ctor::Nat(n) => out.push_str(&n.to_string()),
+            Ctor::Char(ch) => {
+                out.push('\'');
+                crate::escape::write_code(out, u64::from(*ch), '\'');
+                out.push('\'');
+            }
+            Ctor::Str(s) => {
+                out.push('"');
+                for ch in s.chars() {
+                    crate::escape::write_code(out, u64::from(ch), '"');
+                }
+                out.push('"');
+            }
+            Ctor::Tuple(_) => {
+                out.push('(');
+                for (i, f) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write(out, f);
+                }
+                out.push(')');
+            }
+            Ctor::Nil | Ctor::Cons => {
+                out.push('[');
+                let mut cur = p;
+                let mut first = true;
+                loop {
+                    match cur {
+                        Pat::Ctor(Ctor::Cons, cell) if cell.len() == 2 => {
+                            if !first {
+                                out.push_str(", ");
+                            }
+                            first = false;
+                            write(out, &cell[0]);
+                            cur = &cell[1];
+                        }
+                        Pat::Ctor(Ctor::Nil, _) => break,
+                        _ => {
+                            if !first {
+                                out.push_str(", ");
+                            }
+                            out.push_str("..");
+                            break;
+                        }
+                    }
+                }
+                out.push(']');
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::{Expr, Stmt};
+
+    /// The arms of the `match` that is `src`'s tail, each with whether it has a guard.
+    fn arms_of(src: &str) -> Vec<(Pattern, bool)> {
+        let (program, ds) = crate::parser::parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let program = program.expect("parses");
+        let Some(Expr::Match { arms, .. }) = program.block.tail.as_deref() else { panic!("no match tail") };
+        arms.iter().map(|a| (a.pattern.clone(), a.guard.is_some())).collect()
+    }
+
+    fn report(src: &str) -> Result<Report, Limit> {
+        let arms = arms_of(src);
+        let refs: Vec<(&Pattern, bool)> = arms.iter().map(|(p, g)| (p, *g)).collect();
+        check(&refs)
+    }
+
+    fn missing(src: &str) -> Option<String> {
+        report(src).expect("checks").missing
+    }
+
+    #[test]
+    fn witnesses_try_constructors_in_signature_order() {
+        assert_eq!(missing("match [1] { [] => 0, [x] => x }").as_deref(), Some("[_, _, ..]"));
+        assert_eq!(missing("match 3 { 0 => 1, 1 => 2 }").as_deref(), Some("2"));
+        assert_eq!(
+            missing("match (true, [1]) { (true, _) => 1, (false, []) => 2 }").as_deref(),
+            Some("(false, [_, ..])")
+        );
+        assert_eq!(missing("match true { true if 1 > 0 => 1, false => 2 }").as_deref(), Some("true"));
+        assert_eq!(missing("match 'a' { 'a' => 1 }").as_deref(), Some("_"));
+        assert_eq!(missing("match \"\" { \"\" => 1 }").as_deref(), Some("_"));
+        assert_eq!(missing("match [] { [_, ..] => 1 }").as_deref(), Some("[]"));
+        assert_eq!(missing("match (1, 2) { (1, _) => 1 }").as_deref(), Some("(0, _)"));
+    }
+
+    #[test]
+    fn complete_matches_have_no_witness() {
+        for src in [
+            "match [1] { [] => 0, [h, t @ ..] => h }",
+            "match (true, false) { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 }",
+            "match 1 { 0 | 1 => 10, x if x > 10 => 20, _ => 30 }",
+            "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+            "match [3] { [a, ..] if a > 5 => 1, [a, b] => a * b, _ => 0 }",
+        ] {
+            assert_eq!(report(src), Ok(Report::default()), "{src}");
+        }
+    }
+
+    #[test]
+    fn unreachable_arms_are_reported_by_index() {
+        assert_eq!(report("match [1] { _ => 0, [] => 1 }").unwrap().unreachable, vec![1]);
+        assert_eq!(report("match 1 { 0 => 1, 0 => 2, _ => 3 }").unwrap().unreachable, vec![1]);
+        assert_eq!(report("match true { true => 0, false => 1, _ => 2 }").unwrap().unreachable, vec![2]);
+        assert_eq!(report("match 1 { x if x > 0 => 1, _ => 2 }").unwrap().unreachable, Vec::<usize>::new());
+        // A guarded arm after a covering one is unreachable too.
+        assert_eq!(report("match 1 { _ => 1, x if x > 0 => 2 }").unwrap().unreachable, vec![1]);
+    }
+
+    #[test]
+    fn a_let_reports_the_tuple_it_misses() {
+        let (program, ds) = crate::parser::parse("let (a, 0) = (1, 2); a");
+        assert!(ds.is_empty());
+        let program = program.expect("parses");
+        let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
+        assert_eq!(check_let(parts), Ok(Some("(_, 1)".to_string())));
+        let program = crate::parser::parse("let (a, (b, c)) = t; a").0.expect("parses");
+        let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
+        assert_eq!(check_let(parts), Ok(None));
+    }
+
+    #[test]
+    fn unreachable_arms_do_not_use_up_the_match_budget() {
+        let mut src = "match 0 { _ => 1, ".to_string();
+        for n in 0..500 {
+            std::fmt::Write::write_fmt(&mut src, format_args!("{n} => 0, ")).unwrap();
+        }
+        src.push('}');
+        let report = report(&src).expect("the first arm already covers every input");
+        assert_eq!(report.missing, None);
+        assert_eq!(report.unreachable, (1..=500).collect::<Vec<_>>());
+    }
+
+    /// A list pattern of `n` names: `[_x0, _x1, …]`, `2n + 1` nodes. The `_` keeps them from warning unused.
+    fn list_of(n: usize) -> String {
+        let names: Vec<String> = (0..n).map(|i| format!("_x{i}")).collect();
+        format!("[{}]", names.join(", "))
+    }
+
+    #[test]
+    fn a_256_node_arm_checks_on_a_small_stack_and_257_is_refused() {
+        // 126 items are 253 nodes, and a tuple with two `_`s beside them makes 256; 127 items are 255,
+        // and a tuple with one `_` beside them makes 257. The arm comes twice, so the second one's
+        // reachability follows the first all the way down, the deepest the checker goes.
+        let (p, value) = (list_of(126), format!("[{}]", vec!["1"; 126].join(", ")));
+        let at_cap = format!("match ({value}, 1, 1) {{ ({p}, _, _) => 1, ({p}, _, _) => 2, _ => 3 }}");
+        let over = format!("match ({}, 1) {{ ({}, _) => 1 }}", list_of(127), list_of(127));
+        let at_cap_arms = arms_of(&at_cap);
+        let over_arms = arms_of(&over);
+        assert_eq!(nodes(&at_cap_arms[0].0), MAX_PATTERN_NODES);
+        assert_eq!(nodes(&over_arms[0].0), MAX_PATTERN_NODES + 1);
+        let worker = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let refs: Vec<(&Pattern, bool)> = at_cap_arms.iter().map(|(p, g)| (p, *g)).collect();
+                let at = check(&refs);
+                let past = check(&[(&over_arms[0].0, false)]);
+                // The whole front end and the desugar, as an editor runs them, on the same stack.
+                let analysis = crate::analyze(&at_cap);
+                (at, past, analysis.diagnostics, analysis.core.is_some())
+            })
+            .expect("spawn");
+        let (at, past, diagnostics, lowered) = worker.join().expect("no stack overflow at the cap");
+        assert_eq!(at, Ok(Report { missing: None, unreachable: vec![1] }));
+        assert_eq!(past, Err(Limit::TooLarge(0)));
+        assert_eq!(diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["unreachable pattern"]);
+        assert!(lowered);
+    }
+
+    #[test]
+    fn a_deep_256_node_arm_compiles_on_a_small_stack() {
+        let nested_list = format!("{}{}", "[".repeat(127), "]".repeat(127));
+        let nested_tuple = format!("{}(0, _, _){}", "(".repeat(126), ", _)".repeat(126));
+        for pattern in [format!("({nested_list}, _, _)"), nested_tuple] {
+            let src = format!("fn f(t) {{ match t {{ {pattern} => 1, _ => 0 }} }}");
+            let analysis = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || crate::analyze(&src))
+                .expect("spawn")
+                .join()
+                .expect("no stack overflow");
+            assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+            assert!(analysis.core.is_some());
+        }
+    }
+
+    /// A function matching `k` arms over a `k`-tuple, arm `i` nesting `d` deep in part `i` and `_`
+    /// elsewhere. The scrutinee is a parameter, since a deep tuple expression costs the parser far more
+    /// stack per level than a pattern does.
+    fn deep_in_different_parts(k: usize, d: usize) -> String {
+        let nest = (0..d).fold("0".to_string(), |s, _| format!("(_, {s})"));
+        let arms: Vec<String> = (0..k)
+            .map(|i| {
+                let parts: Vec<String> = (0..k).map(|j| if i == j { nest.clone() } else { "_".into() }).collect();
+                format!("({}) => {i}", parts.join(", "))
+            })
+            .collect();
+        format!("fn f(x) {{ match x {{ {}, _ => {k} }} }}", arms.join(", "))
+    }
+
+    #[test]
+    fn arms_deep_in_different_parts_are_too_complex_not_a_stack_overflow() {
+        // Each arm is under the node cap, but checking them together recurses about four levels per
+        // nesting per arm: 2 arms 71 deep stay under the depth cap, 4 arms 60 deep go past it.
+        let under = deep_in_different_parts(2, 71);
+        let past = deep_in_different_parts(4, 60);
+        let wide = deep_in_different_parts(16, 15);
+        let worker = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || [&under, &past, &wide].map(|src| crate::analyze(src).diagnostics))
+            .expect("spawn");
+        let [under, past, wide] = worker.join().expect("no stack overflow");
+        let messages = |ds: &[crate::Diagnostic]| ds.iter().map(|d| d.message.clone()).collect::<Vec<_>>();
+        assert_eq!(messages(&under), Vec::<String>::new());
+        assert_eq!(messages(&past), [Limit::TooComplex.message()]);
+        assert_eq!(messages(&wide), [Limit::TooComplex.message()]);
+    }
+
+    #[test]
+    fn twenty_parts_of_alternatives_are_too_complex() {
+        let parts = vec!["true | false"; 20].join(", ");
+        let values = vec!["true"; 20].join(", ");
+        let src = format!("match ({values}) {{ ({parts}) => 1, _ => 2 }}");
+        assert_eq!(report(&src), Err(Limit::TooComplex));
+        let parts = ["true | false"; 4].join(", ");
+        let values = ["true"; 4].join(", ");
+        let src = format!("match ({values}) {{ ({parts}) => 1, _ => 2 }}");
+        assert_eq!(report(&src).unwrap().unreachable, vec![1]);
+    }
+}

@@ -28,7 +28,7 @@ use common::core_of;
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
 /// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
-/// `for` loops and `EXIT_DEMOS`' fifth, whose `while`s, hidden `let`s, steps and flags hold no node to omit.
+/// `for` loops, `EXIT_DEMOS`' fifth, and two `match`es, whose generated nodes all need spans.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -57,6 +57,9 @@ const BOTH_BACKENDS: &[&str] = &[
     "(\"1\", [(2, '3')]) == (\"1\", [(2, '3')])",
     // A list loop around an inclusive range, with compound assignment: three hidden names per loop.
     "let mut s = 0; for x in [1, 2] { for i in 1..=x { s += i; } } s",
+    // `match`, which desugars to `$match{n}`, `$part{n}`, `$is_empty` tests and an `If` per tested arm.
+    "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
+    "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -788,7 +791,11 @@ fn tuple_nodes_point_at_the_part_projection_or_name_that_made_them() {
     let mut stack = vec![&core];
     while let Some(n) = stack.pop() {
         let label = match n {
-            Core::Var(_, name) if name.starts_with('$') && name != "$tuple" => Some(name.clone()),
+            Core::Var(_, name)
+                if name.starts_with('$') && !name.starts_with("$match") && !name.starts_with("$part") =>
+            {
+                Some(name.clone())
+            }
             Core::Apply(_, callee, _) => match callee.as_ref() {
                 Core::Var(_, name) if name.starts_with('$') => Some(format!("{name}(..)")),
                 _ => None,

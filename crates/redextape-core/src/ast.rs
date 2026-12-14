@@ -106,11 +106,11 @@ pub enum Stmt {
         span: Span,
     },
     Expr(Expr),
-    /// `let (a, b, ...) = value;` — two or more names bound to the parts of a tuple. Each name is a
-    /// `Param` because navigation and lints want the name's own span, and `_` is a name like any
-    /// other here (lints skips it, typeck lets it repeat). There is no `mut` form.
+    /// `let (p, q, ...) = value;` — two or more patterns matched against the parts of a tuple. Each
+    /// part is a `Pattern`, so `let (a, (b, c)) = t;` takes `t`'s second part apart too; a part that
+    /// can fail to match is a type error. There is no `mut` form.
     LetTuple {
-        names: Vec<Param>,
+        parts: Vec<Pattern>,
         value: Expr,
         span: Span,
     },
@@ -227,7 +227,7 @@ pub enum Expr {
     },
     /// An expression the parser could not read, spanning the source it consumed trying.
     ///
-    /// Its existence is what lets `let x = @@@;` still bind `x`: the `value` field needs something
+    /// Its existence is what lets `let x = $$$;` still bind `x`: the `value` field needs something
     /// to hold. See `Stmt::Error` for why the arms answering it never assert.
     Error {
         span: Span,
@@ -251,6 +251,110 @@ pub enum Expr {
         value: Option<Box<Expr>>,
         span: Span,
     },
+    /// A value taken apart by the first arm whose pattern matches it and whose guard, if any, holds.
+    /// One or more arms; that they cover every value is checked in typeck.
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+}
+
+/// One arm of a `Match`: a pattern, an optional `Bool` guard that sees the pattern's names, and the
+/// body those names scope over. `span` runs from the pattern to the end of the body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// A pattern: what a `Match` arm or a `LetTuple` part tests a value against, and the names it binds.
+///
+/// Holds no `Expr`, so it stays outside the iterative `Drop` worklist: its nesting is bounded by the
+/// parser's `MAX_PARSE_DEPTH`, which every nested pattern counts against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatternKind {
+    /// Matches anything and binds nothing.
+    Wildcard,
+    /// Matches anything and binds it to this name, whatever the name is, a builtin's included.
+    Binding(String),
+    Nat(u64),
+    Bool(bool),
+    Char(char),
+    /// A string literal, each character with the span that spells it, as `Expr::Str` holds one.
+    Str(Vec<(char, Span)>),
+    /// Two or more parts, matched part by part against a tuple of that many.
+    Tuple(Vec<Pattern>),
+    /// `items` matched against a list's first elements. Without a `tail` the list has exactly that
+    /// many; with one it has at least that many and the rest matches `tail`.
+    List {
+        items: Vec<Pattern>,
+        tail: Option<ListRest>,
+    },
+    /// Two or more alternatives; the value matches when any one does. Every alternative binds the
+    /// same names at the same types.
+    Or(Vec<Pattern>),
+}
+
+/// What follows the items of a list pattern that does not stop at them: `..`, or `name @ ..`, which
+/// binds the rest of the list. `span` covers the whole of it, the name and `@` included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListRest {
+    pub binding: Option<RestBinding>,
+    pub span: Span,
+}
+
+/// A rest name has no type annotation. Keeping parameter types out also bounds the stack space
+/// occupied by each `Pattern` during parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestBinding {
+    pub name: String,
+    pub span: Span,
+}
+
+impl Pattern {
+    /// Each name the pattern binds, with the span of the name, in source order. A name every
+    /// alternative of an or-pattern binds is listed once per alternative.
+    ///
+    /// Recursive: a pattern's nesting is bounded by `MAX_PARSE_DEPTH`.
+    #[must_use]
+    pub fn bindings(&self) -> Vec<(&str, Span)> {
+        let mut out = Vec::new();
+        self.collect_bindings(&mut out);
+        out
+    }
+
+    fn collect_bindings<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
+        match &self.kind {
+            PatternKind::Binding(name) => out.push((name.as_str(), self.span)),
+            PatternKind::Tuple(parts) | PatternKind::Or(parts) => {
+                for p in parts {
+                    p.collect_bindings(out);
+                }
+            }
+            PatternKind::List { items, tail } => {
+                for p in items {
+                    p.collect_bindings(out);
+                }
+                if let Some(RestBinding { name, span }) = tail.as_ref().and_then(|t| t.binding.as_ref()) {
+                    out.push((name.as_str(), *span));
+                }
+            }
+            PatternKind::Wildcard
+            | PatternKind::Nat(_)
+            | PatternKind::Bool(_)
+            | PatternKind::Char(_)
+            | PatternKind::Str(_) => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,6 +466,14 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
                 work.push(DropItem::E(*value));
             }
         }
+        Expr::Match { scrutinee, arms, .. } => {
+            work.push(DropItem::E(*std::mem::replace(scrutinee, Box::new(leaf_expr()))));
+            for arm in std::mem::take(arms) {
+                let MatchArm { guard, body, .. } = arm;
+                work.extend(guard.map(DropItem::E));
+                work.push(DropItem::E(body));
+            }
+        }
         // Childless leaves.
         // A string's characters are values, not expressions.
         Expr::Nat { .. }
@@ -454,7 +566,8 @@ impl Expr {
             | Expr::Str { span, .. }
             | Expr::Break { span }
             | Expr::Continue { span }
-            | Expr::Return { span, .. } => *span,
+            | Expr::Return { span, .. }
+            | Expr::Match { span, .. } => *span,
         }
     }
 }

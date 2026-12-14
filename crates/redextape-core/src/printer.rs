@@ -15,7 +15,9 @@
 //!     `postfix_chain` walk their spines iteratively. Everything else recurses, bounded by the
 //!     parser's own `MAX_PARSE_DEPTH`.
 
-use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam};
+use crate::ast::{
+    BinOp, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam,
+};
 use crate::parser::Parsed;
 use crate::span::Span;
 use crate::token::Comment;
@@ -335,7 +337,123 @@ impl<'a> Printer<'a> {
                     self.expr_prec(value, 0);
                 }
             }
+            Expr::Match { scrutinee, arms, span } => self.match_arms(scrutinee, arms, *span),
         }
+    }
+
+    /// `match scrutinee {`, one arm per line, `}` at the keyword's indent. A `match` always breaks, as
+    /// a block does, so an enclosing inline attempt holding one is doomed before it prints.
+    ///
+    /// An arm ends in a comma unless its body is a block, an `if` or a `match`, which end in their own
+    /// `}`: rustfmt's spelling, and the parser accepts both. Comments are placed as `vertical_rows`
+    /// places them, one arm standing for one element.
+    fn match_arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], span: Span) {
+        if self.abort_if_speculating() {
+            return;
+        }
+        self.out.push_str("match ");
+        self.expr_prec(scrutinee, 0);
+        self.out.push_str(" {");
+        self.level += 1;
+        for (i, arm) in arms.iter().enumerate() {
+            self.open_line(arm.span.start, i == 0);
+            self.pattern(&arm.pattern);
+            if let Some(guard) = &arm.guard {
+                self.out.push_str(" if ");
+                self.expr_prec(guard, 0);
+            }
+            self.out.push_str(" => ");
+            self.expr_prec(&arm.body, 0);
+            // A braced body needs no comma, except before a pattern that opens with `(`: the parser
+            // would read `{ .. } (a, b)` as a call, so the comma keeps the output reparsing as written.
+            let braced = matches!(arm.body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. });
+            if !braced || arms.get(i + 1).is_some_and(|next| opens_with_paren(&next.pattern)) {
+                self.out.push(',');
+            }
+            self.last_end = arm.span.end;
+            let line_end = self
+                .src
+                .get(arm.span.end..)
+                .and_then(|rest| rest.find('\n'))
+                .map_or(self.src.len(), |off| arm.span.end + off);
+            let upto = arms.get(i + 1).map_or(span.end, |n| n.span.start);
+            self.flush_before(upto.min(line_end), false);
+        }
+        // Comments between the last arm and `}` stay inside the braces, at the arms' indent.
+        self.flush_before(span.end, false);
+        self.level -= 1;
+        self.end_line();
+        self.indent();
+        self.out.push('}');
+    }
+
+    /// A pattern, inline. Nested patterns recurse here, bounded by `MAX_PARSE_DEPTH` as the parser
+    /// counts each nesting level against it.
+    fn pattern(&mut self, p: &Pattern) {
+        match &p.kind {
+            PatternKind::Wildcard => self.out.push('_'),
+            PatternKind::Binding(name) => self.out.push_str(name),
+            PatternKind::Nat(value) => self.out.push_str(&value.to_string()),
+            PatternKind::Bool(value) => self.out.push_str(if *value { "true" } else { "false" }),
+            PatternKind::Char(value) => {
+                self.out.push('\'');
+                crate::escape::write_code(&mut self.out, u64::from(*value), '\'');
+                self.out.push('\'');
+            }
+            PatternKind::Str(chars) => {
+                self.out.push('"');
+                for (c, _) in chars {
+                    crate::escape::write_code(&mut self.out, u64::from(*c), '"');
+                }
+                self.out.push('"');
+            }
+            PatternKind::Tuple(parts) => self.pattern_parts('(', ')', parts),
+            PatternKind::List { items, tail } => {
+                self.out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(", ");
+                    }
+                    self.pattern(item);
+                }
+                if let Some(rest) = tail {
+                    if !items.is_empty() {
+                        self.out.push_str(", ");
+                    }
+                    if let Some(binding) = &rest.binding {
+                        self.out.push_str(&binding.name);
+                        self.out.push_str(" @ ");
+                    }
+                    self.out.push_str("..");
+                }
+                self.out.push(']');
+            }
+            PatternKind::Or(alternatives) => {
+                for (i, alt) in alternatives.iter().enumerate() {
+                    if i > 0 {
+                        self.out.push_str(" | ");
+                    }
+                    // `(a | b) | c` keeps its parens, so the printed pattern parses to the tree printed.
+                    if matches!(alt.kind, PatternKind::Or(_)) {
+                        self.pattern_parts('(', ')', std::slice::from_ref(alt));
+                    } else {
+                        self.pattern(alt);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Patterns between `open` and `close`, `", "`-separated, inline.
+    fn pattern_parts(&mut self, open: char, close: char, parts: &[Pattern]) {
+        self.out.push(open);
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                self.out.push_str(", ");
+            }
+            self.pattern(part);
+        }
+        self.out.push(close);
     }
 
     /// A left-nested `Binary` run at one precedence level, printed without recursing down the spine.
@@ -970,15 +1088,27 @@ impl Printer<'_> {
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
-            Stmt::LetTuple { names, value, span } => {
-                // The names break as a tuple's parts do, so they go through `bracketed` as the variables they
-                // bind. Neither paren is in the AST: the region runs from the first `(` after `let` to past the
-                // first `)` after the last name.
-                let parts: Vec<Expr> = names.iter().map(|p| Expr::Var { name: p.name.clone(), span: p.span }).collect();
-                let open = self.open_paren_after(span.start);
-                let close = names.last().map_or(open, |p| self.close_paren_after(p.span.end));
+            Stmt::LetTuple { parts, value, span } => {
                 self.out.push_str("let ");
-                self.bracketed('(', ')', &parts, Span::new(open, close));
+                // Names and `_`s alone break as a tuple's parts do, so they go through `bracketed` as
+                // the variables they spell. Neither paren is in the AST: the region runs from the first
+                // `(` after `let` to past the first `)` after the last name. Any other pattern prints
+                // inline, as an arm's does.
+                let names: Option<Vec<Expr>> = parts
+                    .iter()
+                    .map(|p| match &p.kind {
+                        PatternKind::Binding(name) => Some(Expr::Var { name: name.clone(), span: p.span }),
+                        PatternKind::Wildcard => Some(Expr::Var { name: "_".to_string(), span: p.span }),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(names) = names {
+                    let open = self.open_paren_after(span.start);
+                    let close = names.last().map_or(open, |p| self.close_paren_after(p.span().end));
+                    self.bracketed('(', ')', &names, Span::new(open, close));
+                } else {
+                    self.pattern_parts('(', ')', parts);
+                }
                 self.out.push_str(" = ");
                 self.expr_prec(value, 0);
                 self.out.push(';');
@@ -1159,6 +1289,23 @@ fn param_list(out: &mut String, params: &[Param]) {
         if let Some(ty) = &p.ty {
             out.push_str(": ");
             type_expr(out, ty);
+        }
+    }
+}
+
+/// Whether `p` prints starting with `(`: a tuple, or alternatives whose first one does or is itself
+/// alternatives, which print parenthesized.
+fn opens_with_paren(p: &Pattern) -> bool {
+    let mut p = p;
+    loop {
+        match &p.kind {
+            PatternKind::Tuple(_) => return true,
+            PatternKind::Or(alternatives) => match alternatives.first() {
+                Some(first) if matches!(first.kind, PatternKind::Or(_)) => return true,
+                Some(first) => p = first,
+                None => return false,
+            },
+            _ => return false,
         }
     }
 }
@@ -1399,6 +1546,12 @@ mod tests {
         let last = f("let (a, b // the last\n) = t;\na");
         assert_eq!(last, "let (\n    a,\n    b, // the last\n) = t;\na\n");
         assert_eq!(f(&last), last);
+        // A `_` among the names breaks with them.
+        let src = format!("let ({}, _) = (1, 2, 3, 4, 5);\n{}", names.join(", "), names[0]);
+        let out = f(&src);
+        assert!(out.starts_with("let (\n") && out.contains("    _,\n) = (1, 2, 3, 4, 5);\n"), "{out:?}");
+        let wild = f("let (a, // the first\n _) = t;\na");
+        assert_eq!(wild, "let (\n    a, // the first\n    _,\n) = t;\na\n");
     }
 
     #[test]
@@ -2195,7 +2348,7 @@ mod tests {
         // The span indexes `src`, so the printer echoes the bytes rather than inventing text. The
         // assertion names the exact slice: a printer that emitted a placeholder like `<error>`
         // would satisfy "output is non-empty" but not this.
-        let src = "let x = 1;\n@@@ nonsense\n";
+        let src = "let x = 1;\n$$$ nonsense\n";
         let program = Program {
             block: Block {
                 stmts: vec![Stmt::Error { span: Span::new(11, 23) }],
@@ -2206,12 +2359,53 @@ mod tests {
         };
         let parsed = Parsed { program, comments: Vec::new(), src };
         // The full output, not just a substring: a broken arm that echoed all of `self.src` instead of
-        // `self.src[span]` would still contain "@@@ nonsense" (it is a substring of `src` too), so only
+        // `self.src[span]` would still contain "$$$ nonsense" (it is a substring of `src` too), so only
         // equality against the complete printed program pins the arm to the span it was given. The
         // expected value is exactly the span slice (`src[11..23]`) plus the one trailing newline `print`
         // appends: this program has a single top-level statement and no comments, so nothing else — no
         // indent (top-level, `level == 0`), no tail, no flushed comment — contributes any other byte.
-        assert_eq!(print(&parsed), "@@@ nonsense\n");
+        assert_eq!(print(&parsed), "$$$ nonsense\n");
+    }
+
+    // --- `match` ---
+
+    #[test]
+    fn a_match_prints_one_arm_per_line_with_its_commas() {
+        assert_eq!(
+            f("match x { 0 | 1 => 10, y if y > 10 => 20, _ => 30 }"),
+            "match x {\n    0 | 1 => 10,\n    y if y > 10 => 20,\n    _ => 30,\n}\n"
+        );
+        // A braced body takes no comma, and the formatter does not add one.
+        assert_eq!(
+            f("match x { 0 => { 1 } _ => if true { 2 } else { 3 } }"),
+            "match x {\n    0 => {\n        1\n    }\n    _ => if true {\n        2\n    } else {\n        3\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_pattern_prints_as_written() {
+        let src = "match t {\n    (a, [b, c @ ..]) => 1,\n    ('c', \"s\", true, [], [_, ..]) => 2,\n    (1 | 2, _) | (_, 3) => 3,\n}\n";
+        assert_eq!(f(src), src);
+        // An alternative inside an alternative keeps its parentheses, so it reads as it parses.
+        assert_eq!(f("match x { (1 | 2) | 3 => 0, _ => 1 }"), "match x {\n    (1 | 2) | 3 => 0,\n    _ => 1,\n}\n");
+        assert_eq!(f("let (a, _, (b, c)) = t; a"), "let (a, _, (b, c)) = t;\na\n");
+    }
+
+    #[test]
+    fn a_comment_above_an_arm_stays_above_it() {
+        let src = "match x {\n    // zero\n    0 => 1,\n    // the rest\n    _ => 2, // trailing\n}\n";
+        assert_eq!(f(src), src);
+    }
+
+    /// After a braced body the comma is dropped, except before a pattern that opens with `(`, which
+    /// would otherwise read back as a call on the block.
+    #[test]
+    fn a_braced_arm_keeps_its_comma_before_a_parenthesized_pattern() {
+        let src = "match t {\n    (0, 0) => {\n        1\n    },\n    (1, _) | (_, 1) => if true {\n        2\n    } else {\n        3\n    },\n    (_, _) => 4,\n}\n";
+        assert_eq!(f(src), src);
+        assert_eq!(f(&src.replace('\n', " ")), src);
+        // Before any other pattern, the comma goes.
+        assert_eq!(f("match t { 0 => { 1 }, _ => 2 }"), "match t {\n    0 => {\n        1\n    }\n    _ => 2,\n}\n");
     }
 
     #[test]

@@ -68,6 +68,10 @@ pub enum TokenKind {
     StarAssign,    // *=
     SlashAssign,   // /=
     PercentAssign, // %=
+    // `match` and its punctuation: `=>` ends an arm's pattern, `@` names a list pattern's rest.
+    Match,
+    FatArrow, // =>
+    At,       // @
     // End of input.
     Eof,
 }

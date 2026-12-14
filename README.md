@@ -21,6 +21,10 @@ of the machine.
   and `chars`, `string`, `code` and `char` convert between them. `t.0` takes a tuple's first part and
   `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
   `let xs: List<Nat> = [];`, `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`.
+  `match` picks an arm by pattern, with nested tuple and list patterns, list rest `[h, t @ ..]`,
+  `|` alternatives and `if` guards. The checker names a value no arm covers and warns about arms
+  that can never be taken. The reference interpreter evaluates the scrutinee even if no arm needs
+  its value; normal-order λ can skip a fault there, as it can in an unused `let`.
   The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the

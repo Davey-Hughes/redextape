@@ -15,18 +15,18 @@ fn the_grammar_agrees_with_classify_source_on_every_corpus_program() {
 /// comparison that silently compared nothing.
 #[test]
 fn the_comparison_can_fail() {
-    // `@@@` is not lexable: `classify_source` recovers and classifies what it can while the grammar
+    // `$$$` is not lexable: `classify_source` recovers and classifies what it can while the grammar
     // produces ERROR nodes. Whatever the two do here, they must not agree silently.
     //
     // Asserts WHICH branch fired, not just that the call errored — `.is_err()` alone would still pass
     // if a later edit made this hit the per-index or length branch instead of the ERROR-node guard it
     // is meant to exercise. This is the ERROR-node guard: `compare_classified` checks it first and
     // returns before the per-index or length comparisons ever run.
-    let err = compare("let x = @@@;").expect_err("the comparison must reject un-lexable input");
+    let err = compare("let x = $$$;").expect_err("the comparison must reject un-lexable input");
     assert!(err.contains("ERROR/MISSING nodes"), "expected the ERROR-node guard's message, got: {err}");
 }
 
-/// `the_comparison_can_fail` above only ever exercises the ERROR-node guard: for `let x = @@@;` the
+/// `the_comparison_can_fail` above only ever exercises the ERROR-node guard: for `let x = $$$;` the
 /// two sides happen to agree on all four real spans, so `compare`'s own comparison — the per-index
 /// mismatch loop and the `want.len() != got.len()` extra-spans block — never runs. For the
 /// mini-language, neither fires in any other test: the shipped `HIGHLIGHTS` never disagrees with

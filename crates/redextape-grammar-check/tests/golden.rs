@@ -90,6 +90,19 @@ const EXIT_PROGRAM: &str = "fn f(n: Nat) -> Nat {\n    for i in 0..n {\n        
 const LOOP_SUGAR_PROGRAM: &str = "let mut sum: Nat = 0;\nfor x in [1, 2] {\n    for i in 1..=x {\n        \
     if i == 2 { continue; }\n        sum += i;\n    }\n}\nsum -= 1;\nsum *= 2;\nsum /= 2;\nsum %= 2;\nsum\n";
 
+const MATCH_PROGRAM: &str = "\
+fn f(xs: List<Nat>) -> Nat {\n\
+    for i in 1..=3 {\n\
+        match xs {\n\
+            [h, t @ ..] if h > i => return h + head(t),\n\
+            [] | [_, ..] => continue,\n\
+        }\n\
+        break;\n\
+    }\n\
+    0\n\
+}\n\
+f([3, 4])\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -180,6 +193,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "list loops, inclusive ranges and compound assignment",
             grammar: &MINI,
             src: LOOP_SUGAR_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "match statement with guards, list rest and early exits",
+            grammar: &MINI,
+            src: MATCH_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -470,6 +489,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(LOOP_SUGAR_PROGRAM) {
         panic!("the loop sugar fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(MATCH_PROGRAM) {
+        panic!("the match fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

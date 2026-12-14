@@ -13,15 +13,24 @@ use crate::ast::{Block, Expr, Stmt};
 use crate::diagnostic::Diagnostic;
 
 /// True when `e` leaves its block on every path: an exit, a block with an item that always exits, or
-/// an `if` with `else` whose blocks both do. A loop never does: its condition may be false at once.
+/// an `if` with `else` whose blocks both do, or an exhaustive `match` whose reachable arms all do.
+/// A loop may never start.
 ///
-/// Recursive over nested blocks and `if`s only, so the parser's `MAX_PARSE_DEPTH` bounds it.
+/// Recursive over nested control positions, so the parser's `MAX_PARSE_DEPTH` bounds it.
 #[must_use]
 pub fn always_exits(e: &Expr) -> bool {
     match e {
         Expr::Break { .. } | Expr::Continue { .. } | Expr::Return { .. } => true,
         Expr::If { then_blk, else_blk: Some(else_blk), .. } => {
             block_always_exits(then_blk) && block_always_exits(else_blk)
+        }
+        Expr::Match { arms, .. } => {
+            // No earlier pattern can hide the first arm. Check its body before running coverage
+            // analysis so a match that plainly falls through doesn't need the extra check.
+            arms.first().is_some_and(|first| always_exits(&first.body))
+                && crate::pattern::check_arms(arms).is_ok_and(|report| {
+                    report.missing.is_none() && report.reachable_arms(arms).skip(1).all(|arm| always_exits(&arm.body))
+                })
         }
         Expr::Block { block, .. } => block_always_exits(block),
         _ => false,
@@ -80,6 +89,13 @@ pub fn has_exit(b: &Block) -> bool {
                     work.push((cond, looped));
                     blocks.push((then_blk, looped));
                     blocks.extend(else_blk.iter().map(|b| (b, looped)));
+                }
+                Expr::Match { scrutinee, arms, .. } => {
+                    work.push((scrutinee, looped));
+                    for arm in arms {
+                        work.extend(arm.guard.as_ref().map(|guard| (guard, looped)));
+                        work.push((&arm.body, looped));
+                    }
                 }
                 Expr::Block { block, .. } => blocks.push((block, looped)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
@@ -227,6 +243,13 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
                 work.push(Work::B(else_blk, cx));
             }
         }
+        Expr::Match { scrutinee, arms, .. } => {
+            work.push(Work::E(scrutinee, v));
+            for arm in arms {
+                work.extend(arm.guard.as_ref().map(|guard| Work::E(guard, v)));
+                work.push(Work::E(&arm.body, cx));
+            }
+        }
         Expr::Block { block, .. } => work.push(Work::B(block, cx)),
         Expr::Lambda { body, .. } => work.push(Work::E(body, cx.body())),
         Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, v))),
@@ -333,5 +356,9 @@ mod tests {
         assert!(!tail("if c { return 1; }"));
         assert!(!tail("{ while c { break; } }"));
         assert!(!tail("{ let x = 1; x }"));
+        assert!(tail("match n { _ => return 7, 0 => {} }"));
+        assert!(tail("match b { true => return 1, false => return 2, _ => {} }"));
+        assert!(!tail("match n { 0 => return 7 }"));
+        assert!(!tail("match n { _ if n > 0 => return 7, _ => {} }"));
     }
 }

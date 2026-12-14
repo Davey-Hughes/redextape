@@ -452,3 +452,86 @@ a
     (identifier)
     (number))
   (identifier))
+
+================================================================================
+a let destructures a nested tuple and leaves out a part
+================================================================================
+
+let (a, (b, _), c) = (1, (2, 3), 4);
+a + b + c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (tuple_pattern
+      (identifier)
+      (tuple_pattern
+        (identifier)
+        (identifier))
+      (identifier))
+    (tuple
+      (number)
+      (tuple
+        (number)
+        (number))
+      (number)))
+  (binary_expression
+    (binary_expression
+      (identifier)
+      (identifier))
+    (identifier)))
+
+================================================================================
+a match statement with loop exits ends at its brace
+================================================================================
+
+for i in 1..=5 {
+    match i { 2 => continue, 4 => break, _ => {} }
+    sum += i;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (for_statement
+    (identifier)
+    (number)
+    (number)
+    (block
+      (expression_statement
+        (match_expression
+          (identifier)
+          (match_arm
+            (number)
+            (continue_expression))
+          (match_arm
+            (number)
+            (break_expression))
+          (match_arm
+            (identifier)
+            (block))))
+      (assignment
+        (identifier)
+        (identifier)))))
+
+================================================================================
+a grouped match can be followed by another statement without a semicolon
+================================================================================
+
+(match 0 { _ => {} }) let x = 1; x
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (parenthesized_expression
+      (match_expression
+        (number)
+        (match_arm
+          (identifier)
+          (block)))))
+  (let_statement
+    (identifier)
+    (number))
+  (identifier))

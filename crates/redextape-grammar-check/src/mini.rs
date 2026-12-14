@@ -11,7 +11,7 @@ unsafe extern "C" {
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=`
 /// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
-/// an `if` without `else`, `break`, `continue` and `return`.
+/// an `if` without `else`, `break`, `continue`, `return`, and `match` with its patterns.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -51,6 +51,13 @@ pub const CORPUS: &[(&str, &str)] = &[
     ),
     ("inclusive range and a list loop", "let mut s = 0;\nfor i in 1..=3 { s += i; }\nfor x in [4, 5] { s += x; }\ns"),
     ("every compound assignment", "let mut a = 9;\na += 1; // ten\na -= 2;\na *= 3;\na /= 4;\na %= 5;\na"),
+    (
+        "match with patterns, alternatives and guards",
+        "fn f(p) {\n    match p {\n        (0 | 1, [h, t @ ..]) if h > 0 => h + f((0, t)),\n        \
+         (n, []) => match 'c' { 'c' => n, _ => 0 },\n        (_, [_, ..]) => { 1 }\n    }\n}\nlet (a, (b, _)) = (1, (2, 3));\n\
+         let s = match \"ab\" { \"ab\" => 1, _ => 0 };\nf((a, [b])) + s",
+    ),
+    ("grouped match statement", "(match 0 { _ => {} }) let x = 1; x"),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

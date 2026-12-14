@@ -1,13 +1,17 @@
 //! Hindley–Milner type inference (Algorithm W) over the surface AST. Immutable `let`/`fn`
 //! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
 
-use crate::ast::{BinOp, Block, Expr, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at};
+use crate::ast::{
+    BinOp, Block, Expr, MatchArm, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at,
+};
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
+use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
 use crate::ty::{Scheme, Ty};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 #[must_use]
 pub fn typecheck(program: &Program) -> Vec<Diagnostic> {
@@ -139,6 +143,7 @@ struct OrdinaryInstances {
 }
 
 /// One `let`-scope entry.
+#[derive(Clone)]
 struct Binding {
     name: String,
     scheme: Scheme,
@@ -215,11 +220,26 @@ enum ReturnSite {
     Ambiguous,
 }
 
-struct DeadCode<'a> {
+enum DeadSite<'a, Scrutinee> {
+    Items(&'a [Stmt], Option<&'a Expr>),
+    Arm(&'a MatchArm, Scrutinee),
+}
+
+struct DeadCode<'a, Scrutinee> {
     env: TyEnv,
-    stmts: &'a [Stmt],
-    tail: Option<&'a Expr>,
+    site: DeadSite<'a, Scrutinee>,
     depth: u32,
+}
+
+struct SettledScrutinee {
+    ty: Ty,
+    rigid: HashMap<u32, String>,
+}
+
+struct SettledDeadCode<'a> {
+    code: DeadCode<'a, Rc<SettledScrutinee>>,
+    rigid: HashMap<u32, String>,
+    next: u32,
 }
 
 struct Infer<'a> {
@@ -254,7 +274,9 @@ struct Infer<'a> {
     value_tails: Vec<Span>,
     /// Code already cut off within the current function, where returns cannot set its result type.
     dead: bool,
-    dead_code: Vec<DeadCode<'a>>,
+    dead_code: Vec<DeadCode<'a, usize>>,
+    // One input type per match, even if many shadowed arms need it.
+    dead_scrutinees: Vec<Ty>,
     /// Only unfinished signatures captured by a discarded region need to be saved.
     dead_signatures: HashMap<u32, Option<Scheme>>,
 }
@@ -283,6 +305,7 @@ impl<'a> Infer<'a> {
             value_tails: Vec::new(),
             dead: false,
             dead_code: Vec::new(),
+            dead_scrutinees: Vec::new(),
             dead_signatures: HashMap::new(),
         }
     }
@@ -299,7 +322,7 @@ impl<'a> Infer<'a> {
         let ty = self.resolve(ty);
         let mut pending = Vec::new();
         self.prepare_dead_code(&mut pending);
-        while let Some((code, rigid, next)) = pending.pop() {
+        while let Some(SettledDeadCode { code, rigid, next }) = pending.pop() {
             // Check against the completed live environment, but keep each discarded region's
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
@@ -307,9 +330,20 @@ impl<'a> Infer<'a> {
                 check.next = next;
                 check.depth = code.depth;
                 check.dead = true;
-                check.live_rigid.extend(rigid.keys().copied());
                 check.rigid.clone_from(&rigid);
-                let ty = check.infer_items(&mut clone_env(&code.env), code.stmts, code.tail);
+                if let DeadSite::Arm(_, scrutinee) = &code.site {
+                    check.rigid.extend(scrutinee.rigid.clone());
+                }
+                check.live_rigid.extend(check.rigid.keys().copied());
+                let mut env = clone_env(&code.env);
+                let ty = match &code.site {
+                    DeadSite::Items(stmts, tail) => check.infer_items(&mut env, stmts, *tail),
+                    DeadSite::Arm(arm, scrutinee) => {
+                        let mut names = Vec::new();
+                        check.infer_pattern(&arm.pattern, &scrutinee.ty, &mut names);
+                        check.infer_arm(&mut env, arm, names)
+                    }
+                };
                 (ty, check)
             });
             check.prepare_dead_code(&mut pending);
@@ -319,10 +353,19 @@ impl<'a> Infer<'a> {
         Inferred { diags: self.diags, ty, eq_types: self.eq_types }
     }
 
-    fn prepare_dead_code(&mut self, pending: &mut Vec<(DeadCode<'a>, HashMap<u32, String>, u32)>) {
-        for mut code in std::mem::take(&mut self.dead_code).into_iter().rev() {
+    fn prepare_dead_code(&mut self, pending: &mut Vec<SettledDeadCode<'a>>) {
+        let scrutinees: Vec<_> = std::mem::take(&mut self.dead_scrutinees)
+            .into_iter()
+            .map(|ty| {
+                let ty = self.resolve(&ty);
+                let mut vars = Vec::new();
+                self.free_vars(&ty, &mut vars);
+                Rc::new(SettledScrutinee { ty, rigid: self.captured_rigids(vars) })
+            })
+            .collect();
+        for DeadCode { mut env, site, depth } in std::mem::take(&mut self.dead_code).into_iter().rev() {
             let mut vars = Vec::new();
-            for binding in &mut code.env.stack {
+            for binding in &mut env.stack {
                 if let Some(id) = binding.fn_id.take()
                     && let Some(Some(scheme)) = self.dead_signatures.get(&id)
                 {
@@ -331,13 +374,32 @@ impl<'a> Infer<'a> {
                 binding.scheme.ty = self.resolve(&binding.scheme.ty);
                 self.free_vars(&binding.scheme.ty, &mut vars);
             }
-            for (_, ty) in &mut code.env.types {
+            for (_, ty) in &mut env.types {
                 *ty = self.resolve(ty);
                 self.free_vars(ty, &mut vars);
             }
-            let rigid = vars.into_iter().filter_map(|v| self.rigid.get(&v).map(|name| (v, name.clone()))).collect();
-            pending.push((code, rigid, self.next));
+            let site = match site {
+                DeadSite::Items(stmts, tail) => DeadSite::Items(stmts, tail),
+                DeadSite::Arm(arm, index) => DeadSite::Arm(arm, Rc::clone(&scrutinees[index])),
+            };
+            let code = DeadCode { env, site, depth };
+            pending.push(SettledDeadCode { code, rigid: self.captured_rigids(vars), next: self.next });
         }
+    }
+
+    fn captured_rigids(&self, vars: Vec<u32>) -> HashMap<u32, String> {
+        vars.into_iter().filter_map(|v| self.rigid.get(&v).map(|name| (v, name.clone()))).collect()
+    }
+
+    fn queue_dead_code(&mut self, env: &TyEnv, refs: crate::desugar::ScopeRefs<'_>, site: DeadSite<'a, usize>) {
+        let env = TyEnv {
+            stack: visible_captures(&env.stack, refs.values, |binding| &binding.name),
+            types: visible_captures(&env.types, refs.types, |(name, _)| name),
+        };
+        for id in env.stack.iter().filter_map(|binding| binding.fn_id) {
+            self.dead_signatures.entry(id).or_insert(None);
+        }
+        self.dead_code.push(DeadCode { env, site, depth: self.depth });
     }
 
     fn type_text(&self, ty: &Ty) -> String {
@@ -688,12 +750,7 @@ impl<'a> Infer<'a> {
             self.infer_items(&mut env, live, None);
             if !dead.is_empty() || tail.is_some() {
                 let refs = crate::desugar::discarded_scope_refs(dead, tail);
-                env.stack = visible_captures(env.stack, refs.values, |binding| &binding.name);
-                env.types = visible_captures(env.types, refs.types, |(name, _)| name);
-                for id in env.stack.iter().filter_map(|binding| binding.fn_id) {
-                    self.dead_signatures.entry(id).or_insert(None);
-                }
-                self.dead_code.push(DeadCode { env, stmts: dead, tail, depth: self.depth });
+                self.queue_dead_code(&env, refs, DeadSite::Items(dead, tail));
             }
             self.fresh()
         } else {
@@ -1065,22 +1122,33 @@ impl<'a> Infer<'a> {
                 env.insert(name.clone(), scheme, *mutable);
             }
             // `let (a, b) = e` binds each name as `let a = e.0; let b = e.1;` would, generalised the
-            // same way, and refuses a name twice in one pattern (`_` aside, which binds nothing a
-            // reader can tell apart).
-            Stmt::LetTuple { names, value, .. } => {
+            // same way, and refuses a name twice in one pattern. A part may be any pattern, so the
+            // tuple of parts must also cover every value of its type: `let (a, 0) = t;` is refused.
+            Stmt::LetTuple { parts, value, .. } => {
                 let vt = self.infer_expr(env, value);
                 self.require_value(&vt, value.span());
-                let parts: Vec<Ty> = names.iter().map(|_| self.fresh()).collect();
-                self.unify(&Ty::Tuple(parts.clone()), &vt, value.span());
-                let mut seen: HashSet<&str> = HashSet::with_capacity(names.len());
-                for p in names {
-                    if p.name != "_" && !seen.insert(p.name.as_str()) {
-                        self.error(p.span, format!("the name `{}` is bound more than once in this pattern", p.name));
+                let before = self.diags.len();
+                let part_tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
+                self.unify(&Ty::Tuple(part_tys.clone()), &vt, value.span());
+                let mut names = Vec::new();
+                for (part, ty) in parts.iter().zip(&part_tys) {
+                    self.infer_pattern(part, ty, &mut names);
+                }
+                if self.diags.len() == before
+                    && let (Some(first), Some(last)) = (parts.first(), parts.last())
+                {
+                    let at = first.span.merge(last.span);
+                    match pattern::check_let(parts) {
+                        Ok(None) => {}
+                        Ok(Some(witness)) => {
+                            self.error(at, format!("refutable pattern in `let`: `{witness}` is not covered"));
+                        }
+                        Err(limit) => self.error(at, limit.message()),
                     }
                 }
-                for (p, part) in names.iter().zip(&parts) {
-                    let scheme = self.generalize(&env.stack, part, EqDefault::Nat);
-                    env.insert(p.name.clone(), scheme, false);
+                for (name, ty, _) in names {
+                    let scheme = self.generalize(&env.stack, &ty, EqDefault::Nat);
+                    env.insert(name, scheme, false);
                 }
             }
             // A lone `fn` is the degenerate case of a run of one; `infer_block_inner` is the
@@ -1283,6 +1351,7 @@ impl<'a> Infer<'a> {
                 tt
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
+            Expr::Match { scrutinee, arms, .. } => self.infer_match(env, scrutinee, arms),
             Expr::Lambda { params, body, .. } => {
                 // Each parameter's type is set before the body is checked, so `|p: (Nat, Nat)| p.0`
                 // knows `p` is a tuple when it projects.
@@ -1505,6 +1574,149 @@ impl<'a> Infer<'a> {
         }
     }
 
+    fn infer_match(&mut self, env: &TyEnv, scrutinee: &'a Expr, arms: &'a [MatchArm]) -> Ty {
+        let st = self.infer_expr(env, scrutinee);
+        self.require_value(&st, scrutinee.span());
+        let before = self.diags.len();
+        let coverage = pattern::check_arms(arms);
+        let report = coverage.as_ref().ok();
+        let scrutinee_slot = report.filter(|report| !report.unreachable.is_empty()).map(|_| {
+            let index = self.dead_scrutinees.len();
+            self.dead_scrutinees.push(st.clone());
+            index
+        });
+        // Only live patterns constrain the scrutinee. Check all of them before any live body so
+        // their combined constraints are available to guards and bodies alike.
+        let live: Vec<_> = arms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, arm)| {
+                if let Some(index) = scrutinee_slot
+                    && report.is_some_and(|report| !report.is_reachable(i))
+                {
+                    let refs = crate::desugar::discarded_arm_refs(arm);
+                    self.queue_dead_code(env, refs, DeadSite::Arm(arm, index));
+                    return None;
+                }
+                let mut names = Vec::new();
+                self.infer_pattern(&arm.pattern, &st, &mut names);
+                Some((arm, names))
+            })
+            .collect();
+        let mut result = None;
+        for (arm, names) in live {
+            let mut inner = clone_env(env);
+            let bt = self.infer_arm(&mut inner, arm, names);
+            if let Some(rt) = &result {
+                self.unify(rt, &bt, arm.body.span());
+            } else {
+                result = Some(bt);
+            }
+        }
+        if self.diags.len() == before {
+            match coverage {
+                Ok(pattern::Report { missing: Some(witness), .. }) => {
+                    self.error(scrutinee.span(), format!("non-exhaustive match: `{witness}` is not covered"));
+                }
+                Err(limit @ pattern::Limit::TooLarge(i)) => {
+                    let at = arms.get(i).map_or(scrutinee.span(), |arm| arm.pattern.span);
+                    self.error(at, limit.message());
+                }
+                Err(limit @ pattern::Limit::TooComplex) => self.error(scrutinee.span(), limit.message()),
+                _ => {}
+            }
+        }
+        result.unwrap_or_else(|| self.fresh())
+    }
+
+    fn infer_arm(&mut self, env: &mut TyEnv, arm: &'a MatchArm, names: Vec<(String, Ty, Span)>) -> Ty {
+        for (name, ty, _) in names {
+            env.insert(name, Scheme::mono(ty), false);
+        }
+        if let Some(guard) = &arm.guard {
+            let gt = self.infer_expr(env, guard);
+            self.expect(&gt, &Ty::Bool, guard.span());
+        }
+        self.infer_expr(env, &arm.body)
+    }
+
+    /// Type `p` against `expected`, adding the names it binds to `names` with their types and spans.
+    ///
+    /// Recursion is per nested pattern, which the parser counts against `MAX_PARSE_DEPTH`; a list's
+    /// items are iterated. Each alternative of `p | q` binds on its own, and must bind the same names
+    /// as the first, at the same types.
+    fn infer_pattern(&mut self, p: &Pattern, expected: &Ty, names: &mut Vec<(String, Ty, Span)>) {
+        match &p.kind {
+            PatternKind::Wildcard => {}
+            PatternKind::Binding(name) => self.bind_pattern_name(name, expected.clone(), p.span, names),
+            PatternKind::Nat(_) => self.unify(expected, &Ty::Nat, p.span),
+            PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
+            PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
+            PatternKind::Str(_) => self.unify(expected, &Ty::String, p.span),
+            PatternKind::Tuple(parts) => {
+                let tys: Vec<Ty> = parts.iter().map(|_| self.fresh()).collect();
+                self.unify(expected, &Ty::Tuple(tys.clone()), p.span);
+                for (part, ty) in parts.iter().zip(&tys) {
+                    self.infer_pattern(part, ty, names);
+                }
+            }
+            PatternKind::List { items, tail } => {
+                let elem = self.fresh();
+                let list = Ty::List(Box::new(elem.clone()));
+                self.unify(expected, &list, p.span);
+                for item in items {
+                    self.infer_pattern(item, &elem, names);
+                }
+                if let Some(binding) = tail.as_ref().and_then(|t| t.binding.as_ref()) {
+                    self.bind_pattern_name(&binding.name, list, binding.span, names);
+                }
+            }
+            PatternKind::Or(alternatives) => {
+                let mut first: Option<Vec<(String, Ty, Span)>> = None;
+                for alt in alternatives {
+                    let mut local = Vec::new();
+                    self.infer_pattern(alt, expected, &mut local);
+                    let Some(first) = &first else {
+                        first = Some(local);
+                        continue;
+                    };
+                    for (name, ty, span) in &local {
+                        match first.iter().find(|(n, ..)| n == name) {
+                            Some((_, first_ty, _)) => {
+                                let first_ty = first_ty.clone();
+                                self.unify(&first_ty, ty, *span);
+                            }
+                            None => self.error(
+                                *span,
+                                format!("the name `{name}` is not bound in every alternative of this pattern"),
+                            ),
+                        }
+                    }
+                    for (name, ..) in first {
+                        if !local.iter().any(|(n, ..)| n == name) {
+                            self.error(
+                                alt.span,
+                                format!("the name `{name}` is not bound in every alternative of this pattern"),
+                            );
+                        }
+                    }
+                }
+                for (name, ty, span) in first.unwrap_or_default() {
+                    self.bind_pattern_name(&name, ty, span, names);
+                }
+            }
+        }
+    }
+
+    /// Add `name` to a pattern's names, refusing it if the pattern binds it already.
+    fn bind_pattern_name(&mut self, name: &str, ty: Ty, span: Span, names: &mut Vec<(String, Ty, Span)>) {
+        if names.iter().any(|(n, ..)| n == name) {
+            self.error(span, format!("the name `{name}` is bound more than once in this pattern"));
+        } else {
+            names.push((name.to_string(), ty, span));
+        }
+    }
+
     /// Report if a type is `Unit` in a position that needs a real value.
     fn require_value(&mut self, ty: &Ty, span: Span) {
         if self.resolve(ty) == Ty::Unit {
@@ -1547,26 +1759,18 @@ fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
 }
 
 fn clone_env(env: &TyEnv) -> TyEnv {
-    TyEnv {
-        stack: env
-            .stack
-            .iter()
-            .map(|b| Binding { name: b.name.clone(), scheme: b.scheme.clone(), mutable: b.mutable, fn_id: b.fn_id })
-            .collect(),
-        types: env.types.clone(),
-    }
+    TyEnv { stack: env.stack.clone(), types: env.types.clone() }
 }
 
-fn visible_captures<T>(bindings: Vec<T>, mut refs: BTreeSet<&str>, name: impl Fn(&T) -> &str) -> Vec<T> {
-    // Match lookup's innermost-first order in one pass. Allocate only for captured bindings
-    // so queued suffixes cannot collectively retain the capacity of their original scopes.
+fn visible_captures<T: Clone>(bindings: &[T], mut refs: BTreeSet<&str>, name: impl Fn(&T) -> &str) -> Vec<T> {
+    // Match lookup's innermost-first order and allocate only for retained bindings.
     let mut captures = Vec::new();
-    for binding in bindings.into_iter().rev() {
+    for binding in bindings.iter().rev() {
         if refs.is_empty() {
             break;
         }
-        if refs.remove(name(&binding)) {
-            captures.push(binding);
+        if refs.remove(name(binding)) {
+            captures.push(binding.clone());
         }
     }
     captures.reverse();
@@ -2449,5 +2653,76 @@ mod tests {
     fn an_annotated_statement_value_is_reported_once() {
         let src = "let x: Nat = { 1; }; x + 1";
         assert_eq!(only_error(src), ("expected a value, found a statement (`Unit`)".into(), "{ 1; }"));
+    }
+
+    // --- `match` ---
+
+    #[test]
+    fn a_match_has_the_type_of_its_arms() {
+        assert_eq!(
+            shown("fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1])").as_deref(),
+            Ok("Nat")
+        );
+        assert_eq!(shown("match (1, [true]) { (_, [b, ..]) => b, _ => false }").as_deref(), Ok("Bool"));
+        assert_eq!(shown("match \"ab\" { \"ab\" => 'x', _ => 'y' }").as_deref(), Ok("Char"));
+        assert_eq!(
+            shown(
+                "fn f(p) { match p { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 } } f"
+            )
+            .as_deref(),
+            Ok("((Bool, Bool)) -> Nat")
+        );
+        // A rest binding has the list's type, not the element's.
+        assert_eq!(shown("match [1, 2] { [_, r @ ..] => r, [] => [] }").as_deref(), Ok("List<Nat>"));
+    }
+
+    #[test]
+    fn a_match_refuses_what_it_cannot_type() {
+        assert_eq!(
+            only_error("match 1 { true => 0, _ => 1 }"),
+            ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true")
+        );
+        assert_eq!(
+            only_error("match 1 { 0 => 1, _ => true }"),
+            ("type mismatch: expected `Nat`, found `Bool`".to_string(), "true")
+        );
+        assert_eq!(only_error("match 1 { x if x => 1, _ => 2 }").0, "expected `Bool`, found `Nat`");
+        assert_eq!(
+            only_error("match (1, 2) { (x, x) => x }"),
+            ("the name `x` is bound more than once in this pattern".to_string(), "x")
+        );
+        assert_eq!(
+            only_error("match (1, 2) { (x, 0) | (0, _) => 1, _ => 2 }"),
+            ("the name `x` is not bound in every alternative of this pattern".to_string(), "(0, _)")
+        );
+        // The second `x` is a Bool where the first is a Nat.
+        let src = "match (1, true) { (x, _) | (_, x) => 0 }";
+        let ds = diags(src);
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        assert_eq!(ds[0].message, "type mismatch: expected `Nat`, found `Bool`");
+        assert_eq!(ds[0].span.start, src.rfind('x').unwrap());
+        // The first arm's type is only known to be `()` once the second arm unified with it.
+        let value = "match 1 { 0 => h(), _ => { 1; } }";
+        assert_eq!(
+            only_error(&format!("fn f(h) {{ let x = {value}; x }}")),
+            ("expected a value, found a statement (`Unit`)".to_string(), value)
+        );
+    }
+
+    #[test]
+    fn a_match_that_misses_a_value_names_it_at_the_scrutinee() {
+        for (src, witness, at) in [
+            ("match [1] { [] => 0, [x] => x }", "[_, _, ..]", "[1]"),
+            ("match 3 { 0 => 1, 1 => 2 }", "2", "3"),
+            ("match (true, [1]) { (true, _) => 1, (false, []) => 2 }", "(false, [_, ..])", "(true, [1])"),
+            ("match true { true if 1 > 0 => 1, false => 2 }", "true", "true"),
+            ("match 'a' { 'a' => 1 }", "_", "'a'"),
+        ] {
+            assert_eq!(only_error(src), (format!("non-exhaustive match: `{witness}` is not covered"), at), "{src}");
+        }
+        assert_eq!(
+            only_error("let (a, 0) = (1, 2); a"),
+            ("refutable pattern in `let`: `(_, 1)` is not covered".to_string(), "a, 0")
+        );
     }
 }

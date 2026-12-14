@@ -2,7 +2,10 @@
 //! diagnostics; `parse_full`/`parse` return `Some` only when complete, the test-only `parse_recovering`
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
-use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam};
+use crate::ast::{
+    BinOp, Block, Expr, ListRest, MatchArm, Param, Pattern, PatternKind, Program, RestBinding, Stmt, TypeExpr,
+    TypeExprKind, TypeParam,
+};
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
 use crate::lexer::lex;
@@ -156,6 +159,9 @@ pub const MAX_TUPLE_PARTS: usize = 64;
 /// pushed to an editor that re-parses on every keystroke.
 const MAX_RECOVERED_DIAGNOSTICS: usize = 100;
 
+/// The message for an `@` anywhere but before the `..` of a list pattern's rest.
+const AT_BINDS_ONLY_A_REST: &str = "`@` binds only the rest of a list: write `name @ ..`";
+
 struct Parser<'a> {
     src: &'a str,
     tokens: Vec<Token>,
@@ -275,11 +281,11 @@ impl Parser<'_> {
             self.bump();
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else if e.is_open_if()
-            || (matches!(e, Expr::If { .. }) && ![close, TokenKind::Eof].contains(&self.peek().kind))
+            || (matches!(e, Expr::If { .. } | Expr::Match { .. } | Expr::Error { .. })
+                && ![close, TokenKind::Eof].contains(&self.peek().kind))
         {
-            // An open `if` is a statement whatever follows it, and needs no `;`. An `if` with `else`
-            // is the block's value only when the block ends after it; before anything else it ends
-            // its statement, as `while` does.
+            // A closed `if` or `match` (including a recovered match) can terminate a statement
+            // before another item. Only a final one is the block's value.
             Ok(BlockItem::Stmt(Stmt::Expr(e)))
         } else {
             Ok(BlockItem::Tail(e))
@@ -463,42 +469,42 @@ impl Parser<'_> {
         Ok(Stmt::Let { name, name_span: name_tok.span, mutable, value, span: kw.span.merge(semi), ty })
     }
 
-    /// `let (a, b, ...) = value;`, entered at the `(` with `let` (and any `mut`) consumed.
+    /// `let (p, q, ...) = value;`, entered at the `(` with `let` (and any `mut`) consumed.
     ///
-    /// Names only, two or more, with a trailing comma accepted after the second as a tuple literal
-    /// takes one. `mut` is refused here rather than at the `let`: `let mut x` stays a binding.
+    /// Two or more patterns, with a trailing comma accepted after the second as a tuple literal takes
+    /// one. `mut` is refused here rather than at the `let`: `let mut x` stays a binding.
     fn parse_let_tuple(&mut self, kw: Token, mutable: bool) -> PResult<Stmt> {
         let open = self.bump(); // `(` (checked by caller)
         if mutable {
             return Err(Diagnostic::error(open.span, "`let mut` cannot destructure a tuple"));
         }
-        let mut names = Vec::new();
+        let mut parts = Vec::new();
         loop {
-            let tok = self.expect(TokenKind::Ident, "a variable name")?;
-            if names.len() == MAX_TUPLE_PARTS {
+            let part = self.parse_pattern()?;
+            if parts.len() == MAX_TUPLE_PARTS {
                 let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} names");
-                return Err(Diagnostic::error(tok.span, msg));
+                return Err(Diagnostic::error(part.span, msg));
             }
-            names.push(Param { name: self.text(tok.span), span: tok.span, ty: None });
+            parts.push(part);
             if self.peek().kind != TokenKind::Comma {
                 break;
             }
             let comma = self.bump();
             if self.peek().kind == TokenKind::RParen {
-                if names.len() < 2 {
+                if parts.len() < 2 {
                     return Err(Diagnostic::error(comma.span, "a tuple pattern needs two or more names"));
                 }
                 break;
             }
         }
         let close = self.expect(TokenKind::RParen, "`)`")?;
-        if names.len() < 2 {
+        if parts.len() < 2 {
             return Err(Diagnostic::error(open.span.merge(close.span), "a tuple pattern needs two or more names"));
         }
         self.expect(TokenKind::Assign, "`=`")?;
         let value = self.parse_expr_recovering();
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
-        Ok(Stmt::LetTuple { names, value, span: kw.span.merge(semi) })
+        Ok(Stmt::LetTuple { parts, value, span: kw.span.merge(semi) })
     }
 
     fn parse_fn(&mut self) -> PResult<Stmt> {
@@ -703,7 +709,7 @@ impl Parser<'_> {
             match self.peek().kind {
                 TokenKind::LParen => {
                     self.bump();
-                    let args = self.parse_arg_list()?;
+                    let args = self.parse_expr_list(TokenKind::RParen)?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Call { callee: Box::new(e), args, span };
@@ -724,7 +730,7 @@ impl Parser<'_> {
                     let name_tok = self.expect(TokenKind::Ident, "a method name")?;
                     let name = self.text(name_tok.span);
                     self.expect(TokenKind::LParen, "`(`")?;
-                    let args = self.parse_arg_list()?;
+                    let args = self.parse_expr_list(TokenKind::RParen)?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Method { recv: Box::new(e), name, name_span: name_tok.span, args, span };
@@ -735,17 +741,17 @@ impl Parser<'_> {
         Ok(e)
     }
 
-    fn parse_arg_list(&mut self) -> PResult<Vec<Expr>> {
-        let mut args = Vec::new();
-        while self.peek().kind != TokenKind::RParen {
-            args.push(self.parse_expr()?);
+    fn parse_expr_list(&mut self, close: TokenKind) -> PResult<Vec<Expr>> {
+        let mut items = Vec::new();
+        while self.peek().kind != close {
+            items.push(self.parse_expr()?);
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
             } else {
                 break;
             }
         }
-        Ok(args)
+        Ok(items)
     }
 
     /// The rest of `break`, `continue` or `return` once its keyword `t` is taken. `break` and
@@ -835,15 +841,7 @@ impl Parser<'_> {
             }
             TokenKind::LBracket => {
                 self.bump();
-                let mut items = Vec::new();
-                while self.peek().kind != TokenKind::RBracket {
-                    items.push(self.parse_expr()?);
-                    if self.peek().kind == TokenKind::Comma {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
+                let items = self.parse_expr_list(TokenKind::RBracket)?;
                 let close = self.expect(TokenKind::RBracket, "`]`")?;
                 Ok(Expr::List { items, span: t.span.merge(close.span) })
             }
@@ -886,6 +884,10 @@ impl Parser<'_> {
                 let body = self.parse_expr()?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params: Vec::new(), body: Box::new(body), span })
+            }
+            TokenKind::Match => {
+                self.bump();
+                self.parse_match_rest(t)
             }
             _ => Err(Diagnostic::error(t.span, "expected an expression")),
         }
@@ -1082,6 +1084,231 @@ impl Parser<'_> {
         self.depth -= 1;
         r
     }
+
+    /// The rest of a `match` after its keyword `kw`: the scrutinee, then one or more arms in braces.
+    ///
+    /// An arm is `pattern [if guard] => body`, and a comma ends it. The comma may be left out after
+    /// the last arm, and after a body that is a block, an `if` or a `match`, which end at their own
+    /// `}`; no other body may run into the next arm's pattern.
+    fn parse_match_rest(&mut self, kw: Token) -> PResult<Expr> {
+        let scrutinee = self.parse_expr()?;
+        let open = self.expect(TokenKind::LBrace, "`{`")?;
+        if self.peek().kind == TokenKind::RBrace {
+            let close = self.bump();
+            self.record(Diagnostic::error(open.span.merge(close.span), "a `match` needs at least one arm"));
+            return Ok(Expr::Error { span: kw.span.merge(close.span) });
+        }
+        match self.parse_match_arms() {
+            Ok(arms) => {
+                let close = self.expect(TokenKind::RBrace, "`}`")?;
+                Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, span: kw.span.merge(close.span) })
+            }
+            Err(d) => {
+                // Recover through the match's own brace as one expression. Propagating the error
+                // after consuming that boundary would send the enclosing statement past its next item.
+                let Some(close) = self.skip_past_close_brace() else { return Err(d) };
+                self.record(d);
+                Ok(Expr::Error { span: kw.span.merge(close) })
+            }
+        }
+    }
+
+    fn parse_match_arms(&mut self) -> PResult<Vec<MatchArm>> {
+        let mut arms = Vec::new();
+        while !matches!(self.peek().kind, TokenKind::RBrace | TokenKind::Eof) {
+            let pattern = self.parse_pattern()?;
+            let guard = if self.peek().kind == TokenKind::If {
+                self.bump();
+                Some(self.parse_expr()?)
+            } else {
+                None
+            };
+            self.expect(TokenKind::FatArrow, "`=>`")?;
+            let body = self.parse_expr()?;
+            let span = pattern.span.merge(body.span());
+            let braced = matches!(body, Expr::Block { .. } | Expr::If { .. } | Expr::Match { .. } | Expr::Error { .. });
+            arms.push(MatchArm { pattern, guard, body, span });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else if self.peek().kind != TokenKind::RBrace && !braced {
+                return Err(Diagnostic::error(self.peek().span, "expected `,` or `}` after a `match` arm"));
+            }
+        }
+        Ok(arms)
+    }
+
+    /// Consume tokens through the `}` that closes the brace we are inside, nested braces skipped whole.
+    fn skip_past_close_brace(&mut self) -> Option<Span> {
+        let mut depth = 0usize;
+        loop {
+            let token = self.bump();
+            match token.kind {
+                TokenKind::Eof => return None,
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace if depth == 0 => return Some(token.span),
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    /// One pattern: alternatives separated by `|`, each a pattern atom. Nested patterns recurse through
+    /// here, so each level counts against `MAX_PARSE_DEPTH` as a nested expression does, and the
+    /// checker, printer and desugar that recurse over a pattern stay within the same bound.
+    fn parse_pattern(&mut self) -> PResult<Pattern> {
+        self.depth += 1;
+        if self.depth > MAX_PARSE_DEPTH {
+            self.depth -= 1;
+            return Err(Diagnostic::error(self.peek().span, "pattern nested too deeply"));
+        }
+        let r = self.parse_pattern_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_pattern_inner(&mut self) -> PResult<Pattern> {
+        let first = self.parse_pattern_atom()?;
+        if self.peek().kind == TokenKind::Pipe { self.parse_pattern_alternatives(first) } else { Ok(first) }
+    }
+
+    // Keep alternative and literal parsing off the common tuple/list recursion path, where
+    // each extra stack slot is paid once per nesting level.
+    fn parse_pattern_alternatives(&mut self, first: Pattern) -> PResult<Pattern> {
+        let mut alternatives = vec![first];
+        while self.peek().kind == TokenKind::Pipe {
+            self.bump();
+            alternatives.push(self.parse_pattern_atom()?);
+        }
+        let span = alternatives[0].span.merge(alternatives[alternatives.len() - 1].span);
+        Ok(Pattern { kind: PatternKind::Or(alternatives), span })
+    }
+
+    fn parse_pattern_atom(&mut self) -> PResult<Pattern> {
+        let t = self.peek();
+        match t.kind {
+            TokenKind::LParen => self.parse_tuple_pattern(),
+            TokenKind::LBracket => self.parse_list_pattern(),
+            _ => self.parse_pattern_leaf(t),
+        }
+    }
+
+    fn parse_pattern_leaf(&mut self, t: Token) -> PResult<Pattern> {
+        let kind = match t.kind {
+            TokenKind::Ident => {
+                if self.tokens[self.pos + 1].kind == TokenKind::At {
+                    let at = self.tokens[self.pos + 1].span;
+                    return Err(Diagnostic::error(t.span.merge(at), AT_BINDS_ONLY_A_REST));
+                }
+                self.bump();
+                let name = self.text(t.span);
+                if name == "_" { PatternKind::Wildcard } else { PatternKind::Binding(name) }
+            }
+            TokenKind::Nat(value) => {
+                self.bump();
+                PatternKind::Nat(value)
+            }
+            TokenKind::True | TokenKind::False => {
+                self.bump();
+                PatternKind::Bool(t.kind == TokenKind::True)
+            }
+            TokenKind::Char(value) => {
+                self.bump();
+                PatternKind::Char(value)
+            }
+            TokenKind::Str => {
+                self.bump();
+                PatternKind::Str(crate::escape::scan(self.src, t.span.start).chars)
+            }
+            TokenKind::DotDot => {
+                return Err(Diagnostic::error(t.span, "`..` stands for the rest of a list, in a list pattern only"));
+            }
+            _ => return Err(Diagnostic::error(t.span, "expected a pattern")),
+        };
+        Ok(Pattern { kind, span: t.span })
+    }
+
+    /// `(p)`, which is `p` itself, or a tuple pattern of two or more parts, entered at the `(`.
+    fn parse_tuple_pattern(&mut self) -> PResult<Pattern> {
+        let open = self.bump();
+        let first = self.parse_pattern()?;
+        if self.peek().kind != TokenKind::Comma {
+            // Grouping, as `(e)` is for an expression: the pattern itself, its span unwidened.
+            self.expect(TokenKind::RParen, "`)`")?;
+            return Ok(first);
+        }
+        let comma = self.bump();
+        if self.peek().kind == TokenKind::RParen {
+            return Err(Diagnostic::error(comma.span, "a tuple pattern needs two or more parts"));
+        }
+        let mut parts = vec![first];
+        while self.peek().kind != TokenKind::RParen {
+            let part = self.parse_pattern()?;
+            if parts.len() == MAX_TUPLE_PARTS {
+                let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
+                return Err(Diagnostic::error(part.span, msg));
+            }
+            parts.push(part);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RParen, "`)`")?;
+        Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.span.merge(close.span) })
+    }
+
+    /// `[p, q]`, `[p, ..]` or `[p, rest @ ..]`, entered at the `[`. The rest comes last; a trailing comma
+    /// may follow it as it may follow an item.
+    fn parse_list_pattern(&mut self) -> PResult<Pattern> {
+        let open = self.bump();
+        let mut items = Vec::new();
+        let mut tail = None;
+        while self.peek().kind != TokenKind::RBracket {
+            tail = self.parse_list_rest()?;
+            if tail.is_some() {
+                break;
+            }
+            items.push(self.parse_pattern()?);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RBracket, "`]`")?;
+        Ok(Pattern { kind: PatternKind::List { items, tail }, span: open.span.merge(close.span) })
+    }
+
+    fn parse_list_rest(&mut self) -> PResult<Option<ListRest>> {
+        let t = self.peek();
+        let rest = match t.kind {
+            TokenKind::DotDot => {
+                self.bump();
+                ListRest { binding: None, span: t.span }
+            }
+            TokenKind::Ident if self.tokens[self.pos + 1].kind == TokenKind::At => {
+                self.bump();
+                let at = self.bump();
+                if self.peek().kind != TokenKind::DotDot {
+                    return Err(Diagnostic::error(t.span.merge(at.span), AT_BINDS_ONLY_A_REST));
+                }
+                let dots = self.bump();
+                // `_ @ ..` binds nothing, as `_` alone does.
+                let name = self.text(t.span);
+                let binding = (name != "_").then_some(RestBinding { name, span: t.span });
+                ListRest { binding, span: t.span.merge(dots.span) }
+            }
+            _ => return Ok(None),
+        };
+        if self.peek().kind == TokenKind::Comma {
+            self.bump();
+        }
+        if self.peek().kind != TokenKind::RBracket {
+            return Err(Diagnostic::error(rest.span, "`..` must come last in a list pattern"));
+        }
+        Ok(Some(rest))
+    }
 }
 
 /// True for a token that would start the value a `break` or `continue` cannot take. `(` counts, as in
@@ -1099,6 +1326,7 @@ fn starts_value(kind: TokenKind) -> bool {
             | TokenKind::LBracket
             | TokenKind::LBrace
             | TokenKind::If
+            | TokenKind::Match
             | TokenKind::Pipe
             | TokenKind::Bang
             | TokenKind::Break
@@ -1346,11 +1574,11 @@ mod tests {
     fn diagnostics_come_back_ordered_by_span() {
         // The editor renders them in list order. Lexer diagnostics and parser diagnostics are
         // produced by two separate passes, so their concatenation is not sorted by construction.
-        // `"let = 1;\n@"` gives both: the parser fails immediately at the `=` (offset 4, where a
-        // variable name was expected), while the lexer's unknown-character diagnostic for `@` sits
+        // `"let = 1;\n$"` gives both: the parser fails immediately at the `=` (offset 4, where a
+        // variable name was expected), while the lexer's unknown-character diagnostic for `$` sits
         // near the end (offset 9) — lexer-first concatenation puts the higher offset ahead of the
         // lower one, so the assertion below is false without the sort.
-        let (_, diags) = parse_recovering("let = 1;\n@");
+        let (_, diags) = parse_recovering("let = 1;\n$");
         assert!(diags.len() >= 2, "need both a lexer and a parser diagnostic: {diags:?}");
         assert!(diags.windows(2).all(|w| w[0].span.start <= w[1].span.start), "diagnostics out of order: {diags:?}");
     }
@@ -1482,10 +1710,10 @@ mod tests {
 
     #[test]
     fn a_binding_whose_value_does_not_parse_still_binds_its_name() {
-        // THE REASON Expr::Error EXISTS. `@@@` is skipped by the lexer, so the parser meets
+        // THE REASON Expr::Error EXISTS. `$$$` is skipped by the lexer, so the parser meets
         // `let x = ;` and has nothing to put in `value`. Dropping the statement would lose `x` --
         // which is the name under the cursor at the moment someone is typing its value.
-        let (parsed, diags) = parse_recovering("let x = @@@; let y = 2; x + y");
+        let (parsed, diags) = parse_recovering("let x = $$$; let y = 2; x + y");
         assert!(!diags.is_empty(), "the broken value must be reported");
         let bound: Vec<&str> = parsed
             .program
@@ -1607,7 +1835,7 @@ mod tests {
 
     #[test]
     fn a_recovered_value_makes_parse_full_answer_none() {
-        // `a_binding_whose_value_does_not_parse_still_binds_its_name` uses `@@@`, which is a LEXER
+        // `a_binding_whose_value_does_not_parse_still_binds_its_name` uses `$$$`, which is a LEXER
         // error -- its `!diags.is_empty()` assertion holds even if `parse_expr_recovering` never
         // called `record`, because the lexer's own diagnostic covers for it. This input lexes clean,
         // so the only diagnostic `parse_full` can see is the one `record` produces, which is what
@@ -1642,7 +1870,7 @@ mod tests {
         // This input lexes clean, so -- as with `a_recovered_value_makes_parse_full_answer_none`
         // above -- the only diagnostic in play is the one `expect_or_record` produces. A version
         // that reported the missing brace via a lexer error and then threw the body away would
-        // satisfy an assertion built on `@@@`; it cannot satisfy one built on this input.
+        // satisfy an assertion built on `$$$`; it cannot satisfy one built on this input.
         let src = "fn f(a) { let y = 1;";
         let (parsed, diags) = parse_recovering(src);
         assert!(!diags.is_empty(), "the missing `}}` must be reported");
@@ -1721,7 +1949,7 @@ mod tests {
         // buffer with the unparsed part deleted.
         assert!(crate::format("let x = ").is_err());
         assert!(crate::format("fn f(a) { let y = 1;").is_err());
-        assert!(crate::format("let x = @@@;").is_err());
+        assert!(crate::format("let x = $$$;").is_err());
         // And the converse, so the assertions above are not passing because `format` rejects
         // everything.
         assert!(crate::format("let x = 1; x").is_ok());
@@ -1989,25 +2217,32 @@ mod tests {
     fn let_destructures_a_tuple_into_names_with_their_own_spans() {
         let src = "let t = (1, 2); let (a, b) = t; a";
         let prog = program(src);
-        let Stmt::LetTuple { names, value, span } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
+        let Stmt::LetTuple { parts, value, span } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
         let slice = |s: Span| &src[s.start..s.end];
         assert_eq!(
-            names.iter().map(|p| (p.name.as_str(), slice(p.span))).collect::<Vec<_>>(),
+            parts
+                .iter()
+                .map(|p| match &p.kind {
+                    PatternKind::Binding(name) => (name.as_str(), slice(p.span)),
+                    other => panic!("a name, not {other:?}"),
+                })
+                .collect::<Vec<_>>(),
             [("a", "a"), ("b", "b")]
         );
         assert!(matches!(value, Expr::Var { name, .. } if name == "t"));
         assert_eq!(slice(*span), "let (a, b) = t;");
-        let Stmt::LetTuple { names, .. } = &program("let (x, _, z) = (1, 2, 3); x").block.stmts[0] else {
+        let Stmt::LetTuple { parts, .. } = &program("let (x, _, z) = (1, 2, 3); x").block.stmts[0] else {
             panic!("three names")
         };
-        assert_eq!(names.len(), 3);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[1].kind, PatternKind::Wildcard, "`_` binds nothing");
     }
 
     #[test]
     fn a_tuple_pattern_has_at_most_max_tuple_parts_names() {
         let names = |n: usize| (0..n).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ");
         let src = format!("let t = 0; let ({}) = t; 0", names(MAX_TUPLE_PARTS));
-        let Stmt::LetTuple { names: got, .. } = &program(&src).block.stmts[1] else { panic!("a pattern") };
+        let Stmt::LetTuple { parts: got, .. } = &program(&src).block.stmts[1] else { panic!("a pattern") };
         assert_eq!(got.len(), MAX_TUPLE_PARTS);
         let src = format!("let t = 0; let ({}) = t; 0", names(MAX_TUPLE_PARTS + 1));
         let d = only_error(&src);
@@ -2242,5 +2477,140 @@ mod tests {
         let Stmt::Assign { target_span, span, .. } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
         assert_eq!(&src[target_span.start..target_span.end], "x");
         assert_eq!(&src[span.start..span.end], "x += 2;");
+    }
+}
+
+#[cfg(test)]
+mod match_tests {
+    use super::*;
+
+    fn program(src: &str) -> Program {
+        let (program, diags) = parse(src);
+        assert!(diags.is_empty(), "{src}: {diags:?}");
+        program.expect("parses")
+    }
+
+    /// The arms of the `match` that is `src`'s tail.
+    fn arms(src: &str) -> Vec<MatchArm> {
+        let p = program(src);
+        let Some(Expr::Match { arms, .. }) = p.block.tail.as_deref() else { panic!("no match tail") };
+        arms.clone()
+    }
+
+    fn only_error(src: &str) -> Diagnostic {
+        let (_, diags) = parse(src);
+        assert_eq!(diags.len(), 1, "{src}: {diags:?}");
+        diags.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn each_pattern_form_parses_with_its_span() {
+        let src = "match t { _ => 0, x => 1, 3 => 2, true => 3, 'c' => 4, \"ab\" => 5, (a, b) => 6, [] => 7, \
+                   [a, b] => 8, [a, ..] => 9, [a, t @ ..] => 10, 1 | 2 => 11, (1) => 12 }";
+        let arms = arms(src);
+        let slices: Vec<&str> = arms.iter().map(|a| &src[a.pattern.span.start..a.pattern.span.end]).collect();
+        assert_eq!(
+            slices,
+            ["_", "x", "3", "true", "'c'", "\"ab\"", "(a, b)", "[]", "[a, b]", "[a, ..]", "[a, t @ ..]", "1 | 2", "1"]
+        );
+        let kinds: Vec<&PatternKind> = arms.iter().map(|a| &a.pattern.kind).collect();
+        assert_eq!(kinds[0], &PatternKind::Wildcard);
+        assert_eq!(kinds[1], &PatternKind::Binding("x".into()));
+        assert_eq!(kinds[2], &PatternKind::Nat(3));
+        assert_eq!(kinds[3], &PatternKind::Bool(true));
+        assert_eq!(kinds[4], &PatternKind::Char('c'));
+        assert!(matches!(kinds[5], PatternKind::Str(chars) if chars.iter().map(|c| c.0).collect::<String>() == "ab"));
+        assert!(matches!(kinds[6], PatternKind::Tuple(parts) if parts.len() == 2));
+        assert!(matches!(kinds[7], PatternKind::List { items, tail: None } if items.is_empty()));
+        assert!(matches!(kinds[8], PatternKind::List { items, tail: None } if items.len() == 2));
+        assert!(
+            matches!(kinds[9], PatternKind::List { items, tail: Some(ListRest { binding: None, .. }) } if items.len() == 1)
+        );
+        let PatternKind::List { tail: Some(rest), .. } = kinds[10] else { panic!("a rest") };
+        let binding = rest.binding.as_ref().expect("`t @ ..` binds `t`");
+        assert_eq!((binding.name.as_str(), &src[binding.span.start..binding.span.end]), ("t", "t"));
+        assert_eq!(&src[rest.span.start..rest.span.end], "t @ ..");
+        assert!(matches!(kinds[11], PatternKind::Or(alts) if alts.len() == 2));
+        assert_eq!(kinds[12], &PatternKind::Nat(1), "`(p)` is `p`");
+        let src = "match t { [_ @ ..] => 0 }";
+        let rest_arms = self::arms(src);
+        let PatternKind::List { tail: Some(rest), .. } = &rest_arms[0].pattern.kind else { panic!("a rest") };
+        assert_eq!(
+            (rest.binding.as_ref(), &src[rest.span.start..rest.span.end]),
+            (None, "_ @ .."),
+            "`_ @ ..` binds nothing"
+        );
+    }
+
+    #[test]
+    fn an_arm_takes_a_guard_and_its_comma_is_optional_after_a_braced_body() {
+        let src = "match n { x if x > 1 => { x } 0 => if true { 1 } else { 2 } y => match y { _ => 3 } _ => 4 }";
+        let arms = arms(src);
+        assert_eq!(arms.len(), 4);
+        assert!(matches!(arms[0].guard, Some(Expr::Binary { .. })));
+        assert!(arms[1..].iter().all(|a| a.guard.is_none()));
+        assert_eq!(&src[arms[0].span.start..arms[0].span.end], "x if x > 1 => { x }");
+        // A trailing comma after the last arm is accepted too.
+        assert_eq!(super::match_tests::arms("match n { _ => 1, }").len(), 1);
+        assert_eq!(
+            only_error("match n { 0 => 1 _ => 2 }").message,
+            "expected `,` or `}` after a `match` arm",
+            "an expression body ends at a comma"
+        );
+    }
+
+    #[test]
+    fn a_statement_match_ends_in_a_semicolon_as_an_if_does() {
+        let p = program("match 1 { _ => 2 }; 3");
+        assert!(matches!(p.block.stmts[0], Stmt::Expr(Expr::Match { .. })));
+
+        let p = program("(match 0 { _ => {} }) let x = 1; x");
+        assert!(
+            matches!(p.block.stmts.as_slice(), [Stmt::Expr(Expr::Match { .. }), Stmt::Let { name, .. }] if name == "x")
+        );
+    }
+
+    #[test]
+    fn let_takes_a_pattern_per_part() {
+        let p = program("let (a, (b, c)) = t; a");
+        let Stmt::LetTuple { parts, .. } = &p.block.stmts[0] else { panic!("a tuple let") };
+        assert_eq!(parts[0].kind, PatternKind::Binding("a".into()));
+        assert!(matches!(&parts[1].kind, PatternKind::Tuple(inner) if inner.len() == 2));
+        assert_eq!(p.block.stmts[0].span(), Span::new(0, 20));
+    }
+
+    #[test]
+    fn each_match_parse_error_has_its_message() {
+        assert_eq!(only_error("match 1 { }").message, "a `match` needs at least one arm");
+        assert_eq!(only_error("match xs { [.., a] => 1 }").message, "`..` must come last in a list pattern");
+        assert_eq!(only_error("match xs { [t @ .., a] => 1 }").message, "`..` must come last in a list pattern");
+        assert_eq!(
+            only_error("match xs { x @ [] => 1 }").message,
+            "`@` binds only the rest of a list: write `name @ ..`"
+        );
+        assert_eq!(
+            only_error("match xs { [t @ a] => 1 }").message,
+            "`@` binds only the rest of a list: write `name @ ..`"
+        );
+        assert_eq!(only_error("match xs { | 1 => 1 }").message, "expected a pattern");
+        assert_eq!(only_error("match xs { 1 if => 1 }").message, "expected an expression");
+        assert_eq!(only_error("match xs { (1,) => 1 }").message, "a tuple pattern needs two or more parts");
+    }
+
+    #[test]
+    fn a_grouped_braced_arm_body_may_omit_its_comma_but_still_takes_a_call() {
+        let src = "match 0 { 0 => ({ 1 }) _ => 0 }";
+        assert_eq!(arms(src).len(), 2);
+        assert_eq!(
+            only_error("match 0 { 0 => ({ 1 }) (x) => 2, _ => 3 }").message,
+            "expected `,` or `}` after a `match` arm"
+        );
+    }
+
+    #[test]
+    fn a_deep_pattern_is_refused_rather_than_overflowing() {
+        let src = format!("match t {{ {}x{} => 1 }}", "[".repeat(2000), "]".repeat(2000));
+        let (_, diags) = parse(&src);
+        assert!(diags.iter().any(|d| d.message == "pattern nested too deeply"), "{diags:?}");
     }
 }

@@ -39,10 +39,10 @@ use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lamb
 use redextape_core::language::{Language, ParseFor};
 use redextape_core::parser::parse;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, TM_DEFAULT_CAPS, TmCaps,
-    TmRun, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque, lower_program, parse_rxm_full,
-    parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_tm_described, run_tm_fitted, simulate_final,
-    value_of_run,
+    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun, TM_DEFAULT_CAPS,
+    TmCaps, TmRun, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque, lower_program,
+    parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted,
+    simulate_final, value_of_run,
 };
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
 use redextape_core::ty::Ty;
@@ -492,6 +492,39 @@ const DIV_MOD_DEMOS: &[&str] = &[
 /// `.fault` spin, so it runs as `FAULT_DEMOS` is. Copied with `DIV_MOD_DEMOS`.
 const DIV_MOD_FAULT_DEMOS: &[&str] = &["7 / 0", "7 % 0"];
 
+/// `match`: list, number, string, character, tuple, boolean and nested patterns, alternatives that
+/// bind, guards that fall through, an arm whose faulting body is never taken, a nested `let` pattern,
+/// and user `fn head`, `tail` and `is_empty`, which the lowering's `$` names must not call. A `match`
+/// lowers to `let` and `if`, so no backend gains a node, instruction or builtin.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and
+/// `MATCH_FAULT_DEMOS`; see `match_demos_stay_synced_with_every_copy`.
+const MATCH_DEMOS: &[&str] = &[
+    "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
+    "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]",
+    "fn g(s) { match s { \"12\" => 1, \"\" => 0, _ => 2 } } [g(\"12\"), g(\"\"), g(\"1\"), g(\"13\"), g(\"123\")]",
+    "match '2' { '1' => 1, '2' => 2, _ => 3 }",
+    "fn zip(xs, ys) { match (xs, ys) { ([x, xt @ ..], [y, yt @ ..]) => cons((x, y), zip(xt, yt)), _ => [] } } zip([1, 2, 3], [true, false])",
+    "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+    "match [3, 4] { [a, ..] if a > 5 => 1, [a, b] => a * b, _ => 0 }",
+    "fn both(p) { match p { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 } } [both((true, true)), both((false, true)), both((false, false))]",
+    "fn f(xs) { match xs { [x, ..] => match x { 0 => 1, _ => 2 }, [] => 0 } } [f([0]), f([5]), f([])]",
+    "match 1 { 0 => head([]), _ => 7 }",
+    "let (a, (b, c)) = (1, (2, 3)); a + b + c",
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(_x) { false } match [7, 8] { [] => 0, [a, b] => a + b, _ => 1 }",
+    "fn pick(n: Nat) -> Nat { match n { 0 => return 7, _ => n } } [pick(0), pick(3)]",
+];
+
+/// A one-item list misses the first arm, so the fallback's own `head(tail(xs))` faults: the reference's
+/// `RuntimeError`, λ's Ω and the TM's `.fault` spin, as `FAULT_DEMOS` are. Copied with `MATCH_DEMOS`.
+const MATCH_FAULT_DEMOS: &[&str] = &[
+    "fn second(xs) { match xs { [_, b, ..] => b, _ => head(tail(xs)) } } second([1])",
+    // Using the binding demands the scrutinee even on λ.
+    "match head([]) { n => n }",
+];
+
+/// Strict legs fault even when normal-order λ can discard the scrutinee.
+const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
+
 /// Strings and characters, every code point below 64 so the unary leg holds it (a Char is its code
 /// point, a String the cons list of them). A String, `""`, a Char, `List<Char>` and `List<String>`
 /// results; each conversion called directly and by UFCS; the escapes; a reversed string; a character
@@ -548,6 +581,13 @@ fn three_way_oracle_on_the_first_order_suite() {
 #[test]
 fn three_way_oracle_on_div_mod() {
     for src in DIV_MOD_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn three_way_oracle_on_match() {
+    for src in MATCH_DEMOS {
         assert_three_way(src);
     }
 }
@@ -796,6 +836,31 @@ fn div_mod_demos_stay_synced_with_every_copy() {
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
 
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy the match lists,
+/// for the reason `first_order_demos_stay_synced_across_every_copy` gives, read as
+/// `div_mod_demos_stay_synced_with_every_copy` reads its lists.
+#[test]
+fn match_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, len) in [
+        ("MATCH_DEMOS", MATCH_DEMOS.len()),
+        ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS.len()),
+        ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS.len()),
+    ] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
 /// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy `STRING_DEMOS`,
 /// for the reason `first_order_demos_stay_synced_across_every_copy` gives. Read as text, the same way;
 /// `git grep -l 'const STRING_DEMOS' -- crates` finds every copy, and the count is asserted for the reason
@@ -962,6 +1027,35 @@ fn three_way_faults_diverge_on_all_backends() {
     for src in FAULT_DEMOS {
         assert_three_way_diverges(src);
     }
+}
+
+#[test]
+fn three_way_match_faults_diverge_on_all_backends() {
+    for src in MATCH_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn lambda_can_skip_an_undemanded_match_scrutinee_fault() {
+    for &src in MATCH_SKIPPED_FAULTS.iter().chain(&["let unused = head([]); 7"]) {
+        let reference = run(src);
+        assert!(
+            matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains("head of empty list")),
+            "{src}: {reference:?}"
+        );
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
+        assert!(matches!(rxm, RxmRun::Fault(_)), "{src}: expected RXM fault, got {rxm:?}");
+        let lambda = run_lambda(&core, 20_000);
+        let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return 7: {lambda:?}") };
+        assert_eq!(decode(&nf, &Value::Nat(7)), Some(Value::Nat(7)), "{src}: λ result");
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
+            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
+        }
+    }
+    assert_three_way_diverges("let n = head([]); n");
 }
 
 #[test]
@@ -1765,7 +1859,7 @@ const CAPTURE_DEMOS: &[&str] = &[
     "let g = |nil| { let h = |y| y + nil; h(1) }; g(3)",
     "let nil = 3; let g = |x| { let h = |y| y + nil; h(x) }; g(1)",
     "let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s",
-    // Root tuple patterns, whose `$tuple` binders keep their spelling, and a root `fn` named like a string builtin
+    // Root tuple patterns, whose `$match{n}` and `$part{n}` binders keep their spelling, and a root `fn` named like a string builtin
     // an earlier `fn` calls.
     "fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)",
     "fn enc(c) { code(c) } fn ap(g, x) { g(x) } let k = 0; fn code(x) { x + 1 } ap(enc, char(3)) + code(1)",

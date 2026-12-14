@@ -191,6 +191,36 @@ const TUPLE_DEMOS: &[&str] = &[
     "('1', \"2 3\")",
 ];
 
+/// `match` programs. A copy of `redextape-core`'s `three_way_oracle.rs` `MATCH_DEMOS`, kept equal to it by
+/// that file's `match_demos_stay_synced_with_every_copy`. Here and not in `common/corpus.rs`, for the reason
+/// `FUNCTION_RESULT_DEMOS` gives.
+const MATCH_DEMOS: &[&str] = &[
+    "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
+    "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]",
+    "fn g(s) { match s { \"12\" => 1, \"\" => 0, _ => 2 } } [g(\"12\"), g(\"\"), g(\"1\"), g(\"13\"), g(\"123\")]",
+    "match '2' { '1' => 1, '2' => 2, _ => 3 }",
+    "fn zip(xs, ys) { match (xs, ys) { ([x, xt @ ..], [y, yt @ ..]) => cons((x, y), zip(xt, yt)), _ => [] } } zip([1, 2, 3], [true, false])",
+    "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+    "match [3, 4] { [a, ..] if a > 5 => 1, [a, b] => a * b, _ => 0 }",
+    "fn both(p) { match p { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 } } [both((true, true)), both((false, true)), both((false, false))]",
+    "fn f(xs) { match xs { [x, ..] => match x { 0 => 1, _ => 2 }, [] => 0 } } [f([0]), f([5]), f([])]",
+    "match 1 { 0 => head([]), _ => 7 }",
+    "let (a, (b, c)) = (1, (2, 3)); a + b + c",
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(_x) { false } match [7, 8] { [] => 0, [a, b] => a + b, _ => 1 }",
+    "fn pick(n: Nat) -> Nat { match n { 0 => return 7, _ => n } } [pick(0), pick(3)]",
+];
+
+/// Matches whose fallback or demanded scrutinee faults. A copy of `three_way_oracle.rs`'s `MATCH_FAULT_DEMOS`, kept equal the
+/// same way.
+const MATCH_FAULT_DEMOS: &[&str] = &[
+    "fn second(xs) { match xs { [_, b, ..] => b, _ => head(tail(xs)) } } second([1])",
+    // Using the binding demands the scrutinee even on λ.
+    "match head([]) { n => n }",
+];
+
+/// The scrutinee faults even though the arm never uses it.
+const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
+
 /// `==` and `!=` on `Bool`s, lists, `Char`s, strings and tuples. A copy of `redextape-core`'s
 /// `three_way_oracle.rs` `EQUALITY_DEMOS`,
 /// kept equal to it by that file's `equality_demos_stay_synced_with_every_copy`.
@@ -553,6 +583,23 @@ fn four_way_oracle_on_tuples() {
     }
 }
 
+/// Both encodings in one test, as for the tuples.
+#[test]
+fn four_way_oracle_on_match() {
+    for (_, kind) in encodings() {
+        for src in MATCH_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_match() {
+    for src in MATCH_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
 /// A tuple is a chain of `cons` cells, so this compares native's heap with the interpreter's raw.
 #[test]
 fn native_matches_rxm_interp_on_tuples() {
@@ -688,6 +735,8 @@ fn faults_diverge_on_native() {
         .chain(EXIT_FAULT_DEMOS)
         .chain(LOOP_SUGAR_FAULT_DEMOS)
         .chain(LOOP_SUGAR_SKIPPED_FAULTS)
+        .chain(MATCH_FAULT_DEMOS)
+        .chain(MATCH_SKIPPED_FAULTS)
     {
         let reference = run(src);
         let core = core_of(src);

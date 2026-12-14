@@ -33,6 +33,7 @@ pub mod lexer;
 pub mod lints;
 pub mod nav;
 pub mod parser;
+pub mod pattern;
 pub mod prelude;
 pub mod printer;
 pub mod sourcemap;

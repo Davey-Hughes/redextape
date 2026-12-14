@@ -792,7 +792,7 @@ fn rename_root_shadows(core: &Core) -> Option<Core> {
     counted.walk(core, &Scope::new(), true);
     let RootNames { binders, builtin_uses, .. } = counted;
 
-    // `$`-named binders are desugar's (`$tuple`, `$eq{n}`, `$for{n}`): no builtin has their names and no `fn`
+    // `$`-named binders are desugar's (`$match{n}`, `$part{n}`, `$eq{n}`, `$for{n}`): no builtin has their names and no `fn`
     // reads one, so a rebinding down the root chain already means what the reference's scope gives it.
     let mut meanings: BTreeMap<&str, usize> = BTreeMap::new();
     for name in binders.iter().filter(|name| !name.starts_with('$')) {
@@ -2679,8 +2679,8 @@ mod tests {
     /// `defunc` its input as it was. A root `fn` named like a builtin counts as one meaning when nothing
     /// calls the builtin, and a list literal, which desugars to `$cons` and `$nil`, is no use of `cons` or
     /// `nil`. The programs are those of `a_user_fn_named_like_a_builtin_does_not_capture_scaffolding`
-    /// and `map_over_a_list_defuncs_and_agrees`, and two root tuple patterns, which bind `$tuple` once per
-    /// pattern and once per part after the first.
+    /// and `map_over_a_list_defuncs_and_agrees`, and two root tuple patterns, which bind `$match{n}` once per
+    /// pattern and `$part{n}` once per part read twice.
     #[test]
     fn a_root_that_shadows_nothing_is_left_alone() {
         for src in [

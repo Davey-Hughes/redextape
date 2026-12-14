@@ -161,9 +161,7 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         DefKind::State => Some(SymbolKind::Class),
         DefKind::Label | DefKind::Fn => Some(SymbolKind::Function),
         DefKind::Let => Some(SymbolKind::Variable),
-        // A type parameter is part of its `fn`'s signature, as a parameter is, and no more an
-        // outline symbol than one.
-        DefKind::Param | DefKind::TypeParam => None,
+        DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
     }
 }
 
@@ -386,5 +384,6 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::TypeParam), None);
         assert_eq!(outline_kind(DefKind::State), Some(SymbolKind::Class));
         assert_eq!(outline_kind(DefKind::Label), Some(SymbolKind::Function));
+        assert_eq!(outline_kind(DefKind::Pattern), None);
     }
 }

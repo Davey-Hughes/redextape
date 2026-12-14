@@ -56271,3 +56271,118 @@ with the editor grammar's `src/` regenerated locally.
 - `scripts/check-all.sh --no-llvm --no-browser` regenerated and tested all four grammars (23, 6, 28 and 27 corpus
   parses) and stopped at its stale-parser gate, as expected for a lane that leaves `src/` to intake.
 - The hooks, `cargo fmt` and `cargo clippy` among them, passed as each commit was made.
+
+#### `match` WITH NESTED PATTERNS, ALTERNATIVES AND GUARDS: A MISSED VALUE IS AN ERROR NAMING IT, AN ARM THAT CAN NEVER BE TAKEN A WARNING, AND EVERY BACKEND SEES ONLY `let` AND `if` (2026-12-14 UTC, lane `lang-match`, wave 1 of language batch 2, initially on `3372f39` then stacked on loop sugar)
+
+`match e { p if g => body, ... }` takes wildcards, names, Nat, Bool, Char and String literals, tuples, lists with an
+optional rest last (`..` or `t @ ..`) and alternatives (`p | q`), nested. `let`'s tuple takes the same patterns. The
+type checker types arms against the scrutinee, and `pattern.rs` checks the arms by Maranget's usefulness. Desugar
+lowers a match to `let $match{n} = e;` and an `if` per tested arm over `$is_empty`, `$head` and `$tail`, so λ, TM,
+rxm and native see nothing new.
+
+##### WHAT A PERSON SEES
+
+- `fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])` prints `6` on every leg, and the
+  thirteen demos in `three_way_oracle.rs`'s `MATCH_DEMOS` print the same value on the reference, λ, TM, rxm and native.
+  `match 1 { 0 => head([]), _ => 7 }` prints `7`: the faulting arm is never run.
+- Normal-order λ returns `7` for `match head([]) { _ => 7 }`, just as for `let unused = head([]); 7`.
+  The strict backends fault in the scrutinee. `match head([]) { n => n }` demands it and faults on every leg.
+- `match 3 { 0 => 1, 1 => 2 }` is an error at `3`: "non-exhaustive match: `2` is not covered". The witness takes
+  constructors in signature order, `_` for a column with none and the smallest missed Nat.
+- `match 1 { 0 => 1, 0 => 2, _ => 3 }` warns "unreachable pattern" at the second `0`. A guarded arm covers nothing,
+  so `match 1 { x if x > 0 => 1, _ => 2 }` is silent.
+- An arm of more than 256 checker nodes is "pattern too large to check" at its pattern. A check deeper than 288
+  levels or longer than 100,000 steps is "this `match` is too complex to check" at the scrutinee.
+- The formatter prints one arm per line. The comma after an arm stays, except after a braced body, and it stays
+  there too when the next pattern opens with `(`.
+- In the editor, go-to-definition from an arm body lands on the pattern's name, a later alternative's name refers to
+  the first, pattern literals hover as literals, and pattern names stay out of the outline. The tree-sitter grammar
+  reads every form and highlights `match`, `=>` and `@`.
+
+##### DECISIONS
+
+- **A guard sees the first matching alternative's bindings.** `match [1, 5] { [x, _] | [_, x] if x > 3 => x, _ => 0 }`
+  is `0`; Rust tries the guard once per alternative and gives `5`. The handoff's lowering takes, for a name the
+  alternatives bind at different places, "an `if` over their tests", which is this.
+- **`let (a, b) = t;` now lowers through `$match{n}` and `$part{n}`**, not `$tuple`, and `_` in a `let` is a
+  wildcard, so `let (_, b) = t;` binds no `_`. A `let` of names and `_`s still breaks for width as a tuple does; any
+  other `let` pattern prints inline.
+- **A list pattern of `k` items followed by `..` steps the tail `k - 1` times in its test and `k - 1` in its
+  bindings**, 59 and 59 for 60 items (`a_long_list_pattern_steps_its_tail_once_per_item`). The handoff's "59" is read
+  as each half's count.
+- **Alternatives share one selection for their differing bindings.** Each matching branch computes those values
+  together; the arm unpacks the resulting tuple (or takes a single varying value directly). Two alternatives
+  that move 60 bindings now emit 359 tail reads, down from 7,380 (`list_alternatives_share_projections_across_their_bindings`).
+- **An or-pattern needs a test only if every alternative does**, and `Pat` has no "wildcard with a binding": a name
+  lowers to a plain wildcard for the checker.
+- **A braced arm body is a full expression**, so `{ 1 } (x)` is a call. The source parser likewise
+  reads `({ 1 }) (x)` as a call, but the editor can parse `(x) => 2` as another arm without an error.
+  The printer keeps the comma before a `(`-pattern after a braced body.
+- **The checker's depth has a cap of its own, `MAX_PATTERN_NODES + 32`.** One arm's nodes bound its own check's
+  depth, but arms nesting deep in different parts add up: four arms of 4-tuples, each 60 deep in its own part,
+  overflowed a 512 KiB debug thread before the cap. A step also costs one per row it copies.
+- **Test inputs that used `@` as an unknown character use `$`**, since `@` is now a token.
+
+##### ORIGINAL SANDBOX SABOTAGES
+
+Each row was run on a copy of the working tree, with its own target directory: the file copied, the change made, the
+Run column run, the copy put back and checked with `cmp`. Unbroken, each Run passed. The rows down to the printer's
+`(` row were run before the review fixes (the depth cap, a `match`'s value check after every arm, `_ @ ..`, a `let`'s
+alternatives and a `let`'s `_`); the parser's `t @ ..` row was run again after them, and the five rows after the
+printer's `(` row only after them. Runs are `cargo nextest run --no-fail-fast` with: "core" `-p redextape-core --lib
+--test match --test three_way_oracle --test sourcemap_coverage`; "lsp" `-p redextape-lsp -p redextape-core --lib -E
+"package(redextape-lsp) | test(/binder|hover/)"`; "grammar" `-p redextape-grammar-check`; "sync" `-p redextape-core
+--test three_way_oracle`.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| the parser reading `t @ ..` as a wildcard rest | core | 10, among them `each_pattern_form_parses_with_its_span` and `three_way_oracle_on_match` |
+| the printer dropping the comma after an expression arm | core | `a_match_prints_one_arm_per_line_with_its_commas` and four more |
+| typeck not unifying alternatives' bindings | core | `a_match_refuses_what_it_cannot_type`, `each_refused_program_names_what_it_misses` |
+| `Bool`'s signature infinite | core | 13, among them `each_unreachable_arm_is_warned_on_its_pattern` |
+| typeck counting guarded arms as covering | core | `a_match_that_misses_a_value_names_it_at_the_scrutinee`, `each_refused_program_names_what_it_misses` |
+| no step budget | core | `twenty_parts_of_alternatives_are_too_complex` |
+| lints counting guarded arms as covering | core | `a_guarded_arm_covers_nothing_so_the_arm_after_it_is_reachable`, `each_unreachable_arm_is_warned_on_its_pattern` |
+| desugar projecting every part from the root | core | `a_long_list_pattern_steps_its_tail_once_per_item`, `a_tuple_pattern_steps_its_tail_once_per_name` |
+| desugar's bindings calling the bare `head` | core | `a_match_calls_no_bare_builtin` and four more |
+| desugar lowering unreachable arms | core | `an_unreachable_arm_is_not_lowered` |
+| desugar testing `false` as `true` | core | `each_demo_prints_by_its_type_and_formats_to_itself`, `every_typed_decoder_reads_each_demo_as_the_reference_prints_it` |
+| one copy of `MATCH_DEMOS` edited | sync | `match_demos_stay_synced_with_every_copy` |
+| the binder walking an arm body without its names | lsp | `definition_from_an_arm_body_lands_on_its_pattern` and three more |
+| the binder letting a later alternative bind its own name | lsp | `every_alternative_names_the_first_occurrence`, `references_from_an_alternative_list_every_alternative_and_the_body` |
+| `outline_kind` answering `Some(_)` for a pattern name | lsp | `a_patterns_names_stay_out_of_the_outline`, `an_outline_lists_functions_and_bindings_and_not_parameters` |
+| hover skipping patterns | lsp | `a_pattern_literal_hovers` and two more |
+| `=>` captured as `@operator` | grammar | `the_grammar_agrees_with_classify_source_on_every_corpus_program` |
+| the parser resyncing an arm error without skipping the match's `}` | core | `each_match_parse_error_has_its_message`, `an_arm_takes_a_guard_and_its_comma_is_optional_after_a_braced_body` |
+| the printer dropping the comma before a tuple pattern | core | `a_braced_arm_keeps_its_comma_before_a_parenthesized_pattern` |
+| no depth cap | core | `arms_deep_in_different_parts_are_too_complex_not_a_stack_overflow` |
+| a value asked of the first arm before the others unify | core | `a_match_refuses_what_it_cannot_type` |
+| `_ @ ..` binding `_` | core | `each_pattern_form_parses_with_its_span` |
+| a `let`'s later alternative binding its own name | lsp | `every_alternative_names_the_first_occurrence` |
+| a `let` with `_` printed inline | core | `a_wide_tuple_pattern_breaks_like_a_tuple_and_reformats_unchanged` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The printer moves a comment between a pattern and its `=>`, or between `=>` and the body, to the next arm**, and
+  moves one inside a multi-line pattern. Patterns never break for width.
+- **An unreachable alternative inside an or-pattern is not reported**, only a whole arm.
+- **A tuple expression costs the parser far more stack per level than a pattern**: about 40 nested
+  `(0, (0, ...))` overflow a 512 KiB debug thread. That predates this lane.
+- **The refutable `let` error's span is the parts, `a, 0`, without the parentheses**, which the AST does not hold.
+##### ORIGINAL SANDBOX VERIFICATION
+
+Run on a Linux container with LLVM 18 and Node v22.23.5; a log is the output of the command named, kept outside the
+tree. This is historical evidence from before intake. That sandbox did not run `llvm_oracle` (which needs LLVM 23),
+the editor grammar Wasm rebuild, check-all's grammar legs, check-licences, the browser tier or Mac checks.
+
+- `scripts/check-all.sh --no-llvm --no-browser` without its two grammar legs exited 0 at `6dd33c0`, with the editor
+  grammar's `src/` regenerated locally and not committed: the workspace nextest run passed 2514 with 37 skipped,
+  `native_oracle`'s 39 among them, and core passed 1681 with `serde` and 1707 with `ts`, 33 skipped in each. With the
+  committed `src/`, grammar-check's `booleans_are_bool_and_keywords_are_keyword` fails alone: the highlights query
+  names `match`, a node the old `parser.c` lacks.
+- `cargo nextest run -p redextape-grammar-check` passed 66 with the editor grammar's `src/` regenerated by the pinned
+  tree-sitter 0.25.10, and `tree-sitter test` parsed its 24 corpus cases; the regenerated `src/` is not committed.
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` passed at `de7a38e`.
+- `check-text-bytes`, `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`,
+  `check-colours` and `check-grammar-wasm`, each with `--self-test` and then alone, and `check-comments.mjs
+  --self-test` and `--base 3372f39`, exited 0 on this entry's tree.

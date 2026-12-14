@@ -142,6 +142,7 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'*', Some(b'=')) => Some(TokenKind::StarAssign),
         (b'/', Some(b'=')) => Some(TokenKind::SlashAssign),
         (b'%', Some(b'=')) => Some(TokenKind::PercentAssign),
+        (b'=', Some(b'>')) => Some(TokenKind::FatArrow),
         _ => None,
     }
 }
@@ -169,6 +170,7 @@ fn one_char_kind(c: u8) -> Option<TokenKind> {
         b'/' => TokenKind::Slash,
         b'%' => TokenKind::Percent,
         b':' => TokenKind::Colon,
+        b'@' => TokenKind::At,
         _ => return None,
     })
 }
@@ -188,6 +190,7 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "break" => TokenKind::Break,
         "continue" => TokenKind::Continue,
         "return" => TokenKind::Return,
+        "match" => TokenKind::Match,
         _ => return None,
     })
 }
@@ -378,6 +381,17 @@ mod tests {
         assert_eq!(
             kinds("+= -= *= /= %= // c"),
             vec![PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign, Eof]
+        );
+    }
+
+    /// `=>` is one token where `=` and `>` are two others, `@` is a token of its own, and `match` is a word
+    /// only when it stands alone: `matches` is a name.
+    #[test]
+    fn lexes_the_match_tokens() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds("match => = > >= @ matches t@.."),
+            vec![Match, FatArrow, Assign, Gt, Ge, At, Ident, Ident, At, DotDot, Eof]
         );
     }
 }

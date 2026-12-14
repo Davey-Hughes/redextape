@@ -260,6 +260,29 @@ impl<'a> Binder<'a> {
             // An exit binds and names nothing.
             #[allow(clippy::match_same_arms)]
             Expr::Break { .. } | Expr::Continue { .. } => {}
+            // `infer_expr_inner`'s `Match` arm: the scrutinee in the scope in hand, each arm's names on
+            // a scope branched for its guard and body alone. A name's first occurrence in the pattern
+            // defines it; a later one, in another alternative, mentions that first one, as typeck
+            // gives both one type.
+            Expr::Match { scrutinee, arms, .. } => {
+                work.push(Work::E(scrutinee, scope));
+                for arm in arms {
+                    let mut inner = scope;
+                    let mut bound: Vec<&str> = Vec::new();
+                    for (name, span) in arm.pattern.bindings() {
+                        if bound.contains(&name) {
+                            self.note(inner, name, span);
+                        } else {
+                            bound.push(name);
+                            inner = self.bind(inner, name, span, DefKind::Pattern, None);
+                        }
+                    }
+                    if let Some(guard) = &arm.guard {
+                        work.push(Work::E(guard, inner));
+                    }
+                    work.push(Work::E(&arm.body, inner));
+                }
+            }
         }
     }
 
@@ -302,13 +325,21 @@ impl<'a> Binder<'a> {
                     cur = self.bind(cur, name.as_str(), *name_span, DefKind::Let, Some(*span));
                     i += 1;
                 }
-                Stmt::LetTuple { names, value, span } => {
-                    // Every name binds, each at its own span, all against the scope the value saw.
-                    // A repeated name binds twice and the later one shadows, which is what a
-                    // program with one would mean if typeck did not refuse it.
+                Stmt::LetTuple { parts, value, span } => {
+                    // Every name binds at its first occurrence, all against the scope the value saw.
+                    // A later occurrence, in another alternative of an or-pattern, mentions that
+                    // first one, as a `match` arm's does.
                     work.push(Work::E(value, cur));
-                    for p in names {
-                        cur = self.bind(cur, p.name.as_str(), p.span, DefKind::Let, Some(*span));
+                    let mut bound: Vec<&str> = Vec::new();
+                    for part in parts {
+                        for (name, name_span) in part.bindings() {
+                            if bound.contains(&name) {
+                                self.note(cur, name, name_span);
+                            } else {
+                                bound.push(name);
+                                cur = self.bind(cur, name, name_span, DefKind::Let, Some(*span));
+                            }
+                        }
                     }
                     i += 1;
                 }
@@ -753,5 +784,43 @@ mod tests {
         let n = nav_rxt(src).expect("within the token cap");
         assert_eq!(resolves_to(&n, src.find(": T").unwrap() + 2), Some(Span::new(5, 6)));
         assert!(n.at(src.rfind("Nat").unwrap()).is_none());
+    }
+
+    // --- `match` ---
+
+    #[test]
+    fn a_name_in_an_arm_resolves_to_its_pattern() {
+        let src = "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])";
+        let n = nav_rxt(src).expect("within the token cap");
+        let use_at = src.find("sum(t)").unwrap() + 4;
+        let def = n.definition_of(n.at(use_at).expect("the `t` in `sum(t)`").0).expect("resolved");
+        let def = n.get(def).expect("an occurrence");
+        assert_eq!(def.span.start, src.find("t @").unwrap());
+        assert_eq!(def.def_kind(), Some(crate::nav::DefKind::Pattern));
+    }
+
+    #[test]
+    fn every_alternative_names_the_first_occurrence() {
+        let src = "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }";
+        let n = nav_rxt(src).expect("within the token cap");
+        let xs: Vec<usize> = src.match_indices('x').map(|(i, _)| i).collect();
+        assert_eq!(xs.len(), 3);
+        let first = n.at(xs[0]).expect("the first `x`").0;
+        for &at in &xs[1..] {
+            assert_eq!(n.definition_of(n.at(at).expect("an `x`").0), Some(first), "the `x` at {at}");
+        }
+        // Outside the arm the name is not in scope.
+        let src = "match 1 { x => x, _ => 0 }; x";
+        let n = nav_rxt(src).expect("within the token cap");
+        let tail = n.at(src.len() - 1).expect("the tail `x`").0;
+        assert_eq!(n.definition_of(tail), None);
+        // A `let`'s alternatives name its first occurrence too.
+        let src = "let ((x, 0) | (0, x), y) = ((0, 5), 1); x + y";
+        let n = nav_rxt(src).expect("within the token cap");
+        let xs: Vec<usize> = src.match_indices('x').map(|(i, _)| i).collect();
+        let first = n.at(xs[0]).expect("the first `x`").0;
+        for &at in &xs[1..] {
+            assert_eq!(n.definition_of(n.at(at).expect("an `x`").0), Some(first), "the `x` at {at}");
+        }
     }
 }

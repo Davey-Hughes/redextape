@@ -48,12 +48,12 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         // Uncapturable aliases of five list names, which a user program can otherwise bind
         // (`cons`/`head`/`tail`/`nil`/`is_empty`, all five in `BUILTIN_NAMES` above). Two passes synthesize calls to
         // them and must not have those captured by a user `fn`/value of the same name: `desugar` builds every list,
-        // string and tuple literal from `$cons`/`$nil`, every projection and tuple pattern from `$head`/`$tail` and
+        // string and tuple literal from `$cons`/`$nil`, every projection and pattern from `$head`/`$tail`/`$is_empty` and
         // every `==`/`!=` helper from `$is_empty`/`$head`/`$tail`, and `defunc` builds its closure scaffolding
         // (`$applyN`'s tag test, the `cons(tag, env)` representation, and the empty-list terminator that closes a
         // closed closure's env / a captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is
         // unforgeable in user source, so a user `fn head` cannot capture a projection. Other synthesized names —
-        // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$tuple`/`$for{n}`/`$end{n}`/
+        // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$match{n}`/`$part{n}`/`$for{n}`/`$end{n}`/
         // `$eq{n}`/`$xs`/`$ys`/`$break{n}`/`$continue{n}`/`$return{f}`/`$more{n}`/`$rest{n}`/`$rhs{n}` — are `$`-prefixed,
         // so they have no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
         // including faults (`$nil` is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function) —

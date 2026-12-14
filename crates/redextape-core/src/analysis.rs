@@ -214,7 +214,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::In
         | TokenKind::Break
         | TokenKind::Continue
-        | TokenKind::Return => TokenClass::Keyword,
+        | TokenKind::Return
+        | TokenKind::Match => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star
@@ -248,7 +249,9 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Pipe
         | TokenKind::Dot
         | TokenKind::Colon
-        | TokenKind::Arrow => TokenClass::Punct,
+        | TokenKind::Arrow
+        | TokenKind::FatArrow
+        | TokenKind::At => TokenClass::Punct,
         TokenKind::Char(_) | TokenKind::Str => TokenClass::Str,
         // Kept apart from the real-punctuation arm above rather than merged into it, even though both
         // produce `Punct` today: `Eof` is a synthetic end-of-scan marker with no source character
@@ -299,7 +302,7 @@ mod tests {
         // Lexing a program with an illegal character must not panic, AND a file with a parse error
         // still has tokens to highlight -- highlighting a file with errors is exactly when it matters
         // most (see `classify_source`'s own doc).
-        let malformed = classify_source("let x = @@@;");
+        let malformed = classify_source("let x = $$$;");
         assert!(!malformed.is_empty(), "a parse error still leaves tokens to classify and highlight");
         assert!(classify_source("").is_empty(), "an empty file has no tokens and no spans");
     }

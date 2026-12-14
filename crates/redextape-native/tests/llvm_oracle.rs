@@ -266,6 +266,42 @@ const TUPLE_DEMOS: &[&str] = &[
     "('1', \"2 3\")",
 ];
 
+/// `match` programs. A copy of `redextape-core`'s `three_way_oracle.rs` `MATCH_DEMOS`, kept equal to it by
+/// that file's `match_demos_stay_synced_with_every_copy`, and run as `CASES` is.
+const MATCH_DEMOS: &[&str] = &[
+    "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
+    "fn c(n) { match n { 0 | 1 => 10, x if x > 10 => 20, _ => 30 } } [c(1), c(11), c(5)]",
+    "fn g(s) { match s { \"12\" => 1, \"\" => 0, _ => 2 } } [g(\"12\"), g(\"\"), g(\"1\"), g(\"13\"), g(\"123\")]",
+    "match '2' { '1' => 1, '2' => 2, _ => 3 }",
+    "fn zip(xs, ys) { match (xs, ys) { ([x, xt @ ..], [y, yt @ ..]) => cons((x, y), zip(xt, yt)), _ => [] } } zip([1, 2, 3], [true, false])",
+    "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+    "match [3, 4] { [a, ..] if a > 5 => 1, [a, b] => a * b, _ => 0 }",
+    "fn both(p) { match p { (true, true) => 1, (true, false) | (false, true) => 2, (false, false) => 3 } } [both((true, true)), both((false, true)), both((false, false))]",
+    "fn f(xs) { match xs { [x, ..] => match x { 0 => 1, _ => 2 }, [] => 0 } } [f([0]), f([5]), f([])]",
+    "match 1 { 0 => head([]), _ => 7 }",
+    "let (a, (b, c)) = (1, (2, 3)); a + b + c",
+    "fn head(x) { x + 1 } fn tail(x) { x } fn is_empty(_x) { false } match [7, 8] { [] => 0, [a, b] => a + b, _ => 1 }",
+    "fn pick(n: Nat) -> Nat { match n { 0 => return 7, _ => n } } [pick(0), pick(3)]",
+];
+
+/// Matches whose fallback or demanded scrutinee faults. A copy of `three_way_oracle.rs`'s `MATCH_FAULT_DEMOS`, kept equal the
+/// same way, and run in `llvm_faults_and_caps_match`.
+const MATCH_FAULT_DEMOS: &[&str] = &[
+    "fn second(xs) { match xs { [_, b, ..] => b, _ => head(tail(xs)) } } second([1])",
+    // Using the binding demands the scrutinee even on λ.
+    "match head([]) { n => n }",
+];
+
+/// The scrutinee faults even though the arm never uses it.
+const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_match() {
+    for src in MATCH_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}
+
 /// Each tuple demo agrees across both backends at every level, and each backend's raw result word and
 /// heap equal the rxm interpreter's, since a tuple holding a closure decodes as opaquely as a closure.
 #[test]
@@ -305,6 +341,8 @@ fn llvm_faults_and_caps_match() {
         .chain(EXIT_FAULT_DEMOS)
         .chain(LOOP_SUGAR_FAULT_DEMOS)
         .chain(LOOP_SUGAR_SKIPPED_FAULTS)
+        .chain(MATCH_FAULT_DEMOS)
+        .chain(MATCH_SKIPPED_FAULTS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");

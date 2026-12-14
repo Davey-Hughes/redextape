@@ -63,6 +63,8 @@ pub enum DefKind {
     Param,
     /// A declared type parameter, `T` in `fn f<T>`. Like a parameter, it has no extent.
     TypeParam,
+    /// A `.rxt` name a `match` arm's pattern binds, over the arm's guard and body.
+    Pattern,
 }
 
 /// Whether an occurrence introduces a name or mentions one.
