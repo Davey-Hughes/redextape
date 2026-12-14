@@ -193,6 +193,8 @@ impl Evaluator {
                 }
                 Ok(Value::Unit)
             }
+            // The program's own words, unprefixed: a prefix would be one front-end's spelling.
+            Core::Fail(_, text) => Err(RuntimeError::new(text.clone())),
         }
     }
 

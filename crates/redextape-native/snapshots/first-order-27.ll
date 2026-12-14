@@ -33,6 +33,8 @@ declare i64 @rt_div(ptr, i64, i64)
 
 declare i64 @rt_mod(ptr, i64, i64)
 
+declare i64 @rt_fail(ptr, i64)
+
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.uadd.sat.i64(i64, i64) #0
 
@@ -522,6 +524,8 @@ declare i64 @rt_faulted(ptr)
 declare i64 @rt_div(ptr, i64, i64)
 
 declare i64 @rt_mod(ptr, i64, i64)
+
+declare i64 @rt_fail(ptr, i64)
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.uadd.sat.i64(i64, i64) #0
@@ -1016,6 +1020,8 @@ declare i64 @rt_faulted(ptr)
 declare i64 @rt_div(ptr, i64, i64)
 
 declare i64 @rt_mod(ptr, i64, i64)
+
+declare i64 @rt_fail(ptr, i64)
 
 ; Function Attrs: nocallback nocreateundeforpoison nofree nosync nounwind speculatable willreturn memory(none)
 declare i64 @llvm.uadd.sat.i64(i64, i64) #0

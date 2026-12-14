@@ -46,13 +46,18 @@ Four things about it shaped this grammar:
 so — a label named `retry` can never be mistaken for a register — and `parse_instr` reads operands
 positionally off `Shape::kinds`. A single generic `instruction` rule cannot express that without
 guessing from spelling, which is the one thing both the printer and the parser refuse to do. So there
-is **one rule per `Shape`, seven of them** (`nullary_instruction` / `reg_instruction` /
+is **one rule per `Shape`, eight of them** (`nullary_instruction` / `reg_instruction` /
 `reg_reg_instruction` / `reg_reg_reg_instruction` / `imm_instruction` / `branch_instruction` /
-`jump_instruction`), a direct mirror of `MNEMONICS` rather than an invention.
+`jump_instruction` / `fail_instruction`), a direct mirror of `MNEMONICS` rather than an invention.
 
 **2. `#5` is one token, not `#` plus `5`.** `operand_str` formats an immediate as `format!("#{n}")` and
 `print_rxm_mapped` pushes a single `Nat` span over the whole thing; a grammar that lexed `#` as its own
 punctuation token would fail on span count at the first `li`.
+
+**A `fail` message is one `string` token, quotes and escapes inside it.** `operand_str` writes it through
+the source language's literal writer and the printer pushes one `Str` span over it, so it may hold a `,`
+or a `;`: `split_comment` cuts a `fail` line's comment only after the closing quote, and the token's
+pattern, like the mini-language's `string`, steps over an escaped quote.
 
 **3. Brackets occur only in a type, and there is no `Operator` class.** The punctuation the printer
 emits is `:` after a label name, `,` between operands, and a `result` type's `( ) < > , ->`, all
@@ -65,7 +70,7 @@ and an `@operator` row would fail `every_capture_row_is_used`.
 `add:` is a label, not a truncated `add` instruction. `word: $ => $.identifier` plus mnemonics written
 as string literals would otherwise let tree-sitter's automatic keyword extraction claim `add`
 everywhere the text `add` appears — including in label position, turning `add:` into an `ERROR` node.
-`_label_name`'s alias list, covering all 26 mnemonics plus `result`, is what keeps that from happening;
+`_label_name`'s alias list, covering all 27 mnemonics plus `result`, is what keeps that from happening;
 see *Divergences* below.
 
 **What the printers classify.** TWO PRINTER ENTRY POINTS, ONE PRINTER, as `src/rxm.rs`'s module doc
@@ -114,14 +119,14 @@ here.
 cargo nextest run -p redextape-grammar-check
 ```
 
-**This is the only DIFFERENTIAL in this tree that reaches all 26 mnemonics — every `Instr` variant
+**This is the only DIFFERENTIAL in this tree that reaches all 27 mnemonics — every `Instr` variant
 and every `BinOp`.** Not the only check: `rxm_syntax.rs` reaches the whole table by CONSTRUCTION three
 times over — `table_agrees_with_the_printer` builds every `Instr` variant with every `BinOp`,
 `every_table_mnemonic_builds_an_instruction` walks `MNEMONICS` row by row, and
-`the_table_has_one_row_per_mnemonic_and_no_duplicates` asserts the table holds 26 of them. What is
+`the_table_has_one_row_per_mnemonic_and_no_duplicates` asserts the table holds 27 of them. What is
 unique here is the route: real mini-language programs, lowered and printed, then compared span for
 span against a query result. `crates/redextape-core/tests/rxm_roundtrip.rs`'s own
-`the_demo_corpus_covers_thirteen_of_the_sixteen_instr_variants` asserts 13 of 16 `Instr` variants over
+`the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants` asserts 14 of 17 `Instr` variants over
 its `DEMOS`, and that file is not changed by this grammar. The difference is how the corpus is built:
 this crate's builders lower a mini-language program through `lower_program`, which tries
 `lower_rxm` first and retries through `defunc` only when it answers `Unsupported`. That is what
@@ -137,12 +142,12 @@ Three corpora, because three different things need checking:
 
 | corpus | used for | how it is built | size |
 |---|---|---|---|
-| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 15 entries |
-| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, plus a quotient and a remainder, lowered through `lower_program` | 22 entries |
+| `rxm::CORPUS` | query agreement, query-pattern coverage, freedom from `ERROR` nodes, acceptance by `parse_rxm_full`, and the comment residue — **not** the differential, and **not** `tree-sitter test`, which reads `test/corpus/*.txt` instead | hand-written text, each entry asserted to parse under `parse_rxm_full` | 16 entries |
+| `rxm::FIXED_CORPUS`, headered | the differential, `print_rxm_with_mapped` | 12 of `rxm_roundtrip.rs`'s own `DEMOS`, plus a mutable-capture closure, plus four comparison programs, plus three function-valued programs, plus a quotient and a remainder, plus `DEMOS`'s thirteenth, an `assert` whose message holds a `,`, a `;` and a `"`, lowered through `lower_program` | 23 entries |
 | generated, header-less | the differential, `print_rxm_mapped` | `arb_expr_over` through the same lowering | 256 proptest cases |
 
-**22 is a measurement.** The fixed corpus prints 3,888 bytes and 946 spans over its 22 headered
-listings, about 177 bytes and 43 spans each, and reaches all 26 mnemonics; `FIXED_CORPUS` is fixed
+**23 is a measurement.** The fixed corpus prints 4,058 bytes and 983 spans over its 23 headered
+listings, about 176 bytes and 43 spans each, and reaches all 27 mnemonics; `FIXED_CORPUS` is fixed
 rather than generated because `arb_expr_over` is five arms over numeric leaves and reaches only
 eight of them: `li`, `add`, `sub`, `cmpgt`, `cmpeq`, `jz`, `jmp` and `halt`.
 
@@ -225,10 +230,10 @@ an editor's interest, since a file the authority reads shows a parse error:
 **Labels spelled like a reserved word are not among them.** Without `_label_name`'s aliases,
 `word: $ => $.identifier` would make `add:` an `ERROR` node while `parse_rxm_full` accepts it,
 since its `strip_suffix(':')` check deliberately runs before mnemonic dispatch. Aliasing every
-reserved word (all 26 mnemonics plus `result`, 27 spellings) to `$.identifier` inside `_label_name`
-closes it. Each of the 27 reserved spellings, written as `<word>:` followed by an instruction,
+reserved word (all 27 mnemonics plus `result`, 28 spellings) to `$.identifier` inside `_label_name`
+closes it. Each of the 28 reserved spellings, written as `<word>:` followed by an instruction,
 parses with no `ERROR` or `MISSING` node, and regenerating from `grammar.js` from scratch reproduces
-the committed `src/parser.c` byte for byte with no LR-conflict warning from the 27-word alias list.
+the committed `src/parser.c` byte for byte with no LR-conflict warning from the 28-word alias list.
 
 **A `result` type both refuse is recovered as an editor wants.** `result Banana` is an `ERROR` node
 here and a diagnostic there; a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
@@ -559,12 +564,12 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **191 lines** — against the mini-language's 406, and over twice λ's 77.
-`queries/highlights.scm` holds **12 patterns** over **10 capture names**, and `rxm::CAPTURE_CLASSES` has
-**10 rows**, projecting onto **8** distinct `TokenClass` values, checked total in both directions
+`grammar.js` is **200 lines** — against the mini-language's 429, and over twice λ's 77.
+`queries/highlights.scm` holds **13 patterns** over **11 capture names**, and `rxm::CAPTURE_CLASSES` has
+**11 rows**, projecting onto **9** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **79,421 bytes** at ABI 15. `test/corpus/` holds **28** `tree-sitter test` cases.
+is **83,955 bytes** at ABI 15. `test/corpus/` holds **30** `tree-sitter test` cases.
 
 **Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
 count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other
@@ -584,8 +589,9 @@ would fail `every_capture_row_is_used`; a type's `->` is `@punctuation.delimiter
 
 **The fields the queries read are load-bearing**, so renaming one means editing
 `queries/highlights.scm` and rerunning the differential: `label` `name:`, `branch_instruction`
-`target:`, and `jump_instruction` `target:`. Five are spare: `result`'s `type:`, `list_type`'s
+`target:`, and `jump_instruction` `target:`. Six are spare: `result`'s `type:`, `list_type`'s
 `element:`, `function_type`'s `parameter:` and `result:` and `tuple_type`'s `part:` name a type's
 parts for an editor's structural navigation and are read by no query, since a type name and a
-bracket are told apart by their own tokens. TM's `grammar.js` defines spare fields too, and the
-mini-language sixteen.
+bracket are told apart by their own tokens, and `fail_instruction`'s `message:` names the `string`,
+which its own token tells apart the same way. TM's `grammar.js` defines spare fields too, and the
+mini-language nineteen.

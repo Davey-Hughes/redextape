@@ -111,6 +111,7 @@ pub const REDEXTAPE_RXM: &[(&str, TokenClass)] = &[
     ("punctuation.bracket", TokenClass::Punct),
     ("punctuation.delimiter", TokenClass::Punct),
     ("comment", TokenClass::Comment),
+    ("string", TokenClass::Str),
 ];
 
 /// Every language's table, in the order the protocol lists the ids.
@@ -179,8 +180,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fourteen_five_eleven_and_ten() {
+    fn the_row_counts_are_fourteen_five_eleven_and_eleven() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [14, 5, 11, 10]);
+        assert_eq!(counts, [14, 5, 11, 11]);
     }
 }

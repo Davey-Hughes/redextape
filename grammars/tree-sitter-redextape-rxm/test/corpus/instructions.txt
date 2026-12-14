@@ -109,3 +109,19 @@ a reg_reg_reg instruction, the two dividing mnemonics
     (register)
     (register)
     (register)))
+
+================================================================================
+a fail instruction, its message one string holding a comma, a semicolon and a quote
+================================================================================
+
+    fail	"a, b; \"c\""	; a comment after it
+    fail	"boom"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (fail_instruction
+    message: (string))
+  (comment)
+  (fail_instruction
+    message: (string)))

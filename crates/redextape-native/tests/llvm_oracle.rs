@@ -343,6 +343,7 @@ fn llvm_faults_and_caps_match() {
         .chain(LOOP_SUGAR_SKIPPED_FAULTS)
         .chain(MATCH_FAULT_DEMOS)
         .chain(MATCH_SKIPPED_FAULTS)
+        .chain(PANIC_FAULT_DEMOS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -796,5 +797,33 @@ fn cranelift_and_llvm_fault_on_a_stdlib_fault_demo() {
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
+    }
+}
+
+/// `panic` and `assert` on paths that never fault. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `PANIC_DEMOS`, kept equal to it by that file's `panic_demos_stay_synced_with_every_copy`.
+const PANIC_DEMOS: &[&str] = &[
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)",
+    "let mut n = 3; let mut acc = 0; while n > 0 { assert(n <= 3, \"n grew\"); acc = acc + n; n = n - 1; } acc",
+    "let xs = if false { panic(\"no list\") } else { [1, 2] }; head(tail(xs))",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0); for i in 1..=2 { if i == 1 { continue; } return match xs { [] => panic(\"empty\"), [h, t @ ..] => h + t.sum() }; } 0 } total([1, 2, 3])",
+];
+
+/// Programs that fault through a `panic` or a failed `assert`. A copy of `three_way_oracle.rs`'s
+/// `PANIC_FAULT_DEMOS`, kept equal the same way; `llvm_faults_and_caps_match` compares their texts.
+const PANIC_FAULT_DEMOS: &[&str] = &[
+    "panic(\"boom\")",
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 3)",
+    "let x = 2; assert(x > 3); x",
+    "let mut n = 3; while n > 0 { n = n - 1; assert(n != 1, \"n reached 1\"); } n",
+    "fn pick(n) { if n == 0 { panic(\"zero\") } else if n == 1 { panic(\"one\") } else { n } } pick(1)",
+    "panic(\"first\"); 5",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0, \"empty input\"); match xs { [] => panic(\"wrong site\"), [h, t @ ..] => h + t.sum() } } total([])",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_panics_that_never_fire() {
+    for src in PANIC_DEMOS {
+        assert_cross_backend_agree(src);
     }
 }

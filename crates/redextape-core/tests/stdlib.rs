@@ -272,6 +272,21 @@ fn library_inclusion_ignores_discarded_sibling_references() {
 }
 
 #[test]
+fn library_inclusion_keeps_live_assertion_condition_references() {
+    let src = r#"// a
+fn a() { assert({ let _x = live(); panic("stop"); dead() }); dead(); }
+// live
+fn live() { true }
+// dead
+fn dead() { false }
+"#;
+    let library = Library::build(vec![File::read(src, Kind::DesugarOnly).unwrap()]).unwrap();
+    let a = library.index_of_name("a").unwrap();
+    let reached: Vec<_> = library.reach(&[a]).iter().map(|&i| library.functions()[i].name.as_str()).collect();
+    assert_eq!(reached, ["a", "live"]);
+}
+
+#[test]
 fn build_refuses_a_tail() {
     assert!(says(&refusals("// f\nfn f(xs) { xs }\n1", LIST), "ends in an expression"));
 }

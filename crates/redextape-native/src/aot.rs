@@ -81,17 +81,26 @@ fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
 /// [16..24) caps.heap   u64 LE
 /// [24..32) depth_cap   u64 LE
 /// [32..)   Ty, tag-encoded (see `serialize_ty`)
+/// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
+///
+/// The messages are the program's `fail` texts in pc order (`Program::fail_messages`), which the runtime
+/// holds so the ordinal compiled code passes `rt_fail` names its text.
 ///
 /// `caps.mem` is intentionally omitted: it bounds the reference interpreter's cloned-`Vec<RxmFrame>`
 /// words and has no native analog (native recursion is bounded by `depth_cap` instead — see
 /// `shared::native_depth_cap`).
-fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty) -> Result<Vec<u8>, AotError> {
+fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) -> Result<Vec<u8>, AotError> {
     let mut b = Vec::new();
     for w in [caps.steps, caps.stack, caps.heap, depth_cap] {
         b.extend_from_slice(&w.to_le_bytes());
     }
     serialize_ty(ty, &mut b)?;
+    b.extend_from_slice(&(messages.len() as u64).to_le_bytes());
+    for m in messages {
+        b.extend_from_slice(&(m.len() as u64).to_le_bytes());
+        b.extend_from_slice(m.as_bytes());
+    }
     Ok(b)
 }
 
@@ -153,10 +162,11 @@ pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result
 
     // CONFIG data object: `caps` + the frame-size-aware `depth_cap` + the result `ty`.
     let depth_cap = native_depth_cap(prog, &subs, caps);
-    let config = serialize_config(caps, depth_cap, ty)?;
+    let config = serialize_config(caps, depth_cap, ty, &prog.fail_messages())?;
     // `config` is `serialize_config`'s own output: 32 bytes of `Caps`/`depth_cap` plus the result
     // type's tags (`serialize_ty`, one byte per node of the type and eight more per function, a type the
-    // typechecker inferred from the program's source) — nowhere near `i64::MAX`. This is the
+    // typechecker inferred from the program's source) and the program's `fail` texts, each a string
+    // literal in that source with eight bytes of length — nowhere near `i64::MAX`. This is the
     // compile-time immediate `rt_run`'s ABI reads back as `config_len: u64` (ambient widening on the
     // read side, not a Rust-side check on this one).
     #[allow(clippy::cast_possible_wrap)]
@@ -428,10 +438,11 @@ mod tests {
     #[test]
     fn a_function_type_is_written_whole() {
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
         let mut want = vec![3u8, 4];
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[0, 1, 3, 2]);
+        want.extend_from_slice(&0u64.to_le_bytes()); // no messages
         assert_eq!(&b[32..], &want[..]);
     }
 
@@ -440,10 +451,11 @@ mod tests {
     #[test]
     fn char_and_string_are_tags_5_and_6() {
         let ty = Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char))));
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
         let mut want = vec![4u8];
         want.extend_from_slice(&1u64.to_le_bytes());
         want.extend_from_slice(&[6, 3, 5]);
+        want.extend_from_slice(&0u64.to_le_bytes()); // no messages
         assert_eq!(&b[32..], &want[..]);
     }
 
@@ -452,12 +464,13 @@ mod tests {
     #[test]
     fn a_tuple_type_is_written_whole() {
         let ty = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
-        let b = serialize_config(DEFAULT_CAPS, 0, &ty).unwrap();
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
         let mut want = vec![7u8];
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[0, 3, 7]);
         want.extend_from_slice(&2u64.to_le_bytes());
         want.extend_from_slice(&[1, 2]);
+        want.extend_from_slice(&0u64.to_le_bytes()); // no messages
         assert_eq!(&b[32..], &want[..]);
     }
 
@@ -474,14 +487,34 @@ mod tests {
 
     #[test]
     fn config_layout_is_fixed_little_endian() {
-        // The blob the runtime reads back: caps.steps/stack/heap, depth_cap, then the Ty tag(s).
+        // The blob the runtime reads back: caps.steps/stack/heap, depth_cap, the Ty tag(s), then the
+        // message count.
         let caps = Caps { steps: 7, stack: 9, heap: 11, mem: 0 };
-        let b = serialize_config(caps, 13, &Ty::List(Box::new(Ty::Nat))).unwrap();
+        let b = serialize_config(caps, 13, &Ty::List(Box::new(Ty::Nat)), &[]).unwrap();
         assert_eq!(&b[0..8], &7u64.to_le_bytes());
         assert_eq!(&b[8..16], &9u64.to_le_bytes());
         assert_eq!(&b[16..24], &11u64.to_le_bytes());
         assert_eq!(&b[24..32], &13u64.to_le_bytes());
-        assert_eq!(&b[32..], &[3u8, 0u8]); // List(Nat) = tag 3 then Nat = tag 0
+        assert_eq!(&b[32..34], &[3u8, 0u8]); // List(Nat) = tag 3 then Nat = tag 0
+        assert_eq!(&b[34..], &0u64.to_le_bytes()); // no messages
+    }
+
+    /// The bytes `redextape-native-rt`'s `config_reads_two_messages_back` reads back: after the type, the
+    /// count, then each message's length and UTF-8, a `,`, `;`, `"` and a non-ASCII letter written as
+    /// themselves. `emit_object` writes the program's own `fail` texts, in pc order.
+    #[test]
+    fn config_writes_the_fault_messages_after_the_type() {
+        let messages = ["boom".to_string(), "a, b; \"c\" \u{e9}".to_string()];
+        let b = serialize_config(DEFAULT_CAPS, 0, &Ty::Nat, &messages).unwrap();
+        let mut want = vec![0u8];
+        want.extend_from_slice(&2u64.to_le_bytes());
+        for m in &messages {
+            want.extend_from_slice(&(m.len() as u64).to_le_bytes());
+            want.extend_from_slice(m.as_bytes());
+        }
+        assert_eq!(&b[32..], &want[..]);
+        let p = prog("fn pick(n) { if n == 0 { panic(\"zero\") } else { panic(\"one\") } } pick(1)");
+        assert_eq!(p.fail_messages(), ["zero", "one"]);
     }
 }
 

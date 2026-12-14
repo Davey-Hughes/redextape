@@ -66,6 +66,17 @@ pub struct TypeParam {
     pub span: Span,
 }
 
+/// The message a fault carries: a string literal's characters as one `String`, and the literal's
+/// span, quotes included. A literal rather than an expression, so a fault costs no steps or heap to
+/// say what went wrong.
+///
+/// Holds no `Expr` or `Block`, so it stays outside the iterative `Drop` worklist below, as `Param` does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    pub text: String,
+    pub span: Span,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
     Let {
@@ -139,6 +150,14 @@ pub enum Stmt {
         var: Param,
         list: Box<Expr>,
         body: Block,
+        span: Span,
+    },
+    /// `assert(cond);` or `assert(cond, "message");`: stop the program with `message` (or `assertion
+    /// failed`) unless `cond` holds. A statement, because its desugar makes the rest of the block the
+    /// branch that runs when `cond` holds.
+    Assert {
+        cond: Expr,
+        message: Option<Message>,
         span: Span,
     },
 }
@@ -262,6 +281,12 @@ pub enum Expr {
         start: Box<Expr>,
         end: Box<Expr>,
         inclusive: bool,
+        span: Span,
+    },
+    /// `panic("message")`: stop the program with `message`. It produces no value, so it fits any
+    /// type, as a branch of an `if` whose other branch is a list or a number.
+    Fail {
+        message: Message,
         span: Span,
     },
 }
@@ -493,7 +518,8 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Break { .. }
-        | Expr::Continue { .. } => {}
+        | Expr::Continue { .. }
+        | Expr::Fail { .. } => {}
     }
 }
 
@@ -531,6 +557,9 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         Stmt::ForEach { list, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(list, Box::new(leaf_expr()))));
             work.push(DropItem::B(std::mem::replace(body, leaf_block())));
+        }
+        Stmt::Assert { cond, .. } => {
+            work.push(DropItem::E(std::mem::replace(cond, leaf_expr())));
         }
     }
 }
@@ -578,7 +607,8 @@ impl Expr {
             | Expr::Continue { span }
             | Expr::Return { span, .. }
             | Expr::Match { span, .. }
-            | Expr::Range { span, .. } => *span,
+            | Expr::Range { span, .. }
+            | Expr::Fail { span, .. } => *span,
         }
     }
 }
@@ -586,7 +616,7 @@ impl Expr {
 impl Stmt {
     /// The statement's own span. `Let` and `Assign` include their terminating `;` because the parser
     /// merges it in; `Fn`, `While`, `For` and `ForEach` end at their body's closing brace; `Stmt::Expr`
-    /// carries no span of its own and reports its expression's, which stops short of the `;`.
+    /// carries no span of its own and reports its expression's, which stops short of the `;`. `Assert` includes its `;`.
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -597,7 +627,8 @@ impl Stmt {
             | Stmt::While { span, .. }
             | Stmt::Error { span, .. }
             | Stmt::For { span, .. }
-            | Stmt::ForEach { span, .. } => *span,
+            | Stmt::ForEach { span, .. }
+            | Stmt::Assert { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }

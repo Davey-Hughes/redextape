@@ -272,6 +272,22 @@ f: ; the entry
         assert!(Language::Lambda.format(lam).is_some());
     }
 
+    /// An `assert` with its message formats as the printer spaces it, and an rxm `fail` line keeps its
+    /// quoted message whole, `,` and `;` included, with its trailing comment after it.
+    #[test]
+    fn an_assert_and_a_fail_line_format_through_their_printers() {
+        let rxt = "let x = 1;\nassert(x>0,\"m\");\nx";
+        assert_eq!(
+            Language::Source(Source::Redextape).format(rxt).as_deref(),
+            Some("let x = 1;\nassert(x > 0, \"m\");\nx\n")
+        );
+        let rxm = "result Nat\n    li rr, #1\n    fail   \"a, b; c\" ; why\n    halt\n";
+        assert_eq!(
+            Language::Rxm.format(rxm).as_deref(),
+            Some("result Nat\n\n    li\trr, #1\n    fail\t\"a, b; c\"  ; why\n    halt\n")
+        );
+    }
+
     #[test]
     fn formatting_keeps_the_comments_in_the_two_forms_that_have_them() {
         // Comments survive formatting these two forms — the files hand-writing is most plausible in.

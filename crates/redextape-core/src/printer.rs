@@ -15,8 +15,11 @@
 //!     `postfix_chain` walk their spines iteratively. Everything else recurses, bounded by the
 //!     parser's own `MAX_PARSE_DEPTH`.
 
+use std::borrow::Borrow;
+
 use crate::ast::{
-    BinOp, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam,
+    BinOp, Block, Expr, MatchArm, Message, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
+    TypeParam,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -328,6 +331,10 @@ impl<'a> Printer<'a> {
                 self.out.push('!');
                 self.expr_prec(operand, NOT_BP);
             }
+            Expr::Fail { message, span } => {
+                let msg = message_expr(message);
+                self.fault_args("panic", &[&msg], *span, span.end);
+            }
             Expr::Break { .. } => self.out.push_str("break"),
             Expr::Continue { .. } => self.out.push_str("continue"),
             Expr::Return { value, .. } => {
@@ -464,6 +471,18 @@ impl<'a> Printer<'a> {
         self.expr_prec(start, bound);
         self.out.push_str(if inclusive { "..=" } else { ".." });
         self.expr_prec(end, bound);
+    }
+
+    /// `keyword(items)` for a fault spelled `keyword` that starts at `at.start`, its arguments broken as a
+    /// call's are. `close` bounds the search for the `)`: just past it for `panic`, the `;` for `assert`.
+    /// `bracketed`'s region runs from the paren after the keyword through that `)`. It is generic over
+    /// `Borrow<Expr>` so an `assert`'s condition passes by reference: cloning a `Binary` chain into an
+    /// owned slice would recurse once per link.
+    fn fault_args(&mut self, keyword: &str, items: &[&Expr], at: Span, close: usize) {
+        self.out.push_str(keyword);
+        let open = self.open_paren_after(at.start + keyword.len());
+        let end = self.close_paren_before(close);
+        self.bracketed('(', ')', items, Span::new(open, end));
     }
 
     /// A left-nested `Binary` run at one precedence level, printed without recursing down the spine.
@@ -664,7 +683,7 @@ impl<'a> Printer<'a> {
     /// `xs.first(1) // note` would put the comment inside `.second`'s region, force `.second`'s
     /// argument list to break, and print it after `.second`'s `(`. `postfix_chain`'s `Link` doc
     /// cross-references this list.
-    fn bracketed(&mut self, open: char, close: char, items: &[Expr], region: Span) {
+    fn bracketed<E: Borrow<Expr>>(&mut self, open: char, close: char, items: &[E], region: Span) {
         // A COMMENT ANYWHERE INSIDE FORCES THE BREAK, and the inline attempt is skipped rather than
         // made and discarded: `//` runs to end of line, so an inline form holding a comment is not an
         // ugly candidate to measure, it is a different program.
@@ -698,6 +717,7 @@ impl<'a> Printer<'a> {
             self.speculating += 1;
             let mut fits = true;
             for (i, item) in items.iter().enumerate() {
+                let item: &Expr = item.borrow();
                 if i > 0 {
                     self.out.push_str(", ");
                 }
@@ -727,7 +747,7 @@ impl<'a> Printer<'a> {
         }
         // Fill packs several elements per row, which puts a trailing comment mid-row. Vertical rows
         // are the only shape that can carry one, so a comment rules fill out.
-        let fill = !must_break && items.iter().all(|item| width_of(item) <= SHORT_ELEMENT);
+        let fill = !must_break && items.iter().all(|item| width_of(item.borrow()) <= SHORT_ELEMENT);
         self.out.push(open);
         self.level += 1;
         if fill {
@@ -752,10 +772,11 @@ impl<'a> Printer<'a> {
     /// that comma the moment the *next* element doesn't fit. `+ 1` here keeps every row a byte short
     /// of the edge so the comma always lands inside budget — the same margin that leaves room for the
     /// unconditional trailing comma appended after the loop below.
-    fn fill_rows(&mut self, items: &[Expr]) {
+    fn fill_rows<E: Borrow<Expr>>(&mut self, items: &[E]) {
         self.newline();
         self.indent();
         for (i, item) in items.iter().enumerate() {
+            let item: &Expr = item.borrow();
             if i > 0 {
                 // `saturating_add`: `width_of` returns `usize::MAX` as its own-line sentinel, and
                 // plain `+` would overflow on it. Unreachable today — `fill` requires every element
@@ -788,8 +809,9 @@ impl<'a> Printer<'a> {
     /// source puts a later construct — not element, a sibling of the whole bracketed thing one level
     /// up — on the same line, `next_boundary`'s "end of the line in the original source" would run
     /// past this construct's own `]` or `)` and pull that later construct's comment in here instead.
-    fn vertical_rows(&mut self, items: &[Expr], trailing_comma: bool, close: usize) {
+    fn vertical_rows<E: Borrow<Expr>>(&mut self, items: &[E], trailing_comma: bool, close: usize) {
         for (i, item) in items.iter().enumerate() {
+            let item: &Expr = item.borrow();
             self.open_line(item.span().start, i == 0);
             self.expr_prec(item, 0);
             if trailing_comma || i + 1 < items.len() {
@@ -799,7 +821,7 @@ impl<'a> Printer<'a> {
             // A comment trailing THIS element sits before the next element's start; flushing it here
             // keeps it on this row. For the last element there is no next element, so `close` — this
             // construct's own bracket, not a later sibling's — is the bound instead.
-            let upto = items.get(i + 1).map_or(close, |n| n.span().start);
+            let upto = items.get(i + 1).map_or(close, |n| n.borrow().span().start);
             self.flush_before(upto.min(self.next_boundary(item)), false);
         }
     }
@@ -862,6 +884,12 @@ fn width_of(item: &Expr) -> usize {
     probe.speculating = 1;
     probe.expr_prec(item, 0);
     if probe.line_start > 0 { usize::MAX } else { probe.out.len() }
+}
+
+/// A fault's message as the string literal it was written as, for `bracketed` to print and measure.
+/// Every character takes the literal's span: only the printer reads this, and it reads the characters.
+fn message_expr(m: &Message) -> Expr {
+    Expr::Str { chars: m.text.chars().map(|c| (c, m.span)).collect(), span: m.span }
 }
 
 fn bp_of(e: &Expr) -> u8 {
@@ -963,6 +991,19 @@ impl<'a> Printer<'a> {
     /// ends, since the AST does not record its parens. Falls back to `from`, as `open_paren_after` does.
     fn close_paren_after(&self, from: usize) -> usize {
         self.outside_comments(from, ')').map_or(from, |at| at + 1)
+    }
+
+    /// The offset just past the last `)` before `end` that no comment holds: where an `assert`'s
+    /// arguments end, since its span runs on to the `;`. Falls back to `end`, as `open_paren_after` does.
+    fn close_paren_before(&self, end: usize) -> usize {
+        let mut i = end;
+        loop {
+            let Some(at) = self.src.get(..i).and_then(|head| head.rfind(')')) else { return end };
+            match self.comments.iter().find(|c| c.span.start <= at && at < c.span.end) {
+                Some(c) => i = c.span.start,
+                None => return at + 1,
+            }
+        }
     }
 
     /// The offset of the first `bracket` at or after `from` that no comment holds.
@@ -1171,6 +1212,12 @@ impl Printer<'_> {
                 self.expr_prec(list, 0);
                 self.out.push(' ');
                 self.braced(body);
+            }
+            Stmt::Assert { cond, message, span } => {
+                let msg = message.as_ref().map(message_expr);
+                let items: Vec<&Expr> = std::iter::once(cond).chain(msg.as_ref()).collect();
+                self.fault_args("assert", &items, *span, span.end);
+                self.out.push(';');
             }
         }
     }

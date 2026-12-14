@@ -48,7 +48,7 @@ export type RxmTokenKind = 'reg' | 'imm' | 'punct' | 'sym' | 'plain'
 /** One lossless slice of an rxm instruction's operand string. */
 export type RxmToken = { readonly kind: RxmTokenKind; readonly text: string }
 
-type OperandSlot = 'reg' | 'imm' | 'sym'
+type OperandSlot = 'reg' | 'imm' | 'sym' | 'str'
 
 const R: readonly OperandSlot[] = ['reg']
 const RR: readonly OperandSlot[] = ['reg', 'reg']
@@ -57,6 +57,7 @@ const RI: readonly OperandSlot[] = ['reg', 'imm']
 const RL: readonly OperandSlot[] = ['reg', 'sym']
 const L: readonly OperandSlot[] = ['sym']
 const NULLARY: readonly OperandSlot[] = []
+const S: readonly OperandSlot[] = ['str']
 
 // Positional operand shapes keep labels named like registers or mnemonics classified as `'sym'` rather than `'reg'`.
 const OPERAND_SHAPES: ReadonlyMap<string, readonly OperandSlot[]> = new Map([
@@ -86,6 +87,7 @@ const OPERAND_SHAPES: ReadonlyMap<string, readonly OperandSlot[]> = new Map([
   ['call', L],
   ['div', RRR],
   ['mod', RRR],
+  ['fail', S],
 ])
 
 const REG_RE = /^(?:rr|[ra]\d+)$/
@@ -102,6 +104,11 @@ function pushToken(out: RxmToken[], kind: RxmTokenKind, text: string): void {
 }
 
 function pushOperand(out: RxmToken[], core: string, slot: OperandSlot | undefined): void {
+  // A `fail` message is a literal, drawn as an immediate is: the whole quoted text, escapes and all.
+  if (slot === 'str') {
+    pushToken(out, 'imm', core)
+    return
+  }
   if (slot === 'reg' || slot === 'sym') {
     pushToken(out, slot, core)
     return
@@ -118,12 +125,34 @@ function pushOperand(out: RxmToken[], core: string, slot: OperandSlot | undefine
   pushToken(out, 'plain', core)
 }
 
+/**
+ * `operands` cut at each `,`; for a shape with a string slot, only at a `,` outside the quoted text, where a backslash
+ * escapes the next character, as the rxm reader cuts a `fail` line.
+ */
+function splitOperands(operands: string, quoted: boolean): string[] {
+  if (!quoted) return operands.split(',')
+  const parts: string[] = []
+  let start = 0
+  let inStr = false
+  for (let i = 0; i < operands.length; i++) {
+    const c = operands[i]
+    if (inStr && c === '\\') i++
+    else if (c === '"') inStr = !inStr
+    else if (!inStr && c === ',') {
+      parts.push(operands.slice(start, i))
+      start = i + 1
+    }
+  }
+  parts.push(operands.slice(start))
+  return parts
+}
+
 /** Losslessly split `operands` into syntax-highlighting tokens using `mnemonic`'s positional operand shape. */
 export function rxmTokens(mnemonic: string, operands: string): readonly RxmToken[] {
   if (operands === '') return []
   const shape = OPERAND_SHAPES.get(mnemonic)
   const out: RxmToken[] = []
-  for (const [index, part] of operands.split(',').entries()) {
+  for (const [index, part] of splitOperands(operands, shape?.includes('str') ?? false).entries()) {
     if (index > 0) pushToken(out, 'punct', ',')
     const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(part)
     const lead = match?.[1] ?? ''

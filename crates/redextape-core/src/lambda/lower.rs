@@ -450,6 +450,10 @@ fn lower_expr(
             lower_region(core, scope, origins)
         }
         Core::LetRecGroup(id, bindings, body) => lower_group(*id, bindings, body, scope, ctx, origins),
+        // λ has no fault: Ω, which has no normal form, so the leg hits its cap where the others fault.
+        // Normal order reaches it only when something demands its value, as it reaches `head`'s nil
+        // branch; a fault nothing demands is skipped (`tests/panic_assert.rs` pins the gap).
+        Core::Fail(..) => Ok(encode::diverge()),
     }
 }
 
@@ -727,6 +731,13 @@ fn lower_region_body(
             origins.wrap(mb, Dir::AppL);
             Ok(app_owned(abs(name.clone(), lb), lv, *id))
         }
+        // `fail; rest` is Ω, not Ω passed as the store `rest` may never read: a fault that comes first
+        // in a sequence ends the program, and normal order would otherwise reduce on to `rest`.
+        Core::Seq(id, first, _) if matches!(first.as_ref(), Core::Fail(..)) => {
+            origins.at_root(*id);
+            origins.at_root(first.id());
+            Ok(encode::diverge())
+        }
         // Thread the store: run `first` for its effect on the store, then continue with `then`.
         Core::Seq(id, first, then) => {
             origins.at_root(*id);
@@ -806,6 +817,12 @@ fn lower_region_body(
         }
         Core::LetRec { .. } | Core::LetRecGroup(..) if matches!(pos, Pos::Value) => {
             lower_expr(node, scope, Some(&ctx.continuation()), origins) // records `node` itself
+        }
+        // Ω in both positions. The `_` arm below would answer the unchanged store in `Pos::Store`, and
+        // drop the fault: `while n > 0 { n = n - 1; assert(n != 1); }` would run on to `n == 0`.
+        Core::Fail(id, _) => {
+            origins.at_root(*id);
+            Ok(encode::diverge())
         }
         // Any other node is a value expression (the region's tail, or a discarded effect-free
         // statement): lower it against the current store's projections.
@@ -1019,7 +1036,7 @@ fn collect_region_vars(node: &Core) -> (Vec<String>, Vec<String>) {
                 }
             }
             // A nested closure's assignments are not part of this region's store.
-            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => {}
+            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => {}
         }
     }
     let mut vars = Vec::new();
@@ -1076,7 +1093,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
             }
             Core::If(_, a, b, c) => walk(a, local, params) || walk(b, local, params) || walk(c, local, params),
             Core::Apply(_, f, args) => walk(f, local, params) || args.iter().any(|a| walk(a, local, params)),
-            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => false,
+            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => false,
         }
     }
     let mut local = Vec::new();
@@ -1088,7 +1105,7 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
 /// with nothing to rename then does not pay for.
 fn a_let_mut_shadows<'a>(c: &'a Core, scope: &mut Vec<&'a str>) -> bool {
     match c {
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => false,
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => false,
         Core::Let { name, mutable, value, body, .. } => {
             if a_let_mut_shadows(value, scope) || (*mutable && (scope.contains(&name.as_str()) || a_prelude_name(name)))
             {
@@ -1144,6 +1161,7 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Var(id, name) => Core::Var(*id, lookup(scope, name)),
+            Core::Fail(id, text) => Core::Fail(*id, text.clone()),
             Core::BinOp(id, op, a, b) => {
                 let a = walk(a, scope);
                 Core::BinOp(*id, *op, Box::new(a), Box::new(walk(b, scope)))
@@ -1364,7 +1382,7 @@ fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
                 args.iter().try_for_each(|a| walk(a, scope, m))
             }
             Core::Assign(_, _, v) => walk(v, scope, m),
-            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => Ok(()),
+            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => Ok(()),
         }
     }
     let mut scope: Scope<'_> = params.iter().enumerate().map(|(i, p)| (p.as_str(), Binder::Param(i), false)).collect();
@@ -1428,7 +1446,7 @@ fn first_free_mention<'a>(
             .or_else(|| first_free_mention(c, bound, target)),
         Core::Apply(_, f, args) => first_free_mention(f, bound, target)
             .or_else(|| args.iter().find_map(|a| first_free_mention(a, bound, target))),
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => None,
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
     }
 }
 
@@ -1464,7 +1482,7 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
             }
             Core::If(_, a, b, c) => off(a, declared).or_else(|| off(b, declared)).or_else(|| off(c, declared)),
             Core::Apply(_, f, args) => off(f, declared).or_else(|| args.iter().find_map(|a| off(a, declared))),
-            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => None,
+            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) | Core::Fail(..) => None,
         }
     }
     fn spine(c: &Core) -> Option<(NodeId, &str)> {
@@ -1488,7 +1506,8 @@ fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
             | Core::Nat(..)
             | Core::Bool(..)
             | Core::Var(..)
-            | Core::Unit(..) => None,
+            | Core::Unit(..)
+            | Core::Fail(..) => None,
         }
     }
     spine(body)

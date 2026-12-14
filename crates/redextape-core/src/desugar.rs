@@ -1,5 +1,6 @@
 //! Surface AST -> Core AST. Reduces sugar: UFCS method calls, list literals, tuples, `match` and tuple
-//! patterns, `&&`, `||` and `!` (each an `if`), `for` loops, early exits, and the block/statement structure. Assumes the program has
+//! patterns, `&&`, `||` and `!` (each an `if`), `for` loops, early exits, `assert`, and the block/statement structure.
+//! Assumes the program has
 //! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
 //! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
@@ -50,6 +51,10 @@ use crate::ty::Ty;
 use crate::typeck::{EqTypes, eq_types};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+
+/// The text a bare `assert(c)` faults with. It does not quote `c`: the backends carry a message, not
+/// the source, and a front-end's printing of `c` would put one spelling into every backend's output.
+pub const ASSERTION_FAILED: &str = "assertion failed";
 
 /// `desugar`, plus the span each minted `NodeId` came from — §5.4's third leg.
 ///
@@ -328,6 +333,23 @@ fn lower_items_at(
             ),
             Stmt::ForEach { var, list, body, span } => {
                 lower_for_each_at(g, ForEachParts { var, list, body, span: *span }, item_cx, acc, &mut flags, spans)
+            }
+            // `assert(c, m); rest` is `if c { rest } else { fail m }`. The condition SELECTS the rest
+            // rather than running before it (`Seq(If(c, Unit, Fail), rest)`), so normal-order λ, which
+            // drops a `Seq`'s first part when nothing demands its value, cannot skip the check. The
+            // `If` takes the statement's span; the `Fail` the message's, or the statement's when there
+            // is none. The `If`'s id is read before `c` is lowered, as `While`'s is.
+            Stmt::Assert { cond, message, span } => {
+                let if_id = g.fresh();
+                spans.push((if_id, *span));
+                let c = Box::new(lower_expr_at(g, cond, spans));
+                let (text, at) = match message {
+                    Some(m) => (m.text.clone(), m.span),
+                    None => (ASSERTION_FAILED.to_string(), *span),
+                };
+                let fail_id = g.fresh();
+                spans.push((fail_id, at));
+                Core::If(if_id, c, Box::new(acc), Box::new(Core::Fail(fail_id, text)))
             }
         };
         // Rule 4: an item that may exit, with more of its block after it, skips that rest once it has.
@@ -1112,7 +1134,12 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
     while let Some(item) = work.pop() {
         match item {
             Work::E(expr, scope) => match expr {
-                Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
+                Expr::Nat { .. }
+                | Expr::Bool { .. }
+                | Expr::Error { .. }
+                | Expr::Char { .. }
+                | Expr::Str { .. }
+                | Expr::Fail { .. } => {}
                 Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                     work.extend(items.iter().map(|e| Work::E(e, scope)));
@@ -1269,6 +1296,10 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                             work.push(Work::E(list, cur));
                             let inner = bind(&mut chain, cur, members, var.name.as_str());
                             work.push(Work::block(body, inner));
+                            i += 1;
+                        }
+                        Stmt::Assert { cond, .. } => {
+                            work.push(Work::E(cond, cur));
                             i += 1;
                         }
                     }
@@ -1563,6 +1594,11 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
         }
         // Rule 9: an exit in a value position, which `exits::check` refused, lowers as an error does.
         Expr::Break { span } | Expr::Continue { span } | Expr::Return { span, .. } => var_at(g, "$error", *span, spans),
+        Expr::Fail { message, span } => {
+            let id = g.fresh();
+            spans.push((id, *span));
+            Core::Fail(id, message.text.clone())
+        }
     }
 }
 
@@ -1603,6 +1639,7 @@ fn include_library(g: &mut NodeGen, mut core: Core, spans: &[(NodeId, Span)], li
                 Core::Nat(..)
                 | Core::Bool(..)
                 | Core::Unit(..)
+                | Core::Fail(..)
                 | Core::BinOp(..)
                 | Core::If(..)
                 | Core::Lambda(..)
@@ -1624,6 +1661,7 @@ fn include_library(g: &mut NodeGen, mut core: Core, spans: &[(NodeId, Span)], li
             Core::Nat(..)
             | Core::Bool(..)
             | Core::Unit(..)
+            | Core::Fail(..)
             | Core::Var(..)
             | Core::BinOp(..)
             | Core::If(..)
@@ -1693,7 +1731,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
                     roots.push(i);
                 }
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
             Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
                 work.push((a, scope));
                 work.push((b, scope));
@@ -1772,7 +1810,7 @@ fn take_core(slot: &mut Box<Core>) -> Core {
 /// `Core::for_each_child` does.
 fn push_children_mut<'a>(node: &'a mut Core, work: &mut Vec<&'a mut Core>) {
     match node {
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
             work.push(a);
             work.push(b);
@@ -2742,7 +2780,7 @@ mod tests {
             Core::Assign(_, _, v) => vec![v],
             Core::While(_, cond, body) => vec![cond, body],
             // Truly childless leaves.
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => vec![],
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => vec![],
         }
     }
 

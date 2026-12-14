@@ -27,10 +27,12 @@
   "nil" "cons" "head" "tail" "isempty"
   "box" "box_get" "box_set"
   "div" "mod"
+  "fail"
 ] @function
 
 (register) @variable.builtin
 (immediate) @number
+(string) @string
 
 ; A label name in DEFINING position and the same name as a jump target BOTH project to
 ; `TokenClass::Label` — unlike TM, where the printer distinguishes `Label` from `StateName`. The two

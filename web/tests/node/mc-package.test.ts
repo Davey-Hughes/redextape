@@ -114,7 +114,7 @@ describe.each(PACKAGES)('pkg-mc for $name', ({ pkg, name, triple }) => {
 
   it('names the recursive call by its subroutine', () => {
     const mc = pkg.machineCode(compiled(FACT).clifInput(), 'as-built') as McListing
-    expect(mc.rows.map((r) => r.callee)).toContain('u0:14 fact.0')
+    expect(mc.rows.map((r) => r.callee)).toContain('u0:15 fact.0')
   })
 
   it('refuses a listing it does not know by name', () => {

@@ -48,6 +48,7 @@ module.exports = grammar({
       $.for_statement,
       $.assignment,
       $.expression_statement,
+      $.assert_statement,
     ),
 
     // A tuple pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`.
@@ -153,6 +154,19 @@ module.exports = grammar({
       ')',
     ),
 
+    // A statement, never an expression: `parse_stmt` takes `assert` at a statement's start and wants the
+    // `;`. The message is a string literal; `parse_assert` reads any arguments and refuses the rest by
+    // name, so this grammar, stricter, leaves those as errors. A trailing comma is the argument list's.
+    assert_statement: $ => seq(
+      'assert',
+      '(',
+      field('condition', $._expression),
+      optional(seq(',', field('message', $._fault_message))),
+      optional(','),
+      ')',
+      ';',
+    ),
+
     block: $ => seq('{', repeat($._statement), optional($._expression), '}'),
 
     // `fn` and closure parameters alike, each with an optional `: T`, as `parse_param_list` reads both.
@@ -187,6 +201,7 @@ module.exports = grammar({
       $.break_expression,
       $.continue_expression,
       $.return_expression,
+      $.panic_expression,
     ),
 
     // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
@@ -317,6 +332,14 @@ module.exports = grammar({
     ),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    // An atom, as `parse_atom` reads it, so a postfix may follow it like any other. Its one argument is a
+    // string literal, the fault's text.
+    panic_expression: $ => seq('panic', '(', field('message', $._fault_message), optional(','), ')'),
+
+    // Grouping leaves a literal as a literal in the surface AST; computed expressions still do not fit.
+    _fault_message: $ => choice($.string, alias($._grouped_fault_message, $.parenthesized_expression)),
+    _grouped_fault_message: $ => seq('(', $._fault_message, ')'),
 
     // Two or more parts, a trailing comma after the second allowed; `(e)` is grouping and `(e,)` is
     // `parse_atom`'s error.

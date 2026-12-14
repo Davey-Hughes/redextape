@@ -149,6 +149,8 @@ fn build_and_run(prog: &Program, subs: &[Subroutine], caps: Caps, opt: OptLevel)
     // before each guarded call — so a fat-frame program returns `HitCap` long before this reserved
     // stack overflows (no process abort), while small-frame recursion still runs to `caps.stack`.
     let mut runtime = Runtime::with_depth_cap(caps, native_depth_cap(prog, subs, caps));
+    // The code passes `rt_fail` an ordinal; the runtime holds the texts it names.
+    runtime.messages = prog.fail_messages();
     let result = main(&raw mut runtime);
 
     if runtime.hit_cap {
@@ -382,6 +384,26 @@ mod tests {
                 let got = compile_and_run(&op_on(op, 7, 0), DEFAULT_CAPS, opt);
                 assert!(matches!(got, NativeRun::Fault(ref t) if t == text), "{op:?} at {opt:?}: {got:?}");
             }
+        }
+    }
+
+    /// Fault ordinals follow pc order across subroutines, including sites excluded by reachability.
+    #[test]
+    fn a_fail_faults_with_its_own_text_at_every_opt_level() {
+        let prog = Program {
+            code: vec![
+                Instr::Jmp("main".to_string()),
+                Instr::Fail("unreachable".to_string()),
+                Instr::Fail("callee".to_string()),
+                Instr::Call("f".to_string()),
+                Instr::Fail("caller".to_string()),
+            ],
+            labels: vec![("f".to_string(), 2), ("main".to_string(), 3)],
+        };
+        for opt in OPT_LEVELS {
+            agree_caps_at(prog.clone(), DEFAULT_CAPS, opt);
+            let got = compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert!(matches!(got, NativeRun::Fault(ref t) if t == "callee"), "at {opt:?}: {got:?}");
         }
     }
 

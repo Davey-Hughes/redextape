@@ -737,6 +737,7 @@ fn faults_diverge_on_native() {
         .chain(LOOP_SUGAR_SKIPPED_FAULTS)
         .chain(MATCH_FAULT_DEMOS)
         .chain(MATCH_SKIPPED_FAULTS)
+        .chain(PANIC_FAULT_DEMOS)
     {
         let reference = run(src);
         let core = core_of(src);
@@ -1401,6 +1402,63 @@ fn a_stdlib_fault_diverges_on_native() {
         match (run(src), run_native(&core_of(src), DEFAULT_CAPS)) {
             (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
             (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
+    }
+}
+
+/// `panic` and `assert` on paths that never fault. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `PANIC_DEMOS`, kept equal to it by that file's `panic_demos_stay_synced_with_every_copy`; here and not
+/// in `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives.
+const PANIC_DEMOS: &[&str] = &[
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)",
+    "let mut n = 3; let mut acc = 0; while n > 0 { assert(n <= 3, \"n grew\"); acc = acc + n; n = n - 1; } acc",
+    "let xs = if false { panic(\"no list\") } else { [1, 2] }; head(tail(xs))",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0); for i in 1..=2 { if i == 1 { continue; } return match xs { [] => panic(\"empty\"), [h, t @ ..] => h + t.sum() }; } 0 } total([1, 2, 3])",
+];
+
+/// Programs that fault through a `panic` or a failed `assert`, which native reports in the reference's
+/// words, the fault's own text. A copy of `three_way_oracle.rs`'s `PANIC_FAULT_DEMOS`, kept equal the
+/// same way.
+const PANIC_FAULT_DEMOS: &[&str] = &[
+    "panic(\"boom\")",
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 3)",
+    "let x = 2; assert(x > 3); x",
+    "let mut n = 3; while n > 0 { n = n - 1; assert(n != 1, \"n reached 1\"); } n",
+    "fn pick(n) { if n == 0 { panic(\"zero\") } else if n == 1 { panic(\"one\") } else { n } } pick(1)",
+    "panic(\"first\"); 5",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0, \"empty input\"); match xs { [] => panic(\"wrong site\"), [h, t @ ..] => h + t.sum() } } total([])",
+];
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_panics_that_never_fire() {
+    for (_, kind) in encodings() {
+        for src in PANIC_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_panics_that_never_fire() {
+    for src in PANIC_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Native and the rxm interpreter end each faulting program on the same text, the reference's: each
+/// `fail` site carries its own message, so the ordinal native passes must name the site that ran.
+#[test]
+fn native_and_rxm_interp_fault_with_the_same_text_on_panics() {
+    for src in PANIC_FAULT_DEMOS {
+        let Err(RunError::Runtime(e)) = run(src) else { panic!("the reference must fault on {src}") };
+        let prog = lower_program(&core_of(src)).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (run_rxm(&prog, DEFAULT_CAPS), run_native(&core_of(src), DEFAULT_CAPS)) {
+            (RxmRun::Fault(r), NativeRun::Fault(n)) => {
+                assert_eq!(r, e.message, "rxm-interp vs reference for {src}");
+                assert_eq!(n, e.message, "native vs reference for {src}");
+            }
+            (r, n) => panic!("expected both to fault on {src}:\n  rxm={r:?}\n  native={n:?}"),
         }
     }
 }

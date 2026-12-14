@@ -66,7 +66,7 @@ use redextape_core::tm::{Caps, LowerError, Program, Reg, reg_str};
 use redextape_native_rt::{RUN_STACK_SIZE, Runtime};
 
 use crate::analysis::{Subroutine, partition};
-use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, div_mod_fault, lower_subroutine};
+use crate::lower::{Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine};
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::{MAX_REGISTERS, llvm_function_name, native_depth_cap, param_count, reg_over_cap};
 use crate::{NativeRun, OptLevel};
@@ -650,13 +650,13 @@ impl<'ctx> LowerSink for LlvmSink<'_, 'ctx> {
 fn translate_subroutine<'ctx>(
     ctx: &'ctx Context,
     b: &Builder<'ctx>,
-    prog: &Program,
+    lowering: &LowerProgram<'_>,
     sub: &Subroutine,
     func: FunctionValue<'ctx>,
     decls: &Decls<'ctx>,
 ) -> Result<(), IrError> {
     lower_subroutine(
-        prog,
+        lowering,
         sub,
         |entry| decls.arity.get(&entry).copied(),
         |banks, body, entry| LlvmSink::prologue(ctx, b, decls, func, &sub.name, banks, body, entry),
@@ -762,11 +762,12 @@ pub(crate) fn build_module<'ctx>(
     let (funcs, arity) = declare_subroutines(ctx, &module, subs);
     let decls = Decls { rt, sat, funcs, arity };
 
+    let lowering = LowerProgram::new(prog);
     for sub in subs {
         let Some(&func) = decls.funcs.get(&sub.entry) else {
             return Err(format!("subroutine `{}` was not declared", sub.name));
         };
-        translate_subroutine(ctx, &builder, prog, sub, func, &decls)?;
+        translate_subroutine(ctx, &builder, &lowering, sub, func, &decls)?;
     }
 
     // `-Os`/`-Oz`'s per-function half, attached here — while the module is still being built, hence
@@ -826,6 +827,8 @@ fn build_and_run(prog: &Program, subs: &[Subroutine], caps: Caps, depth_cap: u64
     // `Loc`/`Arg` are fixed-size stack slots, so a `Call` clones nothing. Native recursion is bounded
     // by the frame-size-aware `depth_cap` via `rt_enter`, checked before each guarded call.
     let mut runtime = Runtime::with_depth_cap(caps, depth_cap);
+    // The code passes `rt_fail` an ordinal; the runtime holds the texts it names.
+    runtime.messages = prog.fail_messages();
     // `&raw mut`, not `&mut runtime`, so no intermediate mutable reference is materialized just to
     // decay to the raw pointer `main`'s `*mut Runtime` parameter expects — same convention
     // `redextape_native_rt::rt_run` uses for the identical Cranelift-side call.

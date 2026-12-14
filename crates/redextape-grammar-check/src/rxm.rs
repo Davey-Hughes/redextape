@@ -6,8 +6,8 @@
 //!
 //! | printer | header | classes |
 //! |---|---|---|
-//! | `print_rxm_mapped` | none | 5 — `Label`, `Mnemonic`, `Nat`, `Punct`, `Register` |
-//! | `print_rxm_with_mapped` | `RxmHeader` | 7 — those, plus `Keyword` and `Ident` |
+//! | `print_rxm_mapped` | none | 6 — `Label`, `Mnemonic`, `Nat`, `Punct`, `Register`, `Str` |
+//! | `print_rxm_with_mapped` | `RxmHeader` | 8 — those, plus `Keyword` and `Ident` |
 //!
 //! **NEITHER EVER EMITS `Comment`.** `emit --lang rxm` writes one in `RXM_PREAMBLE`, but that is
 //! the CLI prepending text no printer classifies, so `TokenClass::Comment` never appears on the
@@ -67,6 +67,7 @@ pub const CORPUS: &[(&str, &str)] = &[
         "a string and a list of characters as result types",
         "result (String) -> List<Char>\n\n    li\trr, #0\n    halt\n",
     ),
+    ("a fail whose message holds a comma, a semicolon and a quote", "    fail\t\"a, b; \\\"c\"\t; why\n"),
 ];
 
 /// Rxm's highlight queries, compiled into the binary so the test needs no file I/O and cannot read
@@ -129,7 +130,7 @@ pub fn compare_printed(text: &str, want: &[(Span, TokenClass)]) -> Result<(), St
 ///
 /// **THIS IS WHAT REACHES `box`/`box_get`/`box_set`.** Those three `Instr` variants are emitted only
 /// by `defunc`'s mutable-capture boxing rewrite, so a builder that called `lower_rxm` alone would
-/// leave three of the sixteen variants — and three of the twenty-six mnemonics — outside every
+/// leave three of the seventeen variants — and three of the twenty-seven mnemonics — outside every
 /// corpus in this crate.
 fn lower_via_program_template(core: &redextape_core::core::Core) -> Option<redextape_core::tm::Program> {
     redextape_core::tm::lower_program(core).ok()
@@ -181,7 +182,7 @@ pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, Toke
 }
 
 /// The FIXED list the headered corpus is built from. Fixed rather than generated because
-/// `arb_expr_over` is five arms over numeric leaves and reaches eight of the twenty-six mnemonics;
+/// `arb_expr_over` is five arms over numeric leaves and reaches eight of the twenty-seven mnemonics;
 /// everything structurally interesting in this form is here.
 ///
 /// **THE FIRST TWELVE ARE `rxm_roundtrip.rs`'s `DEMOS`, IN ORDER**, reused because they were
@@ -189,7 +190,7 @@ pub fn printed_program_with_header(src: &str) -> Option<(String, Vec<(Span, Toke
 /// There is no shared `const` between the two files, so the two lists can drift; that is accepted,
 /// since they answer different questions.
 ///
-/// **THE LAST TEN ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
+/// **THE TEN AFTER THEM ARE THIS CRATE'S OWN ADDITIONS, EACH FOR A NAMED GAP.** The mutable-capture
 /// closure is the only entry that needs the `defunc` retry and the only one that reaches
 /// `box`/`box_get`/`box_set`. The four comparisons reach `cmpne`, `cmplt`, `cmple` and `cmpge`, and the
 /// last two `div` and `mod`, which `DEMOS` alone does not; `the_fixed_corpus_reaches_every_mnemonic` checks it.
@@ -218,6 +219,9 @@ pub const FIXED_CORPUS: &[&str] = &[
     "[|f, b| if b { f(1) } else { 0 }]",
     "17 / 5",
     "17 % 5",
+    // `DEMOS`'s thirteenth, after this crate's additions: it reaches `fail`, with a message holding a `,`,
+    // a `;` and a `"`, the three characters the line reader must step over inside the quotes.
+    r#"let x = 2; assert(x > 1, "a, b; \"c\""); x"#,
 ];
 
 #[cfg(test)]

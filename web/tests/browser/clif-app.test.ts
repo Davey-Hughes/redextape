@@ -14,8 +14,8 @@ import { runPast } from './user-event-fixture'
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** `clif-package.test.ts`'s list, which the rxm leg declines, so the CLIF leg has no input to build from. */
-const LIST = `[${Array.from({ length: 2048 }, (_, i) => i).join(', ')}]`
+/** The rxm leg declines a named function that captures an outer let binding. */
+const OUTER_CAPTURE = 'let n = 5; fn f(x) { x + n } fn apply(g, x) { g(x) } apply(f, 1)'
 
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000
@@ -81,13 +81,13 @@ beforeAll(async () => {
 
 describe('the CLIF view in the app', () => {
   it("lists the program as built, its pcs in the rxm view's form", async () => {
-    await until(() => rowAt(33) !== null, 'the CLIF listing to draw')
-    expect(textOf(rowAt(33)).endsWith('v1 = iconst.i64 0')).toBe(true)
-    expect(pcOf(rowAt(33))).toBe('')
+    await until(() => rowAt(35) !== null, 'the CLIF listing to draw')
+    expect(textOf(rowAt(35)).endsWith('v1 = iconst.i64 0')).toBe(true)
+    expect(pcOf(rowAt(35))).toBe('')
 
     // THE FIVE ROWS WHOSE SRCLOC IS 13, read from the listing as built, and no other row of it.
     const pc13 = await rowsShowing('pc13')
-    expect([...pc13.keys()]).toEqual([169, 170, 173, 176, 177])
+    expect([...pc13.keys()]).toEqual([173, 174, 177, 180, 181])
     const rxmRow = rxm().querySelector<HTMLElement>('.rxm-row:has(.rxm-pc)') as HTMLElement
     for (const [row, offset] of pc13) {
       expect(Math.abs(offset - pcOffset(rxmRow)), `row ${row}'s pc column`).toBeLessThanOrEqual(1)
@@ -112,12 +112,12 @@ describe('the CLIF view in the app', () => {
 
       const frames = [...clif().querySelectorAll<HTMLElement>('.rxm-frame')]
       expect(frames).toHaveLength(4)
-      expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:14 fact.0')
+      expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:15 fact.0')
       expect(clif().querySelectorAll('.rxm-cell-line')).toHaveLength(0)
 
-      // THE FRAME'S `next`: `fact.0`'s instruction 27, row 160, lowered from pc 11.
+      // THE FRAME'S `next` is the subtraction lowered from pc 11.
       const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-      expect(next?.getAttribute('aria-rowindex')).toBe('161')
+      expect(next?.getAttribute('aria-rowindex')).toBe('165')
       expect(pcOf(next)).toBe('pc11')
       expect(textOf(next).endsWith('v27 = isub.i64 v24, v26')).toBe(true)
 
@@ -130,7 +130,7 @@ describe('the CLIF view in the app', () => {
   )
 
   it('says why a program has no CLIF', async () => {
-    await compile(view, LIST)
+    await compile(view, OUTER_CAPTURE)
     await until(() => sentence().startsWith('No clif for this program: '), 'the CLIF view to say why')
     const reason = stepOf(rxm())
     expect(reason, 'precondition: the rxm view gives a reason, not a step').not.toMatch(/^step |^$/)

@@ -62,6 +62,10 @@ pub enum Core {
     Assign(NodeId, String, Box<Core>),
     /// `while cond { body }` — evaluates to the internal unit value.
     While(NodeId, Box<Core>, Box<Core>),
+    /// Stop the program with this text: `panic("text")`, or the failing branch of an `assert`. It
+    /// produces no value, so it stands in any position. The text is a literal the program carries,
+    /// costing no steps.
+    Fail(NodeId, String),
 }
 
 impl Core {
@@ -81,7 +85,8 @@ impl Core {
             | Core::While(id, ..)
             | Core::Let { id, .. }
             | Core::LetRec { id, .. }
-            | Core::LetRecGroup(id, ..) => *id,
+            | Core::LetRecGroup(id, ..)
+            | Core::Fail(id, _) => *id,
         }
     }
 
@@ -92,7 +97,7 @@ impl Core {
     /// `all_ids` in `tests/sourcemap_coverage.rs`); this method must never call itself.
     pub fn for_each_child<'a>(&'a self, f: &mut impl FnMut(&'a Core)) {
         match self {
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
             Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
                 f(a);
                 f(b);
@@ -178,7 +183,7 @@ fn take_core_children(n: &mut Core, stack: &mut Vec<Core>) {
             stack.push(*std::mem::replace(body, Box::new(Core::Nat(0, 0))));
         }
         // Truly childless leaves.
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
     }
 }
 

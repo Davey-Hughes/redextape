@@ -221,6 +221,8 @@ impl Lints {
                 self.block(body);
                 self.close(mark);
             }
+            // The condition reads; nothing binds.
+            Stmt::Assert { cond, .. } => self.expr(cond),
         }
     }
 
@@ -250,7 +252,12 @@ impl Lints {
 
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
+            Expr::Nat { .. }
+            | Expr::Bool { .. }
+            | Expr::Error { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Fail { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for i in items {
@@ -671,5 +678,14 @@ mod tests {
     fn a_guarded_arm_covers_nothing_so_the_arm_after_it_is_reachable() {
         let ds = crate::analyze("match 1 { x if x > 0 => 1, _ => 2 }").diagnostics;
         assert!(ds.is_empty(), "{ds:?}");
+    }
+
+    /// An `assert`'s condition reads its names, so a binding read only there is used.
+    #[test]
+    fn a_name_read_only_by_an_asserts_condition_is_used() {
+        let ds = crate::analyze("let x = 1; assert(x > 0); 5").diagnostics;
+        assert!(ds.is_empty(), "the condition reads `x`: {ds:?}");
+        let ds = crate::analyze("let x = 1; assert(true, \"m\"); 5").diagnostics;
+        assert_eq!(ds.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["unused variable: `x`"]);
     }
 }

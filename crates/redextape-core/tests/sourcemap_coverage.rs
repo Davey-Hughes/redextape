@@ -28,7 +28,7 @@ use common::core_of;
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
 /// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
-/// `for` loops, `EXIT_DEMOS`' fifth, and two `match`es, whose generated nodes all need spans.
+/// `for` loops, `EXIT_DEMOS`' fifth, and two `match`es, a `panic`, and an `assert`, whose generated nodes all need spans.
 /// Both backends accept all of these, so both halves of the map must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
@@ -60,6 +60,10 @@ const BOTH_BACKENDS: &[&str] = &[
     // `match`, which desugars to `$match{n}`, `$part{n}`, `$is_empty` tests and an `If` per tested arm.
     "fn sum(xs) { match xs { [] => 0, [h, t @ ..] => h + sum(t) } } sum([1, 2, 3])",
     "match (0, 5) { (x, 0) | (0, x) => x, _ => 9 }",
+    // A `panic` in the arm the recursion never reaches, and an `assert` in a loop: a `Fail` node, and
+    // the `If` the desugar builds around the rest of the block, each covered.
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)",
+    "let mut n = 3; let mut acc = 0; while n > 0 { assert(n <= 3, \"n grew\"); acc = acc + n; n = n - 1; } acc",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -136,7 +140,7 @@ fn is_conversion(callee: &Core) -> bool {
 ///
 /// Everything else emits: `Nat`/`Bool`/`Unit` (`Li`), `BinOp` (`Bin`), `If` (`Jz`+`Jmp`), `While`
 /// (`Jz`+`Jmp`+`Li`), `Assign` (`Li`), `Apply` (`Call` or a builtin instruction), `LetRec` /
-/// `LetRecGroup` (the group's `jmp skip` and each body's `ret`).
+/// `LetRecGroup` (the group's `jmp skip` and each body's `ret`), `Fail` (`Fail`).
 ///
 /// THE ROOT ALWAYS EMITS, whatever its kind: `lower_rxm_mapped` sets `ctx.current = core.id()` and
 /// emits the program's terminating `Halt` itself, so a transparent construct at top level still owns

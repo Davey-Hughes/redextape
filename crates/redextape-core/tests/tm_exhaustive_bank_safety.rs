@@ -131,6 +131,8 @@ fn alphabet(kind: EncodingKind, width: usize) -> Vec<Instr> {
     out.push(Instr::Call("L".to_string()));
     out.push(Instr::Ret);
     out.push(Instr::Halt);
+    // A `fail` spins to the step cap on a TM, so `check` meets it as `HitCap`, as it meets a nil `head`.
+    out.push(Instr::Fail("boom".to_string()));
     out
 }
 

@@ -294,6 +294,8 @@ impl Vm {
                 self.heap.box_set(self.read(*rb), (self.read(*rv), self.tag(*rv)))?;
                 self.pc += 1;
             }
+            // Faults as `head` of nil does: `pc` stays on the `fail`, and the step is not counted.
+            Instr::Fail(text) => return Err(RxmStatus::Faulted(text.clone())),
         }
         Ok(false)
     }
@@ -848,6 +850,7 @@ mod tests {
             ("register index exceeds MAX_REGISTERS", prog(vec![Instr::Halt, Instr::Li(Reg::Arg(u32::MAX), 1)]), 0, 0),
             ("division by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Div, rr, r0, r1)]), 1, 1),
             ("remainder by zero", prog(vec![Instr::Li(r0, 7), Instr::Bin(BinOp::Mod, rr, r0, r1)]), 1, 1),
+            ("n reached 1", prog(vec![Instr::Li(r0, 1), Instr::Fail("n reached 1".to_string())]), 1, 1),
         ];
         for (text, prog, steps, pc) in cases {
             let mut c = RxmCursor::new(prog, DEFAULT_CAPS);
@@ -966,7 +969,7 @@ mod tests {
         })
     }
 
-    /// One instruction of any of the sixteen kinds. `li`, `cons` and `box` are drawn three times as often
+    /// One instruction of any of the seventeen kinds. `li`, `cons` and `box` are drawn three times as often
     /// as the rest, so that reads meet words something wrote: a register nothing wrote reads 0, which
     /// `head`, `tail`, `box_get` and `box_set` fault on. Label `d` is never defined, so a jump or call to
     /// it faults.
@@ -985,7 +988,7 @@ mod tests {
             BinOp::Div,
             BinOp::Mod,
         ];
-        let parts = (0u8..22, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
+        let parts = (0u8..23, arb_reg(), arb_reg(), arb_reg(), 0u64..4, label, prop::sample::select(ops));
         parts.prop_map(|(kind, a, b, c, n, l, op)| match kind {
             0..=2 => Instr::Li(a, n),
             3 => Instr::Mov(a, b),
@@ -1002,7 +1005,8 @@ mod tests {
             16 => Instr::Tail(a, b),
             17..=19 => Instr::Box(a, b),
             20 => Instr::BoxGet(a, b),
-            _ => Instr::BoxSet(a, b),
+            21 => Instr::BoxSet(a, b),
+            _ => Instr::Fail("boom".to_string()),
         })
     }
 

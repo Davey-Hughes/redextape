@@ -2,7 +2,7 @@
 ;; source:
 ;;   let n = 18446744073709551615; n + 1
 ;; ==== built ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -16,7 +16,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -30,7 +31,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -68,7 +70,7 @@ function u0:13(i64) -> i64 system_v {
                                     return v15  ; v15 = 0
 }
 ;; ==== x86_64-unknown-linux-gnu none: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -82,7 +84,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -96,7 +99,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -126,7 +130,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v13
 }
 ;; ==== x86_64-unknown-linux-gnu none: machine code ====
-;; function u0:13: 40 bytes, fnv1a64 1313e57b19dac59b
+;; function u0:14: 40 bytes, fnv1a64 1313e57b19dac59b
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -149,7 +153,7 @@ block5:
   popq %rbp
   retq
 ;; ==== x86_64-unknown-linux-gnu speed: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -163,7 +167,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -177,7 +182,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     jump block1
@@ -203,7 +209,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v17
 }
 ;; ==== x86_64-unknown-linux-gnu speed: machine code ====
-;; function u0:13: 48 bytes, fnv1a64 88879e57973ac503
+;; function u0:14: 48 bytes, fnv1a64 88879e57973ac503
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -228,7 +234,7 @@ block5:
   popq %rbp
   retq
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -242,7 +248,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -256,7 +263,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     jump block1
@@ -282,7 +290,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v17
 }
 ;; ==== x86_64-unknown-linux-gnu speed_and_size: machine code ====
-;; function u0:13: 48 bytes, fnv1a64 88879e57973ac503
+;; function u0:14: 48 bytes, fnv1a64 88879e57973ac503
   pushq %rbp
   unwind PushFrameRegs { offset_upward_to_caller_sp: 16 }
   movq %rsp, %rbp
@@ -307,7 +315,7 @@ block5:
   popq %rbp
   retq
 ;; ==== aarch64-unknown-linux-gnu none: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -321,7 +329,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -335,7 +344,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     v1 = iconst.i64 0
@@ -365,7 +375,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v13
 }
 ;; ==== aarch64-unknown-linux-gnu none: machine code ====
-;; function u0:13: 24 bytes, fnv1a64 dd41e767e3c83002
+;; function u0:14: 24 bytes, fnv1a64 dd41e767e3c83002
 block0:
   b label1
 block1:
@@ -384,7 +394,7 @@ block4:
 block5:
   ret
 ;; ==== aarch64-unknown-linux-gnu speed: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -398,7 +408,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -412,7 +423,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     jump block1
@@ -438,7 +450,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v17
 }
 ;; ==== aarch64-unknown-linux-gnu speed: machine code ====
-;; function u0:13: 28 bytes, fnv1a64 b082f00982ce88d8
+;; function u0:14: 28 bytes, fnv1a64 b082f00982ce88d8
 block0:
   b label1
 block1:
@@ -458,7 +470,7 @@ block5:
   csel x0, x12, x11, hs
   ret
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: optimised ====
-function u0:13(i64) -> i64 system_v {
+function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
     sig2 = (i64, i64) -> i64 system_v
@@ -472,7 +484,8 @@ function u0:13(i64) -> i64 system_v {
     sig10 = (i64) -> i64 system_v
     sig11 = (i64, i64, i64) -> i64 system_v
     sig12 = (i64, i64, i64) -> i64 system_v
-    sig13 = (i64) -> i64 system_v
+    sig13 = (i64, i64) -> i64 system_v
+    sig14 = (i64) -> i64 system_v
     fn0 = u0:0 sig0
     fn1 = u0:1 sig1
     fn2 = u0:2 sig2
@@ -486,7 +499,8 @@ function u0:13(i64) -> i64 system_v {
     fn10 = u0:10 sig10
     fn11 = u0:11 sig11
     fn12 = u0:12 sig12
-    fn13 = colocated u0:13 sig13
+    fn13 = u0:13 sig13
+    fn14 = colocated u0:14 sig14
 
                                 block0(v0: i64):
                                     jump block1
@@ -512,7 +526,7 @@ function u0:13(i64) -> i64 system_v {
 @0004                               return v17
 }
 ;; ==== aarch64-unknown-linux-gnu speed_and_size: machine code ====
-;; function u0:13: 28 bytes, fnv1a64 b082f00982ce88d8
+;; function u0:14: 28 bytes, fnv1a64 b082f00982ce88d8
 block0:
   b label1
 block1:

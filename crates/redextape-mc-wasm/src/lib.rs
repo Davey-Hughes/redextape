@@ -82,7 +82,9 @@ impl WasmNativeRuntime {
     pub fn new(input: JsValue, safe_depth: u32) -> Result<WasmNativeRuntime, JsValue> {
         let input: McExecInput = serde_wasm_bindgen::from_value(input)
             .map_err(|e| JsValue::from_str(&format!("NativeRuntime: not a clifInput(): {e}")))?;
-        Ok(WasmNativeRuntime(NativeRuntime::new(input.caps, u64::from(safe_depth), input.ty, input.language)))
+        let messages = input.program.fail_messages();
+        let rt = NativeRuntime::new(input.caps, u64::from(safe_depth), input.ty, input.language);
+        Ok(WasmNativeRuntime(rt.with_messages(messages)))
     }
 
     /// Execute one runtime import slot with raw 64-bit ABI arguments and return an `RtCallOutcome`.

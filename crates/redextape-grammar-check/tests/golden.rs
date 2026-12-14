@@ -111,6 +111,13 @@ for i in (0..=2) { if i == 1 { continue; } total += i; }\n\
 for n in (0..xs.len()).map(|x| x + 1) { total += n; }\n\
 match xs { [h, t @ ..] => h + t.sum() + total, [] => total }\n";
 
+const FAULT_PROGRAM: &str = r#"let xs: List<Nat> = 1..=3;
+assert(xs.len() > 0, ("empty; \"list\", é"));
+match xs { [] => panic(("empty")), [h, t @ ..] => h + t.sum() }
+"#;
+
+const RXM_FAULT_PROGRAM: &str = r#"assert(false, "a, b; \"c\" é"); 5"#;
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -169,6 +176,8 @@ fn fixtures() -> Vec<Fixture> {
         tm::printed_machine_with_header(TM_PROGRAM, EncodingKind::Unary).expect("the TM printer must lower TM_PROGRAM");
     let (rxm_function_text, _) = rxm::printed_program_with_header(RXM_FUNCTION_PROGRAM)
         .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
+    let (rxm_fault_text, _) =
+        rxm::printed_program_with_header(RXM_FAULT_PROGRAM).expect("the rxm printer must lower RXM_FAULT_PROGRAM");
     let (tm_function_text, _) = tm_function_file_printed();
     vec![
         Fixture {
@@ -215,6 +224,12 @@ fn fixtures() -> Vec<Fixture> {
             src: STDLIB_PROGRAM.to_string(),
         },
         Fixture {
+            language_id: "redextape",
+            name: "grouped fault messages with list methods and match",
+            grammar: &MINI,
+            src: FAULT_PROGRAM.to_string(),
+        },
+        Fixture {
             language_id: "redextape_lambda",
             name: "that program, lowered to λ",
             grammar: &LAMBDA,
@@ -243,6 +258,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a function-valued program, lowered to a headered listing",
             grammar: &RXM,
             src: rxm_function_text,
+        },
+        Fixture {
+            language_id: "redextape_rxm",
+            name: "fault messages with delimiters, an escaped quote and Unicode",
+            grammar: &RXM,
+            src: rxm_fault_text,
         },
     ]
 }

@@ -66,7 +66,7 @@ pub(crate) fn for_each_operand(i: &Instr, mut f: impl FnMut(Reg, bool)) {
             f(*rb, false);
         }
         Instr::Jz(r, _) => f(*r, false),
-        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt => {}
+        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt | Instr::Fail(_) => {}
         Instr::Cons(rd, rh, rt) => {
             f(*rd, true);
             f(*rh, false);
@@ -112,8 +112,8 @@ fn reachable_from(prog: &Program, entry: usize) -> Result<BTreeSet<usize>, Lower
         // collecting call-graph edges here).
         #[allow(clippy::match_same_arms)]
         match instr {
-            // Terminators: reachable, but add no successors.
-            Instr::Ret | Instr::Halt => {}
+            // Terminators: reachable, but add no successors. A `fail` stops the run as `halt` does.
+            Instr::Ret | Instr::Halt | Instr::Fail(_) => {}
             // Unconditional jump: the only successor is the target.
             Instr::Jmp(l) => work.push(target(l)?),
             // Conditional jump: fallthrough (not-zero) AND the zero-branch target.

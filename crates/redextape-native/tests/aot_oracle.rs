@@ -35,6 +35,12 @@ fn cc_available() -> bool {
 /// its output captured by then, so nothing outside this function needs it to survive) instead of
 /// accumulating under `/tmp` on every call, forever.
 fn run_binary(src: &str, name: &str) -> (String, i32) {
+    let output = run_binary_output(src, name);
+    (String::from_utf8_lossy(&output.stdout).trim().to_string(), output.status.code().unwrap_or(-1))
+}
+
+/// `run_binary`'s whole output, stderr with it, for a fault whose text the binary writes there.
+fn run_binary_output(src: &str, name: &str) -> std::process::Output {
     let ast = parse(src).0.unwrap();
     // `result_type` can legitimately return an unresolved type variable for a program whose result
     // type is never pinned down by anything (`head(nil)`: the reference `typeck` module documents this
@@ -50,8 +56,7 @@ fn run_binary(src: &str, name: &str) -> (String, i32) {
     let dir = redextape_test_support::ScratchDir::new(&format!("aot-{name}")).unwrap();
     let out = dir.join(name);
     link_executable(&obj, &out, &LinkOptions::default()).expect("link");
-    let output = std::process::Command::new(&out).output().expect("run binary");
-    (String::from_utf8_lossy(&output.stdout).trim().to_string(), output.status.code().unwrap_or(-1))
+    std::process::Command::new(&out).output().expect("run binary")
 }
 
 #[test]
@@ -109,6 +114,21 @@ fn aot_binary_matches_reference() {
     for (src, name) in [("7 / 0", "div_by_zero"), ("7 % 0", "mod_by_zero")] {
         let (_out, code) = run_binary(src, name);
         assert_eq!(code, 2, "{src} should fault with exit 2");
+    }
+    // A `panic` faults through `rt_fail` with its own text, read from the config's messages: the second
+    // of two sites says its own.
+    for (src, name, text) in [
+        (r#"panic("boom")"#, "panic", "fault: boom\n"),
+        (
+            r#"fn pick(n) { if n == 0 { panic("zero") } else if n == 1 { panic("one") } else { n } } pick(1)"#,
+            "pick",
+            "fault: one\n",
+        ),
+    ] {
+        let output = run_binary_output(src, name);
+        assert_eq!(output.status.code(), Some(2), "{src} should fault with exit 2");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), text, "{src}: the fault's text");
+        assert!(output.stdout.is_empty(), "{src}: a fault prints no value");
     }
     // Cap -> exit 3.
     let (_out, code) = run_binary("fn spin(n){ spin(n) } spin(0)", "cap");

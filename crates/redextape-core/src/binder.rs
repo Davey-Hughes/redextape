@@ -217,8 +217,14 @@ impl<'a> Binder<'a> {
 
     fn expr(&mut self, e: &'a Expr, scope: usize, work: &mut Vec<Work<'a>>) {
         match e {
-            // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not.
-            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Error { .. } | Expr::Char { .. } | Expr::Str { .. } => {}
+            // A string's synthetic `$cons`/`$nil` are no references, as a list literal's are not, and a
+            // fault's message is text, naming nothing.
+            Expr::Nat { .. }
+            | Expr::Bool { .. }
+            | Expr::Error { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Fail { .. } => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
             // A list literal's synthetic `$cons`/`$nil` are deliberately not references: `typeck`
             // types a list structurally without consulting either name, so recording them would
@@ -385,6 +391,11 @@ impl<'a> Binder<'a> {
                     work.push(Work::E(list, cur));
                     let inner = self.params(cur, std::slice::from_ref(var));
                     work.push(Work::B(body, inner));
+                    i += 1;
+                }
+                // The condition reads names in the statement's scope and binds none.
+                Stmt::Assert { cond, .. } => {
+                    work.push(Work::E(cond, cur));
                     i += 1;
                 }
             }

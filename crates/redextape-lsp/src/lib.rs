@@ -1730,6 +1730,39 @@ state q1: accept
         assert_eq!(refs, vec![Some(col("s +=")), Some(tail)], "`s +=` and the tail `s`");
     }
 
+    /// An `assert`'s condition is a use like any other: from its `x`, definition finds the `let` and
+    /// references find both mentions, the condition's and the tail's.
+    #[test]
+    fn definition_and_references_reach_an_asserts_condition() {
+        let mut server = Server::new();
+        did_open(&mut server, "file:///a.rxt", "redextape", "let x = 1;\nassert(x > 0);\nx\n");
+
+        let out = server.handle(request(
+            2,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///a.rxt"}, "position": {"line": 1, "character": 7}}),
+        ));
+        let v = success_value(&out);
+        assert_eq!(v["range"]["start"], json!({"line": 0, "character": 4}), "the condition's x is the let's");
+
+        let out = server.handle(request(
+            3,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": "file:///a.rxt"},
+                "position": {"line": 0, "character": 4},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        let found: Vec<_> = success_value(&out)
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| (l["range"]["start"]["line"].as_u64(), l["range"]["start"]["character"].as_u64()))
+            .collect();
+        assert_eq!(found, vec![(Some(1), Some(7)), (Some(2), Some(0))], "the condition's x, then the tail's");
+    }
+
     #[test]
     fn hover_off_anything_this_server_can_say_nothing_about_is_null() {
         let mut server = Server::new();

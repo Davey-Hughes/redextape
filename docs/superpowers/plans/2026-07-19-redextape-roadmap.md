@@ -56465,3 +56465,18 @@ listed, then restored from a saved copy and compared with `cmp`.
   fails at run time on an unbound `$range`. Only `the_shipped_library_builds_clean` pins the build.
 - **UFCS messages count the receiver**: `[1].map()` is "this function takes 2 argument(s) but 1 were supplied".
 - The full gates are deferred until the final stack base.
+
+#### `panic` and `assert` carry the program's own fault message
+
+`panic("message")` fits any expression type. `assert(condition);` and `assert(condition, "message");`
+check a `Bool`; the bare form reports `assertion failed`. Messages are literal text and are reported verbatim.
+A panic in a control position ends that path, so later items in the same block warn as unreachable.
+
+The source lowers to `Core::Fail`; an assertion gives the rest of the block to its passing branch.
+The reference and rxm report the text, and native code passes the fault site's pc-order ordinal to
+`rt_fail`. The λ term and both Turing machines diverge on a demanded fault. Normal-order λ may still
+skip a fault whose value is undemanded. The CLI, editor and web views recognize the new syntax and rxm's
+quoted `fail` operand.
+
+AOT objects now carry the fault-message table. Regenerate old `.o` files before relinking with the new
+runtime; standalone executables already contain their runtime and are unaffected.

@@ -71,3 +71,18 @@ List<x>:
     name: (identifier))
   (jump_instruction
     target: (identifier)))
+
+================================================================================
+a label spelled like the fail mnemonic
+================================================================================
+
+fail:
+    fail	"x"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (label
+    name: (identifier))
+  (fail_instruction
+    message: (string)))

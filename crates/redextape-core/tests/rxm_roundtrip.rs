@@ -44,6 +44,9 @@ const DEMOS: &[&str] = &[
     "let mut x = 1; x = x + 1; let x = x + 10; x",
     "let mut acc = 0; fn bump(n) { n + 1 } acc = bump(acc); acc = bump(acc); acc",
     "tail(cons(7, nil))",
+    // Reaches `Instr::Fail`, with a message holding a `,`, a `;` and an escaped `"` that the reader
+    // must step over whole.
+    r#"let x = 2; assert(x > 1, "a, b; \"c\""); x"#,
 ];
 
 fn lower(src: &str) -> Program {
@@ -69,7 +72,7 @@ fn printed_text_reads_back_to_identical_text() {
 /// §9 risk 2 — and the count is asserted so that a future change to `DEMOS` or to `lower_rxm` which
 /// drops coverage fails here instead of silently weakening P1.
 ///
-/// `DEMOS` reaches 13 of the 16 variants; `Box`, `BoxGet` and `BoxSet` are the remaining gap.
+/// `DEMOS` reaches 14 of the 17 variants; `Box`, `BoxGet` and `BoxSet` are the remaining gap.
 ///
 /// That remaining gap is not a fixture problem. `Box`/`BoxGet`/`BoxSet` are emitted only by `defunc`'s
 /// mutable-capture boxing rewrite (a `let mut` captured by a closure used as a value), and this file's
@@ -77,13 +80,13 @@ fn printed_text_reads_back_to_identical_text() {
 /// only runs via `tm.rs`'s `lower_program`. So no string added to `DEMOS` can reach them; the gap is
 /// structurally unreachable from this helper, not a matter of picking a better demo.
 #[test]
-fn the_demo_corpus_covers_thirteen_of_the_sixteen_instr_variants() {
+fn the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants() {
     let mut seen: Vec<&'static str> = DEMOS.iter().flat_map(|src| lower(src).code).map(|i| variant_name(&i)).collect();
     seen.sort_unstable();
     seen.dedup();
     assert_eq!(
         seen.len(),
-        13,
+        14,
         "demo corpus reaches these variants: {seen:?}\n\
          If this number moved, say which variants moved and why in the roadmap entry — the corpus is \
          P1's entire evidence base."
@@ -113,6 +116,7 @@ fn variant_name(i: &Instr) -> &'static str {
         Instr::Box(..) => "Box",
         Instr::BoxGet(..) => "BoxGet",
         Instr::BoxSet(..) => "BoxSet",
+        Instr::Fail(..) => "Fail",
     }
 }
 
@@ -151,7 +155,7 @@ fn lowered_programs_survive_print_then_parse() {
 // `arb_expr_over` never emits. `Box`, `BoxGet` and `BoxSet` are unreachable even there: they come
 // only from `defunc`'s mutable-capture rewrite, and this file's `lower` helper calls `lower_rxm`
 // directly on `desugar`'s output without ever invoking `defunc` (see the doc comment on
-// `the_demo_corpus_covers_thirteen_of_the_sixteen_instr_variants`). Breadth here, coverage there —
+// `the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants`). Breadth here, coverage there —
 // stated so the split is a design rather than a gap someone finds later.
 proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
@@ -337,7 +341,7 @@ fn web_app_programs() -> impl Iterator<Item = (&'static str, Program)> {
 /// the web session lowers through `lower_program`'s dispatch, which retries through `defunc`, and `defunc`
 /// mints the labels of the functions it builds. A minted name the printer could not write back, or two minted
 /// with one name, would make `emit --lang rxm` write a file `run` refuses for its labels. The two corpora
-/// together reach all 16 instruction variants, which this test counts.
+/// together reach all 17 instruction variants, which this test counts.
 #[test]
 fn every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked() {
     let mut seen: Vec<&'static str> = Vec::new();
@@ -351,7 +355,7 @@ fn every_program_the_web_app_runs_prints_to_text_that_reads_back_unmarked() {
     }
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen.len(), 16, "the corpora reach {seen:?}");
+    assert_eq!(seen.len(), 17, "the corpora reach {seen:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -410,7 +414,7 @@ fn every_program_the_web_app_runs_survives_a_serde_round_trip() {
     }
     seen.sort_unstable();
     seen.dedup();
-    assert_eq!(seen.len(), 16, "the programs reach {seen:?}");
+    assert_eq!(seen.len(), 17, "the programs reach {seen:?}");
 }
 
 /// The caps a run is given read back from serde's JSON as written. The second value's four fields all
@@ -426,5 +430,22 @@ fn the_rxm_caps_survive_a_serde_round_trip() {
         let back: Caps = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{caps:?} did not read back: {e}"));
         // `Caps` has no `PartialEq`; its `Debug` names every field.
         assert_eq!(format!("{back:?}"), format!("{caps:?}"));
+    }
+}
+
+/// A `fail` message holds a `,`, a `;` and a `"`, and reads back whole: the printer escapes the quote, and the
+/// reader steps over the quoted text before it cuts a trailing comment at `;` or splits operands at `,`.
+#[test]
+fn a_fail_message_with_a_comma_a_semicolon_and_a_quote_round_trips() {
+    let prog = Program { code: vec![Instr::Fail("a, b; \"c".to_string()), Instr::Halt], labels: Vec::new() };
+    let text = print_rxm_mapped(&prog).0;
+    assert_eq!(text, "    fail\t\"a, b; \\\"c\"\n    halt\n");
+    assert_eq!(parse_rxm(&text).0.as_ref(), Some(&prog), "P2 over the message");
+    let doc = parse_rxm_full("    fail \"a, b; \\\"c\" ; why it stops\n    halt\n");
+    assert_eq!(doc.program.as_ref(), Some(&prog), "the comment is cut after the string, not inside it");
+    assert_eq!(doc.comments.len(), 1);
+    assert_eq!(doc.comments[0].text, "why it stops");
+    for bad in ["fail \"boom", "fail boom", "fail \"a\", \"b\"", "fail \"a\" b"] {
+        assert!(parse_rxm(bad).0.is_none(), "`{bad}` must not parse");
     }
 }

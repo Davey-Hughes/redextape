@@ -1295,7 +1295,7 @@ fn classify_applies(core: &Core) -> BTreeMap<NodeId, ApplyClass> {
                 stack.push((value, rec.clone()));
                 stack.push((body, rec));
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
     out
@@ -1403,7 +1403,7 @@ fn find_node(core: &Core, target: NodeId) -> Option<&Core> {
                 }
                 stack.push(body);
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
     None
@@ -1438,6 +1438,7 @@ fn describe_node(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> String 
         Core::Seq(..) => "Seq".to_string(),
         Core::Assign(_, name, _) => format!("Assign({name})"),
         Core::While(..) => "While".to_string(),
+        Core::Fail(_, text) => format!("Fail({text:?})"),
     }
 }
 
@@ -1471,6 +1472,7 @@ fn canonical_kind(node: &Core, classes: &BTreeMap<NodeId, ApplyClass>) -> &'stat
         Core::Seq(..) => "Seq",
         Core::Assign(..) => "Assign",
         Core::While(..) => "While",
+        Core::Fail(..) => "Fail",
     }
 }
 

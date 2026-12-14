@@ -60,6 +60,11 @@ pub const CORPUS: &[(&str, &str)] = &[
          let s = match \"ab\" { \"ab\" => 1, _ => 0 };\nf((a, [b])) + s",
     ),
     ("grouped match statement", "(match 0 { _ => {} }) let x = 1; x"),
+    (
+        "panic and assert",
+        "fn get(xs) { if is_empty(xs) { panic((\"empty\")) } else { head(xs) } }\n\
+         assert(get([1]) == 1, (\"first\"));\nassert(true,);\nget([2])",
+    ),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

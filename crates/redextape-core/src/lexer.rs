@@ -191,6 +191,8 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "continue" => TokenKind::Continue,
         "return" => TokenKind::Return,
         "match" => TokenKind::Match,
+        "panic" => TokenKind::Panic,
+        "assert" => TokenKind::Assert,
         _ => return None,
     })
 }

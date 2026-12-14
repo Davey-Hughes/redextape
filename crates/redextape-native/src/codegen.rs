@@ -49,11 +49,13 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{FuncId, Linkage, Module, ModuleError};
 
 use redextape_core::core::BinOp;
-use redextape_core::tm::{Program, Reg, reg_label};
+#[cfg(feature = "cranelift")]
+use redextape_core::tm::Program;
+use redextape_core::tm::{Reg, reg_label};
 
 use crate::OptLevel;
 use crate::analysis::Subroutine;
-use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, div_mod_fault, lower_subroutine};
+use crate::lower::{Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine};
 use crate::rt_imports::{PerRtFn, RtFn};
 use crate::shared::param_count;
 
@@ -211,13 +213,14 @@ pub(crate) fn define_all(
     let rt = declare_rt(module)?;
     let func_ids = declare_subroutines(module, subs)?;
     let decls = Decls { rt, func_ids };
+    let lowering = LowerProgram::new(prog);
     for sub in subs {
         let mut ctx = module.make_context();
         ctx.func.signature = word_signature(module.target_config(), param_count(sub));
         let fid = decls.func_ids[&sub.entry];
         ctx.func.name = UserFuncName::user(0, fid.as_u32());
         let mut imports = ModuleImports { module: &mut *module, decls: &decls, subs };
-        translate_subroutine(&mut imports, &mut ctx.func, fbctx, prog, sub, subs)?;
+        translate_subroutine(&mut imports, &mut ctx.func, fbctx, &lowering, sub, subs)?;
         observe(Stage::Built, fid, &mut ctx);
         module.define_function(fid, &mut ctx).map_err(|e| DefineError::Module(Box::new(e)))?;
         observe(Stage::Defined, fid, &mut ctx);
@@ -547,7 +550,7 @@ pub(crate) fn translate_subroutine(
     imports: &mut impl FuncImports,
     func: &mut Function,
     fbctx: &mut FunctionBuilderContext,
-    prog: &Program,
+    lowering: &LowerProgram<'_>,
     sub: &Subroutine,
     subs: &[Subroutine],
 ) -> Result<(), CodegenError> {
@@ -563,7 +566,7 @@ pub(crate) fn translate_subroutine(
     let arity: HashMap<usize, u32> = subs.iter().map(|callee| (callee.entry, param_count(callee))).collect();
     let config = imports.frontend_config();
     lower_subroutine(
-        prog,
+        lowering,
         sub,
         |entry| arity.get(&entry).copied(),
         |banks, body, entry| Ok(ClifSink::prologue(builder, config, rt, callees, banks, body, entry)),

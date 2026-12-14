@@ -227,6 +227,7 @@ fn nothing_after_a_faulting_call_is_stepped() {
         ("box_set", vec![Instr::Li(l0, 0), Instr::Li(l1, 1)], Instr::BoxSet(l0, l1)),
         ("div", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Div, rr, l0, l1)),
         ("mod", vec![Instr::Li(l0, 7), Instr::Li(l1, 0)], Instr::Bin(BinOp::Mod, rr, l0, l1)),
+        ("fail", vec![], Instr::Fail("boom".to_string())),
     ];
     for (name, setup, faulting) in cases {
         let program = |after: &[Instr]| {

@@ -513,3 +513,28 @@ unparenthesized ranges do not chain
 --------------------------------------------------------------------------------
 
 (source_file)
+
+================================================================================
+a panic is an atom holding its message, in either arm of an if
+================================================================================
+
+if is_empty(xs) { panic((("index out of range"))) } else { head(xs) }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (if_expression
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))
+    (block
+      (panic_expression
+        (parenthesized_expression
+          (parenthesized_expression
+            (string)))))
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier))))))

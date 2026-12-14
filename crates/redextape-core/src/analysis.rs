@@ -215,7 +215,9 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Break
         | TokenKind::Continue
         | TokenKind::Return
-        | TokenKind::Match => TokenClass::Keyword,
+        | TokenKind::Match
+        | TokenKind::Panic
+        | TokenKind::Assert => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star

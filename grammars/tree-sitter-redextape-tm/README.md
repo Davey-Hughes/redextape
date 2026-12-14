@@ -560,7 +560,7 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **206 lines**, against the mini-language's **406**, rxm's **191** and λ's **77** — what
+`grammar.js` is **206 lines**, against the mini-language's **429**, rxm's **200** and λ's **77** — what
 a fifteen-keyword, line-oriented form with three stage names and a type rule costs, plus the comments
 recording what `fold`'s own token admits. `queries/highlights.scm`
 holds **16 patterns** over **11 capture names**, and `tm::CAPTURE_CLASSES` has **11 rows**, checked

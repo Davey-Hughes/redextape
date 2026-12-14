@@ -54,6 +54,8 @@ pub struct ClifLeg {
     /// then stops need not be where the run under the input's caps stops, so `step` does not hand it to the
     /// scout.
     raised: bool,
+    /// The program's `fail` texts in pc order, which every stepper's runtime holds, a rewound one too.
+    messages: Vec<String>,
 }
 
 self_cell::self_cell!(
@@ -91,11 +93,12 @@ impl ClifLeg {
         let names: Vec<String> = partition(&input.program)?.into_iter().map(|sub| sub.name).collect();
         let rows = crate::listing::listing(&funcs, &names);
         let caps = input.caps;
+        let messages = input.program.fail_messages();
         let runs = Runs::new(funcs, |funcs| Steppers {
-            cursor: Stepper::new(funcs, caps),
-            scout: Scout::Running(Box::new(Stepper::new(funcs, caps))),
+            cursor: Stepper::with_messages(funcs, caps, messages.clone()),
+            scout: Scout::Running(Box::new(Stepper::with_messages(funcs, caps, messages.clone()))),
         });
-        Ok(ClifLeg { runs, listing: rows, ty: input.ty, language: input.language, caps, raised: false })
+        Ok(ClifLeg { runs, listing: rows, ty: input.ty, language: input.language, caps, raised: false, messages })
     }
 
     /// The rows of the leg's functions.
@@ -147,8 +150,8 @@ impl ClifLeg {
     /// Back to step 0 under the input's caps, keeping the end the cursor found under them, which `step` gave
     /// the scout.
     pub fn rewind(&mut self) {
-        let caps = self.caps;
-        self.runs.with_dependent_mut(|funcs, runs| runs.cursor = Stepper::new(funcs, caps));
+        let (caps, messages) = (self.caps, self.messages.clone());
+        self.runs.with_dependent_mut(|funcs, runs| runs.cursor = Stepper::with_messages(funcs, caps, messages));
         self.raised = false;
     }
 

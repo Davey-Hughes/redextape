@@ -249,9 +249,9 @@ fn machine_executable_matches_machine_listing_and_exposes_raw_bytes_and_relocs()
     assert_eq!(exec.functions[1].bytes.len(), 176);
     assert_eq!(exec.rt_imports.len(), redextape_native::RtFn::ALL.len());
     assert!(exec.safe_depth > 0 && exec.safe_depth < 100_000);
-    // Verify rt_enter (8), sum_to.0 (14), rt_leave (9) in $main and rt_tick (7) in sum_to.0.
+    // Verify rt_enter (8), sum_to.0 (15), rt_leave (9) in $main and rt_tick (7) in sum_to.0.
     let main_callees: Vec<(u32, bool)> = exec.functions[0].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
-    assert_eq!(main_callees, [(8, true), (14, false), (9, true)]);
+    assert_eq!(main_callees, [(8, true), (15, false), (9, true)]);
     let sum_callees: Vec<(u32, bool)> = exec.functions[1].relocs.iter().map(|r| (r.callee, r.absolute)).collect();
     assert_eq!(sum_callees, [(7, true)]);
 }
@@ -273,7 +273,7 @@ fn sum_to_x86_disassembly_uses_clean_symbols_hex_and_rip_relative() {
         ("movabsq $0x0, %rcx", "mov rcx, 0x0", Some("u0:8 rt_enter")),
         ("callq *%rcx", "call rcx", Some("u0:8 rt_enter")),
         ("jne 0x006e", "jne 0x006e", None),
-        ("callq sum_to.0", "call sum_to.0", Some("u0:14 sum_to.0")),
+        ("callq sum_to.0", "call sum_to.0", Some("u0:15 sum_to.0")),
         ("movq %r13, 0x8(%rsp)", "mov [rsp+0x8], r13", None),
         ("cmovbq 0x00a8(%rip), %rax", "cmovb rax, [rip+0x00a8]", None),
     ] {
@@ -299,7 +299,7 @@ fn sum_to_arm64_disassembly_uses_clean_symbols_and_padded_targets() {
         ("ldr x11, 0x001c", None),
         (".8byte 0x0", Some("u0:8 rt_enter")),
         ("blr x11", Some("u0:8 rt_enter")),
-        ("bl sum_to.0", Some("u0:14 sum_to.0")),
+        ("bl sum_to.0", Some("u0:15 sum_to.0")),
         ("cbnz x0, 0x0068", None),
     ] {
         assert!(insts.contains(&expected), "missing expected row {expected:?}");

@@ -594,12 +594,23 @@ mod tests {
     #[test]
     fn a_deep_256_node_arm_compiles_on_a_small_stack() {
         let nested_list = format!("{}{}", "[".repeat(127), "]".repeat(127));
-        let nested_tuple = format!("{}(0, _, _){}", "(".repeat(126), ", _)".repeat(126));
-        for pattern in [format!("({nested_list}, _, _)"), nested_tuple] {
+        let left = format!("{}(0, _, _){}", "(".repeat(126), ", _)".repeat(126));
+        let right = format!("{}(0, _, _){}", "(_, ".repeat(126), ")".repeat(126));
+        let middle = format!("{}(0, _, _){}", "(_, ".repeat(84), ", _)".repeat(84));
+        let mixed = (0..125).fold("(0 | 1, _)".to_string(), |part, level| match level % 3 {
+            0 => format!("[({part}),]"),
+            1 => format!("({part}, _,)"),
+            _ => format!("(_, {part})"),
+        });
+        for pattern in [format!("({nested_list}, _, _)"), left, right, middle, mixed] {
             let src = format!("fn f(t) {{ match t {{ {pattern} => 1, _ => 0 }} }}");
             let analysis = std::thread::Builder::new()
                 .stack_size(512 * 1024)
-                .spawn(move || crate::analyze(&src))
+                .spawn(move || {
+                    let formatted = crate::format(&src).expect("format a valid pattern");
+                    assert_eq!(crate::format(&formatted).expect("reformat a valid pattern"), formatted);
+                    crate::analyze(&src)
+                })
                 .expect("spawn")
                 .join()
                 .expect("no stack overflow");

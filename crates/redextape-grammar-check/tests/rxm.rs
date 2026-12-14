@@ -79,7 +79,7 @@ fn every_corpus_program_parses_without_error_nodes() {
     }
 }
 
-/// Rxm's mandatory half of `every_query_pattern_fires`. Five of the twelve patterns — `result`'s
+/// Rxm's mandatory half of `every_query_pattern_fires`. Five of the thirteen patterns — `result`'s
 /// keyword, the type names, `List`, the brackets and `@comment` — are unreachable from a HEADER-LESS
 /// listing, and `@comment` is unreachable from any printer at all, so a `CORPUS` of bare listings
 /// would leave them at zero coverage with every other test in this file still green.
@@ -118,7 +118,7 @@ fn a_conflicting_query_is_rejected() {
 /// The headered leg — **the only corpus in this crate that reaches `Keyword` and `Ident` for rxm**,
 /// and the one that reaches every mnemonic. `FIXED_CORPUS` is fixed rather than generated because
 /// `arb_expr_over` is five arms over numeric leaves: it never produces a list operation, a call or
-/// a mutable capture, so it reaches eight of the twenty-six mnemonics and no more.
+/// a mutable capture, so it reaches eight of the twenty-seven mnemonics and no more.
 #[test]
 fn the_rxm_grammar_agrees_with_the_headered_printer() {
     let mut keywords = 0;
@@ -156,13 +156,13 @@ fn type_names_on_result_lines_counts_every_type_name() {
 }
 
 /// **The whole mnemonic table, reached by LOWERING AND PRINTING rather than by constructing `Instr`
-/// values — the only route in this tree that does.** Not the only check that reaches all 26:
+/// values — the only route in this tree that does.** Not the only check that reaches all 27:
 /// `rxm_syntax.rs` covers the same table by construction three times over, in
 /// `table_agrees_with_the_printer`, `every_table_mnemonic_builds_an_instruction` and
 /// `the_table_has_one_row_per_mnemonic_and_no_duplicates`. What is unique here is that the mnemonics
 /// arrive through real programs, so this is a claim about text an editor would actually be handed.
-/// `rxm_roundtrip.rs`'s `the_demo_corpus_covers_thirteen_of_the_sixteen_instr_variants` asserts 13
-/// of 16 `Instr` variants, and that test's own doc records the missing three as structural to that
+/// `rxm_roundtrip.rs`'s `the_demo_corpus_covers_fourteen_of_the_seventeen_instr_variants` asserts 14
+/// of 17 `Instr` variants, and that test's own doc records the missing three as structural to that
 /// file's `lower` helper. Lowering through `lower_program` instead reaches all of them.
 ///
 /// Counted from the printed TEXT rather than by matching on `Instr`, so this test needs nothing
@@ -173,7 +173,7 @@ fn type_names_on_result_lines_counts_every_type_name() {
 fn the_fixed_corpus_reaches_every_mnemonic() {
     const ALL: &[&str] = &[
         "add", "box", "box_get", "box_set", "call", "cmpeq", "cmpge", "cmpgt", "cmple", "cmplt", "cmpne", "cons",
-        "halt", "head", "isempty", "jmp", "jz", "li", "mov", "mul", "nil", "ret", "sub", "tail", "div", "mod",
+        "halt", "head", "isempty", "jmp", "jz", "li", "mov", "mul", "nil", "ret", "sub", "tail", "div", "mod", "fail",
     ];
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for src in FIXED_CORPUS {
@@ -191,7 +191,7 @@ fn the_fixed_corpus_reaches_every_mnemonic() {
         }
     }
     let want: std::collections::BTreeSet<String> = ALL.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(seen, want, "the fixed corpus must print every one of the 26 mnemonics");
+    assert_eq!(seen, want, "the fixed corpus must print every one of the 27 mnemonics");
 }
 
 /// The header-less leg, generated.

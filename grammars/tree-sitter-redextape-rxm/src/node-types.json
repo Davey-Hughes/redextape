@@ -26,6 +26,22 @@
     }
   },
   {
+    "type": "fail_instruction",
+    "named": true,
+    "fields": {
+      "message": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "function_type",
     "named": true,
     "fields": {
@@ -251,6 +267,10 @@
           "named": true
         },
         {
+          "type": "fail_instruction",
+          "named": true
+        },
+        {
           "type": "imm_instruction",
           "named": true
         },
@@ -423,6 +443,10 @@
     "named": false
   },
   {
+    "type": "fail",
+    "named": false
+  },
+  {
     "type": "halt",
     "named": false
   },
@@ -481,6 +505,10 @@
   {
     "type": "ret",
     "named": false
+  },
+  {
+    "type": "string",
+    "named": true
   },
   {
     "type": "sub",

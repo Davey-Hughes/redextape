@@ -2,7 +2,7 @@
 //!
 //! **The parser dispatches on a table, and the table is checked against the printer.** `instr_parts`
 //! decides how an instruction is written; `MNEMONICS` decides how one is read. They are separate
-//! because they run in opposite directions — 26 mnemonics fold back into 16 `Instr` variants, since
+//! because they run in opposite directions — 27 mnemonics fold back into 17 `Instr` variants, since
 //! `Instr::Bin` prints as one of eleven — and `table_agrees_with_the_printer` is what stops them
 //! drifting: it derives each mnemonic's operand shape from the printer's own output and compares.
 //!
@@ -30,13 +30,15 @@ pub(super) enum Shape {
     RI,
     RL,
     L,
+    /// `fail "text"`: one string literal.
+    S,
 }
 
 impl Shape {
     /// The operand kinds this shape expects, in order. The parser reads it left to right and the
     /// differential compares it against what the printer emitted.
     fn kinds(self) -> &'static [OperandKind] {
-        use OperandKind::{Imm, Label, Reg};
+        use OperandKind::{Imm, Label, Reg, Str};
         match self {
             Shape::Nullary => &[],
             Shape::R => &[Reg],
@@ -45,12 +47,13 @@ impl Shape {
             Shape::RI => &[Reg, Imm],
             Shape::RL => &[Reg, Label],
             Shape::L => &[Label],
+            Shape::S => &[Str],
         }
     }
 }
 
-/// Every mnemonic the printer can emit, with the operand shape that follows it. 26 entries against
-/// 16 `Instr` variants: the eleven below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
+/// Every mnemonic the printer can emit, with the operand shape that follows it. 27 entries against
+/// 17 `Instr` variants: the eleven below marked `Bin` all build `Instr::Bin` with a different `BinOp`.
 const MNEMONICS: &[(&str, Shape)] = &[
     ("li", Shape::RI),
     ("mov", Shape::RR),
@@ -78,6 +81,7 @@ const MNEMONICS: &[(&str, Shape)] = &[
     ("box_set", Shape::RR),
     ("div", Shape::RRR), // Bin
     ("mod", Shape::RRR), // Bin
+    ("fail", Shape::S),
 ];
 
 /// The shape `mnemonic` takes, or `None` if nothing prints it.
@@ -95,9 +99,9 @@ pub struct MnemonicDoc {
     pub operands: &'static [&'static str],
 }
 
-/// What each of the 26 spellings does.
+/// What each of the 27 spellings does.
 ///
-/// **26 ROWS AGAINST 16 `Instr` VARIANTS, AND THE ELEVEN ARE WHY THIS IS AUTHORED.** `Instr::Bin`
+/// **27 ROWS AGAINST 17 `Instr` VARIANTS, AND THE ELEVEN ARE WHY THIS IS AUTHORED.** `Instr::Bin`
 /// prints as one of eleven and carries one doc comment — `rd <- ra op rb` — for all of them, so the
 /// arithmetic and comparison spellings cannot be transcribed from it. Held to `MNEMONICS` by
 /// `every_mnemonic_has_a_doc_row_and_every_row_a_mnemonic`, and to `Shape` by its sibling.
@@ -216,6 +220,11 @@ pub(super) const MNEMONIC_DOCS: &[MnemonicDoc] = &[
         summary: "The remainder of the left register divided by the right, a Nat. Faults when the right is 0.",
         operands: &["destination", "left", "right"],
     },
+    MnemonicDoc {
+        mnemonic: "fail",
+        summary: "Stops the program with a fault that says the text.",
+        operands: &["message"],
+    },
 ];
 
 /// The mnemonic on the line containing `offset`, with its doc row.
@@ -237,7 +246,7 @@ pub fn instr_at(src: &str, offset: usize) -> Option<(Span, &'static MnemonicDoc)
             // feeding it to `trimmed_at` makes the pad structurally zero and reports every indented
             // mnemonic one line's worth of leading whitespace too early. `trimmed_at`'s own doc
             // warns of the same mistake at the TM `start`/`state` sites.
-            let content = comments::split_trailing(content).0;
+            let content = split_comment(content).0;
             let (trimmed, pad) = trimmed_at(content);
             // A label line is `name:` and carries no mnemonic; the label row answers it instead.
             let word = trimmed.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
@@ -248,6 +257,61 @@ pub fn instr_at(src: &str, offset: usize) -> Option<(Span, &'static MnemonicDoc)
         start = end;
     }
     None
+}
+
+/// `comments::split_trailing`, but a `fail` line's `;` inside its quoted message is text.
+///
+/// **ONLY A `fail` LINE READS A QUOTE AS OPENING A STRING.** `.tm` shares `split_trailing`, and a `"`
+/// is a legal TM symbol and state name, so the shared splitter stays as it is; in `.rxm` a label name
+/// may hold a `"` too (`label_name_representable` refuses only whitespace, `:` and `,`). A line whose
+/// first word is `fail` is the one place a quote means a string, and no file written before `fail`
+/// existed has one, so every such file splits exactly as it did. Inside the string a backslash
+/// escapes the next character, as `escape::scan` reads it; an unclosed string runs to the line's end,
+/// and the reader then reports it unterminated.
+fn split_comment(content: &str) -> (&str, Option<&str>) {
+    if content.split_whitespace().next() != Some("fail") {
+        return comments::split_trailing(content);
+    }
+    content
+        .split_once(outside_string(';', true))
+        .map_or((content, None), |(code, comment)| (code, Some(comment.trim())))
+}
+
+/// Match a separator while scanning left to right. Quote handling is off for shapes whose operand
+/// may be a label: a quote in a label is its own character.
+fn outside_string(separator: char, quoted: bool) -> impl FnMut(char) -> bool {
+    let mut in_string = false;
+    let mut escaped = false;
+    move |c| {
+        if !quoted {
+            return c == separator;
+        }
+        if escaped {
+            escaped = false;
+        } else if in_string && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            in_string = !in_string;
+        } else {
+            return !in_string && c == separator;
+        }
+        false
+    }
+}
+
+/// One string literal operand, read through `escape::scan`: the whole operand must be the literal.
+fn parse_str(text: &str) -> Result<String, String> {
+    if !text.starts_with('"') {
+        return Err(format!("`{text}` is not a string literal (expected `\"text\"`)"));
+    }
+    let scanned = crate::escape::scan(text, 0);
+    if let Some(d) = scanned.diags.first() {
+        return Err(d.message.clone());
+    }
+    if scanned.end != text.len() {
+        return Err(format!("unexpected `{}` after the string literal", &text[scanned.end..]));
+    }
+    Ok(scanned.chars.into_iter().map(|(c, _)| c).collect())
 }
 
 /// The inverse of `bin_mnemonic`. `None` for a mnemonic that is not one of the eleven.
@@ -347,10 +411,11 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
         // branch need it, and two copies is one more than can be kept in agreement by reading.
         let indent = content.len() - content.trim_start().len();
 
-        // A `;` unconditionally starts a comment in this grammar, so no legal mnemonic or label name
-        // can contain one — that is what makes splitting here safe, not any check that runs later. The
+        // Outside a quoted string, a `;` always starts a comment in this grammar, so no legal mnemonic or
+        // label name can contain one — that is what makes splitting here safe, not any check that runs
+        // later. Inside a `fail`'s quoted message a `;` is text, and `split_comment` skips the quotes. The
         // cost: a hand-written `weird;name:` reads as the label `weird`, silently, with no diagnostic.
-        let (before, comment) = comments::split_trailing(content);
+        let (before, comment) = split_comment(content);
         let text = before.trim();
         if text.is_empty() {
             if let Some(body) = comment {
@@ -517,7 +582,7 @@ fn parse_instr(text: &str) -> Result<Instr, String> {
 type InstrWithLabel<'a> = (Instr, Option<(&'a str, usize)>);
 
 /// `parse_instr`, plus where the `Label` operand begins relative to the start of `text` — `None`
-/// for the twenty-one mnemonics that take no label.
+/// for the twenty-four mnemonics that take no label.
 ///
 /// **THE OFFSET IS RECORDED AS THE OPERANDS ARE SPLIT**, which is the discipline `print_tm_inner`
 /// already states for its own spans: an offset is exact by construction and nothing re-scans the
@@ -540,7 +605,8 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
     let mut operands: Vec<(&str, usize)> = Vec::new();
     if !rest.is_empty() {
         let mut cursor = rest_start;
-        for piece in rest.split(',').take(kinds.len() + 1) {
+        let quoted = kinds.contains(&OperandKind::Str);
+        for piece in rest.split(outside_string(',', quoted)).take(kinds.len() + 1) {
             operands.push((piece.trim(), cursor + (piece.len() - piece.trim_start().len())));
             cursor += piece.len() + 1; // `+ 1` for the comma `split` consumed
         }
@@ -606,7 +672,8 @@ fn parse_instr_at(text: &str) -> Result<InstrWithLabel<'_>, String> {
         "box" => Ok(Instr::Box(reg(0)?, reg(1)?)),
         "box_get" => Ok(Instr::BoxGet(reg(0)?, reg(1)?)),
         "box_set" => Ok(Instr::BoxSet(reg(0)?, reg(1)?)),
-        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 26 and
+        "fail" => Ok(Instr::Fail(parse_str(operands[0].0)?)),
+        // Unreachable in practice: `shape_of` succeeded above, so `mnemonic` is one of the 27 and
         // every one is handled here or by `bin_op_for`. Returning an error rather than
         // `unreachable!()` keeps the no-panic rule mechanical, and
         // `every_table_mnemonic_builds_an_instruction` is what proves the arm is dead.
@@ -641,7 +708,7 @@ mod tests {
     use crate::tm::rxm::{Instr, Operand, Reg, instr_parts};
     use crate::ty::Ty;
 
-    /// One instance of all 16 `Instr` variants, with all eleven `BinOp`s for `Bin`. The differential
+    /// One instance of all 17 `Instr` variants, with all eleven `BinOp`s for `Bin`. The differential
     /// below is only as complete as this list, so it is written variant by variant rather than
     /// generated.
     fn every_instr() -> Vec<Instr> {
@@ -674,6 +741,7 @@ mod tests {
             Instr::Box(Reg::Loc(7), Reg::Loc(0)),
             Instr::BoxGet(Reg::Loc(8), Reg::Loc(7)),
             Instr::BoxSet(Reg::Loc(7), Reg::Loc(0)),
+            Instr::Fail("a, b; \"c\"".to_string()),
         ];
         v.extend(ops.into_iter().map(|op| Instr::Bin(op, Reg::Loc(9), Reg::Loc(0), Reg::Loc(1))));
         v
@@ -712,7 +780,7 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), before, "duplicate mnemonic in MNEMONICS");
-        assert_eq!(before, 26, "26 mnemonics fold into 16 Instr variants");
+        assert_eq!(before, 27, "27 mnemonics fold into 17 Instr variants");
     }
 
     /// The eleven-to-one fold, in the direction that matters: a `cmpge` read as `Gt` is a program that
@@ -878,7 +946,11 @@ mod tests {
         // to the input, and not a silent truncation to a shorter instruction.
         let long = format!("mov\t{}", vec!["r0"; 10_000].join(", "));
         let e = parse_instr(&long).expect_err("mov takes two operands, not ten thousand");
-        assert!(e.starts_with("`mov` takes 2 operand(s), found"), "{e}");
+        assert_eq!(e, "`mov` takes 2 operand(s), found 3");
+
+        let long = format!("fail\t\"a, b\"{}", ",".repeat(10_000));
+        let e = parse_instr(&long).expect_err("only the comma inside the message is literal");
+        assert_eq!(e, "`fail` takes 1 operand(s), found 2");
     }
 
     #[test]
@@ -927,6 +999,7 @@ mod tests {
                 Shape::RI => "\tr0, #1".to_string(),
                 Shape::RL => "\tr0, lbl".to_string(),
                 Shape::L => "\tlbl".to_string(),
+                Shape::S => "\t\"boom\"".to_string(),
             };
             let line = format!("{mnemonic}{operands}");
             assert!(parse_instr(&line).is_ok(), "`{line}` must build an instruction");
@@ -1291,6 +1364,7 @@ mod tests {
                     OperandKind::Reg => format!("r{i}"),
                     OperandKind::Imm => "#1".to_string(),
                     OperandKind::Label => "target".to_string(),
+                    OperandKind::Str => "\"boom\"".to_string(),
                 })
                 .collect();
             let src = format!("target:\n\t{mnemonic}\t{}\n", operands.join(", "));

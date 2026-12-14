@@ -484,6 +484,15 @@
           "type": "ALIAS",
           "content": {
             "type": "STRING",
+            "value": "fail"
+          },
+          "named": true,
+          "value": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "STRING",
             "value": "result"
           },
           "named": true,
@@ -521,6 +530,10 @@
         {
           "type": "SYMBOL",
           "name": "jump_instruction"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "fail_instruction"
         }
       ]
     },
@@ -750,6 +763,23 @@
         }
       ]
     },
+    "fail_instruction": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "fail"
+        },
+        {
+          "type": "FIELD",
+          "name": "message",
+          "content": {
+            "type": "SYMBOL",
+            "name": "string"
+          }
+        }
+      ]
+    },
     "register": {
       "type": "TOKEN",
       "content": {
@@ -762,6 +792,38 @@
       "content": {
         "type": "PATTERN",
         "value": "#[0-9]+"
+      }
+    },
+    "string": {
+      "type": "TOKEN",
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "\""
+          },
+          {
+            "type": "REPEAT",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "PATTERN",
+                  "value": "[^\"\\\\\\r\\n]"
+                },
+                {
+                  "type": "PATTERN",
+                  "value": "\\\\[^\\r\\n]"
+                }
+              ]
+            }
+          },
+          {
+            "type": "STRING",
+            "value": "\""
+          }
+        ]
       }
     },
     "identifier": {

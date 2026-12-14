@@ -180,8 +180,8 @@ fn the_lambda_grammar_agrees_with_the_printer_on_every_corpus_program() {
     // shows anyone — the floor below is what actually catches a regression.
     eprintln!("lambda corpus leg: {printed}/{total} mini::CORPUS programs lowered to λ");
     assert!(
-        printed >= 28,
-        "only {printed}/{total} corpus programs lowered (expected at least 28); the corpus is not exercising λ"
+        printed >= 29,
+        "only {printed}/{total} corpus programs lowered (expected at least 29); the corpus is not exercising λ"
     );
 }
 

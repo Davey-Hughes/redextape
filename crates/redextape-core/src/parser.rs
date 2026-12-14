@@ -3,7 +3,7 @@
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
 use crate::ast::{
-    BinOp, Block, Expr, ListRest, MatchArm, Param, Pattern, PatternKind, Program, RestBinding, Stmt, TypeExpr,
+    BinOp, Block, Expr, ListRest, MatchArm, Message, Param, Pattern, PatternKind, Program, RestBinding, Stmt, TypeExpr,
     TypeExprKind, TypeParam,
 };
 use crate::diagnostic::Diagnostic;
@@ -187,6 +187,12 @@ enum BlockItem {
     Tail(Expr),
 }
 
+struct PatternFrame {
+    open: Token,
+    parts: Vec<Pattern>,
+    outer_alternatives: Vec<Pattern>,
+}
+
 impl Parser<'_> {
     fn peek(&self) -> Token {
         self.tokens[self.pos]
@@ -270,6 +276,7 @@ impl Parser<'_> {
             TokenKind::Fn => return Ok(BlockItem::Stmt(self.parse_fn()?)),
             TokenKind::While => return Ok(BlockItem::Stmt(self.parse_while()?)),
             TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
+            TokenKind::Assert => return Ok(BlockItem::Stmt(self.parse_assert()?)),
             _ => {}
         }
         // An identifier followed by `=` or a compound `op=` is an assignment statement.
@@ -553,6 +560,34 @@ impl Parser<'_> {
         Ok(Stmt::For { var, start, end, inclusive: *inclusive, body, span })
     }
 
+    /// `assert(COND);` or `assert(COND, "MESSAGE");`. The parentheses read as a call's arguments and
+    /// their shape is checked after, so a wrong count and a computed message each get their own error
+    /// rather than a bare "expected `)`". A shape error propagates, so the statement loop resyncs.
+    fn parse_assert(&mut self) -> PResult<Stmt> {
+        let kw = self.expect(TokenKind::Assert, "`assert`")?;
+        let (mut args, call) = self.parse_fault_args(kw, "assert")?;
+        if args.is_empty() || args.len() > 2 {
+            return Err(Diagnostic::error(call, "`assert` takes a condition and an optional message"));
+        }
+        let message = if args.len() == 2 { args.pop().as_ref().map(message_of).transpose()? } else { None };
+        let Some(cond) = args.pop() else { unreachable!("one or two arguments, checked above") };
+        let semi = self.expect_or_record(TokenKind::Semi, "`;`");
+        Ok(Stmt::Assert { cond, message, span: kw.span.merge(semi) })
+    }
+
+    /// The parenthesised arguments after the fault keyword `kw`, spelled `name`, and the span from
+    /// the keyword to the `)`. A `!` after the keyword is Rust's macro spelling, refused by name.
+    fn parse_fault_args(&mut self, kw: Token, name: &str) -> PResult<(Vec<Expr>, Span)> {
+        if self.peek().kind == TokenKind::Bang {
+            let bang = self.peek().span;
+            return Err(Diagnostic::error(bang, format!("redextape has no macros: drop the `!` after `{name}`")));
+        }
+        self.expect(TokenKind::LParen, "`(`")?;
+        let args = self.parse_expr_list(TokenKind::RParen)?;
+        let close = self.expect(TokenKind::RParen, "`)`")?;
+        Ok((args, kw.span.merge(close.span)))
+    }
+
     fn parse_assign(&mut self) -> PResult<Stmt> {
         let name_tok = self.bump(); // Ident (checked by caller)
         let target = self.text(name_tok.span);
@@ -791,6 +826,7 @@ impl Parser<'_> {
         Ok(if t.kind == TokenKind::Break { Expr::Break { span: t.span } } else { Expr::Continue { span: t.span } })
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm per token that starts an atom")]
     fn parse_atom(&mut self) -> PResult<Expr> {
         let t = self.peek();
         match t.kind {
@@ -900,6 +936,18 @@ impl Parser<'_> {
                 self.bump();
                 self.parse_match_rest(t)
             }
+            TokenKind::Panic => {
+                self.bump();
+                let (mut args, span) = self.parse_fault_args(t, "panic")?;
+                if args.len() != 1 {
+                    return Err(Diagnostic::error(span, "`panic` takes one string literal"));
+                }
+                let Some(arg) = args.pop() else { unreachable!("one argument, checked above") };
+                Ok(Expr::Fail { message: message_of(&arg)?, span })
+            }
+            // Statement position takes `assert` in `parse_block_item`, so reaching it here means an
+            // expression was expected.
+            TokenKind::Assert => Err(Diagnostic::error(t.span, "`assert` is a statement")),
             _ => Err(Diagnostic::error(t.span, "expected an expression")),
         }
     }
@@ -1163,43 +1211,56 @@ impl Parser<'_> {
         }
     }
 
-    /// One pattern: alternatives separated by `|`, each a pattern atom. Nested patterns recurse through
-    /// here, so each level counts against `MAX_PARSE_DEPTH` as a nested expression does, and the
-    /// checker, printer and desugar that recurse over a pattern stay within the same bound.
+    /// One pattern: alternatives separated by `|`, each a pattern atom. Open tuples, groups and
+    /// lists use explicit frames so descending into any part costs the same native stack space.
+    /// Each nested part still counts toward the shared depth limit for recursive AST consumers.
     fn parse_pattern(&mut self) -> PResult<Pattern> {
-        self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
-            self.depth -= 1;
-            return Err(Diagnostic::error(self.peek().span, "pattern nested too deeply"));
-        }
-        let r = self.parse_pattern_inner();
-        self.depth -= 1;
-        r
-    }
-
-    fn parse_pattern_inner(&mut self) -> PResult<Pattern> {
-        let first = self.parse_pattern_atom()?;
-        if self.peek().kind == TokenKind::Pipe { self.parse_pattern_alternatives(first) } else { Ok(first) }
-    }
-
-    // Keep alternative and literal parsing off the common tuple/list recursion path, where
-    // each extra stack slot is paid once per nesting level.
-    fn parse_pattern_alternatives(&mut self, first: Pattern) -> PResult<Pattern> {
-        let mut alternatives = vec![first];
-        while self.peek().kind == TokenKind::Pipe {
-            self.bump();
-            alternatives.push(self.parse_pattern_atom()?);
-        }
-        let span = alternatives[0].span.merge(alternatives[alternatives.len() - 1].span);
-        Ok(Pattern { kind: PatternKind::Or(alternatives), span })
-    }
-
-    fn parse_pattern_atom(&mut self) -> PResult<Pattern> {
-        let t = self.peek();
-        match t.kind {
-            TokenKind::LParen => self.parse_tuple_pattern(),
-            TokenKind::LBracket => self.parse_list_pattern(),
-            _ => self.parse_pattern_leaf(t),
+        let mut frames: Vec<PatternFrame> = Vec::new();
+        let mut alternatives = Vec::new();
+        'atom: loop {
+            let mut atom = if let Some(frame) = frames.last_mut()
+                && frame.open.kind == TokenKind::LBracket
+                && alternatives.is_empty()
+                && let Some(list) = self.try_finish_list_pattern(frame)?
+            {
+                // A list's rest or closing bracket is not itself a nested item.
+                alternatives = std::mem::take(&mut frame.outer_alternatives);
+                frames.pop();
+                list
+            } else {
+                let token = self.peek();
+                if self.depth as usize + frames.len() >= MAX_PARSE_DEPTH as usize {
+                    return Err(Diagnostic::error(token.span, "pattern nested too deeply"));
+                }
+                if matches!(token.kind, TokenKind::LParen | TokenKind::LBracket) {
+                    frames.push(PatternFrame {
+                        open: self.bump(),
+                        parts: Vec::new(),
+                        outer_alternatives: std::mem::take(&mut alternatives),
+                    });
+                    continue 'atom;
+                }
+                self.parse_pattern_leaf(token)?
+            };
+            loop {
+                if self.peek().kind == TokenKind::Pipe {
+                    self.bump();
+                    alternatives.push(atom);
+                    continue 'atom;
+                }
+                let part = if let Some(first) = alternatives.first() {
+                    let span = first.span.merge(atom.span);
+                    alternatives.push(atom);
+                    Pattern { kind: PatternKind::Or(std::mem::take(&mut alternatives)), span }
+                } else {
+                    atom
+                };
+                let Some(frame) = frames.last_mut() else { return Ok(part) };
+                let Some(closed) = self.finish_pattern_part(frame, part)? else { continue 'atom };
+                alternatives = std::mem::take(&mut frame.outer_alternatives);
+                frames.pop();
+                atom = closed;
+            }
         }
     }
 
@@ -1238,57 +1299,50 @@ impl Parser<'_> {
         Ok(Pattern { kind, span: t.span })
     }
 
-    /// `(p)`, which is `p` itself, or a tuple pattern of two or more parts, entered at the `(`.
-    fn parse_tuple_pattern(&mut self) -> PResult<Pattern> {
-        let open = self.bump();
-        let first = self.parse_pattern()?;
-        if self.peek().kind != TokenKind::Comma {
-            // Grouping, as `(e)` is for an expression: the pattern itself, its span unwidened.
+    /// Finish one part of a tuple, group or list; `None` means another part follows a comma.
+    fn finish_pattern_part(&mut self, frame: &mut PatternFrame, part: Pattern) -> PResult<Option<Pattern>> {
+        let tuple = frame.open.kind == TokenKind::LParen;
+        let first = frame.parts.is_empty();
+        if tuple && first && self.peek().kind != TokenKind::Comma {
+            // Grouping leaves the enclosed pattern's span unwidened.
             self.expect(TokenKind::RParen, "`)`")?;
-            return Ok(first);
+            return Ok(Some(part));
         }
-        let comma = self.bump();
-        if self.peek().kind == TokenKind::RParen {
-            return Err(Diagnostic::error(comma.span, "a tuple pattern needs two or more parts"));
+        if tuple && frame.parts.len() == MAX_TUPLE_PARTS {
+            let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
+            return Err(Diagnostic::error(part.span, msg));
         }
-        let mut parts = vec![first];
-        while self.peek().kind != TokenKind::RParen {
-            let part = self.parse_pattern()?;
-            if parts.len() == MAX_TUPLE_PARTS {
-                let msg = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
-                return Err(Diagnostic::error(part.span, msg));
+        frame.parts.push(part);
+        if self.peek().kind == TokenKind::Comma {
+            let comma = self.bump();
+            if !tuple || self.peek().kind != TokenKind::RParen {
+                return Ok(None);
             }
-            parts.push(part);
-            if self.peek().kind == TokenKind::Comma {
-                self.bump();
-            } else {
-                break;
+            if first {
+                return Err(Diagnostic::error(comma.span, "a tuple pattern needs two or more parts"));
             }
         }
-        let close = self.expect(TokenKind::RParen, "`)`")?;
-        Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.span.merge(close.span) })
+        self.close_pattern(frame, None).map(Some)
     }
 
-    /// `[p, q]`, `[p, ..]` or `[p, rest @ ..]`, entered at the `[`. The rest comes last; a trailing comma
-    /// may follow it as it may follow an item.
-    fn parse_list_pattern(&mut self) -> PResult<Pattern> {
-        let open = self.bump();
-        let mut items = Vec::new();
-        let mut tail = None;
-        while self.peek().kind != TokenKind::RBracket {
-            tail = self.parse_list_rest()?;
-            if tail.is_some() {
-                break;
-            }
-            items.push(self.parse_pattern()?);
-            if self.peek().kind == TokenKind::Comma {
-                self.bump();
-            } else {
-                break;
-            }
+    fn try_finish_list_pattern(&mut self, frame: &mut PatternFrame) -> PResult<Option<Pattern>> {
+        let tail = self.parse_list_rest()?;
+        if tail.is_none() && self.peek().kind != TokenKind::RBracket {
+            return Ok(None);
         }
-        let close = self.expect(TokenKind::RBracket, "`]`")?;
-        Ok(Pattern { kind: PatternKind::List { items, tail }, span: open.span.merge(close.span) })
+        self.close_pattern(frame, tail).map(Some)
+    }
+
+    fn close_pattern(&mut self, frame: &mut PatternFrame, tail: Option<ListRest>) -> PResult<Pattern> {
+        let (close, kind) = if frame.open.kind == TokenKind::LParen {
+            (self.expect(TokenKind::RParen, "`)`")?, PatternKind::Tuple(std::mem::take(&mut frame.parts)))
+        } else {
+            (
+                self.expect(TokenKind::RBracket, "`]`")?,
+                PatternKind::List { items: std::mem::take(&mut frame.parts), tail },
+            )
+        };
+        Ok(Pattern { kind, span: frame.open.span.merge(close.span) })
     }
 
     fn parse_list_rest(&mut self) -> PResult<Option<ListRest>> {
@@ -1338,12 +1392,22 @@ fn starts_value(kind: TokenKind) -> bool {
             | TokenKind::LBrace
             | TokenKind::If
             | TokenKind::Match
+            | TokenKind::Panic
             | TokenKind::Pipe
             | TokenKind::Bang
             | TokenKind::Break
             | TokenKind::Continue
             | TokenKind::Return
     )
+}
+
+/// A fault's message: a string literal, and nothing computed, so that saying what went wrong costs
+/// the program no steps.
+fn message_of(arg: &Expr) -> PResult<Message> {
+    match arg {
+        Expr::Str { chars, span } => Ok(Message { text: chars.iter().map(|&(c, _)| c).collect(), span: *span }),
+        other => Err(Diagnostic::error(other.span(), "a fault message is a string literal")),
+    }
 }
 
 /// Infix operators and their binding powers (higher binds tighter), Rust's order: `||` below `&&`,
@@ -2618,8 +2682,16 @@ mod match_tests {
 
     #[test]
     fn a_deep_pattern_is_refused_rather_than_overflowing() {
-        let src = format!("match t {{ {}x{} => 1 }}", "[".repeat(2000), "]".repeat(2000));
-        let (_, diags) = parse(&src);
-        assert!(diags.iter().any(|d| d.message == "pattern nested too deeply"), "{diags:?}");
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                for (open, close) in [("[", "]"), ("(", ", _)"), ("(_, ", ")"), ("[(_ | (", "))]")] {
+                    let src = format!("match t {{ {}x{} => 1 }}", open.repeat(2000), close.repeat(2000));
+                    assert_eq!(only_error(&src).message, "pattern nested too deeply");
+                }
+            })
+            .expect("spawn")
+            .join()
+            .expect("no stack overflow");
     }
 }

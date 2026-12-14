@@ -60,6 +60,8 @@ pub enum Instr {
     BoxGet(Reg, Reg),
     /// `box_set(rb, rv)` — overwrite the box in place (fault if rb is null/dangling)
     BoxSet(Reg, Reg),
+    /// `fail "text"` — stop the program with a fault that says `text`
+    Fail(String),
 }
 
 /// A whole program: a flat instruction stream plus label positions (name -> index it precedes).
@@ -77,6 +79,13 @@ impl Program {
     #[must_use]
     pub fn label_index(&self, name: &str) -> Option<usize> {
         self.labels.iter().find(|(n, _)| n == name).map(|(_, i)| *i)
+    }
+
+    /// The text of every `fail`, in pc order. A native backend passes a `fail`'s ordinal in this list,
+    /// one word, rather than its text, and its runtime holds the list to say which text was meant.
+    #[must_use]
+    pub fn fail_messages(&self) -> Vec<String> {
+        self.code.iter().filter_map(|i| if let Instr::Fail(text) = i { Some(text.clone()) } else { None }).collect()
     }
 
     /// Every way a `Program` can be ill-formed, as messages. Empty means valid.
@@ -217,6 +226,8 @@ pub(super) enum OperandKind {
     Reg,
     Imm,
     Label,
+    /// `fail`'s message: a string literal, quoted and escaped as the source language writes one.
+    Str,
 }
 
 /// One operand, classified by what it IS rather than how it prints — so a label named `retry` can
@@ -225,6 +236,7 @@ pub(super) enum Operand<'a> {
     Reg(Reg),
     Imm(u64),
     Label(&'a str),
+    Str(&'a str),
 }
 
 impl Operand<'_> {
@@ -234,6 +246,7 @@ impl Operand<'_> {
             Operand::Reg(_) => C::Register,
             Operand::Imm(_) => C::Nat,
             Operand::Label(_) => C::Label,
+            Operand::Str(_) => C::Str,
         }
     }
 
@@ -251,6 +264,7 @@ impl Operand<'_> {
             Operand::Reg(_) => OperandKind::Reg,
             Operand::Imm(_) => OperandKind::Imm,
             Operand::Label(_) => OperandKind::Label,
+            Operand::Str(_) => OperandKind::Str,
         }
     }
 }
@@ -260,6 +274,16 @@ fn operand_str(o: &Operand<'_>) -> String {
         Operand::Reg(r) => reg_str(*r),
         Operand::Imm(n) => format!("#{n}"),
         Operand::Label(l) => (*l).to_string(),
+        // Written through the one literal writer, so a quote, a backslash, a `;` or a `,` in the text
+        // reads back as itself: the reader steps over the quoted text whole.
+        Operand::Str(t) => {
+            let mut out = String::from('"');
+            for c in t.chars() {
+                crate::escape::write_code(&mut out, u64::from(u32::from(c)), '"');
+            }
+            out.push('"');
+            out
+        }
     }
 }
 
@@ -286,6 +310,7 @@ pub(super) fn instr_parts(i: &Instr) -> (&'static str, Vec<Operand<'_>>) {
         Instr::Box(rd, rv) => ("box", vec![Operand::Reg(*rd), Operand::Reg(*rv)]),
         Instr::BoxGet(rd, rb) => ("box_get", vec![Operand::Reg(*rd), Operand::Reg(*rb)]),
         Instr::BoxSet(rb, rv) => ("box_set", vec![Operand::Reg(*rb), Operand::Reg(*rv)]),
+        Instr::Fail(text) => ("fail", vec![Operand::Str(text)]),
     }
 }
 
@@ -527,7 +552,7 @@ pub(crate) fn instr_reg_over_cap(i: &Instr) -> bool {
         | Instr::BoxGet(a, b)
         | Instr::BoxSet(a, b) => reg_over_cap(*a) || reg_over_cap(*b),
         Instr::Bin(_, a, b, c) | Instr::Cons(a, b, c) => reg_over_cap(*a) || reg_over_cap(*b) || reg_over_cap(*c),
-        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt => false,
+        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt | Instr::Fail(_) => false,
     }
 }
 

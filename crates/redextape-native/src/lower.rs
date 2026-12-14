@@ -95,18 +95,45 @@ pub(crate) trait LowerSink {
     fn finish(self) -> Result<(), Self::Error>;
 }
 
+/// The flat rxm program and fault indices shared by all its subroutine walks.
+pub(crate) struct LowerProgram<'p> {
+    prog: &'p Program,
+    fail_ordinals: HashMap<usize, u64>,
+}
+
+impl<'p> LowerProgram<'p> {
+    pub(crate) fn new(prog: &'p Program) -> Self {
+        // Include even unreachable sites: the indices must line up with `Program::fail_messages`.
+        let fail_ordinals = prog
+            .code
+            .iter()
+            .enumerate()
+            .filter_map(|(pc, instr)| matches!(instr, Instr::Fail(_)).then_some(pc))
+            .enumerate()
+            .map(|(ordinal, pc)| (pc, ordinal as u64))
+            .collect();
+        Self { prog, fail_ordinals }
+    }
+}
+
 /// Lower `sub` through the sink `prologue` returns. `prologue` gets the bank sizes, `body` and the
 /// entry instruction's position; it creates one block per `body` entry in `body`'s order, sets up
 /// the banks (the first `params` `Arg`s from the parameters, every other register `0`) and
 /// branches to the entry block. `arity` gives the number of `Arg`s a subroutine entered at a code
 /// index takes.
 pub(crate) fn lower_subroutine<S: LowerSink>(
-    prog: &Program,
+    lowering: &LowerProgram<'_>,
     sub: &Subroutine,
     arity: impl Fn(usize) -> Option<u32>,
     prologue: impl FnOnce(Banks, &[usize], BodyPos) -> Result<S, S::Error>,
 ) -> Result<(), S::Error> {
-    let walk = Walk { prog, at: sub.body.iter().enumerate().map(|(k, &idx)| (idx, k)).collect(), arity };
+    let prog = lowering.prog;
+    let walk = Walk {
+        prog,
+        fail_ordinals: &lowering.fail_ordinals,
+        at: sub.body.iter().enumerate().map(|(k, &idx)| (idx, k)).collect(),
+        arity,
+    };
     let entry = walk.at.get(&sub.entry).map(|&k| BodyPos(k)).ok_or_else(|| S::missing_entry(sub.entry))?;
     let banks = Banks { params: param_count(sub), args: n_arg_vars(prog, sub), locals: sub.n_locals };
     let mut sink = prologue(banks, &sub.body, entry)?;
@@ -120,6 +147,7 @@ pub(crate) fn lower_subroutine<S: LowerSink>(
 
 struct Walk<'p, A> {
     prog: &'p Program,
+    fail_ordinals: &'p HashMap<usize, u64>,
     /// Code index to its position in `body`.
     at: HashMap<usize, usize>,
     arity: A,
@@ -244,7 +272,21 @@ impl<A: Fn(usize) -> Option<u32>> Walk<'_, A> {
                 sink.guard(RtFn::Faulted)?;
                 sink.jump(next()?)
             }
+            Instr::Fail(_) => self.fail(sink, idx),
         }
+    }
+
+    /// Lower the `fail` at code index `idx`. It passes one word, its ordinal in pc order, which is
+    /// its index in the runtime's `messages` (`Program::fail_messages`): the text itself never
+    /// reaches compiled code. The guard always leaves; the block still ends as `Ret` does, since it
+    /// has no successor.
+    fn fail<S: LowerSink>(&self, sink: &mut S, idx: usize) -> Result<(), S::Error> {
+        let ordinal = self.fail_ordinals[&idx];
+        let k = sink.constant(ordinal)?;
+        sink.call_rt(RtFn::Fail, &[k])?;
+        sink.guard(RtFn::Faulted)?;
+        let v = sink.read(Reg::Rr)?;
+        sink.ret(v)
     }
 }
 

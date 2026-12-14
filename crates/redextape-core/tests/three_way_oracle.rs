@@ -43,9 +43,9 @@ use redextape_core::parser::parse;
 use redextape_core::prelude::BUILTIN_NAMES;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun, TM_DEFAULT_CAPS,
-    TmCaps, TmRun, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque, lower_program,
-    parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted,
-    simulate_final, value_of_run,
+    TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque,
+    lower_program, parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described,
+    run_tm_fitted, simulate_final, value_of_run,
 };
 use redextape_core::token::TokenKind;
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
@@ -142,7 +142,8 @@ fn assert_mints_no_bindable_name(src: &str, core: &Core) {
             | Core::If(..)
             | Core::Apply(..)
             | Core::Seq(..)
-            | Core::While(..) => Vec::new(),
+            | Core::While(..)
+            | Core::Fail(..) => Vec::new(),
         };
         for name in names {
             assert!(
@@ -2599,4 +2600,83 @@ fn a_library_call_emits_the_text_of_its_hand_written_twin() {
     assert_eq!(rxm.replace("$list_map", "map"), twin_rxm, "rxm");
     assert_eq!(tm.replace("$list_map", "map"), twin_tm, "TM");
     assert_eq!((states, twin_states), (3_203, 3_203), "unary TM states");
+}
+
+/// `panic` and `assert` on paths that never fault: a `panic` in the arm a recursion never reaches, an
+/// `assert` in a loop that holds on every pass, and a `panic` in the arm a `let` never takes. Run
+/// three-way and read back from their files, as `DIV_MOD_DEMOS` is. `redextape-native/tests/native_oracle.rs`
+/// and `llvm_oracle.rs` copy this list and `PANIC_FAULT_DEMOS`; see `panic_demos_stay_synced_with_every_copy`.
+const PANIC_DEMOS: &[&str] = &[
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)",
+    "let mut n = 3; let mut acc = 0; while n > 0 { assert(n <= 3, \"n grew\"); acc = acc + n; n = n - 1; } acc",
+    "let xs = if false { panic(\"no list\") } else { [1, 2] }; head(tail(xs))",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0); for i in 1..=2 { if i == 1 { continue; } return match xs { [] => panic(\"empty\"), [h, t @ ..] => h + t.sum() }; } 0 } total([1, 2, 3])",
+];
+
+/// Programs that fault through a `panic` or a failed `assert`: the reference's `RuntimeError` with the
+/// fault's own text, λ's Ω and both TM legs' fault spin, so each runs as `FAULT_DEMOS` is. Each reaches
+/// its fault a different way: at the top, through recursion, a bare `assert`, inside a loop, the second
+/// of two sites, and with a value after it. The texts are pinned in `tests/panic_assert.rs`.
+const PANIC_FAULT_DEMOS: &[&str] = &[
+    "panic(\"boom\")",
+    "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 3)",
+    "let x = 2; assert(x > 3); x",
+    "let mut n = 3; while n > 0 { n = n - 1; assert(n != 1, \"n reached 1\"); } n",
+    "fn pick(n) { if n == 0 { panic(\"zero\") } else if n == 1 { panic(\"one\") } else { n } } pick(1)",
+    "panic(\"first\"); 5",
+    "fn total(xs: List<Nat>) -> Nat { assert(xs.len() > 0, \"empty input\"); match xs { [] => panic(\"wrong site\"), [h, t @ ..] => h + t.sum() } } total([])",
+];
+
+#[test]
+fn three_way_oracle_on_panics_that_never_fire() {
+    for src in PANIC_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn panic_demos_read_back_from_their_files() {
+    read_back_from_files(PANIC_DEMOS);
+}
+
+#[test]
+fn panic_fault_demos_fault_from_their_files() {
+    for src in PANIC_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("{src} must fault in the reference") };
+        let prog = parse(src).0.unwrap();
+        let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
+        let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+        let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+        let (Some(listing), Some(_)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+        let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
+        for _ in cursor.by_ref() {}
+        assert_eq!(cursor.status(), Some(&RxmStatus::Faulted(fault.message)), ".rxm of {src}");
+
+        let caps = TmCaps { steps: 20_000, cells: 20_000 };
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let d = run_tm_described(&core, kind, ty.clone(), caps).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let doc = parse_tm_full(&print_tm_with(&d.machine, &d.header));
+            let (Some(m), Some(h)) = (doc.machine, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+            let (_, state, status, _) = simulate_final(&m, &h.init(m.tapes), run_caps(&h));
+            assert_eq!(status, TmStatus::HitCap, ".tm ({kind:?}) of {src}");
+            let name = &m.states[state as usize].name;
+            assert!(name.starts_with("fl") && name.ends_with(".fault"), ".tm ({kind:?}) of {src} stopped at {name}");
+        }
+    }
+}
+
+#[test]
+fn three_way_panics_and_failed_asserts_diverge_on_all_backends() {
+    for src in PANIC_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy `PANIC_DEMOS`
+/// and `PANIC_FAULT_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const PANIC_DEMOS' -- crates` finds every copy, and the count is asserted for the reason
+/// that test gives.
+#[test]
+fn panic_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("PANIC_DEMOS", PANIC_DEMOS.len()), ("PANIC_FAULT_DEMOS", PANIC_FAULT_DEMOS.len())]);
 }

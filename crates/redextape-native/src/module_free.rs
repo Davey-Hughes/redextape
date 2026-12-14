@@ -20,6 +20,7 @@ use redextape_core::tm::{LowerError, Program};
 
 use crate::analysis::{Subroutine, partition};
 use crate::codegen::{Callee, FuncImports, jit_flags, rt_signature, translate_subroutine, word_signature};
+use crate::lower::LowerProgram;
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, param_count, reg_over_cap};
 
@@ -79,6 +80,7 @@ pub fn build_clif(prog: &Program, config: TargetFrontendConfig) -> Result<Vec<Fu
         return Err(unsupported(format!("register index exceeds MAX_REGISTERS ({MAX_REGISTERS})")));
     }
     let subs = partition(prog)?;
+    let lowering = LowerProgram::new(prog);
     let mut imports = Imports { config, subs: &subs };
     let mut fbctx = FunctionBuilderContext::new();
     let mut funcs = Vec::with_capacity(subs.len());
@@ -88,7 +90,8 @@ pub fn build_clif(prog: &Program, config: TargetFrontendConfig) -> Result<Vec<Fu
         // Only here: `define_all`, which the JIT and AOT backends compile through, builds with no
         // labels, so the code it generates stays the code the snapshots hold.
         func.collect_debug_info();
-        translate_subroutine(&mut imports, &mut func, &mut fbctx, prog, sub, &subs).map_err(|e| codegen_error(e.0))?;
+        translate_subroutine(&mut imports, &mut func, &mut fbctx, &lowering, sub, &subs)
+            .map_err(|e| codegen_error(e.0))?;
         funcs.push(func);
     }
     Ok(funcs)
@@ -372,8 +375,8 @@ mod tests {
         assert_eq!(
             labelled_by_name(&funcs),
             [
-                ("u0:13".to_string(), 5, regs(&["a0", "r0", "rr"])),
-                ("u0:14".to_string(), 19, regs(&["a0", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "rr"])),
+                ("u0:14".to_string(), 5, regs(&["a0", "r0", "rr"])),
+                ("u0:15".to_string(), 19, regs(&["a0", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "rr"])),
             ]
         );
     }
@@ -384,8 +387,8 @@ mod tests {
         assert_eq!(
             labelled_by_name(&funcs),
             [
-                ("u0:13".to_string(), 3, regs(&["a0", "r0", "rr"])),
-                ("u0:14".to_string(), 7, regs(&["a0", "r0", "r6", "r8", "rr"])),
+                ("u0:14".to_string(), 3, regs(&["a0", "r0", "rr"])),
+                ("u0:15".to_string(), 7, regs(&["a0", "r0", "r6", "r8", "rr"])),
             ]
         );
     }
@@ -415,7 +418,7 @@ mod tests {
         let prog = lower_program(&desugar(&parse("fn f(x) { x + 1 } f(2)").0.unwrap())).unwrap();
         let funcs = build_clif(&prog, isa_free_config()).unwrap();
         let names: Vec<String> = funcs.iter().map(|f| f.name.to_string()).collect();
-        assert_eq!(names, ["u0:13", "u0:14"]);
+        assert_eq!(names, ["u0:14", "u0:15"]);
         let main = &funcs[0];
         let colocated: Vec<String> = main
             .dfg
@@ -424,7 +427,7 @@ mod tests {
             .filter(|ext| ext.colocated)
             .map(|ext| ext.name.display(Some(&main.params)).to_string())
             .collect();
-        assert_eq!(colocated, ["u0:13", "u0:14"]);
+        assert_eq!(colocated, ["u0:14", "u0:15"]);
     }
 
     #[test]

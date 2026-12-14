@@ -50,6 +50,10 @@ pub struct Runtime<T: Tags = NoTags> {
     pub depth_cap: u64,
     pub fault: Option<String>,
     pub hit_cap: bool,
+    /// The text of every `fail` in the program, in pc order (`rxm::Program::fail_messages`). Compiled
+    /// code passes `rt_fail` a `fail`'s ordinal in this list rather than its text, so whoever runs the
+    /// code fills it from the program; `with_depth_cap` leaves it empty.
+    pub messages: Vec<String>,
 }
 
 /// The call that tripped a cap, which `Runtime::raise_cap` undoes.
@@ -76,7 +80,16 @@ impl<T: Tags + Default> Runtime<T> {
     /// stack is exhausted.
     #[must_use]
     pub fn with_depth_cap(caps: Caps, depth_cap: u64) -> Self {
-        Self { heap: Heap::default(), steps: 0, depth: 0, caps, depth_cap, fault: None, hit_cap: false }
+        Self {
+            heap: Heap::default(),
+            steps: 0,
+            depth: 0,
+            caps,
+            depth_cap,
+            fault: None,
+            hit_cap: false,
+            messages: Vec::new(),
+        }
     }
 }
 
@@ -213,6 +226,23 @@ impl<T: Tags> Runtime<T> {
             return 0;
         }
         checked_mod(a, b).unwrap_or_else(|f| self.latch(f))
+    }
+
+    /// The `fail` at ordinal `k` in pc order: latch `messages[k]` as the run's fault, unless the run
+    /// has already stopped. An ordinal the list does not hold latches `fault site {k} has no message`,
+    /// so a runtime whose caller forgot to fill `messages` still faults, and says why.
+    #[inline]
+    pub fn fail(&mut self, k: u64) -> u64 {
+        if self.stopped() {
+            return 0;
+        }
+        match usize::try_from(k).ok().and_then(|i| self.messages.get(i)) {
+            Some(text) => {
+                let text = text.clone();
+                self.latch(text)
+            }
+            None => self.latch(format!("fault site {k} has no message")),
+        }
     }
 
     #[inline]
@@ -400,6 +430,16 @@ pub unsafe extern "C" fn rt_mod(rt: *mut Runtime, a: u64, b: u64) -> u64 {
     unsafe { &mut *rt }.modulo(a, b)
 }
 
+/// `fail` at ordinal `k`: latches `messages[k]`, the program's `k`th `fail` text in pc order, and
+/// returns `0`.
+///
+/// # Safety
+/// `rt` must be a valid, non-null, non-aliased `*mut Runtime` for the duration of the call.
+#[cfg_attr(feature = "link-names", unsafe(no_mangle))]
+pub unsafe extern "C" fn rt_fail(rt: *mut Runtime, k: u64) -> u64 {
+    unsafe { &mut *rt }.fail(k)
+}
+
 /// Deserialize the CONFIG data blob `redextape_native::aot::emit_object` writes into an AOT
 /// object's `redextape_config` data section. The byte layout is a forward contract with
 /// `aot::serialize_config`/`serialize_ty` and must be read back byte-for-byte:
@@ -412,6 +452,7 @@ pub unsafe extern "C" fn rt_mod(rt: *mut Runtime, a: u64, b: u64) -> u64 {
 /// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
 ///          4=Fun<parameter count u64 LE, each parameter, then the result> 5=Char 6=String
 ///          7=Tuple<part count u64 LE, at least 2, then each part>
+/// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
 pub(crate) mod config {
     use redextape_core::tm::Caps;
@@ -453,19 +494,39 @@ pub(crate) mod config {
         })
     }
 
-    /// Parse a CONFIG blob into `(caps, depth_cap, ty)`. Returns `None` on malformed input — the
-    /// blob is too short for the four `u64`s plus a `Ty`, or the `Ty` carries an unrecognized tag —
-    /// so the caller (`rt_run`) can turn a `None` into exit code `4` rather than panicking. Any
-    /// bytes past the decoded `Ty` are tolerated and ignored (not treated as an error).
-    pub fn deserialize(b: &[u8]) -> Option<(Caps, u64, Ty)> {
+    /// The fault messages after the type: a count, then each as a length and its UTF-8. Collected one
+    /// at a time, never reserved by the count, as `read_ty` collects a function's parameters.
+    fn read_messages(b: &[u8], at: &mut usize) -> Option<Vec<String>> {
+        let count = read_u64(b, *at)?;
+        *at += 8;
+        (0..count)
+            .map(|_| {
+                let len = usize::try_from(read_u64(b, *at)?).ok()?;
+                *at += 8;
+                let text = std::str::from_utf8(b.get(*at..at.checked_add(len)?)?).ok()?;
+                *at += len;
+                Some(text.to_string())
+            })
+            .collect()
+    }
+
+    /// Parse a CONFIG blob into `(caps, depth_cap, ty, messages)`. Returns `None` on malformed input —
+    /// the blob is too short for the four `u64`s, a `Ty` and the message list, the `Ty` carries an
+    /// unrecognized tag, a message is not UTF-8, or bytes follow the last message — so the caller
+    /// (`rt_run`) can turn a `None` into exit code `4` rather than panicking.
+    pub fn deserialize(b: &[u8]) -> Option<(Caps, u64, Ty, Vec<String>)> {
         let steps = read_u64(b, 0)?;
         let stack = read_u64(b, 8)?;
         let heap = read_u64(b, 16)?;
         let depth = read_u64(b, 24)?;
         let mut at = 32;
         let ty = read_ty(b, &mut at)?;
+        let messages = read_messages(b, &mut at)?;
+        if at != b.len() {
+            return None;
+        }
         // caps.mem has no native analog (see the JIT driver note); default it.
-        Some((Caps { steps, stack, heap, mem: u64::MAX }, depth, ty))
+        Some((Caps { steps, stack, heap, mem: u64::MAX }, depth, ty, messages))
     }
 }
 
@@ -562,20 +623,21 @@ pub unsafe extern "C" fn rt_run(
     // No producer IN THIS TREE supplies `config_len` from anywhere but `aot::emit_object`'s own
     // `config.len() as i64` (see that function), baked into the emitted object as a compile-time
     // constant and widened back to u64 for this `extern "C"` signature — that blob is 32 bytes of
-    // `Caps`/`depth_cap` plus the result type's tags (`aot::serialize_ty`), so it can never
-    // approach `usize::MAX` from that path. This symbol is `#[unsafe(no_mangle)]` in the `staticlib`
+    // `Caps`/`depth_cap`, the result type's tags (`aot::serialize_ty`) and the `fail` texts, so it can
+    // never approach `usize::MAX` from that path. This symbol is `#[unsafe(no_mangle)]` in the `staticlib`
     // built for foreign linking, though, so nothing stops an external caller from passing something
     // else: a `config_len` this cast does not represent losslessly still only reaches
     // `config::deserialize` on a short slice, which exits 4 rather than reading out of bounds.
     #[allow(clippy::cast_possible_truncation)]
     let bytes = unsafe { std::slice::from_raw_parts(config_ptr, config_len as usize) };
-    let Some((caps, depth_cap, ty)) = config::deserialize(bytes) else {
+    let Some((caps, depth_cap, ty, messages)) = config::deserialize(bytes) else {
         eprintln!("internal: malformed AOT config");
         return 4;
     };
     // Run on a big reserved stack so the emit-time depth_cap trips before the OS stack overflows.
     let run = std::thread::Builder::new().stack_size(RUN_STACK_SIZE).spawn(move || {
         let mut rt = Runtime::with_depth_cap(caps, depth_cap);
+        rt.messages = messages;
         let word = main_fn(&raw mut rt);
         (rt.hit_cap, rt.fault.take(), rt.into_outcome(word))
     });
@@ -810,6 +872,15 @@ mod tests {
         assert_eq!(r.heap().head(1), Ok((7, WordTag::Value)));
     }
 
+    /// `b`, a blob that ends after its type, with the empty message list a whole blob ends with. A blob
+    /// a test expects refused for its type is passed without it: `deserialize` reads the type first,
+    /// so it refuses such a blob for the type and never reaches the list.
+    fn with_no_messages(b: &[u8]) -> Vec<u8> {
+        let mut b = b.to_vec();
+        b.extend_from_slice(&0u64.to_le_bytes());
+        b
+    }
+
     #[test]
     fn config_roundtrips() {
         // Bytes must match aot::serialize_config exactly. Build them the same way here.
@@ -820,10 +891,12 @@ mod tests {
         }
         bytes.push(3);
         bytes.push(0); // List<Nat>
-        let (c, depth, ty) = super::config::deserialize(&bytes).unwrap();
+        bytes.extend_from_slice(&0u64.to_le_bytes()); // no messages
+        let (c, depth, ty, messages) = super::config::deserialize(&bytes).unwrap();
         assert_eq!((c.steps, c.stack, c.heap), (10, 20, 30));
         assert_eq!(depth, 7);
         assert_eq!(ty, redextape_core::ty::Ty::List(Box::new(redextape_core::ty::Ty::Nat)));
+        assert!(messages.is_empty());
     }
 
     /// The bytes `redextape-native`'s `a_function_type_is_written_whole` pins, read back as the type they were
@@ -835,7 +908,7 @@ mod tests {
         bytes.extend_from_slice(&[3, 4]);
         bytes.extend_from_slice(&2u64.to_le_bytes());
         bytes.extend_from_slice(&[0, 1, 3, 2]);
-        let (_, _, ty) = super::config::deserialize(&bytes).unwrap();
+        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
         let want = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat, Ty::Bool], Box::new(Ty::List(Box::new(Ty::Unit))))));
         assert_eq!(ty, want);
         let mut past = vec![0u8; 32];
@@ -856,12 +929,13 @@ mod tests {
         bytes.push(4);
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&[6, 3, 5]);
-        let (_, _, ty) = super::config::deserialize(&bytes).unwrap();
+        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&bytes)).unwrap();
         assert_eq!(ty, Ty::Fun(vec![Ty::String], Box::new(Ty::List(Box::new(Ty::Char)))));
         for (tag, want) in [(5, Ty::Char), (6, Ty::String)] {
             let mut bytes = vec![0u8; 32];
             bytes.push(tag);
-            assert_eq!(super::config::deserialize(&bytes).map(|(_, _, ty)| ty), Some(want), "tag {tag}");
+            let ty = super::config::deserialize(&with_no_messages(&bytes)).map(|(_, _, ty, _)| ty);
+            assert_eq!(ty, Some(want), "tag {tag}");
         }
     }
 
@@ -880,7 +954,7 @@ mod tests {
         let mut inner = vec![0u8, 3, 7];
         inner.extend_from_slice(&2u64.to_le_bytes());
         inner.extend_from_slice(&[1, 2]);
-        let (_, _, ty) = super::config::deserialize(&tuple(&inner, 2)).unwrap();
+        let (_, _, ty, _) = super::config::deserialize(&with_no_messages(&tuple(&inner, 2))).unwrap();
         let want = Ty::Tuple(vec![Ty::Nat, Ty::List(Box::new(Ty::Tuple(vec![Ty::Bool, Ty::Unit])))]);
         assert_eq!(ty, want);
         assert!(super::config::deserialize(&tuple(&[0], 1)).is_none(), "a one-part tuple");
@@ -1020,5 +1094,66 @@ mod tests {
         assert_eq!(code, 4);
         assert!(out.is_empty(), "a too-large-to-print value must write nothing to stdout");
         assert_eq!(String::from_utf8(err).unwrap(), "internal: decoded result is too large to print\n");
+    }
+    /// `rt_fail` latches the message at its ordinal, the program's `k`th `fail` in pc order, and
+    /// answers the word a faulted call answers.
+    #[test]
+    fn fail_latches_the_message_at_its_ordinal() {
+        let mut r = rt();
+        r.messages = vec!["zero".to_string(), "one".to_string()];
+        assert_eq!(unsafe { rt_fail(&mut r, 1) }, 0);
+        assert_eq!(r.fault.as_deref(), Some("one"));
+        assert_eq!(unsafe { rt_faulted(&mut r) }, 1);
+    }
+
+    /// An ordinal past the list still faults, and says why; a run that has already stopped keeps the
+    /// text it stopped with, as every other faultable call does.
+    #[test]
+    fn fail_past_the_list_or_once_stopped() {
+        let mut r = rt();
+        let _ = unsafe { rt_fail(&mut r, 5) };
+        assert_eq!(r.fault.as_deref(), Some("fault site 5 has no message"));
+        let mut r = rt();
+        r.messages = vec!["boom".to_string()];
+        let _ = unsafe { rt_head(&mut r, 0) };
+        let _ = unsafe { rt_fail(&mut r, 0) };
+        assert_eq!(r.fault.as_deref(), Some("head of empty list"));
+        let mut r = Runtime::new(Caps { heap: 0, ..DEFAULT_CAPS });
+        r.messages = vec!["boom".to_string()];
+        let _ = unsafe { rt_cons(&mut r, 1, 0) };
+        let _ = unsafe { rt_fail(&mut r, 0) };
+        assert_eq!((r.hit_cap, r.fault), (true, None), "a cap stop is not reclassified as a fault");
+    }
+
+    /// The bytes `redextape-native`'s `config_writes_the_fault_messages_after_the_type` pins, read back
+    /// as the two messages they were written from; a length past the blob's end, text that is not UTF-8
+    /// and a byte after the last message are each malformed.
+    #[test]
+    fn config_reads_two_messages_back() {
+        let mut bytes = vec![0u8; 32];
+        bytes.push(0); // Nat
+        bytes.extend_from_slice(&2u64.to_le_bytes());
+        for m in ["boom", "a, b; \"c\" \u{e9}"] {
+            bytes.extend_from_slice(&(m.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(m.as_bytes());
+        }
+        let (_, _, _, messages) = super::config::deserialize(&bytes).unwrap();
+        assert_eq!(messages, ["boom", "a, b; \"c\" \u{e9}"]);
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(super::config::deserialize(&trailing).is_none(), "a byte after the last message");
+        let mut short = vec![0u8; 33];
+        short.extend_from_slice(&1u64.to_le_bytes());
+        short.extend_from_slice(&5u64.to_le_bytes());
+        short.extend_from_slice(b"boo");
+        assert!(super::config::deserialize(&short).is_none(), "a length past the blob's end");
+        let mut not_utf8 = vec![0u8; 33];
+        not_utf8.extend_from_slice(&1u64.to_le_bytes());
+        not_utf8.extend_from_slice(&1u64.to_le_bytes());
+        not_utf8.push(0xff);
+        assert!(super::config::deserialize(&not_utf8).is_none(), "text that is not UTF-8");
+        let mut huge = vec![0u8; 33];
+        huge.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(super::config::deserialize(&huge).is_none(), "a count past the blob's end");
     }
 }

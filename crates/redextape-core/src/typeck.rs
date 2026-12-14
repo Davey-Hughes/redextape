@@ -1245,6 +1245,11 @@ impl<'a> Infer<'a> {
                 inner.insert(var.name.clone(), Scheme::mono(elem), false);
                 self.infer_block(&inner, body);
             }
+            // The condition is a `Bool`, refused at its own span as an `if`'s is.
+            Stmt::Assert { cond, .. } => {
+                let ct = self.infer_expr(env, cond);
+                self.expect(&ct, &Ty::Bool, cond.span());
+            }
         }
     }
 
@@ -1431,8 +1436,9 @@ impl<'a> Infer<'a> {
             }
             // A fresh variable unifies with anything, so an unparsed expression adds no type error
             // of its own on top of the parse error already reported. This is the same answer this
-            // function already gives an unbound variable and an over-deep expression.
-            Expr::Error { .. } => self.fresh(),
+            // function already gives an unbound variable and an over-deep expression. A fault produces
+            // no value, so it too takes whatever type its position asks for.
+            Expr::Error { .. } | Expr::Fail { .. } => self.fresh(),
             Expr::Not { operand, .. } => {
                 let t = self.infer_expr(env, operand);
                 self.expect(&t, &Ty::Bool, operand.span());

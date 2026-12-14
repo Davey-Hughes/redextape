@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | thirty-nine tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | twenty-nine hand-written programs, including type annotations, early exits, list loops, ranges, compound assignment and `match` — compared span for span |
+| `tree-sitter test` | forty-one tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | thirty hand-written programs, including type annotations, early exits, list loops, ranges, compound assignment, `match`, `panic`, and `assert` — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,18 +405,18 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 406 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+`grammar.js` is 429 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
 more parts), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
 `while`, `for` over a list or a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`),
-expression statements, `if` and `match` statements with no `;` after them (including grouped `match`
-statements), and blocks.
+expression statements, `assert` with a condition and optional string message, `if` and `match` statements
+with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
 prefix `!`, calls, method calls (UFCS chains), `if` with or without `else` and `else if` chains, `break`,
 `continue` and `return` with or without a value, `match` with arms, guards and patterns (literals, names,
 tuples, lists with a `..` or `name @ ..` rest, `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
-two or more parts, `.0` projections on a number token, parenthesized expressions, identifiers, numbers,
+two or more parts, `.0` projections on a number token, parenthesized expressions, `panic` with a string message, identifiers, numbers,
 booleans, and string and character literals, each one token with its escapes inside it. A closure's
 parameters take optional types as a `fn`'s do. Types: a name (`type_identifier`, `_` included), a
 `generic_type` such as `List<Nat>`, a `tuple_type` of two or more parts, a `function_type` `fn(A, …) -> R`
@@ -475,5 +475,6 @@ files and rerunning the differential: `call_expression` `function:`, `method_cal
 `assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `for_statement`
 `variable:`/`list:`/`body:`, `range_expression` `start:`/`end:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
-`value:`/`field:`, `closure` `body:` — and no query reads them today. They exist for a consumer that
+`value:`/`field:`, `closure` `body:`, `assert_statement` `condition:`/`message:`, `panic_expression`
+`message:` — and no query reads them today. They exist for a consumer that
 walks the tree rather than colours it, which is not one this repository ships.

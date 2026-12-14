@@ -363,4 +363,11 @@ describe('rxmTokens', () => {
       { kind: 'plain', text: ' label1' },
     ])
   })
+
+  it('keeps a fail message one token, a quoted comma and an escaped quote included', () => {
+    expect(expectLossless('fail', '"a, b"')).toEqual([{ kind: 'imm', text: '"a, b"' }])
+    expect(expectLossless('fail', String.raw`"a, \"b, c\" d"`)).toEqual([
+      { kind: 'imm', text: String.raw`"a, \"b, c\" d"` },
+    ])
+  })
 })

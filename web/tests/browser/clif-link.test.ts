@@ -16,12 +16,12 @@ import { compile, host, linkAt, linkStatus, PREFIX, SHELL, scrollHeldAt, sourceL
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** `first-order-02`: its rxm pc 6, `li rr, #20`, is lowered to rows 64 and 65 as built, and to no optimised row. */
+/** `first-order-02`: its rxm pc 6, `li rr, #20`, is lowered to rows 66 and 67 as built, and to no optimised row. */
 const IF = 'if 2 > 1 { 10 } else { 20 }'
 /** The rows of `fact.rxt`'s listing as built whose srcloc is 13, `call fact.0`. */
-const PC13_BUILT = [169, 170, 173, 176, 177]
+const PC13_BUILT = [173, 174, 177, 180, 181]
 /** `fact.rxt`'s row with no srcloc, as built: `v1 = iconst.i64 0`. */
-const NO_SRCLOC = 33
+const NO_SRCLOC = 35
 /** The pcs of the construct that owns pc 13, `fact(n - 1)`'s call: 12, 13 and 14. */
 const CONSTRUCT_PCS = ['pc12', 'pc13', 'pc14']
 /** `style.css`'s row height, which the listings' virtual grid lays its rows out by. */
@@ -33,8 +33,8 @@ const CASE_MS = 60_000
  * A row of each program's listings whose text tells that listing from the other one and from the other program's.
  */
 const MARKER: Record<string, Record<Listing, { readonly row: number; readonly text: string }>> = {
-  [FACT]: { 'as-built': { row: 33, text: 'v1 = iconst.i64 0' }, optimised: { row: 33, text: 'jump block1' } },
-  [IF]: { 'as-built': { row: 31, text: 'v1 = iconst.i64 0' }, optimised: { row: 31, text: 'jump block1' } },
+  [FACT]: { 'as-built': { row: 35, text: 'v1 = iconst.i64 0' }, optimised: { row: 35, text: 'jump block1' } },
+  [IF]: { 'as-built': { row: 33, text: 'v1 = iconst.i64 0' }, optimised: { row: 33, text: 'jump block1' } },
 }
 
 let view: EditorView
@@ -344,7 +344,7 @@ describe('linking through the CLIF view', () => {
           '.view-actions [role="radiogroup"] button[data-value="optimised"]',
         ) as HTMLButtonElement,
       )
-      await until(() => listed(163), 'the CLIF view to list the program optimised')
+      await until(() => listed(167), 'the CLIF view to list the program optimised')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => r.pc === 'pc13'))
       expect(where(rows, (r) => r.linked)).toHaveLength(5)
@@ -361,7 +361,7 @@ describe('linking through the CLIF view', () => {
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       await userEvent.click(toggle('clif'))
-      await until(() => clifView() !== null && listed(195), 'a CLIF view to list the program as built')
+      await until(() => clifView() !== null && listed(199), 'a CLIF view to list the program as built')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => CONSTRUCT_PCS.includes(r.pc)))
       expect(where(rows, (r) => r.linked)).toHaveLength(7)
@@ -379,11 +379,11 @@ describe('linking through the CLIF view', () => {
       expect(
         listingOf(clif(), 'clif').getAttribute('aria-rowcount'),
         'precondition: previous listing held until new listing lands',
-      ).toBe('74')
+      ).toBe('76')
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       release()
-      await until(() => listed(195), 'the CLIF view to list the program as built')
+      await until(() => listed(199), 'the CLIF view to list the program as built')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => CONSTRUCT_PCS.includes(r.pc)))
       expect(where(rows, (r) => r.linked)).toHaveLength(7)
@@ -397,7 +397,7 @@ describe('linking through the CLIF view', () => {
       await setUp(IF, 'as-built')
       const pc6 = await rxmRow(6)
       await press(rxm(), 'rxm', pc6)
-      expect(where(await scan(clif(), 'clif'), (r) => r.linked)).toEqual([64, 65])
+      expect(where(await scan(clif(), 'clif'), (r) => r.linked)).toEqual([66, 67])
       const built = linkStatus()
 
       await setUp(IF, 'optimised')

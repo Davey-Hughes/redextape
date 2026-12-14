@@ -115,6 +115,7 @@ impl NativeRuntime {
             RtFn::Faulted => (true, self.rt.faulted(), None),
             RtFn::Div => (true, self.rt.div(arg0, arg1), None),
             RtFn::Mod => (true, self.rt.modulo(arg0, arg1), None),
+            RtFn::Fail => (true, self.rt.fail(arg0), None),
         };
 
         let tripped = if !was_stopped && self.rt.hit_cap { tripped_kind } else { None };
@@ -129,6 +130,14 @@ impl NativeRuntime {
             tripped,
             fault: self.rt.fault.clone(),
         })
+    }
+
+    /// This runtime, holding `messages`, the program's `fail` texts in pc order (`Program::fail_messages`),
+    /// so a `rt_fail` call faults with the text its ordinal names.
+    #[must_use]
+    pub fn with_messages(mut self, messages: Vec<String>) -> Self {
+        self.rt.messages = messages;
+        self
     }
 
     /// Raise the step cap to `new_steps` and undo a paused `rt_tick` trip while preserving `safe_depth`.
@@ -241,7 +250,7 @@ mod tests {
     }
 
     #[test]
-    fn all_thirteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
+    fn all_fourteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
         let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape);
         let big = 0x1234_5678_9abc_def0_u64;
 
@@ -297,6 +306,11 @@ mod tests {
             let zero = rt.call(index, 7, 0).unwrap();
             assert_eq!((word(&zero), zero.tripped, zero.fault.as_deref()), (0, None, Some(text)));
         }
+
+        let messages = vec!["zero".to_string(), "one".to_string()];
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape).with_messages(messages);
+        let fail = rt.call(13, 1, 0).unwrap();
+        assert_eq!((word(&fail), fail.tripped, fail.fault.as_deref()), (0, None, Some("one")));
     }
 
     /// A `List<String>` prints its strings as literals and marks every cell it reaches, each string's

@@ -457,6 +457,7 @@ impl<'a> Body<'a> {
             | Expr::Bool { .. }
             | Expr::Char { .. }
             | Expr::Str { .. }
+            | Expr::Fail { .. }
             | Expr::Break { .. }
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
@@ -574,7 +575,7 @@ fn check_body<'a>(
                             work.push(Work::E(cond, cur));
                             work.push(Work::B(body, cur));
                         }
-                        Stmt::Expr(e) => work.push(Work::E(e, cur)),
+                        Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push(Work::E(e, cur)),
                         Stmt::For { var, start, end, body, .. } => {
                             work.push(Work::E(start, cur));
                             work.push(Work::E(end, cur));

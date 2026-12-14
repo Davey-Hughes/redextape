@@ -189,6 +189,23 @@ fn a_fault_names_the_call_that_faulted() {
     }
 }
 
+/// A `panic` faults with its own text, the second of two sites by the ordinal its call passes: the
+/// leg hands the stepper the program's messages, in pc order, as the JIT's driver hands its runtime.
+#[test]
+fn a_panic_faults_with_the_text_of_its_own_site() {
+    const PICK: &str =
+        r#"fn pick(n) { if n == 0 { panic("zero") } else if n == 1 { panic("one") } else { n } } pick(1)"#;
+    let fault = Decoded::Fault { message: "one at pc12".to_string() };
+    for listing in LISTINGS {
+        let mut scouted = leg(PICK, Ty::Nat, DEFAULT_CAPS, listing);
+        assert!(scouted.find_end(u64::MAX));
+        assert_eq!(scouted.value(), fault, "{}: the scout's end", listing.name());
+        let mut stepped = leg(PICK, Ty::Nat, DEFAULT_CAPS, listing);
+        step_to_stop(&mut stepped);
+        assert_eq!(stepped.value(), fault, "{}: the cursor's end", listing.name());
+    }
+}
+
 #[test]
 fn a_word_past_two_to_the_53_decodes() {
     let mut leg = leg("18446744073709551615 + 1", Ty::Nat, DEFAULT_CAPS, Listing::AsBuilt);

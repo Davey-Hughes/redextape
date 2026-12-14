@@ -81,11 +81,21 @@ impl<'f> Stepper<'f> {
     /// interpreter keeps its frames on the heap, so no host stack bounds its depth below `caps.stack`.
     #[must_use]
     pub fn new(funcs: &'f [Function], caps: Caps) -> Stepper<'f> {
+        Self::with_messages(funcs, caps, Vec::new())
+    }
+
+    /// `new`, with the runtime holding `messages`, the program's `fail` texts in pc order
+    /// (`Program::fail_messages`), so a `rt_fail` faults with the text its ordinal names. `new` leaves
+    /// them empty, and a `fail` then faults with `fault site {k} has no message`.
+    #[must_use]
+    pub fn with_messages(funcs: &'f [Function], caps: Caps, messages: Vec<String>) -> Stepper<'f> {
+        let mut rt = Runtime::new(caps);
+        rt.messages = messages;
         let mut stepper = Stepper {
             funcs,
             state: InterpreterState::default(),
             frames: Vec::new(),
-            rt: Runtime::new(caps),
+            rt,
             frame_bytes: 0,
             steps: 0,
             fault_pc: None,
@@ -364,6 +374,7 @@ impl<'f> Stepper<'f> {
             RtFn::Faulted => Some((rt.faulted(), WordTag::Value)),
             RtFn::Div => Some((rt.div(a.0, b.0), WordTag::Value)),
             RtFn::Mod => Some((rt.modulo(a.0, b.0), WordTag::Value)),
+            RtFn::Fail => Some((rt.fail(a.0), WordTag::Value)),
         };
         answer.map(|(word, tag)| (word, answered_tag(rt, tag)))
     }
@@ -489,7 +500,8 @@ fn refusal(import: RtFn) -> Option<(Tripped, RxmCap)> {
         | RtFn::Leave
         | RtFn::Faulted
         | RtFn::Div
-        | RtFn::Mod => None,
+        | RtFn::Mod
+        | RtFn::Fail => None,
     }
 }
 

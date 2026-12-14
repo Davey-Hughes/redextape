@@ -712,6 +712,7 @@ impl RootNames {
             Core::Nat(id, n) => Core::Nat(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
+            Core::Fail(id, text) => Core::Fail(*id, text.clone()),
             Core::Var(id, name) => Core::Var(*id, self.reference(name, scope)),
             Core::Assign(id, name, value) => {
                 let name = self.reference(name, scope);
@@ -942,7 +943,7 @@ fn analyze(
             analyze(c, funcs, locals, value_used, name_called);
         }
         Core::Assign(_, _, value) => analyze(value, funcs, locals, value_used, name_called),
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
 }
 
@@ -977,6 +978,7 @@ impl Rewriter<'_> {
             Core::Nat(id, n) => Ok(Core::Nat(*id, *n)),
             Core::Bool(id, b) => Ok(Core::Bool(*id, *b)),
             Core::Unit(id) => Ok(Core::Unit(*id)),
+            Core::Fail(id, text) => Ok(Core::Fail(*id, text.clone())),
             Core::Var(id, name) => self.rewrite_value_name(*id, name, locals),
             Core::BinOp(id, op, a, b) => {
                 Ok(Core::BinOp(*id, *op, Box::new(self.rewrite(a, locals)?), Box::new(self.rewrite(b, locals)?)))
@@ -1424,7 +1426,7 @@ fn collect_calls(
             }
             collect_calls(body, targets, out, depth + 1)?;
         }
-        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
     Ok(())
 }
@@ -1444,7 +1446,7 @@ fn fv_into(node: &Core, out: &mut BTreeSet<String>) {
         Core::Var(_, name) => {
             out.insert(name.clone());
         }
-        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
         Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
             fv_into(a, out);
             fv_into(b, out);
@@ -1722,7 +1724,7 @@ fn push_children<'a>(node: &'a Core, stack: &mut Vec<&'a Core>) {
             }
             stack.push(body);
         }
-        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => {}
+        Core::Var(..) | Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
     }
 }
 

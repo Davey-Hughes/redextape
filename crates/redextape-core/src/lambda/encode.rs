@@ -190,8 +190,9 @@ pub fn identity() -> LambdaTerm {
 
 /// A closed non-normalizing term used as the `nil` branch of `head`/`tail` and the zero-divisor
 /// branch of `div`/`modulo`. Never selected by a well-typed program that does not take `head`/`tail`
-/// of an empty list or divide by zero.
-fn diverge() -> LambdaTerm {
+/// of an empty list or divide by zero. Also what `lower.rs` lowers a `Core::Fail` to: λ has no fault, so
+/// a fault is a term with no normal form, and the leg ends `HitCap` where the reference faults.
+pub(crate) fn diverge() -> LambdaTerm {
     // (\x. x x) (\x. x x)
     let omega = abs("x", app(var(0), var(0)));
     app(omega.clone(), omega)

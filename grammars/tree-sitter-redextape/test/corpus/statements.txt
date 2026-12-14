@@ -556,3 +556,30 @@ a grouped match can be followed by another statement without a semicolon
     (identifier)
     (number))
   (identifier))
+
+================================================================================
+an assert takes a condition, then a message or none
+================================================================================
+
+let x = 2;
+assert(x > 1);
+assert(x < 3, ("x grew"),);
+x
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (number))
+  (assert_statement
+    (binary_expression
+      (identifier)
+      (number)))
+  (assert_statement
+    (binary_expression
+      (identifier)
+      (number))
+    (parenthesized_expression
+      (string)))
+  (identifier))

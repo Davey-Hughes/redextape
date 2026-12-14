@@ -45,7 +45,7 @@
  * accepts any reserved spelling there. The same rule keeps a type name (`Nat`, `List`) a keyword only
  * after `result`, so a label spelled like one needs no alias either.
  *
- * ## SEVEN INSTRUCTION RULES, NAMED AFTER THEIR SHAPE, NOT COLLAPSED INTO ONE
+ * ## EIGHT INSTRUCTION RULES, NAMED AFTER THEIR SHAPE, NOT COLLAPSED INTO ONE
  *
  * An operand's kind is fixed by its MNEMONIC, never by its spelling — `Operand`'s own doc says a
  * label named `retry` can never be mistaken for a register. A single generic `instruction` rule with
@@ -53,7 +53,7 @@
  * spelling, which is the one thing both the printer and the parser refuse to do. So there is one
  * rule per `Shape`, a direct mirror of `MNEMONICS` rather than an invention, and the rules are named
  * `nullary_instruction` / `reg_instruction` / `reg_reg_instruction` / `reg_reg_reg_instruction` /
- * `imm_instruction` / `branch_instruction` / `jump_instruction` because those names are what appears
+ * `imm_instruction` / `branch_instruction` / `jump_instruction` / `fail_instruction` because those names are what appears
  * in queries, in `test/corpus/*.txt`, and in an editor's structural navigation.
  *
  * ## No `locals.scm`
@@ -62,8 +62,8 @@
  * `Program::validate()` checks. Name resolution has an owner and it is not this grammar.
  */
 
-// The 26 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
-// operands follow and what each one IS. The grouping is the whole reason there are seven
+// The 27 mnemonics `MNEMONICS` (rxm_syntax) holds, grouped by the `Shape` that decides how many
+// operands follow and what each one IS. The grouping is the whole reason there are eight
 // instruction rules rather than one: an operand's kind comes from its mnemonic, never from its
 // spelling, so a rule that read operands generically could not tell `jz r0, retry` apart from
 // `mov r0, r1` without guessing.
@@ -74,6 +74,7 @@ const RRR     = ['add', 'sub', 'mul', 'cmpeq', 'cmpne', 'cmplt', 'cmple', 'cmpgt
 const RI      = ['li'];
 const RL      = ['jz'];
 const L       = ['jmp', 'call'];
+const S       = ['fail'];
 
 // The header directive's keyword. Spelled once here and used both in `RESERVED` and in the
 // `result` rule below, because those two spellings MUST agree: if `RESERVED` ever lost it, a
@@ -82,14 +83,14 @@ const L       = ['jmp', 'call'];
 const RESULT = 'result';
 
 // `choice()` of a single element is a `tree-sitter generate` warning ("contains a `seq` or
-// `choice` rule with a single element"), which three of the seven shapes below hit, since they hold
-// exactly one mnemonic (`R`, `RI`, `RL`). `oneOf` collapses that case in one place so all seven rules
-// stay written the same way rather than special-casing three of them.
+// `choice` rule with a single element"), which four of the eight shapes below hit, since they hold
+// exactly one mnemonic (`R`, `RI`, `RL`, `S`). `oneOf` collapses that case in one place so all eight
+// rules stay written the same way rather than special-casing four of them.
 const oneOf = xs => (xs.length === 1 ? xs[0] : choice(...xs));
 
 // Every word this grammar spells as a string literal, and therefore every word tree-sitter's
 // keyword extraction would otherwise refuse to read as a label name. See `_label_name`.
-const RESERVED = [...NULLARY, ...R, ...RR, ...RRR, ...RI, ...RL, ...L, RESULT];
+const RESERVED = [...NULLARY, ...R, ...RR, ...RRR, ...RI, ...RL, ...L, ...S, RESULT];
 
 module.exports = grammar({
   name: 'redextape_rxm',
@@ -156,6 +157,7 @@ module.exports = grammar({
       $.imm_instruction,
       $.branch_instruction,
       $.jump_instruction,
+      $.fail_instruction,
     ),
 
     nullary_instruction:     _  => oneOf(NULLARY),
@@ -165,6 +167,7 @@ module.exports = grammar({
     imm_instruction:         $  => seq(oneOf(RI),  $.register, ',', $.immediate),
     branch_instruction:      $  => seq(oneOf(RL),  $.register, ',', field('target', $.identifier)),
     jump_instruction:        $  => seq(oneOf(L),   field('target', $.identifier)),
+    fail_instruction:        $  => seq(oneOf(S),   field('message', $.string)),
 
     // `rr` FIRST. The three spellings `reg_str` produces, and the three `parse_reg` reads back.
     // The reader is more permissive than the printer is precise — `r007` reads as `Reg::Loc(7)`
@@ -176,6 +179,12 @@ module.exports = grammar({
     // single `Nat` span over the whole thing; splitting it costs a span-count mismatch at the first
     // `li`.
     immediate: _ => token(/#[0-9]+/),
+
+    // ONE TOKEN, QUOTES AND ESCAPES INCLUDED, AND IT HOLDS A `;` OR A `,`. `operand_str` writes the
+    // message through the source language's literal writer and the printer pushes one `Str` span over
+    // it; `split_comment` cuts a `fail` line's comment only after the closing quote. An escape is a
+    // backslash and any one character but a line break, as in the mini grammar's `string`.
+    string: _ => token(seq('"', repeat(choice(/[^"\\\r\n]/, /\\[^\r\n]/)), '"')),
 
     // `label_name_representable`'s alphabet, spelled as a character class: non-empty, no
     // whitespace, and none of `; : ,` — the format's own separators. A `>` or `<` is ordinary, so

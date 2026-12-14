@@ -119,6 +119,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(list);
                     blocks.push(body);
                 }
+                // The condition can hold a literal; the message is not an expression, and says nothing
+                // on hover that its text does not.
+                Stmt::Assert { cond, .. } => exprs.push(cond),
             }
         }
         if let Some(tail) = block.tail.as_deref() {
@@ -152,7 +155,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { body, .. } => exprs.push(body),
-                Expr::Var { .. } | Expr::Error { .. } => {}
+                Expr::Var { .. } | Expr::Error { .. } | Expr::Fail { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
                 Expr::Range { start, end, .. } => {
                     exprs.push(start);

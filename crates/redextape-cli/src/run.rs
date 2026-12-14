@@ -867,6 +867,22 @@ mod tests {
         }
     }
 
+    /// A `panic` faults as `head(nil)` does, and the line is its own text, verbatim, after `error: `; a bare
+    /// `assert` says `assertion failed`.
+    #[test]
+    fn a_panic_or_a_failed_assert_is_the_programs_fault_and_says_its_text() {
+        for (case, src, line) in [
+            ("panic", r#"panic("boom")"#, "error: boom\n"),
+            ("assert-message", r#"let x = 2; assert(x > 3, "x is small"); x"#, "error: x is small\n"),
+            ("assert-bare", "let x = 2; assert(x > 3); x", "error: assertion failed\n"),
+        ] {
+            let (out, err, outcome) = run_case(case, "p.rxt", src, None);
+            assert_eq!(out, "", "{src}");
+            assert_eq!(err, line, "{src}");
+            assert!(matches!(outcome, Outcome::ProgramFailed), "{src}");
+        }
+    }
+
     /// One division more than the TM lowers, each kept by its own `let`. The reference answers 50.
     fn too_many_divisions() -> String {
         let n = redextape_core::tm::lower_tm::MAX_DIV_INSTRS;
@@ -1376,6 +1392,17 @@ mod tests {
             assert!(err.contains(&format!("faulted: {text}")), "{mnemonic}: the message names the fault, got: {err}");
             assert!(matches!(outcome, Outcome::ProgramFailed), "{mnemonic}: a faulted run is the program's fault");
         }
+    }
+
+    /// A `fail` in a `.rxm` file faults with its text, read back whole though it holds a `,` and a `;`:
+    /// exit 1, naming it.
+    #[test]
+    fn a_fail_in_an_rxm_artifact_is_the_programs_fault_and_says_its_text() {
+        let src = "result Nat\n\n    li\trr, #1\n    fail\t\"boom, again; \\\"really\\\"\"\t; why\n    halt\n";
+        let (out, err, outcome) = run_case("rxm-fail", "p.rxm", src, None);
+        assert_eq!(out, "", "a faulted run prints no value");
+        assert!(err.contains("faulted: boom, again; \"really\"\n"), "the message is the text, got: {err}");
+        assert!(matches!(outcome, Outcome::ProgramFailed), "a faulted run is the program's fault");
     }
 
     #[test]

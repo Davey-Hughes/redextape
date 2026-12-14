@@ -145,7 +145,7 @@ fn instr_regs(i: &Instr) -> Vec<Reg> {
         | Instr::BoxGet(a, b)
         | Instr::BoxSet(a, b) => vec![*a, *b],
         Instr::Bin(_, a, b, c) | Instr::Cons(a, b, c) => vec![*a, *b, *c],
-        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt => vec![],
+        Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt | Instr::Fail(_) => vec![],
     }
 }
 
@@ -187,6 +187,7 @@ fn refused(b: Builder, halt: StateId, overflow: StateId) -> (Machine, Vec<Option
 /// builder", "a register", "a label", "a jump target" — renaming them would not make the lowering
 /// clearer, only longer.
 #[allow(clippy::many_single_char_names)]
+#[allow(clippy::too_many_lines, reason = "one arm per `Instr` variant")]
 fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usize>>, StateId, bool) {
     let sm = SlotMap::of(prog);
     let mut b = Builder::new();
@@ -344,6 +345,15 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
             Instr::Box(rd, rv) => enc.box_op(&mut b, pc[i], fall, sm.slot(*rv), sm.slot(*rd)),
             Instr::BoxGet(rd, rb) => enc.box_get_op(&mut b, pc[i], fall, sm.slot(*rb), sm.slot(*rd)),
             Instr::BoxSet(rb, rv) => enc.box_set_op(&mut b, pc[i], fall, sm.slot(*rb), sm.slot(*rv)),
+            // A fault has no value on a TM: spin in an always-matching self-loop until the step cap, as
+            // `head_op`'s nil fault does. Built here, beside `Halt`'s rule, rather than in each encoding:
+            // the loop reads and writes nothing, so both encodings would build the same two states. The
+            // message is not on the tape; a TM run says only that it hit its cap.
+            Instr::Fail(_) => {
+                let fault = b.state(format!("fl{}.fault", pc[i]));
+                b.add_rule(fault, RuleSpec::new(), fault);
+                b.add_rule(pc[i], RuleSpec::new(), fault);
+            }
         }
         let after = b.state_count();
         for _ in before..after {

@@ -299,7 +299,7 @@ fn reject_fn_value(body: &Core, fname: &str) -> Result<(), LowerError> {
             Core::LetRecGroup(_, bindings, body) => {
                 bindings.iter().find_map(|(_, v)| walk(v, fname)).or_else(|| walk(body, fname))
             }
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => None,
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => None,
         }
     }
     match walk(body, fname) {
@@ -576,6 +576,12 @@ fn lower_inner(ctx: &mut Ctx, core: &Core, dst: Reg) -> Result<(), LowerError> {
                 lower_builtin_apply(ctx, *id, fname, args, dst)
             }
         }
+        // The text travels with the instruction, so every backend that runs this program reports it.
+        // `dst` is left unwritten: nothing after a `fail` runs.
+        Core::Fail(_, text) => {
+            ctx.emit(Instr::Fail(text.clone()));
+            Ok(())
+        }
     }
 }
 
@@ -638,7 +644,7 @@ mod tests {
                 stack.push(body);
             }
             // Truly childless leaves.
-            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => {}
+            Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) | Core::Fail(..) => {}
         }
     }
 

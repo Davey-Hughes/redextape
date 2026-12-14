@@ -38,7 +38,7 @@ use redextape_core::core::{BinOp, NodeId};
 use redextape_core::tm::{LowerError, Program, Reg, reg_str};
 
 use crate::analysis::{Subroutine, partition};
-use crate::lower::{Banks, BodyPos, LowerFault, LowerSink, div_mod_fault, lower_subroutine};
+use crate::lower::{Banks, BodyPos, LowerFault, LowerProgram, LowerSink, div_mod_fault, lower_subroutine};
 use crate::rt_imports::RtFn;
 use crate::shared::{MAX_REGISTERS, llvm_function_name, param_count, reg_over_cap};
 
@@ -160,10 +160,11 @@ pub fn llvm_text(prog: &Program) -> Result<LlModule, LowerError> {
     let arity = |entry: usize| subs.iter().find(|s| s.entry == entry).map(param_count);
     let callee = |entry: usize| subs.iter().position(|s| s.entry == entry).map(|k| names[k].clone());
     let mut functions = Vec::with_capacity(subs.len());
+    let lowering = LowerProgram::new(prog);
     for (sub, name) in subs.iter().zip(&names) {
         out.plain("");
         functions.push(LlFunction { name: quoted(name), label: sub.name.clone(), first_line: out.lines.len() });
-        write_function(&mut out, prog, sub, name, &arity, &callee)?;
+        write_function(&mut out, &lowering, sub, name, &arity, &callee)?;
     }
     out.plain("");
     out.plain(&format!("attributes #0 = {{ {INTRINSIC_ATTRS} }}"));
@@ -537,14 +538,14 @@ impl From<LowerFault> for LowerError {
 /// Write `sub` as the function `name`, as `llvm.rs`'s `LlvmSink` builds it, then print its blocks.
 fn write_function(
     out: &mut Out,
-    prog: &Program,
+    lowering: &LowerProgram<'_>,
     sub: &Subroutine,
     name: &str,
     arity: &dyn Fn(usize) -> Option<u32>,
     callee: &dyn Fn(usize) -> Option<String>,
 ) -> Result<(), LowerError> {
     let mut done = None;
-    lower_subroutine(prog, sub, arity, |banks, body, entry| Ok(prologue(banks, body, entry, callee, &mut done)))?;
+    lower_subroutine(lowering, sub, arity, |banks, body, entry| Ok(prologue(banks, body, entry, callee, &mut done)))?;
     let blocks = done.ok_or_else(|| unsupported(format!("subroutine `{}` was not written", sub.name)))?;
     let pred_name = |k: usize| format!("%{}", quoted(&blocks[k].name));
 

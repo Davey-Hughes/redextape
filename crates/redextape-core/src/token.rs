@@ -72,6 +72,9 @@ pub enum TokenKind {
     Match,
     FatArrow, // =>
     At,       // @
+    // Faults: `panic("m")` and `assert(c, "m");`.
+    Panic,
+    Assert,
     // End of input.
     Eof,
 }

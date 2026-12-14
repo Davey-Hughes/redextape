@@ -1,4 +1,4 @@
-//! Where `break`, `continue` and `return` may stand, and which code always leaves by one.
+//! Where `break`, `continue` and `return` may stand, and which code always leaves or faults.
 //!
 //! An exit is allowed only in a control position: a statement, a block's tail, the blocks of an
 //! `if` or block that is itself in one, and the bodies of fns, closures and loops. Anywhere else (an
@@ -6,8 +6,9 @@
 //! exits in value positions are out of scope for now. `check` reports those, and exits with no
 //! loop or fn to leave; `typeck::infer_program` adds its diagnostics to the type errors.
 //!
-//! `desugar` and the type checker rely on `always_exits`: the code after an item that always exits
-//! never runs, so a tail-less block ending in one has whatever type its context asks for.
+//! A `panic` faults in any position. `desugar` and the type checker rely on `always_exits`:
+//! code after an item that always exits never runs, so a tail-less block ending in one
+//! has whatever type its context asks for.
 
 use crate::ast::{Block, Expr, Stmt};
 use crate::diagnostic::Diagnostic;
@@ -20,7 +21,7 @@ use crate::diagnostic::Diagnostic;
 #[must_use]
 pub fn always_exits(e: &Expr) -> bool {
     match e {
-        Expr::Break { .. } | Expr::Continue { .. } | Expr::Return { .. } => true,
+        Expr::Break { .. } | Expr::Continue { .. } | Expr::Return { .. } | Expr::Fail { .. } => true,
         Expr::If { then_blk, else_blk: Some(else_blk), .. } => {
             block_always_exits(then_blk) && block_always_exits(else_blk)
         }
@@ -40,13 +41,16 @@ pub fn always_exits(e: &Expr) -> bool {
 /// True when some item of `b`, a statement or its tail, always exits.
 #[must_use]
 pub fn block_always_exits(b: &Block) -> bool {
-    b.stmts.iter().any(|s| matches!(s, Stmt::Expr(e) if always_exits(e))) || b.tail.as_deref().is_some_and(always_exits)
+    first_always_exiting(&b.stmts).is_some() || b.tail.as_deref().is_some_and(always_exits)
 }
 
 /// The index of the first of `stmts` that always exits, if any: every item after it is unreachable.
 #[must_use]
 pub fn first_always_exiting(stmts: &[Stmt]) -> Option<usize> {
-    stmts.iter().position(|s| matches!(s, Stmt::Expr(e) if always_exits(e)))
+    stmts.iter().position(|s| match s {
+        Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => always_exits(e),
+        _ => false,
+    })
 }
 
 /// True when some exit in `b` would leave `b`: a `break` or `continue` outside every loop of `b`,
@@ -76,7 +80,7 @@ pub fn has_exit(b: &Block) -> bool {
                         work.push((list, looped));
                         blocks.push((body, true));
                     }
-                    Stmt::Expr(e) => work.push((e, looped)),
+                    Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
                     Stmt::Fn { .. } | Stmt::Error { .. } => {}
                 }
             }
@@ -207,6 +211,7 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
             work.push(Work::B(body, cx.loop_body()));
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
+        Stmt::Assert { cond, .. } => work.push(Work::E(cond, cx.value())),
         Stmt::Error { .. } => {}
     }
 }
@@ -267,7 +272,8 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         | Expr::Var { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
-        | Expr::Error { .. } => {}
+        | Expr::Error { .. }
+        | Expr::Fail { .. } => {}
     }
 }
 
