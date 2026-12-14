@@ -74,20 +74,20 @@ use proptest::prelude::*;
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, run_lambda};
+use redextape_core::language::Language;
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary,
     decode_rxm_reason, decode_rxm_ty_opaque, decode_tape_reason, lower_program, run_rxm, run_tm_fitted,
 };
-use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run};
+use redextape_core::{RunError, run, run_in};
 use redextape_native::{NativeRun, run_native};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
-use common::core_of;
+use common::{assert_refused_at, core_of, core_of_in, parsed};
 #[path = "common/corpus.rs"]
 mod corpus;
 use corpus::{BEYOND_FIELD_WIDTH_DEMOS, FAULT_DEMOS, FIRST_ORDER_DEMOS, LAMBDA_LIMITATION_DEMOS, SATURATION_DEMOS};
@@ -310,9 +310,16 @@ fn tm_leg(core: &Core, kind: EncodingKind) -> (TmRun, Box<dyn Encoding>) {
 /// its name states its real arity. It is the FILE that covers five legs, not any single test — see the
 /// module doc's "LEGS, not backends" note.
 fn assert_four_way(src: &str, kind: EncodingKind) {
-    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
-    let ty = result_ty(src);
-    let core = core_of(src);
+    assert_four_way_in(Language::Redextape, src, kind);
+}
+
+/// `assert_four_way` over `src` written in `language`.
+fn assert_four_way_in(language: Language, src: &str, kind: EncodingKind) {
+    let reference = run_in(language, src);
+    let prog = parsed(language, src, &reference);
+    let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
+    let core = desugar(&prog);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     let (tm, tm_enc) = tm_leg(&core, kind);
     let native = run_native(&core, DEFAULT_CAPS);
@@ -340,11 +347,27 @@ fn assert_four_way(src: &str, kind: EncodingKind) {
     }
 }
 
-/// `src`'s result type, which `decode_rxm_ty_opaque` reads a machine outcome by.
-fn result_ty(src: &str) -> Ty {
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
-    result_type(&prog.unwrap()).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"))
+/// Each twin and helper here reads its program in the language it is given. `1 + 2` is clean redextape
+/// that every one of them passes, so one that read it as redextape would not stop at the refusal: a
+/// twin's reference run that read redextape stops at `parsed`'s check that the reference refused too,
+/// and its parse reading redextape reaches the reference's failure instead.
+#[test]
+fn the_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_at("parse errors for `1 + 2`: ", Language::Ml, || {
+        assert_four_way_in(Language::Ml, "1 + 2", EncodingKind::Binary);
+    });
+}
+
+#[test]
+fn the_rxm_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_at("parse errors for `1 + 2`: ", Language::C, || assert_native_matches_rxm_in(Language::C, "1 + 2"));
+}
+
+#[test]
+fn core_of_in_parses_in_the_language_it_is_given() {
+    assert_refused_at("parse errors for `1 + 2`: ", Language::Ml, || {
+        core_of_in(Language::Ml, "1 + 2");
+    });
 }
 
 /// Native's primary new cross-check: `run_native` and `run_rxm` on the SAME lowered `Program` decode
@@ -352,9 +375,16 @@ fn result_ty(src: &str) -> Ty {
 /// interpretation. The interpreter's outcome is read by the witness decoder and by `decode_rxm_ty_opaque`,
 /// and native's must equal it raw, result word and heap, so it reads the same by either.
 fn assert_native_matches_rxm(src: &str) {
-    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
-    let ty = result_ty(src);
-    let core = core_of(src);
+    assert_native_matches_rxm_in(Language::Redextape, src);
+}
+
+/// `assert_native_matches_rxm` over `src` written in `language`.
+fn assert_native_matches_rxm_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let prog = parsed(language, src, &reference);
+    let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
+    let core = desugar(&prog);
     let prog = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
     let rxm = run_rxm(&prog, DEFAULT_CAPS);
     let native = run_native(&core, DEFAULT_CAPS);

@@ -8,7 +8,7 @@ use redextape_native::{LlModule, llvm_text};
 pub use redextape_native::decline_reason;
 
 /// What a listing is built from: the `clifInput()` value the clif package takes, of which only the
-/// program is read, so its type and caps cross and are ignored.
+/// program is read, so its type, caps and language cross and are ignored.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct LlvmInput {
     pub program: Program,

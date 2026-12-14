@@ -2,6 +2,7 @@
 //! functions, served as `redextape-wasm`'s rxm leg serves its cursor.
 
 use cranelift_codegen::ir::Function;
+use redextape_core::language::Language;
 use redextape_core::tm::{self, Caps, LowerError, Program};
 use redextape_core::trace::RxmCap;
 use redextape_core::ty::Ty;
@@ -14,13 +15,14 @@ use crate::listing::ClifListing;
 use crate::state::{ClifState, ClifWindow};
 use crate::stepper::{ClifEnd, Stepper};
 
-/// What a leg is built from: the program the rxm leg runs, the type its end value decodes by, and the caps
-/// the session ran it under.
+/// What a leg is built from: the program the rxm leg runs, the type its end value decodes by, the caps
+/// the session ran it under, and the source language its end value prints in.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct ClifInput {
     pub program: Program,
     pub ty: Ty,
     pub caps: Caps,
+    pub language: Language,
 }
 
 /// How the leg stands, as `RxmStatus` says it for the rxm leg.
@@ -45,6 +47,7 @@ pub struct ClifLeg {
     runs: Runs,
     listing: ClifListing,
     ty: Ty,
+    language: Language,
     /// The input's caps, which a rewind opens the cursor under, whatever a raise has made the cursor's.
     caps: Caps,
     /// Whether a raise has lifted the cursor's caps since it last stood at step 0 under the input's: where it
@@ -92,7 +95,7 @@ impl ClifLeg {
             cursor: Stepper::new(funcs, caps),
             scout: Scout::Running(Box::new(Stepper::new(funcs, caps))),
         });
-        Ok(ClifLeg { runs, listing: rows, ty: input.ty, caps, raised: false })
+        Ok(ClifLeg { runs, listing: rows, ty: input.ty, language: input.language, caps, raised: false })
     }
 
     /// The rows of the leg's functions.
@@ -195,7 +198,7 @@ impl ClifLeg {
         };
         match end {
             Some(ClifEnd::Ran(outcome)) => {
-                decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, &self.ty), &self.ty)
+                decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, &self.ty), &self.ty, self.language)
             }
             Some(ClifEnd::Fault { pc: Some(pc), why }) => rxm_fault(*pc as usize, why),
             Some(ClifEnd::Fault { pc: None, why }) => Decoded::Fault { message: why.clone() },

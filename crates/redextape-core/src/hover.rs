@@ -13,8 +13,10 @@
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
 use crate::ast::{Block, Expr, Program, Stmt};
+use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
+use crate::ty::Ty;
 
 /// One hover answer, carrying no markup.
 ///
@@ -168,7 +170,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
 /// **THE LOOKUP IS `type_env`, NOT `BUILTIN_NAMES`.** One lookup answers both "is this a builtin" and
 /// "what is its type", and `prelude`'s own test holds `BUILTIN_NAMES` to exactly `type_env`'s names, so
 /// the two cannot disagree on which names are builtins.
-fn builtin(name: &str) -> Option<(String, &'static str)> {
+fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
     let scheme = crate::prelude::type_env().into_iter().find(|(n, _)| n == name).map(|(_, s)| s)?;
     // Authored, because a type cannot say any of it. The `fault` halves are `interp`'s behaviour,
     // which the signatures above give no hint of.
@@ -184,7 +186,7 @@ fn builtin(name: &str) -> Option<(String, &'static str)> {
         "char" => "The character with a code point. Any number is accepted, including one no character has.",
         _ => return None,
     };
-    Some((format!("{name} : {}", crate::ty::show(&scheme.ty)), description))
+    Some((format!("{name} : {}", language.type_text(&scheme.ty)), description))
 }
 
 /// Hover for the `.rxt` source form.
@@ -196,13 +198,20 @@ fn builtin(name: &str) -> Option<(String, &'static str)> {
 /// second parse of `src` on every request — see `redextape-lsp`'s `Document::nav` for the cost.
 #[must_use]
 pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
-    // `parse_for_nav`, not `parse_full`: the file hover is worth most on is the one being typed
-    // into, which is exactly the file `parse_full` answers `None` for. This is the same choice
-    // `nav_rxt` states for itself.
-    let (parsed, diags) = crate::parser::parse_for_nav(src);
-    let parsed = parsed?;
+    source(Language::Redextape, src, offset, nav)
+}
 
-    let walked = walk(&parsed.program, offset);
+/// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`. `None` for a
+/// front-end not in this build, which has no tree to hover over.
+#[must_use]
+pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
+    // `ParseFor::Nav`, not `Run`: the file hover is worth most on is the one being typed into, which
+    // is exactly the file a whole parse answers `None` for. This is the same choice `binder::nav`
+    // states for itself.
+    let (program, diags) = language.parse(src, ParseFor::Nav);
+    let program = program?;
+
+    let walked = walk(&program, offset);
     if let Some((span, lit)) = walked.literal {
         // A literal the lexer refused still stands in the tree, holding what it could read; it has no value to show.
         let refused = diags.iter().any(|d| d.span.start < span.end && span.start < d.span.end);
@@ -211,14 +220,14 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
         }
         return Some(match lit {
             Lit::Nat(n) => HoverAnswer {
-                title: "Nat".to_string(),
+                title: language.type_text(&Ty::Nat),
                 // Decimal, hex and binary. The source grammar has no radix prefix — `lexer.rs` takes
                 // digits and nothing else — so these are informational and cannot be typed back.
                 lines: vec![format!("{n}  ·  {n:#x}  ·  {n:#b}")],
                 span,
             },
             Lit::Bool(b) => HoverAnswer {
-                title: "Bool".to_string(),
+                title: language.type_text(&Ty::Bool),
                 // A Bool has no bases. What it has is a lowering: `lower_rxm`'s `Core::Bool` arm
                 // emits `Li(dst, u64::from(*b))`, so the value below is that arm's and not a
                 // convention invented here.
@@ -227,12 +236,12 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
             },
             // A character is its code point everywhere it runs, so the code point is what to show.
             Lit::Char(c) => HoverAnswer {
-                title: "Char".to_string(),
+                title: language.type_text(&Ty::Char),
                 lines: vec![format!("U+{:04X}  ·  {}", u32::from(c), u32::from(c))],
                 span,
             },
             Lit::Str(len) => HoverAnswer {
-                title: "String".to_string(),
+                title: language.type_text(&Ty::String),
                 lines: vec![format!("{len} character{}", if len == 1 { "" } else { "s" })],
                 span,
             },
@@ -249,7 +258,7 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
 
     // A name this document BINDS is never the builtin of the same name, whatever it is called.
     if nav.definition_of(i).is_none()
-        && let Some((signature, description)) = builtin(&name)
+        && let Some((signature, description)) = builtin(language, &name)
     {
         return Some(HoverAnswer { title: signature, lines: vec![description.to_string()], span });
     }

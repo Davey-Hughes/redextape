@@ -6,7 +6,9 @@
 //! aborts on the first broken file is useless, so every input is processed and the exit code reports
 //! the worst outcome seen.
 
-use crate::form::Form;
+use redextape_core::language::Language;
+
+use crate::form::{Form, source_language};
 use crate::input::{Input, write_atomic};
 use crate::report::render;
 
@@ -68,6 +70,35 @@ pub fn diff(label: &str, before: &str, after: &str) -> String {
     d.unified_diff().header(&format!("{label} (before)"), &format!("{label} (after)")).to_string()
 }
 
+/// The language `one` formats `input` in, or why it refuses the input before reading it.
+///
+/// Before the read, for the reason `emit` and `lint` give: read as `.rxt`, a λ term raises a lexer
+/// error for every `λ`, which blames the file's content for what is its kind. `.tm` and `.rxm` are not
+/// refused because `fmt` has a printer for each. C-like and ML-like source is refused on the same
+/// terms, since formatting is redextape's alone. Both are skipped under `--form`, which overrides the
+/// extension they are judged from and reads the file as the form it names.
+fn language_to_format(input: &Input, explicit_form: Option<Form>) -> Result<Language, String> {
+    if explicit_form.is_some() {
+        return Ok(Language::Redextape);
+    }
+    if let Input::Path(p) = input
+        && Form::is_lambda_term(p)
+    {
+        return Err("is a λ term, which `fmt` does not format\n  \
+                    `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for a λ term\n  \
+                    format the `.rxt` program it was emitted from instead"
+            .to_string());
+    }
+    match source_language(input) {
+        Language::Redextape => Ok(Language::Redextape),
+        other => Err(format!(
+            "is {name} source, which `fmt` does not format\n  \
+             `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for {name} source",
+            name = other.label()
+        )),
+    }
+}
+
 // Same shape, same reason as `run`'s own allow above — `one` is `run`'s per-input body and takes
 // the identical eight things, one input at a time.
 #[allow(clippy::too_many_arguments)]
@@ -82,22 +113,13 @@ fn one(
     color: bool,
 ) -> std::io::Result<Outcome> {
     let label = input.label();
-    // Before the read, for the reason `emit` and `lint` give: read as `.rxt`, a λ term raises a lexer
-    // error for every `λ`, which blames the file's content for what is its kind. `.tm` and `.rxm`
-    // are not refused because `fmt` has a printer for each. Skipped under `--form`, which overrides
-    // the extension this judgement is made from.
-    if explicit_form.is_none()
-        && let Input::Path(p) = input
-        && Form::is_lambda_term(p)
-    {
-        writeln!(
-            err,
-            "error: `{label}` is a λ term, which `fmt` does not format\n  \
-             `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for a λ term\n  \
-             format the `.rxt` program it was emitted from instead"
-        )?;
-        return Ok(Outcome::Failed);
-    }
+    let language = match language_to_format(input, explicit_form) {
+        Ok(language) => language,
+        Err(refusal) => {
+            writeln!(err, "error: `{label}` {refusal}")?;
+            return Ok(Outcome::Failed);
+        }
+    };
     let src = match input.read() {
         Ok(s) => s,
         Err(e) => {
@@ -124,12 +146,13 @@ fn one(
     // The `.tm` and `.rxm` printers take no width — they lay out from their own content, which is
     // exactly why an explicit `--width` is refused above rather than threaded through to them.
     let formatted = match form {
-        Form::Rxt => match redextape_core::format_with_width(&src, width) {
-            Ok(f) => f,
-            Err(ds) => {
+        Form::Rxt => match redextape_core::format_in(language, &src, width) {
+            Some(Ok(f)) => f,
+            Some(Err(ds)) => {
                 render(err, &label, &src, &ds, color)?;
                 return Ok(Outcome::Failed);
             }
+            None => unreachable!("a language with no printer is refused before the read"),
         },
         Form::Tm => {
             let doc = redextape_core::tm::parse_tm_full(&src);
@@ -750,5 +773,41 @@ mod tests {
             .unwrap();
         assert_eq!(got, Outcome::Rewritten, "stderr: {}", String::from_utf8_lossy(&err));
         assert_eq!(std::fs::read_to_string(&named).unwrap(), redextape_core::format(messy).unwrap());
+    }
+
+    /// **C-LIKE AND ML-LIKE SOURCE IS REFUSED BEFORE IT IS READ**, the λ term's rule above. A missing
+    /// `.rxc` or `.rxml` gets the refusal rather than the read error, which is what shows the check
+    /// comes first. The written files hold messy redextape, so a formatter that read them as
+    /// redextape would rewrite them; refused, they stay as written, and the `.rxt` file after each is
+    /// still processed.
+    #[test]
+    fn c_like_and_ml_like_source_is_refused_before_it_is_read() {
+        let messy = "let   x=1;\nx+1";
+        let d = tmpdir("source-language");
+        let good = d.join("good.rxt");
+        for (filename, label, written, check) in [
+            ("q.rxc", "C-like", true, false),
+            ("q.rxc", "C-like", true, true),
+            ("nope.rxc", "C-like", false, false),
+            ("Q.RXML", "ML-like", true, false),
+            ("q.rxml", "ML-like", true, true),
+            ("nope.rxml", "ML-like", false, false),
+        ] {
+            let p = d.join(filename);
+            if written {
+                std::fs::write(&p, messy).unwrap();
+            }
+            std::fs::write(&good, messy).unwrap();
+            let (got, _, err) = run_fmt(&[Input::from_arg(&p), Input::from_arg(&good)], check, MAX_WIDTH);
+            let text = String::from_utf8(err).unwrap();
+            let refusal = format!("error: `{}` is {label} source, which `fmt` does not format\n", p.display());
+            assert!(text.contains(&refusal), "{filename} check={check}: {text}");
+            assert_eq!(got, Outcome::Failed, "{filename} check={check}: the tool cannot answer, exit 2");
+            if written {
+                assert_eq!(std::fs::read_to_string(&p).unwrap(), messy, "{filename}: refused means untouched");
+            }
+            let want = if check { messy.to_string() } else { redextape_core::format(messy).unwrap() };
+            assert_eq!(std::fs::read_to_string(&good).unwrap(), want, "{filename} check={check}: the next file");
+        }
     }
 }

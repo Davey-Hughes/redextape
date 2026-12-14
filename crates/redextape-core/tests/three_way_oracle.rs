@@ -36,6 +36,7 @@ use proptest::prelude::*;
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
+use redextape_core::language::{Language, ParseFor};
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, TM_DEFAULT_CAPS, TmCaps,
@@ -47,8 +48,8 @@ use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run};
-use redextape_test_support::arb_expr_below;
+use redextape_core::{RunError, run, run_in};
+use redextape_test_support::{arb_expr_below, panic_message};
 
 /// reference == λ == unary-TM == binary-TM, guided by the reference value's type. All four must run
 /// to a value that decodes equal. A function in the result is compared as the opaque `Value::Function`,
@@ -59,10 +60,13 @@ use redextape_test_support::arb_expr_below;
 /// The two TM legs are DIFFERENT MACHINES compiled from the same Core, not the same machine read two
 /// ways — which is what makes this a real fourth leg rather than a restatement of the third.
 fn assert_three_way(src: &str) {
-    let reference = run(src);
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let prog = prog.unwrap();
+    assert_three_way_in(Language::Redextape, src);
+}
+
+/// `assert_three_way` over `src` written in `language`.
+fn assert_three_way_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let prog = parsed(language, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
@@ -100,10 +104,13 @@ fn assert_three_way(src: &str) {
 /// form), and both TM legs' deref fault state spins — all the same "no value" outcome. Small caps keep
 /// the divergences fast.
 fn assert_three_way_diverges(src: &str) {
-    let reference = run(src);
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let core = desugar(&prog.unwrap());
+    assert_three_way_diverges_in(Language::Redextape, src);
+}
+
+/// `assert_three_way_diverges` over `src` written in `language`.
+fn assert_three_way_diverges_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let core = desugar(&parsed(language, src, &reference));
     let lambda = run_lambda(&core, 20_000);
     let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
     let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
@@ -118,10 +125,13 @@ fn assert_three_way_diverges(src: &str) {
 /// A program the λ backend refuses to lower in v1 (`LowerError`),
 /// while the reference and both TM legs agree on the value.
 fn assert_tm_only(src: &str) {
-    let reference = run(src);
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let core = desugar(&prog.unwrap());
+    assert_tm_only_in(Language::Redextape, src);
+}
+
+/// `assert_tm_only` over `src` written in `language`.
+fn assert_tm_only_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let core = desugar(&parsed(language, src, &reference));
     assert!(
         matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
         "λ should refuse the v1 latent trap: {src}"
@@ -132,10 +142,13 @@ fn assert_tm_only(src: &str) {
 /// The reference and both TM legs agree on the value, and λ gives no other: a λ refusal, a cap or a normal form
 /// that does not decode passes, a different value fails.
 fn assert_tm_legs_agree(src: &str) {
-    let reference = run(src);
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let core = desugar(&prog.unwrap());
+    assert_tm_legs_agree_in(Language::Redextape, src);
+}
+
+/// `assert_tm_legs_agree` over `src` written in `language`.
+fn assert_tm_legs_agree_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let core = desugar(&parsed(language, src, &reference));
     if let (Ok(rv), LambdaRun::Reduced(nf)) = (&reference, run_lambda(&core, MAX_REDUCTION_STEPS))
         && let Some(value) = decode(&nf, rv)
     {
@@ -166,6 +179,67 @@ fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Co
             panic!("reference vs TM mismatch for {src}:\n  reference={r:?}\n  unary-tm={t:?}\n  binary-tm={b:?}")
         }
     }
+}
+
+/// `src` parsed in `language`, for a twin in this file whose reference leg ran it with `run_in`.
+///
+/// The reference must refuse `src` when this parse does: one that ran it read `src` in another
+/// language, and the legs would be compared against a value from a program the oracle never built.
+/// Asserted before the parse's own assertion because a twin's test drives it in a language whose
+/// front-end refuses everything, and the first assertion to fail hides every later one: this is the
+/// one place the reference's read of the language and the parse's meet.
+fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>) -> redextape_core::ast::Program {
+    let (prog, ds) = language.parse(src, ParseFor::Run);
+    assert!(
+        ds.is_empty() || matches!(reference, Err(RunError::Static(_))),
+        "the reference ran {src:?}, which does not parse as {}: {reference:?}",
+        language.label()
+    );
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    prog.unwrap()
+}
+
+/// Panics unless `twin` stops at `parsed`'s parse assertion with `language`'s refusal. A twin whose
+/// reference ran its program as redextape stops at `parsed`'s agreement check instead, and one whose
+/// parse read redextape stops at a later assertion, a leg's mismatch or the reference's own check, so
+/// either read going wrong fails this.
+fn assert_refused_by_its_parse(language: Language, twin: impl FnOnce()) {
+    let msg = panic_message(twin).expect("the oracle passed a program its language cannot parse");
+    assert!(msg.starts_with("parse errors: "), "stopped somewhere other than the parse: {msg}");
+    let refusal = format!("the {} front-end is not in this build yet", language.label());
+    assert!(msg.contains(&refusal), "{msg}");
+}
+
+/// Each twin runs and parses its program in the language it is given. Each program is one its twin
+/// passes as redextape, so a twin that read it as redextape anywhere would not stop at the refusal.
+#[test]
+fn the_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::C, || assert_three_way_in(Language::C, "fn f(x) { x } f(1)"));
+}
+
+#[test]
+fn the_diverging_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::Ml, || assert_three_way_diverges_in(Language::Ml, FAULT_DEMOS[0]));
+}
+
+#[test]
+fn the_tm_only_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::C, || assert_tm_only_in(Language::C, LAMBDA_LIMITATION_DEMOS[0]));
+}
+
+#[test]
+fn the_tm_legs_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::Ml, || assert_tm_legs_agree_in(Language::Ml, CAPTURE_BOX_DEMOS[0]));
+}
+
+#[test]
+fn the_tm_refusal_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::C, || assert_tm_legs_refuse_in(Language::C, CAPTURE_REFUSED_DEMOS[0]));
+}
+
+#[test]
+fn the_lambda_refusal_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_by_its_parse(Language::Ml, || assert_lambda_refuses_in(Language::Ml, MUTABLE_LAMBDA_REFUSALS[0]));
 }
 
 /// The capability the binary encoding exists for, stated as an executable claim: `100 * 100` is
@@ -1766,10 +1840,14 @@ const CAPTURE_LITERAL_DEMOS: &[&str] = &[
 
 /// The reference runs `src`, λ gives no other value, and both TM legs refuse it.
 fn assert_tm_legs_refuse(src: &str) {
-    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let core = desugar(&prog.unwrap());
+    assert_tm_legs_refuse_in(Language::Redextape, src);
+}
+
+/// `assert_tm_legs_refuse` over `src` written in `language`.
+fn assert_tm_legs_refuse_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let core = desugar(&parsed(language, src, &reference));
+    let reference = reference.unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
     if let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS)
         && let Some(value) = decode(&nf, &reference)
     {
@@ -1939,10 +2017,13 @@ const MUTABLE_DEMOS: &[&str] = &[
 
 /// The reference runs `src` to a value and λ refuses it; no TM leg, which refuses these too.
 fn assert_lambda_refuses(src: &str) {
-    let reference = run(src);
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors: {ds:?}");
-    let core = desugar(&prog.unwrap());
+    assert_lambda_refuses_in(Language::Redextape, src);
+}
+
+/// `assert_lambda_refuses` over `src` written in `language`.
+fn assert_lambda_refuses_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let core = desugar(&parsed(language, src, &reference));
     assert!(reference.is_ok(), "the reference should run {src}: {reference:?}");
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     assert!(matches!(lambda, LambdaRun::LowerError(_)), "λ should refuse {src}, got {lambda:?}");

@@ -2073,6 +2073,7 @@ mod tests {
                 tail: None,
                 span: Span::new(0, src.len()),
             },
+            language: crate::language::Language::Redextape,
         };
         let parsed = Parsed { program, comments: Vec::new(), src };
         // The full output, not just a substring: a broken arm that echoed all of `self.src` instead of

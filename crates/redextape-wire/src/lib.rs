@@ -253,7 +253,7 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
     Decoded::Fault { message: format!("{why} at pc{pc}") }
 }
 
-/// A `Value` already in hand — decoded or freshly evaluated — printed through the CAPPED printer.
+/// A `Value` already in hand — decoded or freshly evaluated — printed in `language` through the CAPPED printer.
 /// **THE ONE PLACE ANY `redextape-wasm` PRODUCER TURNS A `Value` INTO EITHER `Decoded::Value` OR
 /// `Decoded::TooLargeToPrint`**, directly or through `decoded_or_undecodable` or `decoded_of`.
 ///
@@ -265,8 +265,12 @@ pub fn rxm_fault(pc: usize, why: &str) -> Decoded {
 /// `redextape_core::value::MAX_PRINT_NODES`'s doc and `redextape-cli/src/run.rs`'s five capped
 /// print sites for the same fix on the CLI's own side of this hazard. Printed at `ty`, so a tuple prints `(a, b)`.
 #[must_use]
-pub fn decoded_value(v: &redextape_core::value::Value, ty: &redextape_core::ty::Ty) -> Decoded {
-    match redextape_core::value::format_value_capped(v, ty, redextape_core::value::MAX_PRINT_NODES) {
+pub fn decoded_value(
+    v: &redextape_core::value::Value,
+    ty: &redextape_core::ty::Ty,
+    language: redextape_core::language::Language,
+) -> Decoded {
+    match language.value_text(v, ty, redextape_core::value::MAX_PRINT_NODES) {
         Some(text) => Decoded::Value { text },
         None => Decoded::TooLargeToPrint,
     }
@@ -279,9 +283,13 @@ pub fn decoded_value(v: &redextape_core::value::Value, ty: &redextape_core::ty::
 /// too-large-to-print refusal directly from a fixture `Value`, without an actual reduction or
 /// simulation that could build the shared DAG itself.
 #[must_use]
-pub fn decoded_or_undecodable(v: Option<redextape_core::value::Value>, ty: &redextape_core::ty::Ty) -> Decoded {
+pub fn decoded_or_undecodable(
+    v: Option<redextape_core::value::Value>,
+    ty: &redextape_core::ty::Ty,
+    language: redextape_core::language::Language,
+) -> Decoded {
     match v {
-        Some(v) => decoded_value(&v, ty),
+        Some(v) => decoded_value(&v, ty, language),
         None => Decoded::Undecodable,
     }
 }
@@ -292,9 +300,10 @@ pub fn decoded_or_undecodable(v: Option<redextape_core::value::Value>, ty: &rede
 pub fn decoded_of(
     run: Result<redextape_core::value::Value, redextape_core::interp::RuntimeError>,
     ty: &redextape_core::ty::Ty,
+    language: redextape_core::language::Language,
 ) -> Decoded {
     match run {
-        Ok(v) => decoded_value(&v, ty),
+        Ok(v) => decoded_value(&v, ty, language),
         Err(e) => Decoded::Fault { message: e.message },
     }
 }

@@ -49,7 +49,7 @@ local GRAMMARS = {
   redextape_tm = "tree-sitter-redextape-tm",
 }
 
-local FILETYPES = { "redextape", "redextape_rxm", "redextape_lambda", "redextape_tm" }
+local FILETYPES = { "redextape", "redextape_c", "redextape_ml", "redextape_rxm", "redextape_lambda", "redextape_tm" }
 
 local group = vim.api.nvim_create_augroup("redextape", { clear = true })
 
@@ -151,12 +151,17 @@ vim.filetype.add({
 -- it was measured only after a review pointed out that every earlier check had supplied its own
 -- FileType autocmd and was therefore testing the harness rather than this file.
 --
--- Scoped to this project's four filetypes by `pattern`, so it can never change what happens in any
+-- Scoped to this project's filetypes by `pattern`, so it can never change what happens in any
 -- other buffer.
 local warned = false
 vim.api.nvim_create_autocmd("FileType", {
   group = group,
-  pattern = FILETYPES,
+  -- `GRAMMARS`'s keys, not `FILETYPES`: `redextape_c` and `redextape_ml` are claimed for the language
+  -- server below but have no grammar yet, so a buffer of one would look for a parser nobody can
+  -- install and, where that lookup raises, be told to `:TSInstall` it. A language gains highlighting
+  -- by gaining its parser in `GRAMMARS`; `scripts/check-lua.sh` fails on a filetype without one
+  -- that reaches tree-sitter.
+  pattern = vim.tbl_keys(GRAMMARS),
   callback = function(args)
     local lang = vim.bo[args.buf].filetype
     if not pcall(vim.treesitter.language.add, lang) then
@@ -187,14 +192,14 @@ vim.api.nvim_create_autocmd("FileType", {
 -- dispatches `vim.lsp.buf.definition` and friends off the capabilities the server advertises at
 -- `initialize`.
 --
--- `filetypes = FILETYPES` REUSES THE TABLE ABOVE rather than repeating four strings. That removes a
+-- `filetypes = FILETYPES` REUSES THE TABLE ABOVE rather than repeating its strings. That removes a
 -- duplication INSIDE this file and nothing more — no gate could have caught the repetition either
 -- way, and saying otherwise here would credit a habit with the work of a check.
 --
 -- THE DUPLICATION THAT SPANS TWO FILES IS THE ONE THAT NEEDED A GATE, and `scripts/check-lua.sh` now
--- holds it: this table against the four `languageId`s `Language::from_language_id` resolves in
+-- holds it: this table against the `languageId`s `Language::from_language_id` resolves in
 -- `crates/redextape-lsp/src/language.rs`. Neovim sends the buffer's filetype as the `languageId`, so
--- a fifth form added here and forgotten there gets a server that attaches, tracks the document,
+-- a form added here and forgotten there gets a server that attaches, tracks the document,
 -- publishes an empty diagnostic list and answers `null` to every format request — a file that looks
 -- clean because nothing read it. That is the same silent wrong answer the `GRAMMARS`/symbol check
 -- above exists to prevent, one layer up, and it is now checked the same way.

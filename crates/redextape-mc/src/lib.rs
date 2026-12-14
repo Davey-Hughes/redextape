@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use redextape_core::core::NodeId;
+use redextape_core::language::Language;
 use redextape_core::tm::{Caps, LowerError, Program};
 use redextape_core::ty::Ty;
 #[cfg(feature = "arm64")]
@@ -34,19 +35,20 @@ pub use redextape_native::decline_reason;
 pub use runtime::{AsmDecodeOutcome, AsmHeapWindow, AsmOutcomeKind, NativeRuntime, RtCallOutcome};
 
 /// What a listing is built from: the `clifInput()` value the clif package takes, of which only the
-/// program is read, so its type and caps cross and are ignored.
+/// program is read, so its type, caps and language cross and are ignored.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct McInput {
     pub program: Program,
 }
 
 /// What machine-code execution and runtime bridges are built from: the full `clifInput()` value,
-/// carrying the program, result type, and execution caps.
+/// carrying the program, result type, execution caps, and the source language the result prints in.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct McExecInput {
     pub program: Program,
     pub ty: Ty,
     pub caps: Caps,
+    pub language: Language,
 }
 
 /// A target this build can compile for.

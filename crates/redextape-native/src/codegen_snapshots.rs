@@ -44,6 +44,7 @@ use inkwell::context::Context;
 #[cfg(feature = "llvm")]
 use inkwell::targets::{InitializationConfig, Target, TargetTriple};
 use redextape_core::desugar::desugar;
+use redextape_core::language::Language;
 use redextape_core::parser::parse;
 use redextape_core::tm::{Caps, DEFAULT_CAPS, Program, lower_program, parse_rxm};
 
@@ -386,14 +387,32 @@ fn llvm_ir(prog: &Program, subs: &[Subroutine], opt: OptLevel, optimised: bool) 
     module.print_to_string().to_string()
 }
 
+/// The language an example's extension names. A file in no language fails, naming it, rather than
+/// being left out of the comparison below or read as redextape.
+fn example_language(path: &Path) -> Language {
+    path.extension()
+        .and_then(|x| Language::from_extension(&x.to_string_lossy()))
+        .unwrap_or_else(|| panic!("{} is in no source language", path.display()))
+}
+
+#[test]
+#[should_panic(expected = "x.c is in no source language")]
+fn an_example_in_no_source_language_fails_naming_it() {
+    example_language(Path::new("x.c"));
+}
+
+/// The snapshot corpus is redextape's: an example in another language has no snapshot to keep.
 #[test]
 fn corpus_holds_every_web_example() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples");
     let mut on_disk: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
-        .map(|entry| {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            name.strip_suffix(".rxt").map_or(name.clone(), |stem| format!("example-{stem}"))
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            match example_language(&path) {
+                Language::Redextape => Some(format!("example-{}", path.file_stem().unwrap().to_string_lossy())),
+                Language::C | Language::Ml => None,
+            }
         })
         .collect();
     on_disk.sort();

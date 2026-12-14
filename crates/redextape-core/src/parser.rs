@@ -4,6 +4,7 @@
 
 use crate::ast::{BinOp, Block, Expr, Param, Program, Stmt};
 use crate::diagnostic::Diagnostic;
+use crate::language::Language;
 use crate::lexer::lex;
 use crate::span::Span;
 use crate::token::{Comment, Token, TokenKind};
@@ -109,7 +110,8 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
             whole,
             format!("program too large: {} tokens exceeds the maximum of {MAX_TOKENS} (deeply nested or very long programs are rejected to avoid stack overflow)", tokens.len()),
         ));
-        let program = Program { block: Block { stmts: Vec::new(), tail: None, span: whole } };
+        let program =
+            Program { block: Block { stmts: Vec::new(), tail: None, span: whole }, language: Language::Redextape };
         return (Parsed { program, comments, src }, diags, Completeness::Refused);
     }
     let mut p = Parser { src, tokens, pos: 0, depth: 0, diags: Vec::new(), recovered: 0 };
@@ -247,7 +249,7 @@ impl Parser<'_> {
             block.stmts.push(Stmt::Error { span });
             block.span = block.span.merge(span);
         }
-        Program { block }
+        Program { block, language: Language::Redextape }
     }
 
     /// What one turn of the statement loop produced.

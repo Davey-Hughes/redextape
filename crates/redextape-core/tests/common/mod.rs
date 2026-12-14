@@ -25,6 +25,7 @@
 use proptest::prelude::{Strategy, any, prop};
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
+use redextape_core::language::{Language, ParseFor};
 use redextape_core::parser::parse;
 use redextape_core::tm::machine::{Move, Rule, State, StateId};
 use redextape_core::tm::one_way::OriginSnapshot;
@@ -51,7 +52,12 @@ pub fn core_of(src: &str) -> Core {
 ///
 /// `examples/regen_fixtures.rs` keeps its own copy.
 pub fn core_and_ty(src: &str) -> (Core, Ty) {
-    let (prog, ds) = parse(src);
+    core_and_ty_in(Language::Redextape, src)
+}
+
+/// `core_and_ty` over `src` written in `language`.
+pub fn core_and_ty_in(language: Language, src: &str) -> (Core, Ty) {
+    let (prog, ds) = language.parse(src, ParseFor::Run);
     assert!(ds.is_empty(), "parse errors for {src}: {ds:?}");
     let prog = prog.expect("a program");
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors for {src}: {e:?}"));

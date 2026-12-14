@@ -26,17 +26,18 @@
 
 use proptest::prelude::*;
 use redextape_core::desugar::desugar;
+use redextape_core::language::Language;
 use redextape_core::parser::parse;
 use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, decode_rxm_ty_opaque, lower_program, run_rxm};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run};
+use redextape_core::{RunError, run, run_in};
 use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
 use redextape_test_support::arb_expr_below;
 
 mod common;
-use common::core_of;
+use common::{assert_refused_at, core_of, parsed};
 
 /// Every level `OptLevel` offers, the size-oriented ones (`Os`/`Oz`) included, swept rather than
 /// spot-checking `O3` and hoping.
@@ -57,13 +58,6 @@ fn ran(run: &NativeRun, expected: &Value, ty: &Ty, label: &str) -> Value {
     }
 }
 
-/// `src`'s result type, which `decode_rxm_ty_opaque` reads a machine outcome by.
-fn result_ty(src: &str) -> Ty {
-    let (prog, ds) = parse(src);
-    assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
-    result_type(&prog.unwrap()).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"))
-}
-
 /// `reference == cranelift == llvm` for every `OptLevel`, with an explicit `cranelift == llvm`
 /// comparison at each level (not just each transitively agreeing with `reference`). A function in the
 /// result is compared as the opaque `Value::Function`, the one thing every leg can report of it.
@@ -73,10 +67,17 @@ fn result_ty(src: &str) -> Ty {
 /// what makes "every `(backend, OptLevel)` pair agrees" a checked claim rather than an inference from
 /// how the levels happen to map today.
 fn assert_cross_backend_agree(src: &str) {
-    let witness = run(src).unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
+    assert_cross_backend_agree_in(Language::Redextape, src);
+}
+
+/// `assert_cross_backend_agree` over `src` written in `language`.
+fn assert_cross_backend_agree_in(language: Language, src: &str) {
+    let witness = run_in(language, src);
+    let prog = parsed(language, src, &witness);
+    let witness = witness.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
     let reference = witness.observable();
-    let ty = result_ty(src);
-    let core = core_of(src);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
+    let core = desugar(&prog);
 
     let mut cl_values = Vec::new();
     for opt in OPT_LEVELS {
@@ -92,6 +93,17 @@ fn assert_cross_backend_agree(src: &str) {
         assert_eq!(llvm_value, reference, "llvm {opt:?} vs reference disagree for: {src}");
         assert_eq!(&llvm_value, cl_value, "llvm {opt:?} vs cranelift {opt:?} disagree for: {src}");
     }
+}
+
+/// The twin reads its program in the language it is given. `1 + 2` is clean redextape that it passes,
+/// so a twin that read it as redextape would not stop at the refusal: a reference run that read
+/// redextape stops at `parsed`'s check that the reference refused too, and a parse reading redextape
+/// reaches the reference's failure instead.
+#[test]
+fn the_cross_backend_oracle_reads_its_program_in_the_language_it_is_given() {
+    assert_refused_at("parse errors for `1 + 2`: ", Language::Ml, || {
+        assert_cross_backend_agree_in(Language::Ml, "1 + 2");
+    });
 }
 
 /// The demo set: arithmetic, comparison, list construction/access, recursion, and a defunctionalized

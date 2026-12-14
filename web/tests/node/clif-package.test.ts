@@ -148,6 +148,7 @@ describe('a CLIF session built from clifInput()', () => {
       program: { code: [{ Call: 'missing' }, 'Halt'], labels: [] },
       ty: 'Nat',
       caps: { steps: 5_000_000, stack: 100_000, heap: 5_000_000, mem: 64_000_000 },
+      language: 'redextape',
     }
     expect(thrown(() => new ClifSession(input, 'as-built'))).toBe('call to undefined label `missing`')
   })

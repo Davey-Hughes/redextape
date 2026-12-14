@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use redextape_core::heap::{self, VecTags};
+use redextape_core::language::Language;
 use redextape_core::tm::{Caps, RxmOutcome, decode_rxm_ty_opaque};
 use redextape_core::trace::{RxmCap, WordTag};
 use redextape_core::ty::Ty;
@@ -63,15 +64,18 @@ pub struct NativeRuntime {
     caps: Caps,
     safe_depth: u64,
     ty: Ty,
+    /// The source language the decoded result prints in.
+    language: Language,
     last_tripped: Option<RxmCap>,
 }
 
 impl NativeRuntime {
-    /// Initialise a runtime with `caps`, bounding recursion depth by `caps.stack.min(safe_depth)`.
+    /// Initialise a runtime with `caps`, bounding recursion depth by `caps.stack.min(safe_depth)`, whose
+    /// result decodes by `ty` and prints in `language`.
     #[must_use]
-    pub fn new(caps: Caps, safe_depth: u64, ty: Ty) -> Self {
+    pub fn new(caps: Caps, safe_depth: u64, ty: Ty, language: Language) -> Self {
         let depth_cap = caps.stack.min(safe_depth);
-        Self { rt: Runtime::with_depth_cap(caps, depth_cap), caps, safe_depth, ty, last_tripped: None }
+        Self { rt: Runtime::with_depth_cap(caps, depth_cap), caps, safe_depth, ty, language, last_tripped: None }
     }
 
     /// Execute runtime import `rt_index` with raw 64-bit ABI arguments `arg0` and `arg1`.
@@ -176,7 +180,7 @@ impl NativeRuntime {
         }
         let heap = self.rt.heap();
         let outcome = RxmOutcome { result: raw_word, heap: heap.cells().to_vec() };
-        let decoded = decoded_or_undecodable(decode_rxm_ty_opaque(&outcome, &self.ty), &self.ty);
+        let decoded = decoded_or_undecodable(decode_rxm_ty_opaque(&outcome, &self.ty), &self.ty, self.language);
         // Only mark and carry result cells when the decoded value prints cleanly and holds no function, matching rxm.
         let (reached, carry) = if cells_light(&self.ty) && matches!(decoded, Decoded::Value { .. }) {
             (reached_by_ty(raw_word, &self.ty, heap.cells()), max_result)
@@ -238,7 +242,7 @@ mod tests {
 
     #[test]
     fn all_thirteen_rt_calls_execute_real_semantics_and_reject_unknown_index() {
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat);
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape);
         let big = 0x1234_5678_9abc_def0_u64;
 
         let c = rt.call(0, big, 0).unwrap();
@@ -289,7 +293,7 @@ mod tests {
         assert!(rt.call(99, 0, 0).is_err());
 
         for (index, text) in [(11, "division by zero"), (12, "remainder by zero")] {
-            let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat);
+            let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Nat, Language::Redextape);
             let zero = rt.call(index, 7, 0).unwrap();
             assert_eq!((word(&zero), zero.tripped, zero.fault.as_deref()), (0, None, Some(text)));
         }
@@ -300,7 +304,7 @@ mod tests {
     #[test]
     fn a_list_of_strings_decodes_as_literals_and_marks_each_strings_cells() {
         let ty = Ty::List(Box::new(Ty::String));
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty);
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty, Language::Redextape);
         let i = word(&rt.call(0, u64::from('i'), 0).unwrap());
         let hi = word(&rt.call(0, u64::from('h'), i).unwrap());
         let outer_tail = word(&rt.call(0, 0, 0).unwrap());
@@ -317,7 +321,7 @@ mod tests {
     #[test]
     fn nested_list_result_decodes_and_marks_all_inner_cells() {
         let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty);
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty, Language::Redextape);
         let c1 = word(&rt.call(0, 10, 0).unwrap());
         let c2 = word(&rt.call(0, 20, 0).unwrap());
         let c3 = word(&rt.call(0, c2, 0).unwrap());
@@ -342,7 +346,7 @@ mod tests {
     #[test]
     fn step_cap_trip_and_raise_step_cap_repeats_the_tick_cleanly() {
         let caps = Caps { steps: 1, stack: 100, ..DEFAULT_CAPS };
-        let mut rt = NativeRuntime::new(caps, 2, Ty::Nat);
+        let mut rt = NativeRuntime::new(caps, 2, Ty::Nat, Language::Redextape);
 
         let first = rt.call(7, 0, 0).unwrap();
         assert_eq!((word(&first), first.tripped, rt.steps()), (0, None, 1));
@@ -374,7 +378,7 @@ mod tests {
     #[test]
     fn fault_latches_and_subsequent_calls_become_noops_preserving_fault() {
         let caps = Caps { steps: 1, ..DEFAULT_CAPS };
-        let mut rt = NativeRuntime::new(caps, 16, Ty::Nat);
+        let mut rt = NativeRuntime::new(caps, 16, Ty::Nat, Language::Redextape);
         let _c = word(&rt.call(0, 7, 0).unwrap());
         let _b = word(&rt.call(4, 5, 0).unwrap());
 
@@ -414,7 +418,7 @@ mod tests {
     #[test]
     fn heap_cap_trips_on_cons_and_box_and_is_not_cleared_by_raise_step_cap() {
         let caps = Caps { heap: 1, ..DEFAULT_CAPS };
-        let mut rt = NativeRuntime::new(caps, 16, Ty::List(Box::new(Ty::Nat)));
+        let mut rt = NativeRuntime::new(caps, 16, Ty::List(Box::new(Ty::Nat)), Language::Redextape);
         assert_eq!(word(&rt.call(0, 1, 0).unwrap()), 1);
         let capped = rt.call(0, 2, 0).unwrap();
         assert_eq!(capped.tripped, Some(RxmCap::Heap));
@@ -425,7 +429,7 @@ mod tests {
         assert_eq!(decoded.kind, AsmOutcomeKind::HitCap);
         assert_eq!(decoded.cap, Some(RxmCap::Heap));
 
-        let mut rt_box = NativeRuntime::new(caps, 16, Ty::Nat);
+        let mut rt_box = NativeRuntime::new(caps, 16, Ty::Nat, Language::Redextape);
         assert_eq!(word(&rt_box.call(4, 1, 0).unwrap()), 1);
         let box_capped = rt_box.call(4, 2, 0).unwrap();
         assert_eq!(box_capped.tripped, Some(RxmCap::Heap));
@@ -435,7 +439,7 @@ mod tests {
     /// A tuple reads by its type, `(1, true)`, where its cons list read untyped is `[1, 1]`, and lights its two cells.
     #[test]
     fn a_tuple_result_reads_by_its_type() {
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Nat, Ty::Bool]));
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Nat, Ty::Bool]), Language::Redextape);
         let part1 = word(&rt.call(0, 1, 0).unwrap());
         let pair = word(&rt.call(0, 1, part1).unwrap());
         let outcome = rt.decode_result(pair, 10, 10, 10);
@@ -447,7 +451,7 @@ mod tests {
     /// A tuple of a character and a string reads as their literals, as each does alone.
     #[test]
     fn a_tuple_of_a_char_and_a_string_reads_as_literals() {
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Char, Ty::String]));
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Tuple(vec![Ty::Char, Ty::String]), Language::Redextape);
         let mut s = 0;
         for c in "2 3".chars().rev() {
             s = word(&rt.call(0, u64::from(c), s).unwrap());
@@ -461,7 +465,7 @@ mod tests {
     #[test]
     fn undecodable_list_omits_result_cell_markings() {
         let ty = Ty::List(Box::new(Ty::Bool));
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty);
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, ty, Language::Redextape);
         let c = word(&rt.call(0, 7, 0).unwrap());
         let outcome = rt.decode_result(c, 10, 10, 10);
         assert_eq!(outcome.kind, AsmOutcomeKind::Value);
@@ -473,7 +477,8 @@ mod tests {
     /// `reached_by_ty` walks list spines alone; the list test below is the one that guards the gate.
     #[test]
     fn a_function_result_reads_as_fn_and_reaches_no_cell() {
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)));
+        let mut rt =
+            NativeRuntime::new(DEFAULT_CAPS, 16, Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat)), Language::Redextape);
         let closure = word(&rt.call(0, 0, 0).unwrap());
         let outcome = rt.decode_result(closure, 10, 10, 10);
         assert_eq!(outcome.kind, AsmOutcomeKind::Value);
@@ -484,7 +489,7 @@ mod tests {
     #[test]
     fn a_list_of_functions_reads_as_fns_and_carries_no_result_cells() {
         let fun = Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat));
-        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::List(Box::new(fun)));
+        let mut rt = NativeRuntime::new(DEFAULT_CAPS, 16, Ty::List(Box::new(fun)), Language::Redextape);
         let f = word(&rt.call(0, 0, 0).unwrap());
         let g = word(&rt.call(0, 0, 0).unwrap());
         let tail = word(&rt.call(0, g, 0).unwrap());

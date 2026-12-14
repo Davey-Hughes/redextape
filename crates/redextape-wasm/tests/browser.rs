@@ -66,7 +66,7 @@ fn call(obj: &JsValue, method: &str, args: &[JsValue]) -> JsValue {
 
 /// `compile(src, "unary")` at auto width, unwrapped into `(diagnostics, session)`.
 fn compile(src: &str) -> (Array, JsValue) {
-    let out = redextape_wasm::compile(src, "unary", None).expect("compile must not throw");
+    let out = redextape_wasm::compile(src, "unary", None, None).expect("compile must not throw");
     let diagnostics: Array = get(&out, "diagnostics").unchecked_into();
     (diagnostics, get(&out, "session"))
 }
@@ -434,10 +434,10 @@ fn a_lambda_limitation_program_reports_a_tm_only_session() {
 /// encoding is not a degraded answer, it is a different program's answer.
 #[wasm_bindgen_test]
 fn an_unknown_encoding_is_refused_at_the_boundary() {
-    assert!(redextape_wasm::compile("1 + 2", "trinary", None).is_err());
-    assert!(redextape_wasm::compile("1 + 2", "", None).is_err());
-    assert!(redextape_wasm::compile("1 + 2", "unary", None).is_ok());
-    assert!(redextape_wasm::compile("1 + 2", "binary", None).is_ok());
+    assert!(redextape_wasm::compile("1 + 2", "trinary", None, None).is_err());
+    assert!(redextape_wasm::compile("1 + 2", "", None, None).is_err());
+    assert!(redextape_wasm::compile("1 + 2", "unary", None, None).is_ok());
+    assert!(redextape_wasm::compile("1 + 2", "binary", None, None).is_ok());
 }
 
 /// A width outside `fieldWidths()` is refused here, as an unknown encoding is. Let through, it would reach the
@@ -445,10 +445,10 @@ fn an_unknown_encoding_is_refused_at_the_boundary() {
 #[wasm_bindgen_test]
 fn a_width_outside_field_widths_is_refused_at_the_boundary() {
     for w in [0, 65, u32::MAX] {
-        assert!(redextape_wasm::compile("1 + 2", "binary", Some(w)).is_err(), "width {w}");
+        assert!(redextape_wasm::compile("1 + 2", "binary", Some(w), None).is_err(), "width {w}");
     }
     for w in [None, Some(1), Some(4), Some(64)] {
-        assert!(redextape_wasm::compile("1 + 2", "binary", w).is_ok(), "width {w:?}");
+        assert!(redextape_wasm::compile("1 + 2", "binary", w, None).is_ok(), "width {w:?}");
     }
 }
 
@@ -461,7 +461,7 @@ fn field_widths_lists_every_width_compile_pins() {
     let expected: Vec<f64> = redextape_core::tm::PINNED_FIELD_WIDTHS.map(|w| w as f64).collect();
     assert_eq!(seen, expected);
 
-    let out = redextape_wasm::compile("1 + 2", "binary", Some(16)).expect("compile must not throw");
+    let out = redextape_wasm::compile("1 + 2", "binary", Some(16), None).expect("compile must not throw");
     let tm = call(&get(&out, "session"), "tmStatus", &[]);
     assert_eq!(num(&tm, "width"), 16.0);
 }
@@ -770,9 +770,9 @@ fn v8_native_limits_on_a_nested_plain_js_object() {
 /// methods, because there is nothing to look either of them up on.
 #[wasm_bindgen_test]
 fn the_free_exports_need_no_session() {
-    let clean: Array = redextape_wasm::analyze("let x = 40; x + 2").expect("marshals").unchecked_into();
+    let clean: Array = redextape_wasm::analyze("let x = 40; x + 2", None).expect("marshals").unchecked_into();
     assert_eq!(clean.length(), 0, "a clean program has no diagnostics");
-    let errs: Array = redextape_wasm::analyze("let x = ;").expect("marshals").unchecked_into();
+    let errs: Array = redextape_wasm::analyze("let x = ;", None).expect("marshals").unchecked_into();
     assert!(errs.length() > 0, "a parse error is reported");
     assert_eq!(get(&errs.get(0), "severity").as_string().as_deref(), Some("Error"));
 
@@ -891,7 +891,7 @@ fn encodings_lists_every_name_compile_accepts() {
     for i in 0..names.length() {
         let name = names.get(i).as_string().expect("each encoding name marshals as a string");
         assert!(
-            redextape_wasm::compile("let x = 40; x + 2", &name, None).is_ok(),
+            redextape_wasm::compile("let x = 40; x + 2", &name, None, None).is_ok(),
             "`compile` rejected {name:?}, which `encodings()` advertises"
         );
         seen.push(name);
@@ -1249,7 +1249,7 @@ fn forget_lambda_before_crosses_on_a_session() {
 /// legs under the default caps, stops at a step cap of three on each.
 #[wasm_bindgen_test]
 fn compile_with_caps_stops_both_legs_at_its_step_cap() {
-    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3, None, None, None)
+    let out = redextape_wasm::compile_with_caps("let x = 40; x + 2", "unary", None, 3, None, None, None, None)
         .expect("compile must not throw");
     let session = get(&out, "session");
     for method in ["tmCompileCapped", "rxmCompileCapped"] {
@@ -1267,7 +1267,7 @@ fn compile_with_caps_stops_the_rxm_leg_at_each_full_cap() {
         ("[1, 2, 3]", None, Some(2), None, "Heap"),
         (DIVE, None, None, Some(4), "Mem"),
     ] {
-        let out = redextape_wasm::compile_with_caps(src, "binary", None, 2_000, stack, heap, mem)
+        let out = redextape_wasm::compile_with_caps(src, "binary", None, 2_000, stack, heap, mem, None)
             .expect("compile must not throw");
         let session = get(&out, "session");
         let mut steps = 0;

@@ -30,6 +30,7 @@
 
 use crate::Span;
 use crate::ast::{Block, Expr, Param, Program, Stmt, fn_run_at};
+use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
 
 /// One binding in the shadow chain: `(enclosing scope, the name it binds, the event that defines
@@ -72,10 +73,17 @@ struct Binder<'a> {
 /// empty index is the claim that the document contains no names.
 #[must_use]
 pub fn nav_rxt(src: &str) -> Option<NameIndex> {
-    let (parsed, _diags) = crate::parser::parse_for_nav(src);
-    let parsed = parsed?;
+    nav(Language::Redextape, src)
+}
+
+/// `nav_rxt` for `src` written in `language`, through the dispatcher's `ParseFor::Nav`, which keeps
+/// `parse_for_nav`'s answer for redextape. `None` for a front-end not in this build.
+#[must_use]
+pub fn nav(language: Language, src: &str) -> Option<NameIndex> {
+    let (program, _diags) = language.parse(src, ParseFor::Nav);
+    let program = program?;
     let mut b = Binder::default();
-    b.walk(&parsed.program);
+    b.walk(&program);
     Some(b.finish())
 }
 

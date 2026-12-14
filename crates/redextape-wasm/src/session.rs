@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use redextape_core::core::NodeId;
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
+use redextape_core::language::{Language, ParseFor};
 use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::machine::Machine;
 use redextape_core::tm::rxm::{Program, RxmOutcome};
@@ -19,7 +20,7 @@ use redextape_core::viewmodel::{
     LambdaState, LambdaTree, LinkIndex, RxmProgram, RxmState, RxmWindow, TapeRun, TmProgram, TmState, TreeAnswer,
     cells_light,
 };
-use redextape_core::{Diagnostic, Severity, Span, lints, parser, typeck};
+use redextape_core::{Diagnostic, Severity, Span, lints, typeck};
 use redextape_wire::{
     Decoded, LambdaStatus, RunStatus, RxmStatus, TmStatus, decoded_of, decoded_or_undecodable, rxm_fault,
 };
@@ -119,11 +120,13 @@ pub struct Compiled {
 /// rxm program to its end, which for a program that never halts is the whole five-million-step cap. An editor
 /// linting on every keystroke cannot go through that path, and this is the one it goes through
 /// instead. `Analysis.core` is dropped: a `Core` has no boundary representation and no consumer here.
-pub fn analyze(src: &str) -> Vec<Diagnostic> {
-    redextape_core::analyze(src).diagnostics
+pub fn analyze(language: Language, src: &str) -> Vec<Diagnostic> {
+    redextape_core::analyze_in(language, src).diagnostics
 }
 
 pub struct Session {
+    /// The language the program was written in, which every value this session prints is spelled in.
+    pub(crate) language: Language,
     /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end. A free `evaluate(src)`
     /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach
     /// a `Core` this struct could have held.
@@ -380,11 +383,11 @@ impl RxmLeg {
     /// The cursor's machine cut to `window`, at `steps`' count; `map` resolves `source_node`. The result's cells only
     /// where `ty` decodes the result to a value `value` prints and holds no function, the one result a view lights
     /// cells for: `ResultCells` and `cells_light` say why.
-    fn state(&self, map: &SourceMap, window: RxmWindow, ty: &redextape_core::ty::Ty) -> RxmState {
+    fn state(&self, map: &SourceMap, window: RxmWindow, ty: &redextape_core::ty::Ty, language: Language) -> RxmState {
         let at = |window| RxmState { step: self.steps(), ..RxmState::window(&self.cursor, Some(map), window) };
         let state = at(window);
         // Only the halt's frame names result cells, so only it pays for `value`'s decode and capped print.
-        if state.result.is_none() || (cells_light(ty) && matches!(self.value(ty), Decoded::Value { .. })) {
+        if state.result.is_none() || (cells_light(ty) && matches!(self.value(ty, language), Decoded::Value { .. })) {
             return state;
         }
         RxmState { result: None, ..at(RxmWindow { result: 0, ..window }) }
@@ -392,8 +395,8 @@ impl RxmLeg {
 
     /// The run's answer: `rr` decoded by `ty` from the leg's own run, or from the cursor once a raised cap has
     /// carried it further — `Session::rxm_value` says why in that order.
-    fn value(&self, ty: &redextape_core::ty::Ty) -> Decoded {
-        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, ty), ty);
+    fn value(&self, ty: &redextape_core::ty::Ty, language: Language) -> Decoded {
+        let decode = |outcome: &RxmOutcome| decoded_or_undecodable(tm::decode_rxm_ty_opaque(outcome, ty), ty, language);
         match &self.end {
             RxmEnd::Halted(outcome) => decode(outcome),
             RxmEnd::Faulted { pc, why } => rxm_fault(*pc, why),
@@ -440,13 +443,15 @@ fn tm_decline_reason(e: &tm::LowerError) -> String {
 }
 
 /// What the CLIF package builds its leg from: the program the rxm cursor runs, the program's type, which its end
-/// value is decoded by, and the caps `compile` ran the program under. Borrowed, because it exists only to be
-/// serialised on its way to the other wasm module, and `redextape-clif` reads these three fields back by name.
+/// value is decoded by, the caps `compile` ran the program under, and the source language its end value prints in.
+/// Borrowed, because it exists only to be serialised on its way to the other wasm module, and `redextape-clif`
+/// reads these fields back by name.
 #[derive(serde::Serialize)]
 pub struct ClifInputRef<'a> {
     pub program: &'a Program,
     pub ty: &'a redextape_core::ty::Ty,
     pub caps: tm::rxm::Caps,
+    pub language: Language,
 }
 
 /// How many β-steps apart the λ leg's checkpoints sit: a tree for any past step is rebuilt by replaying
@@ -615,14 +620,14 @@ impl Session {
     /// **THE RXM PROGRAM RUNS TO ITS END TOO**, and it is the map's own lowering, the program the TM ran, so the
     /// map's `rxm_owner` indexes the instructions the rxm cursor steps. See `RxmLeg::run` for what the run costs a
     /// program that never halts.
-    pub fn compile_at(src: &str, kind: EncodingKind, width: Option<usize>) -> Compiled {
-        Session::compile_with_caps(src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
+    pub fn compile_at(language: Language, src: &str, kind: EncodingKind, width: Option<usize>) -> Compiled {
+        Session::compile_with_caps(language, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
     }
 
     /// `compile_at` under auto-fit, the case almost every test here is about.
     #[cfg(test)]
     pub fn compile(src: &str, kind: EncodingKind) -> Compiled {
-        Session::compile_at(src, kind, None)
+        Session::compile_at(Language::Redextape, src, kind, None)
     }
 
     /// The TM run's and the rxm run's caps with each step cap at `steps` and every other cap at its default.
@@ -645,13 +650,14 @@ impl Session {
     /// reaching the stack cap takes 100,000 frames and the heap and memory caps millions of cells and words.
     /// A small budget reaches each in a few instructions of an ordinary program.
     pub fn compile_with_caps(
+        language: Language,
         src: &str,
         kind: EncodingKind,
         width: Option<usize>,
         caps: tm::TmCaps,
         rxm_caps: tm::rxm::Caps,
     ) -> Compiled {
-        let (program, mut diagnostics) = parser::parse(src);
+        let (program, mut diagnostics) = language.parse(src, ParseFor::Run);
         let Some(program) = program else {
             return Compiled { diagnostics, session: None };
         };
@@ -746,6 +752,7 @@ impl Session {
         Compiled {
             diagnostics,
             session: Some(Session {
+                language,
                 core,
                 ty,
                 lambda,
@@ -866,7 +873,11 @@ impl Session {
         if self.lambda_status().run != Some(RunStatus::Ended) {
             return Ok(Decoded::Unfinished);
         }
-        Ok(decoded_or_undecodable(lambda::decode_lambda_ty_opaque(leg.cursor.term(), &self.ty), &self.ty))
+        Ok(decoded_or_undecodable(
+            lambda::decode_lambda_ty_opaque(leg.cursor.term(), &self.ty),
+            &self.ty,
+            self.language,
+        ))
     }
 
     /// Rebuild the λ cursor with a small cap, so a test has something to raise from. TEST-ONLY: there
@@ -959,7 +970,11 @@ impl Session {
             // for a run `compile`'s cap stopped: it reads the cursor only once the cursor reports the halt.
             let marked = || {
                 matches!(
-                    decoded_or_undecodable(tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc), &self.ty),
+                    decoded_or_undecodable(
+                        tm::decode_tape_ty_opaque(c.tapes(), &self.ty, &*enc),
+                        &self.ty,
+                        self.language
+                    ),
                     Decoded::Value { .. }
                 )
             };
@@ -1029,7 +1044,7 @@ impl Session {
             RunEnd::NoHalt => return Ok(Decoded::Unfinished),
         };
         let enc = self.kind.at(tm::MIN_FIELD_WIDTH);
-        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc), &self.ty))
+        Ok(decoded_or_undecodable(tm::decode_tape_ty_opaque(tapes, &self.ty, &*enc), &self.ty, self.language))
     }
 
     // --- the rxm leg --------------------------------------------------------------------------
@@ -1075,7 +1090,7 @@ impl Session {
     /// one past the cursor's at a fault.
     pub fn rxm_state(&self, window: RxmWindow) -> Result<RxmState, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.state(&self.map, window, &self.ty))
+        Ok(leg.state(&self.map, window, &self.ty, self.language))
     }
 
     /// Extend the step budget, additively and saturating. It resumes a run the STEP cap stopped and nothing
@@ -1117,17 +1132,17 @@ impl Session {
     /// succeeded and a value too large for `decoded_value`'s capped print. See `Decoded`'s table.
     pub fn rxm_value(&self) -> Result<Decoded, SessionError> {
         let leg = self.rxm.as_ref().map_err(|_| SessionError::RxmAbsent)?;
-        Ok(leg.value(&self.ty))
+        Ok(leg.value(&self.ty, self.language))
     }
 
-    /// The rxm leg's program, the program's type and the caps `compile` ran it under, for the CLIF package; `None`
-    /// when the rxm leg is absent, since a program that did not lower has no `Program` to send.
+    /// The rxm leg's program, the program's type and language and the caps `compile` ran it under, for the CLIF
+    /// package; `None` when the rxm leg is absent, since a program that did not lower has no `Program` to send.
     ///
     /// **COMPILE'S CAPS, NOT THE CURSOR'S**, which a raised cap may have moved: the CLIF leg starts at step 0, where
     /// `rewind_rxm` puts the rxm cursor back under compile's caps.
     pub fn clif_input(&self) -> Option<ClifInputRef<'_>> {
         let leg = self.rxm.as_ref().ok()?;
-        Some(ClifInputRef { program: &leg.source, ty: &self.ty, caps: leg.caps })
+        Some(ClifInputRef { program: &leg.source, ty: &self.ty, caps: leg.caps, language: self.language })
     }
 
     // --- the reference leg --------------------------------------------------------------------
@@ -1166,7 +1181,7 @@ impl Session {
     /// builds an `m`-suffix shared `Value` in O(m) interpreter steps, and `decoded_value` refuses to
     /// print it past `MAX_PRINT_NODES` rather than walking it uncapped.
     pub fn evaluate(&self) -> Decoded {
-        decoded_of(redextape_core::interp::eval(&self.core), &self.ty)
+        decoded_of(redextape_core::interp::eval(&self.core), &self.ty, self.language)
     }
 
     /// The reference interpreter's answer under a budget the CALLER chooses, instead of
@@ -1185,7 +1200,7 @@ impl Session {
     ///
     /// NOT CACHED, exactly like `evaluate`, and for the reason recorded there.
     pub fn evaluate_with_budget(&self, budget: u64) -> Decoded {
-        decoded_of(redextape_core::interp::eval_with_budget(&self.core, budget), &self.ty)
+        decoded_of(redextape_core::interp::eval_with_budget(&self.core, budget), &self.ty, self.language)
     }
 
     /// The source text a Core node came from. NOT a leg method — the map exists whenever a session
@@ -1773,9 +1788,16 @@ mod tests {
         let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 40 };
         for (caps, (extra_steps, extra_cells), frames) in [(by_steps, (5, 0), 11), (by_cells, (0, 1), 224)] {
             let compile = || {
-                Session::compile_with_caps("[1, 2, 3]", EncodingKind::Unary, None, caps, tm::rxm::DEFAULT_CAPS)
-                    .session
-                    .expect("compiles")
+                Session::compile_with_caps(
+                    Language::Redextape,
+                    "[1, 2, 3]",
+                    EncodingKind::Unary,
+                    None,
+                    caps,
+                    tm::rxm::DEFAULT_CAPS,
+                )
+                .session
+                .expect("compiles")
             };
             let mut s = compile();
             while s.step_tm().expect("TM available") {}
@@ -1799,9 +1821,16 @@ mod tests {
     fn a_rewound_rxm_leg_records_what_a_fresh_one_does() {
         let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
         let compile = || {
-            Session::compile_with_caps("[1, 2, 3]", EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, caps)
-                .session
-                .expect("compiles")
+            Session::compile_with_caps(
+                Language::Redextape,
+                "[1, 2, 3]",
+                EncodingKind::Unary,
+                None,
+                tm::TM_DEFAULT_CAPS,
+                caps,
+            )
+            .session
+            .expect("compiles")
         };
         let mut s = compile();
         while s.step_rxm().expect("rxm available") {}
@@ -1840,9 +1869,16 @@ mod tests {
         for src in ["[1, 2, 3]", "head(tail(tail(tail([1, 2, 3]))))"] {
             let whole = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
             let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
-            let mut s = Session::compile_with_caps(src, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, caps)
-                .session
-                .expect("compiles");
+            let mut s = Session::compile_with_caps(
+                Language::Redextape,
+                src,
+                EncodingKind::Unary,
+                None,
+                tm::TM_DEFAULT_CAPS,
+                caps,
+            )
+            .session
+            .expect("compiles");
             assert_eq!(s.rxm_status().total_steps, Some(3), "the premise: compile's run stopped at the cap: {src}");
 
             while s.step_rxm().expect("rxm available") {}
@@ -1865,9 +1901,16 @@ mod tests {
         for src in ["[1, 2, 3]", "head(tail(tail(tail([1, 2, 3]))))"] {
             let whole = Session::compile(src, EncodingKind::Unary).session.expect("compiles").rxm_status();
             let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
-            let mut s = Session::compile_with_caps(src, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, caps)
-                .session
-                .expect("compiles");
+            let mut s = Session::compile_with_caps(
+                Language::Redextape,
+                src,
+                EncodingKind::Unary,
+                None,
+                tm::TM_DEFAULT_CAPS,
+                caps,
+            )
+            .session
+            .expect("compiles");
             assert!(whole.total_steps > Some(6), "the premise: no raise below reaches the run's end: {src}");
 
             while s.step_rxm().expect("rxm available") {}
@@ -1915,9 +1958,16 @@ mod tests {
         let by_steps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let by_cells = tm::TmCaps { steps: tm::TM_DEFAULT_CAPS.steps, cells: 40 };
         for caps in [by_steps, by_cells] {
-            let s = Session::compile_with_caps("[1, 2, 3]", EncodingKind::Unary, None, caps, tm::rxm::DEFAULT_CAPS)
-                .session
-                .expect("compiles");
+            let s = Session::compile_with_caps(
+                Language::Redextape,
+                "[1, 2, 3]",
+                EncodingKind::Unary,
+                None,
+                caps,
+                tm::rxm::DEFAULT_CAPS,
+            )
+            .session
+            .expect("compiles");
             assert_eq!(s.tm_compile_capped(), Ok(true), "{caps:?}");
         }
         let s = Session::compile("[1, 2, 3]", EncodingKind::Unary).session.expect("compiles");
@@ -2082,6 +2132,7 @@ mod tests {
     #[test]
     fn a_halt_in_the_overflow_guard_names_no_heap_cells() {
         let mut s = Session::compile_at(
+            Language::Redextape,
             "fn one(n) { [n] } let xs = one(1); let a = 9; let b = 9; cons(a + b, xs)",
             EncodingKind::Binary,
             Some(4),
@@ -2213,15 +2264,29 @@ mod tests {
         assert_eq!(s.forget_lambda_before(1), Err(SessionError::LambdaAbsent));
     }
 
+    /// `1 + 2` compiles as redextape, so a session-less error here is the C-like arm answering, and
+    /// `analyze` must agree with `compile` about it as it does for redextape below.
+    #[test]
+    fn a_c_like_program_compiles_through_its_own_front_end() {
+        let message = "the C-like front-end is not in this build yet";
+        for width in [None, Some(16)] {
+            let c = Session::compile_at(Language::C, "1 + 2", EncodingKind::Binary, width);
+            assert!(c.session.is_none(), "no tree, so no session (width {width:?})");
+            assert_eq!(c.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), vec![message]);
+            assert_eq!(analyze(Language::C, "1 + 2"), c.diagnostics);
+        }
+        assert!(Session::compile_at(Language::Redextape, "1 + 2", EncodingKind::Binary, None).session.is_some());
+    }
+
     /// `analyze` is the CHEAP diagnostics path, and its separation from `compile` is the whole point:
     /// linting through `compile` would lower the program three ways, run its rxm to the end and simulate
     /// a Turing machine to a halt on every keystroke.
     #[test]
     fn analyze_reports_diagnostics_without_building_a_session() {
-        let clean = analyze("let x = 40; x + 2");
+        let clean = analyze(Language::Redextape, "let x = 40; x + 2");
         assert!(clean.is_empty(), "a clean program has no diagnostics, got {clean:?}");
 
-        let broken = analyze("let x = ;");
+        let broken = analyze(Language::Redextape, "let x = ;");
         assert!(!broken.is_empty(), "a parse error must be reported");
         assert!(broken.iter().any(|d| d.severity == Severity::Error));
 
@@ -2235,7 +2300,7 @@ mod tests {
         // above cannot tell "compile also runs lints" apart from "compile has no error diagnostics to
         // compare against". A warning-only program closes that gap: `x` is declared `mut` and never
         // assigned, which is exactly `lints::check`'s does-not-need-`mut` rule and nothing else.
-        let warned = analyze("let mut x = 1; x + 1");
+        let warned = analyze(Language::Redextape, "let mut x = 1; x + 1");
         assert!(!warned.is_empty(), "an unnecessary `mut` must be reported");
         assert!(warned.iter().all(|d| d.severity == Severity::Warning), "this program has no error, only a lint");
 
@@ -2369,9 +2434,16 @@ mod tests {
     #[test]
     fn a_raised_tm_cap_driven_to_a_halt_answers_what_the_status_claims() {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
-        let mut s = Session::compile_with_caps("[1, 2, 3]", EncodingKind::Unary, None, caps, tm::rxm::DEFAULT_CAPS)
-            .session
-            .expect("a capped run yields a working session, which is the point of the HitCap arm");
+        let mut s = Session::compile_with_caps(
+            Language::Redextape,
+            "[1, 2, 3]",
+            EncodingKind::Unary,
+            None,
+            caps,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("a capped run yields a working session, which is the point of the HitCap arm");
         assert!(matches!(s.run_end, RunEnd::NoHalt), "a capped compile reached no final configuration to record");
 
         while s.step_tm().expect("TM available") {}
@@ -2401,9 +2473,16 @@ mod tests {
     /// auto-fit kept 4, and the continued cursor's tapes hold fields cut to four bits.
     fn continued_into_overflow(src: &str) -> Session {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
-        let mut s = Session::compile_with_caps(src, EncodingKind::Binary, None, caps, tm::rxm::DEFAULT_CAPS)
-            .session
-            .expect("a capped run yields a working session");
+        let mut s = Session::compile_with_caps(
+            Language::Redextape,
+            src,
+            EncodingKind::Binary,
+            None,
+            caps,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("a capped run yields a working session");
         assert_eq!(s.tm_status().width, Some(4), "the capped attempt at 4 overflowed nothing, so auto-fit kept 4");
 
         while s.step_tm().expect("TM available") {}
@@ -2477,7 +2556,9 @@ mod tests {
         let auto = Session::compile("1 + 2", EncodingKind::Binary).session.expect("compiles");
         assert_eq!(auto.tm_status().width, Some(tm::MIN_FIELD_WIDTH), "the premise: auto fits the narrowest");
 
-        let s = Session::compile_at("1 + 2", EncodingKind::Binary, Some(16)).session.expect("compiles");
+        let s = Session::compile_at(Language::Redextape, "1 + 2", EncodingKind::Binary, Some(16))
+            .session
+            .expect("compiles");
         assert_eq!(s.tm_status().width, Some(16));
         assert_eq!(s.tm_program().expect("TM available").width, 16);
         assert_eq!(s.tm_value(), Ok(Decoded::Value { text: "3".to_string() }));
@@ -2496,7 +2577,7 @@ mod tests {
             let width = auto.tm_status().width.expect("the TM leg runs this");
             assert!(width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");
 
-            let pinned = Session::compile_at(src, kind, Some(width)).session.expect("compiles");
+            let pinned = Session::compile_at(Language::Redextape, src, kind, Some(width)).session.expect("compiles");
             assert_eq!(pinned.tm_status(), auto.tm_status(), "{src} {kind:?}");
             assert_eq!(pinned.tm_program(), auto.tm_program(), "{src} {kind:?}");
             assert_eq!(pinned.tm_value(), auto.tm_value(), "{src} {kind:?}");
@@ -2511,9 +2592,10 @@ mod tests {
     /// not halted, and the answer is still the run's.
     #[test]
     fn a_pinned_width_that_overflows_keeps_its_tm_and_answers_a_fault() {
-        let mut s = Session::compile_at("let a = 9; let b = 9; a + b", EncodingKind::Binary, Some(4))
-            .session
-            .expect("compiles");
+        let mut s =
+            Session::compile_at(Language::Redextape, "let a = 9; let b = 9; a + b", EncodingKind::Binary, Some(4))
+                .session
+                .expect("compiles");
         let st = s.tm_status();
         assert!(st.available, "a pinned overflow keeps its leg, but: {}", st.reason);
         assert_eq!(st.width, Some(4));
@@ -2538,7 +2620,9 @@ mod tests {
     #[test]
     fn a_return_tag_that_outgrows_a_pinned_width_is_named_in_its_fault() {
         let src = many_call_sites();
-        let at = |w| Session::compile_at(&src, EncodingKind::Binary, Some(w)).session.expect("compiles");
+        let at = |w| {
+            Session::compile_at(Language::Redextape, &src, EncodingKind::Binary, Some(w)).session.expect("compiles")
+        };
         let wider = at(5).tm_value();
         assert_eq!(wider, Ok(Decoded::Value { text: "3".to_string() }), "the premise: five bits hold every number");
         assert_eq!(at(4).tm_value(), pinned_overflow_at_4());
@@ -2562,7 +2646,8 @@ mod tests {
         assert_eq!(auto.tm_value(), Ok(Decoded::Value { text: "3".to_string() }), "auto");
         assert_eq!(auto.tm_status().width, Some(8), "auto-fit overflows at 4 and settles on the next rung");
 
-        let mut s = Session::compile_at(&src, EncodingKind::Binary, Some(4)).session.expect("compiles");
+        let mut s =
+            Session::compile_at(Language::Redextape, &src, EncodingKind::Binary, Some(4)).session.expect("compiles");
         let st = s.tm_status();
         assert!(st.available, "a pinned overflow keeps its leg, but: {}", st.reason);
         assert_eq!(st.width, Some(4));
@@ -2580,6 +2665,7 @@ mod tests {
     #[test]
     fn a_pinned_widest_width_that_overflows_is_kept() {
         let s = Session::compile_at(
+            Language::Redextape,
             "let mut n = 1; while n > 0 { n = n + 1; } n",
             EncodingKind::Unary,
             Some(tm::MAX_FIELD_WIDTH),
@@ -2597,6 +2683,7 @@ mod tests {
     fn a_pinned_run_raised_past_its_cap_into_overflow_answers_the_pinned_fault() {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let mut s = Session::compile_with_caps(
+            Language::Redextape,
             "let a = 9; let b = 9; a + b",
             EncodingKind::Binary,
             Some(4),
@@ -2625,9 +2712,16 @@ mod tests {
         let src = "let a = 2; let b = 3; a + b";
         let compile = |steps| {
             let caps = tm::TmCaps { steps, cells: tm::TM_DEFAULT_CAPS.cells };
-            Session::compile_with_caps(src, EncodingKind::Binary, None, caps, tm::rxm::DEFAULT_CAPS)
-                .session
-                .expect("compiles")
+            Session::compile_with_caps(
+                Language::Redextape,
+                src,
+                EncodingKind::Binary,
+                None,
+                caps,
+                tm::rxm::DEFAULT_CAPS,
+            )
+            .session
+            .expect("compiles")
         };
         let whole = compile(tm::TM_DEFAULT_CAPS.steps).tm_status();
         let mut s = compile(10);
@@ -2654,9 +2748,16 @@ mod tests {
         let src = "let a = 2; let b = 3; a + b";
         let whole = Session::compile(src, EncodingKind::Binary).session.expect("compiles").tm_status();
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
-        let mut s = Session::compile_with_caps(src, EncodingKind::Binary, None, caps, tm::rxm::DEFAULT_CAPS)
-            .session
-            .expect("compiles");
+        let mut s = Session::compile_with_caps(
+            Language::Redextape,
+            src,
+            EncodingKind::Binary,
+            None,
+            caps,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("compiles");
         assert!(whole.total_steps > Some(160), "the premise: no raise below reaches the run's end");
 
         while s.step_tm().expect("TM available") {}
@@ -2702,7 +2803,7 @@ mod tests {
 
     /// `compile` with `rxm_caps` for the rxm run and the TM's default for the TM run.
     fn compile_rxm_capped(src: &str, rxm_caps: tm::rxm::Caps) -> Session {
-        Session::compile_with_caps(src, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, rxm_caps)
+        Session::compile_with_caps(Language::Redextape, src, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, rxm_caps)
             .session
             .expect("compiles")
     }
@@ -3026,9 +3127,16 @@ mod tests {
         let src = "fn upto(n) { if n == 0 { nil } else { cons(n, upto(n - 1)) } } \
                    fn tails(xs) { if is_empty(xs) { nil } else { cons(xs, tails(tail(xs))) } } tails(upto(5000))";
         let tm_caps = tm::TmCaps { steps: 10, ..tm::TM_DEFAULT_CAPS };
-        let s = Session::compile_with_caps(src, EncodingKind::Unary, None, tm_caps, tm::rxm::DEFAULT_CAPS)
-            .session
-            .expect("compiles");
+        let s = Session::compile_with_caps(
+            Language::Redextape,
+            src,
+            EncodingKind::Unary,
+            None,
+            tm_caps,
+            tm::rxm::DEFAULT_CAPS,
+        )
+        .session
+        .expect("compiles");
         assert_eq!(s.rxm_status().run, Some(RunStatus::Running), "the leg is there");
         assert_eq!(s.rxm_value(), Ok(Decoded::TooLargeToPrint));
     }
@@ -3163,7 +3271,7 @@ mod tests {
     #[test]
     fn evaluate_reports_too_large_to_print_for_a_logically_enormous_value() {
         assert_eq!(
-            decoded_of(Ok(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            decoded_of(Ok(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0), Language::Redextape),
             Decoded::TooLargeToPrint
         );
     }
@@ -3175,7 +3283,11 @@ mod tests {
     #[test]
     fn lambda_value_reports_too_large_to_print_for_a_logically_enormous_decode() {
         assert_eq!(
-            decoded_or_undecodable(Some(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            decoded_or_undecodable(
+                Some(tiny_but_logically_enormous_dag()),
+                &redextape_core::ty::Ty::Var(0),
+                Language::Redextape
+            ),
             Decoded::TooLargeToPrint
         );
     }
@@ -3187,7 +3299,11 @@ mod tests {
     #[test]
     fn tm_value_reports_too_large_to_print_for_a_logically_enormous_decode() {
         assert_eq!(
-            decoded_or_undecodable(Some(tiny_but_logically_enormous_dag()), &redextape_core::ty::Ty::Var(0)),
+            decoded_or_undecodable(
+                Some(tiny_but_logically_enormous_dag()),
+                &redextape_core::ty::Ty::Var(0),
+                Language::Redextape
+            ),
             Decoded::TooLargeToPrint
         );
     }
@@ -3294,7 +3410,9 @@ mod tests {
             ("let x = 40; x + 2", EncodingKind::Binary, Some(13), tm::TM_DEFAULT_CAPS, true),
             (overflows, EncodingKind::Binary, Some(8), tm::TM_DEFAULT_CAPS, true),
         ] {
-            let s = Session::compile_with_caps(src, kind, pin, caps, tm::rxm::DEFAULT_CAPS).session.expect("compiles");
+            let s = Session::compile_with_caps(Language::Redextape, src, kind, pin, caps, tm::rxm::DEFAULT_CAPS)
+                .session
+                .expect("compiles");
             let program = s.tm_program().expect("the TM leg runs this");
             if widens {
                 assert!(program.width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");

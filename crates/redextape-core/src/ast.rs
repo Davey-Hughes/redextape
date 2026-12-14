@@ -2,11 +2,14 @@
 //! assignment, `while`, `for`, expression statements) are distinct from value-producing expressions;
 //! blocks used as values must carry a `tail` expression (the typechecker enforces this).
 
+use crate::language::Language;
 use crate::span::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub block: Block,
+    /// The language the program was written in, which is what its types and values print in.
+    pub language: Language,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

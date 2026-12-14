@@ -17,6 +17,7 @@
 //! design's phrasing places it in this module.
 
 use crate::core::NodeId;
+use crate::language::Language;
 use crate::lexer::lex;
 use crate::sourcemap::SourceMap;
 use crate::span::Span;
@@ -174,6 +175,20 @@ pub fn attribute_tm_spans(text: &str, map: &SourceMap, spans: &Classified) -> At
 /// whatever tokens the lexer recovered are classified and the errors are surfaced through `analyze`.
 #[must_use]
 pub fn classify_source(src: &str) -> Classified {
+    classify(Language::Redextape, src)
+}
+
+/// `classify_source` for `src` written in `language`: empty for a front-end not in this build,
+/// whose lexer is not here to recover tokens from.
+#[must_use]
+pub fn classify(language: Language, src: &str) -> Classified {
+    match language {
+        Language::Redextape => classify_rxt(src),
+        Language::C | Language::Ml => Classified::new(),
+    }
+}
+
+fn classify_rxt(src: &str) -> Classified {
     let (tokens, comments, _diagnostics) = lex(src);
     let mut out: Classified =
         tokens.iter().filter(|t| t.kind != TokenKind::Eof).map(|t| (t.span, class_of(t.kind))).collect();

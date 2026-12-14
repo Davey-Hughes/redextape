@@ -1,23 +1,25 @@
-//! Which of the four text forms a document is, and the one call into `redextape-core` that each
+//! Which of the text forms a document is, and the one call into `redextape-core` that each
 //! form's answer is.
 //!
 //! **THE `languageId` IS THE FILETYPE, AND THE FILETYPE IS ALREADY THIS REPOSITORY'S.**
-//! `plugin/redextape.lua` registers exactly `redextape`, `redextape_rxm`, `redextape_lambda` and
-//! `redextape_tm`, and Neovim sends the buffer's filetype as `languageId`. So dispatch is a
-//! four-arm match on strings this repository already owns: no extension sniffing here, and no
+//! `plugin/redextape.lua` attaches the server to exactly `redextape`, `redextape_c`, `redextape_ml`,
+//! `redextape_rxm`, `redextape_lambda` and `redextape_tm`, and Neovim sends the buffer's filetype as
+//! `languageId`. So dispatch is a match on strings this repository already owns: no extension sniffing here, and no
 //! second place where "which language is this" gets decided. The sniffing that IS needed — `.tm`
 //! is a contested extension — happens once, in that Lua file, before the server hears about the
 //! buffer at all.
 
 use gen_lsp_types::SymbolKind;
 use redextape_core::Diagnostic;
+use redextape_core::language::Language as Source;
 use redextape_core::nav::{DefKind, NameIndex};
 
-/// One of the four text forms this repository defines.
+/// One of the text forms this repository defines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
-    /// `.rxt` — the source language.
-    Redextape,
+    /// Source in one of core's languages (`.rxt`, `.rxc`, `.rxml`), served by core's language-taking
+    /// forms so that each answers in the syntax it was written in.
+    Source(Source),
     /// `.rxlambda`
     Lambda,
     /// `.tm`
@@ -35,7 +37,9 @@ impl Language {
     #[must_use]
     pub fn from_language_id(id: &str) -> Option<Self> {
         match id {
-            "redextape" => Some(Language::Redextape),
+            "redextape" => Some(Language::Source(Source::Redextape)),
+            "redextape_c" => Some(Language::Source(Source::C)),
+            "redextape_ml" => Some(Language::Source(Source::Ml)),
             "redextape_lambda" => Some(Language::Lambda),
             "redextape_tm" => Some(Language::Tm),
             "redextape_rxm" => Some(Language::Rxm),
@@ -58,7 +62,7 @@ impl Language {
     #[must_use]
     pub fn diagnostics(self, src: &str) -> Vec<Diagnostic> {
         match self {
-            Language::Redextape => redextape_core::analyze(src).diagnostics,
+            Language::Source(l) => redextape_core::analyze_in(l, src).diagnostics,
             Language::Lambda => redextape_core::lambda::parse_lambda(src).1,
             Language::Tm => redextape_core::tm::parse_tm_full(src).diagnostics,
             Language::Rxm => {
@@ -70,10 +74,10 @@ impl Language {
         }
     }
 
-    /// The formatted form of `src`, or `None` when it does not parse.
+    /// The formatted form of `src`, or `None` when it does not parse or its language has no printer.
     ///
-    /// **`None` IS NOT AN ERROR PATH, IT IS THE ANSWER.** The formatter is `print ∘ parse` for all
-    /// four forms, so a file that does not parse has nothing to print from. Returning the input
+    /// **`None` IS NOT AN ERROR PATH, IT IS THE ANSWER.** The formatter is `print ∘ parse` for every
+    /// form that has a printer, so a file that does not parse has nothing to print from. Returning the input
     /// unchanged would be indistinguishable to the editor from a file already formatted, and
     /// returning a partial print would hand the editor a truncated buffer. The caller turns this
     /// into an empty edit list, which is what LSP says "no changes" is.
@@ -83,7 +87,7 @@ impl Language {
     #[must_use]
     pub fn format(self, src: &str) -> Option<String> {
         match self {
-            Language::Redextape => redextape_core::format(src).ok(),
+            Language::Source(l) => redextape_core::format_in(l, src, redextape_core::printer::MAX_WIDTH)?.ok(),
             Language::Lambda => {
                 redextape_core::lambda::parse_lambda(src).0.as_ref().map(redextape_core::lambda::print_lambda)
             }
@@ -111,7 +115,7 @@ impl Language {
         nav: Option<&NameIndex>,
     ) -> Option<redextape_core::hover::HoverAnswer> {
         match self {
-            Language::Redextape => redextape_core::hover::rxt(src, offset, nav),
+            Language::Source(l) => redextape_core::hover::source(l, src, offset, nav),
             Language::Tm => redextape_core::hover::tm(src, offset, nav),
             Language::Rxm => redextape_core::hover::rxm(src, offset, nav),
             Language::Lambda => None,
@@ -133,7 +137,7 @@ impl Language {
         match self {
             Language::Tm => Some(redextape_core::tm::parse_tm_nav(src).1),
             Language::Rxm => Some(redextape_core::tm::parse_rxm_nav(src).1),
-            Language::Redextape => redextape_core::binder::nav_rxt(src),
+            Language::Source(l) => redextape_core::binder::nav(l, src),
             Language::Lambda => None,
         }
     }
@@ -166,8 +170,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_four_filetypes_resolve_and_nothing_else_does() {
-        assert_eq!(Language::from_language_id("redextape"), Some(Language::Redextape));
+    fn the_six_filetypes_resolve_and_nothing_else_does() {
+        // Each source language's id is core's own, so the editor and core cannot name one two ways.
+        for l in Source::ALL {
+            assert_eq!(Language::from_language_id(l.lsp_id()), Some(Language::Source(l)), "{l:?}");
+        }
+        assert_eq!(Language::from_language_id("redextape"), Some(Language::Source(Source::Redextape)));
+        assert_eq!(Language::from_language_id("redextape_c"), Some(Language::Source(Source::C)));
+        assert_eq!(Language::from_language_id("redextape_ml"), Some(Language::Source(Source::Ml)));
         assert_eq!(Language::from_language_id("redextape_lambda"), Some(Language::Lambda));
         assert_eq!(Language::from_language_id("redextape_tm"), Some(Language::Tm));
         assert_eq!(Language::from_language_id("redextape_rxm"), Some(Language::Rxm));
@@ -185,8 +195,8 @@ mod tests {
         // One erroring source per form, asserted against the front end directly rather than
         // against a message string — the dispatch is what is under test, not the wording.
         let rxt = "1 + true";
-        assert_eq!(Language::Redextape.diagnostics(rxt), redextape_core::analyze(rxt).diagnostics);
-        assert_ne!(Language::Redextape.diagnostics(rxt), [] as [redextape_core::Diagnostic; 0]);
+        assert_eq!(Language::Source(Source::Redextape).diagnostics(rxt), redextape_core::analyze(rxt).diagnostics);
+        assert_ne!(Language::Source(Source::Redextape).diagnostics(rxt), [] as [redextape_core::Diagnostic; 0]);
 
         let lam = "λx.";
         assert_eq!(Language::Lambda.diagnostics(lam), redextape_core::lambda::parse_lambda(lam).1);
@@ -241,8 +251,8 @@ f: ; the entry
     #[test]
     fn each_form_formats_through_its_own_printer() {
         let rxt = "let   x=1;\nx+1";
-        assert_eq!(Language::Redextape.format(rxt), redextape_core::format(rxt).ok());
-        assert!(Language::Redextape.format(rxt).is_some());
+        assert_eq!(Language::Source(Source::Redextape).format(rxt), redextape_core::format(rxt).ok());
+        assert!(Language::Source(Source::Redextape).format(rxt).is_some());
 
         let lam = "λx.  x";
         let printed = redextape_core::lambda::parse_lambda(lam).0.as_ref().map(redextape_core::lambda::print_lambda);
@@ -291,18 +301,23 @@ f: ; the entry
         // A PARSE error, not a type error. `redextape_core::format` calls `parser::parse_full` and
         // nothing else, so `1 + true` — which does not typecheck — formats perfectly well. This
         // assertion is about the file the printer has nothing to print from.
-        assert_eq!(Language::Redextape.format("let x = "), None);
-        assert!(Language::Redextape.format("1 + true").is_some(), "a type error still formats");
+        assert_eq!(Language::Source(Source::Redextape).format("let x = "), None);
+        assert!(Language::Source(Source::Redextape).format("1 + true").is_some(), "a type error still formats");
     }
 
     #[test]
-    fn three_of_the_four_forms_have_a_navigation_index() {
+    fn the_forms_with_a_navigation_index_and_the_ones_without() {
         assert!(Language::Tm.nav("tapes 1\nstart q0\nstate q0: accept\n").is_some());
         assert!(Language::Rxm.nav("f:\n\tret\n").is_some());
-        assert!(Language::Redextape.nav("let x = 1;\nx\n").is_some(), "the binder pass ships here");
+        assert!(Language::Source(Source::Redextape).nav("let x = 1;\nx\n").is_some(), "the binder pass ships here");
         // `.rxlambda` waits on a term type that carries no source positions at all. `None` is the
         // answer and not an empty index: an empty index would claim the file has no names in it.
         assert!(Language::Lambda.nav("λx. x").is_none());
+        // The same text is clean redextape and indexes above, so an index here would come from a
+        // redextape parse: go-to-definition, references and the outline of a `.rxc` or `.rxml`
+        // document answered in a language it is not written in.
+        assert!(Language::Source(Source::C).nav("let x = 1;\nx\n").is_none(), "no C-like front-end to index");
+        assert!(Language::Source(Source::Ml).nav("let x = 1;\nx\n").is_none(), "no ML-like front-end to index");
     }
 
     #[test]
@@ -317,7 +332,7 @@ f: ; the entry
         // about — a directive or declaration KEYWORD, never an occurrence or a construct with
         // content — so a `None` answer here means "the arm ran and had nothing to add", not "the
         // arm never ran".
-        assert_eq!(Language::Redextape.hover("let x = 1;\nx", 0, None), None);
+        assert_eq!(Language::Source(Source::Redextape).hover("let x = 1;\nx", 0, None), None);
         assert_eq!(Language::Tm.hover("tapes 1\nstart q0\nstate q0: accept\n", 0, None), None);
         // On the `result` directive keyword — rxm's own analogue of `.rxt`'s `let` and `.tm`'s
         // `tapes` above: a header line names no mnemonic and no label, so neither `instr_at` nor the
@@ -333,11 +348,14 @@ f: ; the entry
     fn hover_answers_content_only_through_the_matching_form() {
         // `hover::rxt` answers content for a literal, which is exactly the disagreement a swapped
         // `Redextape`/`Tm` arm in `Language::hover` needs to be caught: feeding this `.rxt` source
-        // through `Language::Redextape` must answer something, and the SAME text through `Language::Tm`
+        // through `Source(Redextape)` must answer something, and the SAME text through `Language::Tm`
         // or `Language::Rxm` must still answer `None`, a pair no crossed arm could satisfy.
         let src = "let x = 42;\nx\n";
         let at = src.find("42").expect("fixture holds it");
-        assert!(Language::Redextape.hover(src, at, None).is_some(), "a literal must hover through Redextape");
+        assert!(
+            Language::Source(Source::Redextape).hover(src, at, None).is_some(),
+            "a literal must hover through Redextape"
+        );
         assert_eq!(Language::Tm.hover(src, at, None), None);
         assert_eq!(Language::Rxm.hover(src, at, None), None);
     }

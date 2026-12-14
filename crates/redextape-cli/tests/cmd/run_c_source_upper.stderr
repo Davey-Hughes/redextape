@@ -1,0 +1,7 @@
+Error: the C-like front-end is not in this build yet
+   ╭─[ P.RXC:1:1 ]
+   │
+ 1 │ fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }
+   │ │ 
+   │ ╰─ the C-like front-end is not in this build yet
+───╯

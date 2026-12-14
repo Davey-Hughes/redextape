@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["fmt", "--check", "m.rxc"]
+fs.sandbox = true
+status.code = 2

@@ -21,6 +21,7 @@
 
 use proptest::prelude::*;
 use redextape_core::desugar::desugar;
+use redextape_core::language::Language;
 use redextape_core::parser::parse;
 use redextape_core::run;
 use redextape_core::tm::{
@@ -428,18 +429,46 @@ fn degenerate_widths_refuse_rather_than_miscompute_binary() {
     );
 }
 
-/// Every program the web app ships as an example, read from the directory the app bundles them from,
-/// so a new example is covered without being listed here.
-fn web_examples() -> Vec<(String, String)> {
+/// Every program the web app ships as an example, with its language, read from the directory the app
+/// bundles them from, so a new example is covered without being listed here.
+fn web_examples() -> Vec<(String, Language, String)> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples");
-    let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
+    let mut found: Vec<(String, Language, String)> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rxt"))
-        .map(|p| (p.file_stem().unwrap().to_string_lossy().into_owned(), std::fs::read_to_string(&p).unwrap()))
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (stem, example_language(&p), std::fs::read_to_string(&p).unwrap())
+        })
         .collect();
-    found.sort();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
     found
+}
+
+/// The language an example's extension names. A file in no language fails, naming it, rather than
+/// being skipped or read as redextape: either would leave an example the test never ran.
+fn example_language(path: &std::path::Path) -> Language {
+    path.extension()
+        .and_then(|x| Language::from_extension(&x.to_string_lossy()))
+        .unwrap_or_else(|| panic!("{} is in no source language", path.display()))
+}
+
+#[test]
+#[should_panic(expected = "x.c is in no source language")]
+fn an_example_in_no_source_language_fails_naming_it() {
+    example_language(std::path::Path::new("x.c"));
+}
+
+/// `core_and_ty_in` parses in the language it is given. `1 + 2` is clean redextape, so a parse that
+/// read it as redextape would answer a `Core` and `Nat` rather than the ML-like refusal.
+#[test]
+fn core_and_ty_in_parses_in_the_language_it_is_given() {
+    let msg = redextape_test_support::panic_message(|| {
+        common::core_and_ty_in(Language::Ml, "1 + 2");
+    })
+    .expect("an ML-like program was built though its front-end is not");
+    assert!(msg.starts_with("parse errors for 1 + 2: "), "{msg}");
+    assert!(msg.contains("the ML-like front-end is not in this build yet"), "{msg}");
 }
 
 /// Programs small enough that some of them fit every width below `MIN_FIELD_WIDTH` in each encoding,
@@ -471,13 +500,17 @@ const FITS_NARROW: &[&str] = &[
 fn every_example_pinned_below_the_search_gives_its_answer_or_overflows() {
     let mut programs = web_examples();
     assert!(!programs.is_empty(), "no examples read: the test would pass on nothing");
-    programs.extend(FITS_NARROW.iter().map(|s| (format!("`{s}`"), (*s).to_owned())));
+    programs.extend(FITS_NARROW.iter().map(|s| (format!("`{s}`"), Language::Redextape, (*s).to_owned())));
     let narrow = *PINNED_FIELD_WIDTHS.start()..MIN_FIELD_WIDTH;
     assert!(!narrow.is_empty(), "no pinnable width is under the search's: nothing to check");
     let mut seen = std::collections::BTreeMap::<(usize, &str), (u32, u32)>::new();
-    for (name, src) in &programs {
-        let (core, ty) = common::core_and_ty(src);
-        let reference = run(src).unwrap_or_else(|e| panic!("{name}: the reference run failed: {e:?}"));
+    for (name, language, src) in &programs {
+        let (core, ty) = common::core_and_ty_in(*language, src);
+        // The reference evaluates the Core parsed above rather than reading `src` again: an example
+        // in a language with no front-end stops at that parse, so a second read could ignore the
+        // language and no run would notice.
+        let reference =
+            redextape_core::interp::eval(&core).unwrap_or_else(|e| panic!("{name}: the reference run failed: {e:?}"));
         let prog = lower_program(&core).unwrap_or_else(|e| panic!("{name}: no rxm lowering: {e:?}"));
         for width in narrow.clone() {
             for &kind in EncodingKind::ALL {

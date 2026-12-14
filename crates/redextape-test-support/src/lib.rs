@@ -172,3 +172,16 @@ impl std::fmt::Debug for ScratchDir {
         self.path.fmt(f)
     }
 }
+
+/// The message `f` panics with, or `None` when it returns. A payload that is not a string answers `""`.
+///
+/// For a test that must pin two parts of one panic, which `#[should_panic(expected = ..)]`, matching one
+/// substring, cannot. An oracle driven in a language whose front-end refuses everything panics at its
+/// first read of that language; a later read that ignored the language panics at a later assertion
+/// whose message carries the same refusal, so a test has to pin which assertion it was as well.
+#[must_use]
+pub fn panic_message(f: impl FnOnce()) -> Option<String> {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).err()?;
+    let text = payload.downcast_ref::<String>().cloned();
+    Some(text.or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())
+}

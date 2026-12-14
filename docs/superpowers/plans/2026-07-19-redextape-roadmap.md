@@ -55732,3 +55732,221 @@ a file outside the tree.
 | 96.04% | the lines llvm-cov covered | its log's `TOTAL` line |
 | 2,313, 104; 567 | the node tier's tests and files; the files Biome checked | its log's `Tests` and `Test Files` lines; Biome's `Checked` line |
 | v26.15.0; 1.100.1; 23.1.7 | Node; rustc; LLVM | `node --version`; `rustc --version`; `llvm-config --version` |
+
+#### THE CLI, THE LANGUAGE SERVER, THE WEB PACKAGE AND THE TEST ORACLES NAME THE SOURCE LANGUAGE THEY READ, AND THE C-LIKE AND ML-LIKE ONES ANSWER THAT THEIR FRONT-END IS NOT IN THIS BUILD YET (2026-12-13 to 2026-12-14 UTC, branch `frontend-plumbing` on `main` at `12ce95e` (#283), rebased onto it from `c9c6305` (#278); `12ce95e..f2261ef`, 30 commits by `git rev-list --count`, six of which, `1c3b9a5`, `7f6d3b0`, `790fbde`, `ff3616c`, `7c2b837` and `c3a8f0d`, write or change this entry; plus this update after `f2261ef`)
+
+Core gains a `Language` (`Redextape`, `C`, `Ml`; extensions `rxt`, `rxc`, `rxml`; LSP ids `redextape`, `redextape_c`,
+`redextape_ml`) and one parse dispatcher, `Language::parse`. The CLI's `run`, `emit` and `lint`, the language server's
+diagnostics, hover and navigation, the web package's `compile`, `compileWithCaps` and `analyze`, and the test oracles'
+`_in` twins parse through it. Formatting, `format_in`, keeps redextape's own full parse, which the printer needs, and
+answers `None` for the other two. The C-like and ML-like arms answer no tree and one error at `0..0`, so a front-end
+lane fills its own arm and changes no caller. A source program's types and values print through
+`Language::type_text` and `Language::value_text`, which print redextape's spelling for all three languages for now;
+the printers kept as redextape are under DECISIONS.
+
+##### WHAT A PERSON SEES
+
+- `redextape run p.rxc`, under `--backend lambda` and `--backend tm` too, `run P.RXC`, `emit --lang rxm p.rxc` and
+  `lint p.rxc` report "the C-like front-end is not in this build yet" at the file's `1:1` and exit 1; `run p.rxml`
+  reports the ML-like one.
+- `fmt --check m.rxc` exits 2 with "`m.rxc` is C-like source, which `fmt` does not format", before reading the file: a
+  missing `nope.rxml` gets the ML-like refusal, not a read error. `fmt --check --form rxt m.rxc` reads it as redextape.
+- An extension is matched ASCII-case-insensitively. `.c` and `.ml` files, a path with no extension and stdin are
+  redextape, so `run p.c` prints `24`.
+- The language server serves `redextape_c` and `redextape_ml` documents: each publishes the one error, formats to
+  `null` and has no hover and no navigation index, so go-to-definition, references and the outline answer `null`.
+  `plugin/redextape.lua` attaches the server to both ids, sets neither from a file's extension, and keeps both out of
+  its tree-sitter handler, which runs only for the filetypes in `GRAMMARS`.
+- The web package's `compile`, `compileWithCaps` and `analyze` take an LSP id as an optional last argument, redextape
+  when absent, and throw `unknown language "c"` for `'c'`. A session prints every leg's value in its language, and
+  `clifInput()` carries the language to the clif leg and the asm runtime; the asm and llvm listings ignore it. The
+  app's session worker passes `'redextape'`.
+
+##### DECISIONS
+
+- **"Not in this build" is a parse diagnostic.** The CLI, the server and the web session report it as they report any
+  parse error; none of them matches on `C` or `Ml` to do so.
+- **`fmt` refuses C-like and ML-like source before the read**, as it refuses a λ term, unless `--form` names the form.
+- **Green and blind:** while `type_text` and `value_text` print redextape's spelling for every language, no test can
+  see which language reached a printer. A front-end lane that gives its language a spelling of its own needs a test
+  that fails when a site passes `Redextape`.
+- **Kept as redextape:** what `.tm` and `.rxm` runs print, `tm::attribute`, the grammar check, native-rt's value
+  printer, the AOT path's message for a type variable, every emitted header (`ty::show`, which a header's parser reads
+  back), hover's `fn {name}` title and native's `measure` corpus.
+- **The oracles' `result_ty` is gone, with no `_in` twin and no one-line wrapper,** in `native_oracle.rs` and
+  `llvm_oracle.rs`: its callers were the three helpers that became the `_in` twins' wrappers, and each twin now types
+  the one program it parsed.
+- **Each oracle twin has a test of its own.** The eleven `_in` functions (`assert_three_way_in`,
+  `assert_three_way_diverges_in`, `assert_tm_only_in`, `assert_tm_legs_agree_in`, `assert_tm_legs_refuse_in`,
+  `assert_lambda_refuses_in`, `core_and_ty_in`, `assert_four_way_in`, `assert_native_matches_rxm_in`, `core_of_in`
+  and `assert_cross_backend_agree_in`) are each driven by a test with `Language::C` or `Language::Ml`, which
+  requires the panic to come from a named assertion and to carry the refusal (`redextape_test_support::panic_message`
+  reads it). The assertion is pinned as well as the refusal because a read that ignored the language moves the panic
+  to a later assertion whose message carries the same refusal.
+- **Each of the nine `assert_*_in` twins reads its language twice and no more:** its reference run, and one parse
+  through a helper named `parsed` (core's in `three_way_oracle.rs`, native's in its `tests/common/mod.rs`) that first
+  asserts that the reference refused the program too. The twin builds every other leg from that one parse. A reference
+  run that read redextape stops at that check, and a parse that read redextape gets past it to a later assertion. A
+  language whose front-end refuses everything stops a twin at its first failing read, so no test could see a third.
+- **The Neovim handler is keyed on `GRAMMARS`, not `FILETYPES`:** a language gains highlighting by gaining its parser,
+  and `FILETYPES` keeps all six ids for the server. `scripts/check-lua.sh` runs the plugin against a stand-in `vim`
+  that records every `vim.treesitter` call, opens a buffer of each filetype `GRAMMARS` lacks, and fails on any call;
+  a buffer of a grammar's filetype must call `language.add`. The stand-in matches a handler's pattern against a
+  filetype as Neovim reads an autocmd pattern, globs, `{a,b}` and commas included, and takes a pattern it cannot read
+  to match every filetype.
+- **`main`'s typed prints take the language too.** Wire's `decoded_value`, `decoded_or_undecodable` and `decoded_of`
+  take `(v, ty, language)`, and `run.rs`'s `print_reference_value`, `print_lambda_value` and `print_tm_value` take
+  `(language, v, ty, ...)`, the language first, as every `run.rs` function that takes one does;
+  `Language::value_text(v, ty, budget)` is the language's own method. `run`'s reference leg prints at the type
+  `reference_result_ty(language, src)` reads from a second parse in the program's language, as `main` reads it in
+  redextape's, and a CLI test holds that parse to the language; a `run_in` that also answered the type would save that
+  parse but change core's API. The type checker's tuple and `==` messages and hover's `Char` and `String` titles print
+  through `type_text`, as does every type a type checker message names.
+
+##### THE SABOTAGES
+
+Each row down to the check-lua glob row was run before the rebase onto `12ce95e`: at `d9bf1a7` (`9099e52` after it),
+except the "native" rows, at `5749913` (`f40649b`), and the glob row, at `5191ae9` (`8b26aa0`). The rebase changed no
+line those rows break: outside this file, the branch's diff against its base differs before and after it only in
+`run.rs`, clif's `leg.rs`, `hover.rs`, `language.rs`, `typeck.rs`, mc's `runtime.rs`, `session.rs` and wire's `lib.rs`,
+at lines where `main`'s strings, tuples and typed `==` meet this branch's language, and none of those rows breaks one of
+them. The seven rows after the glob row were run at `0783856`, and the last row at `8b8942b`. Each time the file was
+copied, the change made, the Run column run, the copy put back and checked with `cmp`. Unbroken, each Run passed. Each
+sabotage failed exactly the tests named. The Rust
+runs are
+`cargo nextest run --no-fail-fast` with: "core three-way" `-p redextape-core --test three_way_oracle`; "core width"
+`-p redextape-core --test tm_width_equivalence -E 'test(/language/)'`; "core lib" `-p redextape-core --lib
+-E 'test(/language::/)'`; "native" `-p redextape-native --features llvm --test native_oracle --test llvm_oracle`;
+"lsp", "cli" `-p redextape-lsp`, `-p redextape-cli`; "wasm" `-p redextape-wasm --lib`. "node" is `pnpm run build:wasm`
+then `pnpm exec vitest run --project node tests/node/source-language.test.ts` from `web/`; `pkg/` was rebuilt after
+the restore and matched its copy byte for byte.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| `Language::from_lsp_id` matching case-insensitively | core lib | `the_table_names_each_language_once` |
+| `assert_three_way_in`'s reference run as redextape, `run(src)` | core three-way | `the_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_three_way_diverges_in`'s, the same | core three-way | `the_diverging_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_tm_only_in`'s, the same | core three-way | `the_tm_only_oracle_reads_its_program_in_the_language_it_is_given` |
+| `core_and_ty_in` parsing as redextape | core width | `core_and_ty_in_parses_in_the_language_it_is_given` |
+| `assert_four_way_in`'s reference run as redextape | native | `native_oracle`'s `the_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_native_matches_rxm_in`'s, the same | native | `the_rxm_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_cross_backend_agree_in`'s, the same | native | `the_cross_backend_oracle_reads_its_program_in_the_language_it_is_given` |
+| native's `parsed` parsing as redextape | native | the three above |
+| `assert_four_way_in` and `assert_native_matches_rxm_in` handing `parsed` `Language::Redextape` | native | the first two above |
+| `assert_cross_backend_agree_in`, the same | native | `the_cross_backend_oracle_reads_its_program_in_the_language_it_is_given` |
+| `core_of_in` parsing as redextape | native | `core_of_in_parses_in_the_language_it_is_given` |
+| the server resolving `redextape_ml` to the C-like language | lsp | `the_six_filetypes_resolve_and_nothing_else_does` |
+| the server indexing every source document as redextape, `nav_rxt(src)` | lsp | `the_forms_with_a_navigation_index_and_the_ones_without` |
+| `lint` analyzing every file as redextape | cli | `cli_transcripts` |
+| `fmt` reading a C-like or ML-like file before refusing it | cli | `c_like_and_ml_like_source_is_refused_before_it_is_read` |
+| the web session's `analyze` as redextape | wasm | `a_c_like_program_compiles_through_its_own_front_end` |
+| `compileWithCaps` compiling every program as redextape | node | its `redextape_c` and `redextape_ml` cases, 2 of 5 |
+| the tree-sitter handler keyed on `FILETYPES` | `scripts/check-lua.sh` | exit 1, naming `redextape_c` and `redextape_ml` |
+| the tree-sitter handler's pattern `{ "redextape", "redextape_*" }` | `scripts/check-lua.sh` | exit 1, naming `redextape_c` and `redextape_ml` |
+| `assert_tm_legs_agree_in`'s reference run as redextape, `run(src)` | core three-way | `the_tm_legs_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_tm_legs_agree_in` handing `parsed` `Language::Redextape` | core three-way | the same |
+| `assert_tm_legs_refuse_in`'s reference run as redextape | core three-way | `the_tm_refusal_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_tm_legs_refuse_in` handing `parsed` `Language::Redextape` | core three-way | the same |
+| `assert_lambda_refuses_in`'s reference run as redextape | core three-way | `the_lambda_refusal_oracle_reads_its_program_in_the_language_it_is_given` |
+| `assert_lambda_refuses_in` handing `parsed` `Language::Redextape` | core three-way | the same |
+| `parsed` parsing as redextape, `parse(src)` | core three-way | the six core twin tests above |
+| `reference_result_ty` parsing as redextape, `parser::parse(src)` | cli | `the_reference_result_type_is_read_in_the_programs_language` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No `.rxc` or `.rxml` filetype detection in Neovim:** a buffer gets `redextape_c` or `redextape_ml` only when set by
+  hand.
+- **The plugin's missing-parser warning never fires on Neovim v0.14.0-dev-6+g8a7d6a827f.** There
+  `vim.treesitter.language.add` answers `nil` and "No parser for language ..." for a missing parser instead of
+  raising, so the handler's `pcall` succeeds, and a `redextape` buffer with no parser installed gets no `:TSInstall`
+  advice. `main`'s plugin (`df50a64`) does the same. Left for a change of its own.
+- **Whether the oracles keep a `result_ty`** (DECISIONS) is the owner's call.
+- **Oracle helpers with no `_in` twin read redextape only,** so a C-like or ML-like demo sent through one would be read
+  as redextape: `three_way_oracle.rs`'s `rxm_run`, `three_way_value`, `two_way_tm_only`, `tm_val_with`,
+  `assert_equiv` and `read_back_from_files`, `native_oracle.rs`'s `assert_native_matches_reference`, `aot_oracle.rs`'s
+  `run_binary`,
+  `crates/redextape-core/tests/common/mod.rs`'s `core_of` and `build_machine`, and every helper that reads a program
+  in core's `lambda_oracle.rs`, `rxm_oracle.rs`, `tm_oracle.rs`, `counter_oracle.rs`, `single_tape_oracle.rs` and
+  `universal_oracle.rs` and in `crates/redextape-clif/tests/common/mod.rs`.
+- **The node tier's examples manifest test** (`web/tests/node/examples.test.ts`) lists only the `.rxt` files in
+  `web/src/examples`, so a C-like or ML-like example there would be left out rather than failed; the two Rust walks of
+  the examples fail on a file in no language.
+- **`docs/development.md`'s sentence on `check-lua`** describes its syntax and parser-name checks, not the `FILETYPES`
+  check or the tree-sitter handler check that `scripts/check-lua.sh`'s header describes.
+
+##### VERIFICATION
+
+Run on this machine at `0783856` with LLVM 23.1.7 and Node v26.15.0, unless a bullet names another tree; a log is the
+output of the command named, kept outside the tree.
+
+- `scripts/check-all.sh --no-browser`, the base and LLVM tiers, exited 0. The pinned tree-sitter 0.25.10 regenerated
+  and tested all four grammars and parsed every corpus case (20 in the editor grammar, 6 in λ's, 28 in rxm's, 27 in
+  TM's), `check-grammar-wasm` found the four `.wasm` matching their `parser.c`, the workspace nextest run passed 2467
+  tests with 37 skipped, and `redextape-native --features llvm` passed 170.
+- `scripts/check-all.sh --browser-only` exited 0: `wasm-pack test --headless --chrome` passed 29.
+- `scripts/check-slow.sh` exited 0 with 37 tests ok.
+- `cargo llvm-cov nextest --workspace --features redextape-mc/arm64 --fail-under-lines 90`: 2477 passed and
+  37 skipped, lines 96.06%.
+- `cargo nextest run` on `-p redextape-core -p redextape-cli -p redextape-lsp -p redextape-wire -p redextape-wasm
+  -p redextape-clif -p redextape-mc` passed 2142 with 37 skipped; on `-p redextape-native --features llvm --lib --test
+  llvm_oracle`, 131; on `-p redextape-native --lib --test native_oracle --test aot_oracle`, 116; on
+  `-p redextape-native --features ll --lib`, 85, leaving `crates/redextape-native/snapshots` as committed.
+  `cargo check -p redextape-wasm --target wasm32-unknown-unknown --tests` exited 0.
+- From `web/`: `pnpm exec biome ci --error-on-warnings` (568 files), `pnpm run typecheck` and `pnpm run build:app`
+  exited 0; `pnpm exec vitest run --project node` passed 105 files and 2318 tests; `pnpm run test:coverage`, the node
+  and Chromium projects, passed 380 files, 4614 tests and 2 expected failures (4616), lines 99.46%;
+  `scripts/check-licences.sh` and `scripts/check-licence-editions.sh`, each with `--self-test` and then alone,
+  exited 0.
+- `target/debug/redextape`, built at `0783856`, gave the messages, output and exit codes under WHAT A PERSON SEES.
+- redextape's output is unchanged: the CLIs built at `0783856` and at `main`'s `12ce95e`, both debug, gave
+  byte-identical stdout, stderr and exit codes on 303 programs under 10 commands each: `run`, `run` under
+  `--backend lambda` and `--backend tm`, `run -` from stdin, `emit --lang` `rxm`, `lambda`, `tm` and
+  `tm --encoding binary`, `lint` and `fmt --check`. The programs are the 8 web examples, every string of the demo
+  lists in `c9c6305`'s three-way, native and corpus oracles, 17 error and edge cases, and the 196 strings of `12ce95e`'s
+  three-way lists that are none of those.
+- At `8c5432e`, the last code commit (`0783856` plus a CLI test, two test docs reworded and one type checker message's
+  type printed through `type_text`), the seven-crate run passed 2143 with 37 skipped, the two native runs above 131 and
+  116, and the `ll` library 85, leaving the snapshots as committed. The CLIs built there and at `12ce95e` gave
+  byte-identical stdout, stderr and exit codes under the same 10 commands on 146 programs: 101 of the 303 above, 40 more
+  aimed at `main`'s changes since `c9c6305`, and 5 on the statement message and a tuple's result.
+- Before the rebase, `nvim --clean --headless` (NVIM v0.14.0-dev-6+g8a7d6a827f, no parser installed) loaded
+  `plugin/redextape.lua` with `vim.treesitter.language.add` and `vim.notify` wrapped to log, and set the filetype of
+  four buffers. At `d9bf1a7` and at `main`'s `df50a64`, `language.add` ran for `redextape` and `redextape_tm` only,
+  and nothing was notified; `pcall(vim.treesitter.language.add, "redextape")` returned `true`. Neither `main` since
+  nor the rebase changed the plugin.
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm` and `check-lua`; `node --test scripts/forge-commit-message.test.mjs`;
+  `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test` and `--base 12ce95e`.
+- `pre-commit run --from-ref 12ce95e --to-ref 8c5432e` passed every hook that had files to check, `cargo fmt` and
+  `cargo clippy` among them, once over the whole range; `cargo fmt --all --check` and both clippy runs with
+  `-- -D warnings` (the workspace's, and native's with `--features llvm`) passed at each rebased commit that changes
+  `crates/`, and the hooks passed as `8b8942b`, `4b53f03` and `8c5432e` were each committed.
+- Not run: the Firefox tier, the Docker image build, a Mac, and a Neovim with nvim-treesitter and the grammars
+  installed.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `0783856` unless the row names another
+commit, the web rows from `web/`.
+
+| Value | What | Produced by |
+| --- | --- | --- |
+| 30; `1c3b9a5`, `7f6d3b0`, `790fbde`, `ff3616c`, `7c2b837`, `c3a8f0d` | the commits in `12ce95e..f2261ef`; the ones among them that change this file | `git rev-list --count 12ce95e..f2261ef`; `git log --format=%h 12ce95e..f2261ef -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md` |
+| `9099e52`, `f40649b`, `8b26aa0` | `d9bf1a7`, `5749913` and `5191ae9` after the rebase | the same subject and author date at both |
+| eight | the files outside this one whose part of the branch's diff the rebase changed | `git diff c9c6305 fe5e728`'s and `git diff 12ce95e ff3616c`'s added and removed lines, per file, compared |
+| three | the languages | `grep -n 'pub const ALL' crates/redextape-core/src/language.rs` |
+| six | the ids in the plugin's `FILETYPES` | `grep '^local FILETYPES' plugin/redextape.lua \| grep -o '"[a-z_]*"' \| wc -l` |
+| eleven; nine | the `_in` functions, and the tests named `..._in_the_language_it_is_given`; the `assert_*_in` twins | `rg -c 'fn [a-z_]+_in[(]' crates/redextape-core/tests crates/redextape-native/tests`, summed; `rg -c 'language_it_is_given[(][)]'` over the same, summed; `rg -c 'fn assert_[a-z_]+_in[(]'` over the same, summed |
+| 1; 2; `24` | the exit codes of `run`, `emit` and `lint` on C-like and ML-like source; of `fmt`'s refusal; `run p.c`'s output | `target/debug/redextape`, each command under WHAT A PERSON SEES |
+| each row of the sabotage table; 2 of 5 | the tests each sabotage failed; the node file's failed and run cases | each run's `FAIL` lines and `Summary` line; vitest's `Tests` line |
+| 0.25.10; 20, 6, 28, 27; four | the tree-sitter CLI; the corpus parses in the editor, λ, rxm and TM grammars; the grammars and `.wasm` checked | `scripts/check-all.sh --no-browser`: its `using tree-sitter`, `Total parses` and `check-grammar-wasm` lines |
+| 2467, 37; 170 | the workspace nextest run's passed and skipped; `redextape-native --features llvm`'s passed | the same log: its nextest `Summary` lines |
+| 29 | `wasm-pack test`'s passed | `scripts/check-all.sh --browser-only`: its `test result` line |
+| 37 | the slow tier's tests | `grep -c ' ok$'` on `scripts/check-slow.sh`'s log |
+| 2477, 37; 96.06% | `llvm-cov`'s passed and skipped; its line coverage | its `Summary` and `TOTAL` lines |
+| 2142, 37; 131; 116; 85 | the seven-crate run's passed and skipped; `llvm_oracle` with the native library's; `native_oracle`, `aot_oracle` and the library's; the `ll` library's | their `Summary` lines |
+| 2143, 37; 131; 116; 85, at `8c5432e` | the same four runs at the last code commit | their `Summary` lines |
+| 303; 8, 17, 196; 10 | the programs compared against `12ce95e`; the examples, the error and edge cases and `12ce95e`'s new strings among them; the commands | `ls`, per kind, of the program files; the comparison script's command list |
+| 146; 101, 40, 5, at `8c5432e` | the programs compared there against `12ce95e`; those from the 303, those aimed at `main`'s changes, and the statement-message and tuple ones | `wc -l` of each set's program list |
+| 568; 105, 2318 | Biome's files; the node tier's files and tests | Biome's `Checked` line; `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines |
+| 380; 4614, 2, 4616; 99.46% | `test:coverage`'s files; its tests passed, expected to fail, and in all; its line coverage | its `Test Files`, `Tests` and `All files` lines |
+| 23.1.7; v26.15.0; v0.14.0-dev-6+g8a7d6a827f | LLVM; Node; Neovim | `llvm-config --version`; `node --version`; `nvim --version` |

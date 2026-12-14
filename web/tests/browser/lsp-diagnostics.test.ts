@@ -21,7 +21,7 @@ const gutterMarkers = () => document.querySelectorAll('.cm-editor .cm-lint-marke
 
 /**
  * **THE SOURCE EDITOR'S DIAGNOSTICS ARE PUSHED FROM THE LSP WORKER, AND THIS FILE GUARDS THAT PATH, NOT
- * THEIR CONTENT.** `Language::Redextape`'s diagnostics *are* `redextape_core::analyze(src).diagnostics`,
+ * THEIR CONTENT.** `Language::Source(Redextape)`'s diagnostics *are* `redextape_core::analyze(src).diagnostics`,
  * asserted by a test in `language.rs`, so no assertion here checks what they say.
  *
  * What it does catch is the path going wrong: markers that never arrive because nothing opened the

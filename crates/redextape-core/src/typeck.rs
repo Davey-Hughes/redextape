@@ -3,9 +3,10 @@
 
 use crate::ast::{BinOp, Block, Expr, Program, Stmt, fn_run_at};
 use crate::diagnostic::Diagnostic;
+use crate::language::Language;
 use crate::prelude::type_env;
 use crate::span::Span;
-use crate::ty::{Scheme, Ty, show};
+use crate::ty::{Scheme, Ty};
 use std::collections::{HashMap, HashSet};
 
 #[must_use]
@@ -51,7 +52,7 @@ struct Inferred {
 }
 
 fn infer_program(program: &Program) -> Inferred {
-    let mut inf = Infer::new();
+    let mut inf = Infer::new(program.language);
     let mut env = TyEnv::new();
     for (name, scheme) in type_env() {
         env.insert(name, scheme, false);
@@ -124,10 +125,12 @@ struct Infer {
     eq_pending: Vec<EqSite>,
     /// `==`/`!=` sites whose operand type is ground, checked and final.
     eq_types: EqTypes,
+    /// What a message spells a type in: every type in a message goes through `type_text`.
+    language: Language,
 }
 
 impl Infer {
-    fn new() -> Self {
+    fn new(language: Language) -> Self {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
         Infer {
             subst: HashMap::new(),
@@ -136,7 +139,12 @@ impl Infer {
             depth: 0,
             eq_pending: Vec::new(),
             eq_types: HashMap::new(),
+            language,
         }
+    }
+
+    fn type_text(&self, ty: &Ty) -> String {
+        self.language.type_text(ty)
     }
 
     fn fresh(&mut self) -> Ty {
@@ -220,15 +228,19 @@ impl Infer {
                         span,
                         format!(
                             "type mismatch: expected `{}`, found `{}` (a tuple of {} parts where {} were expected)",
-                            show(&a),
-                            show(&b),
+                            self.type_text(&a),
+                            self.type_text(&b),
                             ys.len(),
                             xs.len()
                         ),
                     );
                 }
             }
-            _ => self.error(span, format!("type mismatch: expected `{}`, found `{}`", show(&a), show(&b))),
+            _ => {
+                let message =
+                    format!("type mismatch: expected `{}`, found `{}`", self.type_text(&a), self.type_text(&b));
+                self.error(span, message);
+            }
         }
     }
 
@@ -334,7 +346,7 @@ impl Infer {
         let ty = self.resolve(&site.ty);
         if site.check && !comparable(&ty) {
             let op = if site.op == BinOp::Ne { "!=" } else { "==" };
-            self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", show(&ty)));
+            self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", self.type_text(&ty)));
         }
         self.eq_types.insert(site.span, ty);
     }
@@ -603,7 +615,7 @@ impl Infer {
                             let ty = Ty::Tuple(ps);
                             self.error(
                                 *span,
-                                format!("`.{index}` is out of range: `{}` has no part {index}", show(&ty)),
+                                format!("`.{index}` is out of range: `{}` has no part {index}", self.type_text(&ty)),
                             );
                             self.fresh()
                         }
@@ -619,7 +631,7 @@ impl Infer {
                         self.fresh()
                     }
                     other => {
-                        self.error(*span, format!("`.{index}` needs a tuple, found `{}`", show(&other)));
+                        self.error(*span, format!("`.{index}` needs a tuple, found `{}`", self.type_text(&other)));
                         self.fresh()
                     }
                 }
@@ -708,14 +720,16 @@ impl Infer {
         if matches!(a, Ty::Var(_)) {
             self.unify(&a, expected, span);
         } else if a != *expected {
-            self.error(span, format!("expected `{}`, found `{}`", show(expected), show(&a)));
+            let message = format!("expected `{}`, found `{}`", self.type_text(expected), self.type_text(&a));
+            self.error(span, message);
         }
     }
 
     /// Report if a type is `Unit` in a position that needs a real value.
     fn require_value(&mut self, ty: &Ty, span: Span) {
         if self.resolve(ty) == Ty::Unit {
-            self.error(span, "expected a value, found a statement (`Unit`)");
+            let message = format!("expected a value, found a statement (`{}`)", self.type_text(&Ty::Unit));
+            self.error(span, message);
         }
     }
 }
@@ -1020,6 +1034,7 @@ mod tests {
                 })),
                 span: Span::new(0, 7),
             },
+            language: crate::language::Language::Redextape,
         };
         assert_eq!(typecheck(&program), Vec::new(), "an error node must not cascade");
     }
@@ -1054,6 +1069,7 @@ mod tests {
                 })),
                 span: Span::new(0, 7),
             },
+            language: crate::language::Language::Redextape,
         };
         assert_eq!(typecheck(&program), Vec::new(), "an error node in a Bool-expecting position must not cascade");
     }
@@ -1062,7 +1078,7 @@ mod tests {
     fn shown(src: &str) -> Result<String, String> {
         let (prog, ds) = parse(src);
         assert!(ds.is_empty(), "parse errors: {ds:?}");
-        super::result_type(&prog.unwrap()).map(|t| show(&t)).map_err(|ds| ds[0].message.clone())
+        super::result_type(&prog.unwrap()).map(|t| crate::ty::show(&t)).map_err(|ds| ds[0].message.clone())
     }
 
     #[test]
@@ -1113,8 +1129,8 @@ mod tests {
     #[test]
     fn a_part_must_be_a_value() {
         // As a list element must be: a statement-only block has no value to store.
-        assert_err("(1, { let x = 1; })", "expected a value, found a statement");
-        assert_err("let (a, b) = { let x = 1; }; a", "expected a value, found a statement");
+        assert_err("(1, { let x = 1; })", "expected a value, found a statement (`Unit`)");
+        assert_err("let (a, b) = { let x = 1; }; a", "expected a value, found a statement (`Unit`)");
     }
 
     #[test]

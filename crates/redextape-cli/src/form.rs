@@ -10,7 +10,25 @@
 
 use std::path::Path;
 
+use redextape_core::language::Language;
+
 use crate::input::Input;
+
+/// Which syntax a source input is written in: a path's extension names its language, and every other
+/// path and stdin is redextape. Matched ASCII-case-insensitively, as `Form::from_extension` is.
+///
+/// **STDIN IS NEVER SNIFFED FOR A LANGUAGE.** Running a program in a syntax guessed from its text is
+/// the risk `run` already declines for forms, and the three syntaxes share most of their tokens.
+#[must_use]
+pub fn source_language(input: &Input) -> Language {
+    match input {
+        Input::Path(p) => p
+            .extension()
+            .and_then(|ext| Language::from_extension(&ext.to_string_lossy()))
+            .unwrap_or(Language::Redextape),
+        Input::Stdin => Language::Redextape,
+    }
+}
 
 /// One of the three text forms `redextape` reads from a file.
 ///
@@ -280,6 +298,23 @@ mod tests {
         assert_eq!(Form::resolve(&Input::Path("p.tm".into()), None, ""), Form::Tm);
         assert_eq!(Form::resolve(&Input::Path("M.TM".into()), None, ""), Form::Tm);
         assert_eq!(Form::resolve(&Input::Path("p.rxm".into()), None, ""), Form::Rxm);
+    }
+
+    #[test]
+    fn a_source_paths_extension_names_its_language_and_stdin_is_redextape() {
+        for (name, language) in [
+            ("p.rxt", Language::Redextape),
+            ("p.rxc", Language::C),
+            ("P.RXC", Language::C),
+            ("p.rxml", Language::Ml),
+            ("p.RxMl", Language::Ml),
+            ("p.c", Language::Redextape),
+            ("p.ml", Language::Redextape),
+            ("noextension", Language::Redextape),
+        ] {
+            assert_eq!(source_language(&Input::Path(name.into())), language, "{name}");
+        }
+        assert_eq!(source_language(&Input::Stdin), Language::Redextape);
     }
 
     #[test]

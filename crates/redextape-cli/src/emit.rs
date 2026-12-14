@@ -203,7 +203,8 @@ pub fn run(
         }
     };
     let label = input.label();
-    let (program, diagnostics) = redextape_core::parser::parse(&src);
+    let language = crate::form::source_language(input);
+    let (program, diagnostics) = language.parse(&src, redextape_core::language::ParseFor::Run);
     let Some(program) = program else {
         report::render(err, &label, &src, &diagnostics, color)?;
         return Ok(Outcome::ProgramFailed);
@@ -217,7 +218,7 @@ pub fn run(
     };
     let core = redextape_core::desugar::desugar(&program);
     let text = match lang {
-        Lang::Tm => match emit_tm(&core, ty, encoding, width, stages.as_deref(), err)? {
+        Lang::Tm => match emit_tm(language, &core, ty, encoding, width, stages.as_deref(), err)? {
             Some(t) => t,
             None => return Ok(Outcome::ToolFailed),
         },
@@ -237,7 +238,7 @@ pub fn run(
             // check because it is the one place a header is built from a program's type, so this file
             // and the grammar check's headered corpus agree on which types get one.
             let Some(header) = redextape_core::tm::RxmHeader::for_type(&ty) else {
-                write_undecodable_result(err, "rxm", "an rxm file's", &redextape_core::ty::ground(ty))?;
+                write_undecodable_result(language, err, "rxm", "an rxm file's", &redextape_core::ty::ground(ty))?;
                 return Ok(Outcome::ToolFailed);
             };
             match redextape_core::tm::lower_program(&core) {
@@ -265,14 +266,15 @@ pub fn run(
 /// `Fun` stays a `Fun`, its variables grounded like any other"), so a deep list of `|x| x` would
 /// otherwise be the one place the tool shows a bare `t0`.
 fn write_undecodable_result(
+    language: redextape_core::language::Language,
     err: &mut impl std::io::Write,
     lang: &str,
     file: &str,
     grounded: &redextape_core::ty::Ty,
 ) -> std::io::Result<()> {
-    use redextape_core::ty::{MAX_TY_DEPTH, depth, show};
+    use redextape_core::ty::{MAX_TY_DEPTH, depth};
     // `parse_ty` refuses a ground type only past `MAX_TY_DEPTH`, so depth is the one reason to give.
-    let (shown, depth) = (show(grounded), depth(grounded));
+    let (shown, depth) = (language.type_text(grounded), depth(grounded));
     writeln!(
         err,
         "error: `--lang {lang}` cannot emit a result of type `{shown}`\n  \
@@ -295,6 +297,7 @@ fn write_undecodable_result(
 /// `stages` is `--reduce`'s parsed list. The machine is still fitted and run first, since a reduction
 /// starts from that run and is checked against its value; `emit_reduced` decides what is written.
 fn emit_tm(
+    language: redextape_core::language::Language,
     core: &redextape_core::core::Core,
     ty: redextape_core::ty::Ty,
     encoding: EncodingArg,
@@ -313,7 +316,7 @@ fn emit_tm(
     // the simulation below, ungrounded.
     let grounded = redextape_core::ty::ground(ty.clone());
     if !redextape_core::ty::is_decodable_ground(&grounded) {
-        write_undecodable_result(err, "tm", "a TM file's", &grounded)?;
+        write_undecodable_result(language, err, "tm", "a TM file's", &grounded)?;
         return Ok(None);
     }
     // `AutoFit` is the fitting search. A pin skips the search, which can refuse a program the search

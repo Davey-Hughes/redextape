@@ -128,8 +128,8 @@ type Session = {
   sourceSpan(node: number): Span | null
   linkIndex(byteBudget: number): LinkIndexWire
   /**
-   * What a CLIF stepper is built from, the rxm program, its type and compile's rxm caps, or `null` for a program the
-   * rxm leg declined. **`unknown`**: only `ClifSession`'s constructor reads it.
+   * What a CLIF stepper is built from, the rxm program, its type, compile's rxm caps and the program's language, or
+   * `null` for a program the rxm leg declined. **`unknown`**: only `ClifSession`'s constructor reads it.
    */
   clifInput(): unknown
   free(): void
@@ -609,7 +609,12 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
 
   // `compile` RUNS THE WHOLE TM LEG and is one uninterruptible call. Off the main thread that can only
   // delay the next result; it can never block input, highlighting or linting.
-  const { diagnostics, session } = compileSession(req.src, req.encoding, req.width ?? null) as CompileResult
+  const { diagnostics, session } = compileSession(
+    req.src,
+    req.encoding,
+    req.width ?? null,
+    'redextape',
+  ) as CompileResult
   if (session === null) {
     ctx.postMessage({ kind: 'no-session', gen: req.gen, diagnostics })
     return

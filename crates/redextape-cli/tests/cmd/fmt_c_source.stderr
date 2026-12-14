@@ -1,0 +1,2 @@
+error: `m.rxc` is C-like source, which `fmt` does not format
+  `fmt` formats `.rxt`, `.tm` and `.rxm` files, and has no printer for C-like source

@@ -77,7 +77,7 @@ pub fn run(
                 continue;
             }
         };
-        let ds = redextape_core::analyze(&src).diagnostics;
+        let ds = redextape_core::analyze_in(crate::form::source_language(input), &src).diagnostics;
         render(err, &label, &src, &ds, color)?;
         worst = worst.max(outcome_for(&ds));
     }

@@ -242,7 +242,8 @@ impl Server {
     /// Format a whole document.
     ///
     /// **THE ANSWER IS `null`, NOT AN ERROR, FOR EVERY CASE THIS SERVER CANNOT FORMAT** — an
-    /// unknown URI, a language it does not serve, a file that does not parse. `null` is what LSP
+    /// unknown URI, a language it does not serve, a language it serves with no printer (C-like,
+    /// ML-like), a file that does not parse. `null` is what LSP
     /// says "no edits" is, and an error would surface in the editor as a failed command for the
     /// ordinary case of formatting a file that currently has a syntax error in it.
     fn formatting(&self, id: Id, params: serde_json::Value) -> Outgoing {
@@ -935,7 +936,7 @@ state q1: accept
         let out = did_open(&mut server, "file:///a.rs", "rust", "fn main() { let x: i32 = \"\"; }\n");
         assert_eq!(published(&out).diagnostics, vec![], "a Rust buffer must not get redextape errors");
 
-        // Rust is not one of the four forms this server serves, so formatting it answers null
+        // Rust is not a language this server serves, so formatting it answers null
         // rather than erroring — same "cannot serve this" answer as an unparseable file.
         let out = server.handle(request(
             9,
@@ -961,10 +962,35 @@ state q1: accept
         ] {
             let out = did_open(&mut server, uri, id, src);
             let p = published(&out);
-            let expected = Language::from_language_id(id).expect("one of the four").diagnostics(src).len();
+            let expected = Language::from_language_id(id).expect("a served id").diagnostics(src).len();
             assert_eq!(p.diagnostics.len(), expected, "{id} published the wrong count");
             assert!(expected > 0, "{id}'s fixture must actually error or this proves nothing");
         }
+    }
+
+    #[test]
+    fn a_c_like_document_is_answered_by_its_own_front_end_and_not_by_redextapes() {
+        // `1 + 2` is valid redextape, so any error published here came from the C-like arm. A
+        // `redextape_c` id resolved as redextape would publish nothing, format to `1 + 2\n` and hover.
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, "file:///a.rxc", "redextape_c", "1 + 2");
+        let messages: Vec<_> = published(&out).diagnostics.iter().map(|d| json!(d.message)).collect();
+        assert_eq!(messages, vec![json!("the C-like front-end is not in this build yet")]);
+
+        let out = server.handle(request(
+            2,
+            "textDocument/formatting",
+            &json!({ "textDocument": { "uri": "file:///a.rxc" }, "options": { "tabSize": 4, "insertSpaces": true } }),
+        ));
+        assert_eq!(success_value(&out), serde_json::Value::Null);
+
+        let out = server.handle(request(
+            3,
+            "textDocument/hover",
+            &json!({ "textDocument": { "uri": "file:///a.rxc" }, "position": { "line": 0, "character": 0 } }),
+        ));
+        assert_eq!(success_value(&out), serde_json::Value::Null);
     }
 
     /// `scan` is defined at 25 and referenced at 14 (`start`) and 66 (`goto`). Three

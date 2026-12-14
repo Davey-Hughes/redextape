@@ -13,6 +13,7 @@ use common::{TIGHT, program_of};
 use redextape_clif::{ClifInput, ClifLeg, ClifStatus, ClifWindow, decline_reason};
 use redextape_core::core::NodeId;
 use redextape_core::desugar::desugar;
+use redextape_core::language::Language;
 use redextape_core::parser::parse;
 use redextape_core::tm::{Caps, DEFAULT_CAPS, Instr, LowerError, Program, lower_program};
 use redextape_core::trace::RxmCap;
@@ -30,7 +31,7 @@ const FACT: &str = include_str!("../../../web/src/examples/fact.rxt");
 
 /// The leg of `src`, a λ program typed `ty`, under `caps`, built as `listing`.
 fn leg(src: &str, ty: Ty, caps: Caps, listing: Listing) -> ClifLeg {
-    let input = ClifInput { program: program_of(src, src), ty, caps };
+    let input = ClifInput { program: program_of(src, src), ty, caps, language: Language::Redextape };
     ClifLeg::new(input, listing).unwrap()
 }
 
@@ -141,7 +142,7 @@ fn a_raised_end_is_not_the_runs_length() {
 #[test]
 fn a_build_failure_is_a_sentence() {
     let program = Program { code: vec![Instr::Call("missing".into()), Instr::Halt], labels: vec![] };
-    let input = ClifInput { program, ty: Ty::Nat, caps: DEFAULT_CAPS };
+    let input = ClifInput { program, ty: Ty::Nat, caps: DEFAULT_CAPS, language: Language::Redextape };
     let Err(e) = ClifLeg::new(input, Listing::AsBuilt) else {
         panic!("a call to an undefined label built");
     };

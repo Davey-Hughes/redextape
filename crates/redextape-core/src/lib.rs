@@ -22,10 +22,12 @@ pub mod counter;
 pub mod desugar;
 pub mod diagnostic;
 pub mod escape;
+pub mod frontend;
 pub mod heap;
 pub mod hover;
 pub mod interp;
 pub mod lambda;
+pub mod language;
 pub mod lexer;
 pub mod lints;
 pub mod nav;
@@ -57,10 +59,16 @@ pub struct Analysis {
 }
 
 /// Parse, typecheck, and desugar `src`, collecting every static diagnostic. `core` is `Some` only
-/// when there are no error-severity diagnostics.
+/// when there are no error-severity diagnostics. `analyze_in` for redextape's own syntax.
 #[must_use]
 pub fn analyze(src: &str) -> Analysis {
-    let (program, mut diagnostics) = parser::parse(src);
+    analyze_in(language::Language::Redextape, src)
+}
+
+/// `analyze` for `src` written in `language`.
+#[must_use]
+pub fn analyze_in(language: language::Language, src: &str) -> Analysis {
+    let (program, mut diagnostics) = language.parse(src, language::ParseFor::Run);
     let Some(program) = program else {
         return Analysis { diagnostics, core: None };
     };
@@ -94,7 +102,16 @@ pub enum RunError {
 /// evaluation is attempted — or `RunError::Runtime` if evaluation itself faults (the step budget,
 /// `head`/`tail` of an empty list, or any other dynamic error `interp::eval` can raise).
 pub fn run(src: &str) -> Result<value::Value, RunError> {
-    let analysis = analyze(src);
+    run_in(language::Language::Redextape, src)
+}
+
+/// `run` for `src` written in `language`.
+///
+/// # Errors
+///
+/// As `run`'s.
+pub fn run_in(language: language::Language, src: &str) -> Result<value::Value, RunError> {
+    let analysis = analyze_in(language, src);
     match analysis.core {
         Some(core) => interp::eval(&core).map_err(RunError::Runtime),
         None => Err(RunError::Static(analysis.diagnostics)),
@@ -120,6 +137,25 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
 /// The parse diagnostics when `src` does not parse — identical to `format`, which is this at
 /// `printer::MAX_WIDTH`.
 pub fn format_with_width(src: &str, width: usize) -> Result<String, Vec<Diagnostic>> {
+    format_rxt(src, width)
+}
+
+/// `format_with_width` for `src` written in `language`, or `None` for a language with no printer.
+///
+/// Formatting is redextape's alone: the C-like and ML-like front-ends parse and report, and print
+/// nothing back. It keeps `parse_full` rather than the dispatcher because the printer needs trivia.
+#[must_use]
+pub fn format_in(language: language::Language, src: &str, width: usize) -> Option<Result<String, Vec<Diagnostic>>> {
+    match language {
+        language::Language::Redextape => Some(format_rxt(src, width)),
+        language::Language::C | language::Language::Ml => None,
+    }
+}
+
+/// Redextape's formatter: what `format_in` answers for redextape and `format_with_width` returns. A
+/// function of its own so `format_with_width` holds no arm for `format_in`'s `None`, which it could
+/// only meet with a panic, and no library path may panic.
+fn format_rxt(src: &str, width: usize) -> Result<String, Vec<Diagnostic>> {
     let (parsed, diagnostics) = parser::parse_full(src);
     match parsed {
         Some(p) => Ok(printer::print_with_width(&p, width)),
