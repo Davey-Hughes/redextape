@@ -2,6 +2,7 @@
 //! for `let mut`/`while`. Lowering is syntax-directed and total (returns `LowerError`, never panics).
 
 use crate::core::{Core, NodeId};
+use crate::diagnostic::source_name;
 use crate::lambda::encode;
 use crate::lambda::reduce::MAX_TERM_DEPTH;
 use crate::lambda::term::{Dir, LambdaTerm, Path, abs, app, app_owned, shift, var};
@@ -1227,15 +1228,6 @@ fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
 /// shadows a binding.
 fn a_prelude_name(name: &str) -> bool {
     resolve(name, &[]).is_some()
-}
-
-/// The name a message prints: `rename_shadowing_let_muts`'s `n$12` is the source's `n`. A name with
-/// nothing before its `$`, as desugar mints, is its own source name.
-fn source_name(name: &str) -> &str {
-    match name.rsplit_once('$') {
-        Some((src, id)) if !src.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => src,
-        _ => name,
-    }
 }
 
 /// A region nested in an expression of another opens a store of its own, so the enclosing region's

@@ -56480,3 +56480,72 @@ quoted `fail` operand.
 
 AOT objects now carry the fault-message table. Regenerate old `.o` files before relinking with the new
 runtime; standalone executables already contain their runtime and are unaffected.
+
+#### TOP-LEVEL FUNCTIONS AFTER STATEMENTS LOWER ON EVERY BACKEND (2026-12-14, `fix-root-fn-after-statement`)
+
+Before this branch `defunc` hoisted only the `fn`s at the head of a program. A top-level `fn` after a call, a loop,
+an assignment or an `assert` ran on the reference and λ but was "nested function definition" on both TMs, rxm,
+Cranelift and LLVM. On the branch the root is read as a spine, and every `fn` on it is a root function wherever it
+stands.
+
+##### WHAT A PERSON SEES
+
+- `fn a(x) { x } a(1); fn b(f) { f(1) } b(a)` runs to 1 and
+  `fn ap(g, v) { g(v) } assert(ap(|x| x, true)); fn inc(x) { x + 1 } ap(inc, 2)` to 3 on every backend.
+- A root `fn` that reads a `let` on the spine is refused by name: `let mut x = 0; while x < 3 { x = x + 1; }
+  fn f(y) { y + x } f(1)` is "function `f` references an outer let binding `x`", where it was "nested function
+  definition". The same text now names the binding for a leading `fn` too.
+- A `fn` inside a loop, an ordinary statement block, a lambda, a function body or an `if` whose branches both go
+  on is still "nested function definition".
+
+##### WHAT THE BRANCH DOES
+
+- **The spine:** from the program's top through `let` and `fn` bodies, a `Seq`'s second part, and the branch of an
+  `if` that goes on when the other ends in a fault. `assert` lowers to that `if`; a `panic` statement to a `Seq`.
+- **Hoisting:** `hoist_spine` walks the spine from `peel`'s split and collects each `fn` and group as `peel` would.
+  `analyze` and the rewriter step over each hoisted binder into its body, so its names stay root functions there.
+- **Guard 2** checks every root function against every `let` on the spine, not just the leading ones, and reports
+  both names as written in the source, even when a binder was respelled.
+- **Root names:** `rename_root_shadows` walks the same spine, so a later `fn head` is respelled `head$1` apart from
+  the builtin an earlier statement calls, and from a `head` an earlier root function calls.
+- **Boxed reads** require the binding or captured box handle to be in scope. A bare `nil` elsewhere still means
+  the empty list, even if a statement block binds `let mut nil`.
+
+##### DECISIONS
+
+- **The spine takes one branch, and only when the other ends in a fault.** An `if` whose branches both go on, or
+  both fault, ends the spine, as it did. `ends_in_fail` stops at an inner `if`, which keeps each walk linear and
+  answers as the rule does: an `if` on a branch's spine can never end in a fault under that rule.
+- **A `fn` in a refutable single-arm `match` is on the spine too**, since that `match` lowers to the same `if`.
+- **The `()`-valued demo has typed checks on every leg.** The native tests also compare the raw rxm and Cranelift
+  outcomes, and the raw Cranelift and LLVM outcomes at every optimization level.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of `crates/redextape-core/src/tm/defunc.rs`, run under
+`cargo nextest run -p redextape-core --no-fail-fast` (and the root-function native oracle tests where noted), then
+restored from a saved copy and compared with `cmp`.
+
+| Broken | Failed |
+| --- | --- |
+| the spine walk stops where `peel` does | 7 in core, demo 1 first; both native root-function tests |
+| the spine enters no `if` | 5, demo 11 among them |
+| `hoist_spine` skips a `LetRecGroup` | demo 5 at "nested mutually recursive function definition", core and native |
+| `rename_root_shadows` stops at the old root chain | demo 6, and the demo 8 rename test |
+| the first part of a `Seq` not counted as a builtin use | demo 8 at 22, and its rename test |
+| guard 2 against the leading `let`s only | `unsupported_boundary`: refusal 4 is "free variable `x` (capture)" |
+| the rewriter steps over every `LetRec` | `unsupported_boundary`; refusal 5 is "free variable `f` (capture)" |
+| `analyze` binds a hoisted `fn` as a local in its body | 5, demo 1 at "call of unbound `b`" first |
+| the spine collected from the Core root | 96, the partition test among them |
+| only faults in the `else` branch followed | the hand-built `If(c, Fail, LetRec(f, ..))` test and the final `if`/`else` demo |
+| only faults in the `then` branch followed | 4, demo 11 and refusal 4 among them |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A spine whose both branches fault ends there**: `assert(true); fn inc(x) { x + 1 } ap(inc, 1); panic("end")`
+  is still "nested function definition", as it was.
+- **An always-faulting statement block can leave no block boundary in Core.** For example,
+  `ap(|x| x, 0); { fn inc(x) { x + 1 } ap(inc, 2); panic("end"); }; 4` lowers to the same Core as
+  `ap(|x| x, 0); fn inc(x) { x + 1 } ap(inc, 2); panic("end");` with the same `ap` definition. Desugar
+  drops the unreachable `4` and lowers the block directly as the tail. `inc` is on the Core root spine in
+  both programs, and rxm runs to the `"end"` fault in both.

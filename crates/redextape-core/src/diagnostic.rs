@@ -33,3 +33,12 @@ impl Diagnostic {
         Diagnostic { span, severity: Severity::Warning, message: message.into() }
     }
 }
+
+/// Recover the source spelling of a binder renamed to `name$N` by lowering. Generated names that
+/// start with `$` have no source spelling and are left intact.
+pub(crate) fn source_name(name: &str) -> &str {
+    match name.rsplit_once('$') {
+        Some((src, id)) if !src.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => src,
+        _ => name,
+    }
+}

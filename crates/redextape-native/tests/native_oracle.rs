@@ -80,6 +80,7 @@ use redextape_core::tm::{
     Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary,
     decode_rxm_reason, decode_rxm_ty_opaque, decode_tape_reason, lower_program, run_rxm, run_tm_fitted,
 };
+use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in};
@@ -738,6 +739,7 @@ fn faults_diverge_on_native() {
         .chain(MATCH_FAULT_DEMOS)
         .chain(MATCH_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
+        .chain(ROOT_FN_FAULT_DEMOS)
     {
         let reference = run(src);
         let core = core_of(src);
@@ -1460,5 +1462,70 @@ fn native_and_rxm_interp_fault_with_the_same_text_on_panics() {
             }
             (r, n) => panic!("expected both to fault on {src}:\n  rxm={r:?}\n  native={n:?}"),
         }
+    }
+}
+
+/// Top-level functions after a statement or an `assert`. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `ROOT_FN_DEMOS`, `ROOT_FN_FAULT_DEMOS` and `ROOT_FN_TM_ONLY_DEMOS`, kept equal to them by that file's
+/// `root_fn_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the reason
+/// `FUNCTION_RESULT_DEMOS` gives.
+const ROOT_FN_DEMOS: &[&str] = &[
+    "fn a(x) { x } a(1); fn b(f) { f(1) } b(a)",
+    "let mut i = 0; let mut s = 0; while i < 4 { i = i + 1; s = s + i; } fn twice(f, x) { f(f(x)) } fn inc(x) { x + 1 } twice(inc, s)",
+    "fn ap(g, v) { g(v) } let a = ap(|x| x + 1, 1); ap(|x| x, a); let b = a * 3; fn dbl(x) { x * 2 } ap(dbl, b)",
+    "fn ap(g, v) { g(v) } if ap(|x| x, true) { 1 } else { 2 }; fn inc(x) { x + 1 } ap(inc, 2)",
+    "let mut k = 3; k = k + 1; fn even(n) { if n == 0 { true } else { odd(n - 1) } } fn odd(n) { if n == 0 { false } else { even(n - 1) } } fn pick(p, x) { if p(x) { 1 } else { 0 } } pick(even, k) * 10 + pick(odd, k)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } [0].map(|x| x); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+    "fn a(x) { x + 1 } fn ap(g, v) { g(v) } let mut r = 1; r = ap(a, r); fn a(x) { x * 10 } ap(a, r)",
+    "let mut r = 0; r = head([3, 4]); fn head(x) { x + 10 } fn ap(g, v) { g(v) } ap(head, r)",
+    "let mut s = 0; for i in 0..4 { s = s + i; } fn ap(g, v) { g(v) } ap(|y| y + 1, s)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, true)); fn inc(x) { x + 1 } ap(inc, 2)",
+    "fn ap(g, v) { g(v) } let k = ap(|x| x + 1, 1); assert(k == 2, \"k\"); let m = k * 2; fn dbl(x) { x * 2 } ap(dbl, m)",
+    "fn ap(g, v) { g(v) } let n = 3; if n == 0 { panic(\"zero\") } fn inc(x) { x + 1 } ap(inc, n)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } assert(true); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+];
+
+/// See `ROOT_FN_DEMOS`; run with the other faults in `faults_diverge_on_native`.
+const ROOT_FN_FAULT_DEMOS: &[&str] = &[
+    "fn first(xs) { head(xs) } let e = tail([1]); is_empty(e); fn ap(g, x) { g(x) } ap(first, e)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, false), \"no\"); fn inc(x) { x + 1 } ap(inc, 2)",
+];
+
+/// See `ROOT_FN_DEMOS`; λ refuses these, so they run against the rxm interpreter only.
+const ROOT_FN_TM_ONLY_DEMOS: &[&str] = &[
+    "let mut i = 0; while i < 2 { i = i + 1; } fn ap(g, v) { g(v) } ap(|y| y + i, 1)",
+    "let mut n = 0; fn ap(g, v) { g(v) } ap(|y| { n = n + y; n }, 5); fn id(x) { x } ap(id, n)",
+];
+
+#[test]
+fn four_way_oracle_on_root_fns_after_statements() {
+    for (_, kind) in encodings() {
+        for src in ROOT_FN_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_root_fns_after_statements() {
+    for src in ROOT_FN_DEMOS.iter().chain(ROOT_FN_TM_ONLY_DEMOS) {
+        assert_native_matches_rxm(src);
+    }
+}
+
+const ROOT_FN_UNIT_DEMOS: &[&str] = &["fn ap(g, v) { g(v) } ap(|x| x, 1); fn inc(x) { x + 1 }"];
+
+#[test]
+fn a_dead_root_fn_at_the_end_returns_unit_on_native() {
+    for src in ROOT_FN_UNIT_DEMOS {
+        let core = core_of(src);
+        let program = lower_program(&core).expect("the Unit demo lowers");
+        let rxm = run_rxm(&program, DEFAULT_CAPS);
+        let native = run_native(&core, DEFAULT_CAPS);
+        let (RxmRun::Ran(rxm), NativeRun::Ran(native)) = (&rxm, &native) else {
+            panic!("{src} must halt: rxm={rxm:?}, native={native:?}");
+        };
+        assert_eq!(native, rxm, "{src}: native and rxm raw outcomes differ");
+        assert_eq!(decode_rxm_ty_opaque(native, &Ty::Unit), Some(Value::Unit));
     }
 }

@@ -344,6 +344,7 @@ fn llvm_faults_and_caps_match() {
         .chain(MATCH_FAULT_DEMOS)
         .chain(MATCH_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
+        .chain(ROOT_FN_FAULT_DEMOS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -825,5 +826,61 @@ const PANIC_FAULT_DEMOS: &[&str] = &[
 fn reference_cranelift_llvm_agree_on_panics_that_never_fire() {
     for src in PANIC_DEMOS {
         assert_cross_backend_agree(src);
+    }
+}
+
+/// Top-level functions after a statement or an `assert`. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `ROOT_FN_DEMOS`, `ROOT_FN_FAULT_DEMOS` and `ROOT_FN_TM_ONLY_DEMOS`, kept equal to them by that file's
+/// `root_fn_demos_stay_synced_with_every_copy`.
+const ROOT_FN_DEMOS: &[&str] = &[
+    "fn a(x) { x } a(1); fn b(f) { f(1) } b(a)",
+    "let mut i = 0; let mut s = 0; while i < 4 { i = i + 1; s = s + i; } fn twice(f, x) { f(f(x)) } fn inc(x) { x + 1 } twice(inc, s)",
+    "fn ap(g, v) { g(v) } let a = ap(|x| x + 1, 1); ap(|x| x, a); let b = a * 3; fn dbl(x) { x * 2 } ap(dbl, b)",
+    "fn ap(g, v) { g(v) } if ap(|x| x, true) { 1 } else { 2 }; fn inc(x) { x + 1 } ap(inc, 2)",
+    "let mut k = 3; k = k + 1; fn even(n) { if n == 0 { true } else { odd(n - 1) } } fn odd(n) { if n == 0 { false } else { even(n - 1) } } fn pick(p, x) { if p(x) { 1 } else { 0 } } pick(even, k) * 10 + pick(odd, k)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } [0].map(|x| x); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+    "fn a(x) { x + 1 } fn ap(g, v) { g(v) } let mut r = 1; r = ap(a, r); fn a(x) { x * 10 } ap(a, r)",
+    "let mut r = 0; r = head([3, 4]); fn head(x) { x + 10 } fn ap(g, v) { g(v) } ap(head, r)",
+    "let mut s = 0; for i in 0..4 { s = s + i; } fn ap(g, v) { g(v) } ap(|y| y + 1, s)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, true)); fn inc(x) { x + 1 } ap(inc, 2)",
+    "fn ap(g, v) { g(v) } let k = ap(|x| x + 1, 1); assert(k == 2, \"k\"); let m = k * 2; fn dbl(x) { x * 2 } ap(dbl, m)",
+    "fn ap(g, v) { g(v) } let n = 3; if n == 0 { panic(\"zero\") } fn inc(x) { x + 1 } ap(inc, n)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } assert(true); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+];
+
+/// See `ROOT_FN_DEMOS`; `llvm_faults_and_caps_match` compares their texts.
+const ROOT_FN_FAULT_DEMOS: &[&str] = &[
+    "fn first(xs) { head(xs) } let e = tail([1]); is_empty(e); fn ap(g, x) { g(x) } ap(first, e)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, false), \"no\"); fn inc(x) { x + 1 } ap(inc, 2)",
+];
+
+/// See `ROOT_FN_DEMOS`.
+const ROOT_FN_TM_ONLY_DEMOS: &[&str] = &[
+    "let mut i = 0; while i < 2 { i = i + 1; } fn ap(g, v) { g(v) } ap(|y| y + i, 1)",
+    "let mut n = 0; fn ap(g, v) { g(v) } ap(|y| { n = n + y; n }, 5); fn id(x) { x } ap(id, n)",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_root_fns_after_statements() {
+    for src in ROOT_FN_DEMOS.iter().chain(ROOT_FN_TM_ONLY_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+}
+
+const ROOT_FN_UNIT_DEMOS: &[&str] = &["fn ap(g, v) { g(v) } ap(|x| x, 1); fn inc(x) { x + 1 }"];
+
+#[test]
+fn a_dead_root_fn_at_the_end_returns_unit_on_llvm() {
+    for src in ROOT_FN_UNIT_DEMOS {
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cranelift = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            let (NativeRun::Ran(cranelift), NativeRun::Ran(llvm)) = (&cranelift, &llvm) else {
+                panic!("{src} at {opt:?} must halt: Cranelift={cranelift:?}, LLVM={llvm:?}");
+            };
+            assert_eq!(llvm, cranelift, "{src} at {opt:?}: LLVM and Cranelift raw outcomes differ");
+            assert_eq!(decode_rxm_ty_opaque(llvm, &Ty::Unit), Some(Value::Unit));
+        }
     }
 }

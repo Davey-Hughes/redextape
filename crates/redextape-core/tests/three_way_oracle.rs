@@ -43,9 +43,9 @@ use redextape_core::parser::parse;
 use redextape_core::prelude::BUILTIN_NAMES;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun, TM_DEFAULT_CAPS,
-    TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_tape_reason, decode_tape_ty_opaque,
-    lower_program, parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps, run_rxm, run_tm_described,
-    run_tm_fitted, simulate_final, value_of_run,
+    TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_rxm_ty_opaque, decode_tape_reason,
+    decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps,
+    run_rxm, run_tm_described, run_tm_fitted, simulate_final, value_of_run,
 };
 use redextape_core::token::TokenKind;
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
@@ -2679,4 +2679,105 @@ fn three_way_panics_and_failed_asserts_diverge_on_all_backends() {
 #[test]
 fn panic_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("PANIC_DEMOS", PANIC_DEMOS.len()), ("PANIC_FAULT_DEMOS", PANIC_FAULT_DEMOS.len())]);
+}
+
+/// Top-level functions after a statement or an `assert`: `defunc` hoists every `fn` on the root spine,
+/// through `Seq`s and past fault tests, as it hoists the leading ones. A function passed after a call, a
+/// loop, a value-used `if`, a group, a respelled builtin and a redefined name, and one past each kind of fault
+/// test. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this
+/// list and the two below; see `root_fn_demos_stay_synced_with_every_copy`.
+const ROOT_FN_DEMOS: &[&str] = &[
+    "fn a(x) { x } a(1); fn b(f) { f(1) } b(a)",
+    "let mut i = 0; let mut s = 0; while i < 4 { i = i + 1; s = s + i; } fn twice(f, x) { f(f(x)) } fn inc(x) { x + 1 } twice(inc, s)",
+    "fn ap(g, v) { g(v) } let a = ap(|x| x + 1, 1); ap(|x| x, a); let b = a * 3; fn dbl(x) { x * 2 } ap(dbl, b)",
+    "fn ap(g, v) { g(v) } if ap(|x| x, true) { 1 } else { 2 }; fn inc(x) { x + 1 } ap(inc, 2)",
+    "let mut k = 3; k = k + 1; fn even(n) { if n == 0 { true } else { odd(n - 1) } } fn odd(n) { if n == 0 { false } else { even(n - 1) } } fn pick(p, x) { if p(x) { 1 } else { 0 } } pick(even, k) * 10 + pick(odd, k)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } [0].map(|x| x); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+    "fn a(x) { x + 1 } fn ap(g, v) { g(v) } let mut r = 1; r = ap(a, r); fn a(x) { x * 10 } ap(a, r)",
+    "let mut r = 0; r = head([3, 4]); fn head(x) { x + 10 } fn ap(g, v) { g(v) } ap(head, r)",
+    "let mut s = 0; for i in 0..4 { s = s + i; } fn ap(g, v) { g(v) } ap(|y| y + 1, s)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, true)); fn inc(x) { x + 1 } ap(inc, 2)",
+    "fn ap(g, v) { g(v) } let k = ap(|x| x + 1, 1); assert(k == 2, \"k\"); let m = k * 2; fn dbl(x) { x * 2 } ap(dbl, m)",
+    "fn ap(g, v) { g(v) } let n = 3; if n == 0 { panic(\"zero\") } fn inc(x) { x + 1 } ap(inc, n)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } assert(true); fn head(x) { x + 10 } [1, 2].map(|x| x * 10)",
+];
+
+/// A root function after a statement whose program faults, at a `head` inside it and at an `assert`
+/// before it: the reference's text, λ's cap and both TM legs' fault spin.
+const ROOT_FN_FAULT_DEMOS: &[&str] = &[
+    "fn first(xs) { head(xs) } let e = tail([1]); is_empty(e); fn ap(g, x) { g(x) } ap(first, e)",
+    "fn ap(g, v) { g(v) } assert(ap(|x| x, false), \"no\"); fn inc(x) { x + 1 } ap(inc, 2)",
+];
+
+/// Root functions after a loop that leaves a mutable for a closure to read, and after a closure that
+/// assigns one: λ refuses each as it does `MUTABLE_TM_ONLY_DEMOS`, and the TM legs agree with the reference.
+const ROOT_FN_TM_ONLY_DEMOS: &[&str] = &[
+    "let mut i = 0; while i < 2 { i = i + 1; } fn ap(g, v) { g(v) } ap(|y| y + i, 1)",
+    "let mut n = 0; fn ap(g, v) { g(v) } ap(|y| { n = n + y; n }, 5); fn id(x) { x } ap(id, n)",
+];
+
+#[test]
+fn three_way_oracle_on_root_fns_after_statements() {
+    for src in ROOT_FN_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// A root function past a statement that nothing calls, ending the program: `defunc` drops it and the
+/// program returns `()`. No oracle above decodes `Unit` by the reference's witness, which has no
+/// encoding to read (`decode`'s doc), so each leg is read by its type decoder instead.
+const ROOT_FN_UNIT_DEMOS: &[&str] = &["fn ap(g, v) { g(v) } ap(|x| x, 1); fn inc(x) { x + 1 }"];
+
+#[test]
+fn a_dead_root_fn_at_the_end_returns_unit_on_every_backend() {
+    let [src] = ROOT_FN_UNIT_DEMOS else { panic!("one Unit demo") };
+    assert_eq!(run(src).ok(), Some(Value::Unit), "the reference's value");
+    let (core, ty, mut cursor) = rxm_run(src);
+    assert_eq!(ty, Ty::Unit);
+    cursor.by_ref().for_each(drop);
+    assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "the rxm cursor halts");
+    assert_eq!(decode_rxm_ty_opaque(&cursor.into_outcome(), &ty), Some(Value::Unit));
+    match run_lambda(&core, MAX_REDUCTION_STEPS) {
+        LambdaRun::Reduced(nf) => assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(Value::Unit)),
+        other => panic!("λ must reduce {src}: {other:?}"),
+    }
+    let uenc = Unary::default();
+    let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+    for (run, enc) in [(run_tm_fitted(&core, &uenc, TM_DEFAULT_CAPS).0, &uenc as &dyn Encoding), (btm, &benc)] {
+        match run {
+            TmRun::Ran { tapes } => assert_eq!(decode_tape_ty_opaque(&tapes, &ty, enc), Some(Value::Unit)),
+            other => panic!("the TM must run {src}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn three_way_root_fn_faults_diverge_on_all_backends() {
+    let [at_head, at_assert] = ROOT_FN_FAULT_DEMOS else { panic!("pin each fault's text") };
+    for (src, text) in [(*at_head, "head of empty list"), (*at_assert, "no")] {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == text), "{src}: {reference:?}");
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn root_fns_after_statements_lambda_refuses_agree_reference_and_tm() {
+    for src in ROOT_FN_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+}
+
+/// The native oracles copy the root-function lists, read as text for the reason
+/// `first_order_demos_stay_synced_across_every_copy` gives. `git grep -l 'const ROOT_FN_DEMOS' -- crates`
+/// finds every copy.
+#[test]
+fn root_fn_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ROOT_FN_DEMOS", ROOT_FN_DEMOS.len()),
+        ("ROOT_FN_FAULT_DEMOS", ROOT_FN_FAULT_DEMOS.len()),
+        ("ROOT_FN_TM_ONLY_DEMOS", ROOT_FN_TM_ONLY_DEMOS.len()),
+        ("ROOT_FN_UNIT_DEMOS", ROOT_FN_UNIT_DEMOS.len()),
+    ]);
 }
