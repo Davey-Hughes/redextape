@@ -172,10 +172,12 @@ Every backend is checked against every other on a shared 46-program corpus, whic
 
 Two known limits, recorded rather than hidden. **The first is a refusal and stands; the second was a
 hang and is closed — the difference between them is the whole point, and the history is kept because
-four designs died against the second.** The λ backend **declines** a handful of programs the other legs
-run — an immutable `let` shadowing a mutable one, a `fn` inside a mutation region, and a closure
-over a `let mut` binding — and answers a `LowerError` rather than risk a silent miscompile; they live in
-`LAMBDA_LIMITATION_DEMOS` and are asserted TM-only. Separately, **nested mutually recursive `fn`
+four designs died against the second.** The λ backend **declines** a few kinds of program the other legs
+run — an immutable `let` shadowing a mutable one, a `fn` inside a mutation region, a closure or local
+function using a mutable variable of the body it stands in, and a mutable variable used in a nested
+block, a parameter assigned in one included — and answers a `LowerError` rather than risk a silent
+miscompile; they live in `LAMBDA_LIMITATION_DEMOS` and `MUTABLE_TM_ONLY_DEMOS`, asserted TM-only, and in
+`MUTABLE_LAMBDA_REFUSALS`, which the TM refuses too. Separately, **nested mutually recursive `fn`
 groups** blow the λ term up exponentially through structural sharing, because `lower_group` clones the
 whole group term once per member and the factor nests. 512 bytes of ordinary source used to reach a
 β-step that did not finish. **CLOSED 2026-08-01, at the root rather than by refusing anything** — that

@@ -55400,3 +55400,335 @@ run's figures are from the commit VERIFICATION gives for it.
 | 104, 2313; 567 | the node tier's files and tests; Biome's files | `pnpm exec vitest run --project node`: its `Test Files` and `Tests` lines; Biome's `Checked` line |
 | 275; 2296, 2 | the Chromium tier's files; its cases passed and expected to fail | its `Test Files` and `Tests` lines |
 | 23.1.7; v26.15.0 | LLVM; Node | `llvm-config --version`; `node --version` |
+
+#### λ REFUSES A MUTABLE VARIABLE IT CANNOT THREAD THROUGH A CLOSURE, A LOCAL FUNCTION OR A NESTED BLOCK, AND A SHADOWING `let mut` GETS ITS OWN SLOT (2026-12-13 UTC, branch `fix-lambda-mut-capture` on `main` at `166f95b` (#282), rebased onto it from `0e695de` (#277); `166f95b..120d512`, 27 commits by `git rev-list --count`, six of which, `f7ad81c`, `5e26b5d`, `c1f37b8`, `bf6dbdb`, `622e503` and `eae96d9`, write or change this entry; plus two updates of the entry, `245deff` and the one that writes this count)
+
+At `0e695de`, and on `main` at `166f95b` alike, `--backend lambda` answered 62 of the 75 programs this branch adds to
+`three_way_oracle.rs` with a value the reference does not give. `fn ap(g, v) { g(v) } let mut n = 0; ap(|y| { n = n + y;
+n }, 5); n` was 0 where the reference and `--backend tm` give 5: the call is a statement whose value is discarded,
+`lower_region_body` returned the store for such a statement without lowering it, and the check for a closure that
+assigns a captured variable ran only when a closure was lowered. `fn f(n) { let mut n = n; n } f(3)` was 0 where they
+give 3: a region keys its slots by name, so the `n` on the right of `let mut n = n` read the new slot's placeholder, 0,
+not the parameter, and `let mut a = 0; a = 1; let k = head([5]); let mut head = 2; head = head + a; k + head` was 4
+where they give 8, as the read of the prelude's `head` read the slot of the `let mut head` after it. And λ lowers a
+closure or local function with no store, and a block in a value position as a region with a store of its own, so a
+mutable variable used across either boundary read a stale value or lost an assignment. On the branch λ refuses such
+programs with a `LowerError` that names the construct, and gives a shadowing `let mut`, one named like a prelude
+function included, its own slot. On the 75 programs it now gives no value the reference does not: it refuses 60 and
+answers 15.
+
+##### WHAT A PERSON SEES
+
+`redextape run --backend lambda` declines the programs rules 1 to 4 below catch, printing `error: this program has no
+lambda lowering:` and then:
+
+- `a closure assigns a variable captured from an outer scope`, as before, now also for a closure in a statement whose
+  value is discarded, as in the first program above;
+- ``the λ backend does not support a closure or local function using the mutable variable `n` (v1 limitation)``;
+- ``the λ backend does not support the mutable variable `n` used inside a nested block (v1 limitation)``;
+- ``the λ backend does not support the parameter `x` assigned inside a nested block (v1 limitation)``.
+
+Every text but the first names the variable as the source writes it, a renamed `let mut` included. The web app shows the
+same reason: its browser test expects the closure text for the program it calls `LAMBDA_DECLINES`.
+
+`fn f(n) { let mut n = n; n } f(3)` is 3 on λ, and the `head` program above 8. All 15 programs of `MUTABLE_DEMOS` give
+the reference's value; 7 of them did not at `0e695de` or at `166f95b`.
+
+Programs `main` already refused can read a different text. Of #282's capture lists, `CAPTURE_TM_ONLY_DEMOS` and
+`CAPTURE_BOX_DEMOS` 1 and 8 read the closure text where they read "unbound `n`" or "unbound `h`", and two
+`LAMBDA_LIMITATION_DEMOS` read new texts. `LAMBDA_LIMITATION_DEMOS` 3, `let mut n = 1; fn apply0(g) { g(0) } let f = |x|
+x + n; n = 10; apply0(f)`, which is `LAMBDA_DECLINES`, reads the closure text where it read "unbound `n`".
+`LAMBDA_LIMITATION_DEMOS` 2, `let mut acc = 0; fn bump(n) { n + 1 } acc = bump(acc); acc = bump(acc); acc`, reads #277's
+"a `fn` statement followed by a use of a mutable variable from before it (v1 limitation)" where it read "unbound mutable
+`acc`".
+
+λ now also refuses, by rule 1, thirteen programs of those lists that `main` lowers: `CAPTURE_BOX_DEMOS` 2 to 7 and 9 to
+14, and `CAPTURE_REFUSED_DEMOS` 2, `let mut nil = 3; fn f(x) { nil + x } f(1)`. None gave a value at `166f95b`: eight
+ran to the step limit and five to a normal form `run` cannot decode. On the other 39 programs of the six lists that have
+a reference value, λ gives it, at `166f95b` and here.
+
+Elsewhere the λ term is unchanged: `emit --lang lambda` prints the same bytes at `166f95b` and here for the 176 programs
+of `FIRST_ORDER_DEMOS`, `FUNCTION_RESULT_DEMOS`, `TUPLE_DEMOS`, `FAULT_DEMOS`, `DIV_MOD_DEMOS`, `DIV_MOD_FAULT_DEMOS`,
+`STRING_DEMOS`, `BOOL_OP_DEMOS`, `FOR_RANGE_DEMOS`, `EQUALITY_DEMOS`, `CAPTURE_DEMOS`, `CAPTURE_FAULT_DEMOS` and
+`CAPTURE_LITERAL_DEMOS`, with the other three `CAPTURE_REFUSED_DEMOS`, and the other two `LAMBDA_LIMITATION_DEMOS` are
+refused with the same text at both.
+
+##### WHAT THE BRANCH DOES
+
+All of it in `lambda/lower.rs`. M(B) is a body's mutable bindings: its `let mut`s, and the parameters and other bindings
+an assignment in it resolves to.
+
+1. **Closures and local functions.** `check_closures` runs once, after the depth guard and before any lowering, over the
+   program and every closure body in it. A closure or local function that assigns a variable declared outside it is
+   `StatefulClosure` at its `Lambda`; otherwise one that mentions, free, a name that resolves where it stands to a
+   binding in M(B) of the body it stands in is `Unsupported` at the first such mention. A name counts by its binding,
+   not its spelling: `fn f(xs) { head(xs) } fn ap(g, x) { g(x) } let mut head = 5; head = head + 1; ap(f, [head])` and
+   `let r = { let mut q = 0; q = 1; q }; let q = 5; let g = |x| x + q; g(0) + r` are 6, on the reference, on λ at
+   `0e695de` and here, as no `let mut` is in scope where the function or closure stands. It replaces `lower_lambda`'s
+   own check, which a closure that was never lowered could not reach.
+2. **Nested blocks.** When `lower_expr` opens a region inside another, as for a block in a value position,
+   `refuse_outer_mutables_in_a_nested_region` refuses the first free mention in it of the outer region's mutable
+   variables: a `Var`, or an `Assign` by its target, in source order. It stays out of the rest of a region after a `fn`
+   statement that #277's `loses_the_store` let through (`StoreCtx::in_fn_continuation`): that check has judged the whole
+   continuation, its blocks included, and there rule 2 could only refuse an assignment nothing reads later. A `fn`
+   statement inside a block expression is reached through `lower_expr`'s own arm, so rule 2 still covers it: `fn f(n) {
+   n = 1; let r = 1 + { fn h(y) { y } n = 5; 0 }; r + n } f(1)` was 2 on λ at `0e695de`, where the reference gives 6,
+   and is refused here.
+3. **Discarded statements.** A statement whose value is discarded and that assigns a variable declared outside it is
+   lowered as a value, so rule 2 sees it; should that lowering succeed, an internal `Unsupported` ends it. One that
+   assigns nothing is still dropped.
+4. **Parameters.** `param_assigned_off_spine`, in `lower_lambda`, refuses the first assignment, in a subtree hanging off
+   the function body's spine at a value position and outside nested closures, to a name no `let mut` in that subtree
+   declares. The spine runs through immutable `let`s, `fn` statements and groups to their bodies and into both `if`
+   branches, and stops where λ opens one of the body's regions, which thread the parameter through their store.
+5. **Shadowing.** `rename_shadowing_let_muts` renames a `let mut x` that shadows any binding of `x` in scope to `x$<its
+   NodeId>`, for λ alone, with every mention that resolves to it. A name `resolve` falls back to the prelude for counts
+   as a binding around the program, so a region's read of it before a `let mut` of its name no longer reads that slot:
+   on `main` these are `head`, `tail`, `cons`, `nil`, `is_empty`, `chars`, `string`, `code` and `char`, and the `$`
+   aliases that desugar-minted code calls, which no program can bind. List and string literals build from `$cons` and
+   `$nil` (#282), which no binding resolves to, so the renaming never reaches a literal: `let mut a = 0; a = 1; let mut
+   nil = 2; nil = nil + a; let xs = [nil]; head(xs) + nil` is 6 on the reference, on `--backend tm` and on λ. A
+   read-only scan, `a_let_mut_shadows`, runs first, so a program with nothing to rename lowers from its own `Core`, not
+   a copy. Every message prints the source name (`source_name`).
+6. **#277's `fn` statement arm in `lower_region_body`.** Where `loses_the_store` refuses a `fn` statement, the refusal
+   stands at the `fn` statement, with #277's text, and the continuation is not lowered first. At `0e695de` a
+   continuation in value position was lowered first and its own refusal stood, which for `LAMBDA_LIMITATION_DEMOS` 2 was
+   "unbound mutable `acc`". Where `loses_the_store` lets a `fn` statement through in value position, the statement and
+   its continuation lower under `StoreCtx::continuation`, which sets rule 2's flag.
+
+Tests. New unit tests in `lower.rs` pin the text and node of each refusal above, rules 1 and 2 and "unbound mutable" on
+a renamed variable, and the renaming's `None` for a program with nothing to rename;
+`a_function_calling_a_builtin_named_like_a_later_let_mut_lowers` runs the `head` function program of rule 1 and a twin
+for each of `tail`, `cons`, `is_empty` and `nil`, `a_let_mut_named_like_a_prelude_function_is_renamed` a region read of
+each prelude function before a `let mut` of its name, `a_let_mut_shadowing_a_function_it_calls_is_renamed` `fn n(x) { x
++ 1 } let mut n = n(5); n`, and `a_closure_reading_a_name_assigned_without_a_binding_declines` rule 1 on a name an
+assignment reaches with no binding (the checker refuses such a program, `lower` does not rely on it);
+`a_local_function_in_a_nested_block_before_an_outer_assignment_declines` pins rule 2 on a `fn` statement and on a
+mutually recursive group inside a block. Of #277's tests,
+`a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused` asserts its two shapes with a closure after the `fn`
+statement apart: rule 1's text at the closure's read, and `StatefulClosure` at the closure.
+`a_fn_statement_followed_only_by_a_closure_is_not_refused` now holds its program with `t + 1` for `t + n`, so its
+closure reads no mutable variable from outside it; the program it held, whose closure reads `n`, is now refused, by
+`a_closure_reading_a_mutable_assigned_on_another_branch_declines`.
+`a_refusal_inside_a_fn_statements_continuation_keeps_its_own_reason` is now
+`a_fn_statement_refusal_names_the_closure_or_the_fn_statement`, expecting rule 1's text for `LAMBDA_DECLINES` and #277's
+text at the `fn` statement for `let mut s = 0; fn g(x) { x + 1 } s = s + g(1); s`.
+
+`three_way_oracle.rs` gains `MUTABLE_TM_ONLY_DEMOS` (44 programs: the reference and both TM legs agree, λ refuses),
+`MUTABLE_LAMBDA_REFUSALS` (16 the TM refuses too, so only the reference runs them, and λ refuses) and `MUTABLE_DEMOS`
+(15, every leg agrees). λ refuses each of the last 29 of the first and the last 10 of the second through one descent of
+the walks behind rules 1, 2 and 4, so skipping that descent fails the list's test, as the sabotages below show.
+`native_oracle.rs` copies the first and third into `four_way_oracle_on_mutable_variables`,
+`native_matches_rxm_interp_on_mutable_variables` and `native_matches_rxm_interp_on_mutable_variables_lambda_refuses`,
+and `llvm_oracle.rs` into `reference_cranelift_llvm_agree_on_mutable_variables`;
+`mutable_demos_stay_synced_with_every_copy` holds the copies equal.
+
+##### DECISIONS
+
+- **New lists, not `LAMBDA_LIMITATION_DEMOS`,** because copies of that list feed the native codegen snapshots
+  (`codegen_snapshots.rs`'s `lambda-limitation` group) and `step_survey`.
+- **M(B) is per body, not per path:** one walk, at the cost of refusing a closure that runs before the assignment, as in
+  `MUTABLE_LAMBDA_REFUSALS` 6, `fn f(x) { let g = |y| y + x; let r = g(0); x = 5; r } f(1)` (1 on the reference and on λ
+  at `0e695de`), or one that reads a `let mut` the program never assigns, as in `MUTABLE_TM_ONLY_DEMOS` 14, `fn ap(g, v)
+  { g(v) } let mut n = 5; ap(|y| y + n, 1); n` (5 on both).
+- **A mention is a `Var` or an `Assign`'s target, the target before its value,** so rule 2 refuses `1 + { n = n + 1; 0
+  }` at the assignment.
+
+**Pending the owner's ruling.** These choices were made for him on this branch; each stands until he overrules it.
+
+1. **Only a shadowing `let mut` is renamed.** Renaming every `let mut` is left to a follow-up lane. Until then #277's
+   refusal of an immutable binding that shadows a mutable variable stands for a `let mut` that is not renamed: `let mut
+   n = 0; n = 1; let k = { let n = 5; n }; k` is 5 on the reference and refused at `0e695de` and here. A renamed one no
+   longer meets that refusal, and λ gives the reference's value: `fn f(n) { let mut n = n; n = 2; let k = { let n = 5; n
+   }; k + n } f(1)` and, as a `let mut` named like a prelude function is renamed too (choice 8), `let mut head = 1; head
+   = 2; let k = { let head = 5; head }; k + head` are 7, where `0e695de` refuses both.
+2. **One closure stays refused that #277 answered.** `fn f(n) { let mut c = 0; if n > 5 { n = 5; n } else { fn g(x) { x
+   } let k = |y| { let mut t = y; t = t + n; t }; k(c + 1) } } f(2)` is 3 on the reference and on λ at `0e695de`, where
+   #277's `a_fn_statement_followed_only_by_a_closure_is_not_refused` pinned it as answered. Rule 1 refuses it, because
+   `n` is assigned on the other branch and M(B) is per body.
+3. **#277's lowering of a refused continuation before refusing it is dropped** (item 6 above). `LAMBDA_LIMITATION_DEMOS`
+   2 and `let mut s = 0; fn g(x) { x + 1 } s = s + g(1); s` read #277's `fn` statement text where `0e695de` says
+   "unbound mutable `acc`" and "unbound mutable `s`".
+4. **Dead stores outside a `fn` statement's continuation are refused.** Rule 4 refuses `fn f(x) { x + { x = 5; 0 } }
+   f(1)`, and rule 2 refuses `fn f(x) { x = 1; x + { x = 5; 0 } } f(1)` and `fn f(x) { x = if x > 0 { x = 7; x + 1 }
+   else { 0 }; x } f(1)`, which are 1, 1 and 8 on the reference and on λ at `0e695de`. Inside a continuation #277's
+   check answers them: `fn f(n) { n = 1; fn g(x) { x } n = 5; 0 } f(1)` is 0 on the reference, at `0e695de` and here.
+5. **`let mut s = 0; s = 1; fn g(x) { x } s + { s = 5; 0 }` keeps `0e695de`'s "unbound mutable `s`"** (1 on the
+   reference).
+6. **`docs/superpowers/specs/2026-07-21-lambda-backend-design.md` §5.3 is left as written.** It describes only the
+   stateful-closure rejection; λ now also refuses reads of a mutable variable in a closure or a nested block, and a
+   parameter assigned in a nested block. This entry is the record.
+7. **Rule 1 compares bindings, not names.** The whole-branch review found rule 1, then comparing names, refusing the
+   `head` function program above, which #282 pins on every leg as `CAPTURE_DEMOS` 12, so its
+   `three_way_oracle_on_the_capture_demos` and `four_way_oracle_on_the_capture_demos` would have failed on this branch
+   rebased onto it. Of renaming every `let mut` now, comparing bindings, and moving that program to a list λ refuses,
+   the second was chosen, and on this branch, rebased onto `166f95b`, both tests pass. But choice 8 renames that
+   program's `let mut head`, so it lowers whichever rule 1 compares: with names compared and the renaming kept, both
+   tests passed with `fix-capture-miscompile` at `a638d6c`, before it merged as #282. What comparing bindings still
+   decides is the `q` program of rule 1, which comparing names refuses.
+8. **A `let mut` named like a prelude function is renamed** (rule 5), not refused: λ answers the reference's value where
+   `0e695de` answered a wrong one. An immutable binding of the same name over it is no longer refused either (choice 1).
+
+##### THE SABOTAGES
+
+The first three tables ran before this branch was rebased onto `166f95b`, at the commits they name; rebased, `f2bc32f`
+is `b66e12c`, `d4caea5` is `c1f37b8`, `08e2d73` is `2865ad7`, `8da3c63` is `aa8df58` and `71b48b4` is `49fe4db`, and the
+rebase changed no line this branch adds to or removes from `lower.rs`. Each was applied at `f2bc32f`, in a second
+worktree with its own target dir, as an exact-string edit of `lambda/lower.rs` unless the row says otherwise. Then
+`cargo nextest run -p redextape-core --no-fail-fast --lib --test three_way_oracle -E 'test(/^lambda::/) |
+binary(three_way_oracle)'` ran, unless the row names another filter, and the file was restored from a saved copy and
+compared with `cmp`. Unsabotaged, that command ran 172 tests and passed them all. "The TM-only list" is
+`mutable_variables_lambda_cannot_thread_are_refused_while_the_tm_agrees`, "the refusals list"
+`mutable_variables_neither_lambda_nor_the_tm_runs_are_refused_by_lambda`.
+
+| Broken | Failed |
+| --- | --- |
+| `0e695de`'s `lower.rs`, the `three_way_oracle` binary only | 3 of its 38: the TM-only list, the refusals list, `three_way_oracle_on_mutable_variables` |
+| rule 1 without its free-mention half | 7, among them `a_closure_reading_a_mutable_of_its_body_declines_at_the_read`, `a_closure_reading_a_mutable_assigned_on_another_branch_declines`, `a_renamed_mutable_is_named_as_the_source_writes_it`, the TM-only list and the refusals list |
+| rule 1 without its `StatefulClosure` half | 4: `stateful_closure_is_rejected`, `lambda::tests::surfaces_a_lower_error_for_a_stateful_closure`, `a_closure_assigning_a_captured_variable_in_a_discarded_statement_is_stateful`, `a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused` |
+| rule 1 refusing every closure in a body with a mutable variable | 15, among them `a_fn_statement_followed_only_by_a_closure_is_not_refused` and `three_way_oracle_on_mutable_variables` |
+| rule 2 off | 4: `a_nested_block_using_an_outer_mutable_declines_at_the_first_mention`, `a_local_function_in_a_nested_block_before_an_outer_assignment_declines`, `a_discarded_statement_that_assigns_is_lowered_and_declines_at_the_assignment`, the TM-only list |
+| rule 2 kept out of every `fn` statement's body that `lower_expr` lowers | 2: `a_local_function_in_a_nested_block_before_an_outer_assignment_declines`, the TM-only list |
+| the same in a group's body, in `lower_group` | 1: `a_local_function_in_a_nested_block_before_an_outer_assignment_declines` |
+| `in_fn_continuation` never set, so rule 2 runs in every continuation | 1: `an_assignment_after_a_fn_statement_that_nothing_reads_later_still_lowers` |
+| rule 3 off | 2: `a_discarded_statement_that_assigns_is_lowered_and_declines_at_the_assignment`, the TM-only list |
+| rule 3 on every discarded statement | 5, among them `three_way_oracle_on_mutable_variables` and `a_skipped_fn_statement_block_may_read_an_earlier_mutable` |
+| rule 4 off | 2: `a_parameter_assigned_in_a_block_off_the_spine_declines_at_the_assignment`, the TM-only list |
+| rule 4 with `if` branches off the spine | 1: `three_way_oracle_on_mutable_variables` |
+| rule 4 inside the body's regions | 14, among them `count_down_matches_the_reference` and `three_way_oracle_on_the_first_order_suite` |
+| rule 5 off | 2: `only_a_shadowing_let_mut_is_renamed`, `three_way_oracle_on_mutable_variables` |
+| every `let mut` renamed | 8, among them `only_a_shadowing_let_mut_is_renamed`, `immutable_let_shadowing_a_mutable_is_rejected` and `latent_traps_agree_reference_and_tm_while_lambda_refuses` |
+| `a_let_mut_shadows` always false | 2: `only_a_shadowing_let_mut_is_renamed`, `three_way_oracle_on_mutable_variables` |
+| `source_name` returning the name as is | 2: `a_renamed_mutable_is_named_as_the_source_writes_it`, `only_a_shadowing_let_mut_is_renamed` |
+| the last entry of `native_oracle.rs`'s `MUTABLE_DEMOS` dropped; filter `test(mutable_demos_stay_synced_with_every_copy)` | that test, the 1 it ran |
+| `loses_the_store` without its `opens_a_region` filter | none |
+| `loses_the_store`'s `uses` skipping closures | none |
+
+At `08e2d73`, whose `lower.rs` is that of `8da3c63`, 20 more ran the same way in this branch's worktree; unsabotaged,
+the command ran 176 tests and passed them all. Eleven break one arm of a walk; at `d4caea5`, before the first nine walk
+programs of `MUTABLE_TM_ONLY_DEMOS`, the first three of `MUTABLE_LAMBDA_REFUSALS` and the `fn n` unit test were added,
+the same eleven left every test green. Two break the source name in rule 2's text and the `let mut`s rule 4 counts as a
+block's own; six break this branch's last changes to rules 1 and 5; one, rule 1 not recursing into closure bodies, is
+the control.
+
+| Broken | Failed |
+| --- | --- |
+| `a_let_mut_shadows` not scoping a `fn` statement's name | 1: `a_let_mut_shadowing_a_function_it_calls_is_renamed` |
+| rule 4's spine at a `BinOp`; an `Apply`; an `if` without its condition; a `fn` statement; a group | 1 each: the TM-only list |
+| rule 4's off-spine walk not counting a block's own `let mut` | 1: `three_way_oracle_on_mutable_variables` |
+| rule 2's text without `source_name` | 1: `a_renamed_mutable_is_named_as_the_source_writes_it` |
+| `first_free_mention`'s `If` checking only its condition; its `Apply` only the function | 2 each: the TM-only list, the refusals list |
+| `first_free_mention`'s `Let` skipping its value; its `While` checking only the condition | 1 each: the TM-only list |
+| rule 1 skipping a group's bindings | 1: the refusals list |
+| rule 1 not recursing into closure bodies | 3: `a_closure_reading_a_mutable_assigned_on_another_branch_declines`, `a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused`, the refusals list |
+| rule 1 ignoring the bindings assignments resolve to; not recording them | 3 each, the same three |
+| rule 1 ignoring an assigned name with no binding | 1: `a_closure_reading_a_name_assigned_without_a_binding_declines` |
+| rule 1 not counting a `let mut` as mutable | 2: `a_closure_reading_a_mutable_of_its_body_declines_at_the_read`, the TM-only list |
+| no prelude name counted as a binding; the scan counting one, the rename not | 2 each: `a_let_mut_named_like_a_prelude_function_is_renamed`, `three_way_oracle_on_mutable_variables` |
+
+At `71b48b4`, whose `lower.rs` is that of `08e2d73`, each of the 50 descents of the three walks behind rules 1, 2 and 4
+was skipped alone, and each of the 3 checks where a walk reports a mention was turned off, one sabotage each, run the
+same way in this branch's worktree. The descents are 19 of `first_free_mention`, 13 of `param_assigned_off_spine`'s
+spine and 18 of its off-spine walk, counting an arm that several kinds of node share once per kind. Unsabotaged, the
+command ran 176 tests and passed them all.
+
+| Broken | Failed |
+| --- | --- |
+| each of the 19 descents of `first_free_mention` | 1 to 7 tests each |
+| 11 of the spine's 13 | 1 or 2 each |
+| 14 of the off-spine walk's 18 | 1 or 2 each |
+| the 3 checks: `first_free_mention`'s at a `Var` and at an assignment's target, and the off-spine walk's at an assignment to a name no `let mut` in that subtree declares | 9, 4 and 2 |
+| the spine's other two and two of the off-spine walk's, into the value of a `fn` statement and into a group's members | none: desugaring always builds that value as a closure, where the off-spine walk stops, so skipping it changes nothing |
+| the off-spine walk's other two, into the value assigned to a block's own `let mut` and into a `while` condition | none: that block is a region of its own, and on every program tried rule 2 refused first or, after a `fn` statement in that block, #277's "unbound mutable" |
+
+At `edd8c48`, after the rebase, two more ran the same way; unsabotaged, the command ran 193 tests and passed them all.
+
+| Broken | Failed |
+| --- | --- |
+| `first_free_mention` skipping a call's function, one of the 19 above | 2: `a_closure_reading_a_name_assigned_without_a_binding_declines` and, at the program `8cd46cb` adds, the refusals list; at `71b48b4` the first alone |
+| `a_prelude_name` counting only `head`, `tail`, `cons`, `nil` and `is_empty` | 1: `a_let_mut_named_like_a_prelude_function_is_renamed`, at the `code` program `edd8c48` adds |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Programs λ answered at `0e695de` and refuses here.** A sample: `MUTABLE_TM_ONLY_DEMOS` 14 and
+  `MUTABLE_LAMBDA_REFUSALS` 6 (M(B) per body), the closure of pending choice 2, the dead stores of choice 4, `fn f(p) {
+  let mut a = 1; let r = { let mut t = p; t }; p = 5; r + p + a } f(2)` (8; rule 2, as the block reads `p`, which the
+  region assigns after it) and `let n = 1; let mut n = 0; n = 1; fn g(x) { x } n + { n = 5; 0 }` (1; "unbound mutable
+  `n`": the block's region seeds its slot from the renamed name, which no binding in scope has). Of 3,000 programs a
+  random generator wrote for the whole-branch review, 180 that λ answered right at `0e695de` are refused here: 71 by
+  rule 2, 58 by rule 1, 48 by rule 4 and 3 as `StatefulClosure`.
+- **Renaming every `let mut`** (pending choice 1) is a follow-up lane.
+- **#277's `opens_a_region` filter and the `Lambda` arm of `loses_the_store`'s `uses` change no outcome** over the λ
+  unit tests and the `three_way_oracle` binary: the sabotages of both fail nothing. Both are kept; a later tidy could
+  drop them, with `loses_the_store`'s doc.
+- **Two renamers spell a renamed name alike.** `main`'s `rename_root_shadows` (#282, `tm/defunc.rs`) renames a root
+  binder with `format!("{name}${nth}")`, where this branch's `rename_shadowing_let_muts` uses `format!("{name}${id}")`,
+  each for its own backend. A shared helper could serve both.
+- **Not run on this machine:** Firefox, the Docker image build and a Mac.
+
+##### VERIFICATION
+
+Run on this machine at `edd8c48` unless a line names another commit; after it, `eae96d9` changed this entry and
+`120d512`, the last commit before this entry's updates, a doc comment in `lambda/lower.rs`. A log is the output of the
+command named, kept outside the tree.
+
+- `scripts/check-all.sh --no-browser` exited 0, its LLVM tier run ("using LLVM at /usr"): 2,444 workspace tests passed
+  with 37 skipped, `redextape-core` passed 1,626 with `--features serde` and 1,652 with `--features ts`, and the three
+  LLVM runs passed 165, 53 and 63. `scripts/check-all.sh --browser-only` exited 0, its 29 `wasm-pack test` cases
+  passing, and `pnpm run test:browser` (Chromium) passed 275 files, 2,296 tests passing and 2 expected to fail.
+  `scripts/check-slow.sh` exited 0, passing 37. `cargo llvm-cov nextest --workspace --features redextape-mc/arm64
+  --fail-under-lines 90 --no-fail-fast` exited 0 at 96.04% of lines.
+- `cargo nextest run -p redextape-core -p redextape-cli -p redextape-wire -p redextape-mc -p redextape-clif -p
+  redextape-wasm --no-fail-fast` passed 2,045 with 37 skipped; `-p redextape-native --lib --test native_oracle --test
+  aot_oracle` passed 112, `--features ll --lib` 84 and `--features llvm --lib --test llvm_oracle --test size_baseline`
+  130; the codegen snapshots are unchanged since `166f95b`. From `web/`, the node tier passed 2,313 tests in 104 files,
+  and Biome (567 files), `pnpm run typecheck` and `pnpm run build:app` exited 0. Node v26.15.0, rustc 1.100.1,
+  llvm-config 23.1.7.
+- At `120d512` the same six crates passed 2,045 with 37 skipped and the three native runs 112, 84 and 130, the codegen
+  snapshots still unchanged since `166f95b`; the CLI built there prints the same `emit --lang lambda` output, with the
+  same exit, as the `edd8c48` one on the 196 programs the count table's `emit` row reads.
+- `cargo build -p redextape-cli` at `edd8c48`, at `166f95b` and, before the rebase, at `0e695de` built the CLIs whose
+  `run --backend reference`, `lambda` and `tm` answers and texts this entry quotes, and whose `emit --lang lambda`
+  output it compares; the `166f95b` one from a `git archive` of that commit.
+- The rebase onto `166f95b` stopped on the three oracle files, where `main`'s appended blocks (its `EQUALITY_DEMOS`
+  tests, then #282's capture lists and their tests) and this branch's followed the same test (both kept, this branch's
+  last), on `MUTABLE_TM_ONLY_DEMOS`' doc, and on this file (`main`'s file plus this entry, whole). `lower.rs` and
+  `docs/architecture.md` merged without a conflict, and every commit compiled as it was picked. `pre-commit run
+  --from-ref 166f95b --to-ref edd8c48` exited 0; the hook passed on every commit made by hand.
+- CI's scans, on this entry's tree, each with `--self-test` and then alone, exit 0: `check-text-bytes`,
+  `check-citations`, `check-attributions`, `check-doc-figures`, `check-shared-docs`, `check-colours`,
+  `check-grammar-wasm`, `check-lua`, `check-licences` and `check-licence-editions`; `node --test
+  scripts/forge-commit-message.test.mjs`; `scripts/ci-docs-only.sh --self-test`; and `check-comments.mjs --self-test`
+  and `--base 166f95b`.
+- Not run: Firefox, the Docker image build and a Mac.
+
+**Every count this entry quotes, with what produces it.** Run from the root at `edd8c48` unless the row names another
+commit. A log is the output of the command beside it, kept outside the tree; "a program file" is one program written to
+a file outside the tree.
+
+| Value | What | Produced by |
+|---|---|---|
+| 27; `166f95b` (#282); `0e695de` (#277) | the commits in `166f95b..120d512`; the base; the base before the rebase | `git rev-list --count 166f95b..120d512`; `git log -1 --format="%h %s"` on each base |
+| `f7ad81c`, `5e26b5d`, `c1f37b8`, `bf6dbdb`, `622e503`, `eae96d9`; `245deff` | the commits in `166f95b..120d512` that write or change this entry; the one after `120d512`, before this update | `git log --format=%h 166f95b..120d512 -- docs/superpowers/plans/2026-07-19-redextape-roadmap.md`; the same over `120d512..245deff` |
+| 44, 16, 15; 75 | the programs of `MUTABLE_TM_ONLY_DEMOS`, `MUTABLE_LAMBDA_REFUSALS`, `MUTABLE_DEMOS`; their sum | `sed -n '/^const NAME/,/^];/p' crates/redextape-core/tests/three_way_oracle.rs \| grep -c '^    "'` for each NAME |
+| 62; 60, 15; 7 | the 75 that λ answered with a value other than the reference's at `0e695de` and at `166f95b`; the 75 it refuses and answers here; the `MUTABLE_DEMOS` it answered wrongly at both | `target/debug/redextape --no-config run --backend reference` and `--backend lambda` on each program, the CLIs built at `edd8c48`, `166f95b` and `0e695de` |
+| 0, 5; 0, 3; 4, 8; 3; 8; 6, 6; 2, 6; 1; 5; 5; 7, 7; 3; 1, 1, 8; 0; 1; 8; 1 | in the order this entry first quotes them: the first program on λ at `0e695de` and on the reference and `--backend tm`; `fn f(n) { let mut n = n; n } f(3)` likewise; the `head` program likewise; the second and the third on λ here; the `head` function program and the `q` program of rule 1, each on the reference, on λ at `0e695de` and here; rule 2's `fn h` program on λ at `0e695de` and on the reference; then the reference's answer, which λ at `0e695de` gave too where the entry says so, for `MUTABLE_LAMBDA_REFUSALS` 6, `MUTABLE_TM_ONLY_DEMOS` 14, choice 1's program and its two renamed ones, choice 2's closure, choice 4's three dead stores and its `fn g` program, choice 5's program and the two programs of WHAT THIS DID NOT CLOSE | the same runs, with `--backend tm` for the first three |
+| 6 | rule 5's literal program on the reference, `--backend tm` and λ | the CLI built at `edd8c48` |
+| 56, 55; 39; 13; 8, 5 | the programs of #282's six capture lists, and those with a reference value; those λ answers with it at `166f95b` and here; those `166f95b` lowers and this branch refuses; of those, the ones that run to the step limit and to a form `run` cannot decode at `166f95b` | `run --backend reference` and `--backend lambda` on each program, the CLIs built at `edd8c48` and `166f95b`; the lists read as below |
+| 176; 2; 18 | the programs of the other `const` lists of `three_way_oracle.rs` (`FIRST_ORDER_DEMOS` to `CAPTURE_LITERAL_DEMOS` as WHAT A PERSON SEES names them: 46, 9, 9, 2, 4, 2, 17, 7, 6, 34, 25, 1, 11 and 3) whose `emit` output and exit 0 are equal at `166f95b` and here; the `LAMBDA_LIMITATION_DEMOS` refused with the same text at both; the programs whose output differs | `target/debug/redextape --no-config emit --lang lambda` on each program file from both CLIs, output and exit code compared; each list read once, as the sync tests' `extract_str_array` reads it, to the `]` that closes it, its escapes resolved |
+| 3,000; 180; 71, 58, 48, 3 | the whole-branch review's generated programs (its `gen2` list); those λ answered right at `0e695de` and refuses here; refused by rule 2, rule 1, rule 4, as `StatefulClosure` | the review's run of the reference and the `0e695de` CLI on that list, and `--backend lambda` on it from the CLIs built at `71b48b4` and `edd8c48`, equal on every row |
+| 172; 38 | the tests the sabotage command ran unsabotaged at `f2bc32f`; the `three_way_oracle` binary's | each run's `Summary` line |
+| 3; 7; 4; 15; 4; 2; 1; 1; 2; 5; 2; 1; 14; 2; 8; 2; 2; 1; 0; 0 | the tests failed under each sabotage of the first table, in its order | each run's `Summary` line |
+| 176; 20 | the tests the sabotage command ran unsabotaged at `08e2d73`; the sabotages of the second table | its `Summary` line; the table |
+| 1; 1, 1, 1, 1, 1; 1; 1; 2, 2; 1, 1; 1; 3; 3, 3; 1; 2; 2, 2 | the tests failed under each sabotage of the second table, in its order | each run's `Summary` line |
+| 176; 19, 13, 18; 3 | the tests the sabotage command ran unsabotaged at `71b48b4`; the descents of `first_free_mention`, the spine and the off-spine walk; the checks | its `Summary` line; one sabotage file per descent or check, written from `lambda/lower.rs` |
+| 1 to 7; 11; 1 or 2; 14; 1 or 2; 9, 4, 2 | the tests failed under the third table's sabotages, and the counts of its rows, in its order | each run's `Summary` line |
+| 193; 2; 1 | the tests the sabotage command ran unsabotaged at `edd8c48`; the tests failed under each sabotage of the fourth table | each run's `Summary` line |
+| 2,444, 37; 1,626; 1,652; 165, 53, 63 | check-all's workspace tests passed and skipped; core with `serde`, with `ts`; its three LLVM runs | its log's `Summary` lines |
+| 29; 275; 2,296, 2 | the `wasm-pack test` cases; the browser tier's files; its passes and expected failures | the logs' `test result`, `Test Files` and `Tests` lines |
+| 2,045, 37; 112; 84; 130 | the six crates' tests passed and skipped; the native lib tests with `native_oracle` and `aot_oracle`; with `ll`; with `llvm`, `llvm_oracle` and `size_baseline` | their `Summary` lines |
+| 2,045, 37; 112, 84, 130; 196 | the same runs at `120d512`; the programs on which its CLI's `emit --lang lambda` output and exit equal the `edd8c48` CLI's | their `Summary` lines; both CLIs on each program file of the `emit` row |
+| 37 | the tests `check-slow.sh` passed | the sum of its log's `test result: ok` lines, 107 of them |
+| 96.04% | the lines llvm-cov covered | its log's `TOTAL` line |
+| 2,313, 104; 567 | the node tier's tests and files; the files Biome checked | its log's `Tests` and `Test Files` lines; Biome's `Checked` line |
+| v26.15.0; 1.100.1; 23.1.7 | Node; rustc; LLVM | `node --version`; `rustc --version`; `llvm-config --version` |

@@ -15,18 +15,18 @@ const LOOP: &str = "$loop";
 const GROUP: &str = "$group";
 
 /// Bounds EVERY recursive tree-walk in this module — the lowering itself
-/// (`lower_expr`/`lower_group`/`lower_lambda`/`lower_region`/`lower_region_body`/`build_while`) and the
-/// two standalone analyses it runs first, `assigns_captured` (per `Lambda`) and `collect_region_vars`
-/// (per region) — so lowering is TOTAL: `LowerError::TooDeep`, never a native stack overflow, on any
-/// Core however deep. Deep-but-valid input reaches here routinely: a long list literal desugars to a
-/// `cons`-`Apply` spine and a long statement sequence to a `Seq` spine, and neither is bounded by
-/// `MAX_PARSE_DEPTH` (300), which counts only `parse_binary`/block nesting.
+/// (`lower_expr`/`lower_group`/`lower_lambda`/`lower_region`/`lower_region_body`/`build_while`), and the
+/// renaming and analyses run ahead of what they read (`check_closures`, `first_free_mention`,
+/// `param_assigned_off_spine`, `assigns_captured`, `collect_region_vars`) — so lowering is TOTAL:
+/// `LowerError::TooDeep`, never a native stack overflow, on any Core however deep. Deep-but-valid input is
+/// routine: a long list literal desugars to a `cons`-`Apply` spine and a long statement sequence to a `Seq`
+/// spine, neither bounded by `MAX_PARSE_DEPTH` (300), which counts only `parse_binary`/block nesting.
 ///
 /// Rather than thread a live counter through all of those, this module measures the input's nesting
 /// depth ONCE, ITERATIVELY (`too_deep_node`, an explicit worklist — no native recursion, mirroring
 /// the `Drop` impl in `core.rs` and `defunc`'s guard of the same shape), before any recursive pass runs:
 /// each of those walks descends only into sub-trees of `core`, so bounding `core`'s own height bounds
-/// them all. THE TWO ANALYSES ARE WHY. `assigns_captured` walks a lambda's whole body before that body
+/// them all. THE ANALYSES ARE WHY. `check_closures` walks a lambda's whole body before that body
 /// is lowered, so a counter carried by `lower_expr` alone would still abort on a shallow `fn` wrapping
 /// a deep list.
 ///
@@ -162,6 +162,11 @@ fn wrap_into_slot(origins: &mut Origins, from: usize, i: usize, k: usize) {
 /// by name (`STORE`) via `resolve`, so its de Bruijn index tracks the current binder depth for free.
 struct StoreCtx {
     vars: Vec<String>,
+    /// Set while the rest of a region after a `fn` statement lowers as a plain expression.
+    /// `loses_the_store` has judged that whole continuation, its blocks included, and let it
+    /// through only where no read sees a stale slot, so `refuse_outer_mutables_in_a_nested_region`
+    /// stays out of it: there it could only refuse an assignment nothing reads later.
+    in_fn_continuation: bool,
 }
 
 impl StoreCtx {
@@ -170,6 +175,10 @@ impl StoreCtx {
     }
     fn k(&self) -> usize {
         self.vars.len()
+    }
+    /// The context a `fn` statement's continuation lowers under: the same slots, judged already.
+    fn continuation(&self) -> StoreCtx {
+        StoreCtx { vars: self.vars.clone(), in_fn_continuation: true }
     }
 }
 
@@ -254,15 +263,19 @@ pub fn lower(core: &Core) -> Result<LambdaTerm, LowerError> {
 /// Returns `LowerError::TooDeep` if `core`'s nesting exceeds `MAX_LAMBDA_LOWER_DEPTH` (checked once,
 /// before any recursive pass runs — see the guard's own doc), `LowerError::StatefulClosure` if a
 /// closure assigns a variable captured from an outer scope (§5.3 — a v1 limitation), or
-/// `LowerError::Unsupported` for a `Core` construct the lambda backend does not yet lower (the
+/// `LowerError::Unsupported` for a `Core` construct the lambda backend does not yet lower, a mutable
+/// variable that a closure, nested block or local function would need its store for included (the
 /// `what` field names which). Lowering is total otherwise: every other `Core` within the depth bound
 /// produces a term.
 pub fn lower_mapped(core: &Core) -> Result<(LambdaTerm, Vec<(NodeId, Path)>), LowerError> {
-    // The depth guard, before ANY recursive pass — including `assigns_captured`/`collect_region_vars`,
-    // which run ahead of the sub-tree they analyse. See `MAX_LAMBDA_LOWER_DEPTH`.
+    // The depth guard, before ANY recursive pass — including the renaming and the analyses, which run
+    // ahead of the sub-tree they analyse. See `MAX_LAMBDA_LOWER_DEPTH`.
     if let Some(node) = too_deep_node(core) {
         return Err(LowerError::TooDeep { node });
     }
+    let renamed = rename_shadowing_let_muts(core);
+    let core = renamed.as_ref().unwrap_or(core);
+    check_closures(core, &[])?;
     let mut scope: Vec<String> = Vec::new();
     let mut origins = Origins::default();
     let term = lower_expr(core, &mut scope, None, &mut origins)?;
@@ -344,7 +357,8 @@ fn lower_expr(
             {
                 return Ok(project(cur_store(scope)?, i, ctx.k()));
             }
-            resolve(name, scope).ok_or_else(|| LowerError::Unsupported { node: *id, what: format!("unbound `{name}`") })
+            let what = format!("unbound `{}`", source_name(name));
+            resolve(name, scope).ok_or(LowerError::Unsupported { node: *id, what })
         }
         Core::BinOp(_, op, a, b) => {
             // `(binop la) lb`: `la` reaches its final place before `lb` is lowered, so `lb`'s entries
@@ -371,9 +385,9 @@ fn lower_expr(
             origins.wrap(me, Dir::AppR);
             Ok(app_owned(app(lc, lt), le, core.id())) // Scott bool selects the branch
         }
-        // Closures always take the functional path: the stateful-closure guard guarantees a closure
-        // in a region captures only immutable values, so no store context crosses the boundary.
-        Core::Lambda(id, params, body) => lower_lambda(*id, params, body, scope, origins),
+        // Closures always take the functional path: `check_closures` has refused every closure that
+        // assigns, or reads a mutable variable of, its body, so no store context crosses the boundary.
+        Core::Lambda(_, params, body) => lower_lambda(params, body, scope, origins),
         Core::Apply(_, f, args) => {
             let mf = origins.mark();
             let mut term = lower_expr(f, scope, ctx, origins)?;
@@ -428,6 +442,11 @@ fn lower_expr(
         Core::Unit(_) => Ok(encode::church(0)),
         // Mutation / statement carriers open (or continue) a store-passing region.
         Core::Let { mutable: true, .. } | Core::Assign(..) | Core::While(..) | Core::Seq(..) => {
+            if let Some(ctx) = ctx
+                && !ctx.in_fn_continuation
+            {
+                refuse_outer_mutables_in_a_nested_region(core, ctx)?;
+            }
             lower_region(core, scope, origins)
         }
         Core::LetRecGroup(id, bindings, body) => lower_group(*id, bindings, body, scope, ctx, origins),
@@ -473,7 +492,7 @@ fn lower_group(
     {
         return Err(LowerError::Unsupported {
             node: id,
-            what: format!("group member `{name}` shadowing a mutable variable (v1 limitation)"),
+            what: format!("group member `{}` shadowing a mutable variable (v1 limitation)", source_name(name)),
         });
     }
 
@@ -556,15 +575,14 @@ fn projection(tuple: LambdaTerm, j: usize) -> LambdaTerm {
 }
 
 fn lower_lambda(
-    id: NodeId,
     params: &[String],
     body: &Core,
     scope: &mut Vec<String>,
     origins: &mut Origins,
 ) -> Result<LambdaTerm, LowerError> {
-    // Stateful-closure check: an assignment to a name not in `params` (captured) is rejected.
-    if assigns_captured(body, params) {
-        return Err(LowerError::StatefulClosure { node: id });
+    if let Some((node, name)) = param_assigned_off_spine(body) {
+        let what = format!("the parameter `{}` assigned inside a nested block (v1 limitation)", source_name(name));
+        return Err(LowerError::Unsupported { node, what });
     }
     for p in params {
         scope.push(p.clone());
@@ -622,14 +640,14 @@ fn lower_region(node: &Core, scope: &mut Vec<String>, origins: &mut Origins) -> 
             // A mutated variable bound outside the region (e.g. a parameter): seed with its value.
             let v = resolve(name, scope).ok_or_else(|| LowerError::Unsupported {
                 node: node.id(),
-                what: format!("unbound mutable `{name}`"),
+                what: format!("unbound mutable `{}`", source_name(name)),
             })?;
             slots.push(v);
         }
     }
     let initial_store = store_of(&slots);
 
-    let ctx = StoreCtx { vars };
+    let ctx = StoreCtx { vars, in_fn_continuation: false };
     scope.push(STORE.to_string());
     let mb = origins.mark();
     let body = lower_region_body(node, scope, &ctx, Pos::Value, origins);
@@ -674,7 +692,7 @@ fn lower_region_body(
             // `collect_region_vars` always records a region `let mut` name, so this is total.
             let i = ctx.index_of(name).ok_or_else(|| LowerError::Unsupported {
                 node: *id,
-                what: format!("`let mut {name}` outside its region"),
+                what: format!("`let mut {}` outside its region", source_name(name)),
             })?;
             let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
             wrap_into_slot(origins, mv, i, ctx.k());
@@ -727,9 +745,10 @@ fn lower_region_body(
         // `m = e` produces a new store with slot `m` replaced.
         Core::Assign(id, name, value) => {
             origins.at_root(*id);
-            let i = ctx
-                .index_of(name)
-                .ok_or_else(|| LowerError::Unsupported { node: *id, what: format!("assign to non-region `{name}`") })?;
+            let i = ctx.index_of(name).ok_or_else(|| LowerError::Unsupported {
+                node: *id,
+                what: format!("assign to non-region `{}`", source_name(name)),
+            })?;
             let mv = origins.mark();
             let lv = lower_expr(value, scope, Some(ctx), origins)?;
             let new_store = update(&cur_store(scope)?, i, lv, ctx.k());
@@ -773,22 +792,20 @@ fn lower_region_body(
                 Pos::Value => Ok(encode::church(0)),
             }
         }
-        // A `fn` statement's continuation would reach the `_` arm below and lower as a plain
-        // expression, outside this region's store threading; `loses_the_store` says when that
-        // answers a wrong value. In value position the continuation's own lowering runs first: it
-        // usually fails on its own (a name it cannot resolve), and then that reason and node stand.
+        // A `fn` statement's continuation lowers as a plain expression, outside this region's store
+        // threading; `loses_the_store` says when that answers a wrong value. The refusal stands at
+        // the `fn` statement with the continuation unlowered: a closure in it that reads the mutable
+        // was refused already, by `check_closures`, and anything else a continuation lowered outside
+        // its region fails on is a slot it lost ("unbound mutable"), not what the program does.
         Core::LetRec { id, body, .. } | Core::LetRecGroup(id, _, body) if loses_the_store(body, ctx, pos) => {
-            if matches!(pos, Pos::Value) {
-                let m = origins.mark();
-                let own = lower_expr(node, scope, Some(ctx), origins);
-                origins.forget(m);
-                own?;
-            }
             Err(LowerError::Unsupported {
                 node: *id,
                 what: "a `fn` statement followed by a use of a mutable variable from before it (v1 limitation)"
                     .to_string(),
             })
+        }
+        Core::LetRec { .. } | Core::LetRecGroup(..) if matches!(pos, Pos::Value) => {
+            lower_expr(node, scope, Some(&ctx.continuation()), origins) // records `node` itself
         }
         // Any other node is a value expression (the region's tail, or a discarded effect-free
         // statement): lower it against the current store's projections.
@@ -796,7 +813,13 @@ fn lower_region_body(
             Pos::Value => lower_expr(node, scope, Some(ctx), origins), // records `node` itself
             // Effect-free statement: the store is unchanged and the node contributes no subterm, so
             // there is nothing to record for it.
-            Pos::Store => cur_store(scope),
+            Pos::Store if !assigns_captured(node, &[]) => cur_store(scope),
+            // Dropping it would lose its assignment; lowered as a value, the nested-region check refuses it.
+            Pos::Store => {
+                lower_expr(node, scope, Some(ctx), origins)?;
+                let what = "internal: a discarded statement that assigns lowered".to_string();
+                Err(LowerError::Unsupported { node: node.id(), what })
+            }
         },
     }
 }
@@ -1060,6 +1083,417 @@ fn assigns_captured(body: &Core, params: &[String]) -> bool {
     walk(body, &mut local, params)
 }
 
+/// Whether a `let mut` in `c` shadows a binding in `scope` or in `c`, or a prelude function, scoped
+/// as `rename_shadowing_let_muts` scopes names: its rename rebuilds the whole tree, which a program
+/// with nothing to rename then does not pay for.
+fn a_let_mut_shadows<'a>(c: &'a Core, scope: &mut Vec<&'a str>) -> bool {
+    match c {
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Var(..) => false,
+        Core::Let { name, mutable, value, body, .. } => {
+            if a_let_mut_shadows(value, scope) || (*mutable && (scope.contains(&name.as_str()) || a_prelude_name(name)))
+            {
+                return true;
+            }
+            scope.push(name);
+            let r = a_let_mut_shadows(body, scope);
+            scope.pop();
+            r
+        }
+        Core::Lambda(_, params, body) => {
+            let n = scope.len();
+            scope.extend(params.iter().map(String::as_str));
+            let r = a_let_mut_shadows(body, scope);
+            scope.truncate(n);
+            r
+        }
+        Core::LetRec { name, value, body, .. } => {
+            scope.push(name);
+            let r = a_let_mut_shadows(value, scope) || a_let_mut_shadows(body, scope);
+            scope.pop();
+            r
+        }
+        Core::LetRecGroup(_, bindings, body) => {
+            let n = scope.len();
+            scope.extend(bindings.iter().map(|(name, _)| name.as_str()));
+            let r = bindings.iter().any(|(_, v)| a_let_mut_shadows(v, scope)) || a_let_mut_shadows(body, scope);
+            scope.truncate(n);
+            r
+        }
+        Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+            a_let_mut_shadows(a, scope) || a_let_mut_shadows(b, scope)
+        }
+        Core::If(_, a, b, c) => {
+            a_let_mut_shadows(a, scope) || a_let_mut_shadows(b, scope) || a_let_mut_shadows(c, scope)
+        }
+        Core::Apply(_, f, args) => a_let_mut_shadows(f, scope) || args.iter().any(|a| a_let_mut_shadows(a, scope)),
+        Core::Assign(_, _, v) => a_let_mut_shadows(v, scope),
+    }
+}
+
+/// A `let mut x` that shadows any binding of `x` in scope, a prelude function's included, renamed
+/// `x$<its id>` with every mention that resolves to it: store slots are keyed by name, so the two
+/// would share one, and a region would read the shadowed binding from the slot. `None` when nothing
+/// shadows, so every other program lowers from its own `Core`, unchanged.
+fn rename_shadowing_let_muts(core: &Core) -> Option<Core> {
+    fn lookup(scope: &[(&str, String)], name: &str) -> String {
+        scope.iter().rev().find(|(src, _)| *src == name).map_or_else(|| name.to_string(), |(_, to)| to.clone())
+    }
+    fn walk<'a>(c: &'a Core, scope: &mut Vec<(&'a str, String)>) -> Core {
+        match c {
+            Core::Nat(id, n) => Core::Nat(*id, *n),
+            Core::Bool(id, b) => Core::Bool(*id, *b),
+            Core::Unit(id) => Core::Unit(*id),
+            Core::Var(id, name) => Core::Var(*id, lookup(scope, name)),
+            Core::BinOp(id, op, a, b) => {
+                let a = walk(a, scope);
+                Core::BinOp(*id, *op, Box::new(a), Box::new(walk(b, scope)))
+            }
+            Core::If(id, c, t, e) => {
+                let c = walk(c, scope);
+                let t = walk(t, scope);
+                Core::If(*id, Box::new(c), Box::new(t), Box::new(walk(e, scope)))
+            }
+            Core::Lambda(id, params, body) => {
+                let n = scope.len();
+                scope.extend(params.iter().map(|p| (p.as_str(), p.clone())));
+                let body = walk(body, scope);
+                scope.truncate(n);
+                Core::Lambda(*id, params.clone(), Box::new(body))
+            }
+            Core::Apply(id, f, args) => {
+                let f = walk(f, scope);
+                Core::Apply(*id, Box::new(f), args.iter().map(|a| walk(a, scope)).collect())
+            }
+            Core::Let { id, name, mutable, value, body } => {
+                let value = walk(value, scope);
+                let to = if *mutable && (scope.iter().any(|(src, _)| src == name) || a_prelude_name(name)) {
+                    format!("{name}${id}")
+                } else {
+                    name.clone()
+                };
+                scope.push((name, to.clone()));
+                let body = walk(body, scope);
+                scope.pop();
+                Core::Let { id: *id, name: to, mutable: *mutable, value: Box::new(value), body: Box::new(body) }
+            }
+            Core::LetRec { id, name, value, body } => {
+                scope.push((name, name.clone()));
+                let value = walk(value, scope);
+                let body = walk(body, scope);
+                scope.pop();
+                Core::LetRec { id: *id, name: name.clone(), value: Box::new(value), body: Box::new(body) }
+            }
+            Core::LetRecGroup(id, bindings, body) => {
+                let n = scope.len();
+                scope.extend(bindings.iter().map(|(name, _)| (name.as_str(), name.clone())));
+                let bindings = bindings.iter().map(|(name, v)| (name.clone(), walk(v, scope))).collect();
+                let body = walk(body, scope);
+                scope.truncate(n);
+                Core::LetRecGroup(*id, bindings, Box::new(body))
+            }
+            Core::Seq(id, a, b) => {
+                let a = walk(a, scope);
+                Core::Seq(*id, Box::new(a), Box::new(walk(b, scope)))
+            }
+            Core::Assign(id, name, value) => Core::Assign(*id, lookup(scope, name), Box::new(walk(value, scope))),
+            Core::While(id, cond, body) => {
+                let cond = walk(cond, scope);
+                Core::While(*id, Box::new(cond), Box::new(walk(body, scope)))
+            }
+        }
+    }
+    a_let_mut_shadows(core, &mut Vec::new()).then(|| walk(core, &mut Vec::new()))
+}
+
+/// A name `resolve` falls back to the prelude for: bound around every program, so a `let mut` of it
+/// shadows a binding.
+fn a_prelude_name(name: &str) -> bool {
+    resolve(name, &[]).is_some()
+}
+
+/// The name a message prints: `rename_shadowing_let_muts`'s `n$12` is the source's `n`. A name with
+/// nothing before its `$`, as desugar mints, is its own source name.
+fn source_name(name: &str) -> &str {
+    match name.rsplit_once('$') {
+        Some((src, id)) if !src.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => src,
+        _ => name,
+    }
+}
+
+/// A region nested in an expression of another opens a store of its own, so the enclosing region's
+/// slots are out of its reach. A `fn` statement's continuation is the exception
+/// (`StoreCtx::in_fn_continuation`): `loses_the_store` judges it instead.
+fn refuse_outer_mutables_in_a_nested_region(core: &Core, ctx: &StoreCtx) -> Result<(), LowerError> {
+    let Some((node, name)) = first_free_mention(core, &mut Vec::new(), &|name| ctx.index_of(name).is_some()) else {
+        return Ok(());
+    };
+    let name = source_name(name);
+    let what = format!("the mutable variable `{name}` used inside a nested block (v1 limitation)");
+    Err(LowerError::Unsupported { node, what })
+}
+
+/// What a closure's free name resolves to in the body around it: one of the body's parameters, or
+/// the `let`, `fn` or group member (by its index) bound at a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binder {
+    Param(usize),
+    At(NodeId, usize),
+}
+
+/// The bindings in scope at a point of a body, innermost last, each with whether it is a `let mut`.
+type Scope<'a> = Vec<(&'a str, Binder, bool)>;
+
+/// What a body's assignments resolve to: bindings in it or its parameters, and the names of those
+/// that resolve to none.
+#[derive(Default)]
+struct Assigned<'a> {
+    to: Vec<Binder>,
+    free: Vec<&'a str>,
+}
+
+impl<'a> Assigned<'a> {
+    /// A closure's own assignments are left out: one to a binding outside it is refused whole.
+    fn collect(&mut self, c: &'a Core, scope: &mut Scope<'a>) {
+        match c {
+            Core::Assign(_, name, v) => {
+                match scope.iter().rev().find(|(n, ..)| n == name) {
+                    Some(&(_, b, _)) => self.to.push(b),
+                    None => self.free.push(name),
+                }
+                self.collect(v, scope);
+            }
+            Core::Let { id, name, mutable, value, body } => {
+                self.collect(value, scope);
+                scope.push((name, Binder::At(*id, 0), *mutable));
+                self.collect(body, scope);
+                scope.pop();
+            }
+            Core::LetRec { id, name, value, body } => {
+                scope.push((name, Binder::At(*id, 0), false));
+                self.collect(value, scope);
+                self.collect(body, scope);
+                scope.pop();
+            }
+            Core::LetRecGroup(id, bindings, body) => {
+                let n = scope.len();
+                scope.extend(group_binders(*id, bindings));
+                for (_, v) in bindings {
+                    self.collect(v, scope);
+                }
+                self.collect(body, scope);
+                scope.truncate(n);
+            }
+            Core::Lambda(..) => {}
+            _ => c.for_each_child(&mut |k| self.collect(k, scope)),
+        }
+    }
+
+    /// Whether a read of `name` where `scope` holds reads a mutable binding of the body.
+    fn mutable(&self, scope: &Scope<'_>, name: &str) -> bool {
+        match scope.iter().rev().find(|(n, ..)| *n == name) {
+            Some(&(_, b, let_mut)) => let_mut || self.to.contains(&b),
+            None => self.free.contains(&name),
+        }
+    }
+}
+
+/// A group's members as `Scope` entries, in the group's order.
+fn group_binders(id: NodeId, bindings: &[(String, Core)]) -> impl Iterator<Item = (&str, Binder, bool)> {
+    bindings.iter().enumerate().map(move |(i, (name, _))| (name.as_str(), Binder::At(id, i), false))
+}
+
+/// A closure or local function lowers with no store (the `Lambda` arm), so one that assigns a
+/// variable declared outside it, or reads a mutable binding of the body it stands in, is refused
+/// here, in every body and before any lowering: a discarded statement that assigns nothing is never
+/// lowered, so a closure in one would otherwise go unseen. A read counts by the binding its name
+/// resolves to where the closure stands, not by its name: a `let mut q` in an earlier block does not
+/// make a later closure's read of an immutable `q` a read of it.
+fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
+    fn closure(
+        id: NodeId,
+        params: &[String],
+        body: &Core,
+        scope: &Scope<'_>,
+        m: &Assigned<'_>,
+    ) -> Result<(), LowerError> {
+        if assigns_captured(body, params) {
+            return Err(LowerError::StatefulClosure { node: id });
+        }
+        let mut bound: Vec<&str> = params.iter().map(String::as_str).collect();
+        if let Some((node, name)) = first_free_mention(body, &mut bound, &|name| m.mutable(scope, name)) {
+            let name = source_name(name);
+            let what = format!("a closure or local function using the mutable variable `{name}` (v1 limitation)");
+            return Err(LowerError::Unsupported { node, what });
+        }
+        check_closures(body, params)
+    }
+    fn walk<'a>(c: &'a Core, scope: &mut Scope<'a>, m: &Assigned<'_>) -> Result<(), LowerError> {
+        match c {
+            Core::Lambda(id, params, body) => closure(*id, params, body, scope, m),
+            Core::Let { id, name, mutable, value, body } => {
+                walk(value, scope, m)?;
+                scope.push((name, Binder::At(*id, 0), *mutable));
+                let r = walk(body, scope, m);
+                scope.pop();
+                r
+            }
+            Core::LetRec { id, name, value, body } => {
+                scope.push((name, Binder::At(*id, 0), false));
+                let r = walk(value, scope, m).and_then(|()| walk(body, scope, m));
+                scope.pop();
+                r
+            }
+            Core::LetRecGroup(id, bindings, body) => {
+                let n = scope.len();
+                scope.extend(group_binders(*id, bindings));
+                let r = bindings.iter().try_for_each(|(_, v)| walk(v, scope, m)).and_then(|()| walk(body, scope, m));
+                scope.truncate(n);
+                r
+            }
+            Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+                walk(a, scope, m)?;
+                walk(b, scope, m)
+            }
+            Core::If(_, a, b, c) => {
+                walk(a, scope, m)?;
+                walk(b, scope, m)?;
+                walk(c, scope, m)
+            }
+            Core::Apply(_, f, args) => {
+                walk(f, scope, m)?;
+                args.iter().try_for_each(|a| walk(a, scope, m))
+            }
+            Core::Assign(_, _, v) => walk(v, scope, m),
+            Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => Ok(()),
+        }
+    }
+    let mut scope: Scope<'_> = params.iter().enumerate().map(|(i, p)| (p.as_str(), Binder::Param(i), false)).collect();
+    let mut m = Assigned::default();
+    m.collect(body, &mut scope);
+    walk(body, &mut scope, &m)
+}
+
+/// The first mention in `c`, in source order, of a name `target` picks that neither `bound` nor a
+/// binder inside `c` captures: a `Var`, or an `Assign` by its target.
+fn first_free_mention<'a>(
+    c: &'a Core,
+    bound: &mut Vec<&'a str>,
+    target: &dyn Fn(&str) -> bool,
+) -> Option<(NodeId, &'a str)> {
+    fn free(name: &str, bound: &[&str], target: &dyn Fn(&str) -> bool) -> bool {
+        !bound.contains(&name) && target(name)
+    }
+    match c {
+        Core::Var(id, name) => free(name, bound, target).then_some((*id, name.as_str())),
+        Core::Assign(id, name, v) => {
+            if free(name, bound, target) {
+                return Some((*id, name.as_str()));
+            }
+            first_free_mention(v, bound, target)
+        }
+        Core::Let { name, value, body, .. } => first_free_mention(value, bound, target).or_else(|| {
+            bound.push(name);
+            let r = first_free_mention(body, bound, target);
+            bound.pop();
+            r
+        }),
+        Core::LetRec { name, value, body, .. } => {
+            bound.push(name);
+            let r = first_free_mention(value, bound, target).or_else(|| first_free_mention(body, bound, target));
+            bound.pop();
+            r
+        }
+        Core::LetRecGroup(_, bindings, body) => {
+            let n = bound.len();
+            bound.extend(bindings.iter().map(|(name, _)| name.as_str()));
+            let r = bindings
+                .iter()
+                .find_map(|(_, v)| first_free_mention(v, bound, target))
+                .or_else(|| first_free_mention(body, bound, target));
+            bound.truncate(n);
+            r
+        }
+        Core::Lambda(_, params, body) => {
+            let n = bound.len();
+            bound.extend(params.iter().map(String::as_str));
+            let r = first_free_mention(body, bound, target);
+            bound.truncate(n);
+            r
+        }
+        Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
+            first_free_mention(a, bound, target).or_else(|| first_free_mention(b, bound, target))
+        }
+        Core::If(_, a, b, c) => first_free_mention(a, bound, target)
+            .or_else(|| first_free_mention(b, bound, target))
+            .or_else(|| first_free_mention(c, bound, target)),
+        Core::Apply(_, f, args) => first_free_mention(f, bound, target)
+            .or_else(|| args.iter().find_map(|a| first_free_mention(a, bound, target))),
+        Core::Nat(..) | Core::Bool(..) | Core::Unit(..) => None,
+    }
+}
+
+/// A block in a value position off a function body's spine lowers as a region of its own, whose
+/// store keeps a parameter's change from the rest of the body: the first assignment there to a name
+/// no `let mut` in that block declares. The spine runs through tail positions and `if` branches and
+/// stops where λ opens one of the body's own regions, which thread the parameter through their store.
+fn param_assigned_off_spine(body: &Core) -> Option<(NodeId, &str)> {
+    fn off<'a>(c: &'a Core, declared: &mut Vec<&'a str>) -> Option<(NodeId, &'a str)> {
+        match c {
+            Core::Assign(id, name, v) => {
+                if declared.contains(&name.as_str()) {
+                    off(v, declared)
+                } else {
+                    Some((*id, name.as_str()))
+                }
+            }
+            Core::Let { name, mutable, value, body, .. } => off(value, declared).or_else(|| {
+                let n = declared.len();
+                if *mutable {
+                    declared.push(name);
+                }
+                let r = off(body, declared);
+                declared.truncate(n);
+                r
+            }),
+            Core::LetRec { value: a, body: b, .. }
+            | Core::BinOp(_, _, a, b)
+            | Core::Seq(_, a, b)
+            | Core::While(_, a, b) => off(a, declared).or_else(|| off(b, declared)),
+            Core::LetRecGroup(_, bindings, body) => {
+                bindings.iter().find_map(|(_, v)| off(v, declared)).or_else(|| off(body, declared))
+            }
+            Core::If(_, a, b, c) => off(a, declared).or_else(|| off(b, declared)).or_else(|| off(c, declared)),
+            Core::Apply(_, f, args) => off(f, declared).or_else(|| args.iter().find_map(|a| off(a, declared))),
+            Core::Lambda(..) | Core::Nat(..) | Core::Bool(..) | Core::Var(..) | Core::Unit(..) => None,
+        }
+    }
+    fn spine(c: &Core) -> Option<(NodeId, &str)> {
+        match c {
+            Core::Let { mutable: false, value, body, .. } | Core::LetRec { value, body, .. } => {
+                off(value, &mut Vec::new()).or_else(|| spine(body))
+            }
+            Core::LetRecGroup(_, bindings, body) => {
+                bindings.iter().find_map(|(_, v)| off(v, &mut Vec::new())).or_else(|| spine(body))
+            }
+            Core::If(_, c, t, e) => off(c, &mut Vec::new()).or_else(|| spine(t)).or_else(|| spine(e)),
+            Core::BinOp(_, _, a, b) => off(a, &mut Vec::new()).or_else(|| off(b, &mut Vec::new())),
+            Core::Apply(_, f, args) => {
+                off(f, &mut Vec::new()).or_else(|| args.iter().find_map(|a| off(a, &mut Vec::new())))
+            }
+            Core::Let { mutable: true, .. }
+            | Core::Assign(..)
+            | Core::While(..)
+            | Core::Seq(..)
+            | Core::Lambda(..)
+            | Core::Nat(..)
+            | Core::Bool(..)
+            | Core::Var(..)
+            | Core::Unit(..) => None,
+        }
+    }
+    spine(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1254,12 +1688,13 @@ mod tests {
     }
 
     /// A `fn` statement's continuation lowers as a plain expression, outside the region's store
-    /// threading: an assignment after it would be dropped (in a loop body or a bare block, a
-    /// closure's included), a block or a closure after it would read a parameter's value on entry,
-    /// or a read after a block would miss the block's assignment. Every shape is refused at the
-    /// `fn` statement itself: in a `for` body, in a hand-written `while` body, as a mutually
-    /// recursive group, in a bare block, and after a mutated parameter (assigned, read, or read
-    /// into a `let mut` after it).
+    /// threading: an assignment after it would be dropped (in a loop body or a bare block), a
+    /// block after it would read a parameter's value on entry, or a read after a block would miss
+    /// the block's assignment. Every shape is refused at the `fn` statement itself: in a `for`
+    /// body, in a hand-written `while` body, as a mutually recursive group, in a bare block, and
+    /// after a mutated parameter (assigned, read, or read into a `let mut` after it). A closure
+    /// after it that reads or assigns such a mutable is refused first, at the closure, because
+    /// `check_closures` runs before any lowering.
     #[test]
     fn a_fn_statement_followed_by_a_use_of_an_earlier_mutable_is_refused() {
         let group = "fn a(n) { if n == 0 { 0 } else { b(n - 1) } } fn b(n) { if n == 0 { 1 } else { a(n - 1) } }";
@@ -1272,8 +1707,6 @@ mod tests {
             "fn f(n) { n = n + 1; fn g(x) { x } g(0); n } f(1)".to_string(),
             "fn f(n) { n = n + 1; fn g(x) { x } let mut t = n; t = t + 1; t } f(1)".to_string(),
             "fn f(n) { n = 1; fn g(x) { x } let a = { n = 5; 0 }; a + n } f(1)".to_string(),
-            "fn f(n) { n = n + 1; fn g(x) { x } let k = |y| y + n; let mut t = 0; t = k(0); t } f(1)".to_string(),
-            "let mut s = 0; { fn g(y) { y } let k = |y| { s = y; 0 }; k(5); }; s".to_string(),
         ];
         let mut wrong = Vec::new();
         for src in &shapes {
@@ -1291,6 +1724,21 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+
+        let read = "fn f(n) { n = n + 1; fn g(x) { x } let k = |y| y + n; let mut t = 0; t = k(0); t } f(1)";
+        let core = core_of(read);
+        assert_eq!(
+            refusal(read),
+            Ok((
+                vars_named(&core, "n")[1],
+                "a closure or local function using the mutable variable `n` (v1 limitation)".to_string()
+            )),
+            "the read inside the closure"
+        );
+        let write = "let mut s = 0; { fn g(y) { y } let k = |y| { s = y; 0 }; k(5); }; s";
+        let core = core_of(write);
+        let closure = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if ps == &["y"]));
+        assert_eq!(lower(&core), Err(LowerError::StatefulClosure { node: closure[1] }));
     }
 
     /// A `fn` statement whose block uses no mutable variable from before it, in a loop body or
@@ -1372,24 +1820,36 @@ mod tests {
     }
 
     /// A continuation that opens no block outside its closures lowers as the region would lower
-    /// it, so a closure in it does not refuse the `fn` statement, here one that reads a mutable on
-    /// a path where the region has not assigned it.
+    /// it, so a closure in it, here one with a block of its own, does not refuse the `fn`
+    /// statement.
     #[test]
     fn a_fn_statement_followed_only_by_a_closure_is_not_refused() {
         let wrong = refused_or_wrong(&[
-            "fn f(n) { let mut c = 0; if n > 5 { n = 5; n } else { fn g(x) { x } let k = |y| { let mut t = y; t = t + n; t }; k(c + 1) } } f(2)",
+            "fn f(n) { let mut c = 0; if n > 5 { n = 5; n } else { fn g(x) { x } let k = |y| { let mut t = y; t = t + 1; t }; k(c + 1) } } f(2)",
         ]);
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Where the continuation's own lowering already refuses, that reason and node stand: the
-    /// closure over `n` is what this program cannot lower, and the app marks it there.
+    /// Nothing in a `fn` statement's continuation is lowered before the refusal: a closure in it
+    /// that reads the mutable is refused at the read, before any lowering, and the app marks it
+    /// there; any other continuation is refused at the `fn` statement, not with the "unbound"
+    /// reason it would meet lowered outside its region.
     #[test]
-    fn a_refusal_inside_a_fn_statements_continuation_keeps_its_own_reason() {
+    fn a_fn_statement_refusal_names_the_closure_or_the_fn_statement() {
         let src = "let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)";
-        assert_eq!(refusal(src).map(|(_, what)| what), Ok("unbound `n`".to_string()));
+        assert_eq!(
+            refusal(src).map(|(_, what)| what),
+            Ok("a closure or local function using the mutable variable `n` (v1 limitation)".to_string())
+        );
         let top = "let mut s = 0; fn g(x) { x + 1 } s = s + g(1); s";
-        assert_eq!(refusal(top).map(|(_, what)| what), Ok("unbound mutable `s`".to_string()));
+        let fn_statement = ids_where(&core_of(top), &|c| matches!(c, Core::LetRec { .. }))[0];
+        assert_eq!(
+            refusal(top),
+            Ok((
+                fn_statement,
+                "a `fn` statement followed by a use of a mutable variable from before it (v1 limitation)".to_string()
+            ))
+        );
     }
 
     #[test]
@@ -1737,5 +2197,195 @@ mod tests {
             other => panic!("expected a decline, got {other:?}"),
         };
         assert_eq!(what, "a literal above 2,998 (this one is 18446744073709551615)");
+    }
+
+    // --- mutable variables a closure, nested block or local function would need a store for ---
+
+    const AP: &str = "fn ap(g, v) { g(v) } ";
+
+    /// Every node of `core` matching `pick`, in source order.
+    fn ids_where(core: &Core, pick: &dyn Fn(&Core) -> bool) -> Vec<NodeId> {
+        fn walk(c: &Core, pick: &dyn Fn(&Core) -> bool, out: &mut Vec<NodeId>) {
+            if pick(c) {
+                out.push(c.id());
+            }
+            c.for_each_child(&mut |child| walk(child, pick, out));
+        }
+        let mut out = Vec::new();
+        walk(core, pick, &mut out);
+        out
+    }
+
+    fn vars_named(core: &Core, name: &str) -> Vec<NodeId> {
+        ids_where(core, &|c| matches!(c, Core::Var(_, n) if n == name))
+    }
+
+    fn assigns_to(core: &Core, name: &str) -> Vec<NodeId> {
+        ids_where(core, &|c| matches!(c, Core::Assign(_, n, _) if n == name))
+    }
+
+    fn unsupported(core: &Core) -> (NodeId, String) {
+        match lower(core) {
+            Err(LowerError::Unsupported { node, what }) => (node, what),
+            other => panic!("expected an Unsupported decline, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_closure_assigning_a_captured_variable_in_a_discarded_statement_is_stateful() {
+        let core = core_of(&format!("{AP}let mut n = 0; ap(|y| {{ n = n + y; n }}, 5); n"));
+        let lambda = ids_where(&core, &|c| matches!(c, Core::Lambda(_, ps, _) if ps == &["y"]));
+        assert_eq!(lower(&core), Err(LowerError::StatefulClosure { node: lambda[0] }));
+    }
+
+    #[test]
+    fn a_closure_reading_a_mutable_of_its_body_declines_at_the_read() {
+        let core = core_of(&format!("{AP}let mut n = 5; ap(|y| y + n, 1); n"));
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "a closure or local function using the mutable variable `n` (v1 limitation)");
+        assert_eq!(node, vars_named(&core, "n")[0], "the read inside the closure, not the tail");
+    }
+
+    /// The body's mutables are one set for the whole body, not per path: `n` is assigned only on
+    /// the other branch, and the reference answers 3, but a closure that reads it is refused.
+    #[test]
+    fn a_closure_reading_a_mutable_assigned_on_another_branch_declines() {
+        let core = core_of(
+            "fn f(n) { let mut c = 0; if n > 5 { n = 5; n } else { fn g(x) { x } let k = |y| { let mut t = y; t = t + n; t }; k(c + 1) } } f(2)",
+        );
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "a closure or local function using the mutable variable `n` (v1 limitation)");
+        assert_eq!(node, vars_named(&core, "n")[2], "the read inside the closure");
+    }
+
+    /// A function that calls a builtin, defined before a `let mut` of the builtin's name, calls
+    /// the builtin: the `let mut` is not in scope where the function stands.
+    #[test]
+    fn a_function_calling_a_builtin_named_like_a_later_let_mut_lowers() {
+        for (f, name, arg) in [
+            ("fn f(xs) { head(xs) }", "head", "[head]"),
+            ("fn f(xs) { head(tail(xs)) }", "tail", "[1, tail]"),
+            ("fn f(x) { head(cons(x, nil)) }", "cons", "cons"),
+            ("fn f(xs) { if is_empty(xs) { 0 } else { head(xs) } }", "is_empty", "[is_empty]"),
+            ("fn f(x) { if is_empty(nil) { x } else { 0 } }", "nil", "nil"),
+        ] {
+            let src = format!("{f} fn ap(g, x) {{ g(x) }} let mut {name} = 5; {name} = {name} + 1; ap(f, {arg})");
+            assert_eq!(run_lambda(&src), Value::Nat(6), "{src}");
+        }
+    }
+
+    /// An assignment no binding in the body resolves to (the checker refuses one) still makes a
+    /// closure's read of the name a refusal, not a read of the prelude function `resolve` finds.
+    #[test]
+    fn a_closure_reading_a_name_assigned_without_a_binding_declines() {
+        let core = core_of(&format!("{AP}ap(|y| head(y), [1]); head = 5; 0"));
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "a closure or local function using the mutable variable `head` (v1 limitation)");
+        assert_eq!(node, vars_named(&core, "head")[0]);
+    }
+
+    #[test]
+    fn a_renamed_mutable_is_named_as_the_source_writes_it() {
+        let core = core_of("let n = 3; let mut n = 0; n = 5; let g = |x| x + n; g(0)");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "a closure or local function using the mutable variable `n` (v1 limitation)");
+        assert_eq!(node, vars_named(&core, "n")[0]);
+
+        let core = core_of("fn f(n) { let mut n = n; n = n + 1; let r = 1 + { n = 5; 0 }; r + n } f(1)");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the mutable variable `n` used inside a nested block (v1 limitation)");
+        assert_eq!(node, assigns_to(&core, "n")[1], "the assignment inside the block");
+
+        let (_, what) = unsupported(&core_of("let n = 1; let mut n = 0; n = 1; fn g(x) { x } n + { n = 5; 0 }"));
+        assert_eq!(what, "unbound mutable `n`");
+    }
+
+    #[test]
+    fn a_nested_block_using_an_outer_mutable_declines_at_the_first_mention() {
+        let core = core_of("fn f(x) { x = x + 1; 1 + { let mut m = 0; m = x; m } } f(1)");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the mutable variable `x` used inside a nested block (v1 limitation)");
+        assert_eq!(node, vars_named(&core, "x")[1], "the `x` in `m = x`, inside the block");
+    }
+
+    #[test]
+    fn a_discarded_statement_that_assigns_is_lowered_and_declines_at_the_assignment() {
+        let core = core_of("let mut n = 0; 1 + { n = n + 1; 0 }; n");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the mutable variable `n` used inside a nested block (v1 limitation)");
+        assert_eq!(node, assigns_to(&core, "n")[0]);
+    }
+
+    /// A `fn` statement inside a block expression is reached through `lower_expr`, not a region
+    /// body, so its continuation is not one `loses_the_store` judged: the nested-block check still
+    /// refuses the assignment there, which would otherwise end with the block while `r + n` reads
+    /// the outer slot.
+    #[test]
+    fn a_local_function_in_a_nested_block_before_an_outer_assignment_declines() {
+        let core = core_of("fn f(n) { n = 1; let r = 1 + { fn h(y) { y } n = 5; 0 }; r + n } f(1)");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the mutable variable `n` used inside a nested block (v1 limitation)");
+        assert_eq!(node, assigns_to(&core, "n")[1], "the assignment after the local function");
+
+        let group = "fn a(y) { if y == 0 { 0 } else { b(y - 1) } } fn b(y) { if y == 0 { 1 } else { a(y - 1) } }";
+        let core = core_of(&format!("fn f(n) {{ n = 1; let r = 1 + {{ {group} n = 5; 0 }}; r + n }} f(1)"));
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the mutable variable `n` used inside a nested block (v1 limitation)");
+        assert_eq!(node, assigns_to(&core, "n")[1], "the assignment after the group");
+    }
+
+    #[test]
+    fn a_parameter_assigned_in_a_block_off_the_spine_declines_at_the_assignment() {
+        let core = core_of("fn f(x) { let r = { x = x + 1; x }; r + x } f(1)");
+        let (node, what) = unsupported(&core);
+        assert_eq!(what, "the parameter `x` assigned inside a nested block (v1 limitation)");
+        assert_eq!(node, assigns_to(&core, "x")[0]);
+    }
+
+    /// The `let mut n` shadows the function `n` its value calls, so it is renamed and the call
+    /// still reaches the function.
+    #[test]
+    fn a_let_mut_shadowing_a_function_it_calls_is_renamed() {
+        assert_eq!(run_lambda("fn n(x) { x + 1 } let mut n = n(5); n"), Value::Nat(6));
+    }
+
+    /// A read of a prelude function before a region's `let mut` of its name reads the function: the
+    /// `let mut` gets a slot of its own, as one that shadows a binding does.
+    #[test]
+    fn a_let_mut_named_like_a_prelude_function_is_renamed() {
+        for (k, name) in [
+            ("head([5])", "head"),
+            ("head(tail([1, 5]))", "tail"),
+            ("head(cons(5, nil))", "cons"),
+            ("if is_empty([1]) { 0 } else { 5 }", "is_empty"),
+            ("if is_empty(nil) { 5 } else { 0 }", "nil"),
+            ("code(char(5))", "code"),
+            ("code(char(5))", "char"),
+            ("code(head(chars(string([char(5)]))))", "chars"),
+            ("code(head(chars(string([char(5)]))))", "string"),
+        ] {
+            let src = format!("let mut a = 1; a = 2; let k = {k}; let mut {name} = 3; {name} = {name} + a; k + {name}");
+            assert_eq!(run_lambda(&src), Value::Nat(10), "{src}");
+        }
+        let src = "fn f(n) { let mut a = 0; a = 1; let r = 1 + { let mut t = head([n]); t = t + 1; t }; let mut head = 2; head = head + a; r + head } f(1)";
+        assert_eq!(run_lambda(src), Value::Nat(6), "the block's `head` is the prelude's, not the outer slot");
+    }
+
+    #[test]
+    fn only_a_shadowing_let_mut_is_renamed() {
+        let core = core_of("let mut n = 0; n = n + 1; fn f(x) { let mut m = x; m = m + 1; m } f(n)");
+        assert!(rename_shadowing_let_muts(&core).is_none(), "nothing shadows, so nothing is renamed");
+
+        let core = core_of("fn f(n) { let mut n = n; n } f(3)");
+        let renamed = rename_shadowing_let_muts(&core).expect("the `let mut n` shadows the parameter");
+        let Some(&id) = ids_where(&core, &|c| matches!(c, Core::Let { mutable: true, .. })).first() else {
+            panic!("expected a `let mut`")
+        };
+        let to = format!("n${id}");
+        assert_eq!(vars_named(&renamed, "n").len(), 1, "the parameter read in the value keeps its name");
+        assert_eq!(vars_named(&renamed, &to).len(), 1, "the tail reads the renamed slot");
+        assert_eq!(source_name(&to), "n");
+        assert_eq!(source_name("$for12"), "$for12");
+        assert_eq!(run_lambda("fn f(n) { let mut n = n; n } f(3)"), Value::Nat(3));
     }
 }

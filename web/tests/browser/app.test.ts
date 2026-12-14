@@ -223,11 +223,10 @@ describe('the app, end to end', () => {
     // THROUGH `settled`, FOR ITS THREE WAITS.
     await settled(view, LAMBDA_DECLINES)
     expect(resultsText()).toContain('declined')
-    // This program's mutable capture is resolved as an unbound name during lowering
-    // (`LowerError::Unsupported`), not as `LowerError::StatefulClosure` — so the reason reads "the λ backend
-    // does not support unbound `n`" rather than anything naming "closure". See
+    // This closure reads the mutable `n` without assigning it, so the refusal is
+    // `LowerError::Unsupported` naming the read, not `LowerError::StatefulClosure`. See
     // `crates/redextape-wasm/src/session.rs`'s `lambda_status`.
-    expect(resultsText()).toContain('unbound')
+    expect(resultsText()).toContain('a closure or local function using the mutable variable `n`')
     // The TM leg still answers — a declined backend is not a failed compile.
     expect(resultsText()).toContain('transitions')
     // `sourceSpan(status.node)`, resolved in the worker and marked here.

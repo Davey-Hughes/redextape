@@ -498,3 +498,81 @@ fn cranelift_and_llvm_refuse_the_refused_capture_demos() {
         }
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` lists, kept equal to them by that file's
+/// `mutable_demos_stay_synced_with_every_copy`: mutable variables through closures, nested blocks and
+/// local functions, and `let mut` shadowing.
+const MUTABLE_TM_ONLY_DEMOS: &[&str] = &[
+    "fn ap(g, v) { g(v) } let mut n = 0; ap(|y| { n = n + y; n }, 5); n",
+    "fn ap(g, v) { g(v) } let mut n = 0; let mut i = 0; while i < 3 { ap(|y| { n = n + y; n }, 2); i = i + 1; } n",
+    "fn ap(g, v) { g(v) } fn f(x) { let mut m = x; ap(|y| { m = m + y; m }, 5); m } f(1)",
+    "let mut n = 0; 1 + { n = n + 1; 0 }; n",
+    "fn id(x) { x } let mut n = 0; id({ n = n + 1; 0 }); n",
+    "let mut x = 0; while x < 1 { fn f(y) { y + 1 } x = f(x); } x",
+    "let n = 3; let mut n = 0; n = 5; let g = |x| x + n; g(0)",
+    "fn f(x) { x = x + 1; 1 + { let mut m = 0; m = x; m } } f(1)",
+    "fn f(x) { let mut m = 1; let r = { x = x + 1; x }; r + m + x } f(1)",
+    "fn f(x) { let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(x) { let r = if x > 0 { x = x + 1; 0 } else { 0 }; r + x } f(1)",
+    "fn ap(g, v) { g(v) } ap(|y| { let r = { y = y + 1; y }; r + y }, 1)",
+    "let mut n = 5; fn n(z) { z + 1 } n(1)",
+    "fn ap(g, v) { g(v) } let mut n = 5; ap(|y| y + n, 1); n",
+    "fn f(n) { n = 1; let r = 1 + { fn h(y) { y } n = 5; 0 }; r + n } f(1)",
+    // The programs from here on pin the descents of λ's refusal walks in `three_way_oracle.rs`, which
+    // runs λ on them.
+    "fn f(x) { { x = x + 1; x } + x } f(1)",
+    "fn g(a, b) { a + b } fn f(x) { g({ x = x + 1; x }, x) } f(1)",
+    "fn f(x) { if { x = x + 1; x > 1 } { x } else { 0 } } f(1)",
+    "fn f(x) { fn g(y) { y } let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(x) { fn a(y) { if y < 1 { 0 } else { b(y) } } fn b(y) { a(0) } let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if t < 1 { t = n; 0 } else { 0 }; t } } f(1)",
+    "fn id(v) { v } fn f(n) { n = 2; 1 + { let mut t = 0; t = id(n); t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; while t < 1 { t = t + n; } t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut u = 0; let t = n; u = t; u } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if t > 1 { 0 } else { t = n; 0 }; t } } f(1)",
+    "fn f(x) { if x < 5 { { x = x + 1; x } + x } else { 0 } } f(1)",
+    "fn f(x) { if x > 5 { 0 } else { { x = x + 1; x } + x } } f(1)",
+    "fn f(x) { x + ({ x = x + 1; x } + x) } f(1)",
+    "fn g(a) { a } fn f(x) { { x = x + 1; g }(x) } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; t = n + 0; t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; while t < n { t = t + 1; } t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; t = 1; t + n } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if n > 1 { t = 5; 0 } else { 0 }; t } } f(1)",
+    "fn f(x) { let k = 0; { x = x + 1; x } + x + k } f(1)",
+    "fn f(x) { 1 + { let r = { x = x + 1; x }; r } + x } f(1)",
+    "fn f(x) { 1 + { let r = 0; x = x + 1; r } + x } f(1)",
+    "fn f(x) { 1 + { fn a(y) { if y < 1 { 0 } else { b(y) } } fn b(y) { a(0) } x = x + 1; a(0) } + x } f(1)",
+    "fn f(x) { 1 + (if { x = x + 1; x > 1 } { 0 } else { 0 }) + x } f(1)",
+    "fn f(x) { 1 + (if x > 5 { 0 } else { x = x + 1; 0 }) + x } f(1)",
+    "fn g(a) { a } fn f(x) { { x = x + 1; g }(x) + x } f(1)",
+    "fn g(a) { a } fn f(x) { g({ x = x + 1; x }) + x } f(1)",
+    "fn f(x) { 1 + { fn h(y) { y } x = x + 1; h(0) } + x } f(1)",
+    "fn f(x) { 1 + { x + 0; x = x + 1; 0 } + x } f(1)",
+    "fn f(x) { 1 + { while x < 3 { x = x + 1; } 0 } + x } f(1)",
+];
+
+/// See `MUTABLE_TM_ONLY_DEMOS`.
+const MUTABLE_DEMOS: &[&str] = &[
+    "fn f(n) { let mut n = n; n } f(3)",
+    "let n = 3; let mut n = n + 1; n",
+    "let mut x = 1; if true { let mut x = 5; x = 6; 0 } else { 0 }; x",
+    "let mut y = 1; { let mut y = 2; y = 3; y }; y",
+    "fn f(x) { x = x + 1; let mut x = x * 2; x } f(1)",
+    "fn f(n) { let mut n = n; n = n + 1; fn g(y) { y } n + g(0) } f(3)",
+    "fn ap(g, v) { g(v) } let mut n = 1; n = 2; let r = ap(|n| n + 1, 5); r + n",
+    "let mut n = 1; let r = { let mut n = 5; n = n + 1; n }; r + n",
+    "fn ap(g, v) { g(v) } let mut n = 0; ap(|y| { let mut m = y; m = m + 1; m }, 5); n = n + 1; n",
+    "fn f(n) { if n > 10 { n = n - 10; n * 2 } else { n } } f(15)",
+    "fn f(x) { fn g(y) { y } x = x + 1; g(x) } f(1)",
+    "let out = 5; fn g(x) { let mut out = 0; out = out + x; out } g(2) + out",
+    "let r = { let mut q = 0; q = 1; q }; let q = 5; let g = |x| x + q; g(0) + r",
+    "let mut a = 0; a = 1; let k = head([5]); let mut head = 2; head = head + a; k + head",
+    "fn f(x) { let r = { let mut t = 0; t = x + 1; t }; r + x } f(1)",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_mutable_variables() {
+    for src in MUTABLE_TM_ONLY_DEMOS.iter().chain(MUTABLE_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+}

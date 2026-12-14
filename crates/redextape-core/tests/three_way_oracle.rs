@@ -454,9 +454,9 @@ const STRING_DEMOS: &[&str] = &[
 const LAMBDA_LIMITATION_DEMOS: &[&str] = &[
     "let mut x = 1; x = x + 1; let x = x + 10; x",
     "let mut acc = 0; fn bump(n) { n + 1 } acc = bump(acc); acc = bump(acc); acc",
-    // A value-used closure captures a MUTABLE, observed by-reference. λ rejects
-    // mutable-in-closure (`unbound` — it never binds the mutable into the closure body); the reference
-    // (by-reference) and the boxed TM (defunc boxes the capture) agree at 10.
+    // A value-used closure captures a MUTABLE, observed by-reference. λ rejects a closure using a
+    // mutable variable of its body, as it lowers with no store; the reference (by-reference) and the
+    // boxed TM (defunc boxes the capture) agree at 10.
     "let mut n = 1; fn apply0(g) { g(0) } let f = |x| x + n; n = 10; apply0(f)",
     // An EFFECTFUL closure body (`c = c + 1`) that mutates its boxed capture on each call,
     // called twice via a higher-order `twice`. λ rejects with `StatefulClosure`; the reference and the
@@ -1836,4 +1836,156 @@ fn capture_demos_stay_synced_with_every_copy() {
         }
     }
     assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// Programs that use a mutable variable where λ cannot reach its store: in a closure or local
+/// function, in a nested block, after a local function in the same block, or under a function named
+/// like it. λ refuses each; the reference and both TM legs agree on the value.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `mutable_demos_stay_synced_with_every_copy`.
+const MUTABLE_TM_ONLY_DEMOS: &[&str] = &[
+    "fn ap(g, v) { g(v) } let mut n = 0; ap(|y| { n = n + y; n }, 5); n",
+    "fn ap(g, v) { g(v) } let mut n = 0; let mut i = 0; while i < 3 { ap(|y| { n = n + y; n }, 2); i = i + 1; } n",
+    "fn ap(g, v) { g(v) } fn f(x) { let mut m = x; ap(|y| { m = m + y; m }, 5); m } f(1)",
+    "let mut n = 0; 1 + { n = n + 1; 0 }; n",
+    "fn id(x) { x } let mut n = 0; id({ n = n + 1; 0 }); n",
+    "let mut x = 0; while x < 1 { fn f(y) { y + 1 } x = f(x); } x",
+    "let n = 3; let mut n = 0; n = 5; let g = |x| x + n; g(0)",
+    "fn f(x) { x = x + 1; 1 + { let mut m = 0; m = x; m } } f(1)",
+    "fn f(x) { let mut m = 1; let r = { x = x + 1; x }; r + m + x } f(1)",
+    "fn f(x) { let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(x) { let r = if x > 0 { x = x + 1; 0 } else { 0 }; r + x } f(1)",
+    "fn ap(g, v) { g(v) } ap(|y| { let r = { y = y + 1; y }; r + y }, 1)",
+    "let mut n = 5; fn n(z) { z + 1 } n(1)",
+    "fn ap(g, v) { g(v) } let mut n = 5; ap(|y| y + n, 1); n",
+    "fn f(n) { n = 1; let r = 1 + { fn h(y) { y } n = 5; 0 }; r + n } f(1)",
+    // From here on, λ refuses each program through one descent of the walks behind the refusals
+    // (`first_free_mention`, and the spine and off-spine walks of `param_assigned_off_spine`): with
+    // that descent skipped, λ no longer refuses it and this list's test fails.
+    "fn f(x) { { x = x + 1; x } + x } f(1)",
+    "fn g(a, b) { a + b } fn f(x) { g({ x = x + 1; x }, x) } f(1)",
+    "fn f(x) { if { x = x + 1; x > 1 } { x } else { 0 } } f(1)",
+    "fn f(x) { fn g(y) { y } let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(x) { fn a(y) { if y < 1 { 0 } else { b(y) } } fn b(y) { a(0) } let r = { x = x + 1; x }; r + x } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if t < 1 { t = n; 0 } else { 0 }; t } } f(1)",
+    "fn id(v) { v } fn f(n) { n = 2; 1 + { let mut t = 0; t = id(n); t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; while t < 1 { t = t + n; } t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut u = 0; let t = n; u = t; u } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if t > 1 { 0 } else { t = n; 0 }; t } } f(1)",
+    "fn f(x) { if x < 5 { { x = x + 1; x } + x } else { 0 } } f(1)",
+    "fn f(x) { if x > 5 { 0 } else { { x = x + 1; x } + x } } f(1)",
+    "fn f(x) { x + ({ x = x + 1; x } + x) } f(1)",
+    "fn g(a) { a } fn f(x) { { x = x + 1; g }(x) } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; t = n + 0; t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; while t < n { t = t + 1; } t } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; t = 1; t + n } } f(1)",
+    "fn f(n) { n = 2; 1 + { let mut t = 0; if n > 1 { t = 5; 0 } else { 0 }; t } } f(1)",
+    "fn f(x) { let k = 0; { x = x + 1; x } + x + k } f(1)",
+    "fn f(x) { 1 + { let r = { x = x + 1; x }; r } + x } f(1)",
+    "fn f(x) { 1 + { let r = 0; x = x + 1; r } + x } f(1)",
+    "fn f(x) { 1 + { fn a(y) { if y < 1 { 0 } else { b(y) } } fn b(y) { a(0) } x = x + 1; a(0) } + x } f(1)",
+    "fn f(x) { 1 + (if { x = x + 1; x > 1 } { 0 } else { 0 }) + x } f(1)",
+    "fn f(x) { 1 + (if x > 5 { 0 } else { x = x + 1; 0 }) + x } f(1)",
+    "fn g(a) { a } fn f(x) { { x = x + 1; g }(x) + x } f(1)",
+    "fn g(a) { a } fn f(x) { g({ x = x + 1; x }) + x } f(1)",
+    "fn f(x) { 1 + { fn h(y) { y } x = x + 1; h(0) } + x } f(1)",
+    "fn f(x) { 1 + { x + 0; x = x + 1; 0 } + x } f(1)",
+    "fn f(x) { 1 + { while x < 3 { x = x + 1; } 0 } + x } f(1)",
+];
+
+/// The same shapes that the TM refuses too, so only the reference runs them: λ must refuse rather
+/// than answer.
+const MUTABLE_LAMBDA_REFUSALS: &[&str] = &[
+    "fn ap(g, v) { g(v) } let mut n = 0; ap(|y| ap(|z| { n = n + z; n }, y), 5); n",
+    "fn f(x) { x = x + 1; let g = |y| y + x; g(0) } f(1)",
+    "fn f(x) { let g = |y| y + x; x = x + 1; g(0) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { let mut n = n; n = 10; ap(|y| y + n, 1) } f(3)",
+    "fn ap(g, v) { g(v) } let mut n = 5; n = 6; fn n(z) { z + 1 } ap(n, 1)",
+    "fn f(x) { let g = |y| y + x; let r = g(0); x = 5; r } f(1)",
+    // From here on, each program pins one descent of those walks, as in `MUTABLE_TM_ONLY_DEMOS`.
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| if y > 0 { n } else { 0 }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn id(v) { v } fn f(n) { n = 2; ap(|y| id(n), 1) } f(1)",
+    "fn f(n) { n = 2; fn a(y) { if y < 1 { n } else { b(y) } } fn b(y) { a(0) } a(1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| { fn h(z) { z + n } h(y) }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| { fn a(z) { if z < 1 { n } else { b(z) } } fn b(z) { a(0) } a(y) }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| ap(|z| z + n, y), 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| if y > 5 { 0 } else { n }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| { fn h(z) { z } h(y) + n }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn f(n) { n = 2; ap(|y| { fn a(z) { if z < 1 { 0 } else { b(z) } } fn b(z) { a(0) } a(y) + n }, 1) } f(1)",
+    "fn ap(g, v) { g(v) } fn id(v) { v } fn inc(v) { v + 1 } fn f(n) { n = 2; ap(|y| { if n > 1 { inc } else { id } }(y), 1) } f(1)",
+];
+
+/// Mutable variables λ keeps lowering: a `let mut` shadowing a binding gets its own slot, and the
+/// near misses of the refusals above (a region in a branch, a closure with its own `let mut`, a
+/// closure reading a binding named like another block's `let mut`) still run. Copied like
+/// `MUTABLE_TM_ONLY_DEMOS`.
+const MUTABLE_DEMOS: &[&str] = &[
+    "fn f(n) { let mut n = n; n } f(3)",
+    "let n = 3; let mut n = n + 1; n",
+    "let mut x = 1; if true { let mut x = 5; x = 6; 0 } else { 0 }; x",
+    "let mut y = 1; { let mut y = 2; y = 3; y }; y",
+    "fn f(x) { x = x + 1; let mut x = x * 2; x } f(1)",
+    "fn f(n) { let mut n = n; n = n + 1; fn g(y) { y } n + g(0) } f(3)",
+    "fn ap(g, v) { g(v) } let mut n = 1; n = 2; let r = ap(|n| n + 1, 5); r + n",
+    "let mut n = 1; let r = { let mut n = 5; n = n + 1; n }; r + n",
+    "fn ap(g, v) { g(v) } let mut n = 0; ap(|y| { let mut m = y; m = m + 1; m }, 5); n = n + 1; n",
+    "fn f(n) { if n > 10 { n = n - 10; n * 2 } else { n } } f(15)",
+    "fn f(x) { fn g(y) { y } x = x + 1; g(x) } f(1)",
+    "let out = 5; fn g(x) { let mut out = 0; out = out + x; out } g(2) + out",
+    "let r = { let mut q = 0; q = 1; q }; let q = 5; let g = |x| x + q; g(0) + r",
+    "let mut a = 0; a = 1; let k = head([5]); let mut head = 2; head = head + a; k + head",
+    "fn f(x) { let r = { let mut t = 0; t = x + 1; t }; r + x } f(1)",
+];
+
+/// The reference runs `src` to a value and λ refuses it; no TM leg, which refuses these too.
+fn assert_lambda_refuses(src: &str) {
+    let reference = run(src);
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let core = desugar(&prog.unwrap());
+    assert!(reference.is_ok(), "the reference should run {src}: {reference:?}");
+    let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
+    assert!(matches!(lambda, LambdaRun::LowerError(_)), "λ should refuse {src}, got {lambda:?}");
+}
+
+#[test]
+fn mutable_variables_lambda_cannot_thread_are_refused_while_the_tm_agrees() {
+    for src in MUTABLE_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+}
+
+#[test]
+fn mutable_variables_neither_lambda_nor_the_tm_runs_are_refused_by_lambda() {
+    for src in MUTABLE_LAMBDA_REFUSALS {
+        assert_lambda_refuses(src);
+    }
+}
+
+#[test]
+fn three_way_oracle_on_mutable_variables() {
+    for src in MUTABLE_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+/// The native oracles copy `MUTABLE_TM_ONLY_DEMOS` and `MUTABLE_DEMOS`, read as text for the reason
+/// `function_result_demos_stay_synced_with_every_copy` gives; `git grep -l 'const MUTABLE_DEMOS' --
+/// crates` finds every copy.
+#[test]
+fn mutable_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, list) in [("MUTABLE_TM_ONLY_DEMOS", MUTABLE_TM_ONLY_DEMOS), ("MUTABLE_DEMOS", MUTABLE_DEMOS)] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
