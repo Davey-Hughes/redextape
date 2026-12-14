@@ -83,20 +83,22 @@ module.exports = grammar({
       field('body', $.block),
     ),
 
-    // `a..b` is header syntax only, not an expression, as in the core parser's `parse_for`.
+    // `a..b` and `a..=b` are header syntax only, not expressions, as in the core parser's `parse_for`;
+    // a header with neither is a list to walk.
     for_statement: $ => seq(
       'for',
       field('variable', $.identifier),
       'in',
-      field('start', $._expression),
-      '..',
-      field('end', $._expression),
+      choice(
+        seq(field('start', $._expression), choice('..', '..='), field('end', $._expression)),
+        field('list', $._expression),
+      ),
       field('body', $.block),
     ),
 
     assignment: $ => seq(
       field('target', $.identifier),
-      '=',
+      choice('=', '+=', '-=', '*=', '/=', '%='),
       field('value', $._expression),
       ';',
     ),

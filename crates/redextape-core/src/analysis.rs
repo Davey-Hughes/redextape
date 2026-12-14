@@ -230,7 +230,13 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Bang
         | TokenKind::DotDot
         | TokenKind::Slash
-        | TokenKind::Percent => TokenClass::Operator,
+        | TokenKind::Percent
+        | TokenKind::DotDotEq
+        | TokenKind::PlusAssign
+        | TokenKind::MinusAssign
+        | TokenKind::StarAssign
+        | TokenKind::SlashAssign
+        | TokenKind::PercentAssign => TokenClass::Operator,
         TokenKind::LParen
         | TokenKind::RParen
         | TokenKind::LBrace

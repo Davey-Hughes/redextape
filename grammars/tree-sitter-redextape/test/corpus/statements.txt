@@ -355,3 +355,100 @@ f(4)
     (identifier)
     (arguments
       (number))))
+
+================================================================================
+a for loop over an inclusive range
+================================================================================
+
+let mut s = 0;
+for i in 1..=n + 1 { s += i; }
+s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    name: (identifier)
+    value: (number))
+  (for_statement
+    variable: (identifier)
+    start: (number)
+    end: (binary_expression
+      (identifier)
+      (number))
+    body: (block
+      (assignment
+        target: (identifier)
+        value: (identifier))))
+  (identifier))
+
+================================================================================
+a for loop over a list built by a method call
+================================================================================
+
+let mut s = 0;
+for x in [1, 2].map(|y| y * 2) { s = s + x; }
+s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    name: (identifier)
+    value: (number))
+  (for_statement
+    variable: (identifier)
+    list: (method_call
+      receiver: (list
+        (number)
+        (number))
+      method: (identifier)
+      (arguments
+        (closure
+          (parameters
+            parameter: (identifier))
+          body: (binary_expression
+            (identifier)
+            (number)))))
+    body: (block
+      (assignment
+        target: (identifier)
+        value: (binary_expression
+          (identifier)
+          (identifier)))))
+  (identifier))
+
+================================================================================
+each compound assignment is an assignment
+================================================================================
+
+let mut a = 9;
+a += 1;
+a -= 2;
+a *= 3;
+a /= 4;
+a %= 5;
+a
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (assignment
+    (identifier)
+    (number))
+  (identifier))

@@ -60,6 +60,14 @@ pub enum TokenKind {
     Break,
     Continue,
     Return,
+    // An inclusive range.
+    DotDotEq, // ..=
+    // Compound assignment: `x op= e` stores `x op e`.
+    PlusAssign,    // +=
+    MinusAssign,   // -=
+    StarAssign,    // *=
+    SlashAssign,   // /=
+    PercentAssign, // %=
     // End of input.
     Eof,
 }

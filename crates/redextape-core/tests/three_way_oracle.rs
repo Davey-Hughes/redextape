@@ -2183,3 +2183,163 @@ fn assert_demos_stay_synced(arrays: &[(&str, usize)]) {
     }
     assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
 }
+
+/// `for x in list`, `for i in a..=b` and `x op= e`, which desugar to `while`s and `let`s over hidden
+/// `$rest{n}`, `$for{n}`, `$end{n}`, `$more{n}` and `$rhs{n}` names. A list loop that runs; one over `[]`;
+/// a body that grows the variable its list came from, which must not lengthen the loop; nested list
+/// loops, whose two hidden rests must not share λ's one store slot per name; lists of functions, of
+/// tuples and of a string's characters; inclusive ranges that run through their end, run none, run once
+/// and cannot have their end moved by the body; and each compound operator in turn.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list; see
+/// `loop_sugar_demos_stay_synced_with_every_copy`.
+const LOOP_SUGAR_DEMOS: &[&str] = &[
+    "let mut s = 0; for x in [1, 2, 3] { s += x; } s",
+    "let mut c = 0; for _ in [] { c += 1; } c",
+    "let mut xs = [1, 2]; for x in xs { xs = cons(x, xs); } xs",
+    "let mut s = 0; for xs in [[1, 2], [3]] { for x in xs { s += x; } } s",
+    "let mut s = 0; for f in [|x| x + 1, |x| x * 2] { s = f(s + 1); } s",
+    "let mut s = 0; for p in [(1, 2), (3, 4)] { s += p.0 * p.1; } s",
+    "let mut s = []; for c in \"12\".chars() { s = cons(c, s); } s.string()",
+    "let mut s = 0; for i in 1..=4 { s += i; } s",
+    "let mut s = 0; for i in 3..=2 { s += i; } s",
+    "let mut s = 0; for i in 4..=4 { s += i; } s",
+    "let mut n = 2; let mut c = 0; for _ in 0..=n { n += 1; c += 1; } c * 10 + n",
+    "let mut s = 0; for x in [1, 2] { for i in 1..=x { s += i; } } s",
+    "let mut x = 10; x += 5; x -= 3; x *= 4; x /= 6; x %= 5; x",
+    "let mut s = 0; for x in [1, 2, 3, 4] { if x == 2 { continue; } if x == 4 { break; } s += x; } s",
+    "let mut s = 0; for i in 1..=5 { if i == 3 { continue; } s += i; } s",
+    "fn pick(xs: List<Nat>) -> Nat { for x in xs { for i in 1..=x { if i == 2 { return x; } } } 0 } pick([1, 3])",
+];
+
+/// Loop sugar that assigns a mutable inside a value, a list loop's head or a compound's right-hand side,
+/// which λ refuses as it does `MUTABLE_TM_ONLY_DEMOS`; the reference and both TM legs agree on the value.
+/// Copied as `LOOP_SUGAR_DEMOS` is.
+const LOOP_SUGAR_TM_ONLY_DEMOS: &[&str] = &[
+    "let mut n = 0; let mut s = 0; for x in { n += 1; [1, 2, 3] } { s += x; } s * 10 + n",
+    "let mut x = 1; x += { x = 10; 2 }; x",
+];
+
+/// Demanded zero divisors reached through `/=`, `%=`, and list loops.
+const LOOP_SUGAR_FAULT_DEMOS: &[&str] = &[
+    "let mut x = 7; x /= 0; x",
+    "let mut x = 7; x %= 0; x",
+    // The zero comes on the second step, after `s /= 3` has run.
+    "let mut s = 6; for d in [3, 0] { s /= d; } s",
+    "let mut s = 0; for _ in [1 / 0] { s += _; } s",
+];
+
+/// Strict legs fault, but normal-order λ can discard the unused store or list item.
+const LOOP_SUGAR_SKIPPED_FAULTS: &[&str] = &[
+    "let mut x = 7; x /= 0; 42",
+    // The loop needs the list spine, but the body never reads its item.
+    "let mut s = 0; for _ in [1 / 0] { s += 1; } s",
+];
+
+#[test]
+fn three_way_oracle_on_loop_sugar() {
+    for src in LOOP_SUGAR_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn an_inclusive_range_stops_at_the_unary_tm_ceiling() {
+    assert_inclusive_range_at_tm_ceiling(63, &Unary::default());
+}
+
+#[test]
+fn an_inclusive_range_stops_at_the_binary_tm_ceiling() {
+    assert_inclusive_range_at_tm_ceiling(u64::MAX, &Binary::default());
+}
+
+fn assert_inclusive_range_at_tm_ceiling(last: u64, enc: &dyn Encoding) {
+    let src = format!("let mut c = 0; for _ in {last}..={last} {{ c += 1; }} c");
+    let (prog, ds) = parse(&src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (outcome, width) = run_tm_fitted(&desugar(&prog.expect("parses")), enc, TM_DEFAULT_CAPS);
+    let TmRun::Ran { tapes } = outcome else { panic!("{src} must run: {outcome:?}") };
+    let fitted = enc.at_width(width.expect("both TM encodings have a field width"));
+    assert_eq!(decode_tape_reason(&tapes, &Value::Nat(0), &*fitted).ok(), Some(Value::Nat(1)));
+}
+
+#[test]
+fn loop_sugar_that_assigns_inside_a_value_agrees_reference_and_tm_while_lambda_refuses() {
+    for src in LOOP_SUGAR_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+}
+
+#[test]
+fn three_way_loop_sugar_zero_divisors_diverge_on_all_backends() {
+    for src in LOOP_SUGAR_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn lambda_can_skip_undemanded_loop_sugar_faults() {
+    let [unused_store, unused_item] = LOOP_SUGAR_SKIPPED_FAULTS else { panic!("pin each λ result") };
+    for (src, want) in [(*unused_store, Value::Nat(42)), (*unused_item, Value::Nat(1))] {
+        let reference = run(src);
+        assert!(
+            matches!(&reference, Err(RunError::Runtime(e)) if e.message == "division by zero"),
+            "{src}: {reference:?}"
+        );
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        let lambda = run_lambda(&core, 20_000);
+        let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return {want:?}: {lambda:?}") };
+        let got = decode(&nf, &want);
+        assert_eq!(got, Some(want), "{src}: λ result");
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
+            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
+        }
+    }
+}
+
+/// The native oracles copy the loop-sugar lists, read as text for the reason
+/// `function_result_demos_stay_synced_with_every_copy` gives; `git grep -l 'const LOOP_SUGAR_DEMOS' --
+/// crates` finds every copy, and the count is asserted for the reason that test gives.
+#[test]
+fn loop_sugar_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = ["redextape-native/tests/native_oracle.rs", "redextape-native/tests/llvm_oracle.rs"];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, list) in [
+        ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS),
+        ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS),
+        ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS),
+        ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS),
+    ] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 3, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// The wide loop demos live in the two native oracles because the usual three-way comparison needs
+/// values that fit unary TM. `native_oracle.rs`'s copy is the one `llvm_oracle.rs` is held to.
+#[test]
+fn loop_sugar_wide_demos_stay_synced_between_the_native_oracles() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"))
+    };
+    let canonical = extract_str_array(&read("redextape-native/tests/native_oracle.rs"), "LOOP_SUGAR_WIDE_DEMOS");
+    assert_eq!(canonical.len(), 2, "native_oracle.rs's LOOP_SUGAR_WIDE_DEMOS lost or gained entries");
+    let copies = ["redextape-native/tests/llvm_oracle.rs"];
+    for path in copies {
+        assert_eq!(
+            extract_str_array(&read(path), "LOOP_SUGAR_WIDE_DEMOS"),
+            canonical,
+            "{path}'s LOOP_SUGAR_WIDE_DEMOS has drifted from native_oracle.rs's"
+        );
+    }
+    assert_eq!(copies.len() + 1, 2, "a copy was added to or removed from the tree without updating this count");
+}

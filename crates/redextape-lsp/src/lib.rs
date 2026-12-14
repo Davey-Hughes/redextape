@@ -1692,6 +1692,44 @@ state q1: accept
         assert_eq!(edits[0].new_text, NAV_RXT_TYPE_PARAM);
     }
 
+    /// A list loop: the body's `x` is the loop variable, the list's `x` the `let` the loop shadows, and a
+    /// compound assignment's target is a reference to the variable it stores to.
+    #[test]
+    fn a_list_loop_binds_its_variable_for_the_body_and_reads_its_list_outside() {
+        let src = "let x = 1; let mut s = 0; for x in [x] { s += x; } s";
+        let col = |needle: &str| u64::try_from(src.find(needle).expect("the fixture holds it")).expect("fits");
+        let mut server = Server::new();
+        did_open(&mut server, "file:///a.rxt", "redextape", src);
+        let definition = |server: &mut Server, character: u64| {
+            let out = server.handle(request(
+                2,
+                "textDocument/definition",
+                &json!({"textDocument": {"uri": "file:///a.rxt"}, "position": {"line": 0, "character": character}}),
+            ));
+            success_value(&out)["range"]["start"]["character"].as_u64()
+        };
+        assert_eq!(definition(&mut server, col("x; }")), Some(col("x in")), "the body's `x` is the loop variable");
+        assert_eq!(definition(&mut server, col("x] {")), Some(col("x = 1")), "the list's `x` is the outer `let`");
+
+        let out = server.handle(request(
+            3,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": "file:///a.rxt"},
+                "position": {"line": 0, "character": col("s = 0")},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        let refs: Vec<_> = success_value(&out)
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| l["range"]["start"]["character"].as_u64())
+            .collect();
+        let tail = u64::try_from(src.rfind('s').expect("the tail")).expect("fits");
+        assert_eq!(refs, vec![Some(col("s +=")), Some(tail)], "`s +=` and the tail `s`");
+    }
+
     #[test]
     fn hover_off_anything_this_server_can_say_nothing_about_is_null() {
         let mut server = Server::new();

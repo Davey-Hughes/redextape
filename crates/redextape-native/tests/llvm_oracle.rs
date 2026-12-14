@@ -303,6 +303,8 @@ fn llvm_faults_and_caps_match() {
         .chain(CAPTURE_FAULT_DEMOS)
         .chain(TYPE_ANNOTATION_FAULT_DEMOS)
         .chain(EXIT_FAULT_DEMOS)
+        .chain(LOOP_SUGAR_FAULT_DEMOS)
+        .chain(LOOP_SUGAR_SKIPPED_FAULTS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -654,6 +656,63 @@ const EXIT_FAULT_DEMOS: &[&str] = &["fn f(xs) { for i in 0..3 { if i == 1 { retu
 #[test]
 fn reference_cranelift_llvm_agree_on_early_exits() {
     for src in EXIT_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}
+
+/// Loop sugar. Copies of `redextape-core`'s `three_way_oracle.rs` `LOOP_SUGAR_DEMOS`, `LOOP_SUGAR_TM_ONLY_DEMOS` and
+/// `LOOP_SUGAR_FAULT_DEMOS`, kept equal to them by that file's `loop_sugar_demos_stay_synced_with_every_copy`.
+const LOOP_SUGAR_DEMOS: &[&str] = &[
+    "let mut s = 0; for x in [1, 2, 3] { s += x; } s",
+    "let mut c = 0; for _ in [] { c += 1; } c",
+    "let mut xs = [1, 2]; for x in xs { xs = cons(x, xs); } xs",
+    "let mut s = 0; for xs in [[1, 2], [3]] { for x in xs { s += x; } } s",
+    "let mut s = 0; for f in [|x| x + 1, |x| x * 2] { s = f(s + 1); } s",
+    "let mut s = 0; for p in [(1, 2), (3, 4)] { s += p.0 * p.1; } s",
+    "let mut s = []; for c in \"12\".chars() { s = cons(c, s); } s.string()",
+    "let mut s = 0; for i in 1..=4 { s += i; } s",
+    "let mut s = 0; for i in 3..=2 { s += i; } s",
+    "let mut s = 0; for i in 4..=4 { s += i; } s",
+    "let mut n = 2; let mut c = 0; for _ in 0..=n { n += 1; c += 1; } c * 10 + n",
+    "let mut s = 0; for x in [1, 2] { for i in 1..=x { s += i; } } s",
+    "let mut x = 10; x += 5; x -= 3; x *= 4; x /= 6; x %= 5; x",
+    "let mut s = 0; for x in [1, 2, 3, 4] { if x == 2 { continue; } if x == 4 { break; } s += x; } s",
+    "let mut s = 0; for i in 1..=5 { if i == 3 { continue; } s += i; } s",
+    "fn pick(xs: List<Nat>) -> Nat { for x in xs { for i in 1..=x { if i == 2 { return x; } } } 0 } pick([1, 3])",
+];
+
+/// See `LOOP_SUGAR_DEMOS`.
+const LOOP_SUGAR_TM_ONLY_DEMOS: &[&str] = &[
+    "let mut n = 0; let mut s = 0; for x in { n += 1; [1, 2, 3] } { s += x; } s * 10 + n",
+    "let mut x = 1; x += { x = 10; 2 }; x",
+];
+
+/// See `LOOP_SUGAR_DEMOS`.
+const LOOP_SUGAR_FAULT_DEMOS: &[&str] = &[
+    "let mut x = 7; x /= 0; x",
+    "let mut x = 7; x %= 0; x",
+    // The zero comes on the second step, after `s /= 3` has run.
+    "let mut s = 6; for d in [3, 0] { s /= d; } s",
+    "let mut s = 0; for _ in [1 / 0] { s += _; } s",
+];
+
+/// See `LOOP_SUGAR_DEMOS`. LLVM also faults when the program never uses the result of the division.
+const LOOP_SUGAR_SKIPPED_FAULTS: &[&str] = &[
+    "let mut x = 7; x /= 0; 42",
+    // A list item's initializer still runs when the body never reads that item.
+    "let mut s = 0; for _ in [1 / 0] { s += 1; } s",
+];
+
+/// A copy of `native_oracle.rs`'s `LOOP_SUGAR_WIDE_DEMOS`, kept equal by `three_way_oracle.rs`'s
+/// `loop_sugar_wide_demos_stay_synced_between_the_native_oracles`.
+const LOOP_SUGAR_WIDE_DEMOS: &[&str] = &[
+    "let mut s = 0; for i in 18446744073709551613..=18446744073709551615 { s += i - 18446744073709551612; } s",
+    "let mut c = 0; for _ in 18446744073709551615..=18446744073709551615 { c += 1; } c",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_loop_sugar() {
+    for src in LOOP_SUGAR_DEMOS.iter().chain(LOOP_SUGAR_TM_ONLY_DEMOS).chain(LOOP_SUGAR_WIDE_DEMOS) {
         assert_cross_backend_agree(src);
     }
 }

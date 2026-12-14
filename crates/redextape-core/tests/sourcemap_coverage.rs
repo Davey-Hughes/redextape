@@ -55,6 +55,8 @@ const BOTH_BACKENDS: &[&str] = &[
     "true != false",
     "[[1], []] == [[1], []]",
     "(\"1\", [(2, '3')]) == (\"1\", [(2, '3')])",
+    // A list loop around an inclusive range, with compound assignment: three hidden names per loop.
+    "let mut s = 0; for x in [1, 2] { for i in 1..=x { s += i; } } s",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
@@ -528,6 +530,100 @@ fn a_for_loops_other_synthesized_nodes_point_at_the_statement_the_range_and_the_
     assert_eq!(text(one), "0..3", "the step's 1");
     assert_eq!(text(end_var), "0..3", "Var $end");
     assert_eq!(text(each_value), "i", "let i's value");
+}
+
+/// A list loop's synthesized nodes, by `lower_for_at`'s rule with the list standing for the range: the
+/// `While` and the hidden `let $rest` answer the statement, the test and the step answer the list, and
+/// the per-iteration `let x = $head($rest)` answers the loop variable.
+#[test]
+fn a_list_loops_synthesized_nodes_point_at_the_statement_the_list_and_the_variable() {
+    let src = "let mut s = 0; for x in [1, 2] { s += x; } s";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let text = |n: &Core| {
+        let sp = by_id.get(&n.id()).copied().unwrap_or_else(|| panic!("no span for {n:?}"));
+        &src[sp.start..sp.end]
+    };
+    let node = |pred: &dyn Fn(&Core) -> bool, what: &str| {
+        find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
+    };
+    let while_ = node(&|n| matches!(n, Core::While(..)), "While");
+    let Core::While(_, test, _) = while_ else { unreachable!("the predicate matched a While") };
+    let rest = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$rest")), "let $rest");
+    let step = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$rest")), "step");
+    let Core::Let { value: each_value, .. } = node(&|n| matches!(n, Core::Let { name, .. } if name == "x"), "let x")
+    else {
+        unreachable!("the predicate matched a Let")
+    };
+    let each = node(&|n| matches!(n, Core::Let { name, .. } if name == "x"), "let x");
+    let stmt = "for x in [1, 2] { s += x; }";
+    assert_eq!(text(while_), stmt, "While");
+    assert_eq!(text(rest), stmt, "let $rest");
+    assert_eq!(text(test), "[1, 2]", "the test");
+    assert_eq!(text(step), "[1, 2]", "the step");
+    assert_eq!(text(each), "x", "let x");
+    assert_eq!(text(each_value), "x", "let x's value");
+}
+
+/// An inclusive range's synthesized nodes: `$more`'s `let` answers the statement, as the counter's does,
+/// and both comparisons and both assignments of the step answer the range.
+#[test]
+fn an_inclusive_ranges_synthesized_nodes_point_at_the_statement_and_the_range() {
+    let src = "let mut s = 0; for i in 1..=3 { s += i; } s";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let text = |n: &Core| {
+        let sp = by_id.get(&n.id()).copied().unwrap_or_else(|| panic!("no span for {n:?}"));
+        &src[sp.start..sp.end]
+    };
+    let node = |pred: &dyn Fn(&Core) -> bool, what: &str| {
+        find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
+    };
+    use redextape_core::core::BinOp;
+    let more = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$more")), "let $more");
+    let le = node(&|n| matches!(n, Core::BinOp(_, BinOp::Le, ..)), "Le");
+    let lt = node(&|n| matches!(n, Core::BinOp(_, BinOp::Lt, ..)), "Lt");
+    let recheck = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$more")), "recheck");
+    let advance = node(&|n| matches!(n, Core::Assign(_, name, _) if name.starts_with("$for")), "advance");
+    assert_eq!(text(more), "for i in 1..=3 { s += i; }", "let $more");
+    assert_eq!(text(le), "1..=3", "the first test");
+    assert_eq!(text(lt), "1..=3", "the recheck's test");
+    assert_eq!(text(recheck), "1..=3", "the recheck");
+    assert_eq!(text(advance), "1..=3", "the advance");
+}
+
+/// A compound assignment's synthesized nodes all answer the statement; its value keeps its own span.
+#[test]
+fn a_compound_assignments_synthesized_nodes_point_at_the_statement() {
+    let src = "let mut x = 1; x += 2 * 3; x";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let text = |n: &Core| {
+        let sp = by_id.get(&n.id()).copied().unwrap_or_else(|| panic!("no span for {n:?}"));
+        &src[sp.start..sp.end]
+    };
+    let node = |pred: &dyn Fn(&Core) -> bool, what: &str| {
+        find_first(&core, pred).unwrap_or_else(|| panic!("no {what} in {core:?}"))
+    };
+    use redextape_core::core::BinOp;
+    let Core::Let { value, .. } =
+        node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$rhs")), "let $rhs")
+    else {
+        unreachable!("the predicate matched a Let")
+    };
+    let rhs = node(&|n| matches!(n, Core::Let { name, .. } if name.starts_with("$rhs")), "let $rhs");
+    let store = node(&|n| matches!(n, Core::Assign(_, name, _) if name == "x"), "store");
+    let add = node(&|n| matches!(n, Core::BinOp(_, BinOp::Add, ..)), "Add");
+    assert_eq!(text(rhs), "x += 2 * 3;", "let $rhs");
+    assert_eq!(text(store), "x += 2 * 3;", "the store");
+    assert_eq!(text(add), "x += 2 * 3;", "x + $rhs");
+    assert_eq!(text(value), "2 * 3", "the value");
 }
 
 /// The other synthesized-node judgment calls: a tail-less block's `Core::Unit` is scoped to THAT

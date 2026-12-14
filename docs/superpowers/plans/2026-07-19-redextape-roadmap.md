@@ -56163,3 +56163,111 @@ Run in a Linux sandbox at `d2d8a43`, the last code commit, with LLVM 18, Node v2
 - Not run: `cargo nextest run -p redextape-native --features llvm --test llvm_oracle`, the full
   `scripts/check-all.sh` with its LLVM and browser tiers, `scripts/check-grammar-wasm.sh --rebuild` (no Docker),
   Firefox and a Mac.
+
+#### `for x in list`, `for i in a..=b` AND `x op= e` JOIN THE LANGUAGE AS SUGAR OVER THE `while`, `let mut` AND ASSIGNMENT CORE ALREADY HAS (2026-12-14 UTC, initial implementation on `3372f39` (#284); the first patch, "Lex ..= as one token", is shared with lang-stdlib)
+
+`for x in e { body }` walks a list's items in order, `for i in a..=b { body }` runs `i` from `a` to `b` inclusive, and
+`x op= e` for `+`, `-`, `*`, `/` and `%` stores `x op e`. The parser, printer, type checker, binder, lints, hover and the
+editor grammar know the three forms; desugar lowers each to Core's `while`, `let mut` and assignment, so no Core node,
+backend, decoder, header, AOT path, CLI, wire, web or example changes. Every backend runs the three as it runs the code
+they lower to.
+
+##### WHAT A PERSON SEES
+
+- `let mut s = 0; for x in [1, 2, 3] { s += x; } s` is 6; `for i in 1..=4` adds 10; `3..=2` runs no iterations and
+  `4..=4` one. `for i in 18446744073709551615..=18446744073709551615` runs once and stops.
+- `let mut x = 1; x += { x = 10; 2 }; x` is 12: the value runs first, then `x` is read, as in Rust.
+- The reference interpreter faults on `x /= 0` and `x %= 0` with "division by zero" and "remainder by zero";
+  `-=` stops at zero, and `+=` and `*=` stop at the largest number.
+- Normal-order λ can skip an undemanded fault, as with plain assignment and `while` over a list. On λ,
+  `let mut x = 7; x /= 0; 42` returns `42`, and `let mut s = 0; for _ in [1 / 0] { s += 1; } s` returns `1`.
+  Demanding the stored `x` or using `_` in the loop body makes λ diverge. `_` is a usable binding.
+- `for c in "hi" { }` reads "type mismatch: expected `List<t1>`, found `String`" at `"hi"`; `for x in [1] { x = 2; }`
+  and `let x = 1; x += 1;` are "cannot assign to immutable variable"; `y += 1;` is "unbound variable `y`";
+  `let mut b = true; b += 1;` is one error, "expected `Nat`, found `Bool`" at `b`.
+- `let mut c = 0; for _ in [1] { c += 1; }` warns "unused variable: `c`", as rustc does for a variable only ever
+  `+=`-ed.
+- `for i in (0..3)` is still the parse error "expected `)`".
+- `fmt` prints each form as it was read. Go-to-definition and references reach a list loop's variable from its body,
+  and a name in the list from outside the loop; hover answers literals in the list, the range and a compound's value.
+- In an editor, `..=` and the five compound tokens colour as operators.
+
+##### DECISIONS
+
+- **One head expression, then the dots.** `parse_for` reads an expression after `in`; `..` or `..=` after it makes a
+  counter loop and anything else a list loop. A head with no `..` was a parse error before, so no program that parsed
+  changes meaning.
+- **The inclusive loop tests before it steps.** `let mut $more{n} = $for{n} <= $end{n}`, then each turn recomputes
+  `$more{n} = $for{n} < $end{n}` and increments `$for{n}` only when `$more{n}` is true. This avoids incrementing past
+  the last representable value on either Turing-machine encoding. `lower_inclusive_for_at` is a function of its own,
+  so the exclusive loop's lowering and ids are unchanged.
+- **A list loop reads the list once,** into `$rest{n}`, outside the variable's scope, and the step reads only `$rest{n}`,
+  so a body that reassigns the variable the list named neither lengthens nor shortens the loop.
+- **A compound binds its value first,** `let $rhs{n} = e; x = x op $rhs{n}`, with `n` the `Assign`'s id, minted
+  first. Every node it mints takes the statement's span. A plain `=` lowers as before, ids included. `map_op` maps
+  every operator the parser can put in a compound; its `None` arm answers as `Expr::Error` does.
+- **One error per mistake.** `operator_type` holds the operand rule `Expr::Binary` had, so both take the same operands;
+  a compound skips the store's unify when an operand was already refused, which cannot hide an error: with no operand
+  error the target is already `Nat`.
+- **A compound is no read for lints** (the task's default 1).
+- **Grammar:** `for_statement` takes `start`, `..` or `..=`, `end`, or a `list` field; `assignment` takes the operator
+  as an anonymous token, as it took `=`. The editor parser, Wasm, manifest and capture golden were regenerated after
+  integration with type annotations and early exits.
+
+##### THE SABOTAGES
+
+Each row: the file copied, the change made, the run run, the copy put back and checked with `cmp`. Unbroken, each run
+passed. Rows marked † ran before the review fixes (1683 core tests), the rest after them (1685). "core" is
+`cargo nextest run --no-fail-fast -p redextape-core`; "lsp" adds `-p redextape-lsp`; "sync" is
+`-p redextape-core --test three_way_oracle -E 'test(/loop_sugar/)'`; "grammar" is `-p redextape-grammar-check` on a
+parser regenerated with the pinned 0.25.10.
+
+| Broken | Run | Failed |
+| --- | --- | --- |
+| the lexer's three-byte `..=` check dropped | core | 22, `lexes_dot_dot_eq_as_one_token`, the six inclusive `loop_sugar` tests and `three_way_oracle_on_loop_sugar` among them |
+| the lexer's `/=` row dropped | core | 8, `lexes_the_compound_assignment_operators`, `divide_assign_by_zero_faults` and the three-way demos among them |
+| `..=` parsed as `..` | core | 9, `a_for_over_dot_dot_eq_is_an_inclusive_range` and the six inclusive `loop_sugar` tests among them |
+| † the inclusive loop testing `$for <= $end` with the step after the body | core | `an_inclusive_range_ending_at_the_largest_number_stops_there`, `an_inclusive_range_of_the_largest_number_alone_runs_once` (step budget) |
+| no `$rhs`: the target read before the value | core | `a_compound_assignment_reads_its_target_after_its_value` (3, not 12), `a_compound_assignments_synthesized_nodes_point_at_the_statement` |
+| † the list loop's advance re-reading the list | core | 14, `the_list_head_is_evaluated_once` and `three_way_oracle_on_loop_sugar` among them (step budget) |
+| † the body checked before the list's unify | core | `a_list_loop_walks_a_list_of_tuples`, `a_tuple_element_projects_in_the_body`, `three_way_oracle_on_loop_sugar` |
+| † no mutability check on `op=` | core | `a_compound_assignment_needs_a_mutable_target` |
+| † the list loop's advance at the statement's span | core | `a_list_loops_synthesized_nodes_point_at_the_statement_the_list_and_the_variable` |
+| † the inclusive range's advance at the statement's span | core | `an_inclusive_ranges_synthesized_nodes_point_at_the_statement_and_the_range` |
+| † the binder walking the list in the variable's scope | lsp | `a_list_loop_binds_its_variable_for_the_body_and_reads_its_list_outside` |
+| † lints marking a compound's target read | core | `a_variable_only_compound_assigned_is_unused` |
+| lints walking the list in the variable's scope | core | `a_list_loop_variable_named_like_its_list_leaves_the_outer_binding_read` |
+| hover's list-loop arm skipping the list | core | `a_literal_hovers_in_every_construct_that_can_hold_one` |
+| `free_member_refs` leaving the list loop's variable unbound | core | `a_list_loop_variable_shadows_a_sibling_fn_in_its_body` |
+| `free_member_refs` walking the list in the variable's scope | core | `a_call_in_a_list_loops_head_joins_the_callers_group` |
+| the printer writing `=` for every assignment | core | `prints_each_compound_assignment_with_its_operator`, `formatting_does_not_change_what_a_program_computes` |
+| † a row dropped from `native_oracle.rs`'s `LOOP_SUGAR_DEMOS` | sync | `loop_sugar_demos_stay_synced_with_every_copy` |
+| a row dropped from `llvm_oracle.rs`'s `LOOP_SUGAR_WIDE_DEMOS` | sync | `loop_sugar_wide_demos_stay_synced_between_the_native_oracles` |
+| `"..="` captured as `@punctuation.delimiter` | grammar | `the_grammar_agrees_with_classify_source_on_every_corpus_program` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Deferred to the final base:** the full gate, including the browser tier.
+- **Out of scope, per the task:** field targets, `String` `+=`, `for (a, b) in ps`, descending ranges, range
+  expressions.
+- **`assignment` names no `operator` field,** so a tree walker tells `=` from `+=` only by the anonymous child.
+- **Early exits and types:** loop variables are inferred. The list and bounds are value positions, and each loop
+  body has its own `break` and `continue` target. Both new loops use the shared helper's step so `continue` still
+  advances. The combined oracles cover these exits and `return` from inside nested loops in an annotated function.
+
+##### VERIFICATION
+
+The initial standalone branch was checked with rustc 1.100.1, tree-sitter 0.25.10 and Node v22.23.5,
+with the editor grammar's `src/` regenerated locally.
+
+- `tree-sitter test` parsed all 23 corpus cases; `cargo nextest run -p redextape-core -p redextape-grammar-check` passed
+  1751 with 33 skipped, `capture-golden.json` unchanged.
+- `cargo test -p redextape-lsp` passed 79 library tests; `cargo nextest run -p redextape-native --test native_oracle` passed
+  40.
+- check-all's later base legs, run by hand: `cargo clippy --workspace --all-targets -- -D warnings` and with core's
+  `serde` and `ts` features exited 0; `cargo nextest run --workspace` passed 2526 with 37 skipped, core with `serde`
+  1695 and with `ts` 1721, each with 33 skipped; `cargo build --target wasm32-unknown-unknown` of `redextape-core`,
+  `redextape-wasm` and `redextape-lsp-wasm` exited 0.
+- `scripts/check-all.sh --no-llvm --no-browser` regenerated and tested all four grammars (23, 6, 28 and 27 corpus
+  parses) and stopped at its stale-parser gate, as expected for a lane that leaves `src/` to intake.
+- The hooks, `cargo fmt` and `cargo clippy` among them, passed as each commit was made.

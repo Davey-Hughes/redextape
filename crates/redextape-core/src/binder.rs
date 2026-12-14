@@ -343,6 +343,13 @@ impl<'a> Binder<'a> {
                     work.push(Work::B(body, inner));
                     i += 1;
                 }
+                // As `For`, the list standing for the bounds.
+                Stmt::ForEach { var, list, body, .. } => {
+                    work.push(Work::E(list, cur));
+                    let inner = self.params(cur, std::slice::from_ref(var));
+                    work.push(Work::B(body, inner));
+                    i += 1;
+                }
             }
         }
         if let Some(tail) = &b.tail {

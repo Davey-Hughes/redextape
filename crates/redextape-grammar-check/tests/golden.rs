@@ -87,6 +87,9 @@ const ANNOTATION_PROGRAM: &str = "fn id<T>(x: T) -> T { x }\nlet id: fn(Nat) -> 
 const EXIT_PROGRAM: &str = "fn f(n: Nat) -> Nat {\n    for i in 0..n {\n        if i == 1 { continue; }\n        \
     if i == 2 { break; }\n    }\n    if n == 0 { return 1; }\n    n\n}\nif false {}\n(f(0), f(3))\n";
 
+const LOOP_SUGAR_PROGRAM: &str = "let mut sum: Nat = 0;\nfor x in [1, 2] {\n    for i in 1..=x {\n        \
+    if i == 2 { continue; }\n        sum += i;\n    }\n}\nsum -= 1;\nsum *= 2;\nsum /= 2;\nsum %= 2;\nsum\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -171,6 +174,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "early exits and an open if before a tuple",
             grammar: &MINI,
             src: EXIT_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "list loops, inclusive ranges and compound assignment",
+            grammar: &MINI,
+            src: LOOP_SUGAR_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -458,6 +467,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = mini::compare(EXIT_PROGRAM) {
         panic!("the early exit fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(LOOP_SUGAR_PROGRAM) {
+        panic!("the loop sugar fixture diverges from classify_source:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

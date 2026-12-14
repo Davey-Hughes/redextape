@@ -983,9 +983,13 @@ impl Printer<'_> {
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
-            Stmt::Assign { target, value, .. } => {
+            Stmt::Assign { target, value, op, .. } => {
                 self.out.push_str(target);
-                self.out.push_str(" = ");
+                self.out.push(' ');
+                if let Some(op) = op {
+                    self.out.push_str(op_text(*op));
+                }
+                self.out.push_str("= ");
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
@@ -1013,13 +1017,21 @@ impl Printer<'_> {
                 self.out.push_str(text);
             }
             // No spaces around `..`, as rustfmt prints a range.
-            Stmt::For { var, start, end, body, .. } => {
+            Stmt::For { var, start, end, inclusive, body, .. } => {
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
                 self.out.push_str(" in ");
                 self.expr_prec(start, 0);
-                self.out.push_str("..");
+                self.out.push_str(if *inclusive { "..=" } else { ".." });
                 self.expr_prec(end, 0);
+                self.out.push(' ');
+                self.braced(body);
+            }
+            Stmt::ForEach { var, list, body, .. } => {
+                self.out.push_str("for ");
+                self.out.push_str(&var.name);
+                self.out.push_str(" in ");
+                self.expr_prec(list, 0);
                 self.out.push(' ');
                 self.braced(body);
             }
@@ -1199,6 +1211,24 @@ mod tests {
         assert_eq!(
             f("let mut s=0; for i in 0 .. n+1 { s=s+i; } s"),
             "let mut s = 0;\nfor i in 0..n + 1 {\n    s = s + i;\n}\ns\n"
+        );
+    }
+
+    #[test]
+    fn prints_an_inclusive_range_with_dot_dot_eq() {
+        assert_eq!(f("for i in 1 ..= n { i; } 0"), "for i in 1..=n {\n    i;\n}\n0\n");
+    }
+
+    #[test]
+    fn prints_a_list_loop_with_its_list() {
+        assert_eq!(f("for x in [1,2] { x; } 0"), "for x in [1, 2] {\n    x;\n}\n0\n");
+    }
+
+    #[test]
+    fn prints_each_compound_assignment_with_its_operator() {
+        assert_eq!(
+            f("let mut x=1; x+=1; x-=1; x*=2; x/=2; x%=2; x=3; x"),
+            "let mut x = 1;\nx += 1;\nx -= 1;\nx *= 2;\nx /= 2;\nx %= 2;\nx = 3;\nx\n"
         );
     }
 

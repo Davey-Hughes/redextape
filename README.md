@@ -14,8 +14,9 @@ of the machine.
 ## What it does
 
 - `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if` (an `if` with no `else`
-  stands as a statement), `while`, `for` loops over a range, `break` and `continue` in a loop, `return`
-  from a function or closure, natural numbers, booleans with `&&`, `||` and `!`, lists, tuples,
+  stands as a statement), `while`, `for` loops over a list or a range (`0..n`, or `1..=n` to include `n`),
+  `break` and `continue` in a loop, `return` from a function or closure, compound assignment (`+=`, `-=`,
+  `*=`, `/=` and `%=`), natural numbers, booleans with `&&`, `||` and `!`, lists, tuples,
   characters and strings. A character `'a'` is its code point and a string `"hi"` a list of characters,
   and `chars`, `string`, `code` and `char` convert between them. `t.0` takes a tuple's first part and
   `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
@@ -51,6 +52,9 @@ from the normal form using the program's type. A few programs that use `mut` hav
 one where a closure changes a variable it captured, and neither does a program with a literal above
 2,998, a character such as `'€'` included, whose numeral is deeper than the reducer steps. For
 those, the λ view shows the reason in place of a term.
+
+Normal-order λ can skip a fault in a value the answer never uses, such as a division by zero in an
+unused assignment or an unread list item. The reference interpreter evaluates these values and faults.
 
 The Turing machine backend first compiles the program to rxm, a register machine with instructions
 for arithmetic, jumps, calls, pairs and mutable cells. A function used as a value becomes a tagged

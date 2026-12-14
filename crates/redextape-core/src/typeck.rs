@@ -1088,7 +1088,8 @@ impl<'a> Infer<'a> {
             // routing a singleton through the same function keeps this arm correct — rather than
             // a second, driftable copy — if `infer_stmt` is ever called on a `Stmt::Fn` directly.
             Stmt::Fn { .. } => self.infer_fn_run(env, std::slice::from_ref(stmt)),
-            Stmt::Assign { target, value, target_span: _, span } => match env.lookup(target) {
+            // A compound `x op= e` is checked as `x = e` is, then as `x op e`, whose type is stored back.
+            Stmt::Assign { target, value, op, target_span, span } => match env.lookup(target) {
                 None => self.error(*span, format!("unbound variable `{target}`")),
                 Some(b) => {
                     if !b.mutable {
@@ -1096,7 +1097,17 @@ impl<'a> Infer<'a> {
                     }
                     let target_ty = b.scheme.ty.clone();
                     let vt = self.infer_expr(env, value);
-                    self.unify(&target_ty, &vt, *span);
+                    match op {
+                        None => self.unify(&target_ty, &vt, *span),
+                        Some(op) => {
+                            let before = self.diags.len();
+                            let result = self.operator_type(*op, &target_ty, *target_span, &vt, value.span());
+                            // One error per mistake: an operand already refused says why the store would be.
+                            if self.diags.len() == before {
+                                self.unify(&target_ty, &result, *span);
+                            }
+                        }
+                    }
                 }
             },
             Stmt::While { cond, body, span } => {
@@ -1123,7 +1134,27 @@ impl<'a> Infer<'a> {
                 inner.insert(var.name.clone(), Scheme::mono(Ty::Nat), false);
                 self.infer_block(&inner, body);
             }
+            // The list is checked as `For`'s bounds are, before the variable exists, and unified with
+            // `List<t>` before the body is checked, so a use such as `p.0` meets a known `t`.
+            Stmt::ForEach { var, list, body, .. } => {
+                let lt = self.infer_expr(env, list);
+                let elem = self.fresh();
+                self.unify(&Ty::List(Box::new(elem.clone())), &lt, list.span());
+                let mut inner = clone_env(env);
+                inner.insert(var.name.clone(), Scheme::mono(elem), false);
+                self.infer_block(&inner, body);
+            }
         }
+    }
+
+    /// The type of `lhs op rhs` for an operator other than `==` and `!=`, once its operands are checked:
+    /// `&&` and `||` take `Bool`s, every other operator here `Nat`s. Shared by `Binary` and a compound
+    /// assignment, so the two accept the same operands.
+    fn operator_type(&mut self, op: BinOp, lt: &Ty, lhs: Span, rt: &Ty, rhs: Span) -> Ty {
+        let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
+        self.expect(lt, &operand, lhs);
+        self.expect(rt, &operand, rhs);
+        if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
     }
 
     /// Wraps `infer_expr_inner` with the depth guard so every nesting level (mutually recursive with
@@ -1225,13 +1256,10 @@ impl<'a> Infer<'a> {
                     } else {
                         self.eq_pending.push(site);
                     }
+                    Ty::Bool
                 } else {
-                    // `&&` and `||` take `Bool`s; every other operator here takes `Nat`s.
-                    let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
-                    self.expect(&lt, &operand, lhs.span());
-                    self.expect(&rt, &operand, rhs.span());
+                    self.operator_type(*op, &lt, lhs.span(), &rt, rhs.span())
                 }
-                if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
             }
             // An `if` whose branches have no value is `Unit`, as a tail-less block is; a position that
             // needs a value says so itself. An open `if` (its chain ends without `else`) is `Unit`, and

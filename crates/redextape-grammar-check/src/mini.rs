@@ -8,9 +8,10 @@ unsafe extern "C" {
     fn tree_sitter_redextape() -> *const ();
 }
 
-/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for`, closures, UFCS
-/// chains, list literals, comments, `mut`, `else if`, `&&`, `||`, `!`, the `||` closure, closure bars
-/// run together into one `||`, type annotations, an `if` without `else`, `break`, `continue` and `return`.
+/// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=`
+/// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
+/// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
+/// an `if` without `else`, `break`, `continue` and `return`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -48,6 +49,8 @@ pub const CORPUS: &[(&str, &str)] = &[
         "fn f(n) {\n    for i in 0..n {\n        if i == 1 { continue; }\n        if i == 3 { break; }\n    }\n\
          if n > 9 { return; }\n    return n * 2;\n}\nf(4)",
     ),
+    ("inclusive range and a list loop", "let mut s = 0;\nfor i in 1..=3 { s += i; }\nfor x in [4, 5] { s += x; }\ns"),
+    ("every compound assignment", "let mut a = 9;\na += 1; // ten\na -= 2;\na *= 3;\na /= 4;\na %= 5;\na"),
 ];
 
 /// The mini-language's highlight queries, compiled into the binary so the test needs no file I/O and

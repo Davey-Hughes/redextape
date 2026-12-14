@@ -2036,8 +2036,8 @@ mod tests {
     /// `lower_region` enters `lower_region_body` with `Pos::Value` directly on the `Assign` node —
     /// the store-discard branch that calls `forget`, in `lower.rs`'s `lower_region_body`, in its
     /// `Core::Assign` arm. `desugar` never builds this shape (`Stmt::Assign`/`Stmt::While` always
-    /// land inside a `Core::Seq` — `desugar.rs`'s `lower_stmts_at`, in its `Stmt::Assign` and
-    /// `Stmt::While` arms), but `core` is a `pub mod` and `lower_mapped` takes `&Core`, so it is
+    /// land inside a `Core::Seq`, a compound's `Assign` inside a `Let` inside it — `desugar.rs`'s
+    /// `lower_stmts_at`, in its `Stmt::Assign` and `Stmt::While` arms), but `core` is a `pub mod` and `lower_mapped` takes `&Core`, so it is
     /// reachable through the public API. Without `forget`, the discarded `x + 1` subtree's origins
     /// would survive and pick up the coarse ancestor wraps meant for the (also-discarded) rebuilt
     /// store, landing on paths that do not resolve against the actual — much shallower — produced

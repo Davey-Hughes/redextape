@@ -58,8 +58,8 @@ Three layers, none of which is the same evidence twice: `tree-sitter test`, whic
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | twenty-five tree-shape cases under `test/corpus/`, for structure the differential cannot see |
-| `mini::CORPUS` in `src/mini.rs` | twenty-three hand-written programs, including type annotations, `if` without `else`, `break`, `continue` and `return` — compared span for span |
+| `tree-sitter test` | twenty-eight tree-shape cases under `test/corpus/`, for structure the differential cannot see |
+| `mini::CORPUS` in `src/mini.rs` | twenty-five hand-written programs, including type annotations, early exits, list loops, inclusive ranges and compound assignment — compared span for span |
 | `tests/generated.rs` | proptest over `arb_expr_over`, 256 generated programs per run, same comparison |
 
 A fourth runs in a browser, against the artefact `web/` loads. The crate above compiles `parser.c`
@@ -405,9 +405,10 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 302 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+`grammar.js` is 304 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
 more names), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
-`while`, `for` over a range, assignment, expression statements, an `if` with no `;` after it, and blocks.
+`while`, `for` over a list or a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`),
+expression statements, an `if` with no `;` after it, and blocks.
 Expressions: binary operators (`||`, `&&`, comparisons, `+`, `-`, `*`) with the front end's precedence,
 prefix `!`, calls, method calls (UFCS chains), `if` with or without `else` and `else if` chains, `break`,
 `continue` and `return` with or without a value, closures (`|x| …` and `|| …`), list literals, tuples of
@@ -462,7 +463,8 @@ files and rerunning the differential: `call_expression` `function:`, `method_cal
 `let_statement` `name:`/`type:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition`
 `type_parameters:`/`return_type:`/`body:`, `parameters` `type:`, `type_parameters` `parameter:`,
 `generic_type` `name:`, `function_type` `return_type:`,
-`assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `if_expression`
+`assignment` `target:`/`value:`, `while_statement` `condition:`/`body:`, `for_statement`
+`variable:`/`start:`/`end:`/`list:`/`body:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
 `value:`/`field:`, `closure` `body:` — and no query reads them today. They exist for a consumer that
 walks the tree rather than colours it, which is not one this repository ships.

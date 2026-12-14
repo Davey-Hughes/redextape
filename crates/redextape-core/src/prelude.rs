@@ -52,10 +52,10 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         // every `==`/`!=` helper from `$is_empty`/`$head`/`$tail`, and `defunc` builds its closure scaffolding
         // (`$applyN`'s tag test, the `cons(tag, env)` representation, and the empty-list terminator that closes a
         // closed closure's env / a captured-value env list / a dispatcher's fault sentinel) from the first four. `$` is
-        // unforgeable in user source, so a user `fn head` cannot capture a projection; every OTHER synthesized name —
-        // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/
-        // `$box_set`/`$tuple`/`$for{n}`/`$end{n}`/`$eq{n}`/`$xs`/`$ys`/`$break{n}`/`$continue{n}`/`$return{f}` — is `$`-prefixed at its one and only spelling,
-        // so it has no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
+        // unforgeable in user source, so a user `fn head` cannot capture a projection. Other synthesized names —
+        // `$a{i}`/`$env`/`$clos`/`$apply{arity}`/`$boxh{k}`/`$box`/`$box_get`/`$box_set`/`$tuple`/`$for{n}`/`$end{n}`/
+        // `$eq{n}`/`$xs`/`$ys`/`$break{n}`/`$continue{n}`/`$return{f}`/`$more{n}`/`$rest{n}`/`$rhs{n}` — are `$`-prefixed,
+        // so they have no bare form to shadow. Same `Value`/`Builtin` variant as the bare name — identical behaviour,
         // including faults (`$nil` is `Value::Nil`, same as `nil`, not a `Builtin` — it is a value, not a function) —
         // see `lower_rxm.rs`'s `dollar_aliases_match_their_bare_builtins`, which pins both a value and a fault pair per
         // alias. Every backend takes them: `lower_rxm` dispatches on them, `lambda::lower`'s `resolve` gives each its

@@ -266,8 +266,8 @@ impl Parser<'_> {
             TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
             _ => {}
         }
-        // An identifier followed by `=` is an assignment statement.
-        if self.peek().kind == TokenKind::Ident && self.tokens[self.pos + 1].kind == TokenKind::Assign {
+        // An identifier followed by `=` or a compound `op=` is an assignment statement.
+        if self.peek().kind == TokenKind::Ident && starts_assignment(self.tokens[self.pos + 1].kind) {
             return Ok(BlockItem::Stmt(self.parse_assign()?));
         }
         let e = self.parse_expr()?;
@@ -528,28 +528,45 @@ impl Parser<'_> {
         Ok(Stmt::While { cond, body, span })
     }
 
-    /// `for NAME in START..END { BODY }`. A header error propagates, as `parse_while`'s does, so the
-    /// statement loop resyncs; the body keeps `parse_braced_block`'s unclosed-brace recovery.
+    /// `for NAME in START..END { BODY }`, `for NAME in START..=END { BODY }` or `for NAME in LIST { BODY }`:
+    /// the head is read as one expression, and a `..` or `..=` after it makes it a range's start. A
+    /// header error propagates, as `parse_while`'s does, so the statement loop resyncs; the body keeps
+    /// `parse_braced_block`'s unclosed-brace recovery.
     fn parse_for(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::For, "`for`")?;
         let var_tok = self.expect(TokenKind::Ident, "a loop variable name")?;
         let var = Param { name: self.text(var_tok.span), span: var_tok.span, ty: None };
         self.expect(TokenKind::In, "`in`")?;
-        let start = Box::new(self.parse_expr()?);
-        self.expect(TokenKind::DotDot, "`..`")?;
+        let head = Box::new(self.parse_expr()?);
+        let inclusive = match self.peek().kind {
+            TokenKind::DotDot => false,
+            TokenKind::DotDotEq => true,
+            _ => {
+                let body = self.parse_braced_block()?;
+                let span = kw.span.merge(body.span);
+                return Ok(Stmt::ForEach { var, list: head, body, span });
+            }
+        };
+        self.bump();
         let end = Box::new(self.parse_expr()?);
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
-        Ok(Stmt::For { var, start, end, body, span })
+        Ok(Stmt::For { var, start: head, end, inclusive, body, span })
     }
 
     fn parse_assign(&mut self) -> PResult<Stmt> {
         let name_tok = self.bump(); // Ident (checked by caller)
         let target = self.text(name_tok.span);
-        self.expect(TokenKind::Assign, "`=`")?;
+        // The caller saw `=` or a compound token here, so the `expect` only ever passes.
+        let op = compound_op(self.peek().kind);
+        if op.is_some() {
+            self.bump();
+        } else {
+            self.expect(TokenKind::Assign, "`=`")?;
+        }
         let value = self.parse_expr_recovering();
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
-        Ok(Stmt::Assign { target, target_span: name_tok.span, value, span: name_tok.span.merge(semi) })
+        Ok(Stmt::Assign { target, target_span: name_tok.span, value, op, span: name_tok.span.merge(semi) })
     }
 
     fn parse_param_list(&mut self, close: TokenKind) -> PResult<Vec<Param>> {
@@ -1108,6 +1125,23 @@ fn infix_op(kind: TokenKind) -> Option<(BinOp, u8)> {
         TokenKind::Percent => (BinOp::Mod, 5),
         TokenKind::OrOr => (BinOp::Or, 1),
         TokenKind::AndAnd => (BinOp::And, 2),
+        _ => return None,
+    })
+}
+
+/// Whether the token after a name makes the statement an assignment: `=` or a compound `op=`.
+fn starts_assignment(kind: TokenKind) -> bool {
+    kind == TokenKind::Assign || compound_op(kind).is_some()
+}
+
+/// The operator a compound `op=` token stores with, and `None` for every other token, `=` included.
+fn compound_op(kind: TokenKind) -> Option<BinOp> {
+    Some(match kind {
+        TokenKind::PlusAssign => BinOp::Add,
+        TokenKind::MinusAssign => BinOp::Sub,
+        TokenKind::StarAssign => BinOp::Mul,
+        TokenKind::SlashAssign => BinOp::Div,
+        TokenKind::PercentAssign => BinOp::Mod,
         _ => return None,
     })
 }
@@ -2146,5 +2180,67 @@ mod tests {
         // As before, it still takes a call or an operator after it.
         assert_eq!(items("if c { f } else { g } (1)"), (vec![], Some("if c { f } else { g } (1)")));
         assert_eq!(items("if c { 1 } else { 2 } + 3"), (vec![], Some("if c { 1 } else { 2 } + 3")));
+    }
+
+    /// A head with no `..` or `..=` after it is a list.
+    #[test]
+    fn a_for_over_an_expression_is_a_list_loop() {
+        let src = "for x in xs.tail() { x; } 0";
+        let prog = program(src);
+        let Stmt::ForEach { var, list, span, .. } = &prog.block.stmts[0] else { panic!("{:?}", prog.block.stmts[0]) };
+        assert_eq!(var.name, "x");
+        assert_eq!(&src[list.span().start..list.span().end], "xs.tail()");
+        assert_eq!(&src[span.start..span.end], "for x in xs.tail() { x; }");
+    }
+
+    /// `..=` makes the range inclusive, and its end is a whole expression: `n + 1`, not `n`.
+    #[test]
+    fn a_for_over_dot_dot_eq_is_an_inclusive_range() {
+        let src = "for i in 0..=n + 1 { i; } 0";
+        let prog = program(src);
+        let Stmt::For { end, inclusive, .. } = &prog.block.stmts[0] else { panic!("{:?}", prog.block.stmts[0]) };
+        assert!(*inclusive, "`..=` is inclusive");
+        assert_eq!(&src[end.span().start..end.span().end], "n + 1");
+    }
+
+    #[test]
+    fn a_for_over_dot_dot_is_an_exclusive_range() {
+        let prog = program("for i in 0..3 { i; } 0");
+        let Stmt::For { inclusive, .. } = &prog.block.stmts[0] else { panic!("{:?}", prog.block.stmts[0]) };
+        assert!(!*inclusive, "`..` is exclusive");
+    }
+
+    /// A range is header syntax, so parentheses cannot hold one: the `(` reads an expression and then
+    /// wants its `)`.
+    #[test]
+    fn a_parenthesized_range_is_not_a_for_head() {
+        let d = only_error("for i in (0..3) { i; } 0");
+        assert_eq!(d.message, "expected `)`");
+    }
+
+    /// Each compound token records its operator; `=` records none.
+    #[test]
+    fn a_compound_assignment_records_its_operator() {
+        let op_of = |src: &str| {
+            let prog = program(src);
+            let Stmt::Assign { op, .. } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
+            *op
+        };
+        assert_eq!(op_of("let mut x = 1; x %= 2; x"), Some(BinOp::Mod));
+        assert_eq!(op_of("let mut x = 1; x += 2; x"), Some(BinOp::Add));
+        assert_eq!(op_of("let mut x = 1; x -= 2; x"), Some(BinOp::Sub));
+        assert_eq!(op_of("let mut x = 1; x *= 2; x"), Some(BinOp::Mul));
+        assert_eq!(op_of("let mut x = 1; x /= 2; x"), Some(BinOp::Div));
+        assert_eq!(op_of("let mut x = 1; x = 2; x"), None);
+    }
+
+    /// A compound assignment's spans are a plain one's: the target alone, and the statement to its `;`.
+    #[test]
+    fn a_compound_assignment_spans_its_target_and_statement() {
+        let src = "let mut x = 1; x += 2; x";
+        let prog = program(src);
+        let Stmt::Assign { target_span, span, .. } = &prog.block.stmts[1] else { panic!("{:?}", prog.block.stmts[1]) };
+        assert_eq!(&src[target_span.start..target_span.end], "x");
+        assert_eq!(&src[span.start..span.end], "x += 2;");
     }
 }

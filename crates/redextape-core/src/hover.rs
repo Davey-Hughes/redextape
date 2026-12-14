@@ -110,6 +110,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(end);
                     blocks.push(body);
                 }
+                Stmt::ForEach { list, body, .. } => {
+                    exprs.push(list);
+                    blocks.push(body);
+                }
             }
         }
         if let Some(tail) = block.tail.as_deref() {
@@ -502,6 +506,9 @@ c\n";
             ("let t = ((1, 2), 3);\nt.0.1 + (5, 7).1\n", "a projection's receiver"),
             ("fn f(a) { if a > 1 { return 7; } 0 }\nf(1)\n", "a return's value"),
             ("let mut i = 0;\nif i < 3 { i = 7; }\ni\n", "an if without else"),
+            ("let mut s = 0;\nfor x in [1, 7] { s += x; }\ns\n", "a list loop's list"),
+            ("let mut s = 0;\nfor i in 0..=7 { s += i; }\ns\n", "an inclusive range's end"),
+            ("let mut s = 0;\ns += 7;\ns\n", "a compound assignment's value"),
         ];
         for (src, what) in cases {
             let at = src.find('7').unwrap_or_else(|| panic!("fixture for {what} must hold a 7"));

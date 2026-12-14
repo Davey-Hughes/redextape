@@ -93,6 +93,9 @@ pub enum Stmt {
     Assign {
         target: String,
         value: Expr,
+        /// `None` for `x = e`; `Some(op)` for the compound `x op= e`, which stores `x op e` with `e`
+        /// evaluated first.
+        op: Option<BinOp>,
         /// The span of the NAME, not of the statement. `span` above covers the whole statement.
         target_span: Span,
         span: Span,
@@ -120,12 +123,22 @@ pub enum Stmt {
     Error {
         span: Span,
     },
-    /// `for var in start..end { body }`. `start..end` is header syntax, not an expression: the
-    /// range exists only here. `desugar` lowers it to a `while`, so no `Core` variant answers it.
+    /// `for var in start..end { body }`, or `start..=end` when `inclusive`. The range is header syntax,
+    /// not an expression: it exists only here. `desugar` lowers it to a `while`, so no `Core` variant
+    /// answers it.
     For {
         var: Param,
         start: Box<Expr>,
         end: Box<Expr>,
+        inclusive: bool,
+        body: Block,
+        span: Span,
+    },
+    /// `for var in list { body }`: `var` takes each element of `list`, evaluated once, in order.
+    /// `desugar` lowers it to a `while` over a hidden rest-of-list.
+    ForEach {
+        var: Param,
+        list: Box<Expr>,
         body: Block,
         span: Span,
     },
@@ -393,6 +406,10 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
             work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
             work.push(DropItem::B(std::mem::replace(body, leaf_block())));
         }
+        Stmt::ForEach { list, body, .. } => {
+            work.push(DropItem::E(*std::mem::replace(list, Box::new(leaf_expr()))));
+            work.push(DropItem::B(std::mem::replace(body, leaf_block())));
+        }
     }
 }
 
@@ -444,8 +461,8 @@ impl Expr {
 
 impl Stmt {
     /// The statement's own span. `Let` and `Assign` include their terminating `;` because the parser
-    /// merges it in; `Fn`, `While` and `For` end at their body's closing brace; `Stmt::Expr` carries no span
-    /// of its own and reports its expression's, which stops short of the `;`.
+    /// merges it in; `Fn`, `While`, `For` and `ForEach` end at their body's closing brace; `Stmt::Expr`
+    /// carries no span of its own and reports its expression's, which stops short of the `;`.
     #[must_use]
     pub fn span(&self) -> Span {
         match self {
@@ -455,7 +472,8 @@ impl Stmt {
             | Stmt::Assign { span, .. }
             | Stmt::While { span, .. }
             | Stmt::Error { span, .. }
-            | Stmt::For { span, .. } => *span,
+            | Stmt::For { span, .. }
+            | Stmt::ForEach { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }
@@ -499,7 +517,8 @@ mod tests {
     #[test]
     fn stmt_span_covers_each_variant() {
         use crate::parser::parse;
-        let src = "let x = 1; fn f(a) { a } x = 2; while x > 0 { x = 0; } x; for i in 0..n + 1 { i; } 0";
+        let src =
+            "let x = 1; fn f(a) { a } x = 2; while x > 0 { x = 0; } x; for i in 0..n + 1 { i; } for y in [x] { y; } 0";
         let (program, diags) = parse(src);
         assert!(diags.is_empty(), "{diags:?}");
         let stmts = &program.expect("parses").block.stmts;
@@ -524,6 +543,9 @@ mod tests {
         assert_eq!(text(&stmts[5]), "for i in 0..n + 1 { i; }");
         let super::Stmt::For { end, .. } = &stmts[5] else { panic!("a `for`: {:?}", stmts[5]) };
         assert_eq!(&src[end.span().start..end.span().end], "n + 1");
+        // A list loop is a loop like the others: from its keyword to its body's `}`.
+        assert_eq!(text(&stmts[6]), "for y in [x] { y; }");
+        assert!(matches!(stmts[6], super::Stmt::ForEach { .. }), "a list loop: {:?}", stmts[6]);
     }
 
     /// Every index inside one run answers that run, not just its first.

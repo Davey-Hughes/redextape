@@ -31,6 +31,12 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Comment>, Vec<Diagnostic>) {
             comments.push(Comment { span: Span::new(start, i), own_line: own_line_at(bytes, start) });
             continue;
         }
+        // `..=` before the two-character table, which would split it into `..` and `=`.
+        if bytes[i..].starts_with(b"..=") {
+            toks.push(Token { kind: TokenKind::DotDotEq, span: Span::new(i, i + 3) });
+            i += 3;
+            continue;
+        }
         // Two-character operators (must be tried before their one-char prefixes).
         if let Some(kind) = two_char_kind(c, bytes.get(i + 1).copied()) {
             toks.push(Token { kind, span: Span::new(i, i + 2) });
@@ -131,6 +137,11 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'|', Some(b'|')) => Some(TokenKind::OrOr),
         (b'.', Some(b'.')) => Some(TokenKind::DotDot),
         (b'-', Some(b'>')) => Some(TokenKind::Arrow),
+        (b'+', Some(b'=')) => Some(TokenKind::PlusAssign),
+        (b'-', Some(b'=')) => Some(TokenKind::MinusAssign),
+        (b'*', Some(b'=')) => Some(TokenKind::StarAssign),
+        (b'/', Some(b'=')) => Some(TokenKind::SlashAssign),
+        (b'%', Some(b'=')) => Some(TokenKind::PercentAssign),
         _ => None,
     }
 }
@@ -350,6 +361,23 @@ mod tests {
         assert_eq!(
             kinds("for in .. . forx index 0..3"),
             vec![For, In, DotDot, Dot, Ident, Ident, Nat(0), DotDot, Nat(3), Eof]
+        );
+    }
+
+    /// `..=` is one token, not `..` then `=`; a `..` after it is still `..`.
+    #[test]
+    fn lexes_dot_dot_eq_as_one_token() {
+        use TokenKind::*;
+        assert_eq!(kinds("a..=b .."), vec![Ident, DotDotEq, Ident, DotDot, Eof]);
+    }
+
+    /// Each compound assignment is one token, and `//` is still a comment rather than `/` then `/=`.
+    #[test]
+    fn lexes_the_compound_assignment_operators() {
+        use TokenKind::*;
+        assert_eq!(
+            kinds("+= -= *= /= %= // c"),
+            vec![PlusAssign, MinusAssign, StarAssign, SlashAssign, PercentAssign, Eof]
         );
     }
 }

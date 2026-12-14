@@ -213,6 +213,20 @@ impl Lints {
                 self.block(body);
                 self.close(mark);
             }
+            // As `For`, the list standing for the bounds.
+            Stmt::ForEach { var, list, body, .. } => {
+                self.expr(list);
+                let mark = self.scope.len();
+                self.scope.push(Local {
+                    name: var.name.clone(),
+                    span: var.span,
+                    used: false,
+                    assigned: false,
+                    mutable: Some(false),
+                });
+                self.block(body);
+                self.close(mark);
+            }
         }
     }
 

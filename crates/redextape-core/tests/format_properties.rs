@@ -70,6 +70,8 @@ const CORPUS: &[&str] = &[
     // Two nested `for` loops with a comment in the inner body: the body is a braced block like a
     // `while`'s, and the header prints between the keyword and the brace.
     "let mut s = 0;\nfor i in 0..3 {\n    for j in 0..i {\n        // inner\n        s = s + j;\n    }\n}\ns",
+    // A list loop around an inclusive range, and a compound assignment, with a comment in the inner body.
+    "let mut s = 0;\nfor x in [1, 2] {\n    for i in 1..=x {\n        // inner\n        s += i;\n    }\n}\ns",
 ];
 
 /// Programs whose comments sit in a STATEMENT-INTERIOR position — between `=` and its value, in an
@@ -89,6 +91,10 @@ const RELOCATING_TRIVIA: &[&str] = &[
     "let a = 3;\nlet c = if a > 5 { 2 } else // c\nif a > 0 { 1 } else { 0 };\nc",
     // A comment inside a `for` header moves to just inside the body's `{`.
     "let mut s = 0;\nfor i in 0.. // c\n3 { s = s + i; }\ns",
+    // A comment inside a list loop's head moves the same way.
+    "let mut s = 0;\nfor x in // c\n[1] { s += x; }\ns",
+    // A comment after a compound operator moves past the statement, as one after `=` does.
+    "let mut a = 1;\na += // c\n2;\na",
 ];
 
 /// Every `//` occurrence, in order, with trailing whitespace trimmed — the comparison design §10.2

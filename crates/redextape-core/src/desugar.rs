@@ -288,7 +288,10 @@ fn lower_items_at(
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
             // second, driftable copy of the lowering.
             Stmt::Fn { .. } => lower_fn_run_at(g, std::slice::from_ref(stmt), acc, spans),
-            Stmt::Assign { target, value, target_span: _, span } => {
+            Stmt::Assign { target, value, op: Some(op), target_span: _, span } => {
+                lower_compound_at(g, target, *op, value, *span, acc, spans)
+            }
+            Stmt::Assign { target, value, op: None, target_span: _, span } => {
                 // `g.fresh()` for the `Assign` id is read BEFORE `value` is lowered, so the `Assign` id
                 // precedes every id minted inside `value`.
                 let assign_id = g.fresh();
@@ -321,8 +324,19 @@ fn lower_items_at(
             // An error statement contributes no link to the chain: it bound nothing and computed
             // nothing, so the accumulator passes through unchanged.
             Stmt::Error { .. } => acc,
-            Stmt::For { var, start, end, body, span } => {
+            Stmt::For { var, start, end, inclusive: false, body, span } => {
                 lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
+            }
+            Stmt::For { var, start, end, inclusive: true, body, span } => lower_inclusive_for_at(
+                g,
+                ForParts { var, start, end, body, span: *span },
+                item_cx,
+                acc,
+                &mut flags,
+                spans,
+            ),
+            Stmt::ForEach { var, list, body, span } => {
+                lower_for_each_at(g, ForEachParts { var, list, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
         };
         // Rule 4: an item that may exit, with more of its block after it, skips that rest once it has.
@@ -589,6 +603,14 @@ struct ForParts<'a> {
     span: Span,
 }
 
+#[derive(Clone, Copy)]
+struct ForEachParts<'a> {
+    var: &'a Param,
+    list: &'a Expr,
+    body: &'a Block,
+    span: Span,
+}
+
 /// Rules 6 to 8: the `While` for `parts`, its body's flags `inner` tested in its test and declared
 /// around it. `each` wraps one turn of the body (and step); a `return` flag goes on to `log`.
 fn loop_at(
@@ -697,6 +719,183 @@ fn lower_for_at(
         body: Box::new(with_end),
     };
     Core::Seq(at(g, spans, span), Box::new(with_start), Box::new(acc))
+}
+
+/// `for var in start..=end { body }` onto `acc`: `let mut $for{n} = start; let $end{n} = end; let mut
+/// $more{n} = $for{n} <= $end{n}; while $more{n} { let var = $for{n}; body; $more{n} = $for{n} < $end{n};
+/// if $more{n} { $for{n} = $for{n} + 1 } }`. Skip the final increment: it could exceed the backend's
+/// numeric ceiling even when the last item fits. Names and spans as `lower_for_at`'s, `$more{n}`'s `let`
+/// taking the statement's span and its two comparisons the range's.
+fn lower_inclusive_for_at(
+    g: &mut NodeGen,
+    f: ForParts<'_>,
+    cx: Cx,
+    acc: Core,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+        let id = g.fresh();
+        spans.push((id, s));
+        id
+    }
+    let ForParts { var, start, end, body, span } = f;
+    let while_id = at(g, spans, span);
+    let counter = format!("$for{while_id}");
+    let bound = format!("$end{while_id}");
+    let more = format!("$more{while_id}");
+    let range = start.span().merge(end.span());
+    let start = lower_expr_at(g, start, spans);
+    let end = lower_expr_at(g, end, spans);
+    let mut compare = |g: &mut NodeGen, op: BinOp| {
+        Core::BinOp(
+            at(g, spans, range),
+            op,
+            Box::new(Core::Var(at(g, spans, range), counter.clone())),
+            Box::new(Core::Var(at(g, spans, range), bound.clone())),
+        )
+    };
+    let first = compare(g, BinOp::Le);
+    let again = compare(g, BinOp::Lt);
+    let test = Core::Var(at(g, spans, range), more.clone());
+    let mut inner = Flags::new();
+    let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
+    let next = Core::BinOp(
+        at(g, spans, range),
+        BinOp::Add,
+        Box::new(Core::Var(at(g, spans, range), counter.clone())),
+        Box::new(Core::Nat(at(g, spans, range), 1)),
+    );
+    let advance = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
+    let recheck = Core::Assign(at(g, spans, range), more.clone(), Box::new(again));
+    let advance = Core::If(
+        at(g, spans, range),
+        Box::new(var_at(g, &more, range, spans)),
+        Box::new(advance),
+        Box::new(Core::Unit(at(g, spans, range))),
+    );
+    let step = Core::Seq(at(g, spans, range), Box::new(recheck), Box::new(advance));
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
+        id: at(g, spans, var.span),
+        name: var.name.clone(),
+        mutable: false,
+        value: Box::new(Core::Var(at(g, spans, var.span), counter.clone())),
+        body: Box::new(iter),
+    };
+    let loop_ = loop_at(g, parts, each, inner, log, spans);
+    let with_more =
+        Core::Let { id: at(g, spans, span), name: more, mutable: true, value: Box::new(first), body: Box::new(loop_) };
+    let with_end = Core::Let {
+        id: at(g, spans, span),
+        name: bound,
+        mutable: false,
+        value: Box::new(end),
+        body: Box::new(with_more),
+    };
+    let with_start = Core::Let {
+        id: at(g, spans, span),
+        name: counter,
+        mutable: true,
+        value: Box::new(start),
+        body: Box::new(with_end),
+    };
+    Core::Seq(at(g, spans, span), Box::new(with_start), Box::new(acc))
+}
+
+/// `for var in list { body }` onto `acc`: `let mut $rest{n} = list; while !$is_empty($rest{n}) { let var
+/// = $head($rest{n}); body; $rest{n} = $tail($rest{n}) }`, the `!` lowered as `Expr::Not`'s is. `list` is
+/// read once, outside `var`'s scope, and the step reads only `$rest{n}`, so a body that reassigns the
+/// variable `list` named neither lengthens nor shortens the loop. Names and spans as `lower_for_at`'s,
+/// the list standing for the range.
+fn lower_for_each_at(
+    g: &mut NodeGen,
+    f: ForEachParts<'_>,
+    cx: Cx,
+    acc: Core,
+    log: &mut Flags,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+        let id = g.fresh();
+        spans.push((id, s));
+        id
+    }
+    fn call(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, f: &str, rest: &str, s: Span) -> Core {
+        let callee = var_at(g, f, s, spans);
+        let arg = var_at(g, rest, s, spans);
+        Core::Apply(at(g, spans, s), Box::new(callee), vec![arg])
+    }
+    let ForEachParts { var, list, body, span } = f;
+    let while_id = at(g, spans, span);
+    let rest_name = format!("$rest{while_id}");
+    let range = list.span();
+    let list = lower_expr_at(g, list, spans);
+    let empty = call(g, spans, "$is_empty", &rest_name, range);
+    let test = Core::If(
+        at(g, spans, range),
+        Box::new(empty),
+        Box::new(bool_at(g, false, range, spans)),
+        Box::new(bool_at(g, true, range, spans)),
+    );
+    let mut inner = Flags::new();
+    let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
+    let next = call(g, spans, "$tail", &rest_name, range);
+    let step = Core::Assign(at(g, spans, range), rest_name.clone(), Box::new(next));
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
+        id: at(g, spans, var.span),
+        name: var.name.clone(),
+        mutable: false,
+        value: Box::new(call(g, spans, "$head", &rest_name, var.span)),
+        body: Box::new(iter),
+    };
+    let loop_ = loop_at(g, parts, each, inner, log, spans);
+    let with_rest = Core::Let {
+        id: at(g, spans, span),
+        name: rest_name,
+        mutable: true,
+        value: Box::new(list),
+        body: Box::new(loop_),
+    };
+    Core::Seq(at(g, spans, span), Box::new(with_rest), Box::new(acc))
+}
+
+/// `target op= value` onto `acc`: `let $rhs{n} = value; target = target op $rhs{n}`, so `value` runs
+/// before `target` is read, as Rust orders a compound assignment. `n` is the `Assign`'s id, minted first;
+/// every node minted here takes the statement's span.
+fn lower_compound_at(
+    g: &mut NodeGen,
+    target: &str,
+    op: ast::BinOp,
+    value: &Expr,
+    span: Span,
+    acc: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let assign_id = g.fresh();
+    spans.push((assign_id, span));
+    let rhs = format!("$rhs{assign_id}");
+    let value = lower_expr_at(g, value, spans);
+    let lhs = var_at(g, target, span, spans);
+    let operand = var_at(g, &rhs, span, spans);
+    // The parser builds a compound only from an arithmetic operator, which `map_op` always maps. The other
+    // arm answers as `Expr::Error` does, with an unbound name that faults.
+    let next = match map_op(op) {
+        Some(op) => {
+            let id = g.fresh();
+            spans.push((id, span));
+            Core::BinOp(id, op, Box::new(lhs), Box::new(operand))
+        }
+        None => var_at(g, "$error", span, spans),
+    };
+    let store = Core::Assign(assign_id, target.to_string(), Box::new(next));
+    let id = g.fresh();
+    spans.push((id, span));
+    let with_rhs = Core::Let { id, name: rhs, mutable: false, value: Box::new(value), body: Box::new(store) };
+    let seq_id = g.fresh();
+    spans.push((seq_id, span));
+    Core::Seq(seq_id, Box::new(with_rhs), Box::new(acc))
 }
 
 /// Lower one maximal run of adjacent `fn` statements onto `acc` (the already-lowered rest of the
@@ -1042,6 +1241,13 @@ fn free_member_refs<'a>(
                         Stmt::For { var, start, end, body, .. } => {
                             work.push(Work::E(start, cur));
                             work.push(Work::E(end, cur));
+                            let inner = bind(&mut chain, cur, members, var.name.as_str());
+                            work.push(Work::block(body, inner));
+                            i += 1;
+                        }
+                        // As `For`, the list standing for the bounds.
+                        Stmt::ForEach { var, list, body, .. } => {
+                            work.push(Work::E(list, cur));
                             let inner = bind(&mut chain, cur, members, var.name.as_str());
                             work.push(Work::block(body, inner));
                             i += 1;
@@ -2207,6 +2413,22 @@ mod tests {
         let src = "fn f(n) { let mut s = 0; for g in 0..n { s = s + g; } s } fn g(n) { f(n) } g(3)";
         assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
         assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
+    }
+
+    /// A list loop's variable shadows a sibling `fn` of the same name in the loop's body, as a range
+    /// loop's does: `f`'s `g` is its loop variable, so `f` and `g` are no cycle and no group forms.
+    #[test]
+    fn a_list_loop_variable_shadows_a_sibling_fn_in_its_body() {
+        let src = "fn f(xs) { let mut s = 0; for g in xs { s += g; } s } fn g(n) { f([n]) } g(3)";
+        assert!(!contains_group(&core_of(src)), "{:?}", core_of(src));
+        assert!(matches!(crate::run(src), Ok(crate::value::Value::Nat(3))), "{:?}", crate::run(src));
+    }
+
+    /// The list is in the statement's own scope, so a call in it is a reference the `fn` depends on.
+    #[test]
+    fn a_call_in_a_list_loops_head_joins_the_callers_group() {
+        let src = "fn f(n) { for g in g(n) { } [] } fn g(n) { if n == 0 { [] } else { f(n - 1) } } g(2)";
+        assert!(contains_group(&core_of(src)), "{:?}", core_of(src));
     }
 
     /// A pattern of `n` names steps `$tail` once between each name and the next, so it costs `n - 1`

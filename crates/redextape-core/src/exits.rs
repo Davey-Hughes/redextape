@@ -63,6 +63,10 @@ pub fn has_exit(b: &Block) -> bool {
                         work.push((end, looped));
                         blocks.push((body, true));
                     }
+                    Stmt::ForEach { list, body, .. } => {
+                        work.push((list, looped));
+                        blocks.push((body, true));
+                    }
                     Stmt::Expr(e) => work.push((e, looped)),
                     Stmt::Fn { .. } | Stmt::Error { .. } => {}
                 }
@@ -180,6 +184,10 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         Stmt::For { start, end, body, .. } => {
             work.push(Work::E(start, cx.value()));
             work.push(Work::E(end, cx.value()));
+            work.push(Work::B(body, cx.loop_body()));
+        }
+        Stmt::ForEach { list, body, .. } => {
+            work.push(Work::E(list, cx.value()));
             work.push(Work::B(body, cx.loop_body()));
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
