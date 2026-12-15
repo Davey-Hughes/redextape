@@ -61,10 +61,10 @@ async function rowsShowing(pc: string): Promise<Map<number, number>> {
 }
 
 /** Put the CLIF listing back on the instruction about to run, where a case before scrolled it away. */
-async function follow(): Promise<void> {
+async function follow(click = (button: HTMLButtonElement) => userEvent.click(button)): Promise<void> {
   const reattach = clif().querySelector<HTMLButtonElement>('.panel[data-panel="listing"] .table-reattach')
   if (reattach !== null && !reattach.disabled && reattach.getAttribute('aria-pressed') === 'false') {
-    await userEvent.click(reattach)
+    await click(reattach)
   }
 }
 
@@ -97,34 +97,59 @@ describe('the CLIF view in the app', () => {
 
   it(
     'steps to step 95 and shows values, call stack and heap',
-    async () => {
-      await follow()
-      for (let step = 1; step <= 95; step += 1) {
-        await userEvent.click(control(clif(), '▶') as HTMLButtonElement)
-        await until(() => stepOf(clif()).startsWith(`step ${step} of`), `the CLIF view to reach step ${step}`)
+    async ({ onTestFinished }) => {
+      const stop = new AbortController()
+      const click = (button: HTMLButtonElement) => {
+        stop.signal.throwIfAborted()
+        return userEvent.click(button, { timeout: 10_000 })
       }
-      const values = [...clif().querySelectorAll<HTMLElement>('.rxm-register')]
-      expect(values).toHaveLength(17)
-      const v1 = values.find((r) => r.querySelector('dt')?.textContent === 'v1')
-      const dd = v1?.querySelector('dd')
-      expect(dd?.firstChild?.textContent).toBe('2')
-      expect(dd?.querySelector('.value-regs')?.textContent).toBe('a0')
+      const waitForStep = (step: number, what: string) =>
+        until(() => {
+          stop.signal.throwIfAborted()
+          return stepOf(clif()).startsWith(`step ${step} of`)
+        }, what)
 
-      const frames = [...clif().querySelectorAll<HTMLElement>('.rxm-frame')]
-      expect(frames).toHaveLength(4)
-      expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:15 fact.0')
-      expect(clif().querySelectorAll('.rxm-cell-line')).toHaveLength(0)
+      const run = async () => {
+        // A retry shares the view and can start with its cursor partway through the run.
+        if (!stepOf(clif()).startsWith('step 0 of')) {
+          await click(control(clif(), '↺') as HTMLButtonElement)
+          await waitForStep(0, 'the CLIF view to rewind to step 0')
+        }
+        await follow(click)
+        for (let step = 1; step <= 95; step += 1) {
+          await click(control(clif(), '▶') as HTMLButtonElement)
+          await waitForStep(step, `the CLIF view to reach step ${step}`)
+        }
+        const values = [...clif().querySelectorAll<HTMLElement>('.rxm-register')]
+        expect(values).toHaveLength(17)
+        const v1 = values.find((r) => r.querySelector('dt')?.textContent === 'v1')
+        const dd = v1?.querySelector('dd')
+        expect(dd?.firstChild?.textContent).toBe('2')
+        expect(dd?.querySelector('.value-regs')?.textContent).toBe('a0')
 
-      // THE FRAME'S `next` is the subtraction lowered from pc 11.
-      const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
-      expect(next?.getAttribute('aria-rowindex')).toBe('165')
-      expect(pcOf(next)).toBe('pc11')
-      expect(textOf(next).endsWith('v27 = isub.i64 v24, v26')).toBe(true)
+        const frames = [...clif().querySelectorAll<HTMLElement>('.rxm-frame')]
+        expect(frames).toHaveLength(4)
+        expect(frames[0]?.querySelector('.rxm-callee')?.textContent).toBe('u0:15 fact.0')
+        expect(clif().querySelectorAll('.rxm-cell-line')).toHaveLength(0)
 
-      // AT THE RUN'S END NOTHING RUNS NEXT, though the frame still stands at its last instruction.
-      await userEvent.click(clif().querySelector('.controls .to-newest') as HTMLButtonElement)
-      await until(() => stepOf(clif()).startsWith('step 189 of'), "the CLIF view to reach the run's end")
-      expect(clif().querySelector('.clif-row.is-next')).toBeNull()
+        // THE FRAME'S `next` is the subtraction lowered from pc 11.
+        const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
+        expect(next?.getAttribute('aria-rowindex')).toBe('165')
+        expect(pcOf(next)).toBe('pc11')
+        expect(textOf(next).endsWith('v27 = isub.i64 v24, v26')).toBe(true)
+
+        // AT THE RUN'S END NOTHING RUNS NEXT, though the frame still stands at its last instruction.
+        await click(clif().querySelector('.controls .to-newest') as HTMLButtonElement)
+        await waitForStep(189, "the CLIF view to reach the run's end")
+        expect(clif().querySelector('.clif-row.is-next')).toBeNull()
+      }
+      // Drain the body before retry: an in-flight click can outlive the test, but its bound fits the cleanup hook.
+      const running = run()
+      onTestFinished(async () => {
+        stop.abort()
+        await running.catch(() => {})
+      })
+      await running
     },
     CASE_MS,
   )

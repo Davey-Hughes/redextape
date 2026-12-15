@@ -75,12 +75,18 @@ lost three crates from the breakdown entirely. Recount rather than trust them.
 
 **Two tiers sit outside that count**, because neither runs under `cargo nextest`. The wasm boundary
 has **29** browser tests (`wasm-pack test --headless --chrome crates/redextape-wasm`), run by CI's
-`rust-browser` job. `web/` has tests of its own across two Vitest projects — Node for the pure
-modules, real Chromium for the worker and the app end to end — run by CI's `web` job under the
-coverage gate. Count them with `pnpm test`. `pnpm test:firefox` runs the browser tier in
-Playwright's Firefox (install it once with `pnpm exec playwright install firefox`), where each test
-that needs what only Chromium has is skipped with its reason. `pnpm test:firefox --reporter=verbose`
-prints every reason, where the default reporter leaves some out. `pnpm test:firefox` runs two
+`rust-browser` job. In `web/`, `pnpm test` runs Node tests for the pure modules and real Chromium
+tests for the workers and the app. `pnpm test:browser` runs the Chromium projects: `browser` and
+`browser-scrollbars` run in parallel, then `browser-timing` runs the files in `vite.config.ts`'s
+`TIMING_FILES` one at a time. The asm oracle and clif app files keep their shared fixtures in
+`browser-timing`; the decided λ value rewind case runs there in its own file while `worker.test.ts`
+stays in `browser`. CI's `web` job runs all these projects with Node in one coverage gate
+(`pnpm run test:coverage`). Chromium tests get two retries in CI and zero locally.
+
+`pnpm test:firefox` runs the browser tier in Playwright's Firefox (install it once with
+`pnpm exec playwright install firefox`), where each Chromium-only test is skipped with its reason.
+`pnpm test:firefox --reporter=verbose` prints every reason, where the default reporter leaves some
+out. `pnpm test:firefox` runs two
 Firefox projects, each in a Firefox of its own: `firefox-capture` runs the files on
 `vite.config.ts`'s `CAPTURE_FILES` one at a time, since each takes a pointer capture through real
 input and, in one Firefox, a capture takes the clicks of every other tab; `firefox` runs the rest in

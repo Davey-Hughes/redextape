@@ -116,10 +116,13 @@ export const SCROLLBAR_FILES = [
  * time after the parallel projects finish, so sibling tabs and Node workers cannot skew their readings.
  */
 export const TIMING_FILES = [
+  'tests/browser/asm-oracle.test.ts',
+  'tests/browser/clif-app.test.ts',
   'tests/browser/colour-slices.test.ts',
   'tests/browser/frame-cost.test.ts',
   'tests/browser/lsp-hover.test.ts',
   'tests/browser/session-memory.test.ts',
+  'tests/browser/worker-rewind-value.test.ts',
 ]
 
 /** Every Chromium project's flags: the `browser` project below says what each is for. */

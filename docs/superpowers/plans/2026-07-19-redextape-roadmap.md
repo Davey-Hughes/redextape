@@ -56842,3 +56842,19 @@ change reaches, then restored from a saved copy and compared with `cmp`. The Nod
   one-argument calls and fails with "this function takes 2 argument(s) but 1 were supplied". `::` is the spelling.
 - **`.rxml` has no tree-sitter grammar and no filetype detection in Neovim**, and the site's examples menu does not
   offer the `.rxml` files.
+
+#### ISOLATE THREE TIMING-SENSITIVE CHROMIUM TESTS (2026-12-15 UTC, lane `isolate-browser-timeouts`)
+
+`browser-timing` runs the asm oracle and clif app files with their shared fixtures, and the split
+decided λ value rewind case. If the clif cursor has advanced, the test rewinds to step 0 at the start
+of its retry. A forced interruption at step 47 verified all 95 advances and the jump to the end
+on retry. The rewind case uses a test-only 250,000-step TM cap, beyond its first fill, and checks
+that recording resumes at the next step and that the capped chunk precedes the result carrying
+the decided λ value.
+
+On a single local CPU, the clif step-95, asm fat-frame and rewind cases took 5.079 s, 4.185 s
+and 4.416 s, respectively, in focused runs. The local combined coverage gate met all thresholds
+with 4,633 passes and two expected failures, matching main's test count across one more file.
+Firefox discovery gained only the split file.
+When CI next assigns this branch's `web` job to `450440e2`, compare first-attempt timings and
+retries with [run 1406](https://forge.daveynet.xyz/davey/redextape/actions/runs/1406).
