@@ -1,0 +1,28 @@
+; rxm listing, read back by `parse_rxm` and run by `redextape run`.
+result List<Nat>
+
+    jmp	skip1
+countdown.0:
+    mov	r0, a0
+    mov	r2, r0
+    li	r3, #0
+    cmpeq	r1, r2, r3
+    jz	r1, else2
+    nil	rr
+    jmp	endif3
+else2:
+    mov	r4, r0
+    mov	r7, r0
+    li	r8, #1
+    sub	r6, r7, r8
+    mov	a0, r6
+    call	countdown.0
+    mov	r5, rr
+    cons	rr, r4, r5
+endif3:
+    ret
+skip1:
+    li	r0, #4
+    mov	a0, r0
+    call	countdown.0
+    halt

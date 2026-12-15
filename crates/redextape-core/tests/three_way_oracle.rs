@@ -253,7 +253,7 @@ fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Co
 /// The reference must refuse `src` when this parse does: one that ran it read `src` in another
 /// language, and the legs would be compared against a value from a program the oracle never built.
 /// Asserted before the parse's own assertion because a twin's test drives it in a language whose
-/// front-end refuses everything, and the first assertion to fail hides every later one: this is the
+/// front-end refuses the program, and the first assertion to fail hides every later one: this is the
 /// one place the reference's read of the language and the parse's meet.
 fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>) -> redextape_core::ast::Program {
     let (prog, ds) = language.parse(src, ParseFor::Run);
@@ -271,52 +271,58 @@ fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>) ->
 /// parse read redextape stops at a later assertion, a leg's mismatch or the reference's own check, so
 /// either read going wrong fails this.
 fn assert_refused_by_its_parse(language: Language, twin: impl FnOnce()) {
-    assert_refused_by_its_parse_with(&format!("the {} front-end is not in this build yet", language.label()), twin);
-}
-
-/// `assert_refused_by_its_parse` for a front-end that is built, whose parse refuses with `refusal`.
-fn assert_refused_by_its_parse_with(refusal: &str, twin: impl FnOnce()) {
+    let refusal = match language {
+        Language::C => "expected a function, found",
+        Language::Ml => "a top-level item is a `let`",
+        Language::Redextape => unreachable!("the program is written in redextape"),
+    };
     let msg = panic_message(twin).expect("the oracle passed a program its language cannot parse");
     assert!(msg.starts_with("parse errors: "), "stopped somewhere other than the parse: {msg}");
     assert!(msg.contains(refusal), "{msg}");
 }
 
-/// The C-like parse's refusal of a program that opens with something other than a function, as each
-/// redextape program below does.
-const NOT_A_C_FUNCTION: &str = "expected a function, found";
-
 /// Each twin runs and parses its program in the language it is given. Each program is one its twin
 /// passes as redextape, so a twin that read it as redextape anywhere would not stop at the refusal.
 #[test]
 fn the_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || assert_three_way_in(Language::C, "fn f(x) { x } f(1)"));
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_three_way_in(language, "fn f(x) { x } f(1)"));
+    }
 }
 
 #[test]
 fn the_diverging_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::Ml, || assert_three_way_diverges_in(Language::Ml, FAULT_DEMOS[0]));
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_three_way_diverges_in(language, FAULT_DEMOS[0]));
+    }
 }
 
 #[test]
 fn the_tm_only_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || assert_tm_only_in(Language::C, LAMBDA_LIMITATION_DEMOS[0]));
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_tm_only_in(language, LAMBDA_LIMITATION_DEMOS[0]));
+    }
 }
 
 #[test]
 fn the_tm_legs_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::Ml, || assert_tm_legs_agree_in(Language::Ml, CAPTURE_BOX_DEMOS[0]));
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_tm_legs_agree_in(language, CAPTURE_BOX_DEMOS[0]));
+    }
 }
 
 #[test]
 fn the_tm_refusal_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || {
-        assert_tm_legs_refuse_in(Language::C, CAPTURE_REFUSED_DEMOS[0]);
-    });
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_tm_legs_refuse_in(language, CAPTURE_REFUSED_DEMOS[0]));
+    }
 }
 
 #[test]
 fn the_lambda_refusal_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::Ml, || assert_lambda_refuses_in(Language::Ml, MUTABLE_LAMBDA_REFUSALS[0]));
+    for language in [Language::C, Language::Ml] {
+        assert_refused_by_its_parse(language, || assert_lambda_refuses_in(language, MUTABLE_LAMBDA_REFUSALS[0]));
+    }
 }
 
 /// The capability the binary encoding exists for, stated as an executable claim: `100 * 100` is
@@ -3161,5 +3167,108 @@ fn c_demos_stay_synced_with_every_copy() {
         ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS.len()),
         ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS.len()),
         ("C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS", C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// ML-like programs that reach one value on every leg: a `let rec` head whose body is a call to
+/// another, a `when` guard over cons patterns, `&&`, `||`, `not` and `<>`, annotated parameters and a
+/// written `fun`, an `and` group inside a `let ... in`, and a program that binds `cons` itself, which
+/// `::` must not reach. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list
+/// and `ML_EXAMPLES`; see `ml_demos_stay_synced_with_every_copy`.
+const ML_DEMOS: &[&str] = &[
+    "let rec id x = x let rec pick b = if id b then id 1 else id 2 let main = pick true",
+    "let rec dd xs = match xs with x :: y :: r when x = y -> dd (y :: r) | x :: r -> x :: dd r | [] -> [] \
+     let main = dd [1; 1; 2; 3; 3]",
+    "let rec small xs = match xs with [] -> true | x :: r -> x < 10 && small r \
+     let main = small [1; 2] && not (small [1; 20]) || 1 <> 1",
+    "let twice (f : nat -> nat) (x : nat) : nat = f (f x) let main = twice (fun n -> n * 2) 3",
+    "let main = let rec ev n = if n = 0 then true else od (n - 1) and od n = if n = 0 then false else ev (n - 1) \
+     in od 7",
+    "let cons a b = b let main = [[1; 2]; 3 :: []] (* nested *)",
+];
+
+/// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even"];
+
+/// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
+const ML_TM_CAPPED: &[&str] = &["map-fold"];
+
+/// The text of `web/src/examples/{stem}.rxml`.
+fn ml_example(stem: &str) -> String {
+    let path = format!("{}/../../web/src/examples/{stem}.rxml", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+}
+
+/// The reference, λ and the decoded rxm listing agree on `src`'s value, and both fitted TMs stop at
+/// `TM_DEFAULT_CAPS`. A program that later fits the caps fails here, so its stem moves to the
+/// uncapped list rather than staying exempt.
+fn assert_tm_capped_in(language: Language, src: &str) {
+    let reference = run_in(language, src);
+    let prog = parsed(language, src, &reference);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    assert_mints_no_bindable_name(language, src, &core);
+    let want = reference.unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}")).observable();
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
+    assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "reference vs λ disagree for: {src}");
+    let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+    let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+    let (Some(listing), Some(header)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+    let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
+    for _ in cursor.by_ref() {}
+    assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src}");
+    let got =
+        decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result);
+    assert_eq!(got, Ok(want), "reference vs rxm disagree for: {src}");
+    for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+        let run = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS).0;
+        assert!(matches!(run, TmRun::HitCap), "{src}: expected the fitted TM to stop at its caps, got {run:?}");
+    }
+}
+
+#[test]
+fn ml_demos_agree_on_every_leg() {
+    for src in ML_DEMOS {
+        assert_three_way_in(Language::Ml, src);
+    }
+}
+
+#[test]
+fn ml_examples_agree_on_every_leg() {
+    for stem in ML_EXAMPLES {
+        assert_three_way_in(Language::Ml, &ml_example(stem));
+    }
+}
+
+#[test]
+fn ml_examples_past_the_tm_caps_agree_on_every_other_leg() {
+    for stem in ML_TM_CAPPED {
+        assert_tm_capped_in(Language::Ml, &ml_example(stem));
+    }
+}
+
+/// Each `.rxml` example is in exactly one list, so a new one cannot go unchecked.
+#[test]
+fn every_ml_example_is_in_one_list() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    let mut stems: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "rxml"))
+        .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect();
+    stems.sort();
+    let mut listed: Vec<String> = ML_EXAMPLES.iter().chain(ML_TM_CAPPED).map(|s| (*s).to_string()).collect();
+    listed.sort();
+    assert_eq!(stems, listed);
+}
+
+/// The native oracles copy `ML_DEMOS`, `ML_EXAMPLES` and `ML_TM_CAPPED` as they copy `MUTABLE_DEMOS`.
+#[test]
+fn ml_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ML_DEMOS", ML_DEMOS.len()),
+        ("ML_EXAMPLES", ML_EXAMPLES.len()),
+        ("ML_TM_CAPPED", ML_TM_CAPPED.len()),
     ]);
 }

@@ -351,10 +351,10 @@ f: ; the entry
             Language::Source(Source::C).nav("nat main() { nat x = 1; return x; }").is_some(),
             "the C-like front-end"
         );
-        // The same text is clean redextape and indexes above, so an index here would come from a
-        // redextape parse: go-to-definition, references and the outline of a `.rxml` document
-        // answered in a language it is not written in.
-        assert!(Language::Source(Source::Ml).nav("let x = 1;\nx\n").is_none(), "no ML-like front-end to index");
+        assert!(
+            Language::Source(Source::Ml).nav("let x = 1\nlet main = x\n").is_some(),
+            "the ML-like front-end indexes"
+        );
     }
 
     #[test]

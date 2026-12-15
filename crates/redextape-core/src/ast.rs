@@ -124,6 +124,9 @@ pub enum Stmt {
         type_params: Vec<TypeParam>,
         /// The written result type, `-> R`, or `None`.
         ret: Option<TypeExpr>,
+        /// True when this `fn` opens a new run even after another `fn`: an ML `let rec` head. False
+        /// for an ML `and` and for C-like and redextape functions, whose runs end at a non-`fn`.
+        starts_run: bool,
     },
     Assign {
         target: String,
@@ -245,6 +248,12 @@ pub enum Expr {
     },
     List {
         items: Vec<Expr>,
+        span: Span,
+    },
+    /// `head :: tail`: the list `tail` with `head` in front. Only the ML-like front-end writes it.
+    Cons {
+        head: Box<Expr>,
+        tail: Box<Expr>,
         span: Span,
     },
     /// `(e1, e2, ...)` — a tuple of two or more parts. `(e)` is grouping and never makes one.
@@ -562,7 +571,7 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
                 work.push(DropItem::E(*base));
             }
         }
-        Expr::Binary { lhs, rhs, .. } => {
+        Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
             work.push(DropItem::E(*std::mem::replace(lhs, Box::new(leaf_expr()))));
             work.push(DropItem::E(*std::mem::replace(rhs, Box::new(leaf_expr()))));
         }
@@ -697,6 +706,7 @@ impl Expr {
             | Expr::Bool { span, .. }
             | Expr::Var { span, .. }
             | Expr::List { span, .. }
+            | Expr::Cons { span, .. }
             | Expr::Tuple { span, .. }
             | Expr::Project { span, .. }
             | Expr::Binary { span, .. }
@@ -746,7 +756,7 @@ impl Stmt {
     }
 }
 
-/// The maximal run of consecutive `Stmt::Fn` containing `i`.
+/// The maximal run of consecutive `Stmt::Fn` containing `i`, where a `starts_run` `fn` opens a new one.
 ///
 /// A run is the unit `typeck::infer_fn_run` pre-binds: every name in it is bound before any body
 /// is checked, so a member may forward-reference or mutually recurse with any other member, and
@@ -769,11 +779,14 @@ impl Stmt {
 pub(crate) fn fn_run_at(stmts: &[Stmt], i: usize) -> std::ops::Range<usize> {
     assert!(matches!(stmts.get(i), Some(Stmt::Fn { .. })), "fn_run_at asked at a statement that is not a `fn`");
     let mut start = i;
-    while start > 0 && matches!(stmts.get(start - 1), Some(Stmt::Fn { .. })) {
+    while start > 0
+        && !matches!(stmts[start], Stmt::Fn { starts_run: true, .. })
+        && matches!(stmts.get(start - 1), Some(Stmt::Fn { .. }))
+    {
         start -= 1;
     }
     let mut end = i + 1;
-    while matches!(stmts.get(end), Some(Stmt::Fn { .. })) {
+    while matches!(stmts.get(end), Some(Stmt::Fn { starts_run: false, .. })) {
         end += 1;
     }
     start..end
@@ -843,6 +856,23 @@ mod tests {
                 assert_eq!(fn_run_at(stmts, i), expected, "n={n}, asked at {i}");
             }
         }
+    }
+
+    /// A `fn` marked `starts_run` opens a fresh run with no statement between: `[Fn, Fn{starts_run},
+    /// Fn]` is the runs 0..1 and 1..3 from every index. The backward scan stops at the marked `fn`
+    /// and the forward scan stops before it, so each half is pinned by an index on its own side.
+    #[test]
+    fn a_fn_that_starts_a_run_splits_two_adjacent_runs() {
+        use crate::ast::{Stmt, fn_run_at};
+        use crate::parser::parse_recovering;
+
+        let (mut parsed, _diags) = parse_recovering("fn a(n) { n } fn b(n) { n } fn c(n) { n } 0");
+        let stmts = &mut parsed.program.block.stmts;
+        let Stmt::Fn { starts_run, .. } = &mut stmts[1] else { panic!("a `fn`: {:?}", stmts[1]) };
+        *starts_run = true;
+        assert_eq!(fn_run_at(stmts, 0), 0..1);
+        assert_eq!(fn_run_at(stmts, 1), 1..3);
+        assert_eq!(fn_run_at(stmts, 2), 1..3);
     }
 
     /// A non-`fn` statement ends a run, and a `fn` after it starts a fresh one — the rule

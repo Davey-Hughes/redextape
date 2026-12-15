@@ -91,22 +91,6 @@ fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypePara
     }
 }
 
-/// A function's head as its language declares one: `fn fact(n: Nat) -> Nat`, `nat fact(nat n)`.
-fn fn_head(
-    language: Language,
-    name: &str,
-    type_params: &[crate::ast::TypeParam],
-    params: &[crate::ast::Param],
-    ret: Option<&crate::ast::TypeExpr>,
-) -> String {
-    if language == Language::C {
-        return crate::frontend::c::fn_head(name, params, ret);
-    }
-    let mut head = String::new();
-    crate::printer::fn_head(&mut head, name, type_params, params, ret);
-    head
-}
-
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
 /// along the way.
 ///
@@ -120,6 +104,7 @@ fn fn_head(
 /// **EXHAUSTIVE MATCHES, NO `_` ARM.** A new `Stmt` or `Expr` variant must be a compile error here
 /// rather than a construct hover silently never reaches — the same argument `outline_kind` makes for
 /// matching `DefKind` exhaustively.
+#[allow(clippy::too_many_lines, reason = "the statement and expression walks share one worklist of each kind")]
 fn walk(program: &Program, offset: usize) -> Walked {
     // An explicit worklist rather than recursion: `ast.rs` builds trees up to roughly `MAX_TOKENS`/2
     // deep and states that its own `Drop` is iterative for exactly that reason. A recursive walk here
@@ -131,16 +116,24 @@ fn walk(program: &Program, offset: usize) -> Walked {
     while let Some(block) = blocks.pop() {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => exprs.push(value),
+                // An ML `let f x y = …` is a function as written, so it hovers as one; a redextape `let`
+                // is a value whatever it holds, and so is an ML `let f = fun x -> …`.
+                Stmt::Let { name, name_span, value, .. } => {
+                    let arity = sugar_arity(Some(value));
+                    if program.language == Language::Ml && arity > 0 {
+                        out.fns.push((*name_span, format!("let {name}"), arity));
+                    }
+                    exprs.push(value);
+                }
+                Stmt::Assign { value, .. } | Stmt::Expr(value) => exprs.push(value),
                 Stmt::LetTuple { parts, value, .. } => {
                     exprs.push(value);
                     for part in parts {
                         pattern_literal(part, offset, &mut out);
                     }
                 }
-                Stmt::Fn { name, params, body, name_span, type_params, ret, .. } => {
-                    let head = fn_head(program.language, name, type_params, params, ret.as_ref());
-                    out.fns.push((*name_span, head, params.len()));
+                Stmt::Fn { name_span, body, .. } => {
+                    out.fns.extend(fn_head(program.language, stmt).map(|(head, arity)| (*name_span, head, arity)));
                     blocks.push(body);
                 }
                 // A `while` holds both an expression and a block: a walk that visited neither would
@@ -188,7 +181,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.extend(fields.iter().map(|f| &f.value));
                     exprs.extend(base.as_deref());
                 }
-                Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
+                Expr::Binary { lhs, rhs, .. }
+                | Expr::Range { start: lhs, end: rhs, .. }
+                | Expr::Cons { head: lhs, tail: rhs, .. } => {
                     exprs.push(lhs);
                     exprs.push(rhs);
                 }
@@ -231,6 +226,37 @@ fn walk(program: &Program, offset: usize) -> Walked {
         }
     }
     out
+}
+
+/// A `fn`'s head as its language writes it, `fn id<T>(x: T) -> T` or `let rec add`, and how many
+/// parameters it takes as written.
+fn fn_head(language: Language, stmt: &Stmt) -> Option<(String, usize)> {
+    let Stmt::Fn { name, params, body, type_params, ret, starts_run, .. } = stmt else { return None };
+    if language == Language::Ml {
+        let keyword = if *starts_run { "let rec" } else { "and" };
+        return Some((format!("{keyword} {name}"), params.len() + sugar_arity(body.tail.as_deref())));
+    }
+    if language == Language::C {
+        return Some((crate::frontend::c::fn_head(name, params, ret.as_ref()), params.len()));
+    }
+    let mut head = String::new();
+    crate::printer::fn_head(&mut head, name, type_params, params, ret.as_ref());
+    Some((head, params.len()))
+}
+
+/// How many parameters ML function sugar wrote before `=`, counted from the lambdas it lowered to.
+/// A sugar lambda starts at its own parameter, where a written `fun` starts at the keyword before it,
+/// so the count stops at the first lambda the program spelled out.
+fn sugar_arity(mut e: Option<&Expr>) -> usize {
+    let mut arity = 0;
+    while let Some(Expr::Lambda { params, body, span }) = e
+        && let [param] = params.as_slice()
+        && param.span.start == span.start
+    {
+        arity += 1;
+        e = Some(body);
+    }
+    arity
 }
 
 fn record_literal(out: &mut Walked, offset: usize, span: Span, literal: Lit) {
@@ -304,8 +330,7 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
     source(Language::Redextape, src, offset, nav)
 }
 
-/// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`. `None` for a
-/// front-end not in this build, which has no tree to hover over.
+/// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`.
 #[must_use]
 pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
     // `ParseFor::Nav`, not `Run`: the file hover is worth most on is the one being typed into, which
@@ -515,6 +540,35 @@ mod tests {
     /// The answer's title and lines joined, for assertions that do not care about the split.
     fn text(a: &HoverAnswer) -> String {
         std::iter::once(a.title.clone()).chain(a.lines.iter().cloned()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// `source` in the ML-like front-end at the `nth` occurrence of `needle`, with a fresh index.
+    fn ml_at(src: &str, needle: &str, nth: usize) -> Option<HoverAnswer> {
+        let offset = src.match_indices(needle).nth(nth).expect("the needle").0;
+        let nav = crate::binder::nav(Language::Ml, src);
+        source(Language::Ml, src, offset, nav.as_ref())
+    }
+
+    #[test]
+    fn an_ml_function_hovers_with_its_written_keyword_and_arity() {
+        let src = "let rec add a b = a + b\nlet main = add 1 2\n";
+        for nth in [0, 1] {
+            let a = ml_at(src, "add", nth).expect("a hover");
+            assert_eq!(text(&a), "let rec add\n2 parameters", "occurrence {nth}");
+        }
+        let src = "let add a b = a + b\nlet main = add 1 2\n";
+        assert_eq!(ml_at(src, "add", 1).map(|a| text(&a)).as_deref(), Some("let add\n2 parameters"));
+        let src = "let rec ev n = od n\nand od n = fun m -> m\nlet main = ev 1 2\n";
+        assert_eq!(ml_at(src, "od", 1).map(|a| text(&a)).as_deref(), Some("and od\n1 parameter"));
+        // A written `fun` is a value bound to a name, as in redextape, so there is no arity to show.
+        assert_eq!(ml_at("let id = fun x -> x\nlet main = id 1\n", "id", 1), None);
+    }
+
+    #[test]
+    fn an_ml_literal_hovers_with_its_ml_type() {
+        let a = ml_at("let main = 41 + 1\n", "41", 0).expect("a hover");
+        assert_eq!((a.title.as_str(), a.span), ("nat", Span::new(11, 13)));
+        assert_eq!(ml_at("let main = true\n", "true", 0).map(|a| a.title).as_deref(), Some("bool"));
     }
 
     /// `rxt`, building its own `NameIndex` fresh. What every name-resolving test below needs: the

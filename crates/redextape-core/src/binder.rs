@@ -108,7 +108,7 @@ pub fn nav_rxt(src: &str) -> Option<NameIndex> {
 }
 
 /// `nav_rxt` for `src` written in `language`, through the dispatcher's `ParseFor::Nav`, which keeps
-/// `parse_for_nav`'s answer for redextape. `None` for a front-end not in this build.
+/// `parse_for_nav`'s answer for redextape. `None` when the parser cannot recover a tree.
 #[must_use]
 pub fn nav(language: Language, src: &str) -> Option<NameIndex> {
     let (program, _diags) = language.parse(src, ParseFor::Nav);
@@ -370,7 +370,7 @@ impl<'a> Binder<'a> {
                 }
                 work.extend(base.as_deref().map(|b| Work::E(b, scope)));
             }
-            Expr::Binary { lhs, rhs, .. } => {
+            Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
                 work.push(Work::E(lhs, scope));
                 work.push(Work::E(rhs, scope));
             }

@@ -460,15 +460,19 @@ fn an_example_in_no_source_language_fails_naming_it() {
 }
 
 /// `core_and_ty_in` parses in the language it is given. `1 + 2` is clean redextape, so a parse that
-/// read it as redextape would answer a `Core` and `Nat` rather than the ML-like refusal.
+/// read it as redextape would answer a `Core` and `Nat` rather than the requested parser's refusal.
 #[test]
 fn core_and_ty_in_parses_in_the_language_it_is_given() {
-    let msg = redextape_test_support::panic_message(|| {
-        common::core_and_ty_in(Language::Ml, "1 + 2");
-    })
-    .expect("an ML-like program was built though its front-end is not");
-    assert!(msg.starts_with("parse errors for 1 + 2: "), "{msg}");
-    assert!(msg.contains("the ML-like front-end is not in this build yet"), "{msg}");
+    for (language, refusal) in
+        [(Language::C, "expected a function, found"), (Language::Ml, "a top-level item is a `let`")]
+    {
+        let msg = redextape_test_support::panic_message(|| {
+            common::core_and_ty_in(language, "1 + 2");
+        })
+        .expect("built a program its language rejects");
+        assert!(msg.starts_with("parse errors for 1 + 2: "), "{msg}");
+        assert!(msg.contains(refusal), "{msg}");
+    }
 }
 
 /// Programs small enough that some of them fit every width below `MIN_FIELD_WIDTH` in each encoding,
@@ -506,9 +510,8 @@ fn every_example_pinned_below_the_search_gives_its_answer_or_overflows() {
     let mut seen = std::collections::BTreeMap::<(usize, &str), (u32, u32)>::new();
     for (name, language, src) in &programs {
         let (core, ty) = common::core_and_ty_in(*language, src);
-        // The reference evaluates the Core parsed above rather than reading `src` again: an example
-        // in a language with no front-end stops at that parse, so a second read could ignore the
-        // language and no run would notice.
+        // The reference evaluates the Core parsed above; an independent read would need to carry
+        // the same source language to avoid comparing against a different program.
         let reference =
             redextape_core::interp::eval(&core).unwrap_or_else(|e| panic!("{name}: the reference run failed: {e:?}"));
         let prog = lower_program(&core).unwrap_or_else(|e| panic!("{name}: no rxm lowering: {e:?}"));

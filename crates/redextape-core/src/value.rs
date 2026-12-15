@@ -298,17 +298,28 @@ pub(crate) fn type_bounds_value_depth(root: &Ty) -> bool {
 /// Returns `None` if the size, container depth or named-type instantiation exceeds its budget.
 #[must_use]
 pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> {
-    format_value_capped_in(v, ty, budget, ['[', ']'])
+    format_value_spelled(v, ty, budget, &Spelling::REDEXTAPE)
 }
 
-/// `format_value_capped` with each list written between `list`'s two brackets, as a front-end
-/// whose lists are `{1, 2}` writes them. A tuple keeps its parentheses.
-pub(crate) fn format_value_capped_in(v: &Value, ty: &Ty, budget: usize, list: [char; 2]) -> Option<String> {
+/// The parts of a value's print that differ between source languages. Tuples keep their parentheses.
+pub(crate) struct Spelling {
+    pub list: [char; 2],
+    pub list_separator: &'static str,
+    pub function: &'static str,
+}
+
+impl Spelling {
+    pub const REDEXTAPE: Spelling = Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>" };
+    pub const C: Spelling = Spelling { list: ['{', '}'], ..Self::REDEXTAPE };
+}
+
+/// `format_value_capped` with the source language's spelling.
+pub(crate) fn format_value_spelled(v: &Value, ty: &Ty, budget: usize, spelling: &Spelling) -> Option<String> {
     let mut out = String::new();
     let mut left = budget;
     let (root, defs) = crate::ty::peel(ty);
     let mut unfold = Unfolder::new(defs);
-    fmt_into(v, Some(root), &mut out, &mut left, &mut unfold, 0, list).then_some(out)
+    fmt_into(v, Some(root), &mut out, &mut left, &mut unfold, 0, spelling).then_some(out)
 }
 
 /// A list spine is walked iteratively to keep long spines off the stack. Charge each spine step
@@ -322,7 +333,7 @@ fn fmt_into(
     budget: &mut usize,
     unfold: &mut Unfolder<'_>,
     depth: usize,
-    list: [char; 2],
+    spelling: &Spelling,
 ) -> bool {
     if depth >= MAX_VALUE_DEPTH
         && (matches!(v, Value::Cons(..)) || matches!(ty, Some(Ty::List(_) | Ty::String | Ty::Tuple(_) | Ty::Named(..))))
@@ -359,16 +370,17 @@ fn fmt_into(
     // How a cons spine prints here, and the type each head is printed at, by position. A `Ty::Tuple` of
     // `n` parts prints a list of exactly `n` cells as `(a, b)`, each part at its type; a shape the type
     // does not fit prints untyped from there down.
+    let [left, right] = spelling.list;
     let (open, close, heads) = match ty {
         Some(Ty::Tuple(parts)) if spine_len(v, parts.len() + 1) == Some(parts.len()) => ('(', ')', Heads::Parts(parts)),
-        Some(Ty::List(elem)) => (list[0], list[1], Heads::Each(elem)),
-        _ => (list[0], list[1], Heads::Untyped),
+        Some(Ty::List(elem)) => (left, right, Heads::Each(elem)),
+        _ => (left, right, Heads::Untyped),
     };
     match v {
         Value::Nat(n) => out.push_str(&n.to_string()),
         Value::Bool(b) => out.push_str(&b.to_string()),
         Value::Unit => out.push_str("()"),
-        Value::Nil => out.extend(list),
+        Value::Nil => out.extend(spelling.list),
         Value::Cons(_, _) => {
             out.push(open);
             let mut cur: &Value = v;
@@ -379,14 +391,14 @@ fn fmt_into(
                 let Some(next) = budget.checked_sub(1) else { return false };
                 *budget = next;
                 if i > 0 {
-                    out.push_str(", ");
+                    out.push_str(if open == '(' { ", " } else { spelling.list_separator });
                 }
                 let head_ty = match heads {
                     Heads::Parts(parts) => parts.get(i),
                     Heads::Each(elem) => Some(elem),
                     Heads::Untyped => None,
                 };
-                if !fmt_into(h, head_ty, out, budget, unfold, depth + 1, list) {
+                if !fmt_into(h, head_ty, out, budget, unfold, depth + 1, spelling) {
                     return false;
                 }
                 i += 1;
@@ -394,7 +406,7 @@ fn fmt_into(
             }
             out.push(close);
         }
-        Value::Closure { .. } | Value::Builtin(_) | Value::Function => out.push_str("<fn>"),
+        Value::Closure { .. } | Value::Builtin(_) | Value::Function => out.push_str(spelling.function),
         Value::Box(_) => out.push_str("<non-value>"),
     }
     true
@@ -451,7 +463,7 @@ fn fmt_named(
                 out.push_str(&names[field].0);
                 out.push_str(": ");
             }
-            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, ['[', ']']) {
+            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, &Spelling::REDEXTAPE) {
                 return Some(false);
             }
         }

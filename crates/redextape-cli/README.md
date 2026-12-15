@@ -8,6 +8,7 @@
     redextape lint foo.rxt           parse, type and lint diagnostics
     redextape run foo.rxt            evaluate the program, print the value
     redextape run foo.rxc            evaluate a C-like program
+    redextape run foo.rxml           evaluate an ML-like program
     redextape run foo.tm             simulate the machine, decode its tapes
     redextape run foo.rxm            execute the listing, decode its result
     redextape emit foo.rxt --lang tm compile to a backend text form
@@ -23,9 +24,10 @@ that same parse failure as a diagnostic and exits `1`. Diagnostics go to stderr,
 only when stderr is a terminal and `NO_COLOR` is not set.
 
 A file's kind comes from its extension, matched in any letter case, so `M.TM` is a machine and
-`P.RXC` is C-like source. `lint`, `emit` and `run` accept `.rxt` and `.rxc` source; stdin and unknown
-file extensions use redextape syntax. Running C-like source prints results in its spelling, for
-example `{4, 3, 2, 1}`; running the emitted `.tm` or `.rxm` prints `[4, 3, 2, 1]`. `fmt` accepts
+`P.RXC` is C-like source. `lint`, `emit` and `run` accept `.rxt`, `.rxc` and `.rxml` source; stdin and
+unknown file extensions use redextape syntax. Running C-like source prints values such as
+`{4, 3, 2, 1}` and running ML-like source prints `[4; 3; 2; 1]`. Running either emitted `.tm` or
+`.rxm` prints `[4, 3, 2, 1]`. `fmt` accepts
 `.rxt`, `.tm` and `.rxm`, and `run` also accepts those two compiled forms. A `.rxlambda` file given
 to any of the four commands, or a `.tm` or `.rxm` file given to `lint` or `emit`, is refused by its
 extension before it is read, at exit `2`, unless `fmt`'s `--form` names a form for it.

@@ -265,6 +265,7 @@ impl Parser<'_> {
         let body = self.block()?;
         let span = Span::new(start, body.span.end);
         Ok(Stmt::Fn {
+            starts_run: false,
             name: name_text,
             params,
             body,

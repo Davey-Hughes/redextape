@@ -40,17 +40,17 @@ pub fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>
 }
 
 /// Panics unless `f` panics at the assertion whose message starts with `at`, carrying `language`'s
-/// "not in this build yet" refusal. A test drives a twin or helper in a language whose front-end
-/// refuses everything, so nothing after the first assertion that sees the refusal runs; a read that ignored the
-/// language moves the panic to a later assertion whose message carries the same refusal, which is why
-/// the assertion is pinned as well as the refusal.
+/// refusal of redextape syntax. The test input parses successfully as redextape, so a read that
+/// ignores the requested language will pass its own parse step. If the other leg refused the
+/// program, that disagreement can still produce a panic further along in the test. Pinning the
+/// assertion as well as the refusal ensures the panic came from the parse being checked.
+/// The prefix is supplied by the caller because the oracle and its helpers label inputs differently.
 pub fn assert_refused_at(at: &str, language: Language, f: impl FnOnce()) {
-    assert_refused_with(at, &format!("the {} front-end is not in this build yet", language.label()), f);
-}
-
-/// `assert_refused_at` for a front-end that is built, whose parse refuses the program with `refusal`.
-#[allow(dead_code, reason = "each test binary that includes this module uses its own subset")]
-pub fn assert_refused_with(at: &str, refusal: &str, f: impl FnOnce()) {
+    let refusal = match language {
+        Language::C => "expected a function, found",
+        Language::Ml => "a top-level item is a `let`",
+        Language::Redextape => unreachable!("the program is written in redextape"),
+    };
     let msg = redextape_test_support::panic_message(f).expect("a program ran though its parse refuses it");
     assert!(msg.starts_with(at), "stopped somewhere other than {at:?}: {msg}");
     assert!(msg.contains(refusal), "{msg}");

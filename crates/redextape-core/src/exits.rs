@@ -195,7 +195,9 @@ pub fn has_exit(b: &Block) -> bool {
                     work.extend(fields.iter().map(|f| (&f.value, looped)));
                     work.extend(base.as_deref().map(|b| (b, looped)));
                 }
-                Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
+                Expr::Binary { lhs, rhs, .. }
+                | Expr::Range { start: lhs, end: rhs, .. }
+                | Expr::Cons { head: lhs, tail: rhs, .. } => {
                     work.push((lhs, looped));
                     work.push((rhs, looped));
                 }
@@ -371,7 +373,9 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
             work.extend(fields.iter().map(|f| Work::E(&f.value, v)));
             work.extend(base.as_deref().map(|b| Work::E(b, v)));
         }
-        Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Range { start: lhs, end: rhs, .. }
+        | Expr::Cons { head: lhs, tail: rhs, .. } => {
             work.push(Work::E(lhs, v));
             work.push(Work::E(rhs, v));
         }

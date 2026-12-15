@@ -101,9 +101,11 @@ fn assert_cross_backend_agree_in(language: Language, src: &str) {
 /// reaches the reference's failure instead.
 #[test]
 fn the_cross_backend_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_at("parse errors for `1 + 2`: ", Language::Ml, || {
-        assert_cross_backend_agree_in(Language::Ml, "1 + 2");
-    });
+    for language in [Language::C, Language::Ml] {
+        assert_refused_at("parse errors for `1 + 2`: ", language, || {
+            assert_cross_backend_agree_in(language, "1 + 2");
+        });
+    }
 }
 
 /// The demo set: arithmetic, comparison, list construction/access, recursion, and a defunctionalized
@@ -1005,5 +1007,42 @@ fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `ML_DEMOS`, kept equal by that file's
+/// `ml_demos_stay_synced_with_every_copy`.
+const ML_DEMOS: &[&str] = &[
+    "let rec id x = x let rec pick b = if id b then id 1 else id 2 let main = pick true",
+    "let rec dd xs = match xs with x :: y :: r when x = y -> dd (y :: r) | x :: r -> x :: dd r | [] -> [] \
+     let main = dd [1; 1; 2; 3; 3]",
+    "let rec small xs = match xs with [] -> true | x :: r -> x < 10 && small r \
+     let main = small [1; 2] && not (small [1; 20]) || 1 <> 1",
+    "let twice (f : nat -> nat) (x : nat) : nat = f (f x) let main = twice (fun n -> n * 2) 3",
+    "let main = let rec ev n = if n = 0 then true else od (n - 1) and od n = if n = 0 then false else ev (n - 1) \
+     in od 7",
+    "let cons a b = b let main = [[1; 2]; 3 :: []] (* nested *)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even"];
+
+/// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
+/// take them with the rest.
+const ML_TM_CAPPED: &[&str] = &["map-fold"];
+
+/// The text of `web/src/examples/{stem}.rxml`.
+fn ml_example(stem: &str) -> String {
+    let path = format!("{}/../../web/src/examples/{stem}.rxml", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+}
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_demos() {
+    for src in ML_DEMOS {
+        assert_cross_backend_agree_in(Language::Ml, src);
+    }
+    for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
+        assert_cross_backend_agree_in(Language::Ml, &ml_example(stem));
     }
 }

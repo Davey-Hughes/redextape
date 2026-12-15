@@ -295,7 +295,7 @@ impl Lints {
                     self.expr(base);
                 }
             }
-            Expr::Binary { lhs, rhs, .. } => {
+            Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);
             }

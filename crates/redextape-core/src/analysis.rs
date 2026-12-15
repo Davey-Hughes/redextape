@@ -178,15 +178,53 @@ pub fn classify_source(src: &str) -> Classified {
     classify(Language::Redextape, src)
 }
 
-/// `classify_source` for `src` written in `language`: empty for a front-end not in this build,
-/// whose lexer is not here to recover tokens from.
+/// `classify_source` for `src` written in `language`, using that front-end's lexer.
 #[must_use]
 pub fn classify(language: Language, src: &str) -> Classified {
     match language {
         Language::Redextape => classify_rxt(src),
         Language::C => crate::frontend::c::classify(src),
-        Language::Ml => Classified::new(),
+        Language::Ml => classify_ml(src),
     }
+}
+
+/// `classify_rxt` with the ML-like front-end's own lexer, comments included.
+fn classify_ml(src: &str) -> Classified {
+    use crate::frontend::ml::lexer::{self, Keyword, TokenKind as Ml};
+    let (tokens, comments, _diagnostics) = lexer::lex(src);
+    let class = |kind: Ml| match kind {
+        Ml::Nat(_) => TokenClass::Nat,
+        Ml::Ident | Ml::Underscore => TokenClass::Ident,
+        Ml::Keyword(Keyword::True | Keyword::False) => TokenClass::Bool,
+        Ml::Keyword(_) | Ml::Unsupported => TokenClass::Keyword,
+        Ml::Plus
+        | Ml::Minus
+        | Ml::Star
+        | Ml::Eq
+        | Ml::Ne
+        | Ml::Lt
+        | Ml::Gt
+        | Ml::Le
+        | Ml::Ge
+        | Ml::AndAnd
+        | Ml::OrOr
+        | Ml::ColonColon => TokenClass::Operator,
+        Ml::LParen
+        | Ml::RParen
+        | Ml::LBracket
+        | Ml::RBracket
+        | Ml::Semi
+        | Ml::SemiSemi
+        | Ml::Comma
+        | Ml::Colon
+        | Ml::Arrow
+        | Ml::Bar
+        | Ml::Eof => TokenClass::Punct,
+    };
+    let mut out: Classified = tokens.iter().filter(|t| t.kind != Ml::Eof).map(|t| (t.span, class(t.kind))).collect();
+    out.extend(comments.iter().map(|span| (*span, TokenClass::Comment)));
+    out.sort_by_key(|(s, _)| s.start);
+    out
 }
 
 fn classify_rxt(src: &str) -> Classified {
@@ -272,6 +310,27 @@ fn class_of(k: TokenKind) -> TokenClass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_reads_ml_with_its_own_lexer_and_keeps_its_comments() {
+        let src = "let rec f x = x :: [] (* c *)";
+        let got: Vec<_> = classify(Language::Ml, src).into_iter().map(|(s, c)| (&src[s.start..s.end], c)).collect();
+        assert_eq!(
+            got,
+            [
+                ("let", TokenClass::Keyword),
+                ("rec", TokenClass::Keyword),
+                ("f", TokenClass::Ident),
+                ("x", TokenClass::Ident),
+                ("=", TokenClass::Operator),
+                ("x", TokenClass::Ident),
+                ("::", TokenClass::Operator),
+                ("[", TokenClass::Punct),
+                ("]", TokenClass::Punct),
+                ("(* c *)", TokenClass::Comment),
+            ]
+        );
+    }
 
     #[test]
     fn classify_source_labels_keywords_names_and_literals() {

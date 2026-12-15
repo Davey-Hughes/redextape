@@ -11,6 +11,10 @@ Programs are written in `.rxt`, a small typed language. The compiler turns a pro
 step in the λ view is one β-reduction of the term, and a step in the Turing machine view is one move
 of the machine.
 
+The compiler also reads C-like `.rxc` and ML-like `.rxml` source. The ML-like syntax has `let rec`,
+`match` and curried functions. The command-line tool shows values and types in the source language's
+spelling, such as `[4; 3; 2; 1]` and `nat list` for `.rxml`.
+
 ## What it does
 
 - `.rxt` has functions, closures, `let` and `mut` bindings, `if` and `else if` (an `if` with no `else`
@@ -49,15 +53,15 @@ of the machine.
   kept in the URL's fragment, which the browser doesn't send to the server.
 - The tests run the same programs through a reference interpreter, the λ reducer, the Turing machine
   with unary and binary tapes, and native code, and fail if any two disagree.
-- `redextape-lsp` is a language server for `.rxt` and for the λ, rxm and Turing machine text formats.
-  There are tree-sitter grammars for all four and a Neovim plugin that sets them up. The site's
-  editor uses the same server and the `.rxt` grammar.
+- `redextape-lsp` is a language server for `.rxt`, `.rxc`, `.rxml` and the λ, rxm and Turing machine
+  text formats. There are tree-sitter grammars for `.rxt` and the three backend text formats and a
+  Neovim plugin that sets them up. The site's editor uses the same server and the `.rxt` grammar.
 - `redextape` is the command-line tool. It formats, lints and runs programs, and writes out a
   program's λ-term, rxm program or Turing machine.
 
 ## How it works
 
-The compiler is written in Rust. It parses `.rxt`, infers types with Hindley–Milner and lowers the
+The compiler is written in Rust. It parses source, infers types with Hindley–Milner and lowers the
 program to a small core language. From there it goes two ways.
 
 The λ backend builds one term for the whole program. Numbers are Church numerals, booleans and lists

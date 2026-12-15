@@ -620,6 +620,12 @@ impl<'a> Infer<'a> {
         self.language.type_text_named(ty, &self.rigid)
     }
 
+    /// Two types for one message, so a variable in both has one name: `'a -> 'a` against `'b list`.
+    fn type_pair(&self, a: &Ty, b: &Ty) -> (String, String) {
+        let mut texts = self.language.types_text(&[a, b], &self.rigid).into_iter();
+        (texts.next().unwrap_or_default(), texts.next().unwrap_or_default())
+    }
+
     fn is_rigid(&self, v: u32) -> bool {
         self.rigid.contains_key(&v)
     }
@@ -799,12 +805,11 @@ impl<'a> Infer<'a> {
                         self.unify(x, y, span);
                     }
                 } else {
+                    let (expected, found) = self.type_pair(&a, &b);
                     self.error(
                         span,
                         format!(
-                            "type mismatch: expected `{}`, found `{}` (a tuple of {} parts where {} were expected)",
-                            self.type_text(&a),
-                            self.type_text(&b),
+                            "type mismatch: expected `{expected}`, found `{found}` (a tuple of {} parts where {} were expected)",
                             ys.len(),
                             xs.len()
                         ),
@@ -812,7 +817,7 @@ impl<'a> Infer<'a> {
                 }
             }
             _ => {
-                let (expected, found) = (self.type_text(&a), self.type_text(&b));
+                let (expected, found) = self.type_pair(&a, &b);
                 let mut message = format!("type mismatch: expected `{expected}`, found `{found}`");
                 if let (Ty::Var(v), Ty::Var(w)) = (&a, &b)
                     && self.is_rigid(*v)
@@ -942,7 +947,12 @@ impl<'a> Infer<'a> {
     fn settle_eq_site(&mut self, site: &EqSite) {
         let ty = self.resolve(&site.ty);
         if site.check && !comparable(&ty, &self.rigid) {
-            let op = if site.op == BinOp::Ne { "!=" } else { "==" };
+            let op = match (self.language, site.op == BinOp::Ne) {
+                (Language::Ml, false) => "=",
+                (Language::Ml, true) => "<>",
+                (_, false) => "==",
+                (_, true) => "!=",
+            };
             self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", self.type_text(&ty)));
         }
         self.node_types.insert((site.span, TypedSite::Operands), ty);
@@ -1365,6 +1375,7 @@ impl<'a> Infer<'a> {
                     self.error(*name_span, format!("unknown type `{name}`"));
                     return self.fresh();
                 };
+                let name = if self.language == Language::Ml && name == "List" { "list" } else { name };
                 let msg = if arity == 0 {
                     format!("`{name}` takes no type arguments")
                 } else {
@@ -1890,6 +1901,13 @@ impl<'a> Infer<'a> {
                 }
                 Ty::List(Box::new(elem))
             }
+            // A bad tail is reported at the tail's span rather than at the whole `::`.
+            Expr::Cons { head, tail, .. } => {
+                let list = Ty::List(Box::new(self.infer_expr(env, head)));
+                let tt = self.infer_expr(env, tail);
+                self.unify(&list, &tt, tail.span());
+                list
+            }
             Expr::Tuple { items, .. } => {
                 let parts = items
                     .iter()
@@ -2234,7 +2252,8 @@ impl<'a> Infer<'a> {
         if matches!(a, Ty::Var(v) if !self.is_rigid(v)) {
             self.unify(&a, expected, span);
         } else if a != *expected {
-            let message = format!("expected `{}`, found `{}`", self.type_text(expected), self.type_text(&a));
+            let (expected, found) = self.type_pair(expected, &a);
+            let message = format!("expected `{expected}`, found `{found}`");
             self.error(span, message);
         }
     }
@@ -2298,6 +2317,7 @@ impl<'a> Infer<'a> {
         if self.diags.len() == before {
             match coverage {
                 Ok(pattern::Report { missing: Some(witness), .. }) => {
+                    let witness = self.language.pattern_text(&witness);
                     self.error(scrutinee.span(), format!("non-exhaustive match: `{witness}` is not covered"));
                 }
                 Err(limit @ pattern::Limit::TooLarge(i)) => {

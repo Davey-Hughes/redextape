@@ -409,3 +409,12 @@ fn overwrite_rewrites_a_differing_out_file_and_fails_on_one_the_binary_did_not_m
     assert_eq!(golden("kept.txt"), "in the sandbox\n");
     assert_eq!(golden("never.txt"), "never made\n");
 }
+
+/// `run_ml_source_rxm` runs the listing `emit_ml_source_rxm` prints, so the pair checks an emitted
+/// ML-like program end to end, and both start from the same program as `run_ml_source`.
+#[test]
+fn the_ml_rxm_run_reads_the_listing_the_ml_emit_prints() {
+    let read = |path: &str| std::fs::read_to_string(Path::new("tests/cmd").join(path)).expect("reading a case file");
+    assert_eq!(read("run_ml_source_rxm.in/p.rxm"), read("emit_ml_source_rxm.stdout"));
+    assert_eq!(read("emit_ml_source_rxm.in/p.rxml"), read("run_ml_source.in/p.rxml"));
+}

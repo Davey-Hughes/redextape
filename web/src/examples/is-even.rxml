@@ -1,0 +1,10 @@
+let rec is_even n =
+  match n with
+  | 0 -> true
+  | n -> is_odd (n - 1)
+and is_odd n =
+  match n with
+  | 0 -> false
+  | n -> is_even (n - 1)
+
+let main = is_even 6

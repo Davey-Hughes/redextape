@@ -1752,6 +1752,159 @@ state q1: accept
         );
     }
 
+    /// The shadowed fixture in the ML-like spelling. Each `let` is its own binding, as in redextape,
+    /// and `main` is the program's value: an `.rxml` document served by redextape's parser would
+    /// refuse this text, so a clean publish and these answers come from the ML-like front-end.
+    const NAV_RXML_SHADOWED: &str = "let x = 1\nlet x = x + 1\nlet main = x\n";
+
+    #[test]
+    fn an_ml_like_document_navigates_by_its_own_bindings() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, "file:///a.rxml", "redextape_ml", NAV_RXML_SHADOWED);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+
+        let definition = |server: &mut Server, line: u64, character: u64| {
+            let out = server.handle(request(
+                2,
+                "textDocument/definition",
+                &json!({"textDocument": {"uri": "file:///a.rxml"}, "position": {"line": line, "character": character}}),
+            ));
+            let v = success_value(&out);
+            (v["range"]["start"].clone(), v["range"]["end"].clone())
+        };
+        assert_eq!(
+            definition(&mut server, 1, 8),
+            (json!({"line": 0, "character": 4}), json!({"line": 0, "character": 5})),
+            "the FIRST let, not the second"
+        );
+        assert_eq!(
+            definition(&mut server, 2, 11),
+            (json!({"line": 1, "character": 4}), json!({"line": 1, "character": 5})),
+            "the SECOND let, not the first"
+        );
+
+        let references = |server: &mut Server, line: u64, character: u64| {
+            let out = server.handle(request(
+                3,
+                "textDocument/references",
+                &json!({
+                    "textDocument": {"uri": "file:///a.rxml"},
+                    "position": {"line": line, "character": character},
+                    "context": {"includeDeclaration": false}
+                }),
+            ));
+            let v = success_value(&out);
+            v.as_array()
+                .expect("an array")
+                .iter()
+                .map(|l| (l["range"]["start"]["line"].as_u64(), l["range"]["start"]["character"].as_u64()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(references(&mut server, 0, 4), vec![(Some(1), Some(8))]);
+        assert_eq!(references(&mut server, 1, 4), vec![(Some(2), Some(11))]);
+
+        let out = server.handle(request(
+            4,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///a.rxml"}}),
+        ));
+        let v = success_value(&out);
+        let syms = v.as_array().expect("an array");
+        let outline: Vec<_> = syms.iter().map(|s| (s["name"].as_str(), s["kind"].as_u64())).collect();
+        // `main` is the program's value rather than a name anything can mention, so it is not listed.
+        assert_eq!(outline, vec![(Some("x"), Some(13)), (Some("x"), Some(13))]);
+        assert_eq!(syms[1]["selectionRange"]["start"], json!({"line": 1, "character": 4}), "the name, not the `let`");
+
+        let out = did_open(&mut server, "file:///b.rxml", "redextape_ml", "let main = 1 + true\n");
+        let messages: Vec<_> = published(&out).diagnostics.iter().map(|d| json!(d.message)).collect();
+        assert_eq!(messages, vec![json!("expected `nat`, found `bool`")]);
+
+        // A `let rec` binds its name, not the whole item, so a definition lands on the `f` alone.
+        did_open(&mut server, "file:///c.rxml", "redextape_ml", "let rec f n = n\nlet main = f 1\n");
+        let out = server.handle(request(
+            5,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///c.rxml"}, "position": {"line": 1, "character": 11}}),
+        ));
+        let range = &success_value(&out)["range"];
+        assert_eq!(
+            (&range["start"], &range["end"]),
+            (&json!({"line": 0, "character": 8}), &json!({"line": 0, "character": 9}))
+        );
+    }
+
+    #[test]
+    fn an_ml_outline_recovers_an_indented_declaration() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let src = "  let x =\n  let y = 2\n  let main = y";
+        did_open(&mut server, "file:///a.rxml", "redextape_ml", src);
+        let out = server.handle(request(
+            2,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///a.rxml"}}),
+        ));
+        let v = success_value(&out);
+        let [y] = v.as_array().expect("an array").as_slice() else { panic!("{v}") };
+        assert_eq!(y["name"], "y");
+        assert_eq!(y["selectionRange"]["start"], json!({"line": 1, "character": 6}));
+    }
+
+    #[test]
+    fn an_ml_outline_recovers_a_declaration_followed_by_inline_main() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let src = "let x =\nlet y = 2 let main = y";
+        let out = did_open(&mut server, "file:///a.rxml", "redextape_ml", src);
+        let publish = published(&out);
+
+        let out = server.handle(request(
+            2,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///a.rxml"}}),
+        ));
+        let v = success_value(&out);
+        let [y] = v.as_array().expect("an array").as_slice() else { panic!("{v}") };
+        assert_eq!(y["name"], "y");
+        assert_eq!(y["range"]["end"], json!({"line": 1, "character": 9}));
+        let [diagnostic] = publish.diagnostics.as_slice() else { panic!("{:?}", publish.diagnostics) };
+        assert_eq!(
+            json!(diagnostic.message),
+            json!("this `let` begins the next item, so the item above it is unfinished")
+        );
+
+        let out = server.handle(request(
+            3,
+            "textDocument/definition",
+            &json!({"textDocument": {"uri": "file:///a.rxml"}, "position": {"line": 1, "character": 21}}),
+        ));
+        assert_eq!(
+            success_value(&out)["range"],
+            json!({"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 5}})
+        );
+    }
+
+    #[test]
+    fn an_ml_outline_includes_the_closing_parenthesis_of_a_body() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let src = "let f x = (x + 1)\nlet main = f 1";
+        did_open(&mut server, "file:///a.rxml", "redextape_ml", src);
+        let out = server.handle(request(
+            2,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///a.rxml"}}),
+        ));
+        let v = success_value(&out);
+        let [f] = v.as_array().expect("an array").as_slice() else { panic!("{v}") };
+        assert_eq!(f["range"]["end"], json!({"line": 0, "character": 17}));
+        assert_eq!(
+            f["selectionRange"],
+            json!({"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 5}})
+        );
+    }
+
     /// A type parameter and a value parameter share the name `x`, so a namespace-blind binder has a
     /// wrong answer for every type use: five `x`s are types (`<x>` and four uses) and one, the first
     /// parameter, is a value.

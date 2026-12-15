@@ -546,7 +546,7 @@ impl Parser<'_> {
         };
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
-        Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span, type_params, ret })
+        Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span, type_params, ret, starts_run: false })
     }
 
     /// `struct Name<T> { field: Type, ... }`, a trailing comma allowed. Read wherever a statement may

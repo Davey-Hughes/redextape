@@ -479,6 +479,10 @@ impl<'a> Body<'a> {
                 work.push(Work::E(lhs, scope));
                 work.push(Work::E(rhs, scope));
             }
+            Expr::Cons { head, tail, .. } => {
+                work.push(Work::E(head, scope));
+                work.push(Work::E(tail, scope));
+            }
             Expr::If { cond, then_blk, else_blk, .. } => {
                 work.push(Work::E(cond, scope));
                 work.push(Work::B(then_blk, scope));

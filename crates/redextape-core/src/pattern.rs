@@ -99,8 +99,9 @@ impl Limit {
 /// What `check` found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// The first value no unguarded arm covers, spelled as a pattern, when the arms miss one.
-    pub missing: Option<String>,
+    /// The first value no unguarded arm covers, as a pattern each language spells its own way, when
+    /// the arms miss one.
+    pub missing: Option<Pat>,
     /// The indices of arms no earlier unguarded arm leaves anything for.
     pub unreachable: Vec<usize>,
 }
@@ -180,7 +181,7 @@ pub fn check(arms: &[(&Pattern, bool)]) -> Result<Report, Limit> {
             rows.push(vec![p]);
         }
     }
-    report.missing = checker.useful(&rows, &[&WILD])?.map(|w| show(&w[0]));
+    report.missing = checker.useful(&rows, &[&WILD])?.and_then(|w| w.into_iter().next());
     Ok(report)
 }
 
@@ -490,7 +491,7 @@ mod tests {
     }
 
     fn missing(src: &str) -> Option<String> {
-        report(src).expect("checks").missing
+        report(src).expect("checks").missing.map(|p| show(&p))
     }
 
     #[test]

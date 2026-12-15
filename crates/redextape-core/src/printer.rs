@@ -310,6 +310,14 @@ impl<'a> Printer<'a> {
             Expr::Binary { .. } => self.binary_chain(e),
             Expr::List { items, span } => self.list(items, *span),
             Expr::Tuple { items, span } => self.bracketed('(', ')', items, *span),
+            // Redextape has no `::`, so the ML-like front-end's cons prints as the prelude call it lowers to.
+            Expr::Cons { head, tail, .. } => {
+                self.out.push_str("$cons(");
+                self.expr_prec(head, 0);
+                self.out.push_str(", ");
+                self.expr_prec(tail, 0);
+                self.out.push(')');
+            }
             // Recursive, unlike `postfix_chain`: the parser charges each projection a level of
             // `MAX_PARSE_DEPTH`, so a chain of them is as deep as any other nesting.
             Expr::Project { recv, index, .. } => {
@@ -1654,6 +1662,15 @@ pub(crate) fn field_line(out: &mut String, field: &Param) {
 mod tests {
     use super::*;
     use crate::parser::parse;
+
+    /// An ML-like `::` has no redextape spelling, so the tree prints the prelude call it lowers to.
+    #[test]
+    fn a_cons_prints_as_the_prelude_call() {
+        let src = "let main = 1 :: 2 :: []";
+        let program = crate::language::Language::Ml.parse(src, crate::language::ParseFor::Run).0.unwrap();
+        let printed = print(&Parsed { program, comments: Vec::new(), src });
+        assert_eq!(printed, "$cons(1, $cons(2, []))\n");
+    }
 
     /// Format a whole program through the public entry point.
     fn f(src: &str) -> String {

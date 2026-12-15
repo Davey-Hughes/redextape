@@ -47,8 +47,8 @@ Sixteen crates under `crates/`.
 -p redextape-core --edges normal` lists only itself; `serde` and `ts-rs` are optional dependencies,
 behind the `serde` and `ts` features), which is what keeps it WASM-clean:
 
-- **Front ends:** redextape (`.rxt`) and C-like (`.rxc`) source each have a lexer and a hand-written
-  Pratt parser. They share a surface AST, Hindley–Milner inference (Algorithm W), desugaring to the
+- **Front ends:** redextape (`.rxt`), C-like (`.rxc`) and ML-like (`.rxml`) source each have a lexer
+  and a hand-written Pratt parser. They share a surface AST, Hindley–Milner inference (Algorithm W), desugaring to the
   **Core AST**, and a reference tree-walking interpreter. Desugar reads the operand
   type of each `==` and `!=` from inference: a `Bool` operand becomes an `if` giving 1 or 0, a
   `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
@@ -100,10 +100,10 @@ apart, where either alone looks right.
 
 **`redextape-lsp`** is the eighth, and the count above already included it before this paragraph
 did — the same drift named just above, one crate later. It is a stdio language server — diagnostics
-  and formatting for `.rxt`, `.rxlambda`, `.tm` and `.rxm`, with navigation and hover for `.tm`,
-  `.rxm` and `.rxt`. C-like documents (`redextape_c`) get diagnostics, navigation and hover. The
-  server calls the same `redextape-core` front ends as the CLI and web UI. `lsp-server` (the
-  transport) is confined to its `main.rs`; every other file in the crate is a
+and formatting for `.rxt`, `.rxlambda`, `.tm` and `.rxm`, with navigation and hover for `.tm`,
+`.rxm` and `.rxt`. C-like (`redextape_c`) and ML-like (`redextape_ml`) documents get diagnostics,
+navigation and hover. The server calls the same `redextape-core` front ends as the CLI and web UI.
+`lsp-server` (the transport) is confined to its `main.rs`; every other file in the crate is a
 pure function of one client message to the messages that go back, which is what holds the crate to
 the workspace's coverage floor and is checked mechanically —
 `git grep -l lsp_server crates/redextape-lsp/src` names exactly that one file. Build it with
@@ -223,6 +223,15 @@ loop rules out the shortcut. A `for` initializer or potentially reached step tha
 diverge carries a marker for λ lowering. The strict backends evaluate the clause normally; λ
 declines it because normal-order reduction could discard its result or store update.
 
+ML-like functions take one argument at a time. `let rec` starts a recursive group and `and` adds to
+it. `::` lowers to the shared list constructor. The ML-like map-fold example uses partial
+application and hits the fitted Turing machines' default step caps; the other backends return `9`.
+In the ML outline, a declaration's range includes parentheses around its body and the selection
+range covers only the name. When an unfinished declaration reads the next `let` as a local binding,
+editor recovery can return to an aligned declaration that is still missing its `in`, even if
+another item follows it on the same line. A local binding that already has its `in` leaves the
+diagnostic at the failing expression.
+
 Two known limits, recorded rather than hidden. **The first is a refusal and stands; the second was a
 hang and is closed — the difference between them is the whole point, and the history is kept because
 four designs died against the second.** The λ backend **declines** a few kinds of program the other legs
@@ -282,8 +291,8 @@ family grows deep as it diverges. Both are reachable only because control now re
   the accessibility pass, deferred to one pass once the controls stop changing shape and now the
   last part of the roadmap's Plan 7; it has not been run.
 - **LSP** — `crates/redextape-lsp` serves diagnostics and formatting for `.rxt`, `.rxlambda`, `.tm`
-  and `.rxm`, diagnostics for `.rxc`, and **go-to-definition, find-references, document symbols and
-  hover for `.tm`, `.rxm`, `.rxt` and `.rxc`** (Architecture, above). Source names resolve against
+  and `.rxm`, diagnostics for `.rxc` and `.rxml`, and **go-to-definition, find-references, document symbols and
+  hover for `.tm`, `.rxm`, `.rxt`, `.rxc` and `.rxml`** (Architecture, above). Source names resolve against
   `binder` rather than the flat lookup `.tm` and `.rxm` share in `analysis`. Still
   not built: navigation and hover for `.rxlambda`, whose de Bruijn terms carry no source positions
   at all; rename; and semantic tokens — the four tree-sitter

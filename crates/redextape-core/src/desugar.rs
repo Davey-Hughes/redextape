@@ -1442,7 +1442,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                     work.extend(fields.iter().map(|f| Work::E(&f.value, scope)));
                     work.extend(base.as_deref().map(|b| Work::E(b, scope)));
                 }
-                Expr::Binary { lhs, rhs, .. } => {
+                Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
                     work.push(Work::E(lhs, scope));
                     work.push(Work::E(rhs, scope));
                 }
@@ -2016,6 +2016,16 @@ fn range_at(
     Core::Apply(id, callee, args)
 }
 
+/// `head :: tail` as the prelude's `$cons(head, tail)`, with the call and callee at the cons span.
+fn cons_at(g: &mut Lower<'_>, head: &Expr, tail: &Expr, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let head = lower_expr_at(g, head, spans);
+    let tail = lower_expr_at(g, tail, spans);
+    let cons = var_at(g, "$cons", at, spans);
+    let id = g.fresh();
+    spans.push((id, at));
+    Core::Apply(id, Box::new(cons), vec![head, tail])
+}
+
 #[allow(clippy::too_many_lines, reason = "one arm per expression form, each lowered in place or by its own helper")]
 fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
@@ -2035,6 +2045,7 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             Core::Var(id, name.clone())
         }
         Expr::List { items, span } | Expr::Tuple { items, span } => sequence_at(g, items, *span, spans),
+        Expr::Cons { head, tail, span } => cons_at(g, head, tail, *span, spans),
         // A character is its code point.
         Expr::Char { value, span } => {
             let id = g.fresh();
@@ -3898,6 +3909,23 @@ mod tests {
         let helpers = count(&c, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
         assert_eq!(helpers, 1, "{c:?}");
         assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
+    }
+
+    /// The ML-like `::` is the prelude's own cons cell, `$cons`, never a user-nameable `cons`: a program
+    /// may bind `cons` itself. Both the call and its callee take the `::`'s span.
+    #[test]
+    fn a_cons_expression_is_the_prelude_cons_at_its_span() {
+        let src = "let main = 1 :: []";
+        let program = crate::language::Language::Ml.parse(src, crate::language::ParseFor::Run).0.unwrap();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let text = |id: &NodeId| &src[span_of[id].start..span_of[id].end];
+        let Core::Apply(id, callee, args) = &core else { panic!("{core:?}") };
+        let Core::Var(callee_id, name) = callee.as_ref() else { panic!("{callee:?}") };
+        let [Core::Nat(head_id, 1), Core::Var(tail_id, nil)] = args.as_slice() else { panic!("{args:?}") };
+        assert_eq!((name.as_str(), nil.as_str()), ("$cons", "$nil"));
+        assert_eq!((text(id), text(callee_id)), ("1 :: []", "1 :: []"));
+        assert_eq!((text(head_id), text(tail_id)), ("1", "[]"));
     }
 
     #[test]

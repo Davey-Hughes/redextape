@@ -56763,3 +56763,82 @@ steps, whose unused stores can also disappear during reduction. Literal `if` con
 inform the first-turn proof and its lowering; unreachable steps do not trigger a refusal.
 Top-level recovery looks for `type name (` before restarting, so a bad parameter list does not
 produce diagnostics for the same signature twice.
+
+#### `.rxml` PROGRAMS: AN ML-LIKE FRONT-END WITH CURRIED FUNCTIONS, `let rec … and`, `match` ON `::`, AND ML SPELLING OF VALUES, TYPES AND MISSED PATTERNS (2026-12-14 UTC, lane `frontend-ml` on `main` at `aba020f` (#290), four commits)
+
+Before this branch a `.rxml` file was refused with "the ML-like front-end is not in this build yet". On the branch it
+is read by its own lexer and parser in `crates/redextape-core/src/frontend/ml/` and lowered to the shared surface AST,
+so typeck, desugar and every backend run it unchanged. A program is a list of top-level `let`s that ends with
+`let main = …`, whose expression is the program's value. `let rec f a b = …` is a `fn` of `a` whose body is a lambda of
+`b`, so every function is curried; a plain `let` sees an earlier binding of its name rather than itself. The shared
+layer gains two things: `Expr::Cons`, which desugars to the prelude's `$cons` at the `::`'s span, and
+`Stmt::Fn::starts_run`, which ends a group of mutually recursive `fn`s at the next `let rec` head instead of at the
+next non-`fn`.
+
+##### WHAT A PERSON SEES
+
+- `redextape run --backend tm countdown.rxml` prints `[4; 3; 2; 1]`. `emit --lang rxm` on it writes a listing that
+  `run` prints as `[4, 3, 2, 1]`, since an rxm file carries no source language.
+- Types read `nat list`, `(nat -> nat) list`, `nat * bool` and `unit -> nat`; a curried and an n-ary function both read
+  `nat -> nat -> nat`. Type variables are `'a`, `'b` in the order one message meets them, so
+  `if true then (fun x -> x) else []` reads "expected `'a -> 'a`, found `'b list`".
+- A missed case reads `_ :: _ :: _`, `[_]` or `(_ :: _) :: _`; values read `[1; 2]`, `()`, `<fun>` and `(1, true)`.
+- The language server publishes `.rxml` diagnostics, navigates its bindings, hovers `let rec f : nat -> nat` with the
+  written keyword and arity, and classifies its tokens and `(* *)` comments. `fmt` still refuses `.rxml`.
+- The web package's `compile` under `redextape_ml` builds a session whose reference value prints `[1; 2]`. The site's
+  example menu still lists only `.rxt` files.
+- Five examples, `fact`, `sum-to`, `countdown`, `map-fold` and `is-even`, sit beside their `.rxt` twins and run to the
+  same value. `map-fold.rxml` does not halt on either Turing machine within `TM_DEFAULT_CAPS`: measured, it needs about
+  38.8 million unary and 5.8 million binary steps, against 270 thousand and 92 thousand for `map-fold.rxt`, because its
+  `add 1` is a partial application the TM reaches only through defunctionalized closures.
+
+##### DECISIONS
+
+- **`main` is not a binding**, so the outline does not list it and nothing can refer to it.
+- **A non-`rec` function `let f x = …` hovers with its arity, `let f = fun x -> …` without**: arity counts the lambdas
+  the parameters were sugar for, and a written `fun` starts at its keyword rather than at a parameter.
+- **`let` may be an operator's right operand**, as in OCaml, so an unfinished item swallows the next line's `let`s as
+  `let … in`. Navigation recovery goes back to the first swallowed `let` in column 0 and reports "this `let` begins
+  the next item, so the item above it is unfinished" there.
+- **`not` classifies as a keyword and `::` as an operator.** `==` and `!=` lex as `=` and `<>` with an error.
+- **No width-sweep exemption.** `map-fold.rxml` overflows at widths 1 to 3 and never caps there, so
+  `(Ml, "map-fold")` needed none.
+- **The minted-name check reads a program's identifiers with its own language's lexer** and keeps redextape's
+  allowance for the library's own locals.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of the file named, run alone under `cargo nextest run --no-fail-fast` on the crates the
+change reaches, then restored from a saved copy and compared with `cmp`. The Node one rebuilt the wasm package.
+
+| Broken | Failed |
+| --- | --- |
+| `::` left-associative in the ML parser | `operators_group_by_precedence_and_associativity`, `a_cons_prints_as_the_prelude_call` |
+| `fn_run_at`'s backward scan ignoring `starts_run` | `a_fn_that_starts_a_run_splits_two_adjacent_runs`, `ml_demos_agree_on_every_leg` |
+| its forward scan ignoring `starts_run` | the same two |
+| lowering a `let rec` head without `starts_run` | 3, among them `ml_demos_agree_on_every_leg` (demo 1) and the hover arity test |
+| `", "` as the ML list separator | `the_ml_like_display_arms_print_ml_spelling_within_the_same_budget`, `values_and_types_read_as_ml_writes_them` |
+| one type-variable namer per type | `type_variables_are_named_in_the_order_the_message_meets_them` (E2 reads `'a list`) |
+| missed patterns through redextape's printer | `a_missing_pattern_is_spelled_as_an_ml_pattern` (E1 reads `[_, _, ..]`) |
+| `::` desugared to a bare `cons` | 4; the minted-name check fails at demo 2, which has no `cons` token |
+| `map-fold.rxml`'s `main` replaced by `9` | `ml_examples_past_the_tm_caps_agree_on_every_other_leg` |
+| `is-even` dropped from native's `ML_EXAMPLES` | `ml_demos_stay_synced_with_every_copy` |
+| `fact 5` in `fact.rxml` | `every_task_gives_the_same_value_in_each_language`, `ml_examples_agree_on_every_leg` |
+| hover arity from the lowered `fn` alone | `an_ml_function_hovers_with_its_written_keyword_and_arity` |
+| hover spelling a literal's type as redextape does | `an_ml_literal_hovers_with_its_ml_type` |
+| classification dropping ML comments | `classify_reads_ml_with_its_own_lexer_and_keeps_its_comments` |
+| the ML parse arm answering "not in this build" | `an_ml_like_document_navigates_by_its_own_bindings`, `the_forms_with_a_navigation_index_and_the_ones_without` |
+| a `let rec`'s `name_span` set to the item's span | the LSP navigation test, and two front-end span tests |
+| the CLI's TM print passing `Redextape` | `cli_transcripts` (`run_ml_source`) |
+| the wire's `decoded_value` passing `Redextape` | the Node ML session test, `[1, 2]` for `[1; 2]` |
+| recovery not going back to a swallowed `let` | `navigation_goes_back_to_the_items_an_unfinished_one_swallowed` |
+| `enter` counting a refused level | `a_refused_deep_item_leaves_the_depth_for_the_next` |
+| a parenthesised name keeping its parentheses' span | `a_parenthesised_binding_spans_its_name` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`llvm_oracle.rs`'s ML test was not compiled or run**: there is no LLVM 23 here.
+- **A prelude builtin cannot be called curried**: `cons` hovers as `'a -> 'a list -> 'a list`, but `cons 1 []` is two
+  one-argument calls and fails with "this function takes 2 argument(s) but 1 were supplied". `::` is the spelling.
+- **`.rxml` has no tree-sitter grammar and no filetype detection in Neovim**, and the site's examples menu does not
+  offer the `.rxml` files.

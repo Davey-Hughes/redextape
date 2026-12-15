@@ -87,7 +87,9 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
             exprs.extend(fields.iter_mut().map(|field| &mut field.value));
             exprs.extend(base.as_deref_mut());
         }
-        Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Range { start: lhs, end: rhs, .. }
+        | Expr::Cons { head: lhs, tail: rhs, .. } => {
             exprs.push(lhs);
             exprs.push(rhs);
         }
