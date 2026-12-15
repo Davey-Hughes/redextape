@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "redextape_ml",
+      "camelcase": "RedextapeMl",
+      "scope": "source.rxml",
+      "path": ".",
+      "file-types": ["rxml"],
+      "injection-regex": "^rxml$"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "GPL-3.0-only",
+    "description": "redextape ML-like grammar for tree-sitter",
+    "links": { "repository": "https://git.daveynet.xyz/davey/redextape" }
+  }
+}

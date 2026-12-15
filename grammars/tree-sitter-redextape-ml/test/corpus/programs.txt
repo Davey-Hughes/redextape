@@ -1,0 +1,346 @@
+================================================================================
+the smallest program
+================================================================================
+
+let main = 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
+
+================================================================================
+a commented function and its call
+================================================================================
+
+(* doubles *)
+let twice (n : nat) = n * 2
+
+let main = twice 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (primitive_type)))
+      (binary_expression
+        (identifier)
+        (number))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (number)))))
+
+================================================================================
+a recursive head whose body calls another
+================================================================================
+
+let rec id x = x let rec pick b = if id b then id 1 else id 2 let main = pick true
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (if_expression
+        (application_expression
+          (identifier)
+          (identifier))
+        (application_expression
+          (identifier)
+          (number))
+        (application_expression
+          (identifier)
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (boolean)))))
+
+================================================================================
+a guard over cons patterns
+================================================================================
+
+let rec dd xs = match xs with x :: y :: r when x = y -> dd (y :: r) | x :: r -> x :: dd r | [] -> []
+let main = dd [1; 1; 2; 3; 3]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (cons_pattern
+            (identifier)
+            (cons_pattern
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (identifier))
+          (application_expression
+            (identifier)
+            (parenthesized_expression
+              (cons_expression
+                (identifier)
+                (identifier)))))
+        (match_arm
+          (cons_pattern
+            (identifier)
+            (identifier))
+          (cons_expression
+            (identifier)
+            (application_expression
+              (identifier)
+              (identifier))))
+        (match_arm
+          (list_pattern)
+          (list)))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (list
+          (number)
+          (number)
+          (number)
+          (number)
+          (number))))))
+
+================================================================================
+and, or, not and not-equal
+================================================================================
+
+let rec small xs = match xs with [] -> true | x :: r -> x < 10 && small r
+let main = small [1; 2] && not (small [1; 20]) || 1 <> 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (list_pattern)
+          (boolean))
+        (match_arm
+          (cons_pattern
+            (identifier)
+            (identifier))
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (number))
+            (application_expression
+              (identifier)
+              (identifier)))))))
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (application_expression
+            (identifier)
+            (list
+              (number)
+              (number)))
+          (not_expression
+            (parenthesized_expression
+              (application_expression
+                (identifier)
+                (list
+                  (number)
+                  (number))))))
+        (binary_expression
+          (number)
+          (number))))))
+
+================================================================================
+annotated parameters and a written fun
+================================================================================
+
+let twice (f : nat -> nat) (x : nat) : nat = f (f x) let main = twice (fun n -> n * 2) 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (function_type
+            (primitive_type)
+            (primitive_type)))
+        (parameter
+          (identifier)
+          (primitive_type)))
+      (primitive_type)
+      (application_expression
+        (identifier)
+        (parenthesized_expression
+          (application_expression
+            (identifier)
+            (identifier))))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (parenthesized_expression
+          (fun_expression
+            (parameters
+              (parameter
+                (identifier)))
+            (binary_expression
+              (identifier)
+              (number))))
+        (number)))))
+
+================================================================================
+an and group inside a let in
+================================================================================
+
+let main = let rec ev n = if n = 0 then true else od (n - 1) and od n = if n = 0 then false else ev (n - 1)
+in od 7
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (identifier)
+            (parameters
+              (parameter
+                (identifier)))
+            (if_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (boolean)
+              (application_expression
+                (identifier)
+                (parenthesized_expression
+                  (binary_expression
+                    (identifier)
+                    (number))))))
+          (binding
+            (identifier)
+            (parameters
+              (parameter
+                (identifier)))
+            (if_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (boolean)
+              (application_expression
+                (identifier)
+                (parenthesized_expression
+                  (binary_expression
+                    (identifier)
+                    (number)))))))
+        (application_expression
+          (identifier)
+          (number))))))
+
+================================================================================
+a program that binds cons itself
+================================================================================
+
+let cons a b = b let main = [[1; 2]; 3 :: []] (* nested *)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier))
+        (parameter
+          (identifier)))
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (list
+        (list
+          (number)
+          (number))
+        (cons_expression
+          (number)
+          (list)))))
+  (comment))
+
+================================================================================
+a list result type, separators and adjacent comments
+================================================================================
+
+let f (x : nat) : nat list = [x; x];; let main = f 1 (* a *) (* b *)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (primitive_type)))
+      (list_type
+        (primitive_type))
+      (list
+        (identifier)
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (number))))
+  (comment)
+  (comment))

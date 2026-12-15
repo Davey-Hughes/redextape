@@ -56858,3 +56858,88 @@ with 4,633 passes and two expected failures, matching main's test count across o
 Firefox discovery gained only the split file.
 When CI next assigns this branch's `web` job to `450440e2`, compare first-attempt timings and
 retries with [run 1406](https://forge.daveynet.xyz/davey/redextape/actions/runs/1406).
+
+#### `.rxc` AND `.rxml` GET TREE-SITTER GRAMMARS, HELD SPAN FOR SPAN TO THEIR OWN CLASSIFIERS (2026-12-15 UTC, lane `frontend-grammars` on `main` at `629ea10` (#296))
+
+##### WHAT A PERSON SEES
+
+- Neovim with the repository's own plugin colours `.rxc` and `.rxml` buffers once
+  `:TSInstall redextape redextape_c redextape_ml redextape_rxm redextape_lambda redextape_tm` has run. The plugin
+  claims both extensions and starts the highlighter and the language server on them.
+- `grammars/tree-sitter-redextape-c/` and `grammars/tree-sitter-redextape-ml/` each carry a README with Neovim,
+  Helix and Zed setup, the shared install prose, and what the grammar covers and where it is wider than the language.
+- The web app is unchanged: its source editor still colours with the `.rxt` grammar alone. The two new `.wasm` files
+  and their queries are loaded only by `grammar-differential.test.ts`.
+
+##### WHAT THE BRANCH DOES
+
+- Two grammars, 213 and 232 lines of `grammar.js`, with 23 and 25 `tree-sitter test` cases.
+- `REDEXTAPE_C` and `REDEXTAPE_ML` in `capture_map`, 12 rows each. The tables now disagree on four capture names:
+  `@type.builtin` is `Keyword` in C, whose lexer reserves `nat`, `bool` and `list`, and `Ident` in ML, whose lexer
+  reads them as names.
+- `redextape-grammar-check` gains `c` and `ml`, each compared against `analysis::classify(Language::C|Ml, _)` over a
+  ten-program corpus that opens with the `C_DEMOS` or `ML_DEMOS`, over every `.rxc` or `.rxml` web example, and over
+  every input of its own `tree-sitter test` corpus. Every one of those inputs must also parse under the front end.
+- The golden gains a fixture per language, and the witness test now asks that each class stay with the languages
+  that own it: `Operator` with the three source languages, `Binder` with λ, `StateName` with TM, `Mnemonic` with rxm.
+- `check-doc-figures.sh` checks six figures in each new README, 63 in all.
+
+##### DECISIONS
+
+- **`CAPTURE_MAPS` lists the source languages first**, in `Language::from_language_id`'s order, so the six ids read
+  `redextape`, `redextape_c`, `redextape_ml`, `redextape_lambda`, `redextape_tm`, `redextape_rxm`.
+- **Unsupported keywords have an explicit recovery node.** Tree-sitter 0.25.10 drops tokens referenced only
+  from `reserved`, so each grammar shares its unsupported word list with `unsupported_keyword`. C recovers
+  between functions; ML recovers at the start of a file or after `;;`, since a line break alone cannot distinguish
+  an item from an application argument. The words are highlighted as keywords and cannot stand for names,
+  expressions or declarations.
+- **Neither grammar checks `main`.** The C front end needs a `main` with no parameters, and the ML front end needs
+  `let main = …` last, with no parameters, annotation or `rec`; the grammars leave all of it to them, so an unfinished
+  file still colours.
+- **Grouping preserves ML cons-tail restrictions.** A name, wildcard, list or cons can be grouped as a tail;
+  parentheses do not turn literals or alternatives into valid tails.
+- **ML type words are matched whole.** In a type, `nat list` is valid and `natlist` gives a syntax error;
+  `nat`, `bool`, `list` and `natlist` are all valid names outside types.
+- **Comments capture NUL bytes.** Separate NUL runs let the generated lexer distinguish a byte in a comment
+  from the end of input.
+- **A C `for` clause may start with a list**, as the parser reads it; only a statement's `{` opens a block.
+- **The ML golden fixture annotates its parameter**, so the golden and the browser differential hold one `nat` that
+  is `Ident` in ML beside the C fixture's `Keyword`.
+- **An ML comment is one token from `(*` to the first `*)`.** The lexer refuses a nested opener; the grammar cannot
+  see one. Its corpus case is the one tree-sitter input `tests/ml.rs` does not hold to the front end, and the test
+  asserts that the front end still refuses it.
+- **Whitespace is checked against the parser, not the classifier**, as for the other grammars: space, tab, LF, FF
+  and CR, and neither VT nor NBSP.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit, run alone, then restored from a saved copy, compared with `cmp`, and the parser
+regenerated where the edit was to `grammar.js`. The grammar-check runs were `cargo nextest run -p
+redextape-grammar-check --no-fail-fast`; the two capture-map rows ran core and wasm as well.
+
+| Broken | Failed first |
+| --- | --- |
+| ML `::` left-associative | `tree-sitter test`: *cons goes right, below addition* (the differential cannot see associativity) |
+| C `<` on `==`'s level | `tree-sitter test`: *equality is looser than comparison* |
+| C `%` removed | `tree-sitter test`; the query no longer compiles (`Invalid node type "%"`), and the fifth `C_DEMOS` program parses with ERROR nodes (12 grammar-check tests) |
+| C built-in types captured as `@variable` | the corpus differential: `"nat"` is `Keyword` to the authority and `Ident` here |
+| ML comment capture removed | the differential: the authority's `(* doubles *)` comment has no capture (6 tests) |
+| C pattern coverage over the first corpus entry only | `every_c_query_pattern_fires_over_the_corpus`: patterns 2, 4, 5, 10 and 11 never match |
+| ML `type.builtin` row removed | `the_capture_map_is_total_over_the_queries`, and the core and wasm row counts |
+| C `compare_with` always `Ok` | `the_comparison_can_fail` and the two compare-reports tests |
+| a C query capturing a name as `@variable` and `@operator` | `the_shipped_queries_never_disagree` |
+| every C example filtered out | the web-example test: "no `fact.rxc` was compared" |
+| VT accepted in C extras | the whitespace test: "VT: the grammar and the lexer disagree"; the lexer's own answer still held |
+| FF omitted from ML extras | the whitespace test: "FF: the grammar and the lexer disagree" |
+| the C golden fixture rekeyed as `redextape_rxm` | `each_witness_class_stays_with_the_languages_that_own_it`: no C fixture has an `Operator` |
+| the ML row dropped from `CAPTURE_MAPS` | the core id, disagreement and row-count tests, and the wasm six-table unit test (the wasm browser test's count was not run) |
+| a line added to C's `grammar.js` | `check-doc-figures.sh`: 206 claimed, 207 in the tree |
+| the comma between the two Lua extension entries | `check-lua.sh`: `luac` syntax error |
+| the C and ML browser `SOURCES` swapped | not run: the browser suite needs the rebuilt `.wasm` |
+
+##### INTAKE
+
+Intake regenerated both parsers with tree-sitter 0.25.10 and rebuilt their `.wasm`. The reserved-name
+tests failed on the lane's parsers and passed after the recovery nodes were added. Both corpora and the
+browser differential passed with the rebuilt parsers, and Neovim activated highlighting for `fact.rxc`
+and `fact.rxml` through the plugin. The site still does not offer `.rxc` or `.rxml` in its editor.

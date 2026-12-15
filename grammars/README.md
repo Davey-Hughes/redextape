@@ -1,11 +1,13 @@
 # Grammars
 
 Tree-sitter grammars for redextape's text formats, one per format. The site colours its source
-editor with the first, and Neovim, Helix and Zed can use all four.
+editor with the first, and Neovim, Helix and Zed can use all six.
 
 | Grammar | Extension | What a file holds |
 |---|---|---|
 | [tree-sitter-redextape](tree-sitter-redextape/) | `.rxt` | a program in the source language |
+| [tree-sitter-redextape-c](tree-sitter-redextape-c/) | `.rxc` | a program in the C-like source language |
+| [tree-sitter-redextape-ml](tree-sitter-redextape-ml/) | `.rxml` | a program in the ML-like source language |
 | [tree-sitter-redextape-lambda](tree-sitter-redextape-lambda/) | `.rxlambda` | a λ-term in redextape's λ notation |
 | [tree-sitter-redextape-rxm](tree-sitter-redextape-rxm/) | `.rxm` | a program for rxm, the register machine `.rxt` compiles through |
 | [tree-sitter-redextape-tm](tree-sitter-redextape-tm/) | `.tm` | a Turing machine: its tapes, states and rules |
@@ -17,8 +19,8 @@ grammar leaves out, how it's checked and the full editor setup.
 ## Where they're used
 
 On the site, `web/src/colour.ts` loads `tree-sitter-redextape`'s committed `.wasm` and
-`queries/highlights.scm` through `web-tree-sitter`, and they colour the source editor. The λ, rxm
-and TM grammars colour external editors only.
+`queries/highlights.scm` through `web-tree-sitter`, and they colour the source editor. The C-like, ML-like,
+λ, rxm and TM grammars colour external editors only.
 
 In other editors the grammars do all the colouring. The language server, `redextape-lsp`, sends no
 semantic tokens, so where it runs as well the two don't compete. Of the setups below, only the
@@ -41,7 +43,7 @@ With lazy.nvim and nvim-treesitter's `main` branch, add the repository as a plug
 and install the parsers once:
 
 ```vim
-:TSInstall redextape redextape_rxm redextape_lambda redextape_tm
+:TSInstall redextape redextape_c redextape_ml redextape_rxm redextape_lambda redextape_tm
 ```
 
 The repository's `plugin/redextape.lua` registers the grammars, claims the extensions, starts the
@@ -62,6 +64,8 @@ Add a `[[grammar]]` and a `[[language]]` entry per grammar to `~/.config/helix/l
 `hx --grammar fetch && hx --grammar build`, and copy each grammar's `queries/highlights.scm` into
 Helix's runtime directory. The entries are in each README:
 [`.rxt`](tree-sitter-redextape/README.md#helix),
+[`.rxc`](tree-sitter-redextape-c/README.md#helix),
+[`.rxml`](tree-sitter-redextape-ml/README.md#helix),
 [`.rxlambda`](tree-sitter-redextape-lambda/README.md#helix),
 [`.rxm`](tree-sitter-redextape-rxm/README.md#helix),
 [`.tm`](tree-sitter-redextape-tm/README.md#helix).
@@ -74,6 +78,8 @@ language and a copy of its `highlights.scm`, installed with `zed: install dev ex
 (or `commit`) has to be a branch name or a full 40-character commit SHA; a tag fails to check out.
 The files are in each README:
 [`.rxt`](tree-sitter-redextape/README.md#zed),
+[`.rxc`](tree-sitter-redextape-c/README.md#zed),
+[`.rxml`](tree-sitter-redextape-ml/README.md#zed),
 [`.rxlambda`](tree-sitter-redextape-lambda/README.md#zed),
 [`.rxm`](tree-sitter-redextape-rxm/README.md#zed),
 [`.tm`](tree-sitter-redextape-tm/README.md#zed).

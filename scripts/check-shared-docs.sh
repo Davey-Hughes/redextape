@@ -9,8 +9,8 @@
 #   scripts/check-shared-docs.sh --self-test  # prove the detector still detects
 #   scripts/check-shared-docs.sh --fix        # rewrite every marked region from its source
 #
-# **WHY THIS EXISTS, AND IT IS NOT A STYLE PREFERENCE.** The same install prose is written into all four
-# grammar READMEs, and copies of a paragraph drift without anyone deciding it: four copies edited over four
+# **WHY THIS EXISTS, AND IT IS NOT A STYLE PREFERENCE.** The same install prose is written into all six
+# grammar READMEs, and copies of a paragraph drift without anyone deciding it: six copies edited over six
 # branches is all it takes, and no other gate in this repository can see it: `check-doc-figures.sh` derives
 # NUMBERS from the tree and has no opinion about prose.
 #

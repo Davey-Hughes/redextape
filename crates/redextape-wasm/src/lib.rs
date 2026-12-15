@@ -197,9 +197,9 @@ pub fn token_classes() -> Result<JsValue, JsValue> {
 ///
 /// EXPORTED RATHER THAN MIRRORED IN TYPESCRIPT, for the reason `tokenClasses()` gives directly above:
 /// a table in another language is a second authoritative registry that not even the compiler is
-/// watching. This one is worse than most, because the four tables **disagree** on three capture names
-/// — `@function`, `@variable.parameter` and `@label.reference` — so a hand copy that merged them would
-/// colour an rxm mnemonic as an identifier and nothing in either language would notice.
+/// watching. This one is worse than most, because the six tables **disagree** on four capture names
+/// — `@function`, `@variable.parameter`, `@label.reference` and `@type.builtin` — so a hand copy that
+/// merged them would colour an rxm mnemonic as an identifier and nothing in either language would notice.
 ///
 /// AN ARRAY OF PAIRS RATHER THAN AN OBJECT, because `serde-wasm-bindgen` marshals a Rust map to a JS
 /// `Map` rather than to a plain object: a consumer that wrote `tables[languageId]` against a `Map`
@@ -741,9 +741,19 @@ impl Session {
 mod tests {
     /// The boundary hands over every language and every row, and adds nothing.
     #[test]
-    fn capture_classes_carries_all_four_tables_unchanged() {
+    fn capture_classes_carries_all_six_tables_unchanged() {
         let want: Vec<(&str, usize)> =
             redextape_core::capture_map::CAPTURE_MAPS.iter().map(|m| (m.language_id, m.rows.len())).collect();
-        assert_eq!(want, vec![("redextape", 15), ("redextape_lambda", 5), ("redextape_tm", 13), ("redextape_rxm", 13)]);
+        assert_eq!(
+            want,
+            vec![
+                ("redextape", 15),
+                ("redextape_c", 12),
+                ("redextape_ml", 12),
+                ("redextape_lambda", 5),
+                ("redextape_tm", 13),
+                ("redextape_rxm", 13)
+            ]
+        );
     }
 }

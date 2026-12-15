@@ -1,0 +1,292 @@
+================================================================================
+or and and both reach right, or looser
+================================================================================
+
+let main = a || b || c && d && e
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (identifier)
+        (binary_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (binary_expression
+              (identifier)
+              (identifier))))))))
+
+================================================================================
+comparisons go left, below cons
+================================================================================
+
+let main = a = b < c :: d
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (identifier)
+          (identifier))
+        (cons_expression
+          (identifier)
+          (identifier))))))
+
+================================================================================
+cons goes right, below addition
+================================================================================
+
+let main = a + 1 :: b * 2 :: c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (cons_expression
+        (binary_expression
+          (identifier)
+          (number))
+        (cons_expression
+          (binary_expression
+            (identifier)
+            (number))
+          (identifier))))))
+
+================================================================================
+addition and multiplication go left
+================================================================================
+
+let main = a - b - c + d * e * f
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier))
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (identifier))))))
+
+================================================================================
+application takes atoms left to right
+================================================================================
+
+let main = f a (g b) [c] 1 true
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (identifier)
+        (parenthesized_expression
+          (application_expression
+            (identifier)
+            (identifier)))
+        (list
+          (identifier))
+        (number)
+        (boolean)))))
+
+================================================================================
+not takes one atom
+================================================================================
+
+let main = not (f x) && not y
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (not_expression
+          (parenthesized_expression
+            (application_expression
+              (identifier)
+              (identifier))))
+        (not_expression
+          (identifier))))))
+
+================================================================================
+let, fun, if and match reach right from an operator
+================================================================================
+
+let main = 1 + if a then b else c + 1 :: (fun x -> x || y) (let z = 2 in z * 3)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (number)
+        (if_expression
+          (identifier)
+          (identifier)
+          (cons_expression
+            (binary_expression
+              (identifier)
+              (number))
+            (application_expression
+              (parenthesized_expression
+                (fun_expression
+                  (parameters
+                    (parameter
+                      (identifier)))
+                  (binary_expression
+                    (identifier)
+                    (identifier))))
+              (parenthesized_expression
+                (let_expression
+                  (let_definition
+                    (binding
+                      (identifier)
+                      (number)))
+                  (binary_expression
+                    (identifier)
+                    (number)))))))))))
+
+================================================================================
+a bare inner match takes the arms after it
+================================================================================
+
+let main = match a with | 0 | 1 -> match b with _ -> 1 | _ -> 2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (match_expression
+        (identifier)
+        (match_arm
+          (or_pattern
+            (number)
+            (number))
+          (match_expression
+            (identifier)
+            (match_arm
+              (wildcard)
+              (number))
+            (match_arm
+              (wildcard)
+              (number))))))))
+
+================================================================================
+parentheses give the arms back to the outer match
+================================================================================
+
+let main = match a with 0 -> (match b with _ -> 1) | n when n > 2 -> 3 | _ -> 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (match_expression
+        (identifier)
+        (match_arm
+          (number)
+          (parenthesized_expression
+            (match_expression
+              (identifier)
+              (match_arm
+                (wildcard)
+                (number)))))
+        (match_arm
+          (identifier)
+          (binary_expression
+            (identifier)
+            (number))
+          (number))
+        (match_arm
+          (wildcard)
+          (number))))))
+
+================================================================================
+lists, empty or with a final semicolon
+================================================================================
+
+let main = [[]; [1;]; [1; 2;]]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (list
+        (list)
+        (list
+          (number))
+        (list
+          (number)
+          (number))))))
+
+================================================================================
+a run of let in
+================================================================================
+
+let main = let a = 1 in let b : nat = a in let f (x : nat) y = x + y in f a b
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (identifier)
+            (number)))
+        (let_expression
+          (let_definition
+            (binding
+              (identifier)
+              (primitive_type)
+              (identifier)))
+          (let_expression
+            (let_definition
+              (binding
+                (identifier)
+                (parameters
+                  (parameter
+                    (identifier)
+                    (primitive_type))
+                  (parameter
+                    (identifier)))
+                (binary_expression
+                  (identifier)
+                  (identifier))))
+            (application_expression
+              (identifier)
+              (identifier)
+              (identifier))))))))

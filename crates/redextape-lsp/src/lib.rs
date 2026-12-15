@@ -685,7 +685,7 @@ state q1: accept
 
         assert_eq!(caps.text_document_sync, Some(TextDocumentSync::Kind(TextDocumentSyncKind::Full)));
         assert_eq!(caps.document_formatting_provider, Some(DocumentFormattingProvider::Bool(true)));
-        // No semantic tokens: the four grammars already highlight all four forms in the target editor,
+        // No semantic tokens: the six grammars already highlight all six forms in the target editor,
         // so the server would be a second, competing answer to a solved question. Asserted so that
         // adding one is a deliberate edit to this line.
         assert_eq!(caps.semantic_tokens_provider, None);

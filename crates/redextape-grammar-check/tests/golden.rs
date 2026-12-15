@@ -3,7 +3,7 @@
 //! The authority `web/tests/browser/grammar-differential.test.ts` compares against.
 //!
 //! **THIS CRATE CANNOT RUN IN A BROWSER**, which is why the comparison goes through a file. `build.rs`
-//! compiles four generated `parser.c` into this crate through `cc`, so there is no wasm build of it and
+//! compiles six generated `parser.c` into this crate through `cc`, so there is no wasm build of it and
 //! no `Language::load`. Emitting what it computes and having the browser recompute the same thing from
 //! the committed `.wasm` is what turns "the two agree" into something a test can hold. What that then
 //! catches is the set of things only the artefact can break: a grammar ABI that moved, a bumped
@@ -40,14 +40,15 @@
 //! all. Unreachable at tree-sitter's default match limit on either side today, so this is not a live
 //! divergence — but the Rust arm has no counterpart keeping it that way if the default ever changes.
 //!
-//! **THE FOUR LANGUAGES ARE KEPT APART AND THAT IS LOAD-BEARING.** The four capture tables in
-//! `capture_map.rs` disagree by design on `@function`, `@variable.parameter` and `@label.reference`, so
-//! a fixture set or a comparison that merged languages would hide exactly the defect the per-language
-//! tables exist to prevent. `each_language_carries_a_class_no_other_one_does` is the guard.
+//! **THE SIX LANGUAGES ARE KEPT APART AND THAT IS LOAD-BEARING.** The six capture tables in
+//! `capture_map.rs` disagree by design on `@function`, `@variable.parameter`, `@label.reference` and
+//! `@type.builtin`, so a fixture set or a comparison that merged languages would hide exactly the
+//! defect the per-language tables exist to prevent. `each_witness_class_stays_with_the_languages_that_own_it`
+//! is the guard.
 
 use redextape_core::analysis::{TokenClass, token_class_names};
 use redextape_core::tm::EncodingKind;
-use redextape_grammar_check::{Grammar, LAMBDA, MINI, RXM, TM, lambda, mini, rxm, tm};
+use redextape_grammar_check::{C, Grammar, LAMBDA, MINI, ML, RXM, TM, c, lambda, mini, ml, rxm, tm};
 
 /// The golden, relative to this crate rather than to whatever directory the test was run from.
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../grammars/capture-golden.json");
@@ -125,6 +126,15 @@ const RECORD_PROGRAM: &str =
 const RECORD_CLOSURE_HEAD: &str = "struct P { x: Nat }\nmatch || P { x: 1 } { _ => 0 }\n";
 const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult P<Nat>\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Option<T> }\n\nstate s: accept\n";
 
+/// The C-like fixture: `PROGRAM`'s comment, function, parameter, operator and call, as C writes them,
+/// plus the type words the C table alone calls `Keyword`.
+const C_PROGRAM: &str =
+    "// doubles\nnat twice(nat n) {\n    return n * 2;\n}\n\nnat main() {\n    return twice(3);\n}\n";
+
+/// The ML-like fixture: the same program as ML writes it, its parameter annotated so the golden holds a
+/// `nat` that is an `Ident` here and a `Keyword` in the C-like fixture.
+const ML_PROGRAM: &str = "(* doubles *)\nlet twice (n : nat) = n * 2\n\nlet main = twice 3\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -150,10 +160,10 @@ const TM_FUNCTION_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwid
 /// One fixture: the grammar that computes its spans, the `languageId` that keys it in the golden, a
 /// name a failure can print, and the text itself.
 ///
-/// **THE TEXT IS PRODUCED BY A PRINTER, NOT TYPED HERE** — except the mini-language's, whose authority
-/// `classify_source` is a function FROM TEXT, so authored source is what it is meant to read. For the
-/// other three the only authority is a printer that emits text and spans together, so a hand-typed
-/// fixture would be text nothing in this project can classify.
+/// **THE TEXT IS PRODUCED BY A PRINTER, NOT TYPED HERE** — except the three source languages', whose
+/// authority `analysis::classify` is a function FROM TEXT, so authored source is what it is meant to
+/// read. For the other three the only authority is a printer that emits text and spans together, so a
+/// hand-typed fixture would be text nothing in this project can classify.
 struct Fixture {
     language_id: &'static str,
     name: &'static str,
@@ -259,6 +269,18 @@ fn fixtures() -> Vec<Fixture> {
             name: "a struct literal in a closure body inside a match head",
             grammar: &MINI,
             src: RECORD_CLOSURE_HEAD.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_c",
+            name: "a commented function and its call",
+            grammar: &C,
+            src: C_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_ml",
+            name: "a commented function and its call",
+            grammar: &ML,
+            src: ML_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_lambda",
@@ -594,6 +616,12 @@ fn every_fixture_agrees_with_its_own_authority() {
     if let Err(why) = mini::compare(RECORD_CLOSURE_HEAD) {
         panic!("the closure head fixture diverges from classify_source:\n{why}");
     }
+    if let Err(why) = c::compare(C_PROGRAM) {
+        panic!("the C-like fixture diverges from the C classifier:\n{why}");
+    }
+    if let Err(why) = ml::compare(ML_PROGRAM) {
+        panic!("the ML-like fixture diverges from the ML classifier:\n{why}");
+    }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {
         panic!("the λ fixture diverges from print_lambda_mapped:\n{why}");
@@ -635,46 +663,41 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
 }
 
-/// Each language's fixture carries a class none of the other three produce.
+/// Each witness class lives on the fixtures of the languages that own it and on no other language's.
 ///
-/// **THE FOUR TABLES DISAGREE ON `@function`, `@variable.parameter` AND `@label.reference`, AND A
-/// COMPARISON THAT MERGED LANGUAGES WOULD HIDE EXACTLY THAT.** Two of the four witnesses below are
-/// produced by one capture name and nothing else: `Mnemonic` only by rxm's `@function` — the mini
-/// language's `@function` is an `Ident` — and `StateName` only by TM's `@label.reference`, where rxm's
-/// is a `Label`. `Binder` is λ's `@keyword.function`/`@variable.parameter` pair, whose
-/// `@variable.parameter` is an `Ident` in the mini-language. `Operator` is the mini-language's, and it
-/// is exclusive because neither TM's table nor rxm's has an `@operator` row at all.
+/// **THE TABLES DISAGREE ON `@function`, `@variable.parameter`, `@label.reference` AND `@type.builtin`,
+/// AND A COMPARISON THAT MERGED LANGUAGES WOULD HIDE EXACTLY THAT.** `Mnemonic` comes only from rxm's
+/// `@function`, `StateName` only from TM's `@label.reference`, and `Binder` only from λ. `Operator` marks
+/// a source language rather than one table: the mini-language, C and ML spell operators, and no form's
+/// table has an `@operator` row.
 ///
-/// **THE MINI-LANGUAGE HAS TWO FIXTURES, AND `Operator` NEED ONLY LIVE ON ONE OF THEM.** The
-/// boolean-literal fixture, for `Bool` coverage, carries no `@operator` capture, so the check below
-/// asks whether ANY of a language's fixtures carries its witness — not every one — while still asking
-/// whether NONE of the other three languages' fixtures do, whichever of theirs is checked.
-///
-/// So this fails if a fixture is coloured by the wrong grammar, if two tables are merged, or if a
-/// language's fixtures are all replaced by ones that no longer reach its own disagreement.
+/// An owner need carry its witness in only ONE fixture, since the mini-language's boolean fixture has
+/// no operator; no other language's fixture may carry it at all. So this fails if a fixture is coloured
+/// by the wrong grammar or keyed by the wrong language, or if two tables are merged.
 #[test]
-fn each_language_carries_a_class_no_other_one_does() {
+fn each_witness_class_stays_with_the_languages_that_own_it() {
     let computed = computed().unwrap_or_else(|why| panic!("{why}"));
-    let witnesses = [
-        ("redextape", "Operator"),
-        ("redextape_lambda", "Binder"),
-        ("redextape_tm", "StateName"),
-        ("redextape_rxm", "Mnemonic"),
+    let witnesses: [(&str, &[&str]); 4] = [
+        ("Operator", &["redextape", "redextape_c", "redextape_ml"]),
+        ("Binder", &["redextape_lambda"]),
+        ("StateName", &["redextape_tm"]),
+        ("Mnemonic", &["redextape_rxm"]),
     ];
-    for (language, witness) in witnesses {
-        let mut any_carries = false;
-        for c in &computed {
-            let carries = c.spans.iter().any(|(_, _, class)| *class == witness);
-            if c.language_id == language {
-                any_carries |= carries;
-            } else {
-                assert!(
-                    !carries,
-                    "{}: the fixture `{}` produces a {witness} span, which only {language} should: the tables or the grammars have been crossed",
-                    c.language_id, c.name
-                );
-            }
+    for (witness, owners) in witnesses {
+        for owner in owners {
+            let carries = computed
+                .iter()
+                .filter(|c| c.language_id == *owner)
+                .any(|c| c.spans.iter().any(|(_, _, class)| *class == witness));
+            assert!(carries, "{owner}: no fixture produces a {witness} span");
         }
-        assert!(any_carries, "{language}: no fixture produces a {witness} span");
+        for c in computed.iter().filter(|c| !owners.contains(&c.language_id)) {
+            assert!(
+                !c.spans.iter().any(|(_, _, class)| *class == witness),
+                "{}: the fixture `{}` produces a {witness} span, which only {owners:?} should: the tables or the grammars have been crossed",
+                c.language_id,
+                c.name
+            );
+        }
     }
 }

@@ -8,8 +8,8 @@ filetypes of both branches' blocks:
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
   pattern = {
-    "redextape", "redextape_rxm", "redextape_lambda", "redextape_tm", -- the `main` blocks
-    "rxt", "rxm", "rxlambda", "tm", -- the `master` blocks
+    "redextape", "redextape_c", "redextape_ml", "redextape_rxm", "redextape_lambda", "redextape_tm", -- `main`
+    "rxt", "rxc", "rxml", "rxm", "rxlambda", "tm", -- the `master` blocks
   },
   callback = function(args) pcall(vim.treesitter.start, args.buf) end,
 })

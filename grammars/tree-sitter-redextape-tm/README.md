@@ -1,7 +1,7 @@
 # tree-sitter-redextape-tm
 
 A tree-sitter grammar for the **redextape TM text form** — the flat, line-oriented, human-readable
-language a `Machine` prints to and `parse_tm_full` reads back. One of four grammars in this repository,
+language a `Machine` prints to and `parse_tm_full` reads back. One of six grammars in this repository,
 alongside `tree-sitter-redextape` (the mini-language), `tree-sitter-redextape-lambda` (the λ form), and
 `tree-sitter-redextape-rxm` (the rxm form).
 
@@ -307,14 +307,14 @@ shown below. There is no way for this grammar to resolve that for you.
 ### The name is `redextape_tm`
 
 Every editor loads the parser by looking up the C symbol `tree_sitter_<name>`, and this grammar
-exports `tree_sitter_redextape_tm` (`grep -n 'TS_PUBLIC const TSLanguage' src/parser.c`). Its three
-siblings in the same repository export `tree_sitter_redextape`, `tree_sitter_redextape_lambda`, and
-`tree_sitter_redextape_rxm`. **All four install from the same clone at different subdirectories**, so
+exports `tree_sitter_redextape_tm` (`grep -n 'TS_PUBLIC const TSLanguage' src/parser.c`). Its five
+siblings in the same repository export `tree_sitter_redextape`, `tree_sitter_redextape_c`,
+`tree_sitter_redextape_ml`, `tree_sitter_redextape_lambda` and `tree_sitter_redextape_rxm`. **All six install from the same clone at different subdirectories**, so
 getting the name wrong loads a different language rather than failing to find one.
 
 (**"clone" is loose for one of the three editors below.** Helix and Zed both really do clone this
 repository. nvim-treesitter's `main` branch fetches a per-grammar tarball instead — see the Neovim
-section. The point survives either way: one source repository, four subdirectories, four distinct
+section. The point survives either way: one source repository, six subdirectories, six distinct
 symbols.)
 
 The snippets below are adapted from the sibling READMEs, where the non-obvious parts were verified
@@ -337,7 +337,7 @@ loads that plugin:
 { "Davey-Hughes/redextape", lazy = false }
 ```
 
-That registers all four grammars, claims the four extensions, **and starts the highlighter** — which
+That registers all six grammars, claims the six extensions, **and starts the highlighter** — which
 is a separate thing that nothing else does. Neovim auto-starts treesitter only for its own bundled
 filetypes, and nvim-treesitter's `main` branch ships no `FileType` autocmd, so a parser can be
 installed and a filetype set and the buffer still open with no colour at all.
@@ -346,7 +346,7 @@ It also starts the language server when it finds a `redextape-lsp` binary, in th
 `target/release/` or on `PATH`. When it finds neither, it shows a warning at every startup naming
 the commands that build one. Highlighting works either way.
 
-`.rxt`, `.rxlambda` and `.rxm` are claimed by extension. `.tm` is claimed by **sniffing the
+`.rxt`, `.rxc`, `.rxml`, `.rxlambda` and `.rxm` are claimed by extension. `.tm` is claimed by **sniffing the
 buffer**, because Neovim already maps it to `tcl`: a `.tm` file becomes `redextape_tm` when its text
 looks like a TM machine or its path has a directory named `redextape`, and otherwise keeps the
 filetype it had. `lazy = false` is required — filetype registration has to happen at
@@ -354,14 +354,14 @@ startup, and a lazy-loaded spec would not register this project's extensions unt
 already loaded it. Then, once:
 
 ```vim
-:TSInstall redextape redextape_rxm redextape_lambda redextape_tm
+:TSInstall redextape redextape_c redextape_ml redextape_rxm redextape_lambda redextape_tm
 ```
 
 **That one line requires nvim-treesitter's `main` branch**, and the next paragraph explains why that
 is a real fork in the road rather than a version number. `plugin/redextape.lua` uses `main`'s
 registration API and `main`'s `User TSUpdate` event, neither of which exists on `master`; on `master`
 the autocmd never fires, no parser is registered, and the filetype mappings still apply — leaving the
-four extensions claimed with nothing to parse them. **If you are on `master`, skip the one-liner and
+six extensions claimed with nothing to parse them. **If you are on `master`, skip the one-liner and
 use the hand-written block below.**
 
 **Everything below is for everyone else** — `master`, a different plugin manager, or nvim-treesitter
@@ -376,7 +376,7 @@ machine away from `tcl`. If you want colour you need a `FileType` autocmd callin
 `url`, builds `<url>/archive/<revision>.tar.gz`, and fetches that with `curl`, then expects the
 archive to expand to a directory named `<repo>-<revision>`. GitHub's archive endpoint matches that
 shape exactly — including stripping a leading `v` from a tag — which is why the snippets below work.
-It also means each of the four grammars downloads the whole repository separately.
+It also means each of the six grammars downloads the whole repository separately.
 
 nvim-treesitter has **two live branches that are incompatible plugins sharing a name.** `main` is
 the current rewrite and needs Neovim 0.12+; `master` is frozen and supports Neovim 0.10 and 0.11.
@@ -449,8 +449,8 @@ filetypes of both branches' blocks:
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
   pattern = {
-    "redextape", "redextape_rxm", "redextape_lambda", "redextape_tm", -- the `main` blocks
-    "rxt", "rxm", "rxlambda", "tm", -- the `master` blocks
+    "redextape", "redextape_c", "redextape_ml", "redextape_rxm", "redextape_lambda", "redextape_tm", -- `main`
+    "rxt", "rxc", "rxml", "rxm", "rxlambda", "tm", -- the `master` blocks
   },
   callback = function(args) pcall(vim.treesitter.start, args.buf) end,
 })
@@ -510,7 +510,7 @@ pub struct GrammarManifestEntry {
 `extension_builder.rs` clones the repository and joins `path` before looking for `src/parser.c`. Two
 shipped extensions rely on it: `zed-extensions/php` uses `path = "php"`, and `zed-extensions/ocaml`
 uses two `path` values from one repository, which is exactly the shape this repository is in:
-**four** grammars in one clone.
+**six** grammars in one clone.
 
 ```
 redextape-tm-zed/

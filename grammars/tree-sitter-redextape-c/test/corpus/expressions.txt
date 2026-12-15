@@ -1,0 +1,170 @@
+================================================================================
+or is looser than and
+================================================================================
+
+bool main() { return a || b && c || d; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (binary_expression
+              (identifier)
+              (identifier)))
+          (identifier))))))
+
+================================================================================
+equality is looser than comparison
+================================================================================
+
+bool main() { return a == b < c; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (binary_expression
+            (identifier)
+            (identifier)))))))
+
+================================================================================
+a comparison then an equality
+================================================================================
+
+bool main() { return a < b == c != d; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (identifier))))))
+
+================================================================================
+additive and multiplicative levels, each to the left
+================================================================================
+
+nat main() { return a - b - c + d * e / f % g; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (binary_expression
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (identifier))
+              (identifier))
+            (identifier)))))))
+
+================================================================================
+not stacks and binds tightest
+================================================================================
+
+bool main() { return !!a && !(b || c) == !f(x); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (not_expression
+            (not_expression
+              (identifier)))
+          (binary_expression
+            (not_expression
+              (parenthesized_expression
+                (binary_expression
+                  (identifier)
+                  (identifier))))
+            (not_expression
+              (call_expression
+                (identifier)
+                (arguments
+                  (identifier))))))))))
+
+================================================================================
+lists nest, empty or not
+================================================================================
+
+list<list<nat>> main() { return {{}, {1, 2}, cons(3, {})}; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (list_type
+      (list_type
+        (primitive_type)))
+    (identifier)
+    (block
+      (return_statement
+        (list
+          (list)
+          (list
+            (number)
+            (number))
+          (call_expression
+            (identifier)
+            (arguments
+              (number)
+              (list))))))))
+
+================================================================================
+block and line comments end where the lexer ends them
+================================================================================
+
+/* a /* b */ nat main() { /**/ return /* ** */ 1; // c */
+} // end
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (comment)
+      (return_statement
+        (comment)
+        (number))
+      (comment)))
+  (comment))

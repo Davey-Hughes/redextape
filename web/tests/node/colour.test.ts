@@ -22,7 +22,7 @@ import type { TokenClass } from '../../src/types'
 import { machine } from './tm-text-fixture'
 
 describe('classMapFrom', () => {
-  it('keeps the four tables apart, because three captures mean different things per language', () => {
+  it('keeps the tables apart, because four captures mean different things per language', () => {
     const map = classMapFrom([
       ['redextape', [['function', 'Ident']]],
       ['redextape_rxm', [['function', 'Mnemonic']]],
@@ -892,7 +892,7 @@ describe('the grammar registry when something does not load', () => {
   const initRuntime = (): Promise<void> =>
     Parser.init({ locateFile: () => repoFile('../../node_modules/web-tree-sitter/web-tree-sitter.wasm') })
 
-  /** The four grammars the repository ships, each under its language id. */
+  /** The four grammars the app's views load, each under its language id. */
   const GRAMMARS = {
     redextape: 'tree-sitter-redextape',
     redextape_lambda: 'tree-sitter-redextape-lambda',

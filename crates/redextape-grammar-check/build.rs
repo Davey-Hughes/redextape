@@ -37,4 +37,6 @@ fn main() {
     compile_grammar("tree-sitter-redextape-lambda");
     compile_grammar("tree-sitter-redextape-tm");
     compile_grammar("tree-sitter-redextape-rxm");
+    compile_grammar("tree-sitter-redextape-c");
+    compile_grammar("tree-sitter-redextape-ml");
 }

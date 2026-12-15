@@ -11,8 +11,8 @@ import { idle, paneOrThrow, SHELL, until } from './harness'
  * source   .tok-operator    Operator   `@operator` in REDEXTAPE
  * ```
  *
- * **THIS IS ONE OF `golden.rs`'s WITNESSES**: `each_language_carries_a_class_no_other_one_does` picks `Operator`
- * among its four.
+ * **THIS IS ONE OF `golden.rs`'s WITNESSES**: `each_witness_class_stays_with_the_languages_that_own_it` picks
+ * `Operator` among its four.
  *
  * **THE ASSERTION READS THE COMPUTED COLOUR AS WELL AS THE CLASS, BECAUSE A CLASS NO STYLESHEET STYLES WOULD SATISFY A
  * CLASS-ONLY ASSERTION WHILE RENDERING AS PLAIN TEXT.** `tests/browser/setup.ts` gives the tester page `style.css`,

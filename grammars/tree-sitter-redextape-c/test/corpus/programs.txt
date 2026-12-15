@@ -1,0 +1,334 @@
+================================================================================
+the smallest program
+================================================================================
+
+nat main() { return 1; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (number)))))
+
+================================================================================
+a commented function and its call
+================================================================================
+
+// doubles
+nat twice(nat n) {
+    return n * 2;
+}
+
+nat main() {
+    return twice(3);
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (return_statement
+        (binary_expression
+          (identifier)
+          (number)))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number)))))))
+
+================================================================================
+a for that continues
+================================================================================
+
+nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (for_statement
+        (declaration
+          (primitive_type)
+          (identifier)
+          (number))
+        (binary_expression
+          (identifier)
+          (number))
+        (update
+          (identifier))
+        (block
+          (if_statement
+            (binary_expression
+              (identifier)
+              (number))
+            (continue_statement))
+          (assignment
+            (identifier)
+            (identifier))))
+      (return_statement
+        (identifier)))))
+
+================================================================================
+a decrement then an increment
+================================================================================
+
+nat main() { nat k = 0; k--; k++; return k; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (update
+        (identifier))
+      (update
+        (identifier))
+      (return_statement
+        (identifier)))))
+
+================================================================================
+an endless for left by break
+================================================================================
+
+nat main() { nat n = 0; for (;;) { n++; if (n == 3) break; } return n; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (for_statement
+        (block
+          (update
+            (identifier))
+          (if_statement
+            (binary_expression
+              (identifier)
+              (number))
+            (break_statement))))
+      (return_statement
+        (identifier)))))
+
+================================================================================
+mutual recursion
+================================================================================
+
+bool odd(nat n) { if (n == 0) return false; return even(n - 1); }
+bool even(nat n) { if (n == 0) return true; return odd(n - 1); }
+bool main() { return even(7); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (if_statement
+        (binary_expression
+          (identifier)
+          (number))
+        (return_statement
+          (boolean)))
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (identifier)
+              (number)))))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (if_statement
+        (binary_expression
+          (identifier)
+          (number))
+        (return_statement
+          (boolean)))
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (binary_expression
+              (identifier)
+              (number)))))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number)))))))
+
+================================================================================
+logical and arithmetic operators at their C precedences
+================================================================================
+
+nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; if (b) return a / 5 * 10 + a % 5; return 0; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (declaration
+        (primitive_type)
+        (identifier)
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (number))
+            (not_expression
+              (parenthesized_expression
+                (binary_expression
+                  (binary_expression
+                    (identifier)
+                    (number))
+                  (number)))))
+          (boolean)))
+      (if_statement
+        (identifier)
+        (return_statement
+          (binary_expression
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (number))
+              (number))
+            (binary_expression
+              (identifier)
+              (number)))))
+      (return_statement
+        (number)))))
+
+================================================================================
+comments, a nested list type and an empty for
+================================================================================
+
+/* a */ nat main() { list<list<nat>> xs = {{1}, {}}; for (;;) { break; } return 0; } // b
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (list_type
+          (list_type
+            (primitive_type)))
+        (identifier)
+        (list
+          (list
+            (number))
+          (list)))
+      (for_statement
+        (block
+          (break_statement)))
+      (return_statement
+        (number))))
+  (comment))
+
+================================================================================
+parameters and calls with several arguments
+================================================================================
+
+list<nat> pair(nat a, bool b, list<nat> c) { return cons(a, c); }
+list<nat> main() { return pair(1, true, {}); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (list_type
+      (primitive_type))
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier))
+      (parameter
+        (primitive_type)
+        (identifier))
+      (parameter
+        (list_type
+          (primitive_type))
+        (identifier)))
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)
+            (identifier))))))
+  (function_definition
+    (list_type
+      (primitive_type))
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number)
+            (boolean)
+            (list)))))))

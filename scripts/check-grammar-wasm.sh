@@ -8,7 +8,7 @@
 #
 #   scripts/check-grammar-wasm.sh              # verify every grammar against the manifest
 #   scripts/check-grammar-wasm.sh --self-test  # prove the detector still detects
-#   scripts/check-grammar-wasm.sh --rebuild    # rebuild all four and refresh the manifest (needs docker)
+#   scripts/check-grammar-wasm.sh --rebuild    # rebuild all six and refresh the manifest (needs docker)
 #
 # **WHY A HASH MANIFEST AND NOT A REBUILD.** Building one of these runs `tree-sitter build --wasm`,
 # which runs emscripten, which on a machine without it runs `emscripten/emsdk:4.0.4` under docker. CI

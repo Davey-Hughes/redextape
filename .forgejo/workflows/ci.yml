@@ -240,7 +240,7 @@ jobs:
         run: scripts/check-doc-figures.sh
       # THE SHARED-DOC GATE RIDES HERE FOR THE REASONS THE GATES ABOVE GIVE, and its failure mode is
       # the figure gate's: a region goes stale because a DIFFERENT file changed. The same prose is
-      # copied into all four grammar READMEs, and a copy can drift unnoticed. No gate here could see
+      # copied into all six grammar READMEs, and a copy can drift unnoticed. No gate here could see
       # that: `check-doc-figures.sh` derives NUMBERS and has no opinion about prose.
       - name: Prove the shared-doc detector still detects
         run: scripts/check-shared-docs.sh --self-test

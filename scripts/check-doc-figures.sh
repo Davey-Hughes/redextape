@@ -114,6 +114,8 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 readonly G_MINI="grammars/tree-sitter-redextape"
+readonly G_C="grammars/tree-sitter-redextape-c"
+readonly G_ML="grammars/tree-sitter-redextape-ml"
 readonly G_LAM="grammars/tree-sitter-redextape-lambda"
 readonly G_TM="grammars/tree-sitter-redextape-tm"
 readonly G_RXM="grammars/tree-sitter-redextape-rxm"
@@ -125,22 +127,24 @@ readonly G_RXM="grammars/tree-sitter-redextape-rxm"
 # ---------------------------------------------------------------------------
 
 # The tables live in `redextape-core::capture_map`, not in the checker crate: the web app needs them to
-# colour an editor and cannot depend on `redextape-grammar-check`, which links four generated `parser.c`
-# files through a `cc` build script that nothing shipped can carry. All four tables live in that one file,
-# as four separate `pub const` items.
+# colour an editor and cannot depend on `redextape-grammar-check`, which links six generated `parser.c`
+# files through a `cc` build script that nothing shipped can carry. All six tables live in that one file,
+# as six separate `pub const` items.
 map_src() {
   case "$1" in
-    "$G_MINI"|"$G_LAM"|"$G_TM"|"$G_RXM") echo "crates/redextape-core/src/capture_map.rs" ;;
+    "$G_MINI"|"$G_C"|"$G_ML"|"$G_LAM"|"$G_TM"|"$G_RXM") echo "crates/redextape-core/src/capture_map.rs" ;;
     *) echo "check-doc-figures: no capture-map module for $1" >&2; return 1 ;;
   esac
 }
 
-# The `pub const` name a grammar's table is bound to, since a shared filename cannot tell the four apart.
+# The `pub const` name a grammar's table is bound to, since a shared filename cannot tell the six apart.
 # `map_rows_raw` keys its `awk` range on this, because one file cannot use a single `CAPTURE_CLASSES`
-# literal for four tables.
+# literal for six tables.
 map_const() {
   case "$1" in
     "$G_MINI") echo "REDEXTAPE" ;;
+    "$G_C")    echo "REDEXTAPE_C" ;;
+    "$G_ML")   echo "REDEXTAPE_ML" ;;
     "$G_LAM")  echo "REDEXTAPE_LAMBDA" ;;
     "$G_TM")   echo "REDEXTAPE_TM" ;;
     "$G_RXM")  echo "REDEXTAPE_RXM" ;;
@@ -332,6 +336,18 @@ docs/architecture.md|.|wasm_exports|redextape-wasm free exports|to WASM through 
 docs/architecture.md|.|wasm_tapenames_ordinal|tapeNames' position among them (1 of 2: docs/architecture.md)|exported functions\*{0,2} — the ([0-9,]+|[A-Za-z]+), `tapeNames\(\)`
 crates/redextape-wasm/src/lib.rs|.|wasm_tapenames_ordinal|tapeNames' position among them (2 of 2: its own doc comment)|in tape order\. The ([0-9,]+|[A-Za-z]+) export\.
 grammars/tree-sitter-redextape/README.md|grammars/tree-sitter-redextape|grammar_js_lines|mini grammar.js lines|`grammar\.js` is \*{0,2}([0-9,]+|[A-Za-z]+) lines
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|grammar_js_lines|c grammar.js lines|`grammar\.js` is \*{0,2}([0-9,]+|[A-Za-z]+) lines
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|query_patterns|c query patterns|highlights\.scm` holds \*{0,2}([0-9,]+|[A-Za-z]+) patterns
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|capture_names|c capture names|over \*{0,2}([0-9,]+|[A-Za-z]+) capture names
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|map_rows|c CAPTURE_CLASSES rows|CAPTURE_CLASSES` has \*{0,2}([0-9,]+|[A-Za-z]+) rows
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|map_classes|c distinct capture classes|onto \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} distinct `TokenClass`
+grammars/tree-sitter-redextape-c/README.md|grammars/tree-sitter-redextape-c|corpus_cases|c tree-sitter test cases|`test/corpus/` holds \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `tree-sitter test` cases
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|grammar_js_lines|ml grammar.js lines|`grammar\.js` is \*{0,2}([0-9,]+|[A-Za-z]+) lines
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|query_patterns|ml query patterns|highlights\.scm` holds \*{0,2}([0-9,]+|[A-Za-z]+) patterns
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|capture_names|ml capture names|over \*{0,2}([0-9,]+|[A-Za-z]+) capture names
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|map_rows|ml CAPTURE_CLASSES rows|CAPTURE_CLASSES` has \*{0,2}([0-9,]+|[A-Za-z]+) rows
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|map_classes|ml distinct capture classes|onto \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} distinct `TokenClass`
+grammars/tree-sitter-redextape-ml/README.md|grammars/tree-sitter-redextape-ml|corpus_cases|ml tree-sitter test cases|`test/corpus/` holds \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} `tree-sitter test` cases
 grammars/tree-sitter-redextape-lambda/README.md|grammars/tree-sitter-redextape-lambda|grammar_js_lines|lambda grammar.js lines|`grammar\.js` is \*{0,2}([0-9,]+|[A-Za-z]+) lines
 grammars/tree-sitter-redextape-lambda/README.md|grammars/tree-sitter-redextape|grammar_js_lines|mini grammar.js lines (CROSS-REF from lambda)|under half the mini-language's \*{0,2}([0-9,]+|[A-Za-z]+)
 grammars/tree-sitter-redextape-lambda/README.md|grammars/tree-sitter-redextape-lambda|query_patterns|lambda query patterns|highlights\.scm` holds \*{0,2}([0-9,]+|[A-Za-z]+) patterns

@@ -3,8 +3,12 @@ import { Parser } from 'web-tree-sitter'
 import goldenRaw from '../../../grammars/capture-golden.json?raw'
 import redextapeHighlights from '../../../grammars/tree-sitter-redextape/queries/highlights.scm?raw'
 import redextapeWasmUrl from '../../../grammars/tree-sitter-redextape/tree-sitter-redextape.wasm?url'
+import cHighlights from '../../../grammars/tree-sitter-redextape-c/queries/highlights.scm?raw'
+import cWasmUrl from '../../../grammars/tree-sitter-redextape-c/tree-sitter-redextape-c.wasm?url'
 import lambdaHighlights from '../../../grammars/tree-sitter-redextape-lambda/queries/highlights.scm?raw'
 import lambdaWasmUrl from '../../../grammars/tree-sitter-redextape-lambda/tree-sitter-redextape-lambda.wasm?url'
+import mlHighlights from '../../../grammars/tree-sitter-redextape-ml/queries/highlights.scm?raw'
+import mlWasmUrl from '../../../grammars/tree-sitter-redextape-ml/tree-sitter-redextape-ml.wasm?url'
 import rxmHighlights from '../../../grammars/tree-sitter-redextape-rxm/queries/highlights.scm?raw'
 import rxmWasmUrl from '../../../grammars/tree-sitter-redextape-rxm/tree-sitter-redextape-rxm.wasm?url'
 import tmHighlights from '../../../grammars/tree-sitter-redextape-tm/queries/highlights.scm?raw'
@@ -23,9 +27,9 @@ import { TOKEN_CLASSES, type TokenClass } from '../../src/types'
 /**
  * **THE GRAMMAR DIFFERENTIAL, CROSSED INTO THE BROWSER.**
  *
- * `redextape-grammar-check` holds the four grammars to the hand-written front end span for span, and it
- * **cannot run here**: its `build.rs` compiles four generated `parser.c` into itself through `cc`, so
- * there is no wasm build of it. What runs here is the other artefact — the four committed `.wasm`, which no
+ * `redextape-grammar-check` holds the six grammars to the hand-written front end span for span, and it
+ * **cannot run here**: its `build.rs` compiles six generated `parser.c` into itself through `cc`, so
+ * there is no wasm build of it. What runs here is the other artefact — the six committed `.wasm`, which no
  * Rust test can load, under `web-tree-sitter`, the runtime the app colours with. The two meet in
  * `grammars/capture-golden.json`, which that crate's `tests/golden.rs` emits and verifies.
  *
@@ -44,11 +48,11 @@ import { TOKEN_CLASSES, type TokenClass } from '../../src/types'
  * wrong. The λ fixture is what makes the choice observable: over pure ASCII the two units agree, and its
  * first binder sits at 1..2 in code units against 1..3 in bytes.
  *
- * **THE FOUR TABLES DISAGREE ON `@function`, `@variable.parameter` AND `@label.reference`, AND THAT IS
- * WHY THE LOOP BELOW IS PER LANGUAGE.** One merged pass over four grammars would colour an rxm mnemonic
- * as an identifier and agree with itself while doing it. `capture-golden.json` is keyed by `languageId`
- * for the same reason, and the Rust side asserts each language's fixture carries a class no other one
- * produces.
+ * **THE SIX TABLES DISAGREE ON `@function`, `@variable.parameter`, `@label.reference` AND `@type.builtin`,
+ * AND THAT IS WHY THE LOOP BELOW IS PER LANGUAGE.** One merged pass over six grammars would colour an rxm
+ * mnemonic as an identifier and agree with itself while doing it. `capture-golden.json` is keyed by
+ * `languageId` for the same reason, and the Rust side asserts each witness class stays with the languages
+ * that own it.
  *
  * **REAL TIMERS.** The awaits below are wasm fetches; a fake clock plus an awaited fetch is a deadlock
  * rather than a slow test.
@@ -65,8 +69,15 @@ type Golden = Record<string, Record<string, GoldenFixture>>
 
 const golden = JSON.parse(goldenRaw) as Golden
 
-/** The language ids of the four grammars the repository ships, which the golden is keyed by. */
-const GRAMMAR_IDS = ['redextape', 'redextape_lambda', 'redextape_tm', 'redextape_rxm'] as const
+/** The language ids of the six grammars the repository ships, which the golden is keyed by. */
+const GRAMMAR_IDS = [
+  'redextape',
+  'redextape_c',
+  'redextape_ml',
+  'redextape_lambda',
+  'redextape_tm',
+  'redextape_rxm',
+] as const
 
 type GrammarId = (typeof GRAMMAR_IDS)[number]
 
@@ -79,6 +90,8 @@ type GrammarId = (typeof GRAMMAR_IDS)[number]
  */
 const SOURCES: Record<GrammarId, { readonly wasmUrl: string; readonly highlights: string }> = {
   redextape: { wasmUrl: redextapeWasmUrl, highlights: redextapeHighlights },
+  redextape_c: { wasmUrl: cWasmUrl, highlights: cHighlights },
+  redextape_ml: { wasmUrl: mlWasmUrl, highlights: mlHighlights },
   redextape_lambda: { wasmUrl: lambdaWasmUrl, highlights: lambdaHighlights },
   redextape_tm: { wasmUrl: tmWasmUrl, highlights: tmHighlights },
   redextape_rxm: { wasmUrl: rxmWasmUrl, highlights: rxmHighlights },
@@ -185,7 +198,7 @@ describe('the committed grammar .wasm agree with the Rust differential, span for
   }
 
   /**
-   * The golden covers all four grammars.
+   * The golden covers all six grammars.
    *
    * Without this, deleting a language from the fixture file would delete its coverage here and leave
    * every remaining test green — the loop above iterates the FILE, so an absent language is not a

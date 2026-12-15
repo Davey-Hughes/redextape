@@ -378,3 +378,30 @@ pub fn compare_classified(g: &Grammar, query_src: &str, src: &str, want: &[(Span
     }
     Ok(())
 }
+
+/// The `(name, input)` of every case in one `tree-sitter test` corpus file, in file order.
+///
+/// A case is a line of `=`, its name, another line of `=`, the input, a line of `-`, and the tree the
+/// input must parse to. Only the first two parts are read: the tree is `tree-sitter test`'s to check,
+/// and this exists so a crate test can also hold each input to the hand-written front end. The input
+/// loses its surrounding newlines, as `tree-sitter test` strips them.
+#[must_use]
+pub fn corpus_file_cases(text: &str) -> Vec<(String, String)> {
+    let rule = |line: &str, c: char| line.len() >= 3 && line.chars().all(|x| x == c);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !rule(lines[i], '=') {
+            i += 1;
+            continue;
+        }
+        let Some(close) = (i + 1..lines.len()).find(|&j| rule(lines[j], '=')) else { break };
+        let name = lines[i + 1..close].join(" ");
+        let Some(dashes) = (close + 1..lines.len()).find(|&j| rule(lines[j], '-')) else { break };
+        let input = lines[close + 1..dashes].join("\n").trim_matches('\n').to_string();
+        out.push((name, input));
+        i = dashes + 1;
+    }
+    out
+}

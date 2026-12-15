@@ -1,4 +1,4 @@
--- Neovim support for this repository's four tree-sitter grammars, carried by the repository itself.
+-- Neovim support for this repository's six tree-sitter grammars, carried by the repository itself.
 --
 -- WHY THIS FILE IS AT THE REPOSITORY ROOT RATHER THAN IN SOMEONE'S DOTFILES. lazy.nvim sources
 -- `plugin/**/*.lua` from a plugin's root directory when it loads that plugin, so
@@ -39,11 +39,13 @@ end
 local ROOT = vim.fs.normalize(vim.fn.fnamemodify(chunk:sub(2), ":p:h:h"))
 
 -- Keyed by PARSER NAME, which is not a free choice: every editor loads a parser by looking up the C
--- symbol `tree_sitter_<name>`, so these four must match what `src/parser.c` exports in each directory.
--- Getting one wrong loads a different language rather than failing to find one, because all four are
+-- symbol `tree_sitter_<name>`, so these six must match what `src/parser.c` exports in each directory.
+-- Getting one wrong loads a different language rather than failing to find one, because all six are
 -- built from this one checkout. `scripts/check-lua.sh` is what actually holds the two in step.
 local GRAMMARS = {
   redextape = "tree-sitter-redextape",
+  redextape_c = "tree-sitter-redextape-c",
+  redextape_ml = "tree-sitter-redextape-ml",
   redextape_rxm = "tree-sitter-redextape-rxm",
   redextape_lambda = "tree-sitter-redextape-lambda",
   redextape_tm = "tree-sitter-redextape-tm",
@@ -56,7 +58,7 @@ local group = vim.api.nvim_create_augroup("redextape", { clear = true })
 -- REGISTRATION MUST HAPPEN INSIDE THIS AUTOCMD. nvim-treesitter's installer calls `reload_parsers()`
 -- before every install, which drops `package.loaded["nvim-treesitter.parsers"]` and then fires
 -- `User TSUpdate` — so a table assigned at startup is discarded before the install ever reads it, and
--- `:TSInstall` answers with four `skipping unsupported language` warnings having done nothing.
+-- `:TSInstall` answers with six `skipping unsupported language` warnings having done nothing.
 --
 -- `pcall` because nvim-treesitter is not a hard dependency of this repository: someone cloning it for
 -- the Rust workspace and happening to have this on their runtimepath should get nothing, not an error.
@@ -83,8 +85,8 @@ vim.api.nvim_create_autocmd("User", {
           -- type` until `:TSUpdate` runs. Pair a grammar update with `:TSUpdate`.
           --
           -- Also: with no `revision` to compare, nvim-treesitter's `needs_update` can never answer
-          -- "no", so every `:TSUpdate` rebuilds all four and rewrites `grammars/*/parser.so` into
-          -- this checkout. `.gitignore` covers those four; the rebuild cost is real but small.
+          -- "no", so every `:TSUpdate` rebuilds all six and rewrites `grammars/*/parser.so` into
+          -- this checkout. `.gitignore` covers those six; the rebuild cost is real but small.
           path = ROOT,
           location = "grammars/" .. dir,
           -- JOINED TO `ROOT`, NOT TO `location`. The installer applies `location` to the compile
@@ -98,9 +100,9 @@ vim.api.nvim_create_autocmd("User", {
   end,
 })
 
--- THREE EXTENSIONS ARE OURS ALONE AND ONE IS CONTESTED, SO THEY ARE CLAIMED TWO DIFFERENT WAYS.
+-- FIVE EXTENSIONS ARE OURS ALONE AND ONE IS CONTESTED, SO THEY ARE CLAIMED TWO DIFFERENT WAYS.
 --
--- `.rxt`, `.rxlambda` and `.rxm` are unique to this project, so a plain extension mapping is right.
+-- `.rxt`, `.rxc`, `.rxml`, `.rxlambda` and `.rxm` are ours alone, so a plain extension mapping is right.
 --
 -- `.tm` is not. Neovim already maps `.tm` to `tcl`, the collision the TM README names.
 --
@@ -135,6 +137,8 @@ end
 vim.filetype.add({
   extension = {
     rxt = "redextape",
+    rxc = "redextape_c",
+    rxml = "redextape_ml",
     rxlambda = "redextape_lambda",
     rxm = "redextape_rxm",
   },
@@ -146,7 +150,7 @@ vim.filetype.add({
 -- INSTALLING A PARSER IS NOT THE SAME AS TURNING HIGHLIGHTING ON, AND NOTHING ELSE HERE DOES IT.
 -- Neovim auto-starts treesitter only from its own bundled ftplugins — lua, markdown, help, query —
 -- and nvim-treesitter `main` ships no FileType autocmd at all. Without this block the one-line spec
--- installs four parsers, claims four filetypes, and produces no colour whatsoever: the buffer opens
+-- installs six parsers, claims six filetypes, and produces no colour whatsoever: the buffer opens
 -- with the right `filetype` and `vim.treesitter.highlighter.active[buf]` nil. That was measured, and
 -- it was measured only after a review pointed out that every earlier check had supplied its own
 -- FileType autocmd and was therefore testing the harness rather than this file.
@@ -156,11 +160,11 @@ vim.filetype.add({
 local warned = false
 vim.api.nvim_create_autocmd("FileType", {
   group = group,
-  -- `GRAMMARS`'s keys, not `FILETYPES`: `redextape_c` and `redextape_ml` are claimed for the language
-  -- server below but have no grammar yet, so a buffer of one would look for a parser nobody can
-  -- install and, where that lookup raises, be told to `:TSInstall` it. A language gains highlighting
-  -- by gaining its parser in `GRAMMARS`; `scripts/check-lua.sh` fails on a filetype without one
-  -- that reaches tree-sitter.
+  -- `GRAMMARS`'s keys, not `FILETYPES`. The two hold the same six ids today, but `FILETYPES` is what
+  -- the language server below attaches to, and a language the server learns before it has a grammar
+  -- would otherwise look for a parser nobody can install and, where that lookup raises, be told to
+  -- `:TSInstall` it. A language gains highlighting by gaining its parser in `GRAMMARS`;
+  -- `scripts/check-lua.sh` fails on a filetype without one that reaches tree-sitter.
   pattern = vim.tbl_keys(GRAMMARS),
   callback = function(args)
     local lang = vim.bo[args.buf].filetype
@@ -170,7 +174,8 @@ vim.api.nvim_create_autocmd("FileType", {
         warned = true
         vim.notify(
           ("redextape: no tree-sitter parser for %q.\n"):format(lang)
-            .. "Run :TSInstall redextape redextape_rxm redextape_lambda redextape_tm and restart.\n"
+            .. "Run :TSInstall redextape redextape_c redextape_ml redextape_rxm redextape_lambda redextape_tm "
+            .. "and restart.\n"
             .. "If that reports `skipping unsupported language`, you are on nvim-treesitter's "
             .. "`master` branch, which this plugin does not support — see the grammar READMEs for a "
             .. "hand-written block that does.",

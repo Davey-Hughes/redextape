@@ -82,7 +82,7 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
 - **Shared layers:** `sourcemap` (`NodeId` → λ-subterm path, `NodeId` → rxm instructions, `NodeId` →
   TM state block), `trace`
   (one step-event vocabulary over both backends, stepped lazily — a renderer never holds the whole
-  run), and `analysis` (token classification for all four languages; classes only, never colours).
+  run), and `analysis` (token classification for all six languages; classes only, never colours).
 
 **`redextape-native`** — a third backend, and the oracle leg that is neither model: a **Cranelift**
 JIT, **AOT object emission** with a linker driver that produces a real standalone executable, and an
@@ -295,8 +295,8 @@ family grows deep as it diverges. Both are reachable only because control now re
   hover for `.tm`, `.rxm`, `.rxt`, `.rxc` and `.rxml`** (Architecture, above). Source names resolve against
   `binder` rather than the flat lookup `.tm` and `.rxm` share in `analysis`. Still
   not built: navigation and hover for `.rxlambda`, whose de Bruijn terms carry no source positions
-  at all; rename; and semantic tokens — the four tree-sitter
-  grammars already highlight all four forms in Neovim, so tokens are not needed for that editor and
+  at all; rename; and semantic tokens — the six tree-sitter
+  grammars already highlight all six forms in Neovim, so tokens are not needed for that editor and
   stay deliberately out of this slice.
 
 `crates/redextape-cli` is no longer on this list. All four subcommands work — `redextape fmt` /

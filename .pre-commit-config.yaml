@@ -66,7 +66,7 @@ repos:
         pass_filenames: false
       # UNSCOPED, like the gates above it and unlike `check-lua` below, and for the sharpest
       # version of the reason: a shared region goes stale because a DIFFERENT file changed — someone
-      # edits `grammars/shared/<name>.md` and the four copies of it are now wrong, in four paths the
+      # edits `grammars/shared/<name>.md` and the six copies of it are now wrong, in six paths the
       # commit never touched. A `files:`-scoped rule would fire on exactly the commits that do not
       # need it.
       # It is cheap because it greps only the tracked `*.md` files for a marker rather than reading

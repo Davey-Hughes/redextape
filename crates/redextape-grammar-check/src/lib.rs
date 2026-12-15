@@ -9,14 +9,18 @@
 //! lane and forbids a second authoritative grammar; its test for "authoritative" is lowering. A
 //! tree-sitter node reaching a `redextape_core` AST type is the line this crate must not cross.
 
+pub mod c;
 pub mod grammar;
 pub mod lambda;
 pub mod mini;
+pub mod ml;
 pub mod rxm;
 pub mod tm;
 
-pub use grammar::{Grammar, compare_classified};
+pub use c::C;
+pub use grammar::{Grammar, compare_classified, corpus_file_cases};
 pub use lambda::LAMBDA;
 pub use mini::MINI;
+pub use ml::ML;
 pub use rxm::RXM;
 pub use tm::TM;

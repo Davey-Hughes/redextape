@@ -14,7 +14,7 @@ authority the differential below holds this grammar to.
 
 Neovim, Helix, Zed and Emacs cannot call into `redextape-core` at all. `redextape-lsp` reaches
 Neovim over those same front ends — but with diagnostics, formatting, hover and navigation, and it
-advertises **no semantic tokens**, deliberately: these grammars already colour all four forms there,
+advertises **no semantic tokens**, deliberately: these grammars already colour all six forms there,
 and a server answering the same question would compete with them rather than complete them. So
 colour in an external editor is still a grammar or nothing.
 
@@ -168,7 +168,7 @@ loads that plugin:
 { "Davey-Hughes/redextape", lazy = false }
 ```
 
-That registers all four grammars, claims the four extensions, **and starts the highlighter** — which
+That registers all six grammars, claims the six extensions, **and starts the highlighter** — which
 is a separate thing that nothing else does. Neovim auto-starts treesitter only for its own bundled
 filetypes, and nvim-treesitter's `main` branch ships no `FileType` autocmd, so a parser can be
 installed and a filetype set and the buffer still open with no colour at all.
@@ -177,7 +177,7 @@ It also starts the language server when it finds a `redextape-lsp` binary, in th
 `target/release/` or on `PATH`. When it finds neither, it shows a warning at every startup naming
 the commands that build one. Highlighting works either way.
 
-`.rxt`, `.rxlambda` and `.rxm` are claimed by extension. `.tm` is claimed by **sniffing the
+`.rxt`, `.rxc`, `.rxml`, `.rxlambda` and `.rxm` are claimed by extension. `.tm` is claimed by **sniffing the
 buffer**, because Neovim already maps it to `tcl`: a `.tm` file becomes `redextape_tm` when its text
 looks like a TM machine or its path has a directory named `redextape`, and otherwise keeps the
 filetype it had. `lazy = false` is required — filetype registration has to happen at
@@ -185,14 +185,14 @@ startup, and a lazy-loaded spec would not register this project's extensions unt
 already loaded it. Then, once:
 
 ```vim
-:TSInstall redextape redextape_rxm redextape_lambda redextape_tm
+:TSInstall redextape redextape_c redextape_ml redextape_rxm redextape_lambda redextape_tm
 ```
 
 **That one line requires nvim-treesitter's `main` branch**, and the next paragraph explains why that
 is a real fork in the road rather than a version number. `plugin/redextape.lua` uses `main`'s
 registration API and `main`'s `User TSUpdate` event, neither of which exists on `master`; on `master`
 the autocmd never fires, no parser is registered, and the filetype mappings still apply — leaving the
-four extensions claimed with nothing to parse them. **If you are on `master`, skip the one-liner and
+six extensions claimed with nothing to parse them. **If you are on `master`, skip the one-liner and
 use the hand-written block below.**
 
 **Everything below is for everyone else** — `master`, a different plugin manager, or nvim-treesitter
@@ -207,7 +207,7 @@ machine away from `tcl`. If you want colour you need a `FileType` autocmd callin
 `url`, builds `<url>/archive/<revision>.tar.gz`, and fetches that with `curl`, then expects the
 archive to expand to a directory named `<repo>-<revision>`. GitHub's archive endpoint matches that
 shape exactly — including stripping a leading `v` from a tag — which is why the snippets below work.
-It also means each of the four grammars downloads the whole repository separately.
+It also means each of the six grammars downloads the whole repository separately.
 
 nvim-treesitter has **two live branches that are incompatible plugins sharing a name.** `main` is
 the current rewrite and needs Neovim 0.12+; `master` is frozen and supports Neovim 0.10 and 0.11.
@@ -280,8 +280,8 @@ filetypes of both branches' blocks:
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
   pattern = {
-    "redextape", "redextape_rxm", "redextape_lambda", "redextape_tm", -- the `main` blocks
-    "rxt", "rxm", "rxlambda", "tm", -- the `master` blocks
+    "redextape", "redextape_c", "redextape_ml", "redextape_rxm", "redextape_lambda", "redextape_tm", -- `main`
+    "rxt", "rxc", "rxml", "rxm", "rxlambda", "tm", -- the `master` blocks
   },
   callback = function(args) pcall(vim.treesitter.start, args.buf) end,
 })

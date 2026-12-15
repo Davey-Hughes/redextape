@@ -4,9 +4,17 @@
       "parser_c_sha256": "e0457d2a4dc6119dff4129b8f2f1b2ec6c4b228dcdc752500c5ed3229b81deda",
       "wasm_sha256": "56c7031f3d29c025f40dd42b508416e40e7e29d454910f4e9ffa0656df595710"
     },
+    "tree-sitter-redextape-c": {
+      "parser_c_sha256": "3a7b241b30dd34bb9957789095815c2ef4f4c0925399dc709498ef13f699d375",
+      "wasm_sha256": "e6bd3bb3a59ec7889c558a8997745e4f190242f7ae657b95416ec8ce65ba239c"
+    },
     "tree-sitter-redextape-lambda": {
       "parser_c_sha256": "a216f9f875f93b0594621cf8d7ab98cfeb86874723158f13b8a898f50b5aabcb",
       "wasm_sha256": "4c9ae619321d8f598139a084a249da5afeed1752f2f1b05a2cced38e6ac205a8"
+    },
+    "tree-sitter-redextape-ml": {
+      "parser_c_sha256": "ac166d3b024d65374e0da52d9cc959c175c080eb23e2d05c0f6f72cfc678f961",
+      "wasm_sha256": "bb6e266e7faf384f10c3ad1723b27db9c905ccb0421be23c6ebded9d240e96a9"
     },
     "tree-sitter-redextape-rxm": {
       "parser_c_sha256": "1f0e5ab7783b215b40dde948581bdb864acda7c26fbd2a997963c3fd76337a6c",

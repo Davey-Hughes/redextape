@@ -1,0 +1,160 @@
+================================================================================
+separators between and after items
+================================================================================
+
+;; let a = 1 ;; ;; let main = a ;;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (number)))
+  (let_definition
+    (binding
+      (identifier)
+      (identifier))))
+
+================================================================================
+types: arrows to the right, lists after, wildcards and groups
+================================================================================
+
+let f (g : nat -> bool -> nat list) (h : (nat -> nat) list) (w : _ list list) : _ = g
+let main = 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (function_type
+            (primitive_type)
+            (function_type
+              (primitive_type)
+              (list_type
+                (primitive_type)))))
+        (parameter
+          (identifier)
+          (list_type
+            (parenthesized_type
+              (function_type
+                (primitive_type)
+                (primitive_type)))))
+        (parameter
+          (identifier)
+          (list_type
+            (list_type
+              (wildcard)))))
+      (wildcard)
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
+
+================================================================================
+patterns: alternatives, cons inside lists, groups and literals
+================================================================================
+
+let f xs = match xs with [a; b :: _] | [a; b] -> a | (c :: [d]) -> d | 0 :: (r) -> 0 | true :: _ | [] -> 1
+let main = f []
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (or_pattern
+            (list_pattern
+              (identifier)
+              (cons_pattern
+                (identifier)
+                (wildcard)))
+            (list_pattern
+              (identifier)
+              (identifier)))
+          (identifier))
+        (match_arm
+          (parenthesized_pattern
+            (cons_pattern
+              (identifier)
+              (list_pattern
+                (identifier))))
+          (identifier))
+        (match_arm
+          (cons_pattern
+            (number)
+            (parenthesized_pattern
+              (identifier)))
+          (number))
+        (match_arm
+          (or_pattern
+            (cons_pattern
+              (boolean)
+              (wildcard))
+            (list_pattern))
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (list)))))
+
+================================================================================
+names: an underscore start and the type words as names
+================================================================================
+
+let _a list nat = list + nat
+let main = _a 1 2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier))
+        (parameter
+          (identifier)))
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (application_expression
+        (identifier)
+        (number)
+        (number)))))
+
+================================================================================
+a comment is one token up to the first closer
+================================================================================
+
+(* a (* b *) let main = (***) 1 (* c * ) *)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (let_definition
+    (binding
+      (identifier)
+      (comment)
+      (number)))
+  (comment))

@@ -779,7 +779,7 @@ fn the_free_exports_need_no_session() {
     // `captureClasses()` -> `[languageId, [captureName, TokenClassName][]][]`, also reachable with no
     // session — the shape `web/src/colour.ts`'s `CaptureTable` reads.
     let tables: Array = redextape_wasm::capture_classes().expect("marshals").unchecked_into();
-    assert_eq!(tables.length(), 4, "four languages share one capture-class vocabulary");
+    assert_eq!(tables.length(), 6, "six languages share one capture-class vocabulary");
     for i in 0..tables.length() {
         let entry: Array = tables.get(i).unchecked_into();
         assert_eq!(entry.length(), 2, "each entry is a [languageId, rows] pair");

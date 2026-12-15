@@ -559,6 +559,63 @@
       ]
     }
   },
+  "redextape_c": {
+    "a commented function and its call": {
+      "src": "// doubles\nnat twice(nat n) {\n    return n * 2;\n}\n\nnat main() {\n    return twice(3);\n}\n",
+      "spans": [
+        [0, 10, "Comment"],
+        [11, 14, "Keyword"],
+        [15, 20, "Ident"],
+        [20, 21, "Punct"],
+        [21, 24, "Keyword"],
+        [25, 26, "Ident"],
+        [26, 27, "Punct"],
+        [28, 29, "Punct"],
+        [34, 40, "Keyword"],
+        [41, 42, "Ident"],
+        [43, 44, "Operator"],
+        [45, 46, "Nat"],
+        [46, 47, "Punct"],
+        [48, 49, "Punct"],
+        [51, 54, "Keyword"],
+        [55, 59, "Ident"],
+        [59, 60, "Punct"],
+        [60, 61, "Punct"],
+        [62, 63, "Punct"],
+        [68, 74, "Keyword"],
+        [75, 80, "Ident"],
+        [80, 81, "Punct"],
+        [81, 82, "Nat"],
+        [82, 83, "Punct"],
+        [83, 84, "Punct"],
+        [85, 86, "Punct"]
+      ]
+    }
+  },
+  "redextape_ml": {
+    "a commented function and its call": {
+      "src": "(* doubles *)\nlet twice (n : nat) = n * 2\n\nlet main = twice 3\n",
+      "spans": [
+        [0, 13, "Comment"],
+        [14, 17, "Keyword"],
+        [18, 23, "Ident"],
+        [24, 25, "Punct"],
+        [25, 26, "Ident"],
+        [27, 28, "Punct"],
+        [29, 32, "Ident"],
+        [32, 33, "Punct"],
+        [34, 35, "Operator"],
+        [36, 37, "Ident"],
+        [38, 39, "Operator"],
+        [40, 41, "Nat"],
+        [43, 46, "Keyword"],
+        [47, 51, "Ident"],
+        [52, 53, "Operator"],
+        [54, 59, "Ident"],
+        [60, 61, "Nat"]
+      ]
+    }
+  },
   "redextape_lambda": {
     "that program, lowered to λ": {
       "src": "(λdouble. double (λf. λx. f (f (f x)))) ((λf. (λx. f (x x)) (λx. f (x x))) (λdouble. λn. (λm. λn0. λf. m (n0 f)) n (λf. λx. f (f x))))",

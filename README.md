@@ -54,8 +54,9 @@ spelling, such as `[4; 3; 2; 1]` and `nat list` for `.rxml`.
 - The tests run the same programs through a reference interpreter, the λ reducer, the Turing machine
   with unary and binary tapes, and native code, and fail if any two disagree.
 - `redextape-lsp` is a language server for `.rxt`, `.rxc`, `.rxml` and the λ, rxm and Turing machine
-  text formats. There are tree-sitter grammars for `.rxt` and the three backend text formats and a
-  Neovim plugin that sets them up. The site's editor uses the same server and the `.rxt` grammar.
+  text formats. There are tree-sitter grammars for `.rxt`, `.rxc`, `.rxml` and the three backend text
+  formats and a Neovim plugin that sets them up. The site's editor uses the same server and the
+  `.rxt` grammar.
 - `redextape` is the command-line tool. It formats, lints and runs programs, and writes out a
   program's λ-term, rxm program or Turing machine.
 
