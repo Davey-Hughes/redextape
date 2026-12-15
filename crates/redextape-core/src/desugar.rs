@@ -37,6 +37,14 @@
 //! twice bound once to `$part{n}`. Arms the checker proves unreachable are dropped, and a last arm that covers
 //! the rest is not tested. No new Core node is needed.
 //!
+//! # Enums
+//!
+//! A value of an `enum` is the cons list `$cons(tag, fields)`, its variant's zero-based position in
+//! the declaration first, then its fields: `Option::Some(3)` is `$cons(1, $cons(3, $nil))` and
+//! `Option::None` is `$cons(0, $nil)`. A path called with its fields builds that list in place; a path
+//! that is not called is the value itself when its variant has no fields, and otherwise the function
+//! `|$f0, ...| $cons(tag, $cons($f0, ...))`. The declaration lowers to nothing. No new Core node is needed.
+//!
 //! # Standard library
 //!
 //! A method call no binding in scope answers, and a range, reach the standard library
@@ -49,6 +57,7 @@ use crate::library::{self, Library};
 use crate::span::Span;
 use crate::ty::Ty;
 use crate::typeck::{EqTypes, eq_types};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -77,6 +86,7 @@ pub const ASSERTION_FAILED: &str = "assertion failed";
 /// See `Expr::List`'s arm in `lower_expr_at`.
 #[must_use]
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
+    let _sums = SumsInScope::enter(sums_of(program));
     let mut g = NodeGen::default();
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
@@ -92,6 +102,103 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
 #[must_use]
 pub fn desugar(program: &Program) -> Core {
     desugar_mapped(program).0
+}
+
+/// Each declared variant's tag and field count, by `(type, variant)`: what `lower_expr_at` needs of an
+/// `enum` to build its values. The program typechecked, so each name is declared once.
+type Sums = HashMap<(String, String), (u64, usize)>;
+
+fn sums_of(program: &Program) -> Sums {
+    let mut sums = Sums::new();
+    for stmt in &program.block.stmts {
+        if let Stmt::SumType { name, variants, .. } = stmt {
+            for (tag, v) in (0u64..).zip(variants) {
+                sums.entry((name.clone(), v.name.clone())).or_insert((tag, v.fields.len()));
+            }
+        }
+    }
+    sums
+}
+
+thread_local! {
+    /// The `Sums` of the program `desugar_mapped` is lowering. Set for one call and put back after it,
+    /// rather than threaded through every lowering function, since only a path reads it.
+    static SUMS: RefCell<Sums> = RefCell::new(Sums::new());
+}
+
+/// While alive, `SUMS` holds one program's table; dropping it restores the table that was there.
+struct SumsInScope(Option<Sums>);
+
+impl SumsInScope {
+    fn enter(sums: Sums) -> Self {
+        SumsInScope(Some(SUMS.with(|s| s.replace(sums))))
+    }
+}
+
+impl Drop for SumsInScope {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0.take() {
+            SUMS.with(|s| s.replace(previous));
+        }
+    }
+}
+
+/// `ty::variant`'s tag and field count, or `None` for a path no declaration answers (never, once the
+/// program has typechecked).
+fn variant_of(ty: &str, variant: &str) -> Option<(u64, usize)> {
+    SUMS.with(|s| s.borrow().get(&(ty.to_string(), variant.to_string())).copied())
+}
+
+/// `$cons(tag, fields)`: the tag and the outer cell at the path's span, the fields' list as a list
+/// literal's, at `at`.
+fn variant_at(g: &mut NodeGen, tag: u64, path: Span, fields: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let id = g.fresh();
+    spans.push((id, path));
+    let tag = Core::Nat(id, tag);
+    let cons = var_at(g, "$cons", path, spans);
+    let id = g.fresh();
+    spans.push((id, path));
+    Core::Apply(id, Box::new(cons), vec![tag, fields])
+}
+
+/// A path that is not called: the value of a variant with no fields, or the function that builds a
+/// variant from its fields. Every node takes the path's span.
+fn path_at(g: &mut NodeGen, tag: u64, fields: usize, path: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    if fields == 0 {
+        let nil = var_at(g, "$nil", path, spans);
+        return variant_at(g, tag, path, nil, spans);
+    }
+    let id = g.fresh();
+    spans.push((id, path));
+    let params: Vec<String> = (0..fields).map(|i| format!("$f{i}")).collect();
+    let mut list = var_at(g, "$nil", path, spans);
+    for p in params.iter().rev() {
+        let field = var_at(g, p, path, spans);
+        let cons = var_at(g, "$cons", path, spans);
+        let cell = g.fresh();
+        spans.push((cell, path));
+        list = Core::Apply(cell, Box::new(cons), vec![field, list]);
+    }
+    let body = variant_at(g, tag, path, list, spans);
+    Core::Lambda(id, params, Box::new(body))
+}
+
+/// `callee(args)` at `span`. A variant called with its fields builds its value in place: no function is made only to
+/// be applied. The fields' cells take their own spans and `$nil` the call's, as a list literal's do.
+fn call_at(g: &mut NodeGen, callee: &Expr, args: &[Expr], span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    if let Expr::Qualified { ty, variant, span: path, .. } = callee
+        && let Some((tag, fields)) = variant_of(ty, variant)
+        && fields == args.len()
+        && fields > 0
+    {
+        let list = sequence_at(g, args, span, spans);
+        return variant_at(g, tag, *path, list, spans);
+    }
+    let f = Box::new(lower_expr_at(g, callee, spans));
+    let args: Vec<Core> = args.iter().map(|a| lower_expr_at(g, a, spans)).collect();
+    let id = g.fresh();
+    spans.push((id, span));
+    Core::Apply(id, f, args)
 }
 
 /// The Core operator for a surface one, or `None` for `&&` and `||`, which short-circuit and so
@@ -318,8 +425,9 @@ fn lower_items_at(
                 Core::Seq(seq_id, Box::new(first), Box::new(acc))
             }
             // An error statement contributes no link to the chain: it bound nothing and computed
-            // nothing, so the accumulator passes through unchanged.
-            Stmt::Error { .. } => acc,
+            // nothing, so the accumulator passes through unchanged. A declaration is a type's, and
+            // computes nothing either; its constructors are built where a path names them.
+            Stmt::Error { .. } | Stmt::SumType { .. } => acc,
             Stmt::For { var, start, end, inclusive: false, body, span } => {
                 lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
@@ -1139,6 +1247,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 | Expr::Error { .. }
                 | Expr::Char { .. }
                 | Expr::Str { .. }
+                | Expr::Qualified { .. }
                 | Expr::Fail { .. } => {}
                 Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -1278,8 +1387,9 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                             i += 1;
                         }
                         // An error statement references nothing and binds nothing, so it neither
-                        // contributes a dependency nor shadows a member name.
-                        Stmt::Error { .. } => {
+                        // contributes a dependency nor shadows a member name. Nor does a declaration:
+                        // its variants are reached by path, never by a value name.
+                        Stmt::Error { .. } | Stmt::SumType { .. } => {
                             i += 1;
                         }
                         // The bounds sit in the statement's own scope; the variable shadows a member
@@ -1546,13 +1656,11 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
             let inner = Box::new(with_return_at(g, id, inner, &log, *span, spans));
             Core::Lambda(id, params.iter().map(|p| p.name.clone()).collect(), inner)
         }
-        Expr::Call { callee, args, span } => {
-            let f = Box::new(lower_expr_at(g, callee, spans));
-            let args: Vec<Core> = args.iter().map(|a| lower_expr_at(g, a, spans)).collect();
-            let id = g.fresh();
-            spans.push((id, *span));
-            Core::Apply(id, f, args)
-        }
+        Expr::Qualified { ty, variant, span, .. } => match variant_of(ty, variant) {
+            Some((tag, fields)) => path_at(g, tag, fields, *span, spans),
+            None => var_at(g, "$error", *span, spans),
+        },
+        Expr::Call { callee, args, span } => call_at(g, callee, args, *span, spans),
         Expr::Method { recv, name, args, span, .. } => {
             // UFCS: recv.m(args) -> m(recv, args). The callee `Var` is synthesized and inherits the
             // whole call's span, NOT the method name's: navigation uses `name_span`, but feeding it
@@ -1924,7 +2032,8 @@ impl EqLowering<'_> {
     fn how_to_compare(&mut self, ty: &Ty) -> Compare {
         match ty {
             // A `Char` is its code point at run time.
-            Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) => Compare::Nat,
+            // A named type is not comparable (`typeck::comparable`), so it cannot reach here either.
+            Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) | Ty::Named(..) | Ty::WithDefs(..) => Compare::Nat,
             Ty::Bool => Compare::Bool,
             // A `String` is the list of its `Char`s at run time, so it shares `List<Char>`'s helper.
             Ty::String => self.helper(HelperKey::List(Compare::Nat)),
@@ -3822,5 +3931,57 @@ mod tests {
         assert_eq!(&src[mapped[id].start..mapped[id].end], src);
         let Core::If(arm, ..) = body.as_ref() else { panic!("expected an If, got {body:?}") };
         assert_eq!(&src[mapped[arm].start..mapped[arm].end], "0 => 1");
+    }
+
+    /// Each node of `core` as text with the source its span covers: `$cons@Option::Some(...)`.
+    fn shaped(core: &Core, src: &str, span_of: &HashMap<NodeId, Span>) -> String {
+        let at = |id: &NodeId| {
+            let s = span_of[id];
+            src[s.start..s.end].to_string()
+        };
+        match core {
+            Core::Nat(id, n) => format!("{n}@{}", at(id)),
+            Core::Var(id, name) => format!("{name}@{}", at(id)),
+            Core::Apply(id, f, args) => {
+                let args: Vec<String> = args.iter().map(|a| shaped(a, src, span_of)).collect();
+                format!("{}({})@{}", shaped(f, src, span_of), args.join(", "), at(id))
+            }
+            Core::Lambda(id, params, body) => {
+                format!("|{}| {}@{}", params.join(", "), shaped(body, src, span_of), at(id))
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn enum_core(src: &str) -> String {
+        let program = crate::parser::parse(src).0.expect("parses");
+        let (core, spans) = desugar_mapped(&program);
+        shaped(&core, src, &spans.into_iter().collect())
+    }
+
+    /// The tag and the outer cell are the path's; each field's cell is its field's; `$nil` is the call's.
+    #[test]
+    fn a_called_variant_is_its_tag_consed_onto_its_fields() {
+        assert_eq!(
+            enum_core("enum Option<T> { None, Some(T) } Option::Some(3)"),
+            "$cons@Option::Some(1@Option::Some, $cons@3(3@3, $nil@Option::Some(3))@3)@Option::Some"
+        );
+        assert_eq!(
+            enum_core("enum Pair { P(Nat, Nat) } Pair::P(1, 2)"),
+            "$cons@Pair::P(0@Pair::P, $cons@1(1@1, $cons@2(2@2, $nil@Pair::P(1, 2))@2)@1)@Pair::P"
+        );
+    }
+
+    #[test]
+    fn a_path_not_called_is_its_value_or_its_constructor() {
+        assert_eq!(
+            enum_core("enum Option<T> { None, Some(T) } Option::None"),
+            "$cons@Option::None(0@Option::None, $nil@Option::None)@Option::None"
+        );
+        let p = "@Option::Some";
+        assert_eq!(
+            enum_core("enum Option<T> { None, Some(T) } Option::Some"),
+            format!("|$f0| $cons{p}(1{p}, $cons{p}($f0{p}, $nil{p}){p}){p}{p}")
+        );
     }
 }

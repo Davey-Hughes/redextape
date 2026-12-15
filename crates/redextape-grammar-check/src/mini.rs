@@ -11,7 +11,8 @@ unsafe extern "C" {
 /// Hand-written corpus. Covers what `arb_expr_over` cannot reach: `fn`, `while`, `for` over `..`, `..=`
 /// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
-/// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, and ranges as values.
+/// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
+/// and enum declarations with the paths that name their variants.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -64,6 +65,12 @@ pub const CORPUS: &[(&str, &str)] = &[
         "panic and assert",
         "fn get(xs) { if is_empty(xs) { panic((\"empty\")) } else { head(xs) } }\n\
          assert(get([1]) == 1, (\"first\"));\nassert(true,);\nget([2])",
+    ),
+    (
+        "enums and paths",
+        "let x = [1, 2].map(Option::Some); // above its declaration\nenum Option<T> { None, Some(T) }\n\
+         enum Void {}\nenum Op<A, B,> {\n    Inc(fn(Nat) -> Nat,),\n    Pair((A, B), List<Option<A>>),\n}\n\
+         (x, Op::Inc(|n| n + 1), Option::None)",
     ),
 ];
 

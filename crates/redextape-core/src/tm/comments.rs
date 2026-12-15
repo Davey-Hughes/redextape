@@ -50,6 +50,8 @@ pub enum TmDirective {
     Steps,
     /// `tape <i>`, by the tape index the line names.
     Tape(usize),
+    /// A type declaration, `enum …` or `struct …`, by its place in name order, the order the printer writes them.
+    Decl(usize),
 }
 
 /// Which printed line a TM comment sits against. Total over `print_tm_inner`'s output: every line
@@ -80,6 +82,8 @@ pub enum TmAnchor {
 pub enum RxmAnchor {
     /// The `result <ty>` directive.
     Result,
+    /// A type declaration, `enum …` or `struct …`, by its place in name order, the order the printer writes them.
+    Decl(usize),
     /// A label line, by its index into `Program::labels` — not by name, because several labels may
     /// sit at one instruction index and `Program::labels` order is what the printer reproduces.
     Label(usize),

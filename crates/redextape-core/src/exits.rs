@@ -81,7 +81,7 @@ pub fn has_exit(b: &Block) -> bool {
                         blocks.push((body, true));
                     }
                     Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
-                    Stmt::Fn { .. } | Stmt::Error { .. } => {}
+                    Stmt::Fn { .. } | Stmt::Error { .. } | Stmt::SumType { .. } => {}
                 }
             }
             work.extend(b.tail.as_deref().map(|t| (t, looped)));
@@ -212,7 +212,7 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
         Stmt::Assert { cond, .. } => work.push(Work::E(cond, cx.value())),
-        Stmt::Error { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } => {}
     }
 }
 
@@ -270,6 +270,7 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         Expr::Nat { .. }
         | Expr::Bool { .. }
         | Expr::Var { .. }
+        | Expr::Qualified { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }

@@ -452,43 +452,142 @@ pub unsafe extern "C" fn rt_fail(rt: *mut Runtime, k: u64) -> u64 {
 /// [32..)   Ty, tag-encoded: 0=Nat 1=Bool 2=Unit 3=List<elem follows recursively>
 ///          4=Fun<parameter count u64 LE, each parameter, then the result> 5=Char 6=String
 ///          7=Tuple<part count u64 LE, at least 2, then each part>
+///          8=Named<name, argument count u64 LE, each argument>
+///          9=a declaration's parameter<index u64 LE>, only in that declaration's fields, below its count
+///          10=WithDefs<declaration count u64 LE; per declaration its name, kind byte 0 sum or 1 record,
+///             parameter count u64 LE and each name, then a sum's variant count u64 LE and per variant its
+///             name, field count u64 LE and each field type, or a record's field count u64 LE and per field
+///             its name and type; then the root type>, only as the whole type
+///          a string is its byte count u64 LE, then its UTF-8
 /// then     message count u64 LE, then per message its byte length u64 LE and its UTF-8
 /// ```
 pub(crate) mod config {
     use redextape_core::tm::Caps;
-    use redextape_core::ty::Ty;
+    use redextape_core::ty::{Ty, TyDef, TyDefKind, TyDefs};
 
     fn read_u64(b: &[u8], at: usize) -> Option<u64> {
         b.get(at..at + 8)?.try_into().ok().map(u64::from_le_bytes)
     }
 
+    /// How deep `read_ty` nests before it calls a blob malformed: far past any type a writer here builds, and it bounds
+    /// the reader's own stack on a blob that nests without end.
+    const MAX_READ_DEPTH: usize = 1024;
+
+    /// Where a type being read stands, which decides which tags may appear: `serialize_ty`'s `Place`.
+    #[derive(Clone, Copy)]
+    enum Place {
+        /// The whole result: the one place tag 10, a declaration table, may stand.
+        Root,
+        /// Inside the result, outside every declaration: no tag 9.
+        Plain,
+        /// In a field of a declaration with this many parameters: tag 9 below that count.
+        Def(usize),
+    }
+
+    fn read_str(b: &[u8], at: &mut usize) -> Option<String> {
+        let len = usize::try_from(read_u64(b, *at)?).ok()?;
+        *at += 8;
+        let text = std::str::from_utf8(b.get(*at..at.checked_add(len)?)?).ok()?;
+        *at += len;
+        Some(text.to_string())
+    }
+
+    fn read_count(b: &[u8], at: &mut usize) -> Option<u64> {
+        let count = read_u64(b, *at)?;
+        *at += 8;
+        Some(count)
+    }
+
     fn read_ty(b: &[u8], at: &mut usize) -> Option<Ty> {
+        let ty = read_at(b, at, Place::Root, 0)?;
+        // A declaration table is checked as a header's is: every name it uses defined, at its arity, every
+        // definition reached, and each one a line `parse_def` reads back.
+        (!matches!(ty, Ty::WithDefs(..)) || redextape_core::ty::is_decodable_ground(&ty)).then_some(ty)
+    }
+
+    fn read_at(b: &[u8], at: &mut usize, place: Place, depth: usize) -> Option<Ty> {
+        if depth > MAX_READ_DEPTH {
+            return None;
+        }
+        let inner = match place {
+            Place::Root => Place::Plain,
+            other => other,
+        };
+        let next = |b: &[u8], at: &mut usize| read_at(b, at, inner, depth + 1);
         let tag = *b.get(*at)?;
         *at += 1;
         Some(match tag {
             0 => Ty::Nat,
             1 => Ty::Bool,
             2 => Ty::Unit,
-            3 => Ty::List(Box::new(read_ty(b, at)?)),
+            3 => Ty::List(Box::new(next(b, at)?)),
             4 => {
-                let count = read_u64(b, *at)?;
-                *at += 8;
+                let count = read_count(b, at)?;
                 // Collected one at a time, never reserved by `count`: a count past the blob's end fails at the
                 // first parameter the blob does not hold, having allocated no more than the blob holds.
-                let params = (0..count).map(|_| read_ty(b, at)).collect::<Option<Vec<Ty>>>()?;
-                Ty::Fun(params, Box::new(read_ty(b, at)?))
+                let params = (0..count).map(|_| next(b, at)).collect::<Option<Vec<Ty>>>()?;
+                Ty::Fun(params, Box::new(next(b, at)?))
             }
             5 => Ty::Char,
             6 => Ty::String,
             7 => {
-                let count = read_u64(b, *at)?;
-                *at += 8;
+                let count = read_count(b, at)?;
                 // A tuple has two or more parts, so fewer is malformed rather than a `Ty` nothing
                 // else could have built. Collected one at a time, as `Fun`'s parameters are.
                 if count < 2 {
                     return None;
                 }
-                Ty::Tuple((0..count).map(|_| read_ty(b, at)).collect::<Option<Vec<Ty>>>()?)
+                Ty::Tuple((0..count).map(|_| next(b, at)).collect::<Option<Vec<Ty>>>()?)
+            }
+            8 => {
+                let name = read_str(b, at)?;
+                let count = read_count(b, at)?;
+                Ty::Named(name, (0..count).map(|_| next(b, at)).collect::<Option<Vec<Ty>>>()?)
+            }
+            9 => {
+                let index = read_count(b, at)?;
+                let Place::Def(params) = place else { return None };
+                if usize::try_from(index).ok()? >= params {
+                    return None;
+                }
+                Ty::Var(u32::try_from(index).ok()?)
+            }
+            10 => {
+                let Place::Root = place else { return None };
+                let count = read_count(b, at)?;
+                let mut defs = TyDefs::new();
+                for _ in 0..count {
+                    let name = read_str(b, at)?;
+                    let kind = *b.get(*at)?;
+                    *at += 1;
+                    let params = (0..read_count(b, at)?).map(|_| read_str(b, at)).collect::<Option<Vec<String>>>()?;
+                    let here = Place::Def(params.len());
+                    let field = |b: &[u8], at: &mut usize| read_at(b, at, here, depth + 1);
+                    let kind = match kind {
+                        0 => TyDefKind::Sum(
+                            (0..read_count(b, at)?)
+                                .map(|_| {
+                                    let variant = read_str(b, at)?;
+                                    let fields =
+                                        (0..read_count(b, at)?).map(|_| field(b, at)).collect::<Option<Vec<Ty>>>()?;
+                                    Some((variant, fields))
+                                })
+                                .collect::<Option<Vec<_>>>()?,
+                        ),
+                        1 => TyDefKind::Record(
+                            (0..read_count(b, at)?)
+                                .map(|_| Some((read_str(b, at)?, field(b, at)?)))
+                                .collect::<Option<Vec<_>>>()?,
+                        ),
+                        _ => return None,
+                    };
+                    // A name declared twice is malformed: the writer walks a map.
+                    if defs.insert(name, TyDef { params, kind }).is_some() {
+                        return None;
+                    }
+                }
+                let root = read_at(b, at, Place::Plain, depth + 1)?;
+                Ty::WithDefs(Box::new(defs), Box::new(root))
             }
             _ => return None,
         })
@@ -961,6 +1060,87 @@ mod tests {
         assert!(super::config::deserialize(&tuple(&[], 0)).is_none(), "a tuple with no parts");
         assert!(super::config::deserialize(&tuple(&[0, 1], 3)).is_none(), "a part missing");
         assert!(super::config::deserialize(&tuple(&[0], u64::MAX)).is_none(), "a count past the blob's end");
+    }
+
+    /// The bytes `redextape-native`'s `a_declared_type_is_written_with_its_table` pins, read back as the type they were
+    /// written from. A parameter outside a declaration or past its count, a table below the root, a definition named
+    /// twice, an undeclared name and a table that leaves a definition unreached are each malformed.
+    #[test]
+    fn config_reads_a_declared_type_back_whole() {
+        use redextape_core::ty::{Ty, TyDef, TyDefKind};
+        let s = |t: &str, out: &mut Vec<u8>| {
+            out.extend_from_slice(&(t.len() as u64).to_le_bytes());
+            out.extend_from_slice(t.as_bytes());
+        };
+        let n = |k: u64, out: &mut Vec<u8>| out.extend_from_slice(&k.to_le_bytes());
+        // `enum Option<T> { None, Some(<field>) }` declared `count` times, then `root`.
+        let blob = |field: &[u8], count: u64, root: &[u8]| {
+            let mut b = vec![0u8; 32];
+            b.push(10);
+            n(count, &mut b);
+            for _ in 0..count {
+                s("Option", &mut b);
+                b.push(0);
+                n(1, &mut b);
+                s("T", &mut b);
+                n(2, &mut b);
+                s("None", &mut b);
+                n(0, &mut b);
+                s("Some", &mut b);
+                n(1, &mut b);
+                b.extend_from_slice(field);
+            }
+            b.extend_from_slice(root);
+            with_no_messages(&b)
+        };
+        let mut param = vec![9u8];
+        n(0, &mut param);
+        let mut option_nat = vec![8u8];
+        s("Option", &mut option_nat);
+        n(1, &mut option_nat);
+        option_nat.push(0);
+        let (_, _, ty, _) = super::config::deserialize(&blob(&param, 1, &option_nat)).unwrap();
+        let def = TyDef {
+            params: vec!["T".into()],
+            kind: TyDefKind::Sum(vec![("None".into(), vec![]), ("Some".into(), vec![Ty::Var(0)])]),
+        };
+        let want = Ty::WithDefs(
+            Box::new([("Option".to_string(), def)].into_iter().collect()),
+            Box::new(Ty::Named("Option".into(), vec![Ty::Nat])),
+        );
+        assert_eq!(ty, want);
+        let nested_field = |depth| {
+            let mut field = vec![3; depth]; // each list wrapper
+            field.push(0); // Nat
+            super::config::deserialize(&blob(&field, 1, &option_nat))
+        };
+        assert!(nested_field(64).is_some());
+        assert!(nested_field(65).is_none());
+        let mut past = vec![9u8];
+        n(1, &mut past);
+        assert!(super::config::deserialize(&blob(&past, 1, &option_nat)).is_none(), "a parameter past the count");
+        let mut root_param = vec![8u8];
+        s("Option", &mut root_param);
+        n(1, &mut root_param);
+        root_param.extend_from_slice(&param);
+        assert!(
+            super::config::deserialize(&blob(&param, 1, &root_param)).is_none(),
+            "a parameter outside a declaration"
+        );
+        assert!(super::config::deserialize(&blob(&param, 2, &option_nat)).is_none(), "a definition named twice");
+        let mut nested = vec![3u8, 10];
+        n(0, &mut nested);
+        nested.push(0);
+        assert!(super::config::deserialize(&blob(&param, 1, &nested)).is_none(), "a table below the root");
+        let mut tree = vec![8u8];
+        s("Tree", &mut tree);
+        n(0, &mut tree);
+        assert!(super::config::deserialize(&blob(&param, 1, &tree)).is_none(), "an undeclared name");
+        assert!(super::config::deserialize(&blob(&param, 1, &[0])).is_none(), "a definition the root does not reach");
+        let mut deep = vec![0u8; 32];
+        deep.extend(std::iter::repeat_n(3u8, 100_000));
+        deep.push(0);
+        assert!(super::config::deserialize(&with_no_messages(&deep)).is_none(), "nested past the read depth");
     }
 
     /// A tuple prints by its type, read from the heap at it: `(1, [2])`, and a function part as `<fn>`. A

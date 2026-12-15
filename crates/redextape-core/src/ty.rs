@@ -2,7 +2,8 @@
 //! `Unit` is internal — it types `while`/assignment/tail-less blocks and is never written by the
 //! user.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use crate::analysis::{Classified, TokenClass, push_span};
 
@@ -24,6 +25,49 @@ pub enum Ty {
     /// Two or more parts, shown `(Nat, List<Nat>)`. Stored as the cons list of its parts, so only
     /// the typed decoders and the value printer tell it from a list.
     Tuple(Vec<Ty>),
+    /// A declared type by name, with its type arguments: `Tree`, `Option<Nat>`. Unified by name, then
+    /// argument by argument; inference never looks inside the definition. A value of a sum type is
+    /// `$cons(tag, fields)` and one of a record type the cons list of its fields, so only the typed
+    /// decoders and the value printer read the definition, which they find in the root's `WithDefs`.
+    Named(String, Vec<Ty>),
+    /// A result type with the definitions its `Named` parts reach, transitively: what
+    /// `typeck::result_type` hands a decoder, a printer or a header writer, built by `with_defs`. Only
+    /// ever at the root, and never inside inference. A type that names no definition has no wrapper.
+    WithDefs(Box<TyDefs>, Box<Ty>),
+}
+
+/// The declared types a result reaches, by name: `Ty::WithDefs`'s table. Name order is the order a
+/// header writes them in.
+pub type TyDefs = BTreeMap<String, TyDef>;
+
+/// One declared type: its parameter names, in order, and its body. Parameter `i` is `Ty::Var(i)` in
+/// the body's field types, and no other variable appears there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct TyDef {
+    pub params: Vec<String>,
+    pub kind: TyDefKind,
+}
+
+/// A declared type's body, in declaration order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum TyDefKind {
+    /// An `enum`: each variant's name and field types. Variant `k` is tagged `k`.
+    Sum(Vec<(String, Vec<Ty>)>),
+    /// A `struct`: each field's name and type.
+    Record(Vec<(String, Ty)>),
+}
+
+impl TyDef {
+    /// Every field type of the body, in declaration order.
+    pub fn field_types(&self) -> impl Iterator<Item = &Ty> {
+        let (sum, record) = match &self.kind {
+            TyDefKind::Sum(vs) => (Some(vs.iter().flat_map(|(_, fs)| fs.iter())), None),
+            TyDefKind::Record(fs) => (None, Some(fs.iter().map(|(_, t)| t))),
+        };
+        sum.into_iter().flatten().chain(record.into_iter().flatten())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,8 +94,9 @@ impl Scheme {
 /// built it. Nothing the typechecker infers from real source comes close to 64.
 pub const MAX_TY_DEPTH: usize = 64;
 
-/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit`, `Char`, `String` and a variable are 0,
-/// and a `List<…>`, a function type or a tuple is one more than its deepest part. Iterative, as `parse_ty` is.
+/// How deep `ty` nests, as `MAX_TY_DEPTH` counts: `Nat`, `Bool`, `Unit`, `Char`, `String`, a variable and a name
+/// without arguments are 0, and a `List<…>`, a function type, a tuple or a name's arguments one more than its
+/// deepest part. Iterative, as `parse_ty` is.
 #[must_use]
 pub fn depth(ty: &Ty) -> usize {
     let (mut deepest, mut todo) = (0, vec![(ty, 0usize)]);
@@ -60,7 +105,13 @@ pub fn depth(ty: &Ty) -> usize {
         match t {
             Ty::List(e) => todo.push((e, d + 1)),
             Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r]).map(|p| (p, d + 1))),
-            Ty::Tuple(ps) => todo.extend(ps.iter().map(|p| (p, d + 1))),
+            Ty::Tuple(ps) | Ty::Named(_, ps) => todo.extend(ps.iter().map(|p| (p, d + 1))),
+            // The root at its own level and each definition's field types one level in, as a header
+            // writes them on lines of their own.
+            Ty::WithDefs(defs, root) => {
+                todo.push((root, d));
+                todo.extend(defs.values().flat_map(TyDef::field_types).map(|t| (t, d + 1)));
+            }
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
         }
     }
@@ -77,8 +128,8 @@ pub fn depth(ty: &Ty) -> usize {
 pub(crate) struct TyIds {
     /// `id`'s answers by node address.
     by_node: HashMap<usize, usize>,
-    /// The ids handed out, by `(kind, Var number, part ids)`.
-    by_shape: HashMap<(u8, u32, Vec<usize>), usize>,
+    /// The ids handed out, by `(kind, Var number, name, part ids)`. The name is empty but for a `Named`.
+    by_shape: HashMap<(u8, u32, String, Vec<usize>), usize>,
 }
 
 impl TyIds {
@@ -91,7 +142,9 @@ impl TyIds {
                 // Named as the `List<Char>` it is in a word, so a string and its `chars` share decodes.
                 Ty::String => vec![&Ty::Char],
                 Ty::Fun(params, result) => params.iter().chain(std::iter::once(result.as_ref())).collect(),
-                Ty::Tuple(ps) => ps.iter().collect(),
+                Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().collect(),
+                // A walk peels the root before it names a type; named here by its root alone.
+                Ty::WithDefs(_, root) => vec![root.as_ref()],
             }
         }
         let addr = |t: &Ty| std::ptr::from_ref(t) as usize;
@@ -105,17 +158,19 @@ impl TyIds {
                 todo.extend(parts(t).into_iter().map(|p| (p, false)));
                 continue;
             }
-            let (kind, var) = match t {
-                Ty::Nat => (0, 0),
-                Ty::Bool => (1, 0),
-                Ty::Unit => (2, 0),
-                Ty::List(_) | Ty::String => (3, 0),
-                Ty::Fun(..) => (4, 0),
-                Ty::Var(n) => (5, *n),
-                Ty::Tuple(_) => (6, 0),
-                Ty::Char => (7, 0),
+            let (kind, var, name) = match t {
+                Ty::Nat => (0, 0, ""),
+                Ty::Bool => (1, 0, ""),
+                Ty::Unit => (2, 0, ""),
+                Ty::List(_) | Ty::String => (3, 0, ""),
+                Ty::Fun(..) => (4, 0, ""),
+                Ty::Var(n) => (5, *n, ""),
+                Ty::Tuple(_) => (6, 0, ""),
+                Ty::Char => (7, 0, ""),
+                Ty::Named(name, _) => (8, 0, name.as_str()),
+                Ty::WithDefs(..) => (9, 0, ""),
             };
-            let shape = (kind, var, parts(t).into_iter().map(|p| self.by_node[&addr(p)]).collect());
+            let shape = (kind, var, name.to_string(), parts(t).into_iter().map(|p| self.by_node[&addr(p)]).collect());
             let next = self.by_shape.len();
             let id = *self.by_shape.entry(shape).or_insert(next);
             self.by_node.insert(addr(t), id);
@@ -176,12 +231,14 @@ fn show_parts(out: &mut String, spans: &mut Classified, ty: &Ty, names: &HashMap
     enum Part<'a> {
         Ty(&'a Ty),
         Token(&'static str, TokenClass),
+        Name(&'a str),
         Space,
     }
     let mut todo = vec![Part::Ty(ty)];
     while let Some(part) = todo.pop() {
         match part {
             Part::Token(text, class) => push_span(out, spans, text, class),
+            Part::Name(name) => push_span(out, spans, name, Ident),
             Part::Space => out.push(' '),
             Part::Ty(Ty::Nat) => push_span(out, spans, "Nat", Ident),
             Part::Ty(Ty::Bool) => push_span(out, spans, "Bool", Ident),
@@ -220,6 +277,21 @@ fn show_parts(out: &mut String, spans: &mut Classified, ty: &Ty, names: &HashMap
                 }
                 todo.push(Part::Token("(", Punct));
             }
+            Part::Ty(Ty::Named(name, args)) => {
+                if !args.is_empty() {
+                    todo.push(Part::Token(">", Punct));
+                    for (i, a) in args.iter().enumerate().rev() {
+                        todo.push(Part::Ty(a));
+                        if i > 0 {
+                            todo.extend([Part::Space, Part::Token(",", Punct)]);
+                        }
+                    }
+                    todo.push(Part::Token("<", Punct));
+                }
+                todo.push(Part::Name(name));
+            }
+            // The definitions are written on lines of their own (`show_def_mapped`); the type is its root's.
+            Part::Ty(Ty::WithDefs(_, root)) => todo.push(Part::Ty(root)),
         }
     }
 }
@@ -236,12 +308,18 @@ fn show_parts(out: &mut String, spans: &mut Classified, ty: &Ty, names: &HashMap
 /// **A `Fun` STAYS A `Fun`**, its variables grounded like any other, so `|x| x`'s `(t1) -> t1` is named
 /// `(Nat) -> Nat`: a file's function result is read as the opaque `<fn>`, whatever its parts' types.
 #[must_use]
+///
+/// **A DEFINITION'S PARAMETERS ARE NOT FREE**: a `WithDefs` keeps its definitions as they are, each
+/// `Ty::Var(i)` there naming parameter `i`, and grounds only its root, whose `Named` arguments are grounded
+/// as any other part is.
 pub fn ground(ty: Ty) -> Ty {
     match ty {
         Ty::Var(_) => Ty::Nat,
         Ty::List(t) => Ty::List(Box::new(ground(*t))),
         Ty::Fun(ps, r) => Ty::Fun(ps.into_iter().map(ground).collect(), Box::new(ground(*r))),
         Ty::Tuple(ps) => Ty::Tuple(ps.into_iter().map(ground).collect()),
+        Ty::Named(name, args) => Ty::Named(name, args.into_iter().map(ground).collect()),
+        Ty::WithDefs(defs, root) => Ty::WithDefs(defs, Box::new(ground(*root))),
         other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String) => other,
     }
 }
@@ -257,9 +335,8 @@ pub fn list_elem(ty: &Ty) -> Option<&Ty> {
     }
 }
 
-/// Parse a type from its `show` form, `Nat | Bool | Unit | Char | String | List<T> | ([T {, T}]) -> T | (T, T {, T})`,
-/// with ASCII whitespace allowed between tokens. `None` for anything else, INCLUDING the well-formed `Var`: a file
-/// naming one is rejected where it is written rather than decoding to a silent `None` where it is read.
+/// Parse a type in its `show` form, allowing ASCII whitespace between tokens. A name such as `t3`
+/// denotes a named type; the header reader checks its declaration with `with_decls`.
 ///
 /// A `(` opens a function's parameters when `->` follows its `)`, and a tuple of two or more parts
 /// otherwise. A result runs to the next `,` `)` `>` or the end, so `(Nat) -> (Nat) -> Nat` returns a
@@ -267,6 +344,12 @@ pub fn list_elem(ty: &Ty) -> Option<&Ty> {
 /// on untrusted nesting depth), and refused past `MAX_TY_DEPTH` so the built value's `Drop` is bounded.
 #[must_use]
 pub fn parse_ty(s: &str) -> Option<Ty> {
+    parse_ty_in(s, &[])
+}
+
+/// `parse_ty`, reading each name in `params` as the definition parameter at its index, `Ty::Var(i)`: a declaration's
+/// field types, where a parameter resolves and nowhere else.
+pub(crate) fn parse_ty_in(s: &str, params: &[String]) -> Option<Ty> {
     let mut toks = Tokens { s: s.as_bytes(), at: 0 };
     let mut open: Vec<Open> = Vec::new();
     loop {
@@ -280,6 +363,18 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
                 toks.expect(Tok::Lt)?;
                 push(&mut open, Open::List)?;
                 continue;
+            }
+            Tok::Name(at, len) => {
+                let name = &s[at..at + len];
+                if let Some(i) = params.iter().position(|p| p == name) {
+                    Ty::Var(u32::try_from(i).ok()?)
+                } else if toks.peek() == Tok::Lt {
+                    toks.next();
+                    push(&mut open, Open::Named(name.to_string(), Vec::new()))?;
+                    continue;
+                } else {
+                    Ty::Named(name.to_string(), Vec::new())
+                }
             }
             Tok::LParen if toks.peek() == Tok::RParen => {
                 toks.next();
@@ -300,6 +395,17 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
                 Some(Open::List) => {
                     toks.expect(Tok::Gt)?;
                     ty = Ty::List(Box::new(ty));
+                }
+                Some(Open::Named(name, mut args)) => {
+                    args.push(ty);
+                    match toks.next() {
+                        Tok::Comma => {
+                            open.push(Open::Named(name, args));
+                            break;
+                        }
+                        Tok::Gt => ty = Ty::Named(name, args),
+                        _ => return None,
+                    }
                 }
                 Some(Open::Params(mut ps)) => {
                     ps.push(ty);
@@ -327,16 +433,17 @@ pub fn parse_ty(s: &str) -> Option<Ty> {
 /// What a `.tm` or `.rxm` header reader says of a `result` line `parse_ty` refuses: one text for both.
 pub(crate) fn result_refusal(found: &str) -> String {
     format!(
-        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T | (T, T, ...)) nested \
-         at most {MAX_TY_DEPTH} deep, found `{found}`"
+        "`result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T | (T, T, ...) | Name<T, ...>) \
+         nested at most {MAX_TY_DEPTH} deep, found `{found}`"
     )
 }
 
-/// A level `parse_ty` has opened and not closed: a `List<` awaiting its `>`, a parenthesised list
-/// (a function's parameters or a tuple's parts) awaiting its next part, or a function's parameters
-/// awaiting its result.
+/// A level `parse_ty` has opened and not closed: a `List<` awaiting its `>`, a name's `<` awaiting its next
+/// argument, a parenthesised list (a function's parameters or a tuple's parts) awaiting its next part, or a
+/// function's parameters awaiting its result.
 enum Open {
     List,
+    Named(String, Vec<Ty>),
     Params(Vec<Ty>),
     Result(Vec<Ty>),
 }
@@ -362,6 +469,8 @@ enum Tok {
     Bad,
     Char,
     String,
+    /// Any other identifier, by its byte offset and length.
+    Name(usize, usize),
 }
 
 /// `parse_ty`'s tokens. `->` holds a `>`, which is why the reader tokenises rather than peeling
@@ -395,6 +504,9 @@ impl Tokens<'_> {
                     b"List" => Tok::List,
                     b"Char" => Tok::Char,
                     b"String" => Tok::String,
+                    // A bare `_` is the source language's wildcard, which names no type.
+                    b"_" => Tok::Bad,
+                    [first, ..] if first.is_ascii_alphabetic() || *first == b'_' => Tok::Name(self.at, len),
                     _ => Tok::Bad,
                 };
                 (tok, len)
@@ -414,17 +526,400 @@ impl Tokens<'_> {
     }
 }
 
-/// The round-trip half of `is_decodable` alone — `ty` MUST already be grounded, and this asks nothing
-/// about whether it is. Split out so a caller that has already run `ground` for its own reasons, as
-/// `RxmHeader::for_type` has (its own `result` field holds exactly the value this checks), asks this
-/// directly rather than paying for a second walk of the same tree through `is_decodable`'s own
-/// grounding.
+/// The type names a header's `result` line and declarations reserve: every built-in type, `Unit` included, since a
+/// header writes each by name. A declaration may name none of them.
+pub const HEADER_TYPE_NAMES: [&str; 6] = ["Nat", "Bool", "Unit", "Char", "String", "List"];
+
+/// Whether `s` is a name `parse_ty` reads as one: an identifier that is no built-in type.
+fn is_type_name(s: &str) -> bool {
+    let mut toks = Tokens { s: s.as_bytes(), at: 0 };
+    matches!(toks.next(), Tok::Name(0, len) if len == s.len())
+}
+
+/// The keyword a header line declaring `def` opens with: `enum` for a sum, `struct` for a record.
+#[must_use]
+pub fn def_keyword(def: &TyDef) -> &'static str {
+    match def.kind {
+        TyDefKind::Sum(_) => "enum",
+        TyDefKind::Record(_) => "struct",
+    }
+}
+
+/// Append the header line declaring `name` as `def`, `enum Tree { Leaf, Node(Tree, Nat, Tree) }` or
+/// `struct P<T> { x: Nat, y: T }`, without its newline, pushing a span per token: the keyword `Keyword`, each name
+/// (the type's, a parameter's, a variant's, a field's and every type name in a field type) `Ident`, and each
+/// bracket, `,` and `:` `Punct`. `parse_def` is its inverse.
+pub(crate) fn show_def_mapped(out: &mut String, spans: &mut Classified, name: &str, def: &TyDef) {
+    use TokenClass::{Ident, Keyword, Punct};
+    let names: HashMap<u32, String> =
+        def.params.iter().enumerate().filter_map(|(i, p)| Some((u32::try_from(i).ok()?, p.clone()))).collect();
+    push_span(out, spans, def_keyword(def), Keyword);
+    out.push(' ');
+    push_span(out, spans, name, Ident);
+    if !def.params.is_empty() {
+        push_span(out, spans, "<", Punct);
+        for (i, p) in def.params.iter().enumerate() {
+            if i > 0 {
+                push_span(out, spans, ",", Punct);
+                out.push(' ');
+            }
+            push_span(out, spans, p, Ident);
+        }
+        push_span(out, spans, ">", Punct);
+    }
+    out.push(' ');
+    push_span(out, spans, "{", Punct);
+    let comma = |out: &mut String, spans: &mut Classified, i: usize| {
+        if i > 0 {
+            push_span(out, spans, ",", Punct);
+        }
+        out.push(' ');
+    };
+    match &def.kind {
+        TyDefKind::Sum(variants) => {
+            for (i, (variant, fields)) in variants.iter().enumerate() {
+                comma(out, spans, i);
+                push_span(out, spans, variant, Ident);
+                if !fields.is_empty() {
+                    push_span(out, spans, "(", Punct);
+                    for (j, f) in fields.iter().enumerate() {
+                        if j > 0 {
+                            push_span(out, spans, ",", Punct);
+                            out.push(' ');
+                        }
+                        show_parts(out, spans, f, &names);
+                    }
+                    push_span(out, spans, ")", Punct);
+                }
+            }
+        }
+        TyDefKind::Record(fields) => {
+            for (i, (field, ty)) in fields.iter().enumerate() {
+                comma(out, spans, i);
+                push_span(out, spans, field, Ident);
+                push_span(out, spans, ":", Punct);
+                out.push(' ');
+                show_parts(out, spans, ty, &names);
+            }
+        }
+    }
+    out.push(' ');
+    push_span(out, spans, "}", Punct);
+}
+
+/// `show_def_mapped`'s text alone.
+#[must_use]
+pub fn show_def(name: &str, def: &TyDef) -> String {
+    let mut out = String::new();
+    show_def_mapped(&mut out, &mut Vec::new(), name, def);
+    out
+}
+
+/// Parse a header's declaration line, `keyword` (`enum` or `struct`) and the `rest` after it, into its name and
+/// definition. Whitespace between tokens is free and a trailing `,` in the body is allowed. A field type reads as
+/// `parse_ty` reads a `result` (each within `MAX_TY_DEPTH`), with the declaration's own parameters as `Ty::Var`s.
+/// Whether the names it uses are declared is `with_decls`'s question.
 ///
-/// `pub`, NOT `pub(crate)`: `redextape-cli`'s `emit_tm` holds a `ty` it grounded already, for its refusal's
-/// own message, so it asks this directly too, for the identical reason `RxmHeader::for_type` does.
+/// # Errors
+///
+/// What is wrong with the line, as a header reader reports it.
+pub(crate) fn parse_def(keyword: &str, rest: &str) -> Result<(String, TyDef), String> {
+    let shape = || {
+        let form = if keyword == "enum" { "{ Variant, Variant(T, ...) }" } else { "{ field: T, ... }" };
+        format!("expected `{keyword} Name<T, ...> {form}`, found `{keyword} {}`", rest.trim())
+    };
+    let rest = rest.trim();
+    let name_len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+    let name = &rest[..name_len];
+    if !is_type_name(name) {
+        return Err(if HEADER_TYPE_NAMES.contains(&name) {
+            format!("`{name}` is a built-in type and cannot be declared")
+        } else {
+            shape()
+        });
+    }
+    let mut after = rest[name_len..].trim_start();
+    let mut params: Vec<String> = Vec::new();
+    if let Some(inner) = after.strip_prefix('<') {
+        let close = inner.find('>').ok_or_else(shape)?;
+        for p in inner[..close].split(',').map(str::trim) {
+            if HEADER_TYPE_NAMES.contains(&p) {
+                return Err(format!("`{p}` is a built-in type and cannot name a type parameter"));
+            }
+            if !is_type_name(p) {
+                return Err(shape());
+            }
+            if params.iter().any(|q| q == p) {
+                return Err(format!("`{p}` is declared twice in `{name}`'s parameters"));
+            }
+            params.push(p.to_string());
+        }
+        after = inner[close + 1..].trim_start();
+    }
+    let body = after.strip_prefix('{').and_then(|b| b.strip_suffix('}')).ok_or_else(shape)?;
+    let mut items = split_top(body).ok_or_else(shape)?;
+    if items.last().is_some_and(|i| i.trim().is_empty()) && items.len() > 1 {
+        items.pop(); // a trailing comma
+    }
+    if items.len() == 1 && items[0].trim().is_empty() {
+        items.clear();
+    }
+    let kind = if keyword == "enum" {
+        let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
+        for item in items {
+            let item = item.trim();
+            let len = item.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+            let (variant, fields) = (&item[..len], item[len..].trim());
+            if !is_type_name(variant) && !HEADER_TYPE_NAMES.contains(&variant) {
+                return Err(shape());
+            }
+            let fields = if fields.is_empty() {
+                Vec::new()
+            } else {
+                let inner = fields.strip_prefix('(').and_then(|f| f.strip_suffix(')')).ok_or_else(shape)?;
+                let parts = split_top(inner).ok_or_else(shape)?;
+                parts.into_iter().map(|p| parse_ty_in(p, &params).ok_or_else(shape)).collect::<Result<Vec<_>, _>>()?
+            };
+            if variants.iter().any(|(v, _)| v == variant) {
+                return Err(format!("`{variant}` is declared twice in `{name}`"));
+            }
+            variants.push((variant.to_string(), fields));
+        }
+        if variants.is_empty() {
+            return Err(format!("`{name}` declares no variants"));
+        }
+        TyDefKind::Sum(variants)
+    } else if keyword == "struct" {
+        let mut fields: Vec<(String, Ty)> = Vec::new();
+        for item in items {
+            let (field, ty) = item.split_once(':').ok_or_else(shape)?;
+            let field = field.trim();
+            if !is_type_name(field) && !HEADER_TYPE_NAMES.contains(&field) {
+                return Err(shape());
+            }
+            let ty = parse_ty_in(ty, &params).ok_or_else(shape)?;
+            if fields.iter().any(|(f, _)| f == field) {
+                return Err(format!("`{field}` is declared twice in `{name}`"));
+            }
+            fields.push((field.to_string(), ty));
+        }
+        if fields.is_empty() {
+            return Err(format!("`{name}` declares no fields"));
+        }
+        TyDefKind::Record(fields)
+    } else {
+        return Err(shape());
+    };
+    Ok((name.to_string(), TyDef { params, kind }))
+}
+
+/// `s` cut at each `,` outside brackets, or `None` when its brackets do not balance. A `>` that ends `->` closes
+/// nothing.
+fn split_top(s: &str) -> Option<Vec<&str>> {
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0usize, 0);
+    let bytes = s.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'(' | b'<' => depth += 1,
+            b'>' if i > 0 && bytes[i - 1] == b'-' => {}
+            b')' | b'>' => depth = depth.checked_sub(1)?,
+            b',' if depth == 0 => {
+                parts.push(&s[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then(|| {
+        parts.push(&s[from..]);
+        parts
+    })
+}
+
+/// The names `ty` uses, each once, in the order first met.
+fn names_in(ty: &Ty, out: &mut Vec<String>) {
+    let mut todo = vec![ty];
+    while let Some(t) = todo.pop() {
+        match t {
+            Ty::List(e) => todo.push(e),
+            Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r])),
+            Ty::Tuple(ps) => todo.extend(ps),
+            Ty::Named(name, args) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+                todo.extend(args);
+            }
+            Ty::WithDefs(_, root) => todo.push(root),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => {}
+        }
+    }
+}
+
+/// The definitions in `defs` that `ty` reaches, transitively through their field types.
+fn reachable(ty: &Ty, defs: &TyDefs) -> TyDefs {
+    let mut names = Vec::new();
+    names_in(ty, &mut names);
+    let mut out = TyDefs::new();
+    while let Some(name) = names.pop() {
+        if out.contains_key(&name) {
+            continue;
+        }
+        if let Some(def) = defs.get(&name) {
+            for f in def.field_types() {
+                names_in(f, &mut names);
+            }
+            out.insert(name, def.clone());
+        }
+    }
+    out
+}
+
+/// `ty` wrapped in `Ty::WithDefs` with the definitions of `defs` it reaches, transitively, and none other; `ty`
+/// itself when it reaches none, so a program without declared types writes the bytes it always has.
+#[must_use]
+pub fn with_defs(ty: Ty, defs: &TyDefs) -> Ty {
+    let reached = reachable(&ty, defs);
+    if reached.is_empty() { ty } else { Ty::WithDefs(Box::new(reached), Box::new(ty)) }
+}
+
+/// The root of `ty` and the definitions it carries: a `WithDefs` peeled, any other type as it is with none.
+#[must_use]
+pub fn peel(ty: &Ty) -> (&Ty, Option<&TyDefs>) {
+    match ty {
+        Ty::WithDefs(defs, root) => (root, Some(defs)),
+        other => (other, None),
+    }
+}
+
+/// Each declaration's place in name order, by its place in written order: where a comment on the `k`th declaration
+/// written goes, since the header writers emit declarations in name order.
+pub(crate) fn decl_order<'a>(names: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let names: Vec<&str> = names.collect();
+    let mut by_name: Vec<usize> = (0..names.len()).collect();
+    by_name.sort_by(|&a, &b| names[a].cmp(names[b]));
+    let mut order = vec![0; names.len()];
+    for (sorted, written) in by_name.into_iter().enumerate() {
+        order[written] = sorted;
+    }
+    order
+}
+
+/// A header's `result` and its declarations, as one type: `with_defs` of the declarations, checked as `check_defs`
+/// checks them, with a duplicate declaration refused. Declarations come in any order.
+///
+/// # Errors
+///
+/// The refusal, and the index into `decls` of the declaration it is about, when it is about one.
+pub(crate) fn with_decls(result: Ty, decls: Vec<(String, TyDef)>) -> Result<Ty, (String, Option<usize>)> {
+    let mut defs = TyDefs::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (i, (name, def)) in decls.into_iter().enumerate() {
+        if defs.contains_key(&name) {
+            return Err((format!("the type `{name}` is declared twice"), Some(i)));
+        }
+        at.insert(name.clone(), i);
+        defs.insert(name, def);
+    }
+    check_defs(&result, &defs).map_err(|(msg, name)| match name {
+        Some(n) => (msg, at.get(&n).copied()),
+        None => (format!("{msg} in `result`"), None),
+    })?;
+    Ok(if defs.is_empty() { result } else { Ty::WithDefs(Box::new(defs), Box::new(result)) })
+}
+
+/// `result` with `decls`, each a declaration line as a header writes it, checked as a header's reader checks them:
+/// the type a test of a decoder or printer reads a declared type's value at.
+///
+/// # Panics
+///
+/// When a line or the whole does not read, which is the test's own mistake.
+#[cfg(test)]
+#[allow(clippy::panic)]
+pub(crate) fn declared(result: &str, decls: &[&str]) -> Ty {
+    let root = parse_ty(result).unwrap_or_else(|| panic!("`{result}` reads"));
+    let decls = decls
+        .iter()
+        .map(|line| {
+            let (keyword, rest) = line.split_once(' ').unwrap_or_default();
+            parse_def(keyword, rest).unwrap_or_else(|why| panic!("`{line}`: {why}"))
+        })
+        .collect();
+    with_decls(root, decls).unwrap_or_else(|why| panic!("{why:?}"))
+}
+
+/// Whether `defs` is a table a header can carry for a `result` of `root`: no definition takes a built-in name, every
+/// name used in `root` or a field type is defined and given as many arguments as its definition has parameters,
+/// each field's parameters are its own definition's, and `root` reaches every definition.
+///
+/// # Errors
+///
+/// The refusal, and the name of the definition it is about, when it is about one.
+pub(crate) fn check_defs(root: &Ty, defs: &TyDefs) -> Result<(), (String, Option<String>)> {
+    fn uses(ty: &Ty, params: usize, defs: &TyDefs) -> Result<(), String> {
+        let mut todo = vec![ty];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::List(e) => todo.push(e),
+                Ty::Fun(ps, r) => todo.extend(ps.iter().chain([&**r])),
+                Ty::Tuple(ps) => todo.extend(ps),
+                Ty::Named(name, args) => {
+                    let def = defs.get(name).ok_or_else(|| format!("unknown type `{name}`"))?;
+                    if def.params.len() != args.len() {
+                        return Err(arity_refusal(name, def.params.len(), args.len()));
+                    }
+                    todo.extend(args);
+                }
+                Ty::Var(i) if usize::try_from(*i).is_ok_and(|i| i < params) => {}
+                Ty::Var(_) => return Err("a type parameter is used outside its declaration".into()),
+                Ty::WithDefs(..) => return Err("a declaration table nests inside a type".into()),
+                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            }
+        }
+        Ok(())
+    }
+    if matches!(root, Ty::WithDefs(..)) {
+        return Err(("a declaration table nests inside a type".into(), None));
+    }
+    uses(root, 0, defs).map_err(|m| (m, None))?;
+    for (name, def) in defs {
+        if HEADER_TYPE_NAMES.contains(&name.as_str()) {
+            return Err((format!("`{name}` is a built-in type and cannot be declared"), Some(name.clone())));
+        }
+        for f in def.field_types() {
+            uses(f, def.params.len(), defs).map_err(|m| (m, Some(name.clone())))?;
+        }
+    }
+    let reached = reachable(root, defs);
+    if let Some(name) = defs.keys().find(|n| !reached.contains_key(*n)) {
+        return Err((format!("the type `{name}` is declared but `result` does not reach it"), Some(name.clone())));
+    }
+    Ok(())
+}
+
+/// What a header reader says of a name given the wrong count of type arguments.
+pub(crate) fn arity_refusal(name: &str, want: usize, found: usize) -> String {
+    let s = if want == 1 { "" } else { "s" };
+    format!("`{name}` takes {want} type argument{s}, found {found}")
+}
+
+/// Check the header round-trip for an already grounded type. `RxmHeader::for_type` and the CLI
+/// emitter already have the grounded value, so this avoids walking it again in `is_decodable`.
+/// Check the root with `parse_ty`, each definition with `parse_def`, and their references with `check_defs`.
 #[must_use]
 pub fn is_decodable_ground(ty: &Ty) -> bool {
-    parse_ty(&show(ty)).is_some()
+    let (root, defs) = peel(ty);
+    let empty = TyDefs::new();
+    let defs = defs.unwrap_or(&empty);
+    depth(root) <= MAX_TY_DEPTH
+        && defs.values().flat_map(TyDef::field_types).all(|t| depth(t) <= MAX_TY_DEPTH)
+        && parse_ty(&show(root)).is_some()
+        && check_defs(root, defs).is_ok()
+        && defs.iter().all(|(name, def)| {
+            let line = show_def(name, def);
+            let (keyword, rest) = line.split_once(' ').unwrap_or_default();
+            parse_def(keyword, rest).is_ok_and(|(n, d)| n == *name && d == *def)
+        })
 }
 
 /// Whether `ty` names a type a header's `result` line can carry: grounded, shown, and read back
@@ -442,6 +937,189 @@ pub fn is_decodable_ground(ty: &Ty) -> bool {
 #[must_use]
 pub fn is_decodable(ty: &Ty) -> bool {
     is_decodable_ground(&ground(ty.clone()))
+}
+
+/// Replace definition parameters by their arguments. Typed walks first use
+/// `reserve_instantiation` to bound the resulting type.
+#[must_use]
+pub fn subst_params(ty: &Ty, args: &[Ty]) -> Ty {
+    match ty {
+        Ty::Var(i) => usize::try_from(*i).ok().and_then(|i| args.get(i)).cloned().unwrap_or(Ty::Var(*i)),
+        Ty::List(e) => Ty::List(Box::new(subst_params(e, args))),
+        Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| subst_params(p, args)).collect(), Box::new(subst_params(r, args))),
+        Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| subst_params(p, args)).collect()),
+        Ty::Named(name, ps) => Ty::Named(name.clone(), ps.iter().map(|p| subst_params(p, args)).collect()),
+        other @ (Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..)) => other.clone(),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum UnfoldError {
+    Mismatch,
+    Limit,
+}
+
+/// Charge repeated parameters at every use before allocating any substituted field types.
+fn reserve_instantiation(ty: &Ty, args: &[Ty], depth: usize, left: &mut usize) -> Result<(), UnfoldError> {
+    if depth > MAX_TY_DEPTH {
+        return Err(UnfoldError::Limit);
+    }
+    if let Ty::Var(i) = ty
+        && let Some(arg) = usize::try_from(*i).ok().and_then(|i| args.get(i))
+    {
+        return reserve_instantiation(arg, &[], depth, left);
+    }
+    let name_bytes = if let Ty::Named(name, _) = ty { name.len() } else { 0 };
+    *left = left.checked_sub(1 + name_bytes).ok_or(UnfoldError::Limit)?;
+    let mut child = |part| reserve_instantiation(part, args, depth + 1, left);
+    match ty {
+        Ty::List(elem) => child(elem),
+        Ty::Fun(params, result) => params.iter().chain([result.as_ref()]).try_for_each(child),
+        Ty::Tuple(parts) | Ty::Named(_, parts) => parts.iter().try_for_each(child),
+        Ty::WithDefs(..) => Err(UnfoldError::Mismatch),
+        _ => Ok(()),
+    }
+}
+
+/// A named value's layout, read as a tuple even when it has fewer than two cells.
+pub(crate) struct Unfolded<'d> {
+    pub(crate) cells: Ty,
+    pub(crate) layout: NamedLayout<'d>,
+}
+
+pub(crate) enum NamedLayout<'d> {
+    /// The first cell is the tag; the rest are this variant's fields.
+    Variant(&'d str),
+    Record(&'d [(String, Ty)]),
+}
+
+/// Instantiates only the selected variant, once per distinct type and tag.
+///
+/// Every type it is handed must outlive it, as `TyIds` needs: the walk's own type, or a part of an `Unfolded` it
+/// returned, each of which it keeps until it is dropped.
+pub(crate) struct Unfolder<'d> {
+    defs: Option<&'d TyDefs>,
+    ids: TyIds,
+    cache: HashMap<(usize, Option<usize>), Rc<Unfolded<'d>>>,
+    left: usize,
+}
+
+/// Shared across all field layouts a typed walk builds, independent of its data budget.
+const MAX_INSTANTIATION_WORK: usize = 16_384;
+
+impl<'d> Unfolder<'d> {
+    pub(crate) fn new(defs: Option<&'d TyDefs>) -> Self {
+        Unfolder { defs, ids: TyIds::default(), cache: HashMap::new(), left: MAX_INSTANTIATION_WORK }
+    }
+
+    /// `ty`'s structural id, as `TyIds::id`.
+    pub(crate) fn id(&mut self, ty: &Ty) -> usize {
+        self.ids.id(ty)
+    }
+
+    pub(crate) fn unfold(
+        &mut self,
+        ty: &Ty,
+        read_tag: impl FnOnce() -> Option<usize>,
+    ) -> Result<Rc<Unfolded<'d>>, UnfoldError> {
+        let Ty::Named(name, args) = ty else { return Err(UnfoldError::Mismatch) };
+        let def = self.defs.and_then(|defs| defs.get(name)).ok_or(UnfoldError::Mismatch)?;
+        if def.params.len() != args.len() {
+            return Err(UnfoldError::Mismatch);
+        }
+        let (tag, layout, sum_fields) = match &def.kind {
+            TyDefKind::Sum(variants) => {
+                let tag = read_tag().ok_or(UnfoldError::Mismatch)?;
+                let (name, fields) = variants.get(tag).ok_or(UnfoldError::Mismatch)?;
+                (Some(tag), NamedLayout::Variant(name), fields.as_slice())
+            }
+            TyDefKind::Record(fields) => (None, NamedLayout::Record(fields), &[][..]),
+        };
+        let key = (self.ids.id(ty), tag);
+        if let Some(u) = self.cache.get(&key) {
+            return Ok(Rc::clone(u));
+        }
+        let record_fields = match layout {
+            NamedLayout::Record(fields) => fields,
+            NamedLayout::Variant(_) => &[],
+        };
+        let types = tag.map(|_| &Ty::Nat).into_iter().chain(sum_fields).chain(record_fields.iter().map(|(_, ty)| ty));
+        self.left = self.left.checked_sub(1).ok_or(UnfoldError::Limit)?;
+        types.clone().try_for_each(|t| reserve_instantiation(t, args, 0, &mut self.left))?;
+        let cells = Ty::Tuple(types.map(|t| subst_params(t, args)).collect());
+        let unfolded = Rc::new(Unfolded { cells, layout });
+        self.cache.insert(key, Rc::clone(&unfolded));
+        Ok(unfolded)
+    }
+}
+
+/// Whether a value of type `ty` can hold a function anywhere: a function type, bare or as a part of a list, a tuple,
+/// or a named type's field, its definitions read from `ty`'s own `WithDefs`. Each definition is read once, never
+/// expanded at its arguments, so a recursive or polymorphically recursive one ends: a definition holds a function of
+/// its own, or passes one in through a parameter its fields reach, and an argument is asked about only where its
+/// parameter is reached.
+#[must_use]
+pub fn holds_function(ty: &Ty) -> bool {
+    /// What a type reaches: a function, and which of its definition's parameters.
+    fn scan(ty: &Ty, own: &HashMap<&str, bool>, live: &HashMap<&str, Vec<bool>>, params: &mut [bool]) -> bool {
+        let mut function = false;
+        let mut todo = vec![ty];
+        while let Some(t) = todo.pop() {
+            match t {
+                Ty::Fun(..) => function = true,
+                Ty::List(e) => todo.push(e),
+                Ty::Tuple(ps) => todo.extend(ps),
+                Ty::Var(i) => {
+                    if let Some(p) = usize::try_from(*i).ok().and_then(|i| params.get_mut(i)) {
+                        *p = true;
+                    }
+                }
+                Ty::Named(name, args) => {
+                    function |= own.get(name.as_str()).copied().unwrap_or(false);
+                    let reached = live.get(name.as_str());
+                    todo.extend(
+                        args.iter()
+                            .enumerate()
+                            .filter(|(i, _)| reached.is_some_and(|r| r.get(*i) == Some(&true)))
+                            .map(|(_, a)| a),
+                    );
+                }
+                Ty::WithDefs(_, root) => todo.push(root),
+                Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            }
+        }
+        function
+    }
+    let (root, defs) = peel(ty);
+    let empty = TyDefs::new();
+    let defs = defs.unwrap_or(&empty);
+    let mut own: HashMap<&str, bool> = defs.keys().map(|n| (n.as_str(), false)).collect();
+    let mut live: HashMap<&str, Vec<bool>> =
+        defs.iter().map(|(n, d)| (n.as_str(), vec![false; d.params.len()])).collect();
+    // Both tables only grow, and each is finite, so the loop ends.
+    loop {
+        let mut changed = false;
+        for (name, def) in defs {
+            let mut params = vec![false; def.params.len()];
+            let mut function = false;
+            for f in def.field_types() {
+                function |= scan(f, &own, &live, &mut params);
+            }
+            if function && !own[name.as_str()] {
+                own.insert(name, true);
+                changed = true;
+            }
+            if live[name.as_str()] != params && params.iter().zip(&live[name.as_str()]).any(|(new, old)| *new && !old) {
+                let merged = params.iter().zip(&live[name.as_str()]).map(|(a, b)| *a || *b).collect();
+                live.insert(name, merged);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    scan(root, &own, &live, &mut [])
 }
 
 #[cfg(test)]
@@ -468,10 +1146,13 @@ mod tests {
     /// A free variable names no shape to read a value by and `ground` never writes one, so a file naming
     /// one is rejected where it is WRITTEN. It still `shows`, for `typeck`'s error messages.
     #[test]
-    fn a_type_variable_shows_but_does_not_parse() {
+    fn a_type_variable_shows_but_no_header_carries_it() {
         assert_eq!(show(&Ty::Var(3)), "t3");
-        assert_eq!(parse_ty("t3"), None);
-        assert_eq!(parse_ty("(t0) -> Nat"), None);
+        // `t3` is a name to the reader, of a type no declaration defines, so a header refuses it there.
+        assert_eq!(parse_ty("t3"), Some(Ty::Named("t3".into(), vec![])));
+        assert!(!is_decodable_ground(&Ty::Var(3)));
+        assert!(!is_decodable_ground(&Ty::Fun(vec![Ty::Var(0)], Box::new(Ty::Nat))));
+        assert_eq!(check_defs(&parse_ty("(t0) -> Nat").unwrap(), &TyDefs::new()).unwrap_err().0, "unknown type `t0`");
     }
 
     /// The `show` form of real programs' grounded types, each read back to a type that shows the same.
@@ -657,9 +1338,6 @@ mod tests {
             "List<>",
             "List<Nat",
             "List<Nat>>",
-            "ListNat",
-            "nat",
-            "List<Fun>",
             "(Nat",
             "(Nat) ->",
             "(Nat)",
@@ -674,9 +1352,49 @@ mod tests {
             "(Nat) -> Nat Nat",
             "((Nat)) -> Nat",
             "(Nat) -> Nat,",
+            "Option<>",
+            "Option<Nat",
+            "Option<Nat,>",
+            "Option<,Nat>",
+            "Option<Nat>>",
+            "Option Nat",
+            "Nat<Nat>",
+            "Unit<Nat>",
+            "List<Nat, Bool>",
+            "1Tree",
+            "Tree-1",
+            "Tree::Leaf",
         ] {
             assert_eq!(parse_ty(s), None, "expected None for {s:?}");
         }
+    }
+
+    /// Any other name reads as a declared type's, with or without arguments; whether a declaration defines it is the
+    /// header reader's question (`check_defs`), not the type reader's.
+    #[test]
+    fn a_name_that_is_no_built_in_type_reads_as_a_declared_type() {
+        let named = |n: &str, args: Vec<Ty>| Ty::Named(n.into(), args);
+        for (s, want) in [
+            ("ListNat", named("ListNat", vec![])),
+            ("nat", named("nat", vec![])),
+            ("List<Fun>", Ty::List(Box::new(named("Fun", vec![])))),
+            ("Option<Nat>", named("Option", vec![Ty::Nat])),
+            ("_x9", named("_x9", vec![])),
+            ("Either<Nat, List<Bool>>", named("Either", vec![Ty::Nat, Ty::List(Box::new(Ty::Bool))])),
+            (
+                "(Tree) -> Option<(Nat, Bool)>",
+                Ty::Fun(
+                    vec![named("Tree", vec![])],
+                    Box::new(named("Option", vec![Ty::Tuple(vec![Ty::Nat, Ty::Bool])])),
+                ),
+            ),
+            ("Option< Option <Nat> >", named("Option", vec![named("Option", vec![Ty::Nat])])),
+        ] {
+            assert_eq!(parse_ty(s).as_ref(), Some(&want), "{s:?}");
+            assert_eq!(parse_ty(&show(&want)).as_ref(), Some(&want), "{s:?} shows as text that reads back");
+        }
+        assert_eq!(show(&named("Either", vec![Ty::Nat, Ty::Bool])), "Either<Nat, Bool>");
+        assert_eq!(show(&named("Tree", vec![])), "Tree");
     }
 
     /// A `.tm` file is untrusted input. A hostile nesting depth must be REFUSED, not parsed into a
@@ -759,5 +1477,136 @@ mod tests {
             let json = serde_json::to_string(&ty).expect("a type serialises");
             assert_eq!(serde_json::from_str::<Ty>(&json).expect("and deserialises"), ty);
         }
+        let tree = declared("Option<Tree<Nat>>", &OPTION_TREE);
+        let json = serde_json::to_string(&tree).expect("a declared type serialises");
+        assert_eq!(serde_json::from_str::<Ty>(&json).expect("and deserialises"), tree);
+    }
+
+    const OPTION_TREE: [&str; 2] =
+        ["enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }", "enum Option<T> { None, Some(T) }"];
+
+    fn def_of(line: &str) -> Result<(String, TyDef), String> {
+        let (keyword, rest) = line.split_once(' ').unwrap_or_default();
+        parse_def(keyword, rest)
+    }
+
+    #[test]
+    fn a_declaration_line_round_trips_through_show_def() {
+        for line in [
+            "enum Option<T> { None, Some(T) }",
+            "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }",
+            "enum Either<A, B> { Left(A), Right(B) }",
+            "enum Op { Inc((Nat) -> Nat), Stop }",
+            "struct P<T> { x: Nat, y: (T) -> Option<T> }",
+        ] {
+            let (name, def) = def_of(line).unwrap_or_else(|why| panic!("`{line}`: {why}"));
+            assert_eq!(show_def(&name, &def), line);
+        }
+        // Whitespace is free and a trailing comma is allowed; the shown line is the printer's.
+        let (name, def) = def_of("enum   Tree<T>{Leaf,Node( Tree<T> ,T,Tree<T> ),}").expect("reads");
+        assert_eq!(show_def(&name, &def), "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }");
+        assert_eq!(def.params, ["T"]);
+        let TyDefKind::Sum(variants) = &def.kind else { panic!("a sum") };
+        let tree = || Ty::Named("Tree".into(), vec![Ty::Var(0)]);
+        assert_eq!(variants[1], ("Node".to_string(), vec![tree(), Ty::Var(0), tree()]));
+    }
+
+    #[test]
+    fn a_declaration_line_that_does_not_read_says_why() {
+        for (line, said) in [
+            ("enum List<T> { Nil }", "`List` is a built-in type and cannot be declared"),
+            ("enum Void { }", "`Void` declares no variants"),
+            ("struct Empty { }", "`Empty` declares no fields"),
+            ("enum Tree { Leaf, Leaf }", "`Leaf` is declared twice in `Tree`"),
+            ("struct P { x: Nat, x: Bool }", "`x` is declared twice in `P`"),
+            ("enum Pair<T, T> { P(T) }", "`T` is declared twice in `Pair`'s parameters"),
+            ("enum Box<Nat> { B(Nat) }", "`Nat` is a built-in type and cannot name a type parameter"),
+        ] {
+            assert_eq!(def_of(line).map(|_| ()), Err(said.to_string()), "{line}");
+        }
+        for line in
+            ["enum Tree { Leaf", "enum Tree Leaf }", "enum Tree { Node(Nat }", "struct P { x Nat }", "enum { A }"]
+        {
+            let why = def_of(line).expect_err(line);
+            assert!(why.starts_with("expected `"), "{line}: {why}");
+        }
+        // A field names no parameter the declaration does not have, and holds no `_`.
+        assert!(def_of("enum Box { B(T) }").is_ok(), "`T` reads as a declared type, which `check_defs` judges");
+        assert!(def_of("enum Box { B(_) }").is_err());
+    }
+
+    #[test]
+    fn a_header_s_declarations_are_checked_against_its_result() {
+        let decls = |lines: &[&str]| lines.iter().map(|l| def_of(l).expect("reads")).collect::<Vec<_>>();
+        let tree = parse_ty("Tree<Nat>").expect("reads");
+        // Either order reads the same table.
+        let one = with_decls(tree.clone(), decls(&OPTION_TREE[..1])).expect("in");
+        let mut both = OPTION_TREE;
+        both.reverse();
+        let opt = parse_ty("Option<Tree<Nat>>").expect("reads");
+        assert_eq!(with_decls(opt.clone(), decls(&both)), with_decls(opt.clone(), decls(&OPTION_TREE)));
+        assert!(matches!(one, Ty::WithDefs(..)));
+        for (root, lines, said, at) in [
+            (&tree, &["enum Tree { A }", "enum Tree { B }"][..], "the type `Tree` is declared twice", Some(1)),
+            (&tree, &[][..], "unknown type `Tree` in `result`", None),
+            (&opt, &OPTION_TREE[..1], "unknown type `Option` in `result`", None),
+            (
+                &tree,
+                &["enum Tree<A, B> { L(A), R(B) }"][..],
+                "`Tree` takes 2 type arguments, found 1 in `result`",
+                None,
+            ),
+            (&tree, &["enum Tree<T> { Leaf, Node(Tree, T) }"][..], "`Tree` takes 1 type argument, found 0", Some(0)),
+            (&tree, &["enum Tree<T> { Leaf, Node(Foo) }"][..], "unknown type `Foo`", Some(0)),
+            (
+                &tree,
+                &["enum Foo { F }", "enum Tree<T> { Leaf, Node(T) }"][..],
+                "the type `Foo` is declared but `result` does not reach it",
+                Some(0),
+            ),
+        ] {
+            assert_eq!(with_decls(root.clone(), decls(lines)), Err((said.to_string(), at)), "{lines:?}");
+        }
+        // No declarations, no table: a plain `result` reads as it always did.
+        assert_eq!(with_decls(Ty::Nat, Vec::new()), Ok(Ty::Nat));
+    }
+
+    #[test]
+    fn with_defs_carries_only_the_definitions_the_type_reaches() {
+        let all = match declared("(Option<Nat>, Tree<Bool>)", &OPTION_TREE) {
+            Ty::WithDefs(defs, _) => *defs,
+            other => panic!("a table: {other:?}"),
+        };
+        let opt = parse_ty("Option<Nat>").expect("reads");
+        let Ty::WithDefs(kept, root) = with_defs(opt.clone(), &all) else { panic!("a table") };
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["Option"]);
+        assert_eq!(*root, opt);
+        assert_eq!(with_defs(Ty::Nat, &all), Ty::Nat, "a type that names none carries none");
+    }
+
+    #[test]
+    fn holds_function_looks_through_definitions() {
+        let fun_field = ["enum Op { Inc((Nat) -> Nat), Stop }"];
+        assert!(holds_function(&declared("Op", &fun_field)));
+        assert!(holds_function(&declared("List<(Op, Nat)>", &fun_field)));
+        assert!(!holds_function(&declared("Tree<Nat>", &OPTION_TREE[..1])), "a recursive type ends");
+        assert!(holds_function(&declared("Tree<(Nat) -> Nat>", &OPTION_TREE[..1])), "at an argument");
+        let deep = ["enum A { A(B) }", "enum B { B(C), Z }", "enum C { C((Nat) -> Nat) }"];
+        assert!(holds_function(&declared("A", &deep)));
+        assert!(!holds_function(&declared("Option<Nat>", &OPTION_TREE[1..])));
+    }
+
+    #[test]
+    fn ground_keeps_a_definition_s_parameters() {
+        let ty = Ty::WithDefs(
+            match declared("Option<Nat>", &OPTION_TREE[1..]) {
+                Ty::WithDefs(defs, _) => defs,
+                other => panic!("a table: {other:?}"),
+            },
+            Box::new(Ty::Named("Option".into(), vec![Ty::Var(7)])),
+        );
+        assert_eq!(ground(ty), declared("Option<Nat>", &OPTION_TREE[1..]));
+        assert!(is_decodable_ground(&declared("Option<Tree<Nat>>", &OPTION_TREE)));
+        assert!(!is_decodable_ground(&Ty::Named("Option".into(), vec![Ty::Nat])), "with no definition to read it by");
     }
 }

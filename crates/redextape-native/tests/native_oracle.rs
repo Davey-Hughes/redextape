@@ -740,6 +740,7 @@ fn faults_diverge_on_native() {
         .chain(MATCH_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
+        .chain(ENUM_FAULT_DEMOS)
     {
         let reference = run(src);
         let core = core_of(src);
@@ -1527,5 +1528,42 @@ fn a_dead_root_fn_at_the_end_returns_unit_on_native() {
         };
         assert_eq!(native, rxm, "{src}: native and rxm raw outcomes differ");
         assert_eq!(decode_rxm_ty_opaque(native, &Ty::Unit), Some(Value::Unit));
+    }
+}
+
+/// Enums. A copy of `redextape-core`'s `three_way_oracle.rs` `ENUM_DEMOS`, kept equal to it by that file's
+/// `enum_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the reason
+/// `FUNCTION_RESULT_DEMOS` gives.
+const ENUM_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+    "enum Option<T> { None, Some(T) } [1, 2].map(Option::Some)",
+    "enum Shape { Dot, Square(Nat) } (Shape::Square(2), Shape::Dot)",
+    "enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]",
+    "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } Rose::Rose(1, Forest::Empty)",
+    "enum Peano { Z, S(Peano) } let mut n = Peano::Z; for _i in 0..4 { n = Peano::S(n); } n",
+    "fn cons(a, b) { a } let x = Option::Some(1); enum Option<T> { None, Some(T) } x",
+    "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)",
+    "enum Option<T> { None, Some(T) } match Option::Some(1) { v => [v], }",
+];
+
+/// A field whose own argument faults. A copy of `three_way_oracle.rs`'s `ENUM_FAULT_DEMOS`, kept equal the
+/// same way; `faults_diverge_on_native` compares its text.
+const ENUM_FAULT_DEMOS: &[&str] = &["enum Option<T> { None, Some(T) } Option::Some(panic(\"no\"))"];
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_enums() {
+    for (_, kind) in encodings() {
+        for src in ENUM_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_enums() {
+    for src in ENUM_DEMOS {
+        assert_native_matches_rxm(src);
     }
 }

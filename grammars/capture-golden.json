@@ -466,6 +466,30 @@
         [133, 134, "Punct"],
         [135, 136, "Punct"]
       ]
+    },
+    "a generic enum and qualified constructor": {
+      "src": "enum Option<T> { None, Some(T) }\nOption::Some(3)\n",
+      "spans": [
+        [0, 4, "Keyword"],
+        [5, 11, "Ident"],
+        [11, 12, "Operator"],
+        [12, 13, "Ident"],
+        [13, 14, "Operator"],
+        [15, 16, "Punct"],
+        [17, 21, "Ident"],
+        [21, 22, "Punct"],
+        [23, 27, "Ident"],
+        [27, 28, "Punct"],
+        [28, 29, "Ident"],
+        [29, 30, "Punct"],
+        [31, 32, "Punct"],
+        [33, 39, "Ident"],
+        [39, 41, "Punct"],
+        [41, 45, "Ident"],
+        [45, 46, "Punct"],
+        [46, 47, "Nat"],
+        [47, 48, "Punct"]
+      ]
     }
   },
   "redextape_lambda": {
@@ -1019,6 +1043,45 @@
         [113, 114, "Punct"],
         [115, 121, "Keyword"]
       ]
+    },
+    "an enum result and its declaration": {
+      "src": "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult Option<Nat>\nenum Option<T> { None, Some(T) }\n\nstate s: accept\n",
+      "spans": [
+        [0, 5, "Keyword"],
+        [6, 7, "Nat"],
+        [8, 13, "Keyword"],
+        [14, 15, "StateName"],
+        [16, 23, "Keyword"],
+        [24, 25, "Nat"],
+        [26, 34, "Keyword"],
+        [35, 40, "Ident"],
+        [41, 46, "Keyword"],
+        [47, 48, "Nat"],
+        [49, 54, "Keyword"],
+        [55, 56, "Nat"],
+        [57, 63, "Keyword"],
+        [64, 70, "Ident"],
+        [70, 71, "Punct"],
+        [71, 74, "Ident"],
+        [74, 75, "Punct"],
+        [76, 80, "Keyword"],
+        [81, 87, "Ident"],
+        [87, 88, "Punct"],
+        [88, 89, "Ident"],
+        [89, 90, "Punct"],
+        [91, 92, "Punct"],
+        [93, 97, "Ident"],
+        [97, 98, "Punct"],
+        [99, 103, "Ident"],
+        [103, 104, "Punct"],
+        [104, 105, "Ident"],
+        [105, 106, "Punct"],
+        [107, 108, "Punct"],
+        [110, 115, "Keyword"],
+        [116, 117, "Label"],
+        [117, 118, "Punct"],
+        [119, 125, "Keyword"]
+      ]
     }
   },
   "redextape_rxm": {
@@ -1153,6 +1216,52 @@
         [104, 110, "Label"],
         [110, 111, "Punct"],
         [116, 120, "Mnemonic"]
+      ]
+    },
+    "a generic enum lowered to a headered listing": {
+      "src": "result Option<Nat>\nenum Option<T> { None, Some(T) }\n\n    li\tr0, #1\n    li\tr2, #3\n    nil\tr3\n    cons\tr1, r2, r3\n    cons\trr, r0, r1\n    halt\n",
+      "spans": [
+        [0, 6, "Keyword"],
+        [7, 13, "Ident"],
+        [13, 14, "Punct"],
+        [14, 17, "Ident"],
+        [17, 18, "Punct"],
+        [19, 23, "Keyword"],
+        [24, 30, "Ident"],
+        [30, 31, "Punct"],
+        [31, 32, "Ident"],
+        [32, 33, "Punct"],
+        [34, 35, "Punct"],
+        [36, 40, "Ident"],
+        [40, 41, "Punct"],
+        [42, 46, "Ident"],
+        [46, 47, "Punct"],
+        [47, 48, "Ident"],
+        [48, 49, "Punct"],
+        [50, 51, "Punct"],
+        [57, 59, "Mnemonic"],
+        [60, 62, "Register"],
+        [62, 63, "Punct"],
+        [64, 66, "Nat"],
+        [71, 73, "Mnemonic"],
+        [74, 76, "Register"],
+        [76, 77, "Punct"],
+        [78, 80, "Nat"],
+        [85, 88, "Mnemonic"],
+        [89, 91, "Register"],
+        [96, 100, "Mnemonic"],
+        [101, 103, "Register"],
+        [103, 104, "Punct"],
+        [105, 107, "Register"],
+        [107, 108, "Punct"],
+        [109, 111, "Register"],
+        [116, 120, "Mnemonic"],
+        [121, 123, "Register"],
+        [123, 124, "Punct"],
+        [125, 127, "Register"],
+        [127, 128, "Punct"],
+        [129, 131, "Register"],
+        [136, 140, "Mnemonic"]
       ]
     }
   }

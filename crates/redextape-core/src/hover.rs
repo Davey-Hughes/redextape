@@ -55,6 +55,9 @@ struct Walked {
     /// the same declaration, which is what lets a hover on a CALL resolve to its definition and read
     /// that definition's head and arity.
     fns: Vec<(Span, String, usize)>,
+    /// Every `enum`'s name and every variant's, each keyed by the span `NameIndex` stores for it, with
+    /// the title and lines hover answers for it.
+    sums: Vec<(Span, String, Vec<String>)>,
     /// The span of every method call's NAME: a library method is reached only as one, so a name
     /// spelled like one elsewhere is not one.
     methods: Vec<Span>,
@@ -122,6 +125,15 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // The condition can hold a literal; the message is not an expression, and says nothing
                 // on hover that its text does not.
                 Stmt::Assert { cond, .. } => exprs.push(cond),
+                // No expression inside: what it gives hover is its own head and each constructor's.
+                Stmt::SumType { name, name_span, type_params, variants, .. } => {
+                    let (head, lines) = crate::printer::sum_head(name, type_params, variants);
+                    out.sums.push((*name_span, head, lines));
+                    for v in variants {
+                        let (sig, built) = crate::printer::variant_signature(name, type_params, v);
+                        out.sums.push((v.span, sig, vec![format!("A variant of `{built}`.")]));
+                    }
+                }
             }
         }
         if let Some(tail) = block.tail.as_deref() {
@@ -155,7 +167,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { body, .. } => exprs.push(body),
-                Expr::Var { .. } | Expr::Error { .. } | Expr::Fail { .. } => {}
+                Expr::Var { .. } | Expr::Qualified { .. } | Expr::Error { .. } | Expr::Fail { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
                 Expr::Range { start, end, .. } => {
                     exprs.push(start);
@@ -333,6 +345,10 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // A type parameter has nothing to show but what it is: its `fn`'s head already says where.
     if matches!(definition.role, crate::nav::Role::Definition { kind: crate::nav::DefKind::TypeParam, .. }) {
         return Some(HoverAnswer { title: format!("type parameter {name}"), lines: Vec::new(), span });
+    }
+    // An `enum` or one of its variants, from the declaration or any path or type that names it.
+    if let Some((_, title, lines)) = walked.sums.iter().find(|(s, _, _)| *s == definition.span) {
+        return Some(HoverAnswer { title: title.clone(), lines: lines.clone(), span });
     }
     let (_, head, arity) = walked.fns.iter().find(|(s, _, _)| *s == definition.span)?;
     Some(HoverAnswer {
@@ -830,5 +846,18 @@ f:
         let src = "match 'c' { 'c' => 1, _ => 0 }";
         let at = src.rfind("'c'").unwrap();
         assert!(text(&rxt(src, at, None).expect("a char pattern answers")).contains("Char"));
+    }
+
+    #[test]
+    fn an_enum_and_its_variants_hover_with_their_signatures() {
+        let src = "enum Option<T> { None, Some(T) } let x: Option<Nat> = Option::Some(1); x";
+        let at = |needle: &str, nth: usize| src.match_indices(needle).nth(nth).expect("present").0;
+        let some = rxt_with_nav(src, at("Some", 1)).expect("hover on a path's variant");
+        assert_eq!(text(&some), "Option::Some : (T) -> Option<T>\nA variant of `Option<T>`.");
+        assert_eq!(&src[some.span.start..some.span.end], "Some");
+        let none = rxt_with_nav(src, at("None", 0)).expect("hover on a declared variant");
+        assert_eq!(text(&none), "Option::None : Option<T>\nA variant of `Option<T>`.");
+        let ty = rxt_with_nav(src, at("Option", 1)).expect("hover on an annotation's type");
+        assert_eq!(text(&ty), "enum Option<T>\nNone\nSome(T)");
     }
 }

@@ -56549,3 +56549,86 @@ restored from a saved copy and compared with `cmp`.
   `ap(|x| x, 0); fn inc(x) { x + 1 } ap(inc, 2); panic("end");` with the same `ap` definition. Desugar
   drops the unreachable `4` and lowers the block directly as the tail. `inc` is on the Core root spine in
   both programs, and rxm runs to the `"end"` fault in both.
+
+#### `enum` DECLARES A SUM TYPE, GENERIC AND RECURSIVE; `Type::Variant` BUILDS ITS VALUES, AND EVERY BACKEND PRINTS THEM BY THEIR DECLARATION (2026-12-14 UTC, lane `lang-enums`, language batch 2, on `aba020f` (#290))
+
+Before this lane a program's values were naturals, Booleans, characters, strings, lists, tuples and functions, and a
+result printed by one of those types. On the lane `enum Option<T> { None, Some(T) }` declares a sum type at the top
+level of a program, `Option::Some(1)` builds a value of it, and the reference, λ, both TMs, rxm, Cranelift and AOT
+legs all print `Some(1)`. The first commit, `822feee`, is the type language and file headers the records lane shares;
+the second adds the syntax.
+
+##### WHAT A PERSON SEES
+
+- `enum Tree { Leaf, Node(Tree, Nat, Tree) }` with a `build(3)` that nests `Tree::Node` prints
+  `Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)` on every backend, and `[1, 2].map(Option::Some)` prints
+  `[Some(1), Some(2)]`: a variant with fields that is not called is its constructor.
+- A declaration is in scope above and below it, so declarations may name each other in any order.
+- Typeck refuses a duplicate type or variant, a built-in or header-reserved name (`Unit`), an empty declaration, `_`
+  as a field, a wrong argument count, a declaration inside a block, an unknown type or variant in a path, a call of a
+  variant with no fields, and `[Option::Some(1), Option::Some(true)]` as a mismatch at the second element.
+- `.tm` and `.rxm` files carry each declaration the result reaches on a line after `result`, in name order, and run
+  without `--backend` to the same text.
+- `fmt` prints a declaration on one line and breaks a long one a variant to a line. The language server outlines
+  `Tree` as an `Enum` with `Leaf` and `Node` as `EnumMember`s, goes from `Tree::Node`'s `Node` to the variant, lists
+  a type's references in fields, annotations and paths, and hovers a variant with its signature. The editor grammar
+  reads declarations and paths and highlights a variant as `@constructor`.
+
+##### DECISIONS
+
+- **A value is `$cons(tag, fields)` with tags from 0**, so no backend changes; a printer or decoder reads the tag and
+  then the variant's fields as a tuple's parts.
+- **A variant is reached only through its type.** Bare `Some(1)` is an unbound variable, and `enum Rose { Rose(..) }`
+  keeps its type and its variant apart in the binder.
+- **No type arguments in a path**: `Option::<Nat>::None` is refused with a hint to annotate the binding.
+- **`B()` is refused**, since a variant with no fields is written without parentheses; `enum Void {}` parses and is
+  refused by typeck.
+- **`@constructor` projects to `Ident`**, as the TM header grammar's does, so the capture table has 15 rows for
+  redextape.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of the file named, run under `cargo nextest run --no-fail-fast` on the package named,
+then restored from a saved copy and compared with `cmp`; every file compared equal.
+
+| Broken | Package | Failed |
+| --- | --- | --- |
+| `parse_ty` drops a name's arguments | core lib | 14, among them `declarations_after_the_result_round_trip_in_any_order` |
+| the TM header writes no declarations | core lib | `declarations_after_the_result_round_trip_in_any_order` |
+| rxm's tuple read skips its final nil check | core lib | `a_bad_tag_or_field_count_is_a_mismatch` and two tuple tests |
+| rxm's named read without its depth guard | core lib | `named_values_nest_to_max_value_depth_on_a_small_stack` |
+| every field printed at field 0's type | core lib | `a_named_value_prints_as_its_variant_or_record` |
+| `holds_function` skipping a definition's function fields | core lib | `holds_function_looks_through_definitions`, `cells_light_refuses_a_type_that_holds_a_function_anywhere` |
+| AOT omitting a parameter name | native lib | `a_declared_type_is_written_with_its_table` |
+| `parse_path` accepting `A::B::C` | core lib | `a_malformed_variant_or_path_says_what_is_wrong` |
+| `unify` ignoring a name's arguments | core lib | `a_constructor_is_generic_in_its_type_s_parameters`, `a_variant_s_arguments_must_agree_across_uses` |
+| tags from 1 | core lib | `a_called_variant_is_its_tag_consed_onto_its_fields`, `a_path_not_called_is_its_value_or_its_constructor` |
+| a bare `cons` in constructor lowering | core `enums` | both demo tests, at demo 8: `1` for `Some(1)` |
+| a path's variant looked up among values | core lib | the two binder path tests and `an_enum_and_its_variants_hover_with_their_signatures` |
+| `outline_kind(DefKind::Variant)` is `None` | lsp | `an_enum_s_variants_nest_under_it` and the outline test |
+| `run_reference` printing untyped | cli | `an_enum_prints_by_its_declaration_from_every_backend_and_file` and two others |
+| no header-name guard | core lib | `a_name_compiled_headers_reserve_is_refused` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No constructor patterns or `if let`**: a program can build and print an enum but not take one apart. `match`
+  binds an enum value whole.
+- **No equality on named types**: `comparable` refuses them, so `Option::Some(1) == Option::Some(1)` is a type error.
+- **Declarations only at the top level**, and one between two `fn`s ends their run of mutually recursive functions.
+- **Deep values recurse**: printing and decoding stop at `value::MAX_VALUE_DEPTH` (512) named values on one path,
+  measured to fit a 2 MiB thread in a debug build.
+- **Generated grammar sources, wasm and goldens are intake's**: `grammars/*/src`, the `.wasm` files and
+  `wasm-manifest.json` are not committed; the grammar-wasm check and the web tests were not run.
+
+##### INTAKE REVIEW (2026-12-14 UTC, on `426c3644`)
+
+- Each list, tuple and named value now costs one level of the 512-container path limit. Flat
+  spines are still iterative. Direct enum chains still decode and print 512 values; the mixed
+  regression accepts 15 `S` layers with 30 lists and a tuple per field, and refuses a 16th.
+- A separate budget bounds field type instantiation before copying any arguments, and only the
+  selected variant is instantiated. `N<T>` growing as `N<(T, T)>` still reads a small chain,
+  then returns a decode limit instead of building exponentially larger argument types.
+- The AOT writer and runtime share compiled-header validation for declarations: 64 nested
+  lists in a field round-trip, and 65 are refused before object emission.
+- In `enum E { Z } fn f<E>(x: E) { E::Z } f(1)`, LSP navigation follows the annotation to the
+  type parameter and the two constructor path names to the enum and its variant.

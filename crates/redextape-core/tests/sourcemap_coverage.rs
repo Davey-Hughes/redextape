@@ -28,8 +28,8 @@ use common::core_of;
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
 /// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
-/// `for` loops, `EXIT_DEMOS`' fifth, and two `match`es, a `panic`, and an `assert`, whose generated nodes all need spans.
-/// Both backends accept all of these, so both halves of the map must cover them.
+/// `for` loops, `EXIT_DEMOS`' fifth, two `match`es, a `panic`, an `assert` and two enums.
+/// Both backends accept these programs, so both halves of the map must cover their generated nodes.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
@@ -64,13 +64,16 @@ const BOTH_BACKENDS: &[&str] = &[
     // the `If` the desugar builds around the rest of the block, each covered.
     "fn get(xs, i) { if is_empty(xs) { panic(\"index out of range\") } else if i == 0 { head(xs) } else { get(tail(xs), i - 1) } } get([4, 5, 6], 2)",
     "let mut n = 3; let mut acc = 0; while n > 0 { assert(n <= 3, \"n grew\"); acc = acc + n; n = n - 1; } acc",
+    // Enum variants, called and bare, whose tag and cells desugar makes up and points at the path.
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+    "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
 /// rejected by `lower_rxm` and reaches the TM half only through `defunc` — which is the point: a
 /// corpus that is entirely first-order never runs `lower_program_mapped`'s defunc branch, and an
 /// invariant that holds only on the direct path (such as "the root is always covered") looks true
-/// forever. The λ backend accepts all four, so the λ half is still exhaustive for them; the TM half is
+/// forever. The λ backend accepts all five, so the λ half is still exhaustive for them; the TM half is
 /// NOT, because `defunc` rewrites the tree and a node it dissolves has no lowering left to point at.
 const HIGHER_ORDER: &[&str] = &[
     "fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)",
@@ -79,6 +82,8 @@ const HIGHER_ORDER: &[&str] = &[
     "let n = 5; fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
      [1, 2, 3].map(|x| x + n)",
     "fn ap(f, x) { f(x) } let add = |y| |z| y + z; ap(ap(add, 4), 5)",
+    // A variant passed as a function: the constructor lambda desugar builds at the path.
+    "enum Option<T> { None, Some(T) } fn ap(f, x) { f(x) } ap(Option::Some, 3)",
 ];
 
 /// Every `NodeId` appearing anywhere in the tree. Iterative on purpose — see the note below.

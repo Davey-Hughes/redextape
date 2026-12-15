@@ -345,6 +345,7 @@ fn llvm_faults_and_caps_match() {
         .chain(MATCH_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
+        .chain(ENUM_FAULT_DEMOS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -882,5 +883,31 @@ fn a_dead_root_fn_at_the_end_returns_unit_on_llvm() {
             assert_eq!(llvm, cranelift, "{src} at {opt:?}: LLVM and Cranelift raw outcomes differ");
             assert_eq!(decode_rxm_ty_opaque(llvm, &Ty::Unit), Some(Value::Unit));
         }
+    }
+}
+
+/// Enums. A copy of `redextape-core`'s `three_way_oracle.rs` `ENUM_DEMOS`, kept equal to it by that file's
+/// `enum_demos_stay_synced_with_every_copy`.
+const ENUM_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+    "enum Option<T> { None, Some(T) } [1, 2].map(Option::Some)",
+    "enum Shape { Dot, Square(Nat) } (Shape::Square(2), Shape::Dot)",
+    "enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]",
+    "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } Rose::Rose(1, Forest::Empty)",
+    "enum Peano { Z, S(Peano) } let mut n = Peano::Z; for _i in 0..4 { n = Peano::S(n); } n",
+    "fn cons(a, b) { a } let x = Option::Some(1); enum Option<T> { None, Some(T) } x",
+    "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)",
+    "enum Option<T> { None, Some(T) } match Option::Some(1) { v => [v], }",
+];
+
+/// A field whose own argument faults. A copy of `three_way_oracle.rs`'s `ENUM_FAULT_DEMOS`, kept equal the
+/// same way; `llvm_faults_and_caps_match` compares its text.
+const ENUM_FAULT_DEMOS: &[&str] = &["enum Option<T> { None, Some(T) } Option::Some(panic(\"no\"))"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_enums() {
+    for src in ENUM_DEMOS {
+        assert_cross_backend_agree(src);
     }
 }

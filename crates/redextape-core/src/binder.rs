@@ -29,11 +29,12 @@
 //! nothing here, which is the right answer for a name with no definition in the source.
 
 use crate::Span;
-use crate::ast::{Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at};
+use crate::ast::{Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant, fn_run_at};
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
 use crate::prelude::BUILTIN_TYPES;
-use std::collections::HashSet;
+use crate::ty::HEADER_TYPE_NAMES;
+use std::collections::{HashMap, HashSet};
 
 /// One binding in the shadow chain: `(enclosing scope, the name it binds, the event that defines
 /// it)`. Scopes live in a flat arena addressed by index, and `ROOT` is an index no slot can have.
@@ -49,7 +50,7 @@ type Scope<'a> = (usize, &'a str, usize, Ns);
 const ROOT: usize = usize::MAX;
 
 /// Which kind of name a binding introduces: a value (`let`, `fn`, a parameter) or a type (a declared
-/// type parameter; wave 2's declared types join it). A built-in type name binds nothing here, so it
+/// type parameter or an `enum`). A variant is neither: it is reached only through its type's path. A built-in type name binds nothing here, so it
 /// resolves to nothing and is no occurrence at all.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ns {
@@ -75,6 +76,12 @@ enum Work<'a> {
 struct Binder<'a> {
     chain: Vec<Scope<'a>>,
     events: Vec<Ev<'a>>,
+    enums: HashMap<&'a str, EnumNames<'a>>,
+}
+
+struct EnumNames<'a> {
+    def: usize,
+    variants: Vec<(&'a str, usize)>,
 }
 
 /// Every name written in one `.rxt` document, each reference pointed at the binding it resolves
@@ -105,7 +112,7 @@ impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
-        let ns = if kind == DefKind::TypeParam { Ns::Type } else { Ns::Value };
+        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType) { Ns::Type } else { Ns::Value };
         let ev = self.events.len();
         self.events.push(Ev::Def { name, span, kind, extent });
         self.chain.push((scope, name, ev, ns));
@@ -173,6 +180,43 @@ impl<'a> Binder<'a> {
         inner
     }
 
+    /// Bind every `enum` of the program's top level before anything else is walked, as `typeck` collects
+    /// them before it infers: a use above its declaration resolves, and the types may name each other.
+    /// As in type checking, reserve built-in header names and keep the first nonempty declaration
+    /// and the first occurrence of each variant.
+    fn declare_types(&mut self, stmts: &'a [Stmt]) -> usize {
+        let mut cur = ROOT;
+        for stmt in stmts {
+            let Stmt::SumType { name, name_span, variants, span, .. } = stmt else { continue };
+            if HEADER_TYPE_NAMES.contains(&name.as_str())
+                || variants.is_empty()
+                || self.enums.contains_key(name.as_str())
+            {
+                continue;
+            }
+            cur = self.bind(cur, name.as_str(), *name_span, DefKind::SumType, Some(*span));
+            let ty = self.chain[cur].2;
+            let mut named: Vec<(&'a str, usize)> = Vec::new();
+            for Variant { name, span, .. } in variants {
+                if named.iter().all(|(n, _)| n != name) {
+                    named.push((name.as_str(), self.events.len()));
+                    self.events.push(Ev::Def { name, span: *span, kind: DefKind::Variant, extent: None });
+                }
+            }
+            self.enums.insert(name, EnumNames { def: ty, variants: named });
+        }
+        cur
+    }
+
+    /// Constructors name a declared enum even where a type parameter shadows it in annotations.
+    fn path(&mut self, ty: &'a str, ty_span: Span, variant: &'a str, variant_span: Span) {
+        let declared = self.enums.get(ty);
+        let def = declared.map(|e| e.def);
+        self.events.push(Ev::Ref { name: ty, span: ty_span, def });
+        let target = declared.and_then(|e| e.variants.iter().find(|(n, _)| *n == variant)).map(|&(_, ev)| ev);
+        self.events.push(Ev::Ref { name: variant, span: variant_span, def: target });
+    }
+
     /// Every name in a written type, against `scope`, as `typeck::resolve_type` reads it. A name that
     /// resolves to a type parameter is a reference to it; a built-in or unknown name is no occurrence,
     /// since it has no definition in the source and an `Occurrence` names no namespace. Recursive,
@@ -206,7 +250,8 @@ impl<'a> Binder<'a> {
 
 impl<'a> Binder<'a> {
     fn walk(&mut self, program: &'a Program) {
-        let mut work = vec![Work::B(&program.block, ROOT)];
+        let root = self.declare_types(&program.block.stmts);
+        let mut work = vec![Work::B(&program.block, root)];
         while let Some(item) = work.pop() {
             match item {
                 Work::E(e, scope) => self.expr(e, scope, &mut work),
@@ -226,6 +271,9 @@ impl<'a> Binder<'a> {
             | Expr::Str { .. }
             | Expr::Fail { .. } => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
+            Expr::Qualified { ty, ty_span, variant, variant_span, .. } => {
+                self.path(ty, *ty_span, variant, *variant_span);
+            }
             // A list literal's synthetic `$cons`/`$nil` are deliberately not references: `typeck`
             // types a list structurally without consulting either name, so recording them would
             // make navigation disagree with the scope the typechecker checked against.
@@ -396,6 +444,18 @@ impl<'a> Binder<'a> {
                 // The condition reads names in the statement's scope and binds none.
                 Stmt::Assert { cond, .. } => {
                     work.push(Work::E(cond, cur));
+                    i += 1;
+                }
+                // Bound by `declare_types` before the walk when it stands at the top level; only its
+                // fields are read here, with its own type parameters in scope. One anywhere else is an
+                // error `typeck` reports, and binds nothing.
+                Stmt::SumType { type_params, variants, .. } => {
+                    let sig = self.type_params(cur, type_params);
+                    for v in variants {
+                        for field in &v.fields {
+                            self.types(sig, Some(field));
+                        }
+                    }
                     i += 1;
                 }
             }
@@ -803,6 +863,17 @@ mod tests {
         assert!(n.at(src.rfind("Nat").unwrap()).is_none());
     }
 
+    #[test]
+    fn paths_resolve_to_enums_that_can_declare_a_constructor() {
+        let src = "enum Unit { A } enum E {} enum E { Z } (Unit::A, E::Z)";
+        let n = nav_rxt(src).expect("within the token cap");
+        assert_eq!(resolves_to(&n, src.find("Unit::").unwrap()), None);
+        let declared = src.find("E { Z").unwrap();
+        assert_eq!(resolves_to(&n, src.find("E::").unwrap()), Some(Span::new(declared, declared + 1)));
+        let variant = src.find("Z }").unwrap();
+        assert_eq!(resolves_to(&n, src.rfind('Z').unwrap()), Some(Span::new(variant, variant + 1)));
+    }
+
     // --- `match` ---
 
     #[test]
@@ -839,5 +910,70 @@ mod tests {
         for &at in &xs[1..] {
             assert_eq!(n.definition_of(n.at(at).expect("an `x`").0), Some(first), "the `x` at {at}");
         }
+    }
+
+    /// The occurrence whose span starts at the `nth` (from 0) appearance of `needle` in `src`.
+    fn occurrence_at(src: &str, needle: &str, nth: usize) -> usize {
+        src.match_indices(needle).nth(nth).unwrap_or_else(|| panic!("no {needle} #{nth}")).0
+    }
+
+    /// The definition an occurrence at `offset` resolves to, as its kind and its start.
+    fn resolves(n: &NameIndex, offset: usize) -> Option<(Option<DefKind>, usize)> {
+        let (i, _) = n.at(offset)?;
+        let def = n.get(n.definition_of(i)?)?;
+        Some((def.def_kind(), def.span.start))
+    }
+
+    #[test]
+    fn a_path_above_its_declaration_reaches_the_type_and_the_variant() {
+        let src = "fn leaf() -> Tree { Tree::Leaf } enum Tree { Leaf, Node(Tree, Nat, Tree) } leaf()";
+        let n = nav_rxt(src).expect("within the token cap");
+        let tree = occurrence_at(src, "Tree", 2);
+        let leaf = occurrence_at(src, "Leaf", 1);
+        assert_eq!(
+            resolves(&n, occurrence_at(src, "Tree", 0)),
+            Some((Some(DefKind::SumType), tree)),
+            "the return type"
+        );
+        assert_eq!(
+            resolves(&n, occurrence_at(src, "Tree", 1)),
+            Some((Some(DefKind::SumType), tree)),
+            "the path's type"
+        );
+        assert_eq!(
+            resolves(&n, occurrence_at(src, "Leaf", 0)),
+            Some((Some(DefKind::Variant), leaf)),
+            "the path's variant"
+        );
+        assert_eq!(resolves(&n, occurrence_at(src, "Tree", 3)), Some((Some(DefKind::SumType), tree)), "a field");
+        let (_, def) = n.at(tree).expect("the declaration's name");
+        let extent = def.extent().expect("a declaration has an extent");
+        assert_eq!(&src[extent.start..extent.end], "enum Tree { Leaf, Node(Tree, Nat, Tree) }");
+        let (_, variant) = n.at(leaf).expect("the variant's name");
+        assert_eq!(variant.extent(), None);
+    }
+
+    /// `Rose::Rose` names the type `Rose`, then the variant `Rose` among that type's variants; a value of
+    /// the same name is neither.
+    #[test]
+    fn a_type_and_its_variant_of_one_name_resolve_apart() {
+        let src = "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } let Rose = 1; Rose::Rose(Rose, Forest::Empty)";
+        let n = nav_rxt(src).expect("within the token cap");
+        let ty = occurrence_at(src, "Rose", 1);
+        let variant = occurrence_at(src, "Rose", 2);
+        let value = occurrence_at(src, "Rose", 3);
+        assert_eq!(resolves(&n, occurrence_at(src, "Rose", 0)), Some((Some(DefKind::SumType), ty)), "a field");
+        assert_eq!(resolves(&n, occurrence_at(src, "Rose", 4)), Some((Some(DefKind::SumType), ty)), "the path's type");
+        assert_eq!(
+            resolves(&n, occurrence_at(src, "Rose", 5)),
+            Some((Some(DefKind::Variant), variant)),
+            "the path's variant"
+        );
+        assert_eq!(resolves(&n, occurrence_at(src, "Rose", 6)), Some((Some(DefKind::Let), value)), "the argument");
+        // A variant its type does not declare points nowhere.
+        let src = "enum Rose { Rose(Nat) } Rose::Bud";
+        let n = nav_rxt(src).expect("within the token cap");
+        let (i, _) = n.at(occurrence_at(src, "Bud", 0)).expect("an occurrence");
+        assert_eq!(n.definition_of(i), None);
     }
 }

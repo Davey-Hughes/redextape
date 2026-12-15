@@ -153,7 +153,7 @@ result List< Nat >
   (nullary_instruction))
 
 ================================================================================
-a half-typed function type is missing its result
+a half-typed function type takes the next line's first word as a declared type's name
 ================================================================================
 
 result (Nat) ->
@@ -166,9 +166,8 @@ result (Nat) ->
   (result
     type: (function_type
       parameter: (primitive_type)
-      result: (primitive_type
-        (MISSING "Nat"))))
-  (nullary_instruction))
+      result: (named_type
+        name: (type_name)))))
 
 ================================================================================
 a string and a list of characters as result types
@@ -215,4 +214,74 @@ result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit), (Nat) -> Nat)
       part: (function_type
         parameter: (primitive_type)
         result: (primitive_type))))
+  (nullary_instruction))
+
+================================================================================
+type declarations after the result that reaches them, generic and recursive
+================================================================================
+
+result Tree<Nat>
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
+struct P<T> { x: Nat, y: (T) -> Option<T> }
+
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (result
+    type: (named_type
+      name: (type_name)
+      argument: (primitive_type)))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (variant
+      name: (type_name))
+    (variant
+      name: (type_name)
+      field: (named_type
+        name: (type_name)
+        argument: (named_type
+          name: (type_name)))
+      field: (named_type
+        name: (type_name))
+      field: (named_type
+        name: (type_name)
+        argument: (named_type
+          name: (type_name)))))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (field_declaration
+      name: (type_name)
+      type: (primitive_type))
+    (field_declaration
+      name: (type_name)
+      type: (function_type
+        parameter: (named_type
+          name: (type_name))
+        result: (named_type
+          name: (type_name)
+          argument: (named_type
+            name: (type_name))))))
+  (nullary_instruction))
+
+================================================================================
+labels spelled like the declaration keywords
+================================================================================
+
+enum:
+struct:
+    halt
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (label
+    name: (identifier))
+  (label
+    name: (identifier))
   (nullary_instruction))

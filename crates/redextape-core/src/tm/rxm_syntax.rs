@@ -374,11 +374,17 @@ pub fn parse_rxm_full(src: &str) -> RxmDocument {
 /// costs nothing: the round-trip property this form guarantees is over text the PRINTER produced
 /// (design §3.4, P1), and rejecting a leading zero would buy a stricter grammar no writer needs.
 #[must_use]
+#[allow(clippy::too_many_lines, reason = "one branch per kind of line: label, `result`, declaration, instruction")]
 pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
     let mut diags: Vec<Diagnostic> = Vec::new();
     let mut code: Vec<Instr> = Vec::new();
     let mut labels: Vec<(String, usize)> = Vec::new();
     let mut header: Option<RxmHeader> = None;
+    // Each type declaration that parsed, in the order written, with its line: checked against `result` and each
+    // other once the whole header has been read, since a declaration may come before the `result` that needs it.
+    let mut decls: Vec<(String, crate::ty::TyDef, Span)> = Vec::new();
+    // The `result` line, where a refusal of the type it names points.
+    let mut result_span = Span { start: 0, end: 0 };
     let mut comments: Vec<AnchoredComment<RxmAnchor>> = Vec::new();
     // Own-line comments seen but not yet attached: they belong to the NEXT line that parses, which
     // has not been read. Drained at each anchor and, if any survive, at end of input.
@@ -464,6 +470,7 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
                     let ty_text = rest.trim();
                     if let Some(t) = crate::ty::parse_ty(ty_text) {
                         header = Some(RxmHeader { result: t });
+                        result_span = span;
                         attach(&mut comments, &mut pending, RxmAnchor::Result, comment);
                     } else {
                         diags.push(Diagnostic::error(span, crate::ty::result_refusal(ty_text)));
@@ -471,6 +478,21 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
                 }
                 continue;
             }
+        }
+
+        // A type declaration the `result` reaches: `enum Name<T> { ... }` or `struct Name<T> { ... }`, a header line
+        // like `result` itself, so it too must come before the first instruction or label.
+        if let Some((keyword, rest)) = text.split_once(char::is_whitespace)
+            && matches!(keyword, "enum" | "struct")
+        {
+            match decl_line(keyword, rest, code.is_empty() && labels.is_empty()) {
+                Ok((name, def)) => {
+                    decls.push((name, def, span));
+                    attach(&mut comments, &mut pending, RxmAnchor::Decl(decls.len() - 1), comment);
+                }
+                Err(message) => diags.push(Diagnostic::error(span, message)),
+            }
+            continue;
         }
 
         match parse_instr_at(text) {
@@ -496,6 +518,10 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
         comments.push(AnchoredComment { text, anchor: RxmAnchor::Eof, own_line: true });
     }
 
+    // The declarations are checked against `result` and each other once the whole header is in, even when there are
+    // none, since only then is a name `result` uses known to be undefined.
+    let header = finish_header(header, decls, result_span, &mut comments, &mut diags);
+
     nav.link();
 
     // Unlike `pending` above — where each branch decides for itself whether to drain it — whether
@@ -507,6 +533,52 @@ pub fn parse_rxm_nav(src: &str) -> (RxmDocument, NameIndex) {
         (RxmDocument { program: Some(Program { code, labels }), header, comments, diagnostics: diags }, nav)
     } else {
         (RxmDocument { program: None, header: None, comments: Vec::new(), diagnostics: diags }, nav)
+    }
+}
+
+/// A declaration line's name and definition, or why it is refused: a line after the first instruction or label is,
+/// whatever it says, as a `result` there is.
+fn decl_line(keyword: &str, rest: &str, in_header: bool) -> Result<(String, crate::ty::TyDef), String> {
+    if !in_header {
+        return Err(
+            "a type declaration must precede the first instruction or label (header directives come first)".into()
+        );
+    }
+    crate::ty::parse_def(keyword, rest.trim())
+}
+
+/// A header's `result` with its declarations, each written with its line, checked as `ty::with_decls` checks them,
+/// or `None` with the refusal pushed onto `diags`. The printer writes declarations in name order, so a comment on the
+/// `k`th one written moves to that declaration's place in name order.
+fn finish_header(
+    header: Option<RxmHeader>,
+    decls: Vec<(String, crate::ty::TyDef, Span)>,
+    result_span: Span,
+    comments: &mut [AnchoredComment<RxmAnchor>],
+    diags: &mut Vec<Diagnostic>,
+) -> Option<RxmHeader> {
+    let Some(h) = header else {
+        if let Some(&(_, _, first)) = decls.first() {
+            diags.push(Diagnostic::error(first, "a type declaration needs a `result` directive"));
+        }
+        return None;
+    };
+    let order = crate::ty::decl_order(decls.iter().map(|(name, _, _)| name.as_str()));
+    for c in comments.iter_mut() {
+        if let RxmAnchor::Decl(k) = &mut c.anchor
+            && let Some(&sorted) = order.get(*k)
+        {
+            *k = sorted;
+        }
+    }
+    let spans: Vec<Span> = decls.iter().map(|(_, _, span)| *span).collect();
+    let decls = decls.into_iter().map(|(name, def, _)| (name, def)).collect();
+    match crate::ty::with_decls(h.result, decls) {
+        Ok(result) => Some(RxmHeader { result }),
+        Err((msg, at)) => {
+            diags.push(Diagnostic::error(at.and_then(|i| spans.get(i).copied()).unwrap_or(result_span), msg));
+            None
+        }
     }
 }
 
@@ -1033,14 +1105,95 @@ mod tests {
 
     #[test]
     fn a_result_that_names_no_type_is_rejected_where_it_is_written() {
-        let RxmDocument { program: prog, header, diagnostics: ds, .. } = parse_rxm_full("result Fun\n\n    halt\n");
+        let RxmDocument { program: prog, header, diagnostics: ds, .. } = parse_rxm_full("result Fun<>\n\n    halt\n");
         assert!(prog.is_none());
         assert_eq!(header, None);
         assert_eq!(ds.len(), 1, "{ds:?}");
         let said = &ds[0].message;
         assert!(
-            said.contains("(T, ...) -> T") && said.contains("64 deep"),
+            said.contains("(T, ...) -> T") && said.contains("Name<T, ...>") && said.contains("64 deep"),
             "the message says what is admissible: {said}"
+        );
+        // A name no declaration defines reads as a type, and is refused at the `result` line once the header is in.
+        let src = "result Fun\n\n    halt\n";
+        let RxmDocument { program: prog, header, diagnostics: ds, .. } = parse_rxm_full(src);
+        assert!(prog.is_none());
+        assert_eq!(header, None);
+        assert_eq!(ds.len(), 1, "{ds:?}");
+        assert_eq!(ds[0].message, "unknown type `Fun` in `result`");
+        assert_eq!(&src[ds[0].span.start..ds[0].span.end], "result Fun");
+    }
+
+    #[test]
+    fn declarations_after_the_result_read_in_any_order_and_print_in_name_order() {
+        let written = "result (Option<Tree<Nat>>, P<Bool>)\n\
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }  ; the tree\n\
+; the record\n\
+struct P<T> { x: Nat, y: (T) -> Option<T> }\n\
+enum Option<T> { None, Some(T) }\n\n    halt\n";
+        let doc = parse_rxm_full(written);
+        assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+        let want = crate::ty::declared(
+            "(Option<Tree<Nat>>, P<Bool>)",
+            &[
+                "enum Option<T> { None, Some(T) }",
+                "struct P<T> { x: Nat, y: (T) -> Option<T> }",
+                "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }",
+            ],
+        );
+        assert_eq!(doc.header, Some(RxmHeader { result: want }));
+        let printed = crate::tm::print_rxm_doc(&doc).expect("prints");
+        assert_eq!(
+            printed,
+            "result (Option<Tree<Nat>>, P<Bool>)\n\
+enum Option<T> { None, Some(T) }\n\
+; the record\n\
+struct P<T> { x: Nat, y: (T) -> Option<T> }\n\
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }  ; the tree\n\n    halt\n",
+            "each comment stays with its declaration"
+        );
+        let again = parse_rxm_full(&printed);
+        assert_eq!((again.header, again.diagnostics), (doc.header, vec![]));
+    }
+
+    #[test]
+    fn a_declaration_a_header_cannot_carry_is_refused_on_its_line() {
+        for (src, said, line) in [
+            (
+                "result Tree\nenum Tree { A }\nenum Tree { B }\n\n    halt\n",
+                "the type `Tree` is declared twice",
+                "enum Tree { B }",
+            ),
+            ("result Tree\nenum Tree { A(Foo) }\n\n    halt\n", "unknown type `Foo`", "enum Tree { A(Foo) }"),
+            (
+                "result Tree\nenum Tree<T> { A(T) }\n\n    halt\n",
+                "`Tree` takes 1 type argument, found 0 in `result`",
+                "result Tree",
+            ),
+            (
+                "result Nat\nenum Foo { F }\n\n    halt\n",
+                "the type `Foo` is declared but `result` does not reach it",
+                "enum Foo { F }",
+            ),
+            (
+                "result Nat\nenum List { F }\n\n    halt\n",
+                "`List` is a built-in type and cannot be declared",
+                "enum List { F }",
+            ),
+            ("enum Foo { F }\n\n    halt\n", "a type declaration needs a `result` directive", "enum Foo { F }"),
+        ] {
+            let doc = parse_rxm_full(src);
+            assert_eq!(doc.header, None, "{src}");
+            assert_eq!(doc.diagnostics.len(), 1, "{src}: {:?}", doc.diagnostics);
+            assert_eq!(doc.diagnostics[0].message, said, "{src}");
+            let at = doc.diagnostics[0].span;
+            assert_eq!(&src[at.start..at.end], line, "{src}");
+        }
+        let doc = parse_rxm_full("result Nat\n    halt\nenum Foo { F }\n");
+        assert!(
+            doc.diagnostics.iter().any(|d| d.message.contains("must precede the first instruction")),
+            "{:?}",
+            doc.diagnostics
         );
     }
 

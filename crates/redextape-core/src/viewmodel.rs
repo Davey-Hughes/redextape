@@ -26,7 +26,7 @@ use crate::span::Span;
 use crate::tm::machine::{Machine, Move, StateId, Symbol};
 use crate::tm::rxm::{Program, print_instr, reg_str};
 use crate::trace::{LambdaCursor, RxmCursor, RxmStatus, TmCursor, WordTag};
-use crate::ty::{Ty, TyIds};
+use crate::ty::Ty;
 
 pub mod tree;
 
@@ -828,46 +828,19 @@ pub fn reached(root: u64, cells: &[(u64, u64)], tags: &[(WordTag, WordTag)]) -> 
 /// using the static `Ty` spine instead of per-word tags so untagged machine words work. An explicit
 /// worklist, since a list can be as long as the heap cap.
 ///
-/// A tuple is the cons list of its parts, so its cells are walked as a list's are, but cell `k` of it
-/// holds part `k`: each entry carries the position along with the type, and a head is followed only
-/// where ITS part is a list or a tuple. A cell is walked once per `(type, position)` it is reached at,
-/// since one cell may be a `List<Nat>` from one place and a `List<List<Nat>>` from another, and a type is
-/// named by its structure (`TyIds`), so a list held in two equal parts is walked once.
+/// A tuple's cell `k` holds part `k`, and a named value's cells hold the chosen variant's fields.
+/// Each cell is visited once per structural type, position and depth, so sharing at the same
+/// depth avoids rewalking a spine without letting a deeper path bypass its limit.
 #[must_use]
 pub fn reached_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> BTreeSet<usize> {
     walk_by_ty(root, ty, cells).0
 }
 
-/// `reached_by_ty`'s walk, and the count of `(cell, type, position)` states it walked, which is its cost.
+/// `reached_by_ty`'s walk and its count of `(cell, type, position, depth)` states.
+///
+/// The TM's `tm::decode::result_heap_runs` shares this walk and its depth and type budgets.
 fn walk_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
-    let mut out = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut ids = TyIds::default();
-    let mut todo = vec![(root, ty, 0usize)];
-    while let Some((word, cur_ty, pos)) = todo.pop() {
-        let head_ty = match cur_ty {
-            Ty::List(elem) => elem.as_ref(),
-            Ty::String => &Ty::Char,
-            Ty::Tuple(parts) => match parts.get(pos) {
-                Some(part) => part,
-                None => continue,
-            },
-            _ => continue,
-        };
-        let Some(i) = slot(word, cells.len()) else { continue };
-        if !seen.insert((i, ids.id(cur_ty), pos)) {
-            continue;
-        }
-        out.insert(i);
-        let (head, tail) = cells[i];
-        let next = if matches!(cur_ty, Ty::Tuple(_)) { pos + 1 } else { 0 };
-        todo.push((tail, cur_ty, next));
-        if matches!(head_ty, Ty::List(_) | Ty::String | Ty::Tuple(_)) {
-            todo.push((head, head_ty, 0));
-        }
-    }
-    let walked = seen.len();
-    (out, walked)
+    crate::tm::decode::reached_cells(root, ty, cells)
 }
 
 /// Whether a result of type `ty` may light the heap cells it reaches: a type that holds a function nowhere, bare or as
@@ -876,13 +849,10 @@ fn walk_by_ty(root: u64, ty: &Ty, cells: &[(u64, u64)]) -> (BTreeSet<usize>, usi
 /// what the readout does not show. So such a result's word is marked and no cell of it lit, a list of functions' spine
 /// included. The rxm, TM, clif and asm legs each ask it before they carry a result's cells.
 #[must_use]
+///
+/// A named type's definitions are read from `ty`'s own `WithDefs`, each once, as `ty::holds_function` says.
 pub fn cells_light(ty: &Ty) -> bool {
-    match ty {
-        Ty::Fun(..) => false,
-        Ty::List(elem) => cells_light(elem),
-        Ty::Tuple(parts) => parts.iter().all(cells_light),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => true,
-    }
+    !crate::ty::holds_function(ty)
 }
 
 /// The cells a heap panel shows: the newest `newest` of `cells`, plus each cell a list word in `named`
@@ -1359,5 +1329,27 @@ mod tests {
         for ty in lit.into_iter().chain([pair(Ty::Nat, list(Ty::Nat)), list(pair(Ty::Bool, Ty::Unit))]) {
             assert!(cells_light(&ty), "{ty:?}");
         }
+        let op = crate::ty::declared("Op", &["enum Op { Inc((Nat) -> Nat), Stop }"]);
+        assert!(!cells_light(&op), "a variant's field holds a function");
+        // A function in a later variant's first field, beside a recursive field, is found too.
+        let more = crate::ty::declared("F", &["enum F { Done, More((Nat) -> Nat, F) }"]);
+        assert!(!cells_light(&more), "the second variant's field holds a function");
+        assert!(crate::ty::holds_function(&more));
+        let tree = crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"]);
+        assert!(cells_light(&tree), "a recursive type that holds none");
+    }
+
+    /// `Node(Leaf, 3, Leaf)` as compiled code lays it out: `Leaf` the list `[0]` at 1, the node `[1, leaf, 3, leaf]` at
+    /// 5. A named value's walk reaches its own list's cells and each field's, and a shared field once.
+    #[test]
+    fn reached_by_ty_lights_every_cell_of_a_named_value() {
+        let tree = crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"]);
+        let node = [(0, 0), (1, 0), (3, 2), (1, 3), (1, 4)];
+        assert_eq!(reached_by_ty(5, &tree, &node), (0..5).collect());
+        assert_eq!(reached_by_ty(1, &tree, &node), [0].into_iter().collect(), "a leaf is its one cell");
+        // Read at a type it does not fit, the walk stops where the value stops reading: a tag past the variants.
+        let mut bad = node;
+        bad[4].0 = 7;
+        assert!(!reached_by_ty(5, &tree, &bad).contains(&0), "{:?}", reached_by_ty(5, &tree, &bad));
     }
 }

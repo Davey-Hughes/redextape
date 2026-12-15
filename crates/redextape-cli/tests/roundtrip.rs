@@ -443,3 +443,64 @@ fn a_function_header_over_a_list_of_values_reads_as_a_function() {
         assert_eq!((code, stdout.as_str()), (Some(0), "<fn>\n"), "`{src}` as .{lang}: {stderr}");
     }
 }
+
+/// An enum prints by its declaration from every backend and every file form: `--backend reference`, `lambda`
+/// and `tm` run separately, then the `.rxm` file and both `.tm` files `emit` writes, run with no `--backend`,
+/// each reading the declarations the file's header carries. A function field prints as `<fn>` everywhere,
+/// λ's included, since the value around it is not a function. Compared whole, as the function-valued table is.
+#[test]
+fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
+    let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    let programs = [
+        (
+            "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+            "Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)\n",
+        ),
+        ("enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } [Op::Inc(|x| x + 1), Op::Const(2)]", "[Inc(<fn>), Const(2)]\n"),
+    ];
+    let forms: [(&str, &[&str]); 3] =
+        [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];
+    for (i, (program, printed)) in programs.into_iter().enumerate() {
+        let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-enum-{i}")).unwrap();
+        let src = dir.join("p.rxt");
+        std::fs::write(&src, program).unwrap();
+        for backend in ["reference", "lambda", "tm"] {
+            let (code, out, err) = redextape(&["run", src.to_str().unwrap(), "--backend", backend]);
+            got.push((program, backend.to_owned(), vec![code], out));
+            want.push((program, backend.to_owned(), vec![Some(0)], printed.to_owned()));
+            stderr += &err;
+        }
+        for (j, (ext, args)) in forms.iter().enumerate() {
+            let art = dir.join(format!("p{j}.{ext}"));
+            let emitted =
+                redextape(&[&["emit", src.to_str().unwrap()][..], args, &["-o", art.to_str().unwrap()]].concat());
+            let header = std::fs::read_to_string(&art).unwrap_or_default();
+            assert!(header.lines().any(|l| l.starts_with("enum ")), "{program}: the {ext} file declares its enum");
+            let ran = redextape(&["run", art.to_str().unwrap()]);
+            got.push((program, args.join(" "), vec![emitted.0, ran.0], ran.1));
+            want.push((program, args.join(" "), vec![Some(0), Some(0)], printed.to_owned()));
+            stderr += &(emitted.2 + &ran.2);
+        }
+    }
+    assert_eq!(got, want, "stderr:\n{stderr}");
+}
+
+#[test]
+fn an_emitted_rxm_with_deep_mixed_containers_exits_cleanly() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-mixed-enum").unwrap();
+    let src = dir.join("p.rxt");
+    let rxm = dir.join("p.rxm");
+    let field = format!("{}N{}", "List<".repeat(30), ">".repeat(30));
+    let nested = format!("{}n{}", "[".repeat(30), "]".repeat(30));
+    std::fs::write(
+        &src,
+        format!("enum N {{ Z, S({field}) }} let mut n = N::Z; for _i in 0..511 {{ n = N::S({nested}); }} n"),
+    )
+    .unwrap();
+    let (code, _, err) = redextape(&["emit", src.to_str().unwrap(), "--lang", "rxm", "-o", rxm.to_str().unwrap()]);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, out, err) = redextape(&["run", rxm.to_str().unwrap()]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("ran out of decode budget"), "{err}");
+}

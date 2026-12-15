@@ -49,6 +49,7 @@ module.exports = grammar({
       $.assignment,
       $.expression_statement,
       $.assert_statement,
+      $.enum_declaration,
     ),
 
     // A tuple pattern takes no `mut`: `parse_let_tuple` refuses `let mut (a, b)`.
@@ -115,6 +116,23 @@ module.exports = grammar({
       ')',
       optional(seq('->', field('return_type', $._type))),
       field('body', $.block),
+    ),
+
+    // `enum Name<T> { A, B(T, Nat) }`, as `parse_enum` reads it: a body may be empty and takes a trailing comma,
+    // and a variant with fields lists at least one. An empty `()` is `parse_enum`'s error, not this grammar's.
+    // Whether a declaration stands at the top level is the type checker's question.
+    enum_declaration: $ => seq(
+      'enum',
+      field('name', $._type_identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      '{',
+      optional(seq($.variant, repeat(seq(',', $.variant)), optional(','))),
+      '}',
+    ),
+
+    variant: $ => seq(
+      field('name', $.identifier),
+      optional(seq('(', $._type, repeat(seq(',', $._type)), optional(','), ')')),
     ),
 
     while_statement: $ => seq(
@@ -193,6 +211,7 @@ module.exports = grammar({
       $.tuple,
       $.field_expression,
       $.block,
+      $.scoped_identifier,
       $.identifier,
       $.number,
       $.boolean,
@@ -358,6 +377,10 @@ module.exports = grammar({
       '.',
       field('field', $.number),
     )),
+
+    // `Type::Variant`, as `parse_path` reads it: exactly two segments, no type arguments. Called, it is a
+    // `call_expression` whose function is this node.
+    scoped_identifier: $ => seq(field('type', $.identifier), '::', field('name', $.identifier)),
 
     // Types, as `parse_type` reads them. A type parameter list takes at least one name, a trailing
     // comma allowed; `_` there is `parse_type_params`' error, not this grammar's, as a known escape is

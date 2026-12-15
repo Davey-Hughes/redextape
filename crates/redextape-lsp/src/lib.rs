@@ -2059,4 +2059,66 @@ state q1: accept
         let value = success_value(&out);
         assert!(value["contents"]["value"].as_str().unwrap_or_default().contains(head), "{value}");
     }
+
+    /// Navigation over an `enum` on one line, so each character column is its byte offset: a path's
+    /// variant jumps to the variant, the type's references include a field and an annotation, and a
+    /// constructor hovers with its signature.
+    #[test]
+    fn an_enum_navigates_from_its_paths_and_hovers_with_signatures() {
+        let src = "enum Tree { Leaf, Node(Tree, Nat, Tree) } let t: Tree = Tree::Node(Tree::Leaf, 1, Tree::Leaf); t";
+        let col = |needle: &str, nth: usize| src.match_indices(needle).nth(nth).expect("present").0;
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///e.rxt", "redextape", src);
+        let at = |server: &mut Server, method: &str, character: usize, extra: serde_json::Value| {
+            let mut params =
+                json!({"textDocument": {"uri": "file:///e.rxt"}, "position": {"line": 0, "character": character}});
+            if let (Some(p), Some(e)) = (params.as_object_mut(), extra.as_object()) {
+                p.extend(e.clone());
+            }
+            success_value(&server.handle(request(4, method, &params)))
+        };
+
+        let def = at(&mut server, "textDocument/definition", col("Node", 1) + 1, json!({}));
+        assert_eq!(def["range"]["start"], json!({"line": 0, "character": col("Node", 0)}));
+
+        let refs = at(
+            &mut server,
+            "textDocument/references",
+            col("Tree", 0) + 1,
+            json!({"context": {"includeDeclaration": false}}),
+        );
+        let starts: Vec<u64> = refs
+            .as_array()
+            .expect("an array")
+            .iter()
+            .filter_map(|l| l["range"]["start"]["character"].as_u64())
+            .collect();
+        let field = u64::try_from(col("Tree", 1)).expect("small");
+        let annotation = u64::try_from(col("Tree", 3)).expect("small");
+        assert!(starts.contains(&field) && starts.contains(&annotation), "{starts:?}");
+        assert_eq!(starts.len(), 6, "two fields, the annotation and three paths: {starts:?}");
+
+        let hover = at(&mut server, "textDocument/hover", col("Node", 1), json!({}));
+        let text = hover["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains("Tree::Node : (Tree, Nat, Tree) -> Tree"), "{hover}");
+        assert!(text.contains("A variant of `Tree`."), "{hover}");
+    }
+
+    #[test]
+    fn a_type_parameter_shadows_annotations_but_not_paths() {
+        let src = "enum E { Z } fn f<E>(x: E) { E::Z } f(1)";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///e.rxt", "redextape", src);
+        for (from, to) in [("E::", "E {"), ("Z } f(1)", "Z } fn"), ("E) {", "E>(")] {
+            let character = src.find(from).expect("reference");
+            let def = success_value(&server.handle(request(
+                4,
+                "textDocument/definition",
+                &json!({"textDocument": {"uri": "file:///e.rxt"}, "position": {"line": 0, "character": character}}),
+            )));
+            assert_eq!(def["range"]["start"], json!({"line": 0, "character": src.find(to).expect("definition")}));
+        }
+    }
 }

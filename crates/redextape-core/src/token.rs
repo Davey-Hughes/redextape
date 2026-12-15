@@ -75,6 +75,9 @@ pub enum TokenKind {
     // Faults: `panic("m")` and `assert(c, "m");`.
     Panic,
     Assert,
+    // Sum types: `enum Name<T> { V, W(T) }`, and the path `Name::V` that names one of its variants.
+    Enum,
+    ColonColon, // ::
     // End of input.
     Eof,
 }

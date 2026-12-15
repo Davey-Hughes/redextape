@@ -220,6 +220,11 @@ fault (`1`), the same attribution `.tm` gives a lying header. A result that is c
 header but whose decode exhausts `MAX_DECODE_NODES` before finishing is `BudgetExhausted` — the
 header may be entirely truthful — this tool's limit (`2`).
 
+Both compiled-file readers also stop with exit `2` if a result has more than 512 containers on
+a path through its elements and fields, or if instantiating its named types hits the type-work
+limit. An enum, tuple or list each adds one level; the length of a flat list adds none. Only the
+chosen enum variant's fields are instantiated, so an unused variant cannot consume that budget.
+
 **A header that names a function is checked against how a compiled program lays a closure out.**
 Where the type puts a function, the word must address a heap cell whose tail is `nil` or a chain of
 cells inside the heap that reaches `nil` without a cycle: the cell holds the closure's tag, the chain

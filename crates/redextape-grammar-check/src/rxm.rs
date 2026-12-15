@@ -36,8 +36,8 @@ unsafe extern "C" {
 /// and `@comment` is unreachable from any printer at all, so a corpus of bare listings would leave them
 /// at zero coverage with every other test still green.
 ///
-/// The last three entries are the residue: two comment positions no printer produces, and the two
-/// label names `_label_name`'s aliases exist for.
+/// The residue entries are two comment positions no printer produces, and label names spelled like the
+/// reserved words `_label_name`'s aliases exist for.
 pub const CORPUS: &[(&str, &str)] = &[
     ("an empty file", ""),
     ("one nullary instruction", "    halt\n"),
@@ -56,6 +56,10 @@ pub const CORPUS: &[(&str, &str)] = &[
     ("a nested result type", "result List<List<Nat>>\n\n    nil\trr\n    halt\n"),
     ("a function result type with every part", "result (List<Nat>, Bool) -> () -> Unit\n\n    halt\n"),
     ("tuple result types", "result (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit))\n\n    halt\n"),
+    (
+        "type declarations, generic, recursive and a record, written out of the printer's name order",
+        "result (Tree<Nat>, P<Bool>)\nstruct P<T> { x: Nat, y: (T) -> Option<T> }\nenum Option<T> { None, Some(T) }\nenum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n\n    halt\n",
+    ),
     // ---- the residue: nothing in this project's PRINTER pipeline emits any of these ----
     ("a whole-line comment, as `emit --lang rxm` writes one", "; rxm listing\n    halt\n"),
     (
@@ -63,6 +67,7 @@ pub const CORPUS: &[(&str, &str)] = &[
         "    halt\t; done\nfoo:  ; here\n",
     ),
     ("labels spelled like reserved words", "halt:\nresult:\n    halt\n"),
+    ("labels spelled like the declaration keywords", "enum:\nstruct:\n    halt\n"),
     (
         "a string and a list of characters as result types",
         "result (String) -> List<Char>\n\n    li\trr, #0\n    halt\n",

@@ -100,8 +100,23 @@ fn aot_binary_matches_reference() {
     }
     // A tuple prints by its type, read from the config's type bytes: the untyped print the loop above
     // compares with would show `[1, [2]]`, so these rows name the print they expect.
-    let typed_cases =
-        [("tuple", "(1, [2])", "(1, [2])"), ("tuple_nested", "[((1, true), |x| x)]", "[((1, true), <fn>)]")];
+    // An enum prints by its declaration, which the config's type bytes carry with the result type: the
+    // untyped print would show the tag and the fields as nested lists.
+    let typed_cases = [
+        ("tuple", "(1, [2])", "(1, [2])"),
+        ("tuple_nested", "[((1, true), |x| x)]", "[((1, true), <fn>)]"),
+        (
+            "enum_tree",
+            "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+            "Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)",
+        ),
+        (
+            "enum_generic",
+            "enum Option<T> { None, Some(T) } [Option::None, Option::Some(\"hi\")]",
+            "[None, Some(\"hi\")]",
+        ),
+        ("enum_function", "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)", "Inc(<fn>)"),
+    ];
     for (name, src, expected) in typed_cases {
         let (stdout, code) = run_binary(src, name);
         assert_eq!(stdout, expected, "stdout mismatch for {name} ({src})");
@@ -124,6 +139,7 @@ fn aot_binary_matches_reference() {
             "pick",
             "fault: one\n",
         ),
+        (r#"enum Option<T> { None, Some(T) } Option::Some(panic("no"))"#, "enum_field_fault", "fault: no\n"),
     ] {
         let output = run_binary_output(src, name);
         assert_eq!(output.status.code(), Some(2), "{src} should fault with exit 2");

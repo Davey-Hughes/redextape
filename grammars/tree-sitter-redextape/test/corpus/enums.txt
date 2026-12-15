@@ -1,0 +1,110 @@
+================================================================================
+an enum declares its variants, and a path names one, called or bare
+================================================================================
+
+enum Option<T> { None, Some(T) }
+[Option::None, Option::Some(1)]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_identifier))
+    (variant
+      (identifier))
+    (variant
+      (identifier)
+      (type_identifier)))
+  (list
+    (scoped_identifier
+      (identifier)
+      (identifier))
+    (call_expression
+      (scoped_identifier
+        (identifier)
+        (identifier))
+      (arguments
+        (number)))))
+
+================================================================================
+an enum's body may be empty or end in a comma, and its fields are types
+================================================================================
+
+enum Void {}
+enum Op<A, B,> {
+    Inc(fn(Nat) -> Nat,),
+    Pair((A, B), List<Option<A>>),
+}
+Op::Inc(|x| x + 1)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (type_identifier))
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_identifier)
+      (type_identifier))
+    (variant
+      (identifier)
+      (function_type
+        (type_identifier)
+        (type_identifier)))
+    (variant
+      (identifier)
+      (tuple_type
+        (type_identifier)
+        (type_identifier))
+      (generic_type
+        (type_identifier)
+        (generic_type
+          (type_identifier)
+          (type_identifier)))))
+  (call_expression
+    (scoped_identifier
+      (identifier)
+      (identifier))
+    (arguments
+      (closure
+        (parameters
+          (identifier))
+        (binary_expression
+          (identifier)
+          (number))))))
+
+================================================================================
+a path may stand above its declaration and be passed as a function
+================================================================================
+
+let x = [1, 2].map(Option::Some);
+enum Option<T> { None, Some(T) }
+x
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (method_call
+      (list
+        (number)
+        (number))
+      (identifier)
+      (arguments
+        (scoped_identifier
+          (identifier)
+          (identifier)))))
+  (enum_declaration
+    (type_identifier)
+    (type_parameters
+      (type_identifier))
+    (variant
+      (identifier))
+    (variant
+      (identifier)
+      (type_identifier)))
+  (identifier))

@@ -206,6 +206,9 @@ grammar's rules do not make:
 - a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
   `Nat`.
 - a directive given twice, such as a second `width`: `` duplicate `width` directive ``.
+- a type declaration the header cannot carry: a name declared twice, a name no declaration defines, a
+  name given the wrong count of arguments, a declaration `result` does not reach, and a built-in name
+  declared. Each is a whole-header property, like the incomplete header above.
 - a `goto` that names no state: `` unknown goto target `nowhere` ``.
 
 **Accept-less: this grammar ERRORs on text `parse_tm_full` accepts with no diagnostic.** In each,
@@ -231,9 +234,10 @@ One shape is deliberately **not** accepted, for the same reason in reverse: `<st
 (`write_state_name`'s fallback for an out-of-range `next`, which `Machine::validate()` rejects).
 Widening the grammar to admit it would be shaping a rule around text no authority produces.
 
-A `result` type both refuse is recovered as an editor wants: `result Banana` is an `ERROR` node here
-and a diagnostic there, and a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
-`test/corpus/header.txt` pins.
+A `result` type the authority refuses reads as a declared type here: `result Banana` is a `named_type`
+here and `` unknown type `Banana` in `result` `` there, since any name may be a declared type's. A
+half-typed `result (Nat) ->` takes the next line's first word as that type's name, with an `ERROR` after
+it, which `test/corpus/header.txt` pins.
 
 ## Regenerating
 
@@ -560,20 +564,21 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **206 lines**, against the mini-language's **429**, rxm's **200** and λ's **77** — what
-a fifteen-keyword, line-oriented form with three stage names and a type rule costs, plus the comments
-recording what `fold`'s own token admits. `queries/highlights.scm`
-holds **16 patterns** over **11 capture names**, and `tm::CAPTURE_CLASSES` has **11 rows**, checked
+`grammar.js` is **232 lines**, against the mini-language's **452**, rxm's **228** and λ's **77** — what
+a fifteen-keyword, line-oriented form with three stage names, a type rule and type declarations costs, plus
+the comments recording what `fold`'s own token admits. `queries/highlights.scm`
+holds **22 patterns** over **13 capture names**, and `tm::CAPTURE_CLASSES` has **13 rows**, checked
 total in both directions (`the_capture_map_is_total_over_the_queries`,
 `every_map_row_is_used_by_a_query`) and each one exercised at least once over the corpus
-(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **94,678 bytes** at ABI 15.
-`test/corpus/` holds **27** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
+(`every_tm_query_pattern_fires_over_the_corpus`). `src/parser.c` is **136,496 bytes** at ABI 15.
+`test/corpus/` holds **28** `tree-sitter test` cases, the last three pinning divergences 4 and 5 — the
 stage lists and the mid-line `\r` this grammar admits where `parse_tm_full` refuses them — so a change
 in what it accepts there fails a test rather than only staling a sentence. The `\r` case carries a
 literal CR, which `scripts/check-text-bytes.sh` allows: CR, TAB and LF are the C0 bytes on its list.
 
-**Eleven capture names for nine classes**, and both duplicate pairs are deliberate. `@variable`
-(`encoding`'s operand) and `@type` (each type name in `result`'s operand) both project to `Ident` — `write_header`'s own
+**13 capture names for nine classes**, and every shared class is deliberate. `@variable`
+(`encoding`'s operand), `@type` (each type name in `result`'s operand or a declaration), `@constructor` (a
+declared variant) and `@property` (a declared field) all project to `Ident` — `write_header`'s own
 comment says why the class is `Ident` for each, and splitting the *capture* is what gets
 `result List<Nat>` coloured as a type in an editor. `@punctuation.bracket` and
 `@punctuation.delimiter` both project to `Punct`, as in the mini-language and λ grammars. The rxm

@@ -3,7 +3,7 @@
 
 use crate::core::Core;
 use crate::escape::write_code;
-use crate::ty::Ty;
+use crate::ty::{NamedLayout, Ty, UnfoldError, Unfolder};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -265,43 +265,70 @@ impl Value {
 /// changeable and bound different quantities.
 pub const MAX_PRINT_NODES: usize = 20_000_000;
 
-/// Canonical textual form of a decoded value, as the AOT runtime prints it and its oracle compares it.
-/// Lists render `[a, b, c]`; `Nat`/`Bool` plainly; `Unit` as `()`; any function as `<fn>`, so every
-/// backend prints a function-typed result alike; a box, which never reaches here as a result, `<non-value>`.
+/// The most values of declared types one path from a value's root may pass through, counting the outermost: a chain
+/// of 511 `S` around a `Z` is read and printed, and one of 512 is refused.
 ///
-/// Values are untyped, so `ty` is what prints a `Char` as `'a'`, a `String` as `"hi"` and a tuple (its parts'
-/// cons list) as `(a, b)`; a shape it does not fit prints untyped, and a `Ty::Var` asks for the untyped print.
-///
-/// `None` once the value's LOGICAL size exceeds `budget`, which the caller reports as the tool's limit,
-/// never the file's fault. Use a real budget on a value from a FILE. `usize::MAX` never refuses on a 64-bit
-/// target; on wasm32 it is only ~4.29e9, below logical sizes a small value can reach, so there it can.
+/// A container costs one level whether it is a named value, list or tuple. Walking along a spine
+/// is iterative and adds no depth; descending into its elements or fields does.
+pub const MAX_VALUE_DEPTH: usize = 512;
+
+/// Whether a peeled result type proves the container depth bound without looking at the value.
+/// A named value needs its declaration and tag, so that path cannot be decided by this walk.
+pub(crate) fn type_bounds_value_depth(root: &Ty) -> bool {
+    let mut todo = vec![(root, 0)];
+    while let Some((ty, depth)) = todo.pop() {
+        let children: &[Ty] = match ty {
+            Ty::Named(..) => return false,
+            Ty::List(elem) => std::slice::from_ref(elem.as_ref()),
+            Ty::Tuple(parts) => parts,
+            Ty::String => &[],
+            _ => continue,
+        };
+        if depth >= MAX_VALUE_DEPTH {
+            return false;
+        }
+        todo.extend(children.iter().map(|child| (child, depth + 1)));
+    }
+    true
+}
+
+/// Canonical text shared by all backends. `ty` distinguishes values with the same representation,
+/// such as a string and a list, or a variant and the pair that stores it. A shape that does not
+/// fit `ty` prints untyped. Function values are always opaque (`<fn>`).
+/// Returns `None` if the size, container depth or named-type instantiation exceeds its budget.
 #[must_use]
 pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> {
     let mut out = String::new();
     let mut left = budget;
-    fmt_into(v, Some(ty), &mut out, &mut left).then_some(out)
+    let (root, defs) = crate::ty::peel(ty);
+    let mut unfold = Unfolder::new(defs);
+    fmt_into(v, Some(root), &mut out, &mut left, &mut unfold, 0).then_some(out)
 }
 
-/// The value-printing walk behind `format_value_capped`. Returns `false` once `budget` would go negative,
-/// leaving `out` truncated — callers discard it in that case.
-///
-/// **Charges two units per list cell, not one, and that is what makes `2L + 1` the cost of a flat
-/// `List<Nat>` of length `L` (`L` `Nat`s + `L` `Cons`es + one `Nil`).** The `checked_sub` at the
-/// top of this function charges for entering a node at all — a `Nat`, `Nil`, or a `Cons`'s head —
-/// and that alone would charge only the OUTERMOST `Cons` once, because the `Cons` arm below walks
-/// the rest of the spine ITERATIVELY (`cur = t.as_ref()`), never re-entering `fmt_into` for the
-/// cells it steps past. That iteration is deliberate, not incidental: a runtime list's spine length
-/// is bounded only by the step budget (millions of cells), so recursing once per cell would
-/// overflow the stack long before any budget check fired. So the `while` loop spends a SECOND
-/// charge itself, once per spine step, to account for the cell the entry charge does not reach. A
-/// flat list of `L` elements is then: 1 (the entry charge for the outer value) + `L` (one
-/// spine-step charge per cell) + `L` (one entry charge per head, via the recursive
-/// `fmt_into(h, ..)` call) = `2L + 1`. Drop the spine-step charge and a long flat list is bounded
-/// only by the budget spent on its elements — the spine itself would be free to grow forever, which
-/// is exactly the shape a `.tm` file can hand this printer. A tuple is charged as a list of its length.
-fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) -> bool {
+/// A list spine is walked iteratively to keep long spines off the stack. Charge each spine step
+/// because it bypasses the entry charge: `L` steps plus `L` element entries and one outer entry.
+/// Tuples and named values charge for their cells the same way, including a variant's tag.
+/// `depth` counts the containers around `v`. Callers discard `out` on a budget refusal.
+fn fmt_into(
+    v: &Value,
+    ty: Option<&Ty>,
+    out: &mut String,
+    budget: &mut usize,
+    unfold: &mut Unfolder<'_>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_VALUE_DEPTH
+        && (matches!(v, Value::Cons(..)) || matches!(ty, Some(Ty::List(_) | Ty::String | Ty::Tuple(_) | Ty::Named(..))))
+    {
+        return false;
+    }
     let Some(next) = budget.checked_sub(1) else { return false };
     *budget = next;
+    if let Some(named @ Ty::Named(name, _)) = ty
+        && let Some(fits) = fmt_named(v, named, name, out, budget, unfold, depth)
+    {
+        return fits;
+    }
     match (v, ty) {
         (Value::Nat(n), Some(Ty::Char)) => {
             out.push('\'');
@@ -352,7 +379,7 @@ fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) ->
                     Heads::Each(elem) => Some(elem),
                     Heads::Untyped => None,
                 };
-                if !fmt_into(h, head_ty, out, budget) {
+                if !fmt_into(h, head_ty, out, budget, unfold, depth + 1) {
                     return false;
                 }
                 i += 1;
@@ -364,6 +391,72 @@ fn fmt_into(v: &Value, ty: Option<&Ty>, out: &mut String, budget: &mut usize) ->
         Value::Box(_) => out.push_str("<non-value>"),
     }
     true
+}
+
+/// A value of the named type `ty` as its variant or record, `Some(false)` when `budget` runs out or a field nests too
+/// deep. `None` when the value does not fit the definition (no definition, a tag with no variant, a field count
+/// other than the variant's), so the caller prints it untyped, nothing written and nothing more charged.
+fn fmt_named(
+    v: &Value,
+    ty: &Ty,
+    name: &str,
+    out: &mut String,
+    budget: &mut usize,
+    unfold: &mut Unfolder<'_>,
+    depth: usize,
+) -> Option<bool> {
+    let unfolded = match unfold.unfold(ty, || {
+        let Value::Cons(tag, _) = v else { return None };
+        let Value::Nat(tag) = tag.as_ref() else { return None };
+        usize::try_from(*tag).ok()
+    }) {
+        Ok(layout) => layout,
+        Err(UnfoldError::Mismatch) => return None,
+        Err(UnfoldError::Limit) => return Some(false),
+    };
+    let (label, record) = match unfolded.layout {
+        NamedLayout::Variant(variant) => (variant, None),
+        NamedLayout::Record(fields) => (name, Some(fields)),
+    };
+    let Ty::Tuple(parts) = &unfolded.cells else { return None };
+    if spine_len(v, parts.len() + 1) != Some(parts.len()) {
+        return None;
+    }
+    let skip = usize::from(record.is_none()); // a sum's tag cell, charged and not printed
+    out.push_str(label);
+    let mut cur = v;
+    let mut i = 0;
+    while let Value::Cons(h, t) = cur {
+        let Some(next) = budget.checked_sub(1) else { return Some(false) };
+        *budget = next;
+        if i < skip {
+            // The tag's entry charge, as a field's is charged by its own `fmt_into`.
+            let Some(next) = budget.checked_sub(1) else { return Some(false) };
+            *budget = next;
+        } else {
+            let field = i - skip;
+            match (record, field) {
+                (Some(_), 0) => out.push_str(" { "),
+                (None, 0) => out.push('('),
+                _ => out.push_str(", "),
+            }
+            if let Some(names) = record {
+                out.push_str(&names[field].0);
+                out.push_str(": ");
+            }
+            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1) {
+                return Some(false);
+            }
+        }
+        i += 1;
+        cur = t.as_ref();
+    }
+    match record {
+        Some(_) if !parts.is_empty() => out.push_str(" }"),
+        None if parts.len() > skip => out.push(')'),
+        _ => {}
+    }
+    Some(true)
 }
 
 /// The quoted form of a `String`, a list whose every head is a code point. `Some(false)` when `budget`
@@ -801,5 +894,91 @@ mod tests {
         };
         let v = crate::tm::decode_rxm_ty_opaque(&outcome, &ty).expect("decodes");
         assert_eq!(typed(&v, &ty), r"'\u{d800}'");
+    }
+
+    /// A list value of `parts`, the shape every named value is.
+    fn list_of(parts: Vec<Value>) -> Value {
+        parts.into_iter().rev().fold(Value::Nil, |tail, head| Value::Cons(Rc::new(head), Rc::new(tail)))
+    }
+
+    /// A sum's value: its tag, then its fields, `$cons(tag, fields)`.
+    fn variant(tag: u64, fields: Vec<Value>) -> Value {
+        list_of(std::iter::once(Value::Nat(tag)).chain(fields).collect())
+    }
+
+    fn print(v: &Value, ty: &Ty) -> Option<String> {
+        format_value_capped(v, ty, 10_000)
+    }
+
+    #[test]
+    fn a_named_value_prints_as_its_variant_or_record() {
+        let tree = crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"]);
+        let leaf = || variant(0, vec![]);
+        let node = |l, n, r| variant(1, vec![l, Value::Nat(n), r]);
+        assert_eq!(print(&leaf(), &tree).as_deref(), Some("Leaf"));
+        let built = node(node(node(leaf(), 1, leaf()), 2, leaf()), 3, leaf());
+        assert_eq!(print(&built, &tree).as_deref(), Some("Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)"));
+
+        let option = |arg: &str| crate::ty::declared(&format!("Option<{arg}>"), &["enum Option<T> { None, Some(T) }"]);
+        assert_eq!(print(&variant(1, vec![Value::Nat(3)]), &option("Nat")).as_deref(), Some("Some(3)"));
+        assert_eq!(print(&variant(1, vec![Value::Bool(true)]), &option("Bool")).as_deref(), Some("Some(true)"));
+        assert_eq!(print(&variant(0, vec![]), &option("Nat")).as_deref(), Some("None"));
+        let list = crate::ty::declared("List<Option<Char>>", &["enum Option<T> { None, Some(T) }"]);
+        let v = list_of(vec![variant(1, vec![Value::Nat(u64::from('a'))]), variant(0, vec![])]);
+        assert_eq!(print(&v, &list).as_deref(), Some("[Some('a'), None]"));
+
+        let p = crate::ty::declared("P<Nat>", &["struct P<T> { x: Nat, y: T }"]);
+        assert_eq!(print(&list_of(vec![Value::Nat(1), Value::Nat(2)]), &p).as_deref(), Some("P { x: 1, y: 2 }"));
+        let f = crate::ty::declared("Op", &["enum Op { Inc((Nat) -> Nat) }"]);
+        assert_eq!(print(&variant(0, vec![Value::Function]), &f).as_deref(), Some("Inc(<fn>)"));
+
+        // Each field prints at its own type, a parameter at its argument: a String field is its quoted text, and
+        // the field after it is not read at the first one's type.
+        let hi = || list_of(vec![Value::Nat(u64::from('h')), Value::Nat(u64::from('i'))]);
+        assert_eq!(print(&variant(1, vec![hi()]), &option("String")).as_deref(), Some("Some(\"hi\")"));
+        let pair = crate::ty::declared("Pair", &["enum Pair { Pair(Nat, String) }"]);
+        assert_eq!(print(&variant(0, vec![Value::Nat(1), hi()]), &pair).as_deref(), Some("Pair(1, \"hi\")"));
+    }
+
+    /// A value its type does not fit, a tag past the last variant or a field too many or too few, prints untyped,
+    /// as any misfit does.
+    #[test]
+    fn a_named_value_its_type_does_not_fit_prints_untyped() {
+        let option = crate::ty::declared("Option<Nat>", &["enum Option<T> { None, Some(T) }"]);
+        assert_eq!(print(&variant(2, vec![]), &option).as_deref(), Some("[2]"));
+        assert_eq!(print(&variant(1, vec![]), &option).as_deref(), Some("[1]"));
+        assert_eq!(print(&variant(0, vec![Value::Nat(4)]), &option).as_deref(), Some("[0, 4]"));
+        assert_eq!(print(&Value::Nat(7), &option).as_deref(), Some("7"));
+    }
+
+    /// A named value is charged as the list it is: `Some(3)` is the two-cell list `[1, 3]`, `2L + 1 = 5`.
+    #[test]
+    fn a_named_value_is_charged_as_its_list() {
+        let option = crate::ty::declared("Option<Nat>", &["enum Option<T> { None, Some(T) }"]);
+        let some = variant(1, vec![Value::Nat(3)]);
+        assert_eq!(format_value_capped(&some, &option, 5).as_deref(), Some("Some(3)"));
+        assert_eq!(format_value_capped(&some, &option, 4), None);
+        let list = Ty::List(Box::new(Ty::Nat));
+        assert_eq!(format_value_capped(&some, &list, 5).as_deref(), Some("[1, 3]"));
+        assert_eq!(format_value_capped(&some, &list, 4), None);
+    }
+
+    /// `MAX_VALUE_DEPTH` named values on one path print, the outermost counted, and one more is refused, on a 2 MiB
+    /// thread, so the recursion the cap bounds fits a small stack.
+    #[test]
+    fn named_values_print_to_max_value_depth_on_a_small_stack() {
+        let worker = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let ty = crate::ty::declared("N", &["enum N { Z, S(N) }"]);
+                let peano = |n: usize| (0..n).fold(variant(0, vec![]), |inner, _| variant(1, vec![inner]));
+                let fits = format_value_capped(&peano(MAX_VALUE_DEPTH - 1), &ty, usize::MAX);
+                let past = format_value_capped(&peano(MAX_VALUE_DEPTH), &ty, usize::MAX);
+                (fits.map(|s| s.matches("S(").count()), past)
+            })
+            .expect("spawns");
+        let (fits, past) = worker.join().expect("no stack overflow");
+        assert_eq!(fits, Some(MAX_VALUE_DEPTH - 1));
+        assert_eq!(past, None);
     }
 }

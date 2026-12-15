@@ -13,8 +13,8 @@ use crate::tm::encoding::Encoding;
 use crate::tm::machine::BLANK;
 use crate::tm::rxm::{DecodeFailure, MAX_DECODE_NODES, decode_word_ty};
 use crate::tm::sim::Tape;
-use crate::ty::{Ty, TyIds};
-use crate::value::{Functions, Value};
+use crate::ty::{Ty, Unfolder};
+use crate::value::{Functions, MAX_VALUE_DEPTH, Value, type_bounds_value_depth};
 
 /// The half of decoding that does not depend on WHAT is being decoded: the result word out of REG
 /// slot 0 (`Rr`) and the cons cells out of HEAP, both read through `enc`. The two decoders below
@@ -35,8 +35,8 @@ fn read_result(tapes: &[Tape], enc: &dyn Encoding) -> Option<(u64, Vec<(u64, u64
 /// next `@` or blank.
 #[must_use]
 pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usize, usize)> {
-    let (Ty::List(_) | Ty::String | Ty::Tuple(_), Some((word, conses)), Some(tape)) =
-        (ty, read_result(tapes, enc), tapes.get(HEAP))
+    let (Ty::List(_) | Ty::String | Ty::Tuple(_) | Ty::Named(..), Some((word, conses)), Some(tape)) =
+        (crate::ty::peel(ty).0, read_result(tapes, enc), tapes.get(HEAP))
     else {
         return Vec::new();
     };
@@ -54,34 +54,77 @@ pub fn result_heap_runs(tapes: &[Tape], ty: &Ty, enc: &dyn Encoding) -> Vec<(usi
     runs
 }
 
-/// The indices into `conses` of the cells `word` reaches at `ty`, and the count of `(cell, type, position)`
+/// The indices into `conses` of the cells `word` reaches at `ty`, and the count of `(cell, type, position, depth)`
 /// states the walk visited, which is its cost. Visited states are kept, so a cyclic heap ends the walk, and a
 /// type is named by its structure (`TyIds`), so a list held in two equal tuple parts is walked once.
-fn reached_cells(word: u64, ty: &Ty, conses: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
-    let mut reached = BTreeSet::new();
-    let mut seen = BTreeSet::new();
-    let mut ids = TyIds::default();
-    let mut todo = vec![(word, ty, 0usize)];
-    while let Some((w, ty, pos)) = todo.pop() {
-        let head_ty = match ty {
-            Ty::List(elem) => elem.as_ref(),
-            Ty::String => &Ty::Char,
-            Ty::Tuple(parts) => match parts.get(pos) {
-                Some(part) => part,
-                None => continue,
-            },
-            _ => continue,
-        };
-        let Some(i) = w.checked_sub(1).and_then(|i| usize::try_from(i).ok()) else { continue };
-        let Some(&(head, tail)) = conses.get(i) else { continue };
-        if seen.insert((i, ids.id(ty), pos)) {
-            reached.insert(i);
-            todo.push((tail, ty, if matches!(ty, Ty::Tuple(_)) { pos + 1 } else { 0 }));
-            todo.push((head, head_ty, 0));
+///
+/// A variant is walked through its instantiated field types. As in the value decoders, stop at the
+/// container depth limit or when instantiating a named type would exhaust the type budget.
+pub(crate) fn reached_cells(word: u64, ty: &Ty, conses: &[(u64, u64)]) -> (BTreeSet<usize>, usize) {
+    let (root, defs) = crate::ty::peel(ty);
+    let mut walk = CellWalk {
+        conses,
+        reached: BTreeSet::new(),
+        seen: BTreeSet::new(),
+        unfold: Unfolder::new(defs),
+        track_depth: !type_bounds_value_depth(root),
+    };
+    walk.from(word, root, 0);
+    let walked = walk.seen.len();
+    (walk.reached, walked)
+}
+
+/// `reached_cells`'s state across the named values it recurses into.
+struct CellWalk<'a, 'd> {
+    conses: &'a [(u64, u64)],
+    reached: BTreeSet<usize>,
+    seen: BTreeSet<(usize, usize, usize, usize)>,
+    unfold: Unfolder<'d>,
+    track_depth: bool,
+}
+
+impl CellWalk<'_, '_> {
+    /// The worklist keeps long spines off the stack. Only named values need a nested walk, to
+    /// keep the cached field types borrowed while their cells are visited.
+    fn from(&mut self, word: u64, ty: &Ty, depth: usize) {
+        let mut todo = vec![(word, ty, 0usize, depth)];
+        while let Some((w, ty, pos, depth)) = todo.pop() {
+            if depth >= MAX_VALUE_DEPTH {
+                continue;
+            }
+            let head_ty = match ty {
+                Ty::List(elem) => elem.as_ref(),
+                Ty::String => &Ty::Char,
+                Ty::Tuple(parts) => match parts.get(pos) {
+                    Some(part) => part,
+                    None => continue,
+                },
+                Ty::Named(..) => {
+                    self.named(w, ty, depth);
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(i) = w.checked_sub(1).and_then(|i| usize::try_from(i).ok()) else { continue };
+            let Some(&(head, tail)) = self.conses.get(i) else { continue };
+            let key_depth = if self.track_depth { depth } else { 0 };
+            if self.seen.insert((i, self.unfold.id(ty), pos, key_depth)) {
+                self.reached.insert(i);
+                todo.push((tail, ty, if matches!(ty, Ty::Tuple(_)) { pos + 1 } else { 0 }, depth));
+                todo.push((head, head_ty, 0, depth + 1));
+            }
         }
     }
-    let walked = seen.len();
-    (reached, walked)
+
+    fn named(&mut self, word: u64, ty: &Ty, depth: usize) {
+        let Ok(unfolded) = self.unfold.unfold(ty, || {
+            let idx = usize::try_from(word.checked_sub(1)?).ok()?;
+            usize::try_from(self.conses.get(idx)?.0).ok()
+        }) else {
+            return;
+        };
+        self.from(word, &unfolded.cells, depth);
+    }
 }
 
 /// Decode the machine's final `tapes` to a `Value`, guided by `expected`'s SHAPE (never its contents),

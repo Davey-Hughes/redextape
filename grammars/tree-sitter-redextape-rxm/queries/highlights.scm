@@ -19,6 +19,17 @@
 (primitive_type) @type
 (list_type "List" @type)
 
+; A header's type declarations: `enum`/`struct` are keywords, and every name in a declaration is an `Ident` to the
+; printer (`ty::show_def_mapped`). The declared type, its parameters and each type it names are `@type`; a variant
+; is `@constructor` and a record field `@property`, so an editor can tell the three apart, though all project to
+; `Ident`.
+["enum" "struct"] @keyword
+(named_type name: (type_name) @type)
+(type_declaration name: (type_name) @type)
+(type_parameters parameter: (type_name) @type)
+(variant name: (type_name) @constructor)
+(field_declaration name: (type_name) @property)
+
 [
   "li" "mov"
   "add" "sub" "mul" "cmpeq" "cmpne" "cmplt" "cmple" "cmpgt" "cmpge"
@@ -47,5 +58,5 @@
 
 ; `:` ends a label declaration and `,` separates operands and a function type's parameters; `->` is
 ; a DELIMITER, not an operator, since rxm emits no `Operator` class. Brackets occur only in a type.
-["(" ")" "<" ">"] @punctuation.bracket
+["(" ")" "<" ">" "{" "}"] @punctuation.bracket
 [":" "," "->"] @punctuation.delimiter

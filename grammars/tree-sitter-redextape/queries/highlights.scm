@@ -7,7 +7,7 @@
 ; one with a DIFFERENT class is what that check exists to catch.
 
 ; Keywords. `true`/`false` are NOT here: `class_of` in `analysis.rs` maps them to `TokenClass::Bool`.
-["fn" "let" "mut" "if" "else" "while" "for" "in" "return" "match" "panic" "assert"] @keyword
+["fn" "let" "mut" "if" "else" "while" "for" "in" "return" "match" "panic" "assert" "enum"] @keyword
 
 ; `break` and `continue` are each a whole node with no keyword token inside it to capture.
 [(break_expression) (continue_expression)] @keyword
@@ -32,7 +32,7 @@
 ; `.` and `|` are `Punct` in `class_of`, NOT `Operator` — `TokenKind::Dot` and `TokenKind::Pipe` fall
 ; in the punctuation arm. Capturing either as `@operator` is the single most likely way to fail
 ; the differential. Type and pattern delimiters are `Punct` there too.
-["," ";" "." "|" ":" "->" "=>" "@"] @punctuation.delimiter
+["," ";" "." "|" ":" "->" "=>" "@" "::"] @punctuation.delimiter
 
 ; Every identifier, whatever its role. Required: without it, an identifier in a position no narrow
 ; pattern below names would go uncaptured and the differential would fail on a length mismatch.
@@ -48,3 +48,9 @@
 ; A type's name, a declared type parameter's included. It projects to `Ident` like every identifier
 ; role; the capture is for an editor, which colours a type apart from a value.
 (type_identifier) @type
+
+; A path's type and an enum's variants, coloured as a type and as constructors, as the header grammars
+; colour a declaration's variants. Both project to `Ident`.
+(scoped_identifier type: (identifier) @type)
+(scoped_identifier name: (identifier) @constructor)
+(variant name: (identifier) @constructor)

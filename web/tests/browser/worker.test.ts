@@ -150,6 +150,21 @@ describe('session-worker', () => {
     expect(reply.legs.tm.value).toEqual({ Value: { text: '42' } })
   })
 
+  it('reads a named value at the depth limit and refuses a deeper value in rxm', async () => {
+    for (const layers of [511, 512]) {
+      const src = `enum Peano { Z, S(Peano) } let mut n = Peano::Z;
+        for _i in 0..${layers} { n = Peano::S(n); } n`
+      const { replies, worker } = await askAll(compile(src, 1, 'binary'))
+      worker.terminate()
+      const reply = replies.at(-1)
+      if (reply?.kind !== 'result') throw new Error(`the run ended in ${reply?.kind}, not result`)
+
+      const expected =
+        layers === 511 ? { Value: { text: `${'S('.repeat(layers)}Z${')'.repeat(layers)}` } } : 'Undecodable'
+      expect(reply.legs.rxm.value).toEqual(expected)
+    }
+  }, 70_000)
+
   it('answers no-session with diagnostics for a program that does not analyze', async () => {
     const { replies, worker } = await askAll(compile('let x = ;'))
     worker.terminate()

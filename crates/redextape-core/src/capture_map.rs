@@ -31,8 +31,8 @@ pub struct LanguageCaptures {
     pub rows: &'static [(&'static str, TokenClass)],
 }
 
-/// The mini-language. `@function.call`, `@variable` and `@type` all project to `Ident`, so the extra
-/// granularity on the left is deliberately unchecked by the differential.
+/// The mini-language. `@function.call`, `@variable`, `@type` and `@constructor` all project to `Ident`, so the
+/// extra granularity on the left is deliberately unchecked by the differential.
 pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
     ("boolean", TokenClass::Bool),
@@ -48,6 +48,7 @@ pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("string", TokenClass::Str),
     ("character", TokenClass::Str),
     ("type", TokenClass::Ident),
+    ("constructor", TokenClass::Ident),
 ];
 
 /// λ. `@variable.parameter` is a `Binder` here and an `Ident` in the mini-language, because
@@ -82,6 +83,8 @@ pub const REDEXTAPE_TM: &[(&str, TokenClass)] = &[
     ("label.reference", TokenClass::StateName),
     ("variable", TokenClass::Ident),
     ("type", TokenClass::Ident),
+    ("constructor", TokenClass::Ident),
+    ("property", TokenClass::Ident),
     ("character", TokenClass::TapeSymbol),
     ("constant.builtin", TokenClass::Move),
     ("comment", TokenClass::Comment),
@@ -103,6 +106,8 @@ pub const REDEXTAPE_TM: &[(&str, TokenClass)] = &[
 pub const REDEXTAPE_RXM: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
     ("type", TokenClass::Ident),
+    ("constructor", TokenClass::Ident),
+    ("property", TokenClass::Ident),
     ("function", TokenClass::Mnemonic),
     ("variable.builtin", TokenClass::Register),
     ("number", TokenClass::Nat),
@@ -180,8 +185,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fourteen_five_eleven_and_eleven() {
+    fn the_row_counts_are_fifteen_five_thirteen_and_thirteen() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [14, 5, 11, 11]);
+        assert_eq!(counts, [15, 5, 13, 13]);
     }
 }

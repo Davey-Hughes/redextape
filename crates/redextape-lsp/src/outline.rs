@@ -111,10 +111,19 @@ pub(crate) fn outline(nav: &NameIndex, text: &str) -> Vec<OutlineNode> {
         }
 
         let extent = o.extent();
+        // An extentless child, a `.rxt` enum's variant, takes its line only as far as its parent
+        // reaches: `enum O { A, B } O::A` is one line, and a child's range must lie in its parent's.
+        let line = || {
+            let line = enclosing_line(text, o.span);
+            match open.last() {
+                Some((_, parent)) => Span::new(line.start.max(parent.range.start), line.end.min(parent.range.end)),
+                None => line,
+            }
+        };
         let node = OutlineNode {
             name: o.name.clone(),
             kind,
-            range: extent.unwrap_or_else(|| enclosing_line(text, o.span)),
+            range: extent.unwrap_or_else(line),
             selection_range: o.span,
             children: Vec::new(),
         };
@@ -600,5 +609,23 @@ mod tests {
         let nav = nav_rxt(src).expect("within the token cap");
         assert!(nav.definitions().any(|o| o.name == "i"), "the loop variable is indexed");
         assert_eq!(shape(&outline(&nav, src)), "s y");
+    }
+
+    /// An `enum` is an `Enum` whose extent holds its variants, each an `EnumMember` with no extent of its
+    /// own: they nest under it by containment, and each takes its line only as far as the declaration
+    /// reaches, so a child's range stays inside its parent's.
+    #[test]
+    fn an_enum_s_variants_nest_under_it() {
+        let src = "enum Tree { Leaf, Node(Tree, Nat, Tree) } let t = Tree::Leaf;";
+        let nav = nav_rxt(src).expect("within the token cap");
+        let tree = outline(&nav, src);
+        assert_eq!(shape(&tree), "Tree[Leaf Node] t");
+        assert_eq!(tree[0].kind, SymbolKind::Enum);
+        let kinds: Vec<SymbolKind> = tree[0].children.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [SymbolKind::EnumMember, SymbolKind::EnumMember]);
+        assert_eq!(&src[tree[0].range.start..tree[0].range.end], "enum Tree { Leaf, Node(Tree, Nat, Tree) }");
+        for child in &tree[0].children {
+            assert!(tree[0].range.start <= child.range.start && child.range.end <= tree[0].range.end, "{}", child.name);
+        }
     }
 }

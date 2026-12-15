@@ -1,20 +1,20 @@
 {
   "grammars": {
     "tree-sitter-redextape": {
-      "parser_c_sha256": "f4756f38ac7dc510829e92e18b8a84a70837c5fb0903fa5f38f86795e28278a4",
-      "wasm_sha256": "046e594c6287b7455a815d9859a85aaade0bd82d610da6c6cb9db982486a1adb"
+      "parser_c_sha256": "8a7d2110d3f706b3dc17cfc5f76ad4d12cd29a8a37da16dd8390c528bb651dbd",
+      "wasm_sha256": "62321700158626d907e083f30937f322b5f7805702580f649e2ac27128265caf"
     },
     "tree-sitter-redextape-lambda": {
       "parser_c_sha256": "a216f9f875f93b0594621cf8d7ab98cfeb86874723158f13b8a898f50b5aabcb",
       "wasm_sha256": "4c9ae619321d8f598139a084a249da5afeed1752f2f1b05a2cced38e6ac205a8"
     },
     "tree-sitter-redextape-rxm": {
-      "parser_c_sha256": "e8e26919db7097d2edb93fed62951966e821bb212020f209548192bc13af5f66",
-      "wasm_sha256": "79fa27d314fa08677089267e8c1b3e3bfd62567f4ef5027031816729b574ae24"
+      "parser_c_sha256": "1f0e5ab7783b215b40dde948581bdb864acda7c26fbd2a997963c3fd76337a6c",
+      "wasm_sha256": "805c74e592faa3c3e7c09163f8be80eb101df2badd4b6b55383d7fa24ec6bbd1"
     },
     "tree-sitter-redextape-tm": {
-      "parser_c_sha256": "3a55fdd8ce6fbe94e529da49c7b1299d030405efbcf67f278bcffe1e58f49c75",
-      "wasm_sha256": "48a18ed9cd1fc0f14495e126a4ad9758b3019581df0ce4ad5ea1f0ff1b1947f0"
+      "parser_c_sha256": "01b6b4495bae7e1e480190612078c09eacec5f610036d37855a4b2832ee79b8f",
+      "wasm_sha256": "e537fea6837b7e4052c975b571c933f7f33ef0575c343eaccaed38166eb7c215"
     }
   }
 }

@@ -380,6 +380,8 @@ describe('the colourer on a document whose parse outlasts one slice', () => {
     ['label.reference', 'StateName'],
     ['variable', 'Ident'],
     ['type', 'Ident'],
+    ['constructor', 'Ident'],
+    ['property', 'Ident'],
     ['character', 'TapeSymbol'],
     ['constant.builtin', 'Move'],
     ['comment', 'Comment'],

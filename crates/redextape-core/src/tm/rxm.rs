@@ -8,8 +8,8 @@ use crate::core::BinOp;
 use crate::tm::comments::{AnchoredComment, CommentWriter, RxmAnchor};
 use crate::tm::rxm_syntax::RxmDocument;
 use crate::trace::{RxmCursor, RxmStatus, WordTag};
-use crate::ty::{Ty, TyIds};
-use crate::value::{Functions, Value};
+use crate::ty::{Ty, TyDefs, UnfoldError, Unfolder};
+use crate::value::{Functions, MAX_VALUE_DEPTH, Value, type_bounds_value_depth};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -324,19 +324,16 @@ pub fn print_rxm_mapped(prog: &Program) -> (String, crate::analysis::Classified)
 
 /// The optional self-describing block an emitted `.rxm` file may carry.
 ///
-/// One directive, `result`, naming the type of the value the program computes. That is the whole
-/// header, and the omission is deliberate: TM carries a `version` because its tape encoding has
-/// evolved and a file must say which one it was written under, while the rxm text form has had
-/// exactly one encoding since it existed. A directive with a single legal value is a field nothing
-/// can use. If the form ever gains a second encoding, that is when it earns a version.
-///
-/// The header is OPTIONAL in the same sense TM's is: a file without one is not malformed, it is
-/// simply a listing whose answer cannot be named. `parse_rxm` drops it, `parse_rxm_full` returns it.
+/// `result` names the result type, followed by the declarations it reaches, in name order when
+/// written and any order when read. rxm needs no version directive because it has one encoding.
+/// A listing without the header still runs; its result has no type for decoding.
+/// `parse_rxm` drops the header; `parse_rxm_full` returns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RxmHeader {
-    /// The type of the program's result value, read from `Reg::Rr`. No `Var`, and nothing nested past
-    /// `MAX_TY_DEPTH` — `ty::parse_ty` yields nothing else, so the reader gets that restriction for
-    /// free, and a writer builds one through `for_type`, which never constructs one that violates it.
+    /// The type of the program's result value, read from `Reg::Rr`. No `Var` outside a declaration, and
+    /// nothing nested past `MAX_TY_DEPTH` — `ty::parse_ty` yields nothing else, so the reader gets that
+    /// restriction for free, and a writer builds one through `for_type`, which never constructs one that
+    /// violates it. A result that names declared types is a `Ty::WithDefs` carrying the declarations.
     pub result: Ty,
 }
 
@@ -404,6 +401,15 @@ fn print_rxm_with_inner(
         crate::ty::show_mapped(&mut out, &mut spans, &h.result);
         cw.trailing(&mut out, &mut spans, RxmAnchor::Result);
         out.push('\n');
+        // The declarations the result reaches, a line each in name order, right after the `result` that needs them.
+        if let (_, Some(defs)) = crate::ty::peel(&h.result) {
+            for (k, (name, def)) in defs.iter().enumerate() {
+                cw.own_line(&mut out, &mut spans, RxmAnchor::Decl(k), "");
+                crate::ty::show_def_mapped(&mut out, &mut spans, name, def);
+                cw.trailing(&mut out, &mut spans, RxmAnchor::Decl(k));
+                out.push('\n');
+            }
+        }
         out.push('\n');
     }
 
@@ -841,10 +847,8 @@ pub enum DecodeFailure {
     /// file's lie. Read from the tool's own runs, by an `_opaque` decode or under a function witness,
     /// a word that addresses no heap cell would be a lowering defect.
     Mismatch,
-    /// `MAX_DECODE_NODES` ran out on an otherwise well-formed decode — the declared type may be
-    /// entirely truthful; the decoder simply built more `Value` nodes than the budget allows (nested
-    /// list types multiply node count; see `MAX_DECODE_NODES`'s doc). This TOOL's limit, not the
-    /// file's.
+    /// The decode's node, container depth or named-type instantiation limit was reached.
+    /// The declared type may be entirely truthful: this is the tool's limit.
     BudgetExhausted,
 }
 
@@ -900,15 +904,15 @@ pub fn decode_rxm_ty_file_reason(
 ) -> Result<Value, DecodeFailure> {
     let cx = DecodeCx { heap, fns: Functions::Closure, tags: Some(heap_tags) };
     let mut budget = MAX_DECODE_NODES;
-    decode_word_ty_at(result, Some(result_tag), cx, ty, &mut Memo::default(), &mut budget)
+    let (root, defs) = crate::ty::peel(ty);
+    decode_word_ty_at(result, Some(result_tag), cx, root, &mut Memo::new(root, defs), &mut budget, 0)
 }
 
 /// Memo for the type-directed decode, keyed `(heap pointer, type id)`.
 ///
 /// **The key names the TYPE a word is read at, by structure.** `Memo::key` gives equal types one id.
-/// Depth is no key once a tuple's parts sit at one depth with different types
-/// (`a_shared_cell_decodes_at_each_tuple_parts_type`), and a node's address would decode a list held in
-/// two equal parts twice (`equal_tuple_parts_share_one_decode`).
+/// Depth alone does not distinguish different types at one depth, and keying by node address would
+/// decode a list held in two equal parts twice.
 ///
 /// Only LIST and TUPLE values are memoized. A `Nat`/`Bool`/`Unit` leaf costs one construction, where an
 /// entry costs a hash, a key and a clone.
@@ -925,20 +929,41 @@ type TyMemo = HashMap<(u64, usize), Value>;
 /// and a list that fits the budget when read `Opaque` could run out of it under `Closure`. With
 /// `walked`, each cell is walked once per decode, and each entry was paid for by its env step or its
 /// function node, so the set cannot outgrow the budget.
-#[derive(Default)]
-struct Memo {
+struct Memo<'d> {
     lists: TyMemo,
     walked: HashSet<u64>,
-    /// `key`'s namer. Every type it names is a node of the type the decode was called with, which
-    /// outlives the decode, as `TyIds` needs.
-    ids: TyIds,
+    /// `key`'s namer, and the reader of the decode's named types. Every type it names is a node of the type the
+    /// decode was called with, which outlives the decode, or a part of a definition it unfolded and keeps, as
+    /// `TyIds` needs.
+    unfold: Unfolder<'d>,
+    /// The key of each `(type id, container depth)` pair met so far.
+    keys: HashMap<(usize, usize), usize>,
+    root: &'d Ty,
+    track_depth: Option<bool>,
 }
 
-impl Memo {
-    /// The memo's name for the type `ty`: an id equal for equal types, so a list held in two parts of
-    /// one type is decoded once. See `TyMemo`.
-    fn key(&mut self, ty: &Ty) -> usize {
-        self.ids.id(ty)
+impl<'d> Memo<'d> {
+    fn new(root: &'d Ty, defs: Option<&'d TyDefs>) -> Self {
+        Memo {
+            lists: TyMemo::new(),
+            walked: HashSet::new(),
+            unfold: Unfolder::new(defs),
+            keys: HashMap::new(),
+            root,
+            track_depth: None,
+        }
+    }
+
+    /// A memo hit skips the subtree's depth checks. Reuse across depths only when the root
+    /// type already proves every path fits.
+    fn key(&mut self, ty: &Ty, depth: usize) -> usize {
+        let id = self.unfold.id(ty);
+        // Defer the type walk until a memo key is needed: a zero-budget decode must not allocate.
+        if !*self.track_depth.get_or_insert_with(|| !type_bounds_value_depth(self.root)) {
+            return id;
+        }
+        let next = self.keys.len();
+        *self.keys.entry((id, depth)).or_insert(next)
     }
 }
 
@@ -958,12 +983,11 @@ struct DecodeCx<'a> {
 /// reference `Value` bounds TERMINATION and not COST — an `Rc`-shared one is a DAG, and walking it
 /// expands the DAG back into a tree.
 ///
-/// Two SEPARATE totality guards, neither implying the other:
+/// The spine cycle check and the node budget guard different failure modes:
 ///
-/// - Recursion here is on the TYPE (strictly smaller at each `List` element), never on the heap chain:
-///   the list SPINE is a loop, bounded by one step per heap cell. That bound is what makes a cyclic
-///   heap decode to `Err` instead of overflowing the stack — a chain longer than the heap has cells
-///   must have revisited one. It bounds CYCLES, not SIZE: it says nothing about how much a single
+/// - A list spine is visited in a loop: a chain longer than the heap has cells must have revisited one.
+///   Descending into elements and fields charges container depth instead.
+///   The spine length bounds cycles, not size: it says nothing about how much a single
 ///   acyclic decode may construct. **A cycle wins a `Mismatch` against its OWN spine's cost,
 ///   unconditionally** — matching `DecodeFailure`'s doc, which lists this arm's failure as `Mismatch`
 ///   with no qualification — because the `Ty::List` arm below walks the spine to completion (or to the
@@ -999,10 +1023,8 @@ struct DecodeCx<'a> {
 ///   spine's heads arrive in.** Both PASS 1 and PASS 2 in the `Ty::List` arm below stop the instant they
 ///   reach a pointer already in the memo, not only at nil — so a spine first reached from a SHORTER
 ///   suffix is never re-walked once a longer head later runs into it; it stops there instead, the same
-///   way it would at nil. Every `(pointer, type)` key is therefore inserted at most once for the
-///   whole decode, never overwritten. So `n` times the type's distinct `List` and tuple types, the count of distinct keys
-///   an n-cell heap can name, bounds both the memo's SIZE and
-///   `MAX_DECODE_NODES`'s spends — see `convergent_chains_walk_the_shared_tail_once` for the
+///   way it would at nil. A `(pointer, type, depth)` key is inserted only after a complete decode,
+///   so future visits to it spend nothing. See `convergent_chains_walk_the_shared_tail_once` for the
 ///   convergent-spine case this closes, and
 ///   `a_nested_type_over_a_shared_spine_decodes_instead_of_refusing`'s doc for the increasing-order case
 ///   it also closes.
@@ -1020,8 +1042,9 @@ pub(crate) fn decode_word_ty(
     fns: Functions,
     budget: &mut usize,
 ) -> Result<Value, DecodeFailure> {
-    let mut memo = Memo::default();
-    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, ty, &mut memo, budget)
+    let (root, defs) = crate::ty::peel(ty);
+    let mut memo = Memo::new(root, defs);
+    decode_word_ty_at(word, None, DecodeCx { heap, fns, tags: None }, root, &mut memo, budget, 0)
 }
 
 /// `decode_word_ty`'s recursion, carrying the memo. Split out so the public path seeds one memo per
@@ -1029,17 +1052,17 @@ pub(crate) fn decode_word_ty(
 /// `cx` is fixed for the whole decode, and `tag` (`word`'s, when `cx` has tags) is read only at a
 /// `Ty::Fun`, whose answer no memo holds (`Memo::walked` holds cells), so a `(pointer, type)` key
 /// still names one answer.
-#[allow(clippy::too_many_lines)]
 fn decode_word_ty_at(
     word: u64,
     tag: Option<WordTag>,
     cx: DecodeCx<'_>,
     ty: &Ty,
-    memo: &mut Memo,
+    memo: &mut Memo<'_>,
     budget: &mut usize,
+    depth: usize,
 ) -> Result<Value, DecodeFailure> {
     match ty {
-        Ty::Nat => {
+        Ty::Nat | Ty::Char => {
             spend(budget)?;
             Ok(Value::Nat(word))
         }
@@ -1062,103 +1085,7 @@ fn decode_word_ty_at(
         }
         // A `String` is its `List<Char>` in a word, so it reads as one, named by its own node: no
         // temporary `List<Char>` is built for `Memo::key` to name by address.
-        Ty::List(_) | Ty::String => {
-            let elem = if let Ty::List(elem) = ty { elem.as_ref() } else { &Ty::Char };
-            // This list has been decoded already, at this same type. Cloning a `Value::Cons(Rc, Rc)`
-            // bumps two refcounts, so the hit SHARES rather than rebuilds — which is not a side effect
-            // of memoizing, it is the point: this clone costs no `spend` at all, and (see `budget`'s own
-            // bullet on `decode_word_ty`'s doc) that holds for a spine reached from ANY suffix, not only
-            // its longest — the result is a DAG whose distinct-node count is exactly what the budget
-            // measures.
-            // Named only once the memo holds something, since naming allocates and an empty memo answers
-            // nothing; no head of this arm is read at this type, so `None` misses only what it would.
-            let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty)) };
-            if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
-                return Ok(v.clone());
-            }
-
-            // PASS 1 — walk the spine, decoding no head and allocating nothing, charging one `spend`
-            // per step (see `MAX_DECODE_NODES`'s doc on why). Falling out of the loop means the chain
-            // never reached nil, i.e. it is cyclic — a `Mismatch`, checked to completion BEFORE any
-            // head of this spine is decoded, so an expensive element of THIS SPINE can never let
-            // `budget` run out first and hide the cycle behind a `BudgetExhausted`.
-            //
-            // The spend is NOT `?`-ed here. Exhaustion is recorded in `exhausted` and the walk keeps
-            // going — still bounded by `steps > heap.len()`, so the extra work past exhaustion is at
-            // most one more pass over the heap, paid once for the whole decode — so the cycle bound
-            // still gets its chance to fire even after `budget` is gone. Only once the walk finishes
-            // without finding a cycle (nil, or a memo hit) does `exhausted` get reported. That is what
-            // makes the cycle win unconditionally: neither an expensive head of THIS spine (PASS 2 never
-            // runs while PASS 1 is still walking) nor `budget` merely running low or out DURING the walk
-            // itself can stop PASS 1 short of the cycle bound.
-            let mut w = word;
-            let mut steps: usize = 0;
-            let mut exhausted = false;
-            loop {
-                // Nil, or a pointer already proven finite and acyclic by a completed decode. The
-                // second exit is what keeps CONVERGENT chains linear: without it each spine that runs
-                // into a shared tail re-walks the whole tail before the memo can answer.
-                if w == 0 || key_ty.is_some_and(|k| memo.lists.contains_key(&(w, k))) {
-                    break;
-                }
-                if steps > cx.heap.len() {
-                    return Err(DecodeFailure::Mismatch); // the chain never reached nil: a cyclic heap
-                }
-                let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
-                let Some(&(_, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
-                if !exhausted && spend(budget).is_err() {
-                    exhausted = true; // remember, but keep walking — the cycle bound still must fire
-                }
-                steps += 1;
-                w = t;
-            }
-            if exhausted {
-                return Err(DecodeFailure::BudgetExhausted);
-            }
-
-            // PASS 2 — the spine is confirmed finite and acyclic (or ends at a memo hit, which is
-            // proven finite and acyclic by the completed decode that produced it), so decoding every
-            // head and spending `budget` on it is honest. Each cell's POINTER is carried alongside its
-            // decoded head, which costs 8 bytes per entry and is what lets the cons-up loop below
-            // memoize every suffix rather than only the finished list.
-            let mut cells: Vec<(u64, Value)> = Vec::new();
-            let mut w = word;
-            let base = loop {
-                if w == 0 {
-                    spend(budget)?; // the Nil node — only charged when the spine itself reaches nil; a
-                    // spine that stops at a memo hit below builds no `Nil` of its own
-                    break Value::Nil;
-                }
-                if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(w, k))) {
-                    break v.clone(); // the rest of this spine is already built
-                }
-                // These two checks are unreachable in practice: PASS 1 above walks this identical chain
-                // over the same immutable heap first, so an invalid pointer is already a `Mismatch`
-                // raised there, before PASS 2 ever sees it. They stay rather than get deleted as dead
-                // code because they are what keeps this arm total if the two passes ever diverge. Both
-                // passes stop at the same memo hit, so the two chains coincide. No `spend` here —
-                // PASS 1 already charged this step (see `MAX_DECODE_NODES`'s doc); charging it again
-                // would double-count.
-                let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
-                let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
-                let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
-                cells.push((w, decode_word_ty_at(h, head_tag, cx, elem, memo, budget)?));
-                w = t;
-            };
-
-            let mut out = base;
-            let key_ty = if cells.is_empty() { 0 } else { key_ty.unwrap_or_else(|| memo.key(ty)) };
-            for (ptr, h) in cells.into_iter().rev() {
-                spend(budget)?; // each Cons node
-                out = Value::Cons(Rc::new(h), Rc::new(out));
-                // SUFFIX MEMOIZATION. `out` at this point is exactly the value of the list starting
-                // at `ptr`, so recording it here — rather than recording only the finished list once
-                // the loop ends — is what makes an aliased suffix a hit. `tails`'s m elements ARE the
-                // m suffixes of one spine, so the first element's decode answers all the others.
-                memo.lists.insert((ptr, key_ty), out.clone());
-            }
-            Ok(out)
-        }
+        Ty::List(_) | Ty::String => decode_list_at(word, cx, ty, memo, budget, depth),
         // EXACTLY `parts.len()` cells, part `i` read at `parts[i]`, then nil: a spine of any other
         // length is not a value of this type, so it is a `Mismatch` rather than a truncated read. The
         // spine is walked to its nil BEFORE any part is decoded, so a wrong length is never reported as
@@ -1167,52 +1094,209 @@ fn decode_word_ty_at(
         // cells, not its logical size, which doubles with every two cells. No cycle pass: the walk is
         // bounded by the TYPE's width and recursion is into strictly smaller types. Charged as a list of
         // the same length is — a step, a `Cons` and the final `Nil` — so `MAX_DECODE_NODES`'s derivation holds.
-        Ty::Tuple(parts) => {
-            let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty)) };
-            if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
-                return Ok(v.clone());
-            }
-            let mut cells: Vec<(usize, u64)> = Vec::with_capacity(parts.len());
-            let mut w = word;
-            for _ in parts {
-                if w == 0 {
-                    return Err(DecodeFailure::Mismatch);
-                }
-                let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
-                let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
-                spend(budget)?;
-                cells.push((idx, h));
-                w = t;
-            }
-            if w != 0 {
-                return Err(DecodeFailure::Mismatch);
-            }
-            let mut heads: Vec<Value> = Vec::with_capacity(parts.len());
-            for (&(idx, h), part) in cells.iter().zip(parts) {
-                let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
-                heads.push(decode_word_ty_at(h, head_tag, cx, part, memo, budget)?);
-            }
-            spend(budget)?; // the Nil node
-            let mut out = Value::Nil;
-            for h in heads.into_iter().rev() {
-                spend(budget)?; // each Cons node
-                out = Value::Cons(Rc::new(h), Rc::new(out));
-            }
-            let key_ty = key_ty.unwrap_or_else(|| memo.key(ty));
-            memo.lists.insert((word, key_ty), out.clone());
-            Ok(out)
-        }
+        Ty::Tuple(parts) => decode_tuple_at(word, cx, ty, parts, memo, budget, depth),
         Ty::Fun(..) => match cx.fns {
             Functions::Opaque => decode_function(word, cx.heap, budget),
             Functions::Closure => decode_closure(word, tag, cx, &mut memo.walked, budget),
             Functions::Refuse => Err(DecodeFailure::Mismatch),
         },
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the word
-        // against.
-        Ty::Var(_) => Err(DecodeFailure::Mismatch),
-        // A `Char` is its code point in a word, so it reads as a `Nat`.
-        Ty::Char => decode_word_ty_at(word, tag, cx, &Ty::Nat, memo, budget),
+        // against. A `WithDefs` is only ever the root, which every entry point peels.
+        Ty::Var(_) | Ty::WithDefs(..) => Err(DecodeFailure::Mismatch),
+        Ty::Named(..) => decode_named_at(word, cx, ty, memo, budget, depth),
     }
+}
+
+// Keep container frames separate from dispatch so the depth limit fits a small debug stack.
+
+/// `decode_word_ty_at`'s `List`/`String` arm.
+#[inline(never)]
+#[allow(clippy::too_many_lines)]
+fn decode_list_at(
+    word: u64,
+    cx: DecodeCx<'_>,
+    ty: &Ty,
+    memo: &mut Memo<'_>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Value, DecodeFailure> {
+    if depth >= MAX_VALUE_DEPTH {
+        return Err(DecodeFailure::BudgetExhausted);
+    }
+    let elem = if let Ty::List(elem) = ty { elem.as_ref() } else { &Ty::Char };
+    // This list has been decoded already, at this same type. Cloning a `Value::Cons(Rc, Rc)`
+    // bumps two refcounts, so the hit SHARES rather than rebuilds — which is not a side effect
+    // of memoizing, it is the point: this clone costs no `spend` at all, and (see `budget`'s own
+    // bullet on `decode_word_ty`'s doc) that holds for a spine reached from ANY suffix, not only
+    // its longest — the result is a DAG whose distinct-node count is exactly what the budget
+    // measures.
+    // Named only once the memo holds something, since naming allocates and an empty memo answers
+    // nothing; no head of this arm is read at this type, so `None` misses only what it would.
+    let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty, depth)) };
+    if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
+        return Ok(v.clone());
+    }
+
+    // PASS 1 — walk the spine, decoding no head and allocating nothing, charging one `spend`
+    // per step (see `MAX_DECODE_NODES`'s doc on why). Falling out of the loop means the chain
+    // never reached nil, i.e. it is cyclic — a `Mismatch`, checked to completion BEFORE any
+    // head of this spine is decoded, so an expensive element of THIS SPINE can never let
+    // `budget` run out first and hide the cycle behind a `BudgetExhausted`.
+    //
+    // The spend is NOT `?`-ed here. Exhaustion is recorded in `exhausted` and the walk keeps
+    // going — still bounded by `steps > heap.len()`, so the extra work past exhaustion is at
+    // most one more pass over the heap, paid once for the whole decode — so the cycle bound
+    // still gets its chance to fire even after `budget` is gone. Only once the walk finishes
+    // without finding a cycle (nil, or a memo hit) does `exhausted` get reported. That is what
+    // makes the cycle win unconditionally: neither an expensive head of THIS spine (PASS 2 never
+    // runs while PASS 1 is still walking) nor `budget` merely running low or out DURING the walk
+    // itself can stop PASS 1 short of the cycle bound.
+    let mut w = word;
+    let mut steps: usize = 0;
+    let mut exhausted = false;
+    loop {
+        // Nil, or a pointer already proven finite and acyclic by a completed decode. The
+        // second exit is what keeps CONVERGENT chains linear: without it each spine that runs
+        // into a shared tail re-walks the whole tail before the memo can answer.
+        if w == 0 || key_ty.is_some_and(|k| memo.lists.contains_key(&(w, k))) {
+            break;
+        }
+        if steps > cx.heap.len() {
+            return Err(DecodeFailure::Mismatch); // the chain never reached nil: a cyclic heap
+        }
+        let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
+        let Some(&(_, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+        if !exhausted && spend(budget).is_err() {
+            exhausted = true; // remember, but keep walking — the cycle bound still must fire
+        }
+        steps += 1;
+        w = t;
+    }
+    if exhausted {
+        return Err(DecodeFailure::BudgetExhausted);
+    }
+
+    // PASS 2 — the spine is confirmed finite and acyclic (or ends at a memo hit, which is
+    // proven finite and acyclic by the completed decode that produced it), so decoding every
+    // head and spending `budget` on it is honest. Each cell's POINTER is carried alongside its
+    // decoded head, which costs 8 bytes per entry and is what lets the cons-up loop below
+    // memoize every suffix rather than only the finished list.
+    let mut cells: Vec<(u64, Value)> = Vec::new();
+    let mut w = word;
+    let base = loop {
+        if w == 0 {
+            spend(budget)?; // the Nil node — only charged when the spine itself reaches nil; a
+            // spine that stops at a memo hit below builds no `Nil` of its own
+            break Value::Nil;
+        }
+        if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(w, k))) {
+            break v.clone(); // the rest of this spine is already built
+        }
+        // These two checks are unreachable in practice: PASS 1 above walks this identical chain
+        // over the same immutable heap first, so an invalid pointer is already a `Mismatch`
+        // raised there, before PASS 2 ever sees it. They stay rather than get deleted as dead
+        // code because they are what keeps this arm total if the two passes ever diverge. Both
+        // passes stop at the same memo hit, so the two chains coincide. No `spend` here —
+        // PASS 1 already charged this step (see `MAX_DECODE_NODES`'s doc); charging it again
+        // would double-count.
+        let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
+        let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+        let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
+        cells.push((w, decode_word_ty_at(h, head_tag, cx, elem, memo, budget, depth + 1)?));
+        w = t;
+    };
+
+    let mut out = base;
+    let key_ty = if cells.is_empty() { 0 } else { key_ty.unwrap_or_else(|| memo.key(ty, depth)) };
+    for (ptr, h) in cells.into_iter().rev() {
+        spend(budget)?; // each Cons node
+        out = Value::Cons(Rc::new(h), Rc::new(out));
+        // SUFFIX MEMOIZATION. `out` at this point is exactly the value of the list starting
+        // at `ptr`, so recording it here — rather than recording only the finished list once
+        // the loop ends — is what makes an aliased suffix a hit. `tails`'s m elements ARE the
+        // m suffixes of one spine, so the first element's decode answers all the others.
+        memo.lists.insert((ptr, key_ty), out.clone());
+    }
+    Ok(out)
+}
+
+/// `decode_word_ty_at`'s `Tuple` arm, `parts` being `ty`'s.
+#[inline(never)]
+fn decode_tuple_at(
+    word: u64,
+    cx: DecodeCx<'_>,
+    ty: &Ty,
+    parts: &[Ty],
+    memo: &mut Memo<'_>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Value, DecodeFailure> {
+    if depth >= MAX_VALUE_DEPTH {
+        return Err(DecodeFailure::BudgetExhausted);
+    }
+    let key_ty = if memo.lists.is_empty() { None } else { Some(memo.key(ty, depth)) };
+    if let Some(v) = key_ty.and_then(|k| memo.lists.get(&(word, k))) {
+        return Ok(v.clone());
+    }
+    let mut cells: Vec<(usize, u64)> = Vec::with_capacity(parts.len());
+    let mut w = word;
+    for _ in parts {
+        if w == 0 {
+            return Err(DecodeFailure::Mismatch);
+        }
+        let Some(idx) = usize::try_from(w - 1).ok() else { return Err(DecodeFailure::Mismatch) };
+        let Some(&(h, t)) = cx.heap.get(idx) else { return Err(DecodeFailure::Mismatch) };
+        spend(budget)?;
+        cells.push((idx, h));
+        w = t;
+    }
+    if w != 0 {
+        return Err(DecodeFailure::Mismatch);
+    }
+    let mut heads: Vec<Value> = Vec::with_capacity(parts.len());
+    for (&(idx, h), part) in cells.iter().zip(parts) {
+        let head_tag = cx.tags.map(|tags| tags.get(idx).copied().unwrap_or_default().0);
+        heads.push(decode_word_ty_at(h, head_tag, cx, part, memo, budget, depth + 1)?);
+    }
+    spend(budget)?; // the Nil node
+    let mut out = Value::Nil;
+    for h in heads.into_iter().rev() {
+        spend(budget)?; // each Cons node
+        out = Value::Cons(Rc::new(h), Rc::new(out));
+    }
+    let key_ty = key_ty.unwrap_or_else(|| memo.key(ty, depth));
+    memo.lists.insert((word, key_ty), out.clone());
+    Ok(out)
+}
+
+/// `decode_word_ty_at`'s `Named` arm: a sum read by the tag in its first cell, a record by its fields, each at the
+/// declaration's field types with `ty`'s arguments in.
+#[inline(never)]
+fn decode_named_at(
+    word: u64,
+    cx: DecodeCx<'_>,
+    ty: &Ty,
+    memo: &mut Memo<'_>,
+    budget: &mut usize,
+    depth: usize,
+) -> Result<Value, DecodeFailure> {
+    if depth >= MAX_VALUE_DEPTH {
+        return Err(DecodeFailure::BudgetExhausted);
+    }
+    let unfolded = memo
+        .unfold
+        .unfold(ty, || {
+            let idx = usize::try_from(word.checked_sub(1)?).ok()?;
+            usize::try_from(cx.heap.get(idx)?.0).ok()
+        })
+        .map_err(|err| match err {
+            UnfoldError::Mismatch => DecodeFailure::Mismatch,
+            UnfoldError::Limit => DecodeFailure::BudgetExhausted,
+        })?;
+    let Ty::Tuple(parts) = &unfolded.cells else {
+        return Err(DecodeFailure::Mismatch);
+    };
+    decode_tuple_at(word, cx, &unfolded.cells, parts, memo, budget, depth)
 }
 
 #[cfg(test)]
@@ -1401,9 +1485,9 @@ mod tests {
         let ty = Ty::List(Box::new(Ty::List(Box::new(Ty::Nat))));
         let start = 100_000_usize;
         let mut budget = start;
-        let mut memo = Memo::default();
+        let mut memo = Memo::new(&ty, None);
         let cx = DecodeCx { heap: &heap, fns: Functions::Refuse, tags: None };
-        decode_word_ty_at(m + 1, None, cx, &ty, &mut memo, &mut budget).expect("tails decodes");
+        decode_word_ty_at(m + 1, None, cx, &ty, &mut memo, &mut budget, 0).expect("tails decodes");
         let spent = start - budget;
         // Every insert accompanies exactly one `spend` in the cons-up loop, and nothing else inserts, so
         // entries can never exceed units spent. The linear-vs-quadratic claim is not asserted here,
@@ -1413,9 +1497,9 @@ mod tests {
         assert!(memo.lists.len() <= spent, "memo {} entries against {spent} units spent", memo.lists.len());
         let heap = [(5, 0), (6, 1), (0, 2), (7, 2), (1, 4), (3, 7), (3, 8), (5, 0)];
         let ty = Ty::List(Box::new(Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))));
-        let (mut budget, mut memo) = (start, Memo::default());
+        let (mut budget, mut memo) = (start, Memo::new(&ty, None));
         let cx = DecodeCx { heap: &heap, fns: Functions::Closure, tags: None };
-        decode_word_ty_at(6, None, cx, &ty, &mut memo, &mut budget).expect("three closures");
+        decode_word_ty_at(6, None, cx, &ty, &mut memo, &mut budget, 0).expect("three closures");
         let (spent, entries) = (start - budget, memo.lists.len() + memo.walked.len());
         assert!(entries <= spent, "memo {entries} entries against {spent} units spent");
     }
@@ -1480,6 +1564,67 @@ mod tests {
         let one_list = 3 * usize::try_from(n).unwrap() + 1;
         assert_eq!(spent("List<List<Nat>>"), one_list + 2 + 1 + 2);
         assert_eq!(spent("(List<Nat>, List<Nat>)"), one_list + 2 + 1 + 2);
+    }
+
+    fn push_tuple(heap: &mut Vec<(u64, u64)>, first: u64, second: u64) -> u64 {
+        heap.push((second, 0));
+        heap.push((first, heap.len() as u64));
+        heap.len() as u64
+    }
+
+    fn shared_list_in_nested_tuples(len: u64, layers: usize) -> (u64, Ty, Vec<(u64, u64)>) {
+        let mut heap: Vec<_> = (1..=len).map(|i| (i, if i == len { 0 } else { i + 1 })).collect();
+        let list = Ty::List(Box::new(Ty::Nat));
+        let mut ty = list.clone();
+        let mut word = 1;
+        for _ in 0..layers {
+            word = push_tuple(&mut heap, 1, word);
+            ty = Ty::Tuple(vec![list.clone(), ty]);
+        }
+        (word, ty, heap)
+    }
+
+    #[test]
+    fn a_shared_list_decodes_once_across_container_depths() {
+        let (word, ty, heap) = shared_list_in_nested_tuples(70_000, 60);
+        let mut budget = 3 * 70_000 + 1 + 5 * 60;
+        assert!(decode_word_ty(word, &heap, &ty, Functions::Refuse, &mut budget).is_ok());
+        assert_eq!(budget, 0, "one list and sixty tuples");
+    }
+
+    #[test]
+    fn a_shared_list_is_walked_once_across_container_depths() {
+        let (word, ty, heap) = shared_list_in_nested_tuples(100, 60);
+        let (reached, walked) = crate::tm::decode::reached_cells(word, &ty, &heap);
+        assert_eq!(reached.len(), heap.len());
+        assert_eq!(walked, heap.len(), "one visit per list or tuple cell");
+    }
+
+    #[test]
+    fn sharing_cannot_hide_a_string_beyond_the_container_limit() {
+        let mut heap = vec![(97, 0), (1, 0)]; // "a", then ["a"]
+        let list = Ty::List(Box::new(Ty::String));
+        let mut word = 2;
+        let mut ty = list.clone();
+        for _ in 0..MAX_VALUE_DEPTH - 2 {
+            word = push_tuple(&mut heap, 0, word);
+            ty = Ty::Tuple(vec![Ty::Nat, ty]);
+        }
+        let root = push_tuple(&mut heap, 2, word);
+        let mut budget = MAX_DECODE_NODES;
+        let shallow_first = Ty::Tuple(vec![list.clone(), ty.clone()]);
+        assert!(matches!(
+            decode_word_ty(root, &heap, &shallow_first, Functions::Refuse, &mut budget),
+            Err(DecodeFailure::BudgetExhausted)
+        ));
+
+        let deep_only = Ty::Tuple(vec![Ty::Nat, ty.clone()]);
+        let (reached, _) = crate::tm::decode::reached_cells(root, &deep_only, &heap);
+        assert!(!reached.contains(&0), "the string is past the limit");
+        let root = push_tuple(&mut heap, word, 2);
+        let deep_first = Ty::Tuple(vec![ty, list]);
+        let (reached, _) = crate::tm::decode::reached_cells(root, &deep_first, &heap);
+        assert!(reached.contains(&0), "the same string is reachable through the shallow path");
     }
 
     /// A spine one cell too long for its tuple type is a `Mismatch` even where part 0 alone would run
@@ -2567,5 +2712,96 @@ mod tests {
                 ("halt", C::Mnemonic),
             ]
         );
+    }
+
+    /// `Tree`'s declarations, as a header carries them: the type every named-value test below reads at.
+    fn tree() -> Ty {
+        crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"])
+    }
+
+    /// `Node(Leaf, 3, Leaf)` laid out as compiled code lays out a sum, `$cons(tag, fields)`: `Leaf` is the one-cell
+    /// list `[0]` at 1, and the node the list `[1, leaf, 3, leaf]` at 5.
+    const NODE: [(u64, u64); 5] = [(0, 0), (1, 0), (3, 2), (1, 3), (1, 4)];
+
+    #[test]
+    fn a_sum_decodes_by_its_tag_and_its_variant_fields() {
+        let mut budget = MAX_DECODE_NODES;
+        let v = decode_word_ty(5, &NODE, &tree(), Functions::Refuse, &mut budget).expect("a tree");
+        let leaf = Rc::new(Value::Cons(Rc::new(Value::Nat(0)), Rc::new(Value::Nil)));
+        let fields = Value::Cons(
+            leaf.clone(),
+            Rc::new(Value::Cons(Rc::new(Value::Nat(3)), Rc::new(Value::Cons(leaf, Rc::new(Value::Nil))))),
+        );
+        assert_eq!(v, Value::Cons(Rc::new(Value::Nat(1)), Rc::new(fields)));
+        assert_eq!(crate::value::format_value_capped(&v, &tree(), 1_000).as_deref(), Some("Node(Leaf, 3, Leaf)"));
+        let run = RxmOutcome { result: 5, heap: NODE.to_vec() };
+        assert_eq!(decode_rxm_ty_reason(&run, &tree()), Ok(v));
+    }
+
+    /// A tag past the last variant, a variant given a field too many or too few, and a word that is no cell are each
+    /// the file's fault, never this tool's.
+    #[test]
+    fn a_bad_tag_or_field_count_is_a_mismatch() {
+        let mut bad_tag = NODE;
+        bad_tag[4].0 = 2;
+        let mut extra = NODE;
+        extra[0] = (0, 2); // `Leaf` with a field: `[0, leaf]`
+        let mut short = NODE;
+        short[2] = (3, 0); // `Node(leaf, 3)`
+        for (heap, word) in [(bad_tag, 5), (extra, 5), (short, 5), (NODE, 0), (NODE, 9)] {
+            let mut budget = MAX_DECODE_NODES;
+            assert_eq!(
+                decode_word_ty(word, &heap, &tree(), Functions::Refuse, &mut budget),
+                Err(DecodeFailure::Mismatch),
+                "{heap:?} at {word}"
+            );
+        }
+    }
+
+    /// A generic declaration decodes at its argument: `Option<(Nat, Bool)>`'s field is the pair.
+    #[test]
+    fn a_generic_sum_decodes_its_field_at_the_argument() {
+        let ty = crate::ty::declared("Option<(Nat, Bool)>", &["enum Option<T> { None, Some(T) }"]);
+        // `Some((4, true))`: the pair `[4, 1]` at 2, then `[1, pair]` at 4.
+        let heap = [(1, 0), (4, 1), (2, 0), (1, 3)];
+        let mut budget = MAX_DECODE_NODES;
+        let v = decode_word_ty(4, &heap, &ty, Functions::Refuse, &mut budget).expect("decodes");
+        assert_eq!(crate::value::format_value_capped(&v, &ty, 1_000).as_deref(), Some("Some((4, true))"));
+    }
+
+    /// `S(... S(Z) ...)` with `n` `S`s, as a heap: `Z` at 1, each `S` two cells on.
+    fn peano(n: u64) -> (u64, Vec<(u64, u64)>) {
+        let mut heap = vec![(0, 0)];
+        let mut at = 1;
+        for _ in 0..n {
+            heap.push((at, 0)); // the field list `[inner]`
+            heap.push((1, heap.len() as u64)); // `[1, inner]`
+            at = heap.len() as u64;
+        }
+        (at, heap)
+    }
+
+    /// `MAX_VALUE_DEPTH` named values on one path decode, the outermost counted, and one more is this tool's limit,
+    /// not the file's fault. On a 2 MiB thread, so the recursion the cap bounds is shown to fit a small stack.
+    #[test]
+    fn named_values_nest_to_max_value_depth_on_a_small_stack() {
+        let worker = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let ty = crate::ty::declared("N", &["enum N { Z, S(N) }"]);
+                let read = |n: u64| {
+                    let (word, heap) = peano(n);
+                    let mut budget = MAX_DECODE_NODES;
+                    let decoded = decode_word_ty(word, &heap, &ty, Functions::Refuse, &mut budget).map(|_| ());
+                    let lights_leaf = crate::viewmodel::reached_by_ty(word, &ty, &heap).contains(&0);
+                    (decoded, lights_leaf)
+                };
+                let deepest = crate::value::MAX_VALUE_DEPTH as u64 - 1;
+                (read(deepest), read(deepest + 1))
+            })
+            .expect("spawns");
+        let (fits, past) = worker.join().expect("no stack overflow");
+        assert_eq!(fits, (Ok(()), true));
+        assert_eq!(past, (Err(DecodeFailure::BudgetExhausted), false));
     }
 }

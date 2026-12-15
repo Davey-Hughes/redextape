@@ -4,7 +4,7 @@
 
 use crate::ast::{
     BinOp, Block, Expr, ListRest, MatchArm, Message, Param, Pattern, PatternKind, Program, RestBinding, Stmt, TypeExpr,
-    TypeExprKind, TypeParam,
+    TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -277,6 +277,7 @@ impl Parser<'_> {
             TokenKind::While => return Ok(BlockItem::Stmt(self.parse_while()?)),
             TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
             TokenKind::Assert => return Ok(BlockItem::Stmt(self.parse_assert()?)),
+            TokenKind::Enum => return Ok(BlockItem::Stmt(self.parse_enum()?)),
             _ => {}
         }
         // An identifier followed by `=` or a compound `op=` is an assignment statement.
@@ -558,6 +559,62 @@ impl Parser<'_> {
         let hole = || Box::new(Expr::Error { span: *range_span });
         let (start, end) = (std::mem::replace(start, hole()), std::mem::replace(end, hole()));
         Ok(Stmt::For { var, start, end, inclusive: *inclusive, body, span })
+    }
+
+    /// `enum Name<P, ...> { V, W(T, ...), ... }`. Accepted in any block: whether it stands at the top level is
+    /// typeck's question, as whether its names are declared is. A variant written `V()` is refused here, since the
+    /// one spelling of a field-less variant is the bare name its path names.
+    fn parse_enum(&mut self) -> PResult<Stmt> {
+        let kw = self.expect(TokenKind::Enum, "`enum`")?;
+        let name_tok = self.expect(TokenKind::Ident, "a type name")?;
+        let name = self.text(name_tok.span);
+        let type_params = self.parse_type_params()?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut variants = Vec::new();
+        while self.peek().kind != TokenKind::RBrace {
+            let tok = self.expect(TokenKind::Ident, "a variant name")?;
+            let mut fields = Vec::new();
+            if self.peek().kind == TokenKind::LParen {
+                let open = self.bump();
+                fields = self.parse_type_list(TokenKind::RParen)?;
+                let close = self.expect(TokenKind::RParen, "`)`")?;
+                if fields.is_empty() {
+                    let msg = "a variant with no fields is written without parentheses";
+                    return Err(Diagnostic::error(open.span.merge(close.span), msg));
+                }
+            }
+            variants.push(Variant { name: self.text(tok.span), span: tok.span, fields });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RBrace, "`}`")?;
+        Ok(Stmt::SumType { name, name_span: name_tok.span, type_params, variants, span: kw.span.merge(close.span) })
+    }
+
+    /// `Type::Variant`, the `Type` already read as `ty`. A path names exactly a type and one of its variants, so a
+    /// third segment is refused, and so are type arguments, which a binding's annotation gives instead. Its own
+    /// function so a later pattern reads a path the way an expression does.
+    fn parse_path(&mut self, ty: Token) -> PResult<Expr> {
+        self.expect(TokenKind::ColonColon, "`::`")?;
+        if matches!(self.peek().kind, TokenKind::Lt | TokenKind::Le) {
+            let lt = self.peek().span;
+            return Err(Diagnostic::error(lt, "type arguments are not written in a path; annotate the binding"));
+        }
+        let variant = self.expect(TokenKind::Ident, "a variant name after `::`")?;
+        if self.peek().kind == TokenKind::ColonColon {
+            let extra = self.peek().span;
+            return Err(Diagnostic::error(extra, "a path names a type and one of its variants"));
+        }
+        Ok(Expr::Qualified {
+            ty: self.text(ty.span),
+            ty_span: ty.span,
+            variant: self.text(variant.span),
+            variant_span: variant.span,
+            span: ty.span.merge(variant.span),
+        })
     }
 
     /// `assert(COND);` or `assert(COND, "MESSAGE");`. The parentheses read as a call's arguments and
@@ -844,8 +901,12 @@ impl Parser<'_> {
             }
             TokenKind::Ident => {
                 self.bump();
+                if self.peek().kind == TokenKind::ColonColon {
+                    return self.parse_path(t);
+                }
                 Ok(Expr::Var { name: self.text(t.span), span: t.span })
             }
+            TokenKind::ColonColon => Err(Diagnostic::error(t.span, "a path names a type and one of its variants")),
             TokenKind::Char(value) => {
                 self.bump();
                 Ok(Expr::Char { value, span: t.span })
@@ -2693,5 +2754,81 @@ mod match_tests {
             .expect("spawn")
             .join()
             .expect("no stack overflow");
+    }
+}
+
+#[cfg(test)]
+mod enum_tests {
+    use super::*;
+
+    fn program(src: &str) -> Program {
+        let (program, diags) = parse(src);
+        assert!(diags.is_empty(), "{src}: {diags:?}");
+        program.expect("parses")
+    }
+
+    /// The first diagnostic `src` parses to, as its message and the text under its span.
+    fn first_error(src: &str) -> (String, String) {
+        let (_, diags) = parse(src);
+        let d = diags.first().unwrap_or_else(|| panic!("{src} should not parse"));
+        (d.message.clone(), src[d.span.start..d.span.end].to_string())
+    }
+
+    fn text(src: &str, span: Span) -> &str {
+        &src[span.start..span.end]
+    }
+
+    #[test]
+    fn a_declaration_reads_its_parameters_and_variants_with_spans() {
+        let src = "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>), } 0";
+        let prog = program(src);
+        let Stmt::SumType { name, name_span, type_params, variants, span } = &prog.block.stmts[0] else {
+            panic!("{:?}", prog.block.stmts[0])
+        };
+        assert_eq!((name.as_str(), text(src, *name_span)), ("Tree", "Tree"));
+        assert_eq!(type_params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["T"]);
+        let shape: Vec<(&str, &str, usize)> =
+            variants.iter().map(|v| (v.name.as_str(), text(src, v.span), v.fields.len())).collect();
+        assert_eq!(shape, [("Leaf", "Leaf", 0), ("Node", "Node", 3)]);
+        assert_eq!(text(src, variants[1].fields[0].span), "Tree<T>");
+        assert_eq!(text(src, *span), "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>), }");
+    }
+
+    #[test]
+    fn an_empty_declaration_parses_for_the_type_checker_to_refuse() {
+        let prog = program("enum Void {} 0");
+        assert!(matches!(&prog.block.stmts[0], Stmt::SumType { variants, .. } if variants.is_empty()));
+    }
+
+    #[test]
+    fn a_path_is_an_atom_with_each_name_s_span() {
+        let src = "Tree :: Node(Tree::Leaf, 1, Tree::Leaf)";
+        let prog = program(src);
+        let Some(Expr::Call { callee, args, .. }) = prog.block.tail.as_deref() else { panic!("{:?}", prog.block.tail) };
+        let Expr::Qualified { ty, ty_span, variant, variant_span, span } = &**callee else { panic!("{callee:?}") };
+        assert_eq!((ty.as_str(), variant.as_str()), ("Tree", "Node"));
+        assert_eq!((text(src, *ty_span), text(src, *variant_span)), ("Tree", "Node"));
+        assert_eq!(text(src, *span), "Tree :: Node");
+        assert_eq!(text(src, args[0].span()), "Tree::Leaf");
+        // A path binds as an atom: a method call and a projection reach it whole.
+        let prog = program("Option::None.f()");
+        assert!(
+            matches!(prog.block.tail.as_deref(), Some(Expr::Method { recv, .. }) if matches!(**recv, Expr::Qualified { .. }))
+        );
+    }
+
+    #[test]
+    fn a_malformed_variant_or_path_says_what_is_wrong() {
+        assert_eq!(
+            first_error("enum A { B() } 0"),
+            ("a variant with no fields is written without parentheses".to_string(), "()".to_string())
+        );
+        let three = ("a path names a type and one of its variants".to_string(), "::".to_string());
+        assert_eq!(first_error("A::B::C"), three);
+        assert_eq!(first_error("::B"), three);
+        assert_eq!(
+            first_error("Option::<Nat>::None"),
+            ("type arguments are not written in a path; annotate the binding".to_string(), "<".to_string())
+        );
     }
 }

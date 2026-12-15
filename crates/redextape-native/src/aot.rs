@@ -21,45 +21,82 @@ use cranelift_module::{DataDescription, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
 use redextape_core::tm::{Caps, Program};
-use redextape_core::ty::Ty;
+use redextape_core::ty::{Ty, TyDefKind};
 
 use crate::codegen::{self, DefineError};
 use crate::shared::{native_depth_cap, reg_over_cap};
 use crate::{AotError, OptLevel};
 
-/// Append `ty`, tag-encoded, to `out`, as `redextape_native_rt::config::deserialize` reads it back:
-/// `0=Nat 1=Bool 2=Unit 3=List<elem follows>`, `4=Fun`, its parameter count as a `u64` LE, each
-/// parameter, then its result, `5=Char 6=String`, and `7=Tuple`, its part count as a `u64` LE, then
-/// each part. A function is written whole, though the runtime prints any as `<fn>`, so `deserialize`
-/// gives back the type that was written and no reader need know what the printer skips. A tuple is
-/// written whole because the runtime prints by it: `(a, b)`, where its cons list is `[a, b]`.
-///
-/// A type variable has no tag: refused as `Unsupported` here, before any object is built, keeping
-/// `emit_object` total. `ty::ground` writes each as `Nat`, for the reason its own doc gives.
+/// Write the whole type so `redextape_native_rt::config::deserialize` recovers it independently of
+/// what the printer displays. Refuse type variables outside declarations before building an object.
+/// See `docs/architecture.md#aot-result-types` for the encoding.
 fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
+    if matches!(ty, Ty::WithDefs(..)) && !redextape_core::ty::is_decodable_ground(ty) {
+        return Err(AotError::Unsupported(
+            "result type or declaration cannot round-trip through a compiled header".into(),
+        ));
+    }
+    serialize_at(ty, Place::Root, out)
+}
+
+/// Where a type being written stands, which decides what may appear in it.
+#[derive(Clone, Copy)]
+enum Place {
+    /// The whole result: the one place a declaration table may stand.
+    Root,
+    /// Inside the result, outside every declaration: no parameter.
+    Plain,
+    /// In a field of a declaration with this many parameters.
+    Def(usize),
+}
+
+/// Append `s` as its byte count, a `u64` LE, and its UTF-8.
+fn serialize_str(s: &str, out: &mut Vec<u8>) {
+    out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// `serialize_ty`, for a type standing at `place`.
+fn serialize_at(ty: &Ty, place: Place, out: &mut Vec<u8>) -> Result<(), AotError> {
+    let inner = match place {
+        Place::Root => Place::Plain,
+        other => other,
+    };
     match ty {
         Ty::Nat => out.push(0),
         Ty::Bool => out.push(1),
         Ty::Unit => out.push(2),
         Ty::List(elem) => {
             out.push(3);
-            serialize_ty(elem, out)?;
+            serialize_at(elem, inner, out)?;
         }
         Ty::Fun(params, result) => {
             out.push(4);
             // No target's `usize` is wider than 64 bits, so the count always fits and there is no failure to word.
             out.extend_from_slice(&(params.len() as u64).to_le_bytes());
             for param in params {
-                serialize_ty(param, out)?;
+                serialize_at(param, inner, out)?;
             }
-            serialize_ty(result, out)?;
+            serialize_at(result, inner, out)?;
         }
         Ty::Tuple(parts) => {
             out.push(7);
             out.extend_from_slice(&(parts.len() as u64).to_le_bytes());
             for part in parts {
-                serialize_ty(part, out)?;
+                serialize_at(part, inner, out)?;
             }
+        }
+        Ty::Named(name, args) => {
+            out.push(8);
+            serialize_str(name, out);
+            out.extend_from_slice(&(args.len() as u64).to_le_bytes());
+            for arg in args {
+                serialize_at(arg, inner, out)?;
+            }
+        }
+        Ty::Var(i) if matches!(place, Place::Def(n) if usize::try_from(*i).is_ok_and(|i| i < n)) => {
+            out.push(9);
+            out.extend_from_slice(&u64::from(*i).to_le_bytes());
         }
         Ty::Var(_) => {
             return Err(AotError::Unsupported(format!(
@@ -67,10 +104,53 @@ fn serialize_ty(ty: &Ty, out: &mut Vec<u8>) -> Result<(), AotError> {
                 redextape_core::ty::show(ty)
             )));
         }
+        Ty::WithDefs(defs, root) if matches!(place, Place::Root) => {
+            out.push(10);
+            out.extend_from_slice(&(defs.len() as u64).to_le_bytes());
+            for (name, def) in defs.iter() {
+                serialize_str(name, out);
+                let here = Place::Def(def.params.len());
+                match &def.kind {
+                    TyDefKind::Sum(variants) => {
+                        out.push(0);
+                        serialize_params(&def.params, out);
+                        out.extend_from_slice(&(variants.len() as u64).to_le_bytes());
+                        for (variant, fields) in variants {
+                            serialize_str(variant, out);
+                            out.extend_from_slice(&(fields.len() as u64).to_le_bytes());
+                            for field in fields {
+                                serialize_at(field, here, out)?;
+                            }
+                        }
+                    }
+                    TyDefKind::Record(fields) => {
+                        out.push(1);
+                        serialize_params(&def.params, out);
+                        out.extend_from_slice(&(fields.len() as u64).to_le_bytes());
+                        for (field, fty) in fields {
+                            serialize_str(field, out);
+                            serialize_at(fty, here, out)?;
+                        }
+                    }
+                }
+            }
+            serialize_at(root, Place::Plain, out)?;
+        }
+        Ty::WithDefs(..) => {
+            return Err(AotError::Unsupported("a declaration table stands inside a result type".into()));
+        }
         Ty::Char => out.push(5),
         Ty::String => out.push(6),
     }
     Ok(())
+}
+
+/// Append a declaration's parameter count and each parameter's name.
+fn serialize_params(params: &[String], out: &mut Vec<u8>) {
+    out.extend_from_slice(&(params.len() as u64).to_le_bytes());
+    for p in params {
+        serialize_str(p, out);
+    }
 }
 
 /// Serialize the run configuration into the fixed little-endian layout the runtime reads back:
@@ -114,8 +194,8 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) ->
 /// index, or a partition failure is returned as the corresponding `AotError`, not a panic.
 ///
 /// # Errors
-/// - `AotError::Unsupported` — `ty` has a type variable in it (`serialize_ty` says why), or `prog`
-///   has a register index at or past `MAX_REGISTERS`. Caller: reject the program before emission;
+/// - `AotError::Unsupported` — `ty` cannot be written as a runtime result type, or `prog` has a
+///   register index at or past `MAX_REGISTERS`. Caller: reject the program before emission;
 ///   this is a property of `prog`/`ty`, not a transient failure.
 /// - `AotError::Lower` — `analysis::partition` could not partition `prog` into disjoint
 ///   subroutines (see its own `# Errors`). Caller: `prog` is malformed; there is nothing to retry.
@@ -126,8 +206,7 @@ fn serialize_config(caps: Caps, depth_cap: u64, ty: &Ty, messages: &[String]) ->
 ///   declaration, or final `emit()` failed. Caller: usually an environment problem (unsupported
 ///   host ISA); retrying with the same inputs will not help.
 pub fn emit_object(prog: &Program, caps: Caps, ty: &Ty, opt: OptLevel) -> Result<Vec<u8>, AotError> {
-    // Reject a result type with a type variable up front (before building any IR) so such a program
-    // fails cleanly rather than doing codegen work it would only discard.
+    // Check the result type before building IR that could not be used.
     serialize_ty(ty, &mut Vec::new())?;
 
     // Reject an absurd register index BEFORE building any function (a billion-slot `Variable` bank
@@ -472,6 +551,65 @@ mod tests {
         want.extend_from_slice(&[1, 2]);
         want.extend_from_slice(&0u64.to_le_bytes()); // no messages
         assert_eq!(&b[32..], &want[..]);
+    }
+
+    /// `Option<Nat>` with its declaration: tag 10, the table, then the root, tag 8. A field's parameter is tag 9 and its
+    /// index. The bytes `redextape-native-rt`'s `config_reads_a_declared_type_back_whole` reads back.
+    #[test]
+    fn a_declared_type_is_written_with_its_table() {
+        use redextape_core::ty::{TyDef, TyDefs};
+        let s = |t: &str, out: &mut Vec<u8>| {
+            out.extend_from_slice(&(t.len() as u64).to_le_bytes());
+            out.extend_from_slice(t.as_bytes());
+        };
+        let def = TyDef {
+            params: vec!["T".into()],
+            kind: TyDefKind::Sum(vec![("None".into(), vec![]), ("Some".into(), vec![Ty::Var(0)])]),
+        };
+        let defs: TyDefs = [("Option".to_string(), def)].into_iter().collect();
+        let root = Ty::Named("Option".into(), vec![Ty::Nat]);
+        let ty = Ty::WithDefs(Box::new(defs.clone()), Box::new(root.clone()));
+        let b = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let mut want = vec![10u8];
+        want.extend_from_slice(&1u64.to_le_bytes());
+        s("Option", &mut want);
+        want.push(0);
+        want.extend_from_slice(&1u64.to_le_bytes());
+        s("T", &mut want);
+        want.extend_from_slice(&2u64.to_le_bytes());
+        s("None", &mut want);
+        want.extend_from_slice(&0u64.to_le_bytes());
+        s("Some", &mut want);
+        want.extend_from_slice(&1u64.to_le_bytes());
+        want.push(9);
+        want.extend_from_slice(&0u64.to_le_bytes());
+        want.push(8);
+        s("Option", &mut want);
+        want.extend_from_slice(&1u64.to_le_bytes());
+        want.push(0);
+        want.extend_from_slice(&0u64.to_le_bytes()); // no messages
+        assert_eq!(&b[32..], &want[..]);
+        // A table stands only at the root, and a parameter only in a declaration's field.
+        let nested = Ty::List(Box::new(ty));
+        assert!(matches!(serialize_config(DEFAULT_CAPS, 0, &nested, &[]), Err(AotError::Unsupported(_))));
+        let loose = Ty::WithDefs(Box::new(defs), Box::new(Ty::Named("Option".into(), vec![Ty::Var(0)])));
+        assert!(matches!(serialize_config(DEFAULT_CAPS, 0, &loose, &[]), Err(AotError::Unsupported(_))));
+    }
+
+    #[test]
+    fn aot_applies_the_declaration_field_depth_limit_before_emitting() {
+        use redextape_core::ty::{TyDef, TyDefs};
+        let with_field_at = |depth| {
+            let field = (0..depth).fold(Ty::Nat, |t, _| Ty::List(Box::new(t)));
+            let def =
+                TyDef { params: vec![], kind: TyDefKind::Sum(vec![("Z".into(), vec![]), ("S".into(), vec![field])]) };
+            let defs: TyDefs = [("N".into(), def)].into_iter().collect();
+            Ty::WithDefs(Box::new(defs), Box::new(Ty::Named("N".into(), vec![])))
+        };
+        let program = prog("enum N { Z } N::Z");
+        let emit = |depth| emit_object(&program, DEFAULT_CAPS, &with_field_at(depth), OptLevel::default());
+        assert!(emit(64).is_ok());
+        assert!(matches!(emit(65), Err(AotError::Unsupported(_))));
     }
 
     #[test]

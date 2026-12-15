@@ -232,7 +232,7 @@ state s: accept
     name: (identifier)))
 
 ================================================================================
-a half-typed function type is missing its result
+a half-typed function type takes the next line's first word as a declared type's name
 ================================================================================
 
 result (Nat) ->
@@ -245,10 +245,9 @@ state s: accept
   (result
     type: (function_type
       parameter: (primitive_type)
-      result: (primitive_type
-        (MISSING "Nat"))))
-  (state
-    name: (identifier)))
+      result: (named_type
+        name: (type_name))))
+  (ERROR))
 
 ================================================================================
 state names spelled like type names
@@ -315,5 +314,92 @@ state s: accept
       part: (function_type
         parameter: (primitive_type)
         result: (primitive_type))))
+  (state
+    name: (identifier)))
+
+================================================================================
+type declarations after the result that reaches them, generic and recursive
+================================================================================
+
+tapes 1
+start s
+version 1
+encoding unary
+width 4
+slots 1
+result (Tree<Nat>, P<Bool>)
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
+struct P<T> { x: Nat, y: (T) -> Option<T> }
+enum Option<T> { None, Some(T) }
+
+state s: accept
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (tapes
+    (number))
+  (start
+    target: (identifier))
+  (version
+    (number))
+  (encoding
+    name: (identifier))
+  (width
+    (number))
+  (slots
+    (number))
+  (result
+    type: (tuple_type
+      part: (named_type
+        name: (type_name)
+        argument: (primitive_type))
+      part: (named_type
+        name: (type_name)
+        argument: (primitive_type))))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (variant
+      name: (type_name))
+    (variant
+      name: (type_name)
+      field: (named_type
+        name: (type_name)
+        argument: (named_type
+          name: (type_name)))
+      field: (named_type
+        name: (type_name))
+      field: (named_type
+        name: (type_name)
+        argument: (named_type
+          name: (type_name)))))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (field_declaration
+      name: (type_name)
+      type: (primitive_type))
+    (field_declaration
+      name: (type_name)
+      type: (function_type
+        parameter: (named_type
+          name: (type_name))
+        result: (named_type
+          name: (type_name)
+          argument: (named_type
+            name: (type_name))))))
+  (type_declaration
+    name: (type_name)
+    (type_parameters
+      parameter: (type_name))
+    (variant
+      name: (type_name))
+    (variant
+      name: (type_name)
+      field: (named_type
+        name: (type_name))))
   (state
     name: (identifier)))

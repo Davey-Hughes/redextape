@@ -526,12 +526,28 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
                 }
             }
         } else if let Some((key, rest)) = trimmed.split_once(' ').filter(|(k, _)| {
-            matches!(*k, "version" | "encoding" | "width" | "slots" | "result" | "reduced" | "steps" | "tape")
+            matches!(
+                *k,
+                "version"
+                    | "encoding"
+                    | "width"
+                    | "slots"
+                    | "result"
+                    | "reduced"
+                    | "steps"
+                    | "tape"
+                    | "enum"
+                    | "struct"
+            )
         }) {
             if let Err(msg) = header_position(key, &states) {
                 diags.push(err(span, msg));
             } else if let Some(Err(msg)) = header.directive(key, rest, span) {
                 diags.push(err(span, msg));
+            } else if matches!(key, "enum" | "struct") {
+                // By written order for now; re-anchored by name order once every declaration is in.
+                let dir = TmDirective::Decl(header.decls_parsed() - 1);
+                attach(&mut comments, &mut pending, TmAnchor::Directive(dir), content);
             } else if let Some(dir) = directive_anchor(key, rest) {
                 attach(&mut comments, &mut pending, TmAnchor::Directive(dir), content);
             }
@@ -642,6 +658,14 @@ pub fn parse_tm_nav(src: &str) -> (TmDocument, NameIndex) {
 
     for text in pending.drain(..) {
         comments.push(AnchoredComment { text, anchor: TmAnchor::Eof, own_line: true });
+    }
+    let order = header.decl_order();
+    for c in &mut comments {
+        if let TmAnchor::Directive(TmDirective::Decl(k)) = &mut c.anchor
+            && let Some(&sorted) = order.get(*k)
+        {
+            *k = sorted;
+        }
     }
 
     let Some(tapes) = tapes else {
@@ -1115,6 +1139,72 @@ state halt: accept
         assert!(doc.diagnostics.is_empty(), "diagnostics: {:?}", doc.diagnostics);
         assert_eq!(doc.machine, Some(m));
         assert_eq!(doc.header, Some(h));
+    }
+
+    #[test]
+    fn declarations_after_the_result_round_trip_in_any_order() {
+        let ty = crate::ty::declared(
+            "(Option<Tree<Nat>>, P<Bool>)",
+            &[
+                "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }",
+                "struct P<T> { x: Nat, y: (T) -> Option<T> }",
+                "enum Option<T> { None, Some(T) }",
+            ],
+        );
+        let h = TmHeader::new(EncodingKind::Unary, 4, 1, ty, vec![(0, vec!['#', '_', '_', '_', '_', '#'])]);
+        let printed = print_tm_with(&increment(), &h);
+        assert!(
+            printed.contains(
+                "result (Option<Tree<Nat>>, P<Bool>)\n\
+enum Option<T> { None, Some(T) }\n\
+struct P<T> { x: Nat, y: (T) -> Option<T> }\n\
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n"
+            ),
+            "declarations follow the result in name order:\n{printed}"
+        );
+        let doc = parse_tm_full(&printed);
+        assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+        assert_eq!(doc.header.as_ref(), Some(&h));
+        // Written in another order, with a comment on each, it reads the same and prints each comment with its line.
+        let shuffled = printed.replace("enum Option<T> { None, Some(T) }\n", "").replace(
+            "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n",
+            "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }  ; tree\n; option\nenum Option<T> { None, Some(T) }\n",
+        );
+        let doc = parse_tm_full(&shuffled);
+        assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+        assert_eq!(doc.header.as_ref(), Some(&h));
+        let again = print_tm_doc(&doc).expect("prints");
+        assert!(
+            again.contains("; option\nenum Option<T> { None, Some(T) }\n")
+                && again.contains("enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }  ; tree\n"),
+            "{again}"
+        );
+    }
+
+    #[test]
+    fn a_declaration_the_tm_header_cannot_carry_is_refused_on_its_line() {
+        let head = "tapes 1\nstart s\nencoding unary\nwidth 4\nslots 1\n";
+        for (rest, said, line) in [
+            ("result Tree\nenum Tree { A }\nenum Tree { B }\n", "the type `Tree` is declared twice", "enum Tree { B }"),
+            (
+                "result Tree<Nat, Nat>\nenum Tree<T> { A(T) }\n",
+                "`Tree` takes 1 type argument, found 2 in `result`",
+                "result Tree<Nat, Nat>",
+            ),
+            (
+                "result Nat\nenum Foo { F }\n",
+                "the type `Foo` is declared but `result` does not reach it",
+                "enum Foo { F }",
+            ),
+            ("result Wobble\n", "unknown type `Wobble` in `result`", "result Wobble"),
+        ] {
+            let src = format!("{head}{rest}\nstate s: accept\n");
+            let doc = parse_tm_full(&src);
+            assert_eq!(doc.header, None, "{src}");
+            let found = doc.diagnostics.iter().find(|d| d.message == said);
+            let d = found.unwrap_or_else(|| panic!("{src}: {:?}", doc.diagnostics));
+            assert_eq!(&src[d.span.start..d.span.end], line, "{src}");
+        }
     }
 
     /// PROPERTY 4: a header-less file yields NO HEADER, NOT AN ERROR.

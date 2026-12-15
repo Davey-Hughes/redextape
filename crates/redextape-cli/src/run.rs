@@ -263,7 +263,7 @@ fn report_tm_decode(
             writeln!(
                 err,
                 "error: `{label}`'s tapes ran out of decode budget before finishing\n  \
-                 `MAX_DECODE_NODES` limits how many values a single decode may build; the header's \
+                 Decoding limits result size, depth and type instantiation; the header's \
                  declared result type may be entirely truthful — this is the tool's limit, not the file's"
             )?;
             Ok(Outcome::ToolFailed)
@@ -404,7 +404,7 @@ fn report_rxm_decode(
                 err,
                 "error: `{label}` ran, but decoding its result ran out of decode budget before \
                  finishing\n  \
-                 `MAX_DECODE_NODES` limits how many values a single decode may build; the \
+                 Decoding limits result size, depth and type instantiation; the \
                  declared result type may be entirely truthful — this is the tool's limit, not \
                  the file's"
             )?;
@@ -530,6 +530,12 @@ fn run_lambda_backend(
         Reduction::Normal(nf) => {
             return if let Some(v) = redextape_core::lambda::decode_lambda_ty(&nf, &ty) {
                 print_lambda_value(language, &v, &ty, label, out, err)
+            } else if let Some(v) =
+                mentions_named(&ty).then(|| redextape_core::lambda::decode_lambda_ty_opaque(&nf, &ty)).flatten()
+            {
+                // A declared type holding a function prints as its value does, the function as `<fn>`:
+                // `Inc(<fn>)` names the variant, which the normal form's λ text would hide.
+                print_lambda_value(language, &v, &ty, label, out, err)
             } else if has_function(&ty) {
                 print_normal_form(&nf, label, MAX_NORMAL_FORM_BYTES, out, err)
             } else {
@@ -594,14 +600,22 @@ pub const MAX_NORMAL_FORM_BYTES: usize = 65_536;
 
 /// Whether a result of type `ty` holds a function anywhere, the one case where the λ backend prints
 /// the term rather than a decoded value: a function is a value in the λ-calculus and has no other
-/// encoding.
+/// encoding. `ty::holds_function` reads a named type's fields from the type's own declarations.
 fn has_function(ty: &redextape_core::ty::Ty) -> bool {
+    redextape_core::ty::holds_function(ty)
+}
+
+/// Whether `ty` names a declared type outside every function type. Such a result holding a function
+/// decodes with the function opaque; a function result, and every result type without a declared type,
+/// keeps the normal form it has always printed.
+fn mentions_named(ty: &redextape_core::ty::Ty) -> bool {
     use redextape_core::ty::Ty;
     match ty {
-        Ty::Fun(..) => true,
-        Ty::List(elem) => has_function(elem),
-        Ty::Tuple(parts) => parts.iter().any(has_function),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Var(_) | Ty::Char | Ty::String => false,
+        Ty::Named(..) => true,
+        Ty::WithDefs(_, root) => mentions_named(root),
+        Ty::List(elem) => mentions_named(elem),
+        Ty::Tuple(parts) => parts.iter().any(mentions_named),
+        Ty::Fun(..) | Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
     }
 }
 

@@ -54,6 +54,17 @@
 (primitive_type) @type
 (list_type "List" @type)
 
+; A header's type declarations: `enum`/`struct` are keywords, and every name in a declaration is an `Ident` to the
+; printer (`ty::show_def_mapped`). The declared type, its parameters and each type it names are `@type`; a variant
+; is `@constructor` and a record field `@property`, so an editor can tell the three apart, though all project to
+; `Ident`.
+["enum" "struct"] @keyword
+(named_type name: (type_name) @type)
+(type_declaration name: (type_name) @type)
+(type_parameters parameter: (type_name) @type)
+(variant name: (type_name) @constructor)
+(field_declaration name: (type_name) @property)
+
 ; A packed cell run is ONE span (`write_header`), a symbol inside `[..]` is one span EACH
 ; (`write_syms`). Two nodes, same capture, same class.
 (tape cells: (identifier) @character)
@@ -64,7 +75,7 @@
 
 (comment) @comment
 
-["[" "]" "(" ")" "<" ">"] @punctuation.bracket
+["[" "]" "(" ")" "<" ">" "{" "}"] @punctuation.bracket
 
 ; `->` is a DELIMITER here, not an operator. TM emits no `Operator` class at all, and a map row for
 ; `@operator` would fail `every_capture_row_is_used`.

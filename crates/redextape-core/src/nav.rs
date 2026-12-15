@@ -65,6 +65,12 @@ pub enum DefKind {
     TypeParam,
     /// A `.rxt` name a `match` arm's pattern binds, over the arm's guard and body.
     Pattern,
+    /// A `.rxt` `enum` declaration's type name. Its extent is the whole declaration, so the outline
+    /// nests its variants under it.
+    SumType,
+    /// One variant of a `.rxt` `enum`, reached only through a path such as `Tree::Node`. Extentless,
+    /// like a parameter: its line is its type's.
+    Variant,
 }
 
 /// Whether an occurrence introduces a name or mentions one.

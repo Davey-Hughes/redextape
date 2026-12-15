@@ -27,7 +27,7 @@ use crate::tm::machine::{BLANK, Symbol};
 use crate::tm::single_tape::MAX_ENCODABLE_TAPES;
 use crate::tm::two_symbol::Code;
 use crate::ty::Ty;
-use crate::ty::{parse_ty, result_refusal};
+use crate::ty::{TyDef, parse_def, parse_ty, result_refusal, show_def_mapped, with_decls};
 
 /// The `.tm` header format version of a LOWERED machine's file, and what an absent `version` means.
 ///
@@ -369,6 +369,15 @@ pub(crate) fn write_header(out: &mut String, spans: &mut Classified, h: &TmHeade
     open(out, spans, "result", TmDirective::Result);
     show_mapped(out, spans, &h.result);
     close(out, spans, TmDirective::Result);
+    // The declarations the result reaches, a line each in name order, right after the `result` that needs them.
+    if let (_, Some(defs)) = crate::ty::peel(&h.result) {
+        for (k, (name, def)) in defs.iter().enumerate() {
+            let anchor = TmDirective::Decl(k);
+            cw.own_line(out, spans, TmAnchor::Directive(anchor), "");
+            show_def_mapped(out, spans, name, def);
+            close(out, spans, anchor);
+        }
+    }
     if let Some(r) = &h.reduction {
         write_reduced(out, spans, &r.stages, cw);
         directive(out, spans, "steps", &r.steps.to_string(), TokenClass::Nat, TmDirective::Steps);
@@ -461,6 +470,13 @@ pub(crate) struct HeaderParts {
     width: Option<usize>,
     slots: Option<u32>,
     result: Option<Ty>,
+    /// The `result` line's span, where a refusal of the type it names (`ty::with_decls`) points.
+    result_span: Option<Span>,
+    /// Each type declaration that parsed, in the order written, with the span of its line. `finish` checks them
+    /// against `result` and each other (`ty::with_decls`).
+    decls: Vec<(String, TyDef, Span)>,
+    /// Whether any declaration line was seen, parsed or not, for the reason `saw_tape` gives.
+    saw_decl: bool,
     /// The parsed, VALIDATED version — `Some` only once a `version` directive has been seen naming
     /// `HEADER_VERSION` or `REDUCED_HEADER_VERSION`. Not surfaced on `TmHeader`, which prints the one
     /// that `reduction` implies. It detects a duplicate directive, and `finish` reads it for the version
@@ -499,6 +515,21 @@ pub(crate) struct HeaderParts {
 }
 
 impl HeaderParts {
+    /// The `result` line's type: whether its names are declared is `finish`'s question, once every declaration is in.
+    fn result_directive(&mut self, val: &str, span: Span) -> Result<(), String> {
+        match (&self.result, parse_ty(val)) {
+            (Some(_), _) => Err("duplicate `result` directive".into()),
+            (None, Some(t)) => {
+                self.result = Some(t);
+                self.result_span = Some(span);
+                Ok(())
+            }
+            // A type `parse_ty` refuses (a `Var`, a type nested too deep) is rejected where it is
+            // WRITTEN rather than decoding to a silent `None` where it is read.
+            (None, None) => Err(result_refusal(val)),
+        }
+    }
+
     /// Offer one non-comment line's `key` and remainder, plus that line's `span` (needed only for a
     /// `tape` line — see the field doc on `tapes`). Returns `None` if `key` is not a header directive
     /// (the caller keeps looking), `Some(Ok(()))` if it was consumed, `Some(Err(msg))` if it was a
@@ -604,16 +635,11 @@ impl HeaderParts {
                 }
                 (None, _) => Err(format!("expected `slots <0..={MAX_SLOTS}>`, found `{val}`")),
             }),
-            "result" => Some(match (&self.result, parse_ty(val)) {
-                (Some(_), _) => Err("duplicate `result` directive".into()),
-                (None, Some(t)) => {
-                    self.result = Some(t);
-                    Ok(())
-                }
-                // A type `parse_ty` refuses (a `Var`, a type nested too deep) is rejected where it is
-                // WRITTEN rather than decoding to a silent `None` where it is read.
-                (None, None) => Err(result_refusal(val)),
-            }),
+            "enum" | "struct" => {
+                self.saw_decl = true;
+                Some(parse_def(key, val).map(|(name, def)| self.decls.push((name, def, span))))
+            }
+            "result" => Some(self.result_directive(val, span)),
             "tape" => {
                 self.saw_tape = true;
                 let Some((idx, cells)) = val.split_once(' ') else {
@@ -631,6 +657,17 @@ impl HeaderParts {
             }
             _ => None,
         }
+    }
+
+    /// How many declaration lines have parsed so far: the last one's index in written order is this less one.
+    pub(crate) fn decls_parsed(&self) -> usize {
+        self.decls.len()
+    }
+
+    /// Each parsed declaration's place in name order, by its place in written order: what a comment anchored to the
+    /// `k`th declaration written is re-anchored to, since the printer writes them in name order.
+    pub(crate) fn decl_order(&self) -> Vec<usize> {
+        crate::ty::decl_order(self.decls.iter().map(|(name, _, _)| name.as_str()))
     }
 
     /// Decide what the accumulated directives amount to, given the file's declared `n_tapes`.
@@ -666,6 +703,15 @@ impl HeaderParts {
         .filter_map(|(name, absent)| absent.then_some(name))
         .collect();
 
+        if missing.len() == 4 && self.saw_decl {
+            return (
+                None,
+                vec![(
+                    "a type declaration without a header (needs `encoding`, `width`, `slots`, `result`)".into(),
+                    None,
+                )],
+            );
+        }
         if missing.len() == 4 {
             return if self.saw_tape || self.saw_version || self.saw_reduced.is_some() || self.saw_steps.is_some() {
                 (
@@ -710,6 +756,14 @@ impl HeaderParts {
             (self.encoding, self.width, self.slots, self.result)
         else {
             return (None, vec![("incomplete header: missing a required directive".into(), None)]);
+        };
+        let spans: Vec<Span> = self.decls.iter().map(|(_, _, span)| *span).collect();
+        let decls = self.decls.into_iter().map(|(name, def, _)| (name, def)).collect();
+        let result = match with_decls(result, decls) {
+            Ok(result) => result,
+            Err((msg, at)) => {
+                return (None, vec![(msg, at.map_or(self.result_span, |i| spans.get(i).copied()))]);
+            }
         };
         let tapes: Vec<(usize, Vec<Symbol>)> = self.tapes.into_iter().map(|(i, cells, _)| (i, cells)).collect();
         let mut header = TmHeader::new(encoding, width, slots, result, tapes);

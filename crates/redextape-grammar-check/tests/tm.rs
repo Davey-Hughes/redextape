@@ -375,3 +375,31 @@ fn every_printed_token_is_captured() {
         );
     }
 }
+
+/// The type declarations a header carries after `result`, printed by the printer the authority is: a corpus file
+/// that declares them out of name order, read and printed back. The printer writes them in name order, and the
+/// grammar must agree with that text span for span.
+#[test]
+fn the_tm_grammar_agrees_with_the_printer_on_type_declarations() {
+    let (_, src) = CORPUS
+        .iter()
+        .find(|(name, _)| name.starts_with("type declarations"))
+        .expect("the corpus carries a file with type declarations");
+    let doc = redextape_core::tm::parse_tm_full(src);
+    assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+    let (machine, header) = (doc.machine.expect("a machine"), doc.header.expect("a header"));
+    let (text, want) = redextape_core::tm::print_tm_with_mapped(&machine, &header);
+    let decls: Vec<&str> = text.lines().filter(|l| l.starts_with("enum ") || l.starts_with("struct ")).collect();
+    assert_eq!(
+        decls,
+        [
+            "enum Option<T> { None, Some(T) }",
+            "struct P<T> { x: Nat, y: (T) -> Option<T> }",
+            "enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }",
+        ],
+        "in name order, after `result`"
+    );
+    if let Err(why) = compare_printed(&text, &want) {
+        panic!("the declarations diverged:\n{why}");
+    }
+}

@@ -107,7 +107,7 @@ module.exports = grammar({
     // One node per directive rather than a shared `(directive key: value:)`, because the queries must
     // give `encoding`'s operand and `result`'s operand DIFFERENT captures (`@variable` and `@type`,
     // both projecting to `Ident`).
-    _directive: $ => choice($.version, $.encoding, $.width, $.slots, $.result, $.reduced, $.steps),
+    _directive: $ => choice($.version, $.encoding, $.width, $.slots, $.result, $.type_declaration, $.reduced, $.steps),
 
     version: $ => seq('version', $.number),
     encoding: $ => seq('encoding', field('name', $.identifier)),
@@ -115,13 +115,39 @@ module.exports = grammar({
     slots: $ => seq('slots', $.number),
     result: $ => seq('result', field('type', $._type)),
 
+    // A declaration the `result` type reaches, `enum Tree<T> { Leaf, Node(Tree<T>, T) }` or `struct P<T> { x: Nat,
+    // y: T }`, as `ty::show_def` writes it and `ty::parse_def` reads it. A trailing `,` is allowed, as `parse_def`
+    // allows it.
+    type_declaration: $ => choice(
+      seq('enum', field('name', $.type_name), optional($.type_parameters), '{',
+        optional(seq($.variant, repeat(seq(',', $.variant)), optional(','))), '}'),
+      seq('struct', field('name', $.type_name), optional($.type_parameters), '{',
+        optional(seq($.field_declaration, repeat(seq(',', $.field_declaration)), optional(','))), '}'),
+    ),
+    type_parameters: $ => seq($._open_arguments, field('parameter', $.type_name),
+      repeat(seq(',', field('parameter', $.type_name))), '>'),
+    variant: $ => seq(field('name', $.type_name),
+      optional(seq('(', field('field', $._type), repeat(seq(',', field('field', $._type))), ')'))),
+    field_declaration: $ => seq(field('name', $.type_name), ':', field('type', $._type)),
+
     // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
     // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
     // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
-    _type: $ => choice($.primitive_type, $.list_type, $.function_type, $.tuple_type),
+    _type: $ => choice($.primitive_type, $.list_type, $.named_type, $.function_type, $.tuple_type),
     primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
+    // A declared type, `Tree` or `Option<Nat>`. Its name is a `type_name`, not an `identifier`, whose pattern would
+    // run on through `<Nat>`. Its arguments open with `_open_arguments`, for the reason given there.
+    named_type: $ => seq(field('name', $.type_name), optional(seq(
+      $._open_arguments, field('argument', $._type), repeat(seq(',', field('argument', $._type))), '>'))),
+    // The `<` after a declared name. A complete `result Tree` may be followed by a line's keyword, which is lexed
+    // as an `identifier` first, and an `identifier` matches `<Nat>` whole, so without the precedence the longer
+    // token would win the `<`.
+    _open_arguments: _ => alias(token(prec(1, '<')), '<'),
+    // The names a header declares: a type, its parameters, its variants and its fields, all `parse_def`'s
+    // `[A-Za-z_][A-Za-z0-9_]*`.
+    type_name: _ => /[A-Za-z_][A-Za-z0-9_]*/,
     // A `(` opens a function's parameters when `->` follows its `)`, else a tuple, as in `parse_ty`; it
     // never groups, so `(Nat) -> (Nat) -> Nat` has one parse: a function whose result is a function.
     function_type: $ => seq(

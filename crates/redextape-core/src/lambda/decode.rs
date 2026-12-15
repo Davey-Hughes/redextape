@@ -4,8 +4,8 @@
 //! indistinguishable from `[false]`. `expected` (the reference result) says how to read `nf`.
 
 use crate::lambda::term::{LambdaTerm, Node};
-use crate::ty::Ty;
-use crate::value::{Functions, Value};
+use crate::ty::{Ty, Unfolder};
+use crate::value::{Functions, MAX_VALUE_DEPTH, Value};
 use std::rc::Rc;
 
 /// Decode a normal-form term to a `Value`, guided by the type/shape of `expected`. Returns the decoded
@@ -69,8 +69,24 @@ pub fn decode_lambda_ty_opaque(nf: &LambdaTerm, ty: &Ty) -> Option<Value> {
 }
 
 /// The type-directed decode both entry points share; `fns` says whether a `Ty::Fun` reads as
-/// `Value::Function` or refuses.
+/// `Value::Function` or refuses. A `WithDefs` root is peeled here, and its definitions read each named part.
 fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
+    let (root, defs) = crate::ty::peel(ty);
+    decode_at(nf, root, &mut Cx { fns, unfold: Unfolder::new(defs) }, 0)
+}
+
+/// What a decode holds fixed from its root down: how a function reads, and the root's definitions.
+struct Cx<'d> {
+    fns: Functions,
+    unfold: Unfolder<'d>,
+}
+
+/// `depth` counts the value containers around `nf`, including those between recursive named values.
+fn decode_at(nf: &LambdaTerm, ty: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<Value> {
+    if depth >= MAX_VALUE_DEPTH && matches!(ty, Ty::List(_) | Ty::String | Ty::Tuple(_) | Ty::Named(..)) {
+        return None;
+    }
+    let fns = cx.fns;
     match ty {
         // A `Char` is its code point and a `String` its `List<Char>` here, as on every backend.
         Ty::Nat | Ty::Char => decode_church(nf).map(Value::Nat),
@@ -78,13 +94,23 @@ fn decode_ty(nf: &LambdaTerm, ty: &Ty, fns: Functions) -> Option<Value> {
         // No encoding to read: `Unit` types statements (`while`, assignment), and a program of that
         // type has no value. Declaring it is legitimate, so the normal form is ignored, not rejected.
         Ty::Unit => Some(Value::Unit),
-        Ty::List(elem) => decode_list_ty(nf, elem, fns),
-        Ty::String => decode_list_ty(nf, &Ty::Char, fns),
-        Ty::Tuple(parts) => decode_tuple_ty(nf, parts, fns),
+        Ty::List(elem) => decode_list_ty(nf, elem, cx, depth),
+        Ty::String => decode_list_ty(nf, &Ty::Char, cx, depth),
+        Ty::Tuple(parts) => decode_tuple_ty(nf, parts, cx, depth),
+        // A sum's value is the Scott list of its tag and fields, its variant's cells read as a tuple's parts; a
+        // record's the list of its fields. A tag with no variant, or a count of fields other than the variant's,
+        // is no value of the type.
+        Ty::Named(..) => {
+            let unfolded =
+                cx.unfold.unfold(ty, || usize::try_from(decode_church(scott_spine(nf)?.first()?)?).ok()).ok()?;
+            let Ty::Tuple(parts) = &unfolded.cells else { return None };
+            decode_tuple_ty(nf, parts, cx, depth)
+        }
         Ty::Fun(..) if fns == Functions::Opaque => decode_function(nf),
         // Refused by the plain decode, whose `None` is how `run --backend lambda` knows to print the term.
         // A bare type variable stays refused under `Opaque` too: it names no shape to check the term against.
-        Ty::Fun(..) | Ty::Var(_) => None,
+        // A `WithDefs` is only ever the root, which `decode_ty` peels.
+        Ty::Fun(..) | Ty::Var(_) | Ty::WithDefs(..) => None,
     }
 }
 
@@ -97,24 +123,28 @@ fn decode_function(nf: &LambdaTerm) -> Option<Value> {
 
 /// Scott list under an element type: `nil = \n.\c. n`, `cons H T = \n.\c. c H T`.
 ///
-/// ITERATIVE over the spine, recursive only into HEADS. That is what bounds decode depth by the TYPE's
-/// nesting instead of the list's length — the one axis here that grows with the data. No node budget is
-/// needed on top (`tm::decode_tape_ty` needs one because the TM heap is a GRAPH whose cells address each
-/// other; a λ normal form is a finite tree already in memory, so every walk terminates by construction).
-fn decode_list_ty(nf: &LambdaTerm, elem: &Ty, fns: Functions) -> Option<Value> {
-    let heads = scott_spine(nf)?.into_iter().map(|h| decode_ty(h, elem, fns)).collect::<Option<Vec<_>>>()?;
-    Some(cons_list(heads))
+/// Walking the spine iteratively keeps its length off the stack. Its heads descend one container
+/// level each, even when the type recurs through a named field.
+fn decode_list_ty(nf: &LambdaTerm, elem: &Ty, cx: &mut Cx<'_>, depth: usize) -> Option<Value> {
+    let mut values = Vec::new();
+    for head in scott_spine(nf)? {
+        values.push(decode_at(head, elem, cx, depth + 1)?);
+    }
+    Some(cons_list(values))
 }
 
 /// A tuple under its parts' types: the Scott list of its parts, EXACTLY `parts.len()` cells and then
 /// nil, part `i` decoded at `parts[i]`. A spine of any other length is refused, not truncated or
 /// padded, since it is not a value of the type.
-fn decode_tuple_ty(nf: &LambdaTerm, parts: &[Ty], fns: Functions) -> Option<Value> {
+fn decode_tuple_ty(nf: &LambdaTerm, parts: &[Ty], cx: &mut Cx<'_>, depth: usize) -> Option<Value> {
     let heads = scott_spine(nf)?;
     if heads.len() != parts.len() {
         return None;
     }
-    let values = heads.into_iter().zip(parts).map(|(h, ty)| decode_ty(h, ty, fns)).collect::<Option<Vec<_>>>()?;
+    let mut values = Vec::with_capacity(heads.len());
+    for (head, ty) in heads.into_iter().zip(parts) {
+        values.push(decode_at(head, ty, cx, depth + 1)?);
+    }
     Some(cons_list(values))
 }
 
@@ -415,5 +445,58 @@ mod tests {
             let expected = Value::list_of_nats(&ns);
             prop_assert_eq!(decode(&nf, &expected), Some(expected.clone()));
         }
+    }
+
+    /// The normal form of the Scott list of `items`, built directly, as `scott_list_nf` builds one of numerals.
+    fn scott_nf(items: Vec<LambdaTerm>) -> LambdaTerm {
+        items.into_iter().rev().fold(nil(), |acc, h| abs("n", abs("c", app(app(var(0), h), acc))))
+    }
+
+    /// A sum's normal form: the Scott list of its tag and fields.
+    fn variant_nf(tag: u64, fields: Vec<LambdaTerm>) -> LambdaTerm {
+        scott_nf(std::iter::once(church(tag)).chain(fields).collect())
+    }
+
+    #[test]
+    fn a_sum_decodes_by_its_tag_and_its_variant_fields() {
+        let tree = crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"]);
+        let node = variant_nf(1, vec![variant_nf(0, vec![]), church(3), variant_nf(0, vec![])]);
+        let v = decode_lambda_ty(&node, &tree).expect("a tree");
+        assert_eq!(crate::value::format_value_capped(&v, &tree, 100).as_deref(), Some("Node(Leaf, 3, Leaf)"));
+        let option = crate::ty::declared("Option<Bool>", &["enum Option<T> { None, Some(T) }"]);
+        let v = decode_lambda_ty(&variant_nf(1, vec![tru()]), &option).expect("an option");
+        assert_eq!(crate::value::format_value_capped(&v, &option, 100).as_deref(), Some("Some(true)"));
+    }
+
+    /// A tag with no variant, or a field too many or too few, is no value of the type.
+    #[test]
+    fn a_bad_tag_or_field_count_decodes_to_none() {
+        let tree = crate::ty::declared("Tree", &["enum Tree { Leaf, Node(Tree, Nat, Tree) }"]);
+        let leaf = || variant_nf(0, vec![]);
+        for bad in [
+            variant_nf(2, vec![]),
+            variant_nf(0, vec![church(1)]),
+            variant_nf(1, vec![leaf(), church(3)]),
+            variant_nf(1, vec![leaf(), church(3), leaf(), leaf()]),
+            church(0),
+        ] {
+            assert_eq!(decode_lambda_ty(&bad, &tree), None);
+        }
+    }
+
+    /// `MAX_VALUE_DEPTH` named values on one path decode, the outermost counted, and one more does not, on a 2 MiB
+    /// thread.
+    #[test]
+    fn named_values_nest_to_max_value_depth_on_a_small_stack() {
+        let worker = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                let ty = crate::ty::declared("N", &["enum N { Z, S(N) }"]);
+                let peano = |n: usize| (0..n).fold(variant_nf(0, vec![]), |inner, _| variant_nf(1, vec![inner]));
+                let max = crate::value::MAX_VALUE_DEPTH;
+                (decode_lambda_ty(&peano(max - 1), &ty).is_some(), decode_lambda_ty(&peano(max), &ty).is_some())
+            })
+            .expect("spawns");
+        assert_eq!(worker.join().expect("no stack overflow"), (true, false));
     }
 }

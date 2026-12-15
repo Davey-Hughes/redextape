@@ -53,7 +53,10 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
   `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
   the program's root, one per type, so every backend compares only numbers. A `match` is checked
   for missing and unreachable arms (`pattern.rs`, usefulness with a witness) and lowers arm by arm
-  to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. A standard library
+   to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. Enum constructors
+   lower to pairs of a zero-based tag and a list of fields. Result types carry the reachable
+   declarations so the decoders can recover variant names and field types, including when reading
+   compiled `.tm` and `.rxm` files. A standard library
   written in the language itself (`src/library/*.rxt`, checked by `library.rs`) answers a method call
   no binding in scope answers, such as `xs.map(f)`, and the two functions a range `a..b` or `a..=b`
   calls: desugar binds the functions a program uses, and what they reach, around the program under
@@ -161,6 +164,34 @@ comments included, and has LLVM parse it back into a module that prints the same
 
 **`redextape-llvm-wasm`** is the sixteenth: that crate's `#[wasm_bindgen]` surface, built into `pkg-llvm/`. It exports
 `llvmIr`, which takes what `Session::clifInput` writes and returns the lines.
+
+### AOT result types
+
+The native executable's runtime configuration stores the whole result type. Type tags are bytes:
+`0` Nat, `1` Bool, `2` Unit, `3` List (element type), `4` function (parameter count, parameter types,
+result type), `5` Char, `6` String and `7` tuple (part count, part types). Named types use tag `8`
+(name, argument count, argument types); tag `9` is a parameter index inside a declaration.
+
+Tag `10` wraps the root type with its declaration table. It stores the declaration count, then each
+declaration's name, kind byte (`0` enum, `1` record), parameter count and parameter names. An enum
+stores its variant count followed by each variant's name, field count and field types. A record
+stores its field count followed by each field's name and type. The root type follows the table.
+Counts and indices are little-endian `u64`s; strings store their byte count followed by UTF-8.
+For types with declarations, both the AOT writer and reader require the root and each declaration
+field type to round-trip through the compiled-header validator. In the 2026-12-14 review, a field
+with 64 nested list types was accepted and one with 65 was refused.
+
+### Named result limits
+
+Typed λ, rxm and Turing machine decoders, the value printer and the heap views use the same
+container depth and named-type instantiation limits. As of 2026-12-14, a path fits up to 512
+containers, counting each named value, list or tuple as one. Following a list spine adds no depth.
+An enum's tag selects the only variant whose field types are instantiated. Each walk can spend
+16,384 units on new field layouts, charging one per type node (including the layout tuple) and
+one per byte of a copied type name before substituting arguments. An instantiated field type
+must fit the compiled-header type depth limit. Cached layouts can be reused without another charge.
+When the result type itself bounds container depth, rxm and TM decoding and heap highlighting
+reuse shared cells even when the cells are reached at different nesting depths.
 
 ### The oracle
 

@@ -356,7 +356,8 @@ fn canonical(scheme: &Scheme) -> Scheme {
                 work.push(r);
                 work.extend(ps.iter().rev());
             }
-            Ty::Tuple(ps) => work.extend(ps.iter().rev()),
+            Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps.iter().rev()),
+            Ty::WithDefs(_, root) => work.push(root),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
@@ -376,7 +377,8 @@ fn canonical(scheme: &Scheme) -> Scheme {
                 work.push(r);
                 work.extend(ps.iter_mut());
             }
-            Ty::Tuple(ps) => work.extend(ps.iter_mut()),
+            Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps.iter_mut()),
+            Ty::WithDefs(_, root) => work.push(root),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
         }
     }
@@ -461,6 +463,7 @@ impl<'a> Body<'a> {
             | Expr::Break { .. }
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
+            Expr::Qualified { .. } => self.refuse("a path to an enum variant"),
             Expr::Var { name, .. } => self.refer(scope, name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 work.extend(items.iter().map(|e| Work::E(e, scope)));
@@ -588,6 +591,7 @@ fn check_body<'a>(
                             work.push(Work::B(body, inner));
                         }
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),
+                        Stmt::SumType { .. } => b.refuse("an enum declaration"),
                     }
                     i += 1;
                 }

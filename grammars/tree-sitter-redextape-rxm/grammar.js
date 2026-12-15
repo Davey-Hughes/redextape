@@ -82,6 +82,10 @@ const S       = ['fail'];
 // explicitly.
 const RESULT = 'result';
 
+// The keywords of a type declaration line, spelled once for `RESERVED` and the `type_declaration` rule, for the
+// reason `RESULT` gives: `enum:` and `struct:` are labels, as `parse_rxm_full` reads them.
+const DECLARE = ['enum', 'struct'];
+
 // `choice()` of a single element is a `tree-sitter generate` warning ("contains a `seq` or
 // `choice` rule with a single element"), which four of the eight shapes below hit, since they hold
 // exactly one mnemonic (`R`, `RI`, `RL`, `S`). `oneOf` collapses that case in one place so all eight
@@ -90,7 +94,7 @@ const oneOf = xs => (xs.length === 1 ? xs[0] : choice(...xs));
 
 // Every word this grammar spells as a string literal, and therefore every word tree-sitter's
 // keyword extraction would otherwise refuse to read as a label name. See `_label_name`.
-const RESERVED = [...NULLARY, ...R, ...RR, ...RRR, ...RI, ...RL, ...L, ...S, RESULT];
+const RESERVED = [...NULLARY, ...R, ...RR, ...RRR, ...RI, ...RL, ...L, ...S, RESULT, ...DECLARE];
 
 module.exports = grammar({
   name: 'redextape_rxm',
@@ -107,20 +111,44 @@ module.exports = grammar({
   rules: {
     source_file: $ => repeat($._line),
 
-    _line: $ => choice($.result, $.label, $._instruction),
+    _line: $ => choice($.result, $.type_declaration, $.label, $._instruction),
 
-    // The whole header. One directive, and `RxmHeader`'s doc says why there is no `version`: the
-    // rxm form has had one encoding since it existed, and a directive with a single legal value is
-    // a field nothing can use.
+    // The whole header: one directive and the declarations its type reaches. `RxmHeader`'s doc says why
+    // there is no `version`: the rxm form has had one encoding since it existed, and a directive with a
+    // single legal value is a field nothing can use.
     result: $ => seq(RESULT, field('type', $._type)),
+
+    // `enum Tree<T> { Leaf, Node(Tree<T>, T) }` or `struct P<T> { x: Nat, y: T }`, as `ty::show_def` writes a
+    // declaration and `ty::parse_def` reads one. A trailing `,` is allowed, as `parse_def` allows it.
+    type_declaration: $ => choice(
+      seq('enum', field('name', $.type_name), optional($.type_parameters), '{',
+        optional(seq($.variant, repeat(seq(',', $.variant)), optional(','))), '}'),
+      seq('struct', field('name', $.type_name), optional($.type_parameters), '{',
+        optional(seq($.field_declaration, repeat(seq(',', $.field_declaration)), optional(','))), '}'),
+    ),
+    type_parameters: $ => seq($._open_arguments, field('parameter', $.type_name),
+      repeat(seq(',', field('parameter', $.type_name))), '>'),
+    variant: $ => seq(field('name', $.type_name),
+      optional(seq('(', field('field', $._type), repeat(seq(',', field('field', $._type))), ')'))),
+    field_declaration: $ => seq(field('name', $.type_name), ':', field('type', $._type)),
 
     // A type is a node per part, `show`'s form and `parse_ty`'s grammar, so an editor colours each type
     // name and each bracket the way the printer classifies them. Plain string tokens: `word` makes the
     // type names keywords only where a type can stand, so a name spelled `Nat` elsewhere is still an
     // `identifier`.
-    _type: $ => choice($.primitive_type, $.list_type, $.function_type, $.tuple_type),
+    _type: $ => choice($.primitive_type, $.list_type, $.named_type, $.function_type, $.tuple_type),
     primitive_type: _ => choice('Nat', 'Bool', 'Unit', 'Char', 'String'),
     list_type: $ => seq('List', '<', field('element', $._type), '>'),
+    // A declared type, `Tree` or `Option<Nat>`. Its name is a `type_name`, not an `identifier`, whose pattern would
+    // run on through `<Nat>`. Its arguments open with `_open_arguments`, for the reason given there.
+    named_type: $ => seq(field('name', $.type_name), optional(seq(
+      $._open_arguments, field('argument', $._type), repeat(seq(',', field('argument', $._type))), '>'))),
+    // The `<` after a declared name. A label may follow a complete `result Tree` on the next line, and an
+    // `identifier` matches `<Nat>:` whole, so without the precedence the longer label would win the `<`.
+    _open_arguments: _ => alias(token(prec(1, '<')), '<'),
+    // The names a header declares: a type, its parameters, its variants and its fields, all `parse_def`'s
+    // `[A-Za-z_][A-Za-z0-9_]*`.
+    type_name: _ => /[A-Za-z_][A-Za-z0-9_]*/,
     // A `(` opens a function's parameters when `->` follows its `)`, else a tuple, as in `parse_ty`; it
     // never groups, so `(Nat) -> (Nat) -> Nat` has one parse: a function whose result is a function.
     function_type: $ => seq(

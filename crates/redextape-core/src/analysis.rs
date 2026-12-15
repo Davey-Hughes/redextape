@@ -217,7 +217,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Return
         | TokenKind::Match
         | TokenKind::Panic
-        | TokenKind::Assert => TokenClass::Keyword,
+        | TokenKind::Assert
+        | TokenKind::Enum => TokenClass::Keyword,
         TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star
@@ -253,7 +254,8 @@ fn class_of(k: TokenKind) -> TokenClass {
         | TokenKind::Colon
         | TokenKind::Arrow
         | TokenKind::FatArrow
-        | TokenKind::At => TokenClass::Punct,
+        | TokenKind::At
+        | TokenKind::ColonColon => TokenClass::Punct,
         TokenKind::Char(_) | TokenKind::Str => TokenClass::Str,
         // Kept apart from the real-punctuation arm above rather than merged into it, even though both
         // produce `Punct` today: `Eof` is a synthetic end-of-scan marker with no source character

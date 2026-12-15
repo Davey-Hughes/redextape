@@ -329,3 +329,27 @@ fn each_label_capture_lands_on_its_own_positions() {
         assert!(!decl_spans.contains(&(*s, *e)), "a target at {s}..{e} was also captured as a declaration");
     }
 }
+
+/// The type declarations a header carries after `result`, printed by the printer the authority is: a corpus file
+/// that declares them out of name order, read and printed back. The printer writes them in name order, and the
+/// grammar must agree with that text span for span.
+#[test]
+fn the_rxm_grammar_agrees_with_the_printer_on_type_declarations() {
+    let (_, src) = CORPUS
+        .iter()
+        .find(|(name, _)| name.starts_with("type declarations"))
+        .expect("the corpus carries a file with type declarations");
+    let doc = redextape_core::tm::parse_rxm_full(src);
+    assert!(doc.diagnostics.is_empty(), "{:?}", doc.diagnostics);
+    let (program, header) = (doc.program.expect("a program"), doc.header.expect("a header"));
+    let (text, want) = redextape_core::tm::print_rxm_with_mapped(&program, &header);
+    assert!(
+        text.starts_with(
+            "result (Tree<Nat>, P<Bool>)\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Nat, y: (T) -> Option<T> }\nenum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n\n"
+        ),
+        "in name order, after `result`: {text}"
+    );
+    if let Err(why) = compare_printed(&text, &want) {
+        panic!("the declarations diverged:\n{why}");
+    }
+}

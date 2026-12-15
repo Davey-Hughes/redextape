@@ -405,10 +405,11 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 429 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+`grammar.js` is 452 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
 more parts), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
 `while`, `for` over a list or a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`),
-expression statements, `assert` with a condition and optional string message, `if` and `match` statements
+expression statements, `assert` with a condition and optional string message, `enum` declarations (optional
+`<T, …>` type parameters, an empty body or a trailing comma, a `variant` with or without field types), `if` and `match` statements
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
@@ -416,7 +417,8 @@ prefix `!`, calls, method calls (UFCS chains), `if` with or without `else` and `
 `continue` and `return` with or without a value, `match` with arms, guards and patterns (literals, names,
 tuples, lists with a `..` or `name @ ..` rest, `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
-two or more parts, `.0` projections on a number token, parenthesized expressions, `panic` with a string message, identifiers, numbers,
+two or more parts, `.0` projections on a number token, parenthesized expressions, `panic` with a string message,
+`Type::Variant` paths (`scoped_identifier`, called or bare), identifiers, numbers,
 booleans, and string and character literals, each one token with its escapes inside it. A closure's
 parameters take optional types as a `fn`'s do. Types: a name (`type_identifier`, `_` included), a
 `generic_type` such as `List<Nat>`, a `tuple_type` of two or more parts, a `function_type` `fn(A, …) -> R`
@@ -466,9 +468,10 @@ and the parser splits it where a closure's parameter list closes, as rustc's doe
 the grammar takes it as one token too, so the two colour it alike, and the inner `closure` node starts at
 it. `mini::CORPUS` and `test/corpus/expressions.txt` pin it.
 
-**Four field names are load-bearing for `queries/highlights.scm`**, so renaming one means editing both
+**Seven field names are load-bearing for `queries/highlights.scm`**, so renaming one means editing both
 files and rerunning the differential: `call_expression` `function:`, `method_call` `method:`,
-`function_definition` `name:`, `parameters` `parameter:`. The grammar defines more fields than that —
+`function_definition` `name:`, `parameters` `parameter:`, `scoped_identifier` `type:`/`name:` and `variant`
+`name:`. The grammar defines more fields than that —
 `let_statement` `name:`/`type:`/`pattern:`/`value:`, `tuple_pattern` `name:`, `function_definition`
 `type_parameters:`/`return_type:`/`body:`, `parameters` `type:`, `type_parameters` `parameter:`,
 `generic_type` `name:`, `function_type` `return_type:`,
@@ -476,5 +479,5 @@ files and rerunning the differential: `call_expression` `function:`, `method_cal
 `variable:`/`list:`/`body:`, `range_expression` `start:`/`end:`, `if_expression`
 `condition:`/`consequence:`/`alternative:`, `method_call` `receiver:`, `field_expression`
 `value:`/`field:`, `closure` `body:`, `assert_statement` `condition:`/`message:`, `panic_expression`
-`message:` — and no query reads them today. They exist for a consumer that
+`message:`, `enum_declaration` `name:`/`type_parameters:` — and no query reads them today. They exist for a consumer that
 walks the tree rather than colours it, which is not one this repository ships.

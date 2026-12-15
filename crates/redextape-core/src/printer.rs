@@ -19,7 +19,7 @@ use std::borrow::Borrow;
 
 use crate::ast::{
     BinOp, Block, Expr, MatchArm, Message, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
-    TypeParam,
+    TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -298,6 +298,11 @@ impl<'a> Printer<'a> {
                 self.out.push('"');
             }
             Expr::Var { name, .. } => self.out.push_str(name),
+            Expr::Qualified { ty, variant, .. } => {
+                self.out.push_str(ty);
+                self.out.push_str("::");
+                self.out.push_str(variant);
+            }
             Expr::Binary { .. } => self.binary_chain(e),
             Expr::List { items, span } => self.list(items, *span),
             Expr::Tuple { items, span } => self.bracketed('(', ')', items, *span),
@@ -1219,7 +1224,53 @@ impl Printer<'_> {
                 self.fault_args("assert", &items, *span, span.end);
                 self.out.push(';');
             }
+            Stmt::SumType { name, type_params: params, variants, span, .. } => {
+                self.out.push_str("enum ");
+                self.out.push_str(name);
+                type_params(&mut self.out, params);
+                self.out.push(' ');
+                self.variants(variants, *span);
+            }
         }
+    }
+
+    /// An `enum`'s body: `{ A, B(T) }` on the declaration's line when it fits and holds no comment, and otherwise
+    /// one variant to a line, each with a trailing comma, a comment kept before the variant it precedes.
+    fn variants(&mut self, variants: &[Variant], span: Span) {
+        let commented = self.comments[self.next..].iter().any(|c| c.span.start < span.end);
+        if !commented {
+            let mark = self.mark();
+            self.out.push_str("{ ");
+            for (i, v) in variants.iter().enumerate() {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                variant(&mut self.out, v);
+            }
+            self.out.push_str(" }");
+            if self.fits_inline_since(mark) {
+                return;
+            }
+            self.rewind(mark);
+        }
+        if self.abort_if_speculating() {
+            return;
+        }
+        self.out.push('{');
+        self.level += 1;
+        let mut first = true;
+        for v in variants {
+            self.open_line(v.span.start, first);
+            first = false;
+            variant(&mut self.out, v);
+            self.out.push(',');
+            self.last_end = v.fields.last().map_or(v.span.end, |f| f.span.end);
+        }
+        self.flush_before(span.end, first);
+        self.level -= 1;
+        self.end_line();
+        self.indent();
+        self.out.push('}');
     }
 
     /// The top-level block: same as `block_body` but with no braces and no leading newline before the
@@ -1286,6 +1337,21 @@ pub fn print_with_width(parsed: &Parsed<'_>, width: usize) -> String {
     let mut p = Printer::with_width(parsed.src, &parsed.comments, width);
     p.program(&parsed.program);
     p.out
+}
+
+/// One variant as its declaration writes it: `Leaf`, or `Node(Tree, Nat, Tree)`.
+fn variant(out: &mut String, v: &Variant) {
+    out.push_str(&v.name);
+    if !v.fields.is_empty() {
+        out.push('(');
+        for (i, f) in v.fields.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            type_expr(out, f);
+        }
+        out.push(')');
+    }
 }
 
 /// `<T, U>`, or nothing for no type parameters.
@@ -1379,6 +1445,42 @@ pub(crate) fn fn_head(out: &mut String, name: &str, tps: &[TypeParam], params: &
     }
 }
 
+/// What hover shows for an `enum`: `enum Option<T>`, and one line per variant as it is declared.
+pub(crate) fn sum_head(name: &str, tps: &[TypeParam], variants: &[Variant]) -> (String, Vec<String>) {
+    let mut head = String::from("enum ");
+    head.push_str(name);
+    type_params(&mut head, tps);
+    let lines = variants
+        .iter()
+        .map(|v| {
+            let mut line = String::new();
+            variant(&mut line, v);
+            line
+        })
+        .collect();
+    (head, lines)
+}
+
+/// A variant's constructor as hover shows it, `Option::Some : (T) -> Option<T>` or
+/// `Option::None : Option<T>`, and the type it builds, `Option<T>`.
+pub(crate) fn variant_signature(ty: &str, tps: &[TypeParam], v: &Variant) -> (String, String) {
+    let mut built = String::from(ty);
+    type_params(&mut built, tps);
+    let mut sig = format!("{ty}::{} : ", v.name);
+    if !v.fields.is_empty() {
+        sig.push('(');
+        for (i, f) in v.fields.iter().enumerate() {
+            if i > 0 {
+                sig.push_str(", ");
+            }
+            type_expr(&mut sig, f);
+        }
+        sig.push_str(") -> ");
+    }
+    sig.push_str(&built);
+    (sig, built)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1389,6 +1491,44 @@ mod tests {
         let (parsed, diags) = crate::parser::parse_full(src);
         assert!(diags.is_empty(), "test input must parse: {diags:?}");
         print(&parsed.expect("parses"))
+    }
+
+    /// The lane's demos, each written on one line as a person might type it.
+    const ENUM_SOURCES: [&str; 6] = [
+        "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
+        "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+        "enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]",
+        "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } Rose::Rose(1, Forest::Empty)",
+        "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)",
+        "enum Option<T> { None, Some(T) } match Option::Some(1) { v => [v], }",
+    ];
+
+    #[test]
+    fn an_enum_and_its_paths_print_as_declared_and_print_again_unchanged() {
+        assert_eq!(
+            f("enum  Option<T>{None,Some(T),} Option :: Some(1)"),
+            "enum Option<T> { None, Some(T) }\nOption::Some(1)\n"
+        );
+        for src in ENUM_SOURCES {
+            let once = f(src);
+            assert_eq!(f(&once), once, "{src}");
+        }
+    }
+
+    #[test]
+    fn an_enum_too_wide_for_its_line_puts_each_variant_on_its_own() {
+        let fields = "Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat, Nat";
+        let src = format!("enum Wide {{ First({fields}), Second({fields}), Third }} Wide::Third");
+        let printed = f(&src);
+        assert_eq!(
+            printed,
+            format!("enum Wide {{\n    First({fields}),\n    Second({fields}),\n    Third,\n}}\nWide::Third\n")
+        );
+        assert_eq!(f(&printed), printed);
+        // A comment inside keeps its place before the variant it precedes, which needs a line apiece.
+        let commented = f("enum Op { Inc, // add one\n Dec } Op::Inc");
+        assert_eq!(f(&commented), commented);
+        assert!(commented.contains("// add one"), "{commented}");
     }
 
     #[test]

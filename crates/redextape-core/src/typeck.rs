@@ -10,7 +10,7 @@ use crate::library;
 use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
-use crate::ty::{Scheme, Ty};
+use crate::ty::{HEADER_TYPE_NAMES, Scheme, Ty, TyDef, TyDefKind, TyDefs};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -33,7 +33,7 @@ pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
     if inferred.diags.iter().any(|d| d.severity == crate::diagnostic::Severity::Error) {
         return Err(inferred.diags);
     }
-    Ok(inferred.ty)
+    Ok(crate::ty::with_defs(inferred.ty, &inferred.defs))
 }
 
 /// The operand type of every `==` and `!=` in a program, keyed by the comparison's own span (no two
@@ -54,11 +54,118 @@ struct Inferred {
     diags: Vec<Diagnostic>,
     ty: Ty,
     eq_types: EqTypes,
+    /// The program's declared types, which `result_type` wraps the result's in.
+    defs: TyDefs,
+}
+
+/// The types a program declares, built before any body is checked and shared by every inference run over it,
+/// the replays and the dead-code checks included.
+#[derive(Default)]
+struct Decls {
+    defs: TyDefs,
+    /// Each declared `enum`'s constructors, in declaration order: `Option::Some` is
+    /// `forall T. (T) -> Option<T>` and `Option::None` is `forall T. Option<T>`. A scheme's variables
+    /// belong to no inference run, so each use instantiates it as a library scheme is.
+    ctors: HashMap<String, Vec<(String, Scheme)>>,
+    /// The span of every declaration at the program's top level, the refused ones included; one
+    /// anywhere else is reported where `infer_stmt` meets it.
+    top: HashSet<Span>,
+}
+
+/// One accepted declaration: its name, its definition and its constructors' schemes.
+type Declared = (String, TyDef, Vec<(String, Scheme)>);
+
+/// Collect the program's `enum`s before any body is checked: first every name with its parameters, so
+/// the declarations may name each other in any order, then each variant's fields against those names.
+/// A refused declaration is reported here and declares nothing, so a later use of it reads as unknown.
+fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
+    let mut decls = Decls::default();
+    let mut diags = Vec::new();
+    let mut accepted: Vec<&Stmt> = Vec::new();
+    for stmt in &program.block.stmts {
+        let Stmt::SumType { name, name_span, type_params, variants, span } = stmt else { continue };
+        decls.top.insert(*span);
+        let refusal = if BUILTIN_TYPES.iter().any(|(b, _)| b == name) {
+            Some(format!("`{name}` is a built-in type and cannot be declared"))
+        } else if HEADER_TYPE_NAMES.contains(&name.as_str()) {
+            Some(format!("`{name}` is reserved by compiled headers"))
+        } else if decls.defs.contains_key(name) {
+            Some(format!("the type `{name}` is declared twice"))
+        } else if variants.is_empty() {
+            Some(format!("`{name}` declares no variants"))
+        } else {
+            None
+        };
+        if let Some(msg) = refusal {
+            diags.push(Diagnostic::error(*name_span, msg));
+            continue;
+        }
+        let mut params: Vec<String> = Vec::new();
+        for tp in type_params {
+            let msg = if BUILTIN_TYPES.iter().any(|(b, _)| *b == tp.name) {
+                format!("`{}` is a built-in type and cannot name a type parameter", tp.name)
+            } else if HEADER_TYPE_NAMES.contains(&tp.name.as_str()) {
+                format!("`{}` is reserved by compiled headers", tp.name)
+            } else if params.contains(&tp.name) {
+                format!("type parameter `{}` is declared twice", tp.name)
+            } else {
+                params.push(tp.name.clone());
+                continue;
+            };
+            diags.push(Diagnostic::error(tp.span, msg));
+        }
+        decls.defs.insert(name.clone(), TyDef { params, kind: TyDefKind::Sum(Vec::new()) });
+        accepted.push(stmt);
+    }
+    // Fields are read as annotations are, with a definition's parameters as positional variables. Those
+    // variables, and any a bad field leaves behind, are numbered far above anything a run makes.
+    let mut inf = Infer::new(program.language, HashSet::new());
+    inf.next = u32::MAX / 2;
+    inf.decls = Rc::new(Decls { defs: decls.defs.clone(), ..Decls::default() });
+    let mut built: Vec<Declared> = Vec::new();
+    for stmt in accepted {
+        let Stmt::SumType { name, variants, .. } = stmt else { continue };
+        let params = decls.defs[name].params.clone();
+        let scope: Vec<(String, Ty)> = (0u32..).zip(&params).map(|(i, p)| (p.clone(), Ty::Var(i))).collect();
+        let result = Ty::Named(name.clone(), (0u32..).zip(&params).map(|(i, _)| Ty::Var(i)).collect());
+        let mut sum: Vec<(String, Vec<Ty>)> = Vec::new();
+        let mut ctors: Vec<(String, Scheme)> = Vec::new();
+        for v in variants {
+            if sum.iter().any(|(n, _)| *n == v.name) {
+                inf.error(v.span, format!("`{}` is declared twice in `{name}`", v.name));
+                continue;
+            }
+            let mut fields = Vec::with_capacity(v.fields.len());
+            for f in &v.fields {
+                if let Some(hole) = f.infer_span() {
+                    inf.error(hole, "a declaration writes each field's type; `_` cannot stand for one");
+                }
+                fields.push(inf.resolve_type(&scope, f));
+            }
+            let ty = if fields.is_empty() { result.clone() } else { Ty::Fun(fields.clone(), Box::new(result.clone())) };
+            let mut vars: Vec<u32> = (0u32..).take(params.len()).collect();
+            inf.free_vars(&ty, &mut vars);
+            vars.sort_unstable();
+            vars.dedup();
+            ctors.push((v.name.clone(), Scheme { vars, ty }));
+            sum.push((v.name.clone(), fields));
+        }
+        built.push((name.clone(), TyDef { params, kind: TyDefKind::Sum(sum) }, ctors));
+    }
+    diags.append(&mut inf.diags);
+    for (name, def, ctors) in built {
+        decls.defs.insert(name.clone(), def);
+        decls.ctors.insert(name, ctors);
+    }
+    (decls, diags)
 }
 
 fn infer_program(program: &Program) -> Inferred {
+    let (decls, mut decl_diags) = declare(program);
+    let decls = Rc::new(decls);
     let (ty, mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, shared);
+        inf.decls = Rc::clone(&decls);
         let mut env = TyEnv::new();
         for (name, scheme) in type_env() {
             env.insert(name, scheme, false);
@@ -66,8 +173,10 @@ fn infer_program(program: &Program) -> Inferred {
         let ty = inf.infer_block(&env, &program.block);
         (ty, inf)
     });
-    // Exit placement diagnostics come first, but do not decide which inference pass to keep.
+    // Exit placement diagnostics come first, but do not decide which inference pass to keep. The
+    // declarations' own come next, ahead of any body's.
     let mut diags = crate::exits::check(&program.block);
+    diags.append(&mut decl_diags);
     diags.append(&mut inf.diags);
     inf.diags = diags;
     inf.finish(&ty)
@@ -105,6 +214,8 @@ fn contains_tuple(ty: &Ty) -> bool {
         Ty::Tuple(_) => true,
         Ty::List(elem) => contains_tuple(elem),
         Ty::Fun(params, result) => params.iter().any(contains_tuple) || contains_tuple(result),
+        Ty::Named(_, args) => args.iter().any(contains_tuple),
+        Ty::WithDefs(_, root) => contains_tuple(root),
         Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
     }
 }
@@ -305,6 +416,8 @@ struct Infer<'a> {
     dead_scrutinees: Vec<Ty>,
     /// Only unfinished signatures captured by a discarded region need to be saved.
     dead_signatures: HashMap<u32, Option<Scheme>>,
+    /// The program's declared types. Empty until a run sets them; every run over one program shares one table.
+    decls: Rc<Decls>,
 }
 
 impl<'a> Infer<'a> {
@@ -333,6 +446,7 @@ impl<'a> Infer<'a> {
             dead_code: Vec::new(),
             dead_scrutinees: Vec::new(),
             dead_signatures: HashMap::new(),
+            decls: Rc::default(),
         }
     }
 
@@ -353,6 +467,7 @@ impl<'a> Infer<'a> {
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
                 let mut check = Self::new(self.language, shared);
+                check.decls = Rc::clone(&self.decls);
                 check.next = next;
                 check.depth = code.depth;
                 check.dead = true;
@@ -376,7 +491,7 @@ impl<'a> Infer<'a> {
             self.diags.extend(check.diags);
             self.eq_types.extend(check.eq_types);
         }
-        Inferred { diags: self.diags, ty, eq_types: self.eq_types }
+        Inferred { diags: self.diags, ty, eq_types: self.eq_types, defs: self.decls.defs.clone() }
     }
 
     fn prepare_dead_code(&mut self, pending: &mut Vec<SettledDeadCode<'a>>) {
@@ -460,7 +575,9 @@ impl<'a> Infer<'a> {
             Ty::List(t) => Ty::List(Box::new(self.resolve(t))),
             Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(r))),
             Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| self.resolve(p)).collect()),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
+            Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(|a| self.resolve(a)).collect()),
+            // Inference never builds one: `result_type` wraps its answer after inference ends.
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
         }
     }
 
@@ -469,8 +586,8 @@ impl<'a> Infer<'a> {
             Ty::Var(w) => v == w,
             Ty::List(t) => self.occurs(v, &t),
             Ty::Fun(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
-            Ty::Tuple(ps) => ps.iter().any(|p| self.occurs(v, p)),
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => false,
+            Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().any(|p| self.occurs(v, p)),
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => false,
         }
     }
 
@@ -565,6 +682,13 @@ impl<'a> Infer<'a> {
                     );
                 }
             }
+            // By name, then argument by argument: a definition is never expanded. A name has one definition,
+            // so its argument counts agree wherever the name does.
+            (Ty::Named(n1, xs), Ty::Named(n2, ys)) if n1 == n2 && xs.len() == ys.len() => {
+                for (x, y) in xs.iter().zip(ys) {
+                    self.unify(x, y, span);
+                }
+            }
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 if xs.len() == ys.len() {
                     for (x, y) in xs.iter().zip(ys) {
@@ -613,12 +737,12 @@ impl<'a> Infer<'a> {
                 }
                 self.free_vars(&r, out);
             }
-            Ty::Tuple(ps) => {
+            Ty::Tuple(ps) | Ty::Named(_, ps) => {
                 for p in &ps {
                     self.free_vars(p, out);
                 }
             }
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => {}
         }
     }
 
@@ -747,6 +871,12 @@ impl<'a> Infer<'a> {
         subst_vars(&self.resolve(&scheme.ty), &mapping)
     }
 
+    /// The scheme of `ty::variant`, or whether the type (`true`) or the variant (`false`) is unknown.
+    fn constructor(&self, ty: &str, variant: &str) -> Result<Scheme, bool> {
+        let ctors = self.decls.ctors.get(ty).ok_or(true)?;
+        ctors.iter().find(|(n, _)| n == variant).map(|(_, s)| s.clone()).ok_or(false)
+    }
+
     fn instantiate_library(&mut self, scheme: &Scheme) -> Ty {
         // Library IDs belong to a separate inference run; they have no caller substitutions or
         // projection provenance.
@@ -804,6 +934,9 @@ impl<'a> Infer<'a> {
                 i = run.end;
                 self.infer_fn_run(env, &stmts[run]);
             } else {
+                if let Stmt::SumType { name_span, span, .. } = stmt {
+                    self.declared_at_top(*name_span, *span);
+                }
                 self.infer_stmt(env, stmt);
                 i += 1;
             }
@@ -1086,7 +1219,7 @@ impl<'a> Infer<'a> {
     }
 
     /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
-    /// a built-in from `prelude::BUILTIN_TYPES`; `_` is a fresh flexible variable. A part that names no
+    /// a built-in from `prelude::BUILTIN_TYPES`, then a declared `enum`; `_` is a fresh flexible variable. A part that names no
     /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
     /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
     /// `MAX_PARSE_DEPTH`, which every written type passed through.
@@ -1107,14 +1240,21 @@ impl<'a> Infer<'a> {
                     self.error(*name_span, format!("type parameter `{name}` takes no type arguments"));
                     return self.fresh();
                 }
-                let Some(&(_, arity)) = BUILTIN_TYPES.iter().find(|(n, _)| n == name) else {
+                let found = arg_tys.len();
+                let arity = if let Some(&(_, arity)) = BUILTIN_TYPES.iter().find(|(n, _)| n == name) {
+                    if let Some(built) = builtin_type(name, arg_tys) {
+                        return built;
+                    }
+                    arity
+                } else if let Some(def) = self.decls.defs.get(name) {
+                    if def.params.len() == found {
+                        return Ty::Named(name.clone(), arg_tys);
+                    }
+                    def.params.len()
+                } else {
                     self.error(*name_span, format!("unknown type `{name}`"));
                     return self.fresh();
                 };
-                let found = arg_tys.len();
-                if let Some(built) = builtin_type(name, arg_tys) {
-                    return built;
-                }
                 let msg = if arity == 0 {
                     format!("`{name}` takes no type arguments")
                 } else {
@@ -1124,6 +1264,14 @@ impl<'a> Infer<'a> {
                 self.error(*name_span, msg);
                 self.fresh()
             }
+        }
+    }
+
+    /// A declaration met as a statement. `declare` read every top-level declaration before any statement, so one
+    /// there is already done; one anywhere else declares nothing and is refused at its name.
+    fn declared_at_top(&mut self, name_span: Span, span: Span) {
+        if !self.decls.top.contains(&span) {
+            self.error(name_span, "a type declaration must be at the top level of the program");
         }
     }
 
@@ -1221,7 +1369,8 @@ impl<'a> Infer<'a> {
             }
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
-            Stmt::Error { .. } => {}
+            // A declaration is `declared_at_top`'s, which the block calls before this.
+            Stmt::Error { .. } | Stmt::SumType { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
             // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
@@ -1407,6 +1556,29 @@ impl<'a> Infer<'a> {
                 self.finish_return(&body_ty, body.span(), false);
                 Ty::Fun(param_tys, Box::new(result))
             }
+            Expr::Qualified { ty, ty_span, variant, variant_span, .. } => match self.constructor(ty, variant) {
+                Ok(scheme) => self.instantiate_library(&scheme),
+                Err(true) => {
+                    self.error(*ty_span, format!("unknown type `{ty}`"));
+                    self.fresh()
+                }
+                Err(false) => {
+                    self.error(*variant_span, format!("`{ty}` has no variant `{variant}`"));
+                    self.fresh()
+                }
+            },
+            // A variant with no fields is a value already, not a function to call.
+            Expr::Call { callee, args, span }
+                if let Expr::Qualified { ty, variant, .. } = &**callee
+                    && let Ok(scheme) = self.constructor(ty, variant)
+                    && !matches!(scheme.ty, Ty::Fun(..)) =>
+            {
+                for a in args {
+                    self.infer_expr(env, a);
+                }
+                self.error(*span, format!("variant `{variant}` has no fields and cannot be called"));
+                self.instantiate_library(&scheme)
+            }
             Expr::Call { callee, args, span } => {
                 let ft = self.infer_expr(env, callee);
                 let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(env, a)).collect();
@@ -1526,6 +1698,7 @@ impl<'a> Infer<'a> {
             }
             let trial = trials.entry(instances.group).or_insert_with(|| {
                 let mut trial = Self::new(self.language, HashSet::new());
+                trial.decls = Rc::clone(&self.decls);
                 trial.rigid.clone_from(&self.rigid);
                 trial
             });
@@ -1788,7 +1961,7 @@ impl BinOp {
 }
 
 /// Can `==` and `!=` compare values of `ty`? `Nat`, `Bool`, `Char`, `String`, a list of a comparable type
-/// and a tuple whose parts are all comparable. Every arm is written out, with no `_`, so a new type has
+/// and a tuple whose parts are all comparable; a named type is not. Every arm is written out, with no `_`, so a new type has
 /// to answer here.
 ///
 /// A worklist, not recursion: nothing bounds how deep an inferred type nests.
@@ -1803,7 +1976,8 @@ fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
             Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
             Ty::List(elem) => work.push(elem),
             Ty::Tuple(parts) => work.extend(parts),
-            Ty::Fun(..) | Ty::Unit => return false,
+            // A declared type is compared by no helper yet: named-type equality is a later change.
+            Ty::Fun(..) | Ty::Unit | Ty::Named(..) | Ty::WithDefs(..) => return false,
         }
     }
     true
@@ -1836,7 +2010,8 @@ fn subst_vars(ty: &Ty, mapping: &HashMap<u32, Ty>) -> Ty {
             Ty::Fun(ps.iter().map(|p| subst_vars(p, mapping)).collect(), Box::new(subst_vars(r, mapping)))
         }
         Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| subst_vars(p, mapping)).collect()),
-        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => ty.clone(),
+        Ty::Named(name, ps) => Ty::Named(name.clone(), ps.iter().map(|p| subst_vars(p, mapping)).collect()),
+        Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
     }
 }
 
@@ -2775,5 +2950,135 @@ mod tests {
             only_error("let (a, 0) = (1, 2); a"),
             ("refutable pattern in `let`: `(_, 1)` is not covered".to_string(), "a, 0")
         );
+    }
+}
+
+#[cfg(test)]
+mod enum_tests {
+    use super::*;
+    use crate::parser::parse;
+
+    const OPTION: &str = "enum Option<T> { None, Some(T) } ";
+
+    /// Every diagnostic `src` type checks to, as its message and the source under its span.
+    fn errors(src: &str) -> Vec<(String, String)> {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        typecheck(&prog.expect("parses"))
+            .into_iter()
+            .map(|d| (d.message, src[d.span.start..d.span.end].to_string()))
+            .collect()
+    }
+
+    /// The one error `src` has, as its message and the source under its span.
+    fn only(src: &str) -> (String, String) {
+        let mut es = errors(src);
+        assert_eq!(es.len(), 1, "{src}: {es:?}");
+        es.remove(0)
+    }
+
+    fn pair(message: &str, at: &str) -> (String, String) {
+        (message.to_string(), at.to_string())
+    }
+
+    /// The program's result type as source writes it, without its declarations.
+    fn result(src: &str) -> String {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        let ty = result_type(&prog.expect("parses")).unwrap_or_else(|ds| panic!("{src}: {ds:?}"));
+        Language::Redextape.type_text(crate::ty::peel(&ty).0)
+    }
+
+    #[test]
+    fn a_constructor_is_generic_in_its_type_s_parameters() {
+        assert_eq!(result(&format!("{OPTION}[Option::None, Option::Some(1)]")), "List<Option<Nat>>");
+        assert_eq!(
+            result("enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]"),
+            "List<Either<Nat, Bool>>"
+        );
+        assert_eq!(
+            result(
+                "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } Rose::Rose(1, Forest::Empty)"
+            ),
+            "Rose"
+        );
+        // A path not called is the constructor itself.
+        assert_eq!(result(&format!("{OPTION}let f: fn(Nat) -> Option<Nat> = Option::Some; f(1)")), "Option<Nat>");
+        // An annotation fixes what a field-less variant leaves open.
+        assert_eq!(result(&format!("{OPTION}let x: Option<Nat> = Option::None; x")), "Option<Nat>");
+        // A use above its declaration, and inside a function, both see it.
+        assert_eq!(
+            result(&format!("fn wrap(n: Nat) -> Option<Nat> {{ Option::Some(n) }} {OPTION}wrap(2)")),
+            "Option<Nat>"
+        );
+        // A variant may hold a function, which unification types through the constructor.
+        assert_eq!(result("enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)"), "Op");
+    }
+
+    #[test]
+    fn a_variant_s_arguments_must_agree_across_uses() {
+        // The arguments are where the two disagree, as for `[[1], [true]]`.
+        assert_eq!(
+            only(&format!("{OPTION}[Option::Some(1), Option::Some(true)]")),
+            pair("type mismatch: expected `Nat`, found `Bool`", "Option::Some(true)")
+        );
+        assert_eq!(
+            only("enum Either<A, B> { Left(A), Right(B) } let x: Either<Nat, Bool> = Either::Right(1); x"),
+            pair("type mismatch: expected `Bool`, found `Nat`", "Either::Right(1)")
+        );
+    }
+
+    #[test]
+    fn a_variant_is_reached_only_through_its_type() {
+        assert_eq!(only(&format!("{OPTION}Some(1)")), pair("unbound variable `Some`", "Some"));
+        assert_eq!(only(&format!("{OPTION}None")), pair("unbound variable `None`", "None"));
+    }
+
+    #[test]
+    fn each_bad_declaration_is_refused_at_its_name() {
+        assert_eq!(only("enum Tree { Leaf } enum Tree { Node } 0"), pair("the type `Tree` is declared twice", "Tree"));
+        assert_eq!(only("enum List { Nil } 0"), pair("`List` is a built-in type and cannot be declared", "List"));
+        assert_eq!(only("enum Void {} 0"), pair("`Void` declares no variants", "Void"));
+        assert_eq!(only("enum Tree { Leaf, Leaf } 0"), pair("`Leaf` is declared twice in `Tree`", "Leaf"));
+        assert_eq!(
+            only("fn f() { enum E { A } 0 } f()"),
+            pair("a type declaration must be at the top level of the program", "E")
+        );
+        assert_eq!(
+            only("enum Box { B(_) } 0"),
+            pair("a declaration writes each field's type; `_` cannot stand for one", "_")
+        );
+        assert_eq!(only("enum E<T, T> { A(T) } 0"), pair("type parameter `T` is declared twice", "T"));
+        assert_eq!(
+            only("enum E<Nat> { A } 0"),
+            pair("`Nat` is a built-in type and cannot name a type parameter", "Nat")
+        );
+    }
+
+    /// A compiled header writes `Unit` by name, so a source type of that name could not be read back.
+    #[test]
+    fn a_name_compiled_headers_reserve_is_refused() {
+        assert_eq!(only("enum Unit { A } 0"), pair("`Unit` is reserved by compiled headers", "Unit"));
+        assert_eq!(only("enum E<Unit> { A } 0"), pair("`Unit` is reserved by compiled headers", "Unit"));
+    }
+
+    #[test]
+    fn each_bad_use_is_refused_where_it_is_written() {
+        assert_eq!(only("Foo::A"), pair("unknown type `Foo`", "Foo"));
+        assert_eq!(only("let x: Foo = 1; x"), pair("unknown type `Foo`", "Foo"));
+        assert_eq!(only(&format!("{OPTION}Option::Nope")), pair("`Option` has no variant `Nope`", "Nope"));
+        assert_eq!(
+            only(&format!("{OPTION}Option::None(1)")),
+            pair("variant `None` has no fields and cannot be called", "Option::None(1)")
+        );
+        assert_eq!(only("enum Tree { Leaf, Node(Tree<Nat>) } 0"), pair("`Tree` takes no type arguments", "Tree"));
+        assert_eq!(
+            only(&format!("{OPTION}let x: Option = Option::None; x")),
+            pair("`Option` takes 1 type argument, found 0", "Option")
+        );
+        let arity = only(&format!("{OPTION}Option::Some(1, 2)"));
+        assert!(arity.0.contains("argument"), "{arity:?}");
+        // A declared type is no comparable value.
+        assert!(only(&format!("{OPTION}Option::Some(1) == Option::Some(1)")).0.contains("Option<Nat>"));
     }
 }

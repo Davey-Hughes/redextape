@@ -189,8 +189,9 @@ impl Lints {
                 self.block(body);
             }
             Stmt::Expr(e) => self.expr(e),
-            // No binding to push and no children to walk.
-            Stmt::Error { .. } => {}
+            // No binding to push and no children to walk. A declaration's variants are reached by path,
+            // never by name, so they are no locals to report.
+            Stmt::Error { .. } | Stmt::SumType { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
             Stmt::For { var, start, end, body, .. } => {
@@ -257,6 +258,7 @@ impl Lints {
             | Expr::Error { .. }
             | Expr::Char { .. }
             | Expr::Str { .. }
+            | Expr::Qualified { .. }
             | Expr::Fail { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {

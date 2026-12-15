@@ -59,11 +59,35 @@ pub enum TypeExprKind {
     Infer,
 }
 
+impl TypeExpr {
+    /// The span of the first `_` written anywhere in this type, or `None` when it has none.
+    #[must_use]
+    pub fn infer_span(&self) -> Option<Span> {
+        match &self.kind {
+            TypeExprKind::Infer => Some(self.span),
+            TypeExprKind::Named { args, .. } | TypeExprKind::Tuple(args) => args.iter().find_map(TypeExpr::infer_span),
+            TypeExprKind::Fun { params, ret } => {
+                params.iter().find_map(TypeExpr::infer_span).or_else(|| ret.infer_span())
+            }
+        }
+    }
+}
+
 /// One declared type parameter, `T` in `fn f<T>`: a rigid type variable inside its declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeParam {
     pub name: String,
     pub span: Span,
+}
+
+/// One variant of an `enum` declaration: its name and the types of its fields, in order. A variant with no
+/// fields has none and is written without parentheses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub name: String,
+    /// The span of the NAME.
+    pub span: Span,
+    pub fields: Vec<TypeExpr>,
 }
 
 /// The message a fault carries: a string literal's characters as one `String`, and the literal's
@@ -158,6 +182,17 @@ pub enum Stmt {
     Assert {
         cond: Expr,
         message: Option<Message>,
+        span: Span,
+    },
+    /// `enum Name<P, ...> { V, W(T, ...) }`: a sum type, generic in its parameters and free to name itself in its
+    /// fields. A declaration of the program's top level, visible to the whole program; a front end spelling a sum
+    /// type another way (ML's `type t = A | B of int`, C's tagged union) builds the same node.
+    SumType {
+        name: String,
+        /// The span of the NAME, not of the statement. `span` above covers the whole declaration.
+        name_span: Span,
+        type_params: Vec<TypeParam>,
+        variants: Vec<Variant>,
         span: Span,
     },
 }
@@ -287,6 +322,15 @@ pub enum Expr {
     /// type, as a branch of an `if` whose other branch is a list or a number.
     Fail {
         message: Message,
+        span: Span,
+    },
+    /// `Type::Variant`, a path naming one variant of a declared type: its constructor, called like a function
+    /// when the variant has fields and a value itself when it has none.
+    Qualified {
+        ty: String,
+        ty_span: Span,
+        variant: String,
+        variant_span: Span,
         span: Span,
     },
 }
@@ -519,7 +563,8 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Str { .. }
         | Expr::Break { .. }
         | Expr::Continue { .. }
-        | Expr::Fail { .. } => {}
+        | Expr::Fail { .. }
+        | Expr::Qualified { .. } => {}
     }
 }
 
@@ -547,8 +592,9 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         Stmt::Expr(e) => {
             work.push(DropItem::E(std::mem::replace(e, leaf_expr())));
         }
-        // Childless: an error statement holds a span and nothing to unlink.
-        Stmt::Error { .. } => {}
+        // Childless: an error statement holds a span and nothing to unlink, and a declaration's fields are
+        // types, which hold no expression.
+        Stmt::Error { .. } | Stmt::SumType { .. } => {}
         Stmt::For { start, end, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
             work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
@@ -608,7 +654,8 @@ impl Expr {
             | Expr::Return { span, .. }
             | Expr::Match { span, .. }
             | Expr::Range { span, .. }
-            | Expr::Fail { span, .. } => *span,
+            | Expr::Fail { span, .. }
+            | Expr::Qualified { span, .. } => *span,
         }
     }
 }
@@ -628,7 +675,8 @@ impl Stmt {
             | Stmt::Error { span, .. }
             | Stmt::For { span, .. }
             | Stmt::ForEach { span, .. }
-            | Stmt::Assert { span, .. } => *span,
+            | Stmt::Assert { span, .. }
+            | Stmt::SumType { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }

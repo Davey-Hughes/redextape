@@ -1041,11 +1041,12 @@ fn the_result_register_is_tagged_by_the_result_type() {
         let (_, ty, mut cursor) = rxm_run(src);
         cursor.by_ref().for_each(drop);
         assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src} must halt on the rxm cursor");
-        let want = if matches!(ty, Ty::List(_) | Ty::Tuple(_) | Ty::Fun(..) | Ty::String) {
-            WordTag::List
-        } else {
-            WordTag::Value
-        };
+        let want =
+            if matches!(ty, Ty::List(_) | Ty::Tuple(_) | Ty::Fun(..) | Ty::String | Ty::Named(..) | Ty::WithDefs(..)) {
+                WordTag::List
+            } else {
+                WordTag::Value
+            };
         assert_eq!(cursor.rr_tag(), want, "{src} returns {ty:?}");
         seen.insert(match ty {
             Ty::Nat => "Nat",
@@ -1057,6 +1058,7 @@ fn the_result_register_is_tagged_by_the_result_type() {
             Ty::Var(_) => "other",
             Ty::Char => "Char",
             Ty::String => "String",
+            Ty::Named(..) | Ty::WithDefs(..) => "Named",
         });
     }
     // `STRING_DEMOS`: a String is a cons list, so its `rr` points at the heap; a Char is a number.
@@ -2780,4 +2782,57 @@ fn root_fn_demos_stay_synced_with_every_copy() {
         ("ROOT_FN_TM_ONLY_DEMOS", ROOT_FN_TM_ONLY_DEMOS.len()),
         ("ROOT_FN_UNIT_DEMOS", ROOT_FN_UNIT_DEMOS.len()),
     ]);
+}
+
+/// Enums: a generic one built with and without fields, a recursive one built by recursion, a variant
+/// passed as a function, a tuple of variants, two type parameters, two enums that name each other, a
+/// recursive value grown in a loop, a path above its declaration in a program whose own `fn cons`
+/// must not reach the lowering, a function field, and a `match` that binds the whole value. A variant
+/// is its zero-based tag consed onto its fields, so no backend gains a node, instruction or builtin.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and `ENUM_FAULT_DEMOS`;
+/// see `enum_demos_stay_synced_with_every_copy`. The reference's text for each is pinned in `tests/enums.rs`.
+const ENUM_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
+    "enum Option<T> { None, Some(T) } [1, 2].map(Option::Some)",
+    "enum Shape { Dot, Square(Nat) } (Shape::Square(2), Shape::Dot)",
+    "enum Either<A, B> { Left(A), Right(B) } [Either::Left(1), Either::Right(true)]",
+    "enum Forest { Empty, Grove(Rose, Forest) } enum Rose { Rose(Nat, Forest) } Rose::Rose(1, Forest::Empty)",
+    "enum Peano { Z, S(Peano) } let mut n = Peano::Z; for _i in 0..4 { n = Peano::S(n); } n",
+    "fn cons(a, b) { a } let x = Option::Some(1); enum Option<T> { None, Some(T) } x",
+    "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)",
+    "enum Option<T> { None, Some(T) } match Option::Some(1) { v => [v], }",
+];
+
+/// A field's own fault: the constructor's argument is evaluated before the cell is built, so each
+/// strict leg faults with its text and λ, which demands the field when it reads the result, has no
+/// normal form. Copied with `ENUM_DEMOS`.
+const ENUM_FAULT_DEMOS: &[&str] = &["enum Option<T> { None, Some(T) } Option::Some(panic(\"no\"))"];
+
+#[test]
+fn three_way_oracle_on_enums() {
+    for src in ENUM_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn enum_demos_read_back_from_their_files() {
+    read_back_from_files(ENUM_DEMOS);
+}
+
+#[test]
+fn three_way_enum_faults_diverge_on_all_backends() {
+    for src in ENUM_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy `ENUM_DEMOS`
+/// and `ENUM_FAULT_DEMOS`, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const ENUM_DEMOS' -- crates` finds every copy, and the count is asserted for the reason
+/// that test gives.
+#[test]
+fn enum_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("ENUM_DEMOS", ENUM_DEMOS.len()), ("ENUM_FAULT_DEMOS", ENUM_FAULT_DEMOS.len())]);
 }

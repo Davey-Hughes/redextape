@@ -21,6 +21,9 @@ of the machine.
   and `chars`, `string`, `code` and `char` convert between them. `t.0` takes a tuple's first part and
   `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
   `let xs: List<Nat> = [];`, `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`.
+  Top-level enums can be generic and recursive. Declare `enum Option<T> { None, Some(T) }`
+  and construct `Option::Some(3)`, which prints `Some(3)`. Constructor patterns and equality on
+  enums are not supported yet.
   `match` picks an arm by pattern, with nested tuple and list patterns, list rest `[h, t @ ..]`,
   `|` alternatives and `if` guards. The checker names a value no arm covers and warns about arms
   that can never be taken. The reference interpreter evaluates the scrutinee even if no arm needs

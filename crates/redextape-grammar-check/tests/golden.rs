@@ -118,6 +118,9 @@ match xs { [] => panic(("empty")), [h, t @ ..] => h + t.sum() }
 
 const RXM_FAULT_PROGRAM: &str = r#"assert(false, "a, b; \"c\" é"); 5"#;
 
+const ENUM_PROGRAM: &str = "enum Option<T> { None, Some(T) }\nOption::Some(3)\n";
+const TM_ENUM_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult Option<Nat>\nenum Option<T> { None, Some(T) }\n\nstate s: accept\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -178,7 +181,10 @@ fn fixtures() -> Vec<Fixture> {
         .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
     let (rxm_fault_text, _) =
         rxm::printed_program_with_header(RXM_FAULT_PROGRAM).expect("the rxm printer must lower RXM_FAULT_PROGRAM");
-    let (tm_function_text, _) = tm_function_file_printed();
+    let (rxm_enum_text, _) =
+        rxm::printed_program_with_header(ENUM_PROGRAM).expect("the rxm printer must lower ENUM_PROGRAM");
+    let (tm_function_text, _) = tm_file_printed(TM_FUNCTION_FILE);
+    let (tm_enum_text, _) = tm_file_printed(TM_ENUM_FILE);
     vec![
         Fixture {
             language_id: "redextape",
@@ -230,6 +236,12 @@ fn fixtures() -> Vec<Fixture> {
             src: FAULT_PROGRAM.to_string(),
         },
         Fixture {
+            language_id: "redextape",
+            name: "a generic enum and qualified constructor",
+            grammar: &MINI,
+            src: ENUM_PROGRAM.to_string(),
+        },
+        Fixture {
             language_id: "redextape_lambda",
             name: "that program, lowered to λ",
             grammar: &LAMBDA,
@@ -246,6 +258,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a function-typed result line, read and printed back",
             grammar: &TM,
             src: tm_function_text,
+        },
+        Fixture {
+            language_id: "redextape_tm",
+            name: "an enum result and its declaration",
+            grammar: &TM,
+            src: tm_enum_text,
         },
         Fixture {
             language_id: "redextape_rxm",
@@ -265,14 +283,19 @@ fn fixtures() -> Vec<Fixture> {
             grammar: &RXM,
             src: rxm_fault_text,
         },
+        Fixture {
+            language_id: "redextape_rxm",
+            name: "a generic enum lowered to a headered listing",
+            grammar: &RXM,
+            src: rxm_enum_text,
+        },
     ]
 }
 
-/// `TM_FUNCTION_FILE` through the TM reader and back out of the printer, with the printer's classes.
 #[allow(clippy::expect_used)]
-fn tm_function_file_printed() -> (String, Vec<(redextape_core::Span, TokenClass)>) {
-    let doc = redextape_core::tm::parse_tm_full(TM_FUNCTION_FILE);
-    assert!(doc.diagnostics.is_empty(), "TM_FUNCTION_FILE must parse cleanly, got: {:?}", doc.diagnostics);
+fn tm_file_printed(src: &str) -> (String, Vec<(redextape_core::Span, TokenClass)>) {
+    let doc = redextape_core::tm::parse_tm_full(src);
+    assert!(doc.diagnostics.is_empty(), "the TM fixture must parse cleanly, got: {:?}", doc.diagnostics);
     let machine = doc.machine.expect("a file with no diagnostics has a machine");
     let header = doc.header.expect("TM_FUNCTION_FILE carries a header");
     redextape_core::tm::print_tm_with_mapped(&machine, &header)
@@ -531,6 +554,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     if let Err(why) = mini::compare(STDLIB_PROGRAM) {
         panic!("the standard library fixture diverges from classify_source:\n{why}");
     }
+    if let Err(why) = mini::compare(ENUM_PROGRAM) {
+        panic!("the enum fixture diverges from classify_source:\n{why}");
+    }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {
         panic!("the λ fixture diverges from print_lambda_mapped:\n{why}");
@@ -544,7 +570,7 @@ fn every_fixture_agrees_with_its_own_authority() {
     if let Err(why) = rxm::compare_printed(&text, &want) {
         panic!("the rxm fixture diverges from print_rxm_with_mapped:\n{why}");
     }
-    let (text, want) = tm_function_file_printed();
+    let (text, want) = tm_file_printed(TM_FUNCTION_FILE);
     if let Err(why) = tm::compare_printed(&text, &want) {
         panic!("the function-typed TM fixture diverges from print_tm_with_mapped:\n{why}");
     }
@@ -552,6 +578,14 @@ fn every_fixture_agrees_with_its_own_authority() {
         .expect("the rxm printer must lower RXM_FUNCTION_PROGRAM");
     if let Err(why) = rxm::compare_printed(&text, &want) {
         panic!("the function-valued rxm fixture diverges from print_rxm_with_mapped:\n{why}");
+    }
+    let (text, want) = tm_file_printed(TM_ENUM_FILE);
+    if let Err(why) = tm::compare_printed(&text, &want) {
+        panic!("the TM enum fixture diverges from print_tm_with_mapped:\n{why}");
+    }
+    let (text, want) = rxm::printed_program_with_header(ENUM_PROGRAM).expect("the rxm printer must lower ENUM_PROGRAM");
+    if let Err(why) = rxm::compare_printed(&text, &want) {
+        panic!("the rxm enum fixture diverges from print_rxm_with_mapped:\n{why}");
     }
 }
 

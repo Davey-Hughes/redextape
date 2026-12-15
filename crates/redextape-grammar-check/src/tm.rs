@@ -85,6 +85,12 @@ pub const CORPUS: &[(&str, &str)] = &[
         "tuple result types",
         "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult (List<(Nat, Bool)>, ((Nat, Nat)) -> (Nat, Unit))\n\nstate s: accept\n",
     ),
+    // TYPE DECLARATIONS after the `result` that reaches them: a generic, recursive sum, a record holding a function
+    // and a sum named only from a field, written out of the printer's name order, which the reader accepts.
+    (
+        "type declarations, generic, recursive and a record",
+        "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult (Tree<Nat>, P<Bool>)\nstruct P<T> { x: Nat, y: (T) -> Option<T> }\nenum Option<T> { None, Some(T) }\nenum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }\n\nstate s: accept\n",
+    ),
     // ---- design §6.3's residue: nothing in this project's pipeline emits any of these ----
     ("a whole-line comment", "; what this machine does\ntapes 1\nstart s\n\nstate s: accept\n"),
     // `; stack` is the third residue shape and it is the subtlest: unlike the other two, the

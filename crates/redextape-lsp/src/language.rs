@@ -161,6 +161,9 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         DefKind::State => Some(SymbolKind::Class),
         DefKind::Label | DefKind::Fn => Some(SymbolKind::Function),
         DefKind::Let => Some(SymbolKind::Variable),
+        // A declared type and its constructors are what the protocol's `Enum` and `EnumMember` name.
+        DefKind::SumType => Some(SymbolKind::Enum),
+        DefKind::Variant => Some(SymbolKind::EnumMember),
         DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
     }
 }
@@ -401,5 +404,7 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::State), Some(SymbolKind::Class));
         assert_eq!(outline_kind(DefKind::Label), Some(SymbolKind::Function));
         assert_eq!(outline_kind(DefKind::Pattern), None);
+        assert_eq!(outline_kind(DefKind::SumType), Some(SymbolKind::Enum));
+        assert_eq!(outline_kind(DefKind::Variant), Some(SymbolKind::EnumMember));
     }
 }

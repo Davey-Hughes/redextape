@@ -208,7 +208,15 @@ token's value, which this grammar's rules do not make:
 - a second `result`: `` duplicate `result` directive ``.
 - a `result` type nested more than 64 deep (`ty::MAX_TY_DEPTH`), such as `List<` 65 times around
   `Nat`: `` `result` must name a type (Nat | Bool | Unit | Char | String | List<T> | (T, ...) -> T |
-  (T, T, ...)) nested at most 64 deep, found `…` ``.
+  (T, T, ...) | Name<T, ...>) nested at most 64 deep, found `…` ``.
+- a type declaration the header cannot carry: a name declared twice (`` the type `Tree` is declared
+  twice ``), a name no declaration defines (`` unknown type `Foo` ``), a name given the wrong count of
+  arguments (`` `Tree` takes 1 type argument, found 0 ``), a declaration `result` does not reach
+  (`` the type `Foo` is declared but `result` does not reach it ``), a built-in name declared, and a
+  declaration with no `result` line. Each is a whole-header property, which a CST is the wrong place
+  to check.
+- a type declaration after an instruction: `` a type declaration must precede the first instruction or
+  label (header directives come first) ``.
 - an immediate or a register number too large for a `u64`: `#99999999999999999999999` is not an
   immediate, and `r99999999999999999999999` is not a register.
 
@@ -226,18 +234,22 @@ an editor's interest, since a file the authority reads shows a parse error:
   whitespace; this grammar's `extras` are those four characters only. The form feed gives an
   `ERROR`; a no-break space after `halt` gives a `MISSING ":"` instead, because the line parses as
   a label whose name is `halt` and the no-break space.
+- a label that begins with `<` on the line after a `result` or declaration line ending in a type's
+  name, such as `result Tree` then `<a>:`. The newline is in `extras`, so the `<` reads as the start
+  of the name's type arguments. The printer never writes such a label.
 
 **Labels spelled like a reserved word are not among them.** Without `_label_name`'s aliases,
 `word: $ => $.identifier` would make `add:` an `ERROR` node while `parse_rxm_full` accepts it,
 since its `strip_suffix(':')` check deliberately runs before mnemonic dispatch. Aliasing every
-reserved word (all 27 mnemonics plus `result`, 28 spellings) to `$.identifier` inside `_label_name`
-closes it. Each of the 28 reserved spellings, written as `<word>:` followed by an instruction,
+reserved word (all 27 mnemonics plus `result`, `enum` and `struct`, 30 spellings) to `$.identifier` inside
+`_label_name` closes it. Each of the 30 reserved spellings, written as `<word>:` followed by an instruction,
 parses with no `ERROR` or `MISSING` node, and regenerating from `grammar.js` from scratch reproduces
-the committed `src/parser.c` byte for byte with no LR-conflict warning from the 28-word alias list.
+the committed `src/parser.c` byte for byte with no LR-conflict warning from the 30-word alias list.
 
-**A `result` type both refuse is recovered as an editor wants.** `result Banana` is an `ERROR` node
-here and a diagnostic there; a half-typed `result (Nat) ->` is a `MISSING "Nat"` node here, which
-`test/corpus/header.txt` pins.
+**A `result` type the authority refuses reads as a declared type here.** `result Banana` is a
+`named_type` here and `` unknown type `Banana` in `result` `` there, since any name may be a declared
+type's. A half-typed `result (Nat) ->` takes the next line's first word as that type's name, which
+`test/corpus/header.txt` pins: the instruction after it is lost until the type is finished.
 
 ## Regenerating
 
@@ -564,15 +576,16 @@ Three things worth knowing before taking the Zed route:
 
 ## What the grammar covers
 
-`grammar.js` is **200 lines** — against the mini-language's 429, and over twice λ's 77.
-`queries/highlights.scm` holds **13 patterns** over **11 capture names**, and `rxm::CAPTURE_CLASSES` has
-**11 rows**, projecting onto **9** distinct `TokenClass` values, checked total in both directions
+`grammar.js` is **228 lines** — against the mini-language's 452, and over twice λ's 77.
+`queries/highlights.scm` holds **19 patterns** over **13 capture names**, and `rxm::CAPTURE_CLASSES` has
+**13 rows**, projecting onto **9** distinct `TokenClass` values, checked total in both directions
 (`the_capture_map_is_total_over_the_queries`, `every_map_row_is_used_by_a_query`) and each pattern
 exercised at least once over the corpus (`every_rxm_query_pattern_fires_over_the_corpus`). `src/parser.c`
-is **83,955 bytes** at ABI 15. `test/corpus/` holds **30** `tree-sitter test` cases.
+is **130,028 bytes** at ABI 15. `test/corpus/` holds **32** `tree-sitter test` cases.
 
-**Two pairs of rows share a class**, which is why the row count above runs two ahead of the class
-count. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other
+**Rows share a class in three groups**, which is why the row count above runs four ahead of the class
+count. `@type`, `@constructor` (a declared variant) and `@property` (a declared field) all map to
+`Ident`, a header's own type names. `@punctuation.bracket` and `@punctuation.delimiter` both map to `Punct`, as in every other
 grammar here. `@label` and `@label.reference` both map to `TokenClass::Label`, and are kept apart
 in `queries/highlights.scm` anyway so an editor can theme a label declaration differently from a
 reference; `capture_map_has_no_duplicate_keys` checks the map is still a function, and

@@ -143,6 +143,8 @@ fn two_char_kind(c: u8, next: Option<u8>) -> Option<TokenKind> {
         (b'/', Some(b'=')) => Some(TokenKind::SlashAssign),
         (b'%', Some(b'=')) => Some(TokenKind::PercentAssign),
         (b'=', Some(b'>')) => Some(TokenKind::FatArrow),
+        // Before `one_char_kind`'s `:`, so a path's `::` is one token and `x: T` stays a `Colon`.
+        (b':', Some(b':')) => Some(TokenKind::ColonColon),
         _ => None,
     }
 }
@@ -193,6 +195,7 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "match" => TokenKind::Match,
         "panic" => TokenKind::Panic,
         "assert" => TokenKind::Assert,
+        "enum" => TokenKind::Enum,
         _ => return None,
     })
 }
