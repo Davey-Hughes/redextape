@@ -18,22 +18,29 @@ beforeAll(() => {
 type Compiled = { diagnostics: { message: string }[]; session: Session | null }
 
 describe('a source language named by its LSP id', () => {
-  for (const [id, label] of [
-    ['redextape_c', 'C-like'],
-    ['redextape_ml', 'ML-like'],
+  for (const [id, messages] of [
+    ['redextape_c', ['expected a function, found `1`', 'the program has no `main` function']],
+    ['redextape_ml', ['the ML-like front-end is not in this build yet']],
   ] as const) {
     it(`compiles, compiles with caps and analyzes ${id} through its own front-end`, () => {
-      const message = `the ${label} front-end is not in this build yet`
       const compiled = compile('1 + 2', 'unary', null, id) as Compiled
       expect(compiled.session).toBe(null)
-      expect(compiled.diagnostics.map((d) => d.message)).toEqual([message])
+      expect(compiled.diagnostics.map((d) => d.message)).toEqual(messages)
       const capped = compileWithCaps('1 + 2', 'unary', null, 1000, undefined, undefined, undefined, id) as Compiled
       expect(capped.session).toBe(null)
-      expect(capped.diagnostics.map((d) => d.message)).toEqual([message])
+      expect(capped.diagnostics.map((d) => d.message)).toEqual(messages)
       const analyzed = analyze('1 + 2', id) as { message: string }[]
-      expect(analyzed.map((d) => d.message)).toEqual([message])
+      expect(analyzed.map((d) => d.message)).toEqual(messages)
     })
   }
+
+  it('runs a C-like program and prints its list as C writes one', () => {
+    const countdown = readFileSync(fileURLToPath(new URL('../../src/examples/countdown.rxc', import.meta.url)), 'utf8')
+    const compiled = compile(countdown, 'unary', null, 'redextape_c') as Compiled
+    expect(compiled.diagnostics).toEqual([])
+    expect(compiled.session?.evaluate()).toEqual({ Value: { text: '{4, 3, 2, 1}' } })
+    compiled.session?.free()
+  })
 
   for (const id of ['redextape', undefined]) {
     it(`builds a session for ${id ?? 'no id'}`, () => {

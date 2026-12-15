@@ -352,7 +352,11 @@ fn lower_items_at(
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
     // Rule 2: nothing after an item that always exits runs, so it is not lowered at all.
-    let cut = crate::exits::first_always_exiting(stmts);
+    let cut = if cx.in_step_body {
+        crate::exits::first_always_exiting_step_body(stmts)
+    } else {
+        crate::exits::first_always_exiting(stmts)
+    };
     let (stmts, tail) = match cut {
         Some(k) => (&stmts[..=k], None),
         None => (stmts, tail),
@@ -403,12 +407,7 @@ fn lower_items_at(
             }
         }
         acc = match stmt {
-            Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
-                let value = Box::new(lower_expr_at(g, value, spans));
-                let id = g.fresh();
-                spans.push((id, *span));
-                Core::Let { id, name: name.clone(), mutable: *mutable, value, body: Box::new(acc) }
-            }
+            Stmt::Let { .. } | Stmt::Assign { .. } => lower_clause_at(g, stmt, acc, spans),
             // `let (a, b) = e; rest` is `let $match{n} = e; let a = $head($match{n}); let b =
             // $head($tail($match{n})); rest`, the binding half of a `match` arm: a spine position read
             // twice is bound to `$part{n}` first, so a pattern of `n` names costs `n - 1` `$tail`s, not
@@ -432,22 +431,6 @@ fn lower_items_at(
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
             // second, driftable copy of the lowering.
             Stmt::Fn { .. } => lower_fn_run_at(g, std::slice::from_ref(stmt), acc, spans),
-            Stmt::Assign { target, path, value, op, target_span: _, span } if !path.is_empty() => {
-                lower_path_assign_at(g, target, path, *op, value, *span, acc, spans)
-            }
-            Stmt::Assign { target, value, op: Some(op), target_span: _, span, .. } => {
-                lower_compound_at(g, target, *op, value, *span, acc, spans)
-            }
-            Stmt::Assign { target, value, op: None, target_span: _, span, .. } => {
-                // `g.fresh()` for the `Assign` id is read BEFORE `value` is lowered, so the `Assign` id
-                // precedes every id minted inside `value`.
-                let assign_id = g.fresh();
-                let assign = Core::Assign(assign_id, target.clone(), Box::new(lower_expr_at(g, value, spans)));
-                spans.push((assign_id, *span));
-                let seq_id = g.fresh();
-                spans.push((seq_id, *span));
-                Core::Seq(seq_id, Box::new(assign), Box::new(acc))
-            }
             Stmt::While { cond, body, span } => {
                 // As in `Assign` above, `while_id` is read before `cond` and `body` are lowered, so it
                 // precedes every id minted inside them.
@@ -455,7 +438,7 @@ fn lower_items_at(
                 let cond = lower_expr_at(g, cond, spans);
                 let mut inner = Flags::new();
                 let body = lower_ctl_block_at(g, body, item_cx.loop_body(while_id), &mut inner, spans);
-                let parts = LoopParts { id: while_id, span: *span, test: cond, body, step: None };
+                let parts = LoopParts { id: while_id, span: *span, test: cond, body, step: None, guard_step: false };
                 let while_ = loop_at(g, parts, |_, _, iter| iter, inner, &mut flags, spans);
                 spans.push((while_id, *span));
                 let seq_id = g.fresh();
@@ -486,6 +469,42 @@ fn lower_items_at(
             Stmt::ForEach { var, list, body, span } => {
                 lower_for_each_at(g, ForEachParts { var, list, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
+            // The only turn leaves the function, so its result or return flag belongs to this
+            // block's continuation. Neither the test nor the step needs to run.
+            Stmt::StepLoop { init, cond, body, .. }
+                if crate::exits::step_loop_exits_on_first_turn(cond.as_ref(), body) =>
+            {
+                let result = lower_ctl_block_at(g, body, item_cx.step_body(), &mut flags, spans);
+                match init.as_deref() {
+                    Some(init) => lower_for_clause_at(g, init, result, spans),
+                    None => result,
+                }
+            }
+            // `init; while cond { body; step }`, `init`'s `let` scoping over the loop alone; an absent
+            // condition holds. The step runs only after a turn that neither breaks nor returns. Ids as
+            // `While`'s: the loop's first, then the test's, the body's and the step's.
+            Stmt::StepLoop { init, cond, step, body, span } => {
+                let while_id = mint(g, *span, spans);
+                let test = match cond {
+                    Some(c) => lower_expr_at(g, c, spans),
+                    None => bool_at(g, true, *span, spans),
+                };
+                let mut inner = Flags::new();
+                let turn = lower_ctl_block_at(g, body, item_cx.loop_body(while_id).step_body(), &mut inner, spans);
+                let step =
+                    step.as_deref().filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body)).map(|s| {
+                        let at = s.span();
+                        let done = Core::Unit(mint(g, at, spans));
+                        (lower_for_clause_at(g, s, done, spans), at)
+                    });
+                let parts = LoopParts { id: while_id, span: *span, test, body: turn, step, guard_step: true };
+                let loop_ = loop_at(g, parts, |_, _, iter| iter, inner, &mut flags, spans);
+                let scoped = match init.as_deref() {
+                    Some(init) => lower_for_clause_at(g, init, loop_, spans),
+                    None => loop_,
+                };
+                Core::Seq(mint(g, *span, spans), Box::new(scoped), Box::new(acc))
+            }
             // `assert(c, m); rest` is `if c { rest } else { fail m }`. The condition SELECTS the rest
             // rather than running before it (`Seq(If(c, Unit, Fail), rest)`), so normal-order λ, which
             // drops a `Seq`'s first part when nothing demands its value, cannot skip the check. The
@@ -513,6 +532,89 @@ fn lower_items_at(
     acc
 }
 
+/// An internal binding on a C-like loop clause whose evaluation cannot be dropped by λ.
+pub(crate) const STRICT_FOR_CLAUSE: &str = "$strictForClause";
+
+fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let may_fault = match stmt {
+        Stmt::Let { value, .. } | Stmt::Expr(value) => expr_may_fault(value),
+        Stmt::Assign { op, value, .. } => op.is_some_and(|op| division_may_fault(op, value)) || expr_may_fault(value),
+        _ => false,
+    };
+    let body = lower_clause_at(g, stmt, rest, spans);
+    if !may_fault {
+        return body;
+    }
+    let at = stmt.span();
+    Core::Let {
+        id: mint(g, at, spans),
+        name: STRICT_FOR_CLAUSE.to_string(),
+        mutable: false,
+        value: Box::new(Core::Unit(mint(g, at, spans))),
+        body: Box::new(body),
+    }
+}
+
+fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
+    matches!(op, crate::ast::BinOp::Div | crate::ast::BinOp::Mod)
+        && !matches!(rhs, Expr::Nat { value, .. } if *value > 0)
+}
+
+/// Calls can fault or diverge, even when their results are unused. The other C-like expressions are
+/// total apart from division or remainder by a possibly zero divisor.
+fn expr_may_fault(expr: &Expr) -> bool {
+    let mut work = vec![expr];
+    while let Some(expr) = work.pop() {
+        match expr {
+            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
+            Expr::List { items, .. } => work.extend(items),
+            Expr::Not { operand, .. } => work.push(operand),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                if division_may_fault(*op, rhs) {
+                    return true;
+                }
+                work.extend([lhs.as_ref(), rhs.as_ref()]);
+            }
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// A `let`, an assignment or an expression statement onto `rest`: the item forms a `StepLoop` clause
+/// shares with a block. The parser builds no other statement as a clause.
+fn lower_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    match stmt {
+        Stmt::Let { name, mutable, value, name_span: _, span, ty: _ } => {
+            let value = Box::new(lower_expr_at(g, value, spans));
+            let id = g.fresh();
+            spans.push((id, *span));
+            Core::Let { id, name: name.clone(), mutable: *mutable, value, body: Box::new(rest) }
+        }
+        Stmt::Assign { target, path, value, op, span, .. } if !path.is_empty() => {
+            lower_path_assign_at(g, target, path, *op, value, *span, rest, spans)
+        }
+        Stmt::Assign { target, value, op: Some(op), span, .. } => {
+            lower_compound_at(g, target, *op, value, *span, rest, spans)
+        }
+        Stmt::Assign { target, value, op: None, span, .. } => {
+            // `g.fresh()` for the `Assign` id is read BEFORE `value` is lowered, so the `Assign` id
+            // precedes every id minted inside `value`.
+            let assign_id = g.fresh();
+            let assign = Core::Assign(assign_id, target.clone(), Box::new(lower_expr_at(g, value, spans)));
+            spans.push((assign_id, *span));
+            let seq_id = g.fresh();
+            spans.push((seq_id, *span));
+            Core::Seq(seq_id, Box::new(assign), Box::new(rest))
+        }
+        Stmt::Expr(e) => {
+            let first = lower_expr_at(g, e, spans);
+            Core::Seq(mint(g, e.span(), spans), Box::new(first), Box::new(rest))
+        }
+        _ => rest,
+    }
+}
+
 // Early exits: the rules `lower_items_at` and these helpers follow are in the module doc.
 
 /// Where an item stands, for its exits.
@@ -526,20 +628,26 @@ struct Cx {
     ret_tail: bool,
     /// Nothing of the loop's body runs after this item.
     loop_tail: bool,
+    /// In a C-like step loop's body, where exit analysis uses literal conditions.
+    in_step_body: bool,
 }
 
 impl Cx {
     /// A value position, or the program's top level: no exit has anything to leave.
-    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false };
+    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false, in_step_body: false };
 
     /// The body of the fn or closure whose `Lambda` is `id`.
     fn body(id: NodeId) -> Cx {
-        Cx { fn_id: Some(id), loop_id: None, ret_tail: true, loop_tail: false }
+        Cx { fn_id: Some(id), ret_tail: true, ..Self::VALUE }
     }
 
     /// The body of the loop whose `While` is `id`.
     fn loop_body(self, id: NodeId) -> Cx {
         Cx { loop_id: Some(id), ret_tail: false, loop_tail: true, ..self }
+    }
+
+    fn step_body(self) -> Cx {
+        Cx { in_step_body: true, ..self }
     }
 
     /// An item with more of its block after it.
@@ -637,6 +745,20 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             }
             None => lower_expr_at(g, expr, spans),
         },
+        // A literal picks the same branch here as the step loop's exit analysis.
+        Expr::If { cond, then_blk, else_blk, span, .. }
+            if cx.in_step_body && matches!(cond.as_ref(), Expr::Bool { .. }) =>
+        {
+            let branch = if matches!(cond.as_ref(), Expr::Bool { value: true, .. }) {
+                Some(then_blk)
+            } else {
+                else_blk.as_ref()
+            };
+            match branch {
+                Some(block) => lower_ctl_block_at(g, block, cx, log, spans),
+                None => Core::Unit(mint(g, *span, spans)),
+            }
+        }
         // In the order `lower_expr_at`'s `If` arm mints, so an `if` without exits lowers the same.
         Expr::If { cond, then_blk, else_blk, span, .. } => {
             let test = Box::new(lower_expr_at(g, cond, spans));
@@ -695,6 +817,9 @@ fn guard_clause_at(
 ) -> Result<Core, Core> {
     use crate::exits::{block_always_exits, has_exit};
     let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { return Err(acc) };
+    if cx.in_step_body && matches!(cond.as_ref(), Expr::Bool { .. }) {
+        return Err(acc);
+    }
     if cx.fn_id.is_none() && cx.loop_id.is_none() {
         return Err(acc);
     }
@@ -757,6 +882,9 @@ struct LoopParts {
     test: Core,
     body: Core,
     step: Option<(Core, Span)>,
+    /// Skip the step after a turn that set this loop's `break` flag or a `return` flag: a written
+    /// step is observable, a hidden counter's is not.
+    guard_step: bool,
 }
 
 /// A `for` statement's parts.
@@ -787,13 +915,25 @@ fn loop_at(
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    let LoopParts { id, span, test, body, step } = parts;
+    let LoopParts { id, span, test, body, step, guard_step } = parts;
     let brk = inner.remove(&Flag::Break(id));
     let cont = inner.remove(&Flag::Continue(id));
     let ret = inner.iter().find(|f| matches!(f, Flag::Return(_))).copied();
     log.extend(inner);
     let mut turn = match step {
-        Some((step, at)) => Core::Seq(mint(g, at, spans), Box::new(body), Box::new(step)),
+        Some((mut step, at)) => {
+            if guard_step && let Some(flag) = ret {
+                let empty = call_on_flag_at(g, "$is_empty", flag, at, spans);
+                let skip = Core::Unit(mint(g, at, spans));
+                step = Core::If(mint(g, at, spans), Box::new(empty), Box::new(step), Box::new(skip));
+            }
+            if guard_step && brk {
+                let set = var_at(g, &Flag::Break(id).name(), at, spans);
+                let skip = Core::Unit(mint(g, at, spans));
+                step = Core::If(mint(g, at, spans), Box::new(set), Box::new(skip), Box::new(step));
+            }
+            Core::Seq(mint(g, at, spans), Box::new(body), Box::new(step))
+        }
         None => body,
     };
     if cont {
@@ -866,7 +1006,7 @@ fn lower_for_at(
     );
     let step = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
     // The step runs after the body, so a `continue` still steps the counter.
-    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)), guard_step: false };
     let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
@@ -941,7 +1081,7 @@ fn lower_inclusive_for_at(
         Box::new(Core::Unit(at(g, spans, range))),
     );
     let step = Core::Seq(at(g, spans, range), Box::new(recheck), Box::new(advance));
-    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)), guard_step: false };
     let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
@@ -1008,7 +1148,7 @@ fn lower_for_each_at(
     let body = lower_ctl_block_at(g, body, cx.loop_body(while_id), &mut inner, spans);
     let next = call(g, spans, "$tail", &rest_name, range);
     let step = Core::Assign(at(g, spans, range), rest_name.clone(), Box::new(next));
-    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
+    let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)), guard_step: false };
     let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
@@ -1458,6 +1598,31 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         }
                         Stmt::Assert { cond, .. } => {
                             work.push(Work::E(cond, cur));
+                            i += 1;
+                        }
+                        // `init`'s name covers the condition, the step and the body, not the rest of
+                        // the block.
+                        Stmt::StepLoop { init, cond, step, body, .. } => {
+                            let mut inner = cur;
+                            for clause in [init.as_deref(), step.as_deref()].into_iter().flatten() {
+                                match clause {
+                                    Stmt::Let { name, value, ty, .. } => {
+                                        work.push(Work::E(value, inner));
+                                        if members.is_none() {
+                                            work.extend(ty.as_ref().map(Work::Type));
+                                        }
+                                        inner = bind(&mut chain, inner, members, name.as_str());
+                                    }
+                                    Stmt::Assign { target, value, .. } => {
+                                        note(&mut out.values, members, &chain, inner, target.as_str());
+                                        work.push(Work::E(value, inner));
+                                    }
+                                    Stmt::Expr(e) => work.push(Work::E(e, inner)),
+                                    _ => {}
+                                }
+                            }
+                            work.extend(cond.iter().map(|c| Work::E(c, inner)));
+                            work.push(Work::block(body, inner));
                             i += 1;
                         }
                     }

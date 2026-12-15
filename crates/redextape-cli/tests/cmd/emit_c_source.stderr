@@ -1,7 +1,7 @@
-Error: the C-like front-end is not in this build yet
-   ╭─[ p.rxc:1:1 ]
+Error: `int` is not supported in the C-like front-end: use `nat`
+   ╭─[ p.rxc:1:14 ]
    │
- 1 │ fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }
-   │ │ 
-   │ ╰─ the C-like front-end is not in this build yet
+ 1 │ nat main() { int x = 1; return x; }
+   │              ─┬─  
+   │               ╰─── `int` is not supported in the C-like front-end: use `nat`
 ───╯

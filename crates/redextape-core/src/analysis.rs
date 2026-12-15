@@ -184,7 +184,8 @@ pub fn classify_source(src: &str) -> Classified {
 pub fn classify(language: Language, src: &str) -> Classified {
     match language {
         Language::Redextape => classify_rxt(src),
-        Language::C | Language::Ml => Classified::new(),
+        Language::C => crate::frontend::c::classify(src),
+        Language::Ml => Classified::new(),
     }
 }
 

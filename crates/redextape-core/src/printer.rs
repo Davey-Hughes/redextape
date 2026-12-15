@@ -1320,7 +1320,9 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            Stmt::Error { span } => {
+            // Only the C-like parser builds a `StepLoop`, and only redextape formats; its source text is
+            // the answer that keeps this total.
+            Stmt::Error { span } | Stmt::StepLoop { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
                 self.out.push_str(text);
             }

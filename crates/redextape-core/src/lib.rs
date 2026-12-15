@@ -32,6 +32,7 @@ pub mod language;
 pub mod lexer;
 pub mod library;
 pub mod lints;
+mod mutability;
 pub mod nav;
 pub mod parser;
 pub mod pattern;

@@ -279,6 +279,30 @@ fn emit_then_run_rxm_reproduces_the_reference_answer() {
         .stdout("[1, 2, 3]\n");
 }
 
+/// The rxm round trip from a C-like program: the `.rxm` file prints as the register machine's own
+/// listing language prints a list, `[4, 3, 2, 1]`, where `run` on the `.rxc` prints `{4, 3, 2, 1}`.
+#[test]
+fn emit_then_run_rxm_of_a_c_like_program_reproduces_the_reference_answer() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-rxm-c").unwrap();
+    let src = dir.join("countdown.rxc");
+    let art = dir.join("countdown.rxm");
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/countdown.rxc");
+    std::fs::copy(example, &src).unwrap();
+
+    assert_cmd::Command::cargo_bin("redextape")
+        .unwrap()
+        .args(["emit", src.to_str().unwrap(), "--lang", "rxm", "-o", art.to_str().unwrap()])
+        .assert()
+        .success();
+
+    assert_cmd::Command::cargo_bin("redextape")
+        .unwrap()
+        .args(["run", art.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout("[4, 3, 2, 1]\n");
+}
+
 /// The rxm oracle on a higher-order program: a closure over `n` passed to `map` as a value.
 /// `lower_rxm` alone refuses it, so it emits only because `emit --lang rxm` lowers through the
 /// defunctionalising fallback `emit --lang tm` and `run --backend tm` use, and the file it writes must

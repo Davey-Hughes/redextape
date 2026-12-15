@@ -1,4 +1,3 @@
 bin.name = "redextape"
 args = ["run", "--backend", "lambda", "p.rxc"]
 fs.sandbox = true
-status.code = 1

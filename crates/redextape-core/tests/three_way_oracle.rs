@@ -33,6 +33,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 
 use proptest::prelude::*;
+use redextape_core::analysis::{TokenClass, classify};
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
@@ -73,7 +74,7 @@ fn assert_three_way_in(language: Language, src: &str) {
     let prog = parsed(language, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
-    assert_mints_no_bindable_name(src, &core);
+    assert_mints_no_bindable_name(language, src, &core);
     let lambda = run_lambda(&core, MAX_REDUCTION_STEPS);
     let tm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
     // Decoded at the width `run_tm_fitted` settled on, a convention
@@ -106,10 +107,10 @@ fn assert_three_way_in(language: Language, src: &str) {
 }
 
 /// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
-/// name must start with `$` or be an identifier `src` spells, or one the library's own text spells
-/// that is neither a builtin nor a library function. Desugar mints only `$` names, so a bare
-/// library call or a `$list_map` bound as `list_map` is caught here before any leg runs.
-fn assert_mints_no_bindable_name(src: &str, core: &Core) {
+/// name must start with `$` or be an identifier `src` spells in `language`, or one the library's own
+/// text spells that is neither a builtin nor a library function. Desugar mints only `$` names, so a
+/// bare library call or a `$list_map` bound as `list_map` is caught here before any leg runs.
+fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
     let idents = |text: &str| -> Vec<String> {
         let (tokens, _, _) = lex(text);
         tokens
@@ -119,7 +120,16 @@ fn assert_mints_no_bindable_name(src: &str, core: &Core) {
             .collect()
     };
     let lib = library::std_library();
-    let mut allowed = idents(src);
+    // The library is redextape whatever `src` is written in; `src`'s own names come from its
+    // language's classifier, as the redextape lexer reads another language's words differently.
+    let mut allowed: Vec<String> = match language {
+        Language::Redextape => idents(src),
+        _ => classify(language, src)
+            .into_iter()
+            .filter(|(_, class)| *class == TokenClass::Ident)
+            .map(|(span, _)| src[span.start..span.end].to_string())
+            .collect(),
+    };
     for text in library::sources() {
         allowed.extend(
             idents(text).into_iter().filter(|name| {
@@ -166,7 +176,7 @@ fn assert_three_way_diverges(src: &str) {
 fn assert_three_way_diverges_in(language: Language, src: &str) {
     let reference = run_in(language, src);
     let core = desugar(&parsed(language, src, &reference));
-    assert_mints_no_bindable_name(src, &core);
+    assert_mints_no_bindable_name(language, src, &core);
     let lambda = run_lambda(&core, 20_000);
     let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
     let btm = run_tm_fitted(&core, &Binary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
@@ -188,7 +198,7 @@ fn assert_tm_only(src: &str) {
 fn assert_tm_only_in(language: Language, src: &str) {
     let reference = run_in(language, src);
     let core = desugar(&parsed(language, src, &reference));
-    assert_mints_no_bindable_name(src, &core);
+    assert_mints_no_bindable_name(language, src, &core);
     assert!(
         matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::LowerError(_)),
         "λ should refuse the v1 latent trap: {src}"
@@ -261,17 +271,25 @@ fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>) ->
 /// parse read redextape stops at a later assertion, a leg's mismatch or the reference's own check, so
 /// either read going wrong fails this.
 fn assert_refused_by_its_parse(language: Language, twin: impl FnOnce()) {
+    assert_refused_by_its_parse_with(&format!("the {} front-end is not in this build yet", language.label()), twin);
+}
+
+/// `assert_refused_by_its_parse` for a front-end that is built, whose parse refuses with `refusal`.
+fn assert_refused_by_its_parse_with(refusal: &str, twin: impl FnOnce()) {
     let msg = panic_message(twin).expect("the oracle passed a program its language cannot parse");
     assert!(msg.starts_with("parse errors: "), "stopped somewhere other than the parse: {msg}");
-    let refusal = format!("the {} front-end is not in this build yet", language.label());
-    assert!(msg.contains(&refusal), "{msg}");
+    assert!(msg.contains(refusal), "{msg}");
 }
+
+/// The C-like parse's refusal of a program that opens with something other than a function, as each
+/// redextape program below does.
+const NOT_A_C_FUNCTION: &str = "expected a function, found";
 
 /// Each twin runs and parses its program in the language it is given. Each program is one its twin
 /// passes as redextape, so a twin that read it as redextape anywhere would not stop at the refusal.
 #[test]
 fn the_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::C, || assert_three_way_in(Language::C, "fn f(x) { x } f(1)"));
+    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || assert_three_way_in(Language::C, "fn f(x) { x } f(1)"));
 }
 
 #[test]
@@ -281,7 +299,7 @@ fn the_diverging_oracle_reads_its_program_in_the_language_it_is_given() {
 
 #[test]
 fn the_tm_only_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::C, || assert_tm_only_in(Language::C, LAMBDA_LIMITATION_DEMOS[0]));
+    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || assert_tm_only_in(Language::C, LAMBDA_LIMITATION_DEMOS[0]));
 }
 
 #[test]
@@ -291,7 +309,9 @@ fn the_tm_legs_oracle_reads_its_program_in_the_language_it_is_given() {
 
 #[test]
 fn the_tm_refusal_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_by_its_parse(Language::C, || assert_tm_legs_refuse_in(Language::C, CAPTURE_REFUSED_DEMOS[0]));
+    assert_refused_by_its_parse_with(NOT_A_C_FUNCTION, || {
+        assert_tm_legs_refuse_in(Language::C, CAPTURE_REFUSED_DEMOS[0]);
+    });
 }
 
 #[test]
@@ -2887,4 +2907,259 @@ fn three_way_enum_faults_diverge_on_all_backends() {
 #[test]
 fn enum_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("ENUM_DEMOS", ENUM_DEMOS.len()), ("ENUM_FAULT_DEMOS", ENUM_FAULT_DEMOS.len())]);
+}
+
+/// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written
+/// in the C-like or ML-like front-end runs to the value its redextape twin, the `.rxt` of the same stem,
+/// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
+/// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
+#[test]
+fn every_task_gives_the_same_value_in_each_language() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    let mut pairs = 0;
+    for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+        let language = path.extension().and_then(|x| Language::from_extension(&x.to_string_lossy()));
+        let Some(language @ (Language::C | Language::Ml)) = language else { continue };
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let twin = dir.join(format!("{stem}.rxt"));
+        let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let got = run_in(language, &read(&path)).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        let want = run_in(Language::Redextape, &read(&twin)).unwrap_or_else(|e| panic!("{}: {e:?}", twin.display()));
+        assert_eq!(got, want, "{} and {} give different values", path.display(), twin.display());
+        pairs += 1;
+    }
+    assert!(pairs > 0, "no C-like or ML-like example stands beside a redextape twin");
+}
+
+/// Programs written in the C-like front-end: a `for` that `continue`s, `k--` then `k++` across zero,
+/// a `for (;;)` left by `break`, mutual recursion, and `&&`, `||`, `!`, `/` and `%` at their C
+/// precedences. Copied into `redextape-native`'s oracles and kept equal by
+/// `c_demos_stay_synced_with_every_copy`.
+const C_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
+    "nat main() { nat k = 0; k--; k++; return k; }",
+    "nat main() { nat n = 0; for (;;) { n++; if (n == 3) break; } return n; }",
+    "bool odd(nat n) { if (n == 0) return false; return even(n - 1); } \
+     bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
+    "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
+     if (b) return a / 5 * 10 + a % 5; return 0; }",
+];
+
+/// A C-like program λ cannot finish under `MAX_REDUCTION_STEPS`: an inner loop that reads the outer
+/// loop's mutable counter and returns from inside both. The redextape `while` loops it lowers to cost λ
+/// the same, so it is the λ backend's limit and not the front-end's; the reference and both TM legs
+/// run it.
+const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
+     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
+     nat main() { return pair(3); }"];
+
+/// A C-like program that takes the head of an empty list: the reference faults, and λ and both TM legs
+/// run to their caps.
+const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
+
+const C_DISCARDED_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; for (; n < 1; head({})) n++; return n; }",
+    "nat main() { nat n = 0; for (; n < 1; head({})) { n++; continue; } return n; }",
+    "nat main() { nat n = 0; for (; n < 1; 1 / 0) n++; return n; }",
+];
+
+const C_FOR_INITIALIZER_FAULT_DEMOS: &[&str] = &[
+    "nat main() { for (head({});;) return 1; }",
+    "nat main() { for (nat x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 0; for (x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 1; for (x %= 0; false;) {} return 1; }",
+];
+
+const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x /= 0) i++; return 1; }",
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x = head({})) { i++; continue; } return 1; }",
+];
+
+#[test]
+fn the_c_demos_run_to_their_values() {
+    let want = [Value::Nat(13), Value::Nat(1), Value::Nat(3), Value::Bool(false), Value::Nat(32)];
+    assert_eq!(C_DEMOS.len(), want.len());
+    for (src, want) in C_DEMOS.iter().zip(want) {
+        assert_eq!(run_in(Language::C, src).ok(), Some(want), "{src}");
+    }
+    assert_eq!(run_in(Language::C, C_LAMBDA_CAPPED_DEMOS[0]).ok(), Some(Value::Nat(12)));
+}
+
+#[test]
+fn three_way_oracle_on_the_c_demos() {
+    for src in C_DEMOS {
+        assert_three_way_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_discarded_for_steps_cannot_hide_a_fault() {
+    let messages = ["head of empty list", "head of empty list", "division by zero"];
+    assert_eq!(C_DISCARDED_STEP_FAULT_DEMOS.len(), messages.len());
+    assert_c_for_clause_faults(C_DISCARDED_STEP_FAULT_DEMOS.iter().copied().zip(messages));
+}
+
+fn assert_c_for_clause_faults(cases: impl IntoIterator<Item = (&'static str, &'static str)>) {
+    for (src, message) in cases {
+        let reference = run_in(Language::C, src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}");
+        let core = desugar(&parsed(Language::C, src, &reference));
+        let rxm = lower_program(&core).unwrap();
+        assert!(matches!(run_rxm(&rxm, RXM_CAPS), RxmRun::Fault(_)), "{src}");
+        let caps = TmCaps { steps: 20_000, cells: 20_000 };
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        match run_lambda(&core, MAX_REDUCTION_STEPS) {
+            LambdaRun::LowerError(e) => assert!(e.to_string().contains("C-like `for`"), "{e}"),
+            LambdaRun::Reduced(term) => panic!("λ produced {:?} for {src}", decode(&term, &Value::Nat(1))),
+            other => panic!("expected a λ refusal for {src}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn c_for_initializers_cannot_hide_a_fault() {
+    let messages = ["head of empty list", "head of empty list", "head of empty list", "remainder by zero"];
+    assert_eq!(C_FOR_INITIALIZER_FAULT_DEMOS.len(), messages.len());
+    assert_c_for_clause_faults(C_FOR_INITIALIZER_FAULT_DEMOS.iter().copied().zip(messages));
+}
+
+#[test]
+fn c_for_assignment_steps_cannot_hide_a_fault() {
+    let messages = ["division by zero", "head of empty list"];
+    assert_eq!(C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS.len(), messages.len());
+    assert_c_for_clause_faults(C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS.iter().copied().zip(messages));
+}
+
+#[test]
+fn c_for_steps_are_skipped_after_break_or_return() {
+    for (src, want) in [
+        ("nat main() { for (;; head({})) break; return 2; }", 2),
+        ("nat main() { for (; true; head({})) return 3; return 4; }", 3),
+        ("nat main() { for (; false; head({})) {} return 4; }", 4),
+        ("nat main() { nat n = 1; for (;; n++) { if (n == 1) break; } return n; }", 1),
+    ] {
+        assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(want)), "{src}");
+        assert_three_way_in(Language::C, src);
+    }
+    let src = "nat main() { nat n = 1; for (;; head({})) { if (n == 1) return n; } return 2; }";
+    let reference = run_in(Language::C, src);
+    assert_eq!(reference.as_ref().ok(), Some(&Value::Nat(1)));
+    let core = desugar(&parsed(Language::C, src, &reference));
+    assert_tm_legs_match(src, reference, &core);
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else {
+        panic!("rxm must skip the faulting step after return");
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(1)));
+}
+
+#[test]
+fn c_total_discarded_for_steps_still_run_on_lambda() {
+    let src = "nat main() { nat n = 0; for (; n < 2; {n + 1, n / 1}) { n++; continue; } return n; }";
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(2)));
+    assert_three_way_in(Language::C, src);
+}
+
+#[test]
+fn c_for_with_no_condition_can_return_on_its_first_turn() {
+    for src in [
+        "nat main() { for (;;) { return 1; } }",
+        "nat main() { for (nat n = 1; true; head({})) { if (n == 1) return n; else return 2; } }",
+        "nat main() { for (;;) { for (;;) break; return 1; } }",
+        "nat main() { for (;;) { return 1; break; } }",
+        "nat main() { for (;;) { for (;;) return 1; break; } }",
+    ] {
+        assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(1)), "{src}");
+        assert_three_way_in(Language::C, src);
+    }
+    for exit in ["break", "continue"] {
+        let skips_return = format!("nat main() {{ for (;;) {{ if (true) {exit}; return 1; }} }}");
+        assert!(matches!(run_in(Language::C, &skips_return), Err(RunError::Static(ds))
+            if ds.iter().any(|d| d.message == "type mismatch: expected `nat`, found `void`")));
+    }
+}
+
+#[test]
+fn c_for_first_turn_uses_the_reachable_branch_of_a_literal_if() {
+    for src in [
+        "nat main() { for (;;) { if (true) return 1; } }",
+        "nat main() { for (;;) { if (true) { if (true) return 1; } } }",
+        "nat main() { for (;;) { if (false) break; else return 1; } }",
+        "nat main() { nat n = 0; for (;;) { if (true) { if (true) return 1; } n++; } }",
+        "nat main() { for (;;) { if (true) return 1; else { for (head({});;) return 2; } } }",
+        "nat f(bool c) { for (;;) { if (c) { if (true) return 1; } return 2; } } \
+         nat main() { return f(false) - f(true); }",
+        "nat main() { nat x = 1; for (;; x /= 0) { if (true) break; } return x; }",
+        "nat main() { nat x = 1; for (; false; x /= 0) {} return x; }",
+        "nat main() { nat x = 2; for (x /= 2; false; x %= 0) {} return x; }",
+    ] {
+        assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(1)), "{src}");
+        assert_three_way_in(Language::C, src);
+    }
+    for src in [
+        "nat main() { for (;;) { if (false) return 1; } }",
+        "nat f(bool ready) { for (;;) { if (ready) return 1; } } nat main() { return f(true); }",
+    ] {
+        assert!(
+            matches!(run_in(Language::C, src), Err(RunError::Static(ds))
+            if ds.iter().any(|d| d.message == "type mismatch: expected `nat`, found `void`")),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn the_tm_legs_run_the_c_demo_lambda_cannot_finish() {
+    for src in C_LAMBDA_CAPPED_DEMOS {
+        let reference = run_in(Language::C, src);
+        let core = desugar(&parsed(Language::C, src, &reference));
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
+        assert_tm_legs_agree_in(Language::C, src);
+    }
+}
+
+#[test]
+fn three_way_c_faults_diverge_on_all_backends() {
+    for src in C_FAULT_DEMOS {
+        assert_three_way_diverges_in(Language::C, src);
+    }
+}
+
+/// Each C-like example under `web/src/examples` runs to its value on every leg, and each is pinned to it.
+#[test]
+fn three_way_oracle_on_the_c_examples() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    let want =
+        [("countdown", "{4, 3, 2, 1}"), ("fact", "24"), ("is-even", "true"), ("map-fold", "9"), ("sum-to", "15")];
+    let mut seen = Vec::new();
+    for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
+        let ext = path.extension().map(|x| x.to_string_lossy().into_owned());
+        if ext.as_deref().and_then(Language::from_extension) != Some(Language::C) {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        assert_three_way_in(Language::C, &src);
+        let value = run_in(Language::C, &src).unwrap();
+        let (prog, _) = Language::C.parse(&src, ParseFor::Run);
+        let ty = result_type(&prog.unwrap()).unwrap();
+        seen.push((
+            path.file_stem().unwrap().to_string_lossy().into_owned(),
+            Language::C.value_text(&value, &ty, 100).unwrap(),
+        ));
+    }
+    seen.sort();
+    let want: Vec<(String, String)> = want.iter().map(|(s, v)| (s.to_string(), v.to_string())).collect();
+    assert_eq!(seen, want);
+}
+
+#[test]
+fn c_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("C_DEMOS", C_DEMOS.len()),
+        ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS.len()),
+        ("C_FAULT_DEMOS", C_FAULT_DEMOS.len()),
+        ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS.len()),
+        ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS.len()),
+        ("C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS", C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS.len()),
+    ]);
 }

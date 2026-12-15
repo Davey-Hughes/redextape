@@ -1318,6 +1318,7 @@ fn group_binders(id: NodeId, bindings: &[(String, Core)]) -> impl Iterator<Item 
 /// lowered, so a closure in one would otherwise go unseen. A read counts by the binding its name
 /// resolves to where the closure stands, not by its name: a `let mut q` in an earlier block does not
 /// make a later closure's read of an immutable `q` a read of it.
+/// The same walk checks strictly evaluated C-like loop clauses, even when a store update is discarded.
 fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
     fn closure(
         id: NodeId,
@@ -1340,6 +1341,10 @@ fn check_closures(body: &Core, params: &[String]) -> Result<(), LowerError> {
     fn walk<'a>(c: &'a Core, scope: &mut Scope<'a>, m: &Assigned<'_>) -> Result<(), LowerError> {
         match c {
             Core::Lambda(id, params, body) => closure(*id, params, body, scope, m),
+            Core::Let { id, name, .. } if name == crate::desugar::STRICT_FOR_CLAUSE => Err(LowerError::Unsupported {
+                node: *id,
+                what: "a C-like `for` initializer or step that may fault or diverge".to_string(),
+            }),
             Core::Let { id, name, mutable, value, body } => {
                 walk(value, scope, m)?;
                 scope.push((name, Binder::At(*id, 0), *mutable));

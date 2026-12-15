@@ -298,11 +298,17 @@ pub(crate) fn type_bounds_value_depth(root: &Ty) -> bool {
 /// Returns `None` if the size, container depth or named-type instantiation exceeds its budget.
 #[must_use]
 pub fn format_value_capped(v: &Value, ty: &Ty, budget: usize) -> Option<String> {
+    format_value_capped_in(v, ty, budget, ['[', ']'])
+}
+
+/// `format_value_capped` with each list written between `list`'s two brackets, as a front-end
+/// whose lists are `{1, 2}` writes them. A tuple keeps its parentheses.
+pub(crate) fn format_value_capped_in(v: &Value, ty: &Ty, budget: usize, list: [char; 2]) -> Option<String> {
     let mut out = String::new();
     let mut left = budget;
     let (root, defs) = crate::ty::peel(ty);
     let mut unfold = Unfolder::new(defs);
-    fmt_into(v, Some(root), &mut out, &mut left, &mut unfold, 0).then_some(out)
+    fmt_into(v, Some(root), &mut out, &mut left, &mut unfold, 0, list).then_some(out)
 }
 
 /// A list spine is walked iteratively to keep long spines off the stack. Charge each spine step
@@ -316,6 +322,7 @@ fn fmt_into(
     budget: &mut usize,
     unfold: &mut Unfolder<'_>,
     depth: usize,
+    list: [char; 2],
 ) -> bool {
     if depth >= MAX_VALUE_DEPTH
         && (matches!(v, Value::Cons(..)) || matches!(ty, Some(Ty::List(_) | Ty::String | Ty::Tuple(_) | Ty::Named(..))))
@@ -354,14 +361,14 @@ fn fmt_into(
     // does not fit prints untyped from there down.
     let (open, close, heads) = match ty {
         Some(Ty::Tuple(parts)) if spine_len(v, parts.len() + 1) == Some(parts.len()) => ('(', ')', Heads::Parts(parts)),
-        Some(Ty::List(elem)) => ('[', ']', Heads::Each(elem)),
-        _ => ('[', ']', Heads::Untyped),
+        Some(Ty::List(elem)) => (list[0], list[1], Heads::Each(elem)),
+        _ => (list[0], list[1], Heads::Untyped),
     };
     match v {
         Value::Nat(n) => out.push_str(&n.to_string()),
         Value::Bool(b) => out.push_str(&b.to_string()),
         Value::Unit => out.push_str("()"),
-        Value::Nil => out.push_str("[]"),
+        Value::Nil => out.extend(list),
         Value::Cons(_, _) => {
             out.push(open);
             let mut cur: &Value = v;
@@ -379,7 +386,7 @@ fn fmt_into(
                     Heads::Each(elem) => Some(elem),
                     Heads::Untyped => None,
                 };
-                if !fmt_into(h, head_ty, out, budget, unfold, depth + 1) {
+                if !fmt_into(h, head_ty, out, budget, unfold, depth + 1, list) {
                     return false;
                 }
                 i += 1;
@@ -444,7 +451,7 @@ fn fmt_named(
                 out.push_str(&names[field].0);
                 out.push_str(": ");
             }
-            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1) {
+            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, ['[', ']']) {
                 return Some(false);
             }
         }

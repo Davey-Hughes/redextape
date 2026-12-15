@@ -1,0 +1,13 @@
+nat add1(nat x) {
+    return x + 1;
+}
+
+nat main() {
+    list<nat> xs = {3, 1, 2};
+    nat total = 0;
+    while (!is_empty(xs)) {
+        total += add1(head(xs));
+        xs = tail(xs);
+    }
+    return total;
+}

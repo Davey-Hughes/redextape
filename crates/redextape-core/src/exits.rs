@@ -15,7 +15,7 @@ use crate::diagnostic::Diagnostic;
 
 /// True when `e` leaves its block on every path: an exit, a block with an item that always exits, or
 /// an `if` with `else` whose blocks both do, or an exhaustive `match` whose reachable arms all do.
-/// A loop may never start.
+/// A step loop whose first turn must leave the function also ends its enclosing block.
 ///
 /// Recursive over nested control positions, so the parser's `MAX_PARSE_DEPTH` bounds it.
 #[must_use]
@@ -49,8 +49,88 @@ pub fn block_always_exits(b: &Block) -> bool {
 pub fn first_always_exiting(stmts: &[Stmt]) -> Option<usize> {
     stmts.iter().position(|s| match s {
         Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => always_exits(e),
+        Stmt::StepLoop { cond, body, .. } => step_loop_exits_on_first_turn(cond.as_ref(), body),
         _ => false,
     })
+}
+
+/// A guaranteed first turn can't fall through if every path exits and none can break or continue
+/// this loop. Nested loops' own exits don't count.
+pub(crate) fn step_loop_exits_on_first_turn(cond: Option<&Expr>, body: &Block) -> bool {
+    (cond.is_none() || matches!(cond, Some(Expr::Bool { value: true, .. }))) && Turn::block(body) == Turn::LEAVES_FN
+}
+
+/// Only a continue can reach the step after exiting the body.
+pub(crate) fn step_loop_skips_step(cond: Option<&Expr>, body: &Block) -> bool {
+    if matches!(cond, Some(Expr::Bool { value: false, .. })) {
+        return true;
+    }
+    let turn = Turn::block(body);
+    !turn.falls_through && !turn.continues
+}
+
+/// The cut used when lowering the body with the same literal-branch rules as the loop proof.
+pub(crate) fn first_always_exiting_step_body(stmts: &[Stmt]) -> Option<usize> {
+    stmts.iter().position(|stmt| !Turn::stmt(stmt).falls_through)
+}
+
+/// The paths that stay in the function on one turn of a C-like loop. A nested loop owns its
+/// own `break` and `continue`, and an unreachable suffix contributes no paths.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Turn {
+    falls_through: bool,
+    breaks: bool,
+    continues: bool,
+}
+
+impl Turn {
+    const LEAVES_FN: Self = Self { falls_through: false, breaks: false, continues: false };
+    const FALLS_THROUGH: Self = Self { falls_through: true, ..Self::LEAVES_FN };
+
+    fn either(self, other: Self) -> Self {
+        Self {
+            falls_through: self.falls_through || other.falls_through,
+            breaks: self.breaks || other.breaks,
+            continues: self.continues || other.continues,
+        }
+    }
+
+    fn block(block: &Block) -> Self {
+        let mut turn = Self::FALLS_THROUGH;
+        for stmt in &block.stmts {
+            turn = Self { falls_through: false, ..turn }.either(Self::stmt(stmt));
+            if !turn.falls_through {
+                return turn;
+            }
+        }
+        match block.tail.as_deref() {
+            Some(tail) => Self { falls_through: false, ..turn }.either(Self::expr(tail)),
+            None => turn,
+        }
+    }
+
+    fn stmt(stmt: &Stmt) -> Self {
+        match stmt {
+            Stmt::Expr(expr) => Self::expr(expr),
+            Stmt::StepLoop { cond, body, .. } if step_loop_exits_on_first_turn(cond.as_ref(), body) => Self::LEAVES_FN,
+            _ => Self::FALLS_THROUGH,
+        }
+    }
+
+    fn expr(expr: &Expr) -> Self {
+        match expr {
+            Expr::Return { .. } | Expr::Fail { .. } => Self::LEAVES_FN,
+            Expr::Break { .. } => Self { breaks: true, ..Self::LEAVES_FN },
+            Expr::Continue { .. } => Self { continues: true, ..Self::LEAVES_FN },
+            Expr::Block { block, .. } => Self::block(block),
+            Expr::If { cond, then_blk, else_blk, .. } => match cond.as_ref() {
+                Expr::Bool { value: true, .. } => Self::block(then_blk),
+                Expr::Bool { value: false, .. } => else_blk.as_ref().map_or(Self::FALLS_THROUGH, Self::block),
+                _ => Self::block(then_blk).either(else_blk.as_ref().map_or(Self::FALLS_THROUGH, Self::block)),
+            },
+            _ => Self::FALLS_THROUGH,
+        }
+    }
 }
 
 /// True when some exit in `b` would leave `b`: a `break` or `continue` outside every loop of `b`,
@@ -78,6 +158,11 @@ pub fn has_exit(b: &Block) -> bool {
                     }
                     Stmt::ForEach { list, body, .. } => {
                         work.push((list, looped));
+                        blocks.push((body, true));
+                    }
+                    Stmt::StepLoop { init, cond, step, body, .. } => {
+                        work.extend(clause_values([init.as_deref(), step.as_deref()]).map(|v| (v, looped)));
+                        work.extend(cond.iter().map(|c| (c, looped)));
                         blocks.push((body, true));
                     }
                     Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
@@ -197,6 +282,15 @@ pub fn check(program_block: &Block) -> Vec<Diagnostic> {
     out
 }
 
+/// The expressions a `StepLoop`'s `init` and `step` hold: a declaration's or an assignment's value,
+/// or the clause's own expression. The parser builds no other statement there.
+pub(crate) fn clause_values(clauses: [Option<&Stmt>; 2]) -> impl Iterator<Item = &Expr> {
+    clauses.into_iter().flatten().filter_map(|s| match s {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => Some(value),
+        _ => None,
+    })
+}
+
 fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
     match s {
         Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => {
@@ -214,6 +308,12 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         }
         Stmt::ForEach { list, body, .. } => {
             work.push(Work::E(list, cx.value()));
+            work.push(Work::B(body, cx.loop_body()));
+        }
+        // Each clause is read for its value, as a bound is.
+        Stmt::StepLoop { init, cond, step, body, .. } => {
+            work.extend(clause_values([init.as_deref(), step.as_deref()]).map(|v| Work::E(v, cx.value())));
+            work.extend(cond.iter().map(|c| Work::E(c, cx.value())));
             work.push(Work::B(body, cx.loop_body()));
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),

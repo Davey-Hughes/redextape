@@ -2264,17 +2264,24 @@ mod tests {
         assert_eq!(s.forget_lambda_before(1), Err(SessionError::LambdaAbsent));
     }
 
-    /// `1 + 2` compiles as redextape, so a session-less error here is the C-like arm answering, and
-    /// `analyze` must agree with `compile` about it as it does for redextape below.
+    /// The countdown example compiles through the C-like front-end and prints as C writes a list. A C-like
+    /// refusal leaves no session, and `analyze` agrees with `compile` about it as it does for redextape below.
     #[test]
     fn a_c_like_program_compiles_through_its_own_front_end() {
-        let message = "the C-like front-end is not in this build yet";
+        let countdown = include_str!("../../../web/src/examples/countdown.rxc");
         for width in [None, Some(16)] {
-            let c = Session::compile_at(Language::C, "1 + 2", EncodingKind::Binary, width);
-            assert!(c.session.is_none(), "no tree, so no session (width {width:?})");
-            assert_eq!(c.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), vec![message]);
-            assert_eq!(analyze(Language::C, "1 + 2"), c.diagnostics);
+            let c = Session::compile_at(Language::C, countdown, EncodingKind::Binary, width);
+            assert_eq!(c.diagnostics, Vec::new(), "width {width:?}");
+            let s = c.session.expect("a session");
+            assert_eq!(s.evaluate(), Decoded::Value { text: "{4, 3, 2, 1}".to_string() }, "width {width:?}");
         }
+        let refused = Session::compile_at(Language::C, "1 + 2", EncodingKind::Binary, None);
+        assert!(refused.session.is_none(), "no tree, so no session");
+        assert_eq!(
+            refused.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
+            vec!["expected a function, found `1`", "the program has no `main` function"]
+        );
+        assert_eq!(analyze(Language::C, "1 + 2"), refused.diagnostics);
         assert!(Session::compile_at(Language::Redextape, "1 + 2", EncodingKind::Binary, None).session.is_some());
     }
 

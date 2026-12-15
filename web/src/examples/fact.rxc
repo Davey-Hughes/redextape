@@ -1,0 +1,11 @@
+nat fact(nat n) {
+    nat r = 1;
+    for (nat i = 1; i <= n; i++) {
+        r *= i;
+    }
+    return r;
+}
+
+nat main() {
+    return fact(4);
+}

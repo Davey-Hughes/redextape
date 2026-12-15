@@ -88,7 +88,7 @@ use redextape_native::{NativeRun, run_native};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
-use common::{assert_refused_at, core_of, core_of_in, parsed};
+use common::{assert_refused_at, assert_refused_with, core_of, core_of_in, parsed};
 #[path = "common/corpus.rs"]
 mod corpus;
 use corpus::{BEYOND_FIELD_WIDTH_DEMOS, FAULT_DEMOS, FIRST_ORDER_DEMOS, LAMBDA_LIMITATION_DEMOS, SATURATION_DEMOS};
@@ -391,7 +391,9 @@ fn the_oracle_reads_its_program_in_the_language_it_is_given() {
 
 #[test]
 fn the_rxm_oracle_reads_its_program_in_the_language_it_is_given() {
-    assert_refused_at("parse errors for `1 + 2`: ", Language::C, || assert_native_matches_rxm_in(Language::C, "1 + 2"));
+    assert_refused_with("parse errors for `1 + 2`: ", "expected a function, found", || {
+        assert_native_matches_rxm_in(Language::C, "1 + 2");
+    });
 }
 
 #[test]
@@ -1606,5 +1608,75 @@ fn four_way_oracle_on_records() {
 fn native_matches_rxm_interp_on_records() {
     for src in RECORD_DEMOS {
         assert_native_matches_rxm(src);
+    }
+}
+
+/// Programs written in the C-like front-end. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `C_DEMOS`, kept equal to it by that file's `c_demos_stay_synced_with_every_copy`.
+const C_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
+    "nat main() { nat k = 0; k--; k++; return k; }",
+    "nat main() { nat n = 0; for (;;) { n++; if (n == 3) break; } return n; }",
+    "bool odd(nat n) { if (n == 0) return false; return even(n - 1); } \
+     bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
+    "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
+     if (b) return a / 5 * 10 + a % 5; return 0; }",
+];
+
+/// The C-like program λ cannot finish, so it has no four-way row. A copy of `three_way_oracle.rs`'s
+/// `C_LAMBDA_CAPPED_DEMOS`, kept equal to it the same way.
+const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
+     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
+     nat main() { return pair(3); }"];
+
+/// A copy of `three_way_oracle.rs`'s `C_FAULT_DEMOS`, kept equal to it the same way.
+const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
+
+const C_DISCARDED_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; for (; n < 1; head({})) n++; return n; }",
+    "nat main() { nat n = 0; for (; n < 1; head({})) { n++; continue; } return n; }",
+    "nat main() { nat n = 0; for (; n < 1; 1 / 0) n++; return n; }",
+];
+
+const C_FOR_INITIALIZER_FAULT_DEMOS: &[&str] = &[
+    "nat main() { for (head({});;) return 1; }",
+    "nat main() { for (nat x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 0; for (x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 1; for (x %= 0; false;) {} return 1; }",
+];
+
+const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x /= 0) i++; return 1; }",
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x = head({})) { i++; continue; } return 1; }",
+];
+
+#[test]
+fn four_way_oracle_on_the_c_demos() {
+    for (_, kind) in encodings() {
+        for src in C_DEMOS {
+            assert_four_way_in(Language::C, src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_c_demos() {
+    for src in C_DEMOS.iter().chain(C_LAMBDA_CAPPED_DEMOS) {
+        assert_native_matches_rxm_in(Language::C, src);
+    }
+}
+
+/// A C-like fault is native's fault, worded as the reference words it.
+#[test]
+fn a_c_fault_diverges_on_native() {
+    for src in
+        [C_FAULT_DEMOS, C_DISCARDED_STEP_FAULT_DEMOS, C_FOR_INITIALIZER_FAULT_DEMOS, C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS]
+            .into_iter()
+            .flatten()
+    {
+        match (run_in(Language::C, src), run_native(&core_of_in(Language::C, src), DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
+            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
     }
 }

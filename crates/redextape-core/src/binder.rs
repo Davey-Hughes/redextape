@@ -85,6 +85,8 @@ struct Binder<'a> {
     /// The checker's record type at each field read and path segment (`TypedSite::Field`), inferred on the
     /// recovered tree, and only for a program that declares a `struct`: no other has a field to find.
     types: NodeTypes,
+    /// The event of each assignment's target, in walk order.
+    assigned: Vec<usize>,
 }
 
 struct EnumNames<'a> {
@@ -114,6 +116,24 @@ pub fn nav(language: Language, src: &str) -> Option<NameIndex> {
     let mut b = Binder::default();
     b.walk(&program);
     Some(b.finish())
+}
+
+/// The name span of every binding an assignment in `program` resolves to: what a front-end with no
+/// `mut` marks mutable. Resolved by the same walk as navigation, so a shadowing binding is told from
+/// the one it shadows exactly as `typeck` tells them apart.
+pub(crate) fn assigned_bindings(program: &Program) -> HashSet<Span> {
+    let mut b = Binder::default();
+    b.walk(program);
+    b.assigned
+        .iter()
+        .filter_map(|&ev| match &b.events[ev] {
+            Ev::Ref { def: Some(def), .. } => match &b.events[*def] {
+                Ev::Def { span, .. } => Some(*span),
+                Ev::Ref { .. } => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 impl<'a> Binder<'a> {
@@ -315,6 +335,8 @@ impl<'a> Binder<'a> {
             | Expr::Char { .. }
             | Expr::Str { .. }
             | Expr::Fail { .. } => {}
+            // A zero-width name is the call a front-end appends, `main()`, which no source spells.
+            Expr::Var { span, .. } if span.start == span.end => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
             Expr::Qualified { ty, ty_span, variant, variant_span, .. } => {
                 self.path(ty, *ty_span, variant, *variant_span);
@@ -445,10 +467,8 @@ impl<'a> Binder<'a> {
                         }
                     }
                 }
-                Stmt::Let { name, name_span, span, value, ty, .. } => {
-                    self.types(cur, ty.as_ref());
-                    work.push(Work::E(value, cur));
-                    cur = self.bind(cur, name.as_str(), *name_span, DefKind::Let, Some(*span));
+                Stmt::Let { .. } | Stmt::Assign { .. } | Stmt::Expr(_) => {
+                    cur = self.clause(stmt, cur, work);
                     i += 1;
                 }
                 Stmt::LetTuple { parts, value, span } => {
@@ -469,24 +489,9 @@ impl<'a> Binder<'a> {
                     }
                     i += 1;
                 }
-                Stmt::Assign { target, target_span, path, value, .. } => {
-                    // A REFERENCE, not a definition: `infer_stmt`'s `Assign` arm looks the target
-                    // up and reports `unbound variable` when it is not there. Each field of a path is
-                    // a mention of that field.
-                    self.note(cur, target.as_str(), *target_span);
-                    for seg in path {
-                        self.note_field(seg.span, &seg.name, seg.span);
-                    }
-                    work.push(Work::E(value, cur));
-                    i += 1;
-                }
                 Stmt::While { cond, body, .. } => {
                     work.push(Work::E(cond, cur));
                     work.push(Work::B(body, cur));
-                    i += 1;
-                }
-                Stmt::Expr(e) => {
-                    work.push(Work::E(e, cur));
                     i += 1;
                 }
                 // An error statement binds nothing and mentions nothing: the source it covers is
@@ -535,10 +540,51 @@ impl<'a> Binder<'a> {
                     }
                     i += 1;
                 }
+                // `infer_stmt`'s `StepLoop` arm: `init` binds on a scope branched for the loop alone,
+                // which the condition, the step and the body all see; the body's own names branch
+                // again and reach none of the others.
+                Stmt::StepLoop { init, cond, step, body, .. } => {
+                    let inner = init.as_deref().map_or(cur, |s| self.clause(s, cur, work));
+                    work.extend(cond.as_ref().map(|c| Work::E(c, inner)));
+                    if let Some(step) = step.as_deref() {
+                        self.clause(step, inner, work);
+                    }
+                    work.push(Work::B(body, inner));
+                    i += 1;
+                }
             }
         }
         if let Some(tail) = &b.tail {
             work.push(Work::E(tail, cur));
+        }
+    }
+}
+
+impl<'a> Binder<'a> {
+    /// One `StepLoop` clause, a declaration, an assignment or an expression, against `scope`; answers
+    /// the scope after it. The parser builds no other statement there.
+    fn clause(&mut self, s: &'a Stmt, scope: usize, work: &mut Vec<Work<'a>>) -> usize {
+        match s {
+            Stmt::Let { name, name_span, span, value, ty, .. } => {
+                self.types(scope, ty.as_ref());
+                work.push(Work::E(value, scope));
+                self.bind(scope, name.as_str(), *name_span, DefKind::Let, Some(*span))
+            }
+            Stmt::Assign { target, target_span, path, value, .. } => {
+                // Each field is a reference; only the root target determines mutability.
+                self.assigned.push(self.events.len());
+                self.note(scope, target.as_str(), *target_span);
+                for seg in path {
+                    self.note_field(seg.span, &seg.name, seg.span);
+                }
+                work.push(Work::E(value, scope));
+                scope
+            }
+            Stmt::Expr(e) => {
+                work.push(Work::E(e, scope));
+                scope
+            }
+            _ => scope,
         }
     }
 }

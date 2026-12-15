@@ -228,6 +228,22 @@ impl Lints {
             }
             // The condition reads; nothing binds.
             Stmt::Assert { cond, .. } => self.expr(cond),
+            // `init`'s name is a local closed with the loop. The step is walked before the body, so a
+            // body name of the same spelling cannot take its reads.
+            Stmt::StepLoop { init, cond, step, body, .. } => {
+                let mark = self.scope.len();
+                if let Some(init) = init.as_deref() {
+                    self.stmt(init);
+                }
+                if let Some(cond) = cond {
+                    self.expr(cond);
+                }
+                if let Some(step) = step.as_deref() {
+                    self.stmt(step);
+                }
+                self.block(body);
+                self.close(mark);
+            }
         }
     }
 

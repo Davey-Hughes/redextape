@@ -968,29 +968,151 @@ state q1: accept
         }
     }
 
+    /// A C-like program that `f`'s declared `x` is read and written in.
+    const NAV_RXC: &str =
+        "nat f(nat n) {\n    nat x = n;\n    x += 1;\n    return x;\n}\nnat main() { return f(1); }\n";
+
+    /// Ask `method` at `line`:`character` of `uri`, with no references context.
+    fn ask_at(server: &mut Server, method: &str, uri: &str, line: u64, character: u64) -> serde_json::Value {
+        let out = server.handle(request(
+            5,
+            method,
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        success_value(&out)
+    }
+
     #[test]
-    fn a_c_like_document_is_answered_by_its_own_front_end_and_not_by_redextapes() {
-        // `1 + 2` is valid redextape, so any error published here came from the C-like arm. A
-        // `redextape_c` id resolved as redextape would publish nothing, format to `1 + 2\n` and hover.
+    fn a_c_like_document_is_answered_by_its_own_front_end() {
         let mut server = Server::new();
         init_hierarchical(&mut server);
-        let out = did_open(&mut server, "file:///a.rxc", "redextape_c", "1 + 2");
-        let messages: Vec<_> = published(&out).diagnostics.iter().map(|d| json!(d.message)).collect();
-        assert_eq!(messages, vec![json!("the C-like front-end is not in this build yet")]);
+        let out = did_open(&mut server, "file:///a.rxc", "redextape_c", NAV_RXC);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+
+        let v = ask_at(&mut server, "textDocument/definition", "file:///a.rxc", 3, 11);
+        assert_eq!(v["range"]["start"], json!({"line": 1, "character": 8}), "`return x` jumps to the declared `x`");
+
+        let refs = |v: serde_json::Value| -> Vec<(Option<u64>, Option<u64>)> {
+            v.as_array()
+                .expect("an array")
+                .iter()
+                .map(|l| (l["range"]["start"]["line"].as_u64(), l["range"]["start"]["character"].as_u64()))
+                .collect()
+        };
+        let x = ask_at(&mut server, "textDocument/references", "file:///a.rxc", 1, 8);
+        assert_eq!(refs(x), vec![(Some(2), Some(4)), (Some(3), Some(11))]);
+        let main = ask_at(&mut server, "textDocument/references", "file:///a.rxc", 5, 4);
+        assert_eq!(refs(main), vec![], "the call the front-end adds to `main` is no reference");
 
         let out = server.handle(request(
-            2,
+            6,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///a.rxc"}}),
+        ));
+        let value = success_value(&out);
+        let roots = value.as_array().expect("the hierarchical arm is an array");
+        let names: Vec<_> = roots.iter().map(|s| s["name"].as_str().expect("a name")).collect();
+        assert_eq!(names, vec!["f", "main"]);
+        let children: Vec<_> =
+            roots[0]["children"].as_array().expect("`f` has children").iter().map(|s| s["name"].as_str()).collect();
+        assert_eq!(children, vec![Some("x")]);
+
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", "file:///a.rxc", line, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        let call = hover(&mut server, 5, 20).expect("the call hovers");
+        assert!(call.contains("nat f(nat n)"), "{call}");
+        let literal = hover(&mut server, 5, 22).expect("the literal hovers");
+        assert!(literal.contains("nat") && !literal.contains("Nat"), "{literal}");
+
+        let out = server.handle(request(
+            7,
             "textDocument/formatting",
             &json!({ "textDocument": { "uri": "file:///a.rxc" }, "options": { "tabSize": 4, "insertSpaces": true } }),
         ));
-        assert_eq!(success_value(&out), serde_json::Value::Null);
+        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats C-like source");
+    }
 
-        let out = server.handle(request(
-            3,
-            "textDocument/hover",
-            &json!({ "textDocument": { "uri": "file:///a.rxc" }, "position": { "line": 0, "character": 0 } }),
-        ));
-        assert_eq!(success_value(&out), serde_json::Value::Null);
+    #[test]
+    fn a_c_like_builtin_hovers_as_a_c_declaration() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///b.rxc", "redextape_c", "list<nat> main() { return cons(1, {}); }");
+        let value = ask_at(&mut server, "textDocument/hover", "file:///b.rxc", 0, 27);
+        let text = value["contents"]["value"].as_str().expect("the builtin hovers");
+        assert!(text.contains("list<t0> cons(t0, list<t0>)"), "{text}");
+    }
+
+    #[test]
+    fn a_c_like_outline_recovers_following_functions_and_locals() {
+        let uri = "file:///recovery.rxc";
+        for (src, at) in [
+            ("nat f(nat x\nnat main() { nat good = 2; return good; }", (1, 34, 1, 17)),
+            ("#include <x>\nnat main() { nat good = 2; return good; }", (1, 34, 1, 17)),
+            ("nat main() {\n #include <x>\n nat a = ;\n nat good = 2;\n return good;\n}", (4, 8, 3, 5)),
+            ("nat main() {\n nat a = ;\n nat good = 2;\n return good;\n}", (3, 8, 2, 5)),
+            ("nat main() {\n #include <x>\n nat good = 2;\n return good;\n}", (3, 8, 2, 5)),
+        ] {
+            let mut server = Server::new();
+            init_hierarchical(&mut server);
+            let opened = did_open(&mut server, uri, "redextape_c", src);
+            let diagnostics = &published(&opened).diagnostics;
+            assert!(!diagnostics.is_empty(), "{src}");
+            let symbols =
+                server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+            let value = success_value(&symbols);
+            let roots = value.as_array().expect("hierarchical outline");
+            let names_found: Vec<_> = roots.iter().map(|root| root["name"].as_str().unwrap()).collect();
+            assert_eq!(names_found, ["main"], "{src}");
+            let locals_found: Vec<_> =
+                roots[0]["children"].as_array().unwrap().iter().map(|local| local["name"].as_str().unwrap()).collect();
+            assert_eq!(locals_found, ["good"], "{src}");
+            let (line, character, def_line, def_character) = at;
+            let def = ask_at(&mut server, "textDocument/definition", uri, line, character);
+            assert_eq!(def["range"]["start"], json!({"line": def_line, "character": def_character}), "{src}");
+            assert!(
+                !diagnostics.iter().any(|d| json!(d.message).as_str().is_some_and(|m| m.contains("no `main`"))),
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_c_like_type_error_is_published_in_c_spelling() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, "file:///c.rxc", "redextape_c", "nat main() { return true; }");
+        let messages: Vec<_> = published(&out).diagnostics.iter().map(|d| json!(d.message)).collect();
+        assert_eq!(messages, vec![json!("type mismatch: expected `nat`, found `bool`")]);
+    }
+
+    #[test]
+    fn c_like_recovery_does_not_restart_at_a_parameter_type() {
+        let uri = "file:///bad-parameters.rxc";
+        for (bad, main, message) in [
+            ("nat f(void) { return 1; }", "nat main() { return 2; }", "`void`"),
+            ("nat f(nat a[3], nat b)", "nat main() { return 2; }", "an array"),
+            ("nat f(nat x", "list<list<nat>> main() { return {{2}}; }", "expected `)`"),
+        ] {
+            let mut server = Server::new();
+            init_hierarchical(&mut server);
+            let src = format!("{bad}\n{main}");
+            let opened = did_open(&mut server, uri, "redextape_c", &src);
+            let diagnostics = &published(&opened).diagnostics;
+            assert_eq!(diagnostics.len(), 1, "{src}: {diagnostics:?}");
+            assert!(json!(diagnostics[0].message).as_str().is_some_and(|m| m.starts_with(message)), "{src}");
+            let symbols =
+                server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+            let outline = success_value(&symbols);
+            let names: Vec<_> = outline.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+            assert_eq!(names, ["main"], "{src}");
+        }
     }
 
     /// `scan` is defined at 25 and referenced at 14 (`start`) and 66 (`goto`). Three

@@ -1,7 +1,7 @@
-Error: the C-like front-end is not in this build yet
-   ╭─[ p.rxc:1:1 ]
+Error: type mismatch: expected `nat`, found `bool`
+   ╭─[ p.rxc:1:21 ]
    │
- 1 │ fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } }
-   │ │ 
-   │ ╰─ the C-like front-end is not in this build yet
+ 1 │ nat main() { return true; }
+   │                     ──┬─  
+   │                       ╰─── type mismatch: expected `nat`, found `bool`
 ───╯

@@ -47,8 +47,9 @@ Sixteen crates under `crates/`.
 -p redextape-core --edges normal` lists only itself; `serde` and `ts-rs` are optional dependencies,
 behind the `serde` and `ts` features), which is what keeps it WASM-clean:
 
-- **Front end:** lexer → hand-written Pratt parser → Hindley–Milner inference (Algorithm W) →
-  desugar to the **Core AST** → a reference tree-walking interpreter. Desugar reads the operand
+- **Front ends:** redextape (`.rxt`) and C-like (`.rxc`) source each have a lexer and a hand-written
+  Pratt parser. They share a surface AST, Hindley–Milner inference (Algorithm W), desugaring to the
+  **Core AST**, and a reference tree-walking interpreter. Desugar reads the operand
   type of each `==` and `!=` from inference: a `Bool` operand becomes an `if` giving 1 or 0, a
   `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
   the program's root, one per type, so every backend compares only numbers. A `match` is checked
@@ -99,10 +100,10 @@ apart, where either alone looks right.
 
 **`redextape-lsp`** is the eighth, and the count above already included it before this paragraph
 did — the same drift named just above, one crate later. It is a stdio language server — diagnostics
-and formatting for all four text forms (`.rxt`, `.rxlambda`, `.tm`, `.rxm`), navigation and hover
-for three of them (`.tm`, `.rxm` and `.rxt`), served over the Language
-Server Protocol to Neovim from the same `redextape-core` front ends the CLI and the web UI already
-call. `lsp-server` (the transport) is confined to its `main.rs`; every other file in the crate is a
+  and formatting for `.rxt`, `.rxlambda`, `.tm` and `.rxm`, with navigation and hover for `.tm`,
+  `.rxm` and `.rxt`. C-like documents (`redextape_c`) get diagnostics, navigation and hover. The
+  server calls the same `redextape-core` front ends as the CLI and web UI. `lsp-server` (the
+  transport) is confined to its `main.rs`; every other file in the crate is a
 pure function of one client message to the messages that go back, which is what holds the crate to
 the workspace's coverage floor and is checked mechanically —
 `git grep -l lsp_server crates/redextape-lsp/src` names exactly that one file. Build it with
@@ -215,6 +216,13 @@ Every backend is checked against every other on a shared 46-program corpus, whic
   the doc comments alone. It is the only check that the printed formats are documented well enough
   to reimplement.
 
+For C-like `for` loops, an absent or literal-`true` test and a body that must leave the function on
+the first turn are lowered as one scoped block. The proof follows the taken branch of a literal
+`if` and considers both branches of other tests. A reachable `break` or `continue` targeting that
+loop rules out the shortcut. A `for` initializer or potentially reached step that may fault or
+diverge carries a marker for λ lowering. The strict backends evaluate the clause normally; λ
+declines it because normal-order reduction could discard its result or store update.
+
 Two known limits, recorded rather than hidden. **The first is a refusal and stands; the second was a
 hang and is closed — the difference between them is the whole point, and the history is kept because
 four designs died against the second.** The λ backend **declines** a few kinds of program the other legs
@@ -273,10 +281,10 @@ family grows deep as it diverges. Both are reachable only because control now re
   CodeMirror 6, no framework) ship the panes the Status section above describes. What is left is
   the accessibility pass, deferred to one pass once the controls stop changing shape and now the
   last part of the roadmap's Plan 7; it has not been run.
-- **LSP** — `crates/redextape-lsp` now serves diagnostics and formatting for all four text forms,
-  plus **go-to-definition, find-references, document symbols and hover for `.tm`, `.rxm` and
-  `.rxt`** (Architecture, above); `.rxt`'s names are scoped, so its pass resolves against a binder
-  rather than the flat lookup the other two share, and it lives in `binder`, not `analysis`. Still
+- **LSP** — `crates/redextape-lsp` serves diagnostics and formatting for `.rxt`, `.rxlambda`, `.tm`
+  and `.rxm`, diagnostics for `.rxc`, and **go-to-definition, find-references, document symbols and
+  hover for `.tm`, `.rxm`, `.rxt` and `.rxc`** (Architecture, above). Source names resolve against
+  `binder` rather than the flat lookup `.tm` and `.rxm` share in `analysis`. Still
   not built: navigation and hover for `.rxlambda`, whose de Bruijn terms carry no source positions
   at all; rename; and semantic tokens — the four tree-sitter
   grammars already highlight all four forms in Neovim, so tokens are not needed for that editor and

@@ -1,0 +1,11 @@
+nat sum_to(nat n) {
+    nat acc = 0;
+    for (nat i = 1; i <= n; i++) {
+        acc += i;
+    }
+    return acc;
+}
+
+nat main() {
+    return sum_to(5);
+}

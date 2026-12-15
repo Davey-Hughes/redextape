@@ -45,8 +45,13 @@ pub fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>
 /// language moves the panic to a later assertion whose message carries the same refusal, which is why
 /// the assertion is pinned as well as the refusal.
 pub fn assert_refused_at(at: &str, language: Language, f: impl FnOnce()) {
-    let msg = redextape_test_support::panic_message(f).expect("a program ran though its front-end is not built");
+    assert_refused_with(at, &format!("the {} front-end is not in this build yet", language.label()), f);
+}
+
+/// `assert_refused_at` for a front-end that is built, whose parse refuses the program with `refusal`.
+#[allow(dead_code, reason = "each test binary that includes this module uses its own subset")]
+pub fn assert_refused_with(at: &str, refusal: &str, f: impl FnOnce()) {
+    let msg = redextape_test_support::panic_message(f).expect("a program ran though its parse refuses it");
     assert!(msg.starts_with(at), "stopped somewhere other than {at:?}: {msg}");
-    let refusal = format!("the {} front-end is not in this build yet", language.label());
-    assert!(msg.contains(&refusal), "{msg}");
+    assert!(msg.contains(refusal), "{msg}");
 }

@@ -938,13 +938,14 @@ mod tests {
     }
 
     /// `run_reference` prints its value at the type `reference_result_ty` reads, so it must read the program
-    /// in its own language: read as redextape, a C-like program would print at the type redextape gives its
-    /// text. The C-like front-end refuses everything for now, so its read is the type variable, which prints
-    /// untyped.
+    /// in its own language: redextape cannot read a C-like program, and answers the type variable, which
+    /// prints untyped.
     #[test]
     fn the_reference_result_type_is_read_in_the_programs_language() {
+        let c = "list<nat> main() { return {1}; }";
+        assert_eq!(reference_result_ty(Language::C, c), Ty::List(Box::new(Ty::Nat)));
+        assert_eq!(reference_result_ty(Language::Redextape, c), Ty::Var(0));
         assert_eq!(reference_result_ty(Language::Redextape, "(1, true)"), Ty::Tuple(vec![Ty::Nat, Ty::Bool]));
-        assert_eq!(reference_result_ty(Language::C, "(1, true)"), Ty::Var(0));
     }
 
     /// `format_value_capped` renders a closure as `<fn>`, which is a RESULT rather than a failure: the

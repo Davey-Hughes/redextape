@@ -596,6 +596,8 @@ fn check_body<'a>(
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
+                        // A library is redextape source, which never parses to one.
+                        Stmt::StepLoop { .. } => b.refuse("a C-like `for` loop"),
                     }
                     i += 1;
                 }

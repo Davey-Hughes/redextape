@@ -56725,3 +56725,41 @@ compared with `cmp`. Every one failed its test.
 - **The formatter parenthesizes a literal in a `match` arm inside a statement head**, which is stable and means the
   same, though not needed.
 - The LLVM oracle and the full gates are deferred to intake, as are the regenerated grammar sources and wasm.
+
+#### The C-like front-end reads `.rxc` programs and runs them on every backend (2026-12-14, `frontend-c`)
+
+A `.rxc` file or a `redextape_c` document is a list of functions `T name(T p, ...) { ... }` with types `nat`, `bool`
+and `list<T>`. `main` takes no parameters and its result is the program's value. Statements are declarations with an
+initial value, assignment and `+= -= *= /= %=`, `++` and `--`, `if`/`else`, `while`, `for (init; cond; step)`,
+`return`, `break`, `continue`, expression statements, blocks and `;`. Expressions are `||`, `&&`, `== !=`,
+`< <= > >=`, `+ -`, `* / %` and `!` at C's levels, calls, parentheses, literals, names and `{a, b}` list literals.
+
+The front-end parses into the shared AST; a declaration is mutable when an assignment resolves to it. The one new AST
+node is `Stmt::StepLoop`, which desugars to the `while` loop the backends already run, with its step guarded against
+`break` and a pending `return`. No Core node, backend, decoder or formatter changes. Types, values and hover titles
+print as C writes them: `list<nat>`, `{4, 3, 2, 1}`, `nat fact(nat n)`, `t0 head(list<t0>)`.
+
+##### WHAT A PERSON SEES
+
+- `fact.rxc`, `sum-to.rxc`, `countdown.rxc`, `is-even.rxc` and `map-fold.rxc` sit beside their `.rxt` twins and give
+  the same values on the reference, λ, both Turing machines, rxm and native code.
+- C constructs outside the language are refused at their own text: `int` ("use `nat`"), `void`, pointers, `&`,
+  arrays, `struct union enum typedef switch do goto sizeof`, `#` lines, string and character literals, `?:`, the comma
+  operator, unary `-` and `+`, bitwise operators, assignment or `++` inside an expression, a declaration without a
+  value or of two names, prototypes and globals. The parse goes on after each.
+- `fmt` still refuses C-like source. The web app's example list is unchanged.
+- λ cannot finish a loop nested in a loop that reads the outer counter and returns from inside both (`pair(3)` in
+  the oracle's `C_LAMBDA_CAPPED_DEMOS`); the same program written with redextape `while` loops costs λ the same.
+
+In the 2026-12-14 review, λ returned `1` from a loop whose discarded `head({})` step faulted on the
+strict backends, both on fall-through and after `continue`. Step-loop lowering now marks potentially
+faulting or diverging discarded steps so λ can refuse them. The first turn of an unconditional loop
+can supply the function's result directly when it must return; a `break` still permits fall-through.
+Parser recovery leaves the next function or local declaration available for navigation, and unsupported
+types fall back to redextape spelling, including the elements of a tuple.
+
+The second review extended the λ refusal to potentially faulting initializers and assignment
+steps, whose unused stores can also disappear during reduction. Literal `if` conditions now
+inform the first-turn proof and its lowering; unreachable steps do not trigger a refusal.
+Top-level recovery looks for `type name (` before restarting, so a bad parameter list does not
+produce diagnostics for the same signature twice.

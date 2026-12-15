@@ -1697,6 +1697,8 @@ impl<'a> Infer<'a> {
         }
     }
 
+    /// One arm per statement kind, each delegating where it would run long.
+    #[allow(clippy::too_many_lines)]
     fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &'a Stmt) {
         match stmt {
             Stmt::Let { name, mutable, value, ty, .. } => {
@@ -1802,7 +1804,36 @@ impl<'a> Infer<'a> {
                 let ct = self.infer_expr(env, cond);
                 self.expect(&ct, &Ty::Bool, cond.span());
             }
+            // `init` binds in `inner`, a clone that the condition, the step and the body see and the
+            // statements after the loop do not. The step is checked before the body, so it cannot see
+            // the body's names.
+            Stmt::StepLoop { init, cond, step, body, .. } => {
+                self.infer_step_loop(env, [init.as_deref(), step.as_deref()], cond.as_ref(), body);
+            }
         }
+    }
+
+    /// `init` binds on an environment of the loop's own, which the condition, the step and the body see;
+    /// the step is checked before the body, so the body's names cannot reach it.
+    fn infer_step_loop(
+        &mut self,
+        env: &TyEnv,
+        [init, step]: [Option<&'a Stmt>; 2],
+        cond: Option<&'a Expr>,
+        body: &'a Block,
+    ) {
+        let mut inner = clone_env(env);
+        if let Some(init) = init {
+            self.infer_stmt(&mut inner, init);
+        }
+        if let Some(cond) = cond {
+            let ct = self.infer_expr(&inner, cond);
+            self.expect(&ct, &Ty::Bool, cond.span());
+        }
+        if let Some(step) = step {
+            self.infer_stmt(&mut inner, step);
+        }
+        self.infer_block(&inner, body);
     }
 
     /// The type of `lhs op rhs` for an operator other than `==` and `!=`, once its operands are checked:

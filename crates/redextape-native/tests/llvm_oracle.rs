@@ -37,7 +37,7 @@ use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
 use redextape_test_support::arb_expr_below;
 
 mod common;
-use common::{assert_refused_at, core_of, parsed};
+use common::{assert_refused_at, core_of, core_of_in, parsed};
 
 /// Every level `OptLevel` offers, the size-oriented ones (`Os`/`Oz`) included, swept rather than
 /// spot-checking `O3` and hoping.
@@ -939,5 +939,71 @@ const RECORD_FAULT_DEMOS: &[&str] = &["struct Q { xs: List<Nat> } head(Q { xs: [
 fn reference_cranelift_llvm_agree_on_records() {
     for src in RECORD_DEMOS {
         assert_cross_backend_agree(src);
+    }
+}
+
+/// Programs written in the C-like front-end. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `C_DEMOS` and `C_LAMBDA_CAPPED_DEMOS`, kept equal to them by that file's
+/// `c_demos_stay_synced_with_every_copy`. This oracle has no λ leg, so the two run alike here.
+const C_DEMOS: &[&str] = &[
+    "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
+    "nat main() { nat k = 0; k--; k++; return k; }",
+    "nat main() { nat n = 0; for (;;) { n++; if (n == 3) break; } return n; }",
+    "bool odd(nat n) { if (n == 0) return false; return even(n - 1); } \
+     bool even(nat n) { if (n == 0) return true; return odd(n - 1); } bool main() { return even(7); }",
+    "nat main() { nat a = 17; bool b = a % 5 == 2 && !(a / 5 < 3) || false; \
+     if (b) return a / 5 * 10 + a % 5; return 0; }",
+];
+
+const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
+     for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
+     nat main() { return pair(3); }"];
+
+/// A copy of `three_way_oracle.rs`'s `C_FAULT_DEMOS`, kept equal to it the same way.
+const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
+
+const C_DISCARDED_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; for (; n < 1; head({})) n++; return n; }",
+    "nat main() { nat n = 0; for (; n < 1; head({})) { n++; continue; } return n; }",
+    "nat main() { nat n = 0; for (; n < 1; 1 / 0) n++; return n; }",
+];
+
+const C_FOR_INITIALIZER_FAULT_DEMOS: &[&str] = &[
+    "nat main() { for (head({});;) return 1; }",
+    "nat main() { for (nat x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 0; for (x = head({}); false;) {} return 1; }",
+    "nat main() { nat x = 1; for (x %= 0; false;) {} return 1; }",
+];
+
+const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x /= 0) i++; return 1; }",
+    "nat main() { nat x = 1; for (nat i = 0; i < 1; x = head({})) { i++; continue; } return 1; }",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_c_demos() {
+    for src in C_DEMOS.iter().chain(C_LAMBDA_CAPPED_DEMOS) {
+        assert_cross_backend_agree_in(Language::C, src);
+    }
+}
+
+/// A C-like fault: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
+    for src in
+        [C_FAULT_DEMOS, C_DISCARDED_STEP_FAULT_DEMOS, C_FOR_INITIALIZER_FAULT_DEMOS, C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS]
+            .into_iter()
+            .flatten()
+    {
+        let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
+            panic!("the reference must fault on `{src}`")
+        };
+        let core = core_of_in(Language::C, src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
     }
 }

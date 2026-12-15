@@ -91,6 +91,22 @@ fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypePara
     }
 }
 
+/// A function's head as its language declares one: `fn fact(n: Nat) -> Nat`, `nat fact(nat n)`.
+fn fn_head(
+    language: Language,
+    name: &str,
+    type_params: &[crate::ast::TypeParam],
+    params: &[crate::ast::Param],
+    ret: Option<&crate::ast::TypeExpr>,
+) -> String {
+    if language == Language::C {
+        return crate::frontend::c::fn_head(name, params, ret);
+    }
+    let mut head = String::new();
+    crate::printer::fn_head(&mut head, name, type_params, params, ret);
+    head
+}
+
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
 /// along the way.
 ///
@@ -115,9 +131,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
     while let Some(block) = blocks.pop() {
         for stmt in &block.stmts {
             match stmt {
-                Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
-                    exprs.push(value);
-                }
+                Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => exprs.push(value),
                 Stmt::LetTuple { parts, value, .. } => {
                     exprs.push(value);
                     for part in parts {
@@ -125,8 +139,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     }
                 }
                 Stmt::Fn { name, params, body, name_span, type_params, ret, .. } => {
-                    let mut head = String::new();
-                    crate::printer::fn_head(&mut head, name, type_params, params, ret.as_ref());
+                    let head = fn_head(program.language, name, type_params, params, ret.as_ref());
                     out.fns.push((*name_span, head, params.len()));
                     blocks.push(body);
                 }
@@ -136,9 +149,6 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(cond);
                     blocks.push(body);
                 }
-                // The common case: a bare expression statement. `fact(3)` on its own line is this,
-                // not the block's tail.
-                Stmt::Expr(e) => exprs.push(e),
                 Stmt::Error { .. } => {}
                 Stmt::RecordType { name, name_span, type_params, fields, .. } => {
                     record_struct(&mut out, name, *name_span, type_params, fields);
@@ -151,6 +161,10 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Stmt::ForEach { list, body, .. } => {
                     exprs.push(list);
+                    blocks.push(body);
+                }
+                Stmt::StepLoop { init, cond, step, body, .. } => {
+                    exprs.extend(crate::exits::clause_values([init.as_deref(), step.as_deref()]).chain(cond));
                     blocks.push(body);
                 }
                 // The condition can hold a literal; the message is not an expression, and says nothing
@@ -271,7 +285,11 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
         "char" => "The character with a code point. Any number is accepted, including one no character has.",
         _ => return None,
     };
-    Some((format!("{name} : {}", language.type_text(&scheme.ty)), description))
+    let signature = match language {
+        Language::C => crate::frontend::c::builtin_head(name, &scheme.ty),
+        Language::Redextape | Language::Ml => format!("{name} : {}", language.type_text(&scheme.ty)),
+    };
+    Some((signature, description))
 }
 
 /// Hover for the `.rxt` source form.

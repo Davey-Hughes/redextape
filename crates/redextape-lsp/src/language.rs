@@ -347,10 +347,13 @@ f: ; the entry
         // `.rxlambda` waits on a term type that carries no source positions at all. `None` is the
         // answer and not an empty index: an empty index would claim the file has no names in it.
         assert!(Language::Lambda.nav("λx. x").is_none());
+        assert!(
+            Language::Source(Source::C).nav("nat main() { nat x = 1; return x; }").is_some(),
+            "the C-like front-end"
+        );
         // The same text is clean redextape and indexes above, so an index here would come from a
-        // redextape parse: go-to-definition, references and the outline of a `.rxc` or `.rxml`
-        // document answered in a language it is not written in.
-        assert!(Language::Source(Source::C).nav("let x = 1;\nx\n").is_none(), "no C-like front-end to index");
+        // redextape parse: go-to-definition, references and the outline of a `.rxml` document
+        // answered in a language it is not written in.
         assert!(Language::Source(Source::Ml).nav("let x = 1;\nx\n").is_none(), "no ML-like front-end to index");
     }
 

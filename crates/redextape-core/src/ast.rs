@@ -207,6 +207,16 @@ pub enum Stmt {
         fields: Vec<Param>,
         span: Span,
     },
+    /// A C-like `for (init; cond; step) body`. `init` scopes over the loop alone; an absent `cond`
+    /// holds. `step` runs after each turn that the body finishes or continues, and not after a
+    /// `break` or `return`; the body's own names do not reach it.
+    StepLoop {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Box<Stmt>>,
+        body: Block,
+        span: Span,
+    },
 }
 
 /// One field of a record literal, `x: e`, or the shorthand `x`, which reads the variable `x`: `value`
@@ -651,6 +661,12 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         Stmt::Assert { cond, .. } => {
             work.push(DropItem::E(std::mem::replace(cond, leaf_expr())));
         }
+        Stmt::StepLoop { init, cond, step, body, .. } => {
+            work.extend(init.take().map(|s| DropItem::S(*s)));
+            work.extend(cond.take().map(DropItem::E));
+            work.extend(step.take().map(|s| DropItem::S(*s)));
+            work.push(DropItem::B(std::mem::replace(body, leaf_block())));
+        }
     }
 }
 
@@ -723,7 +739,8 @@ impl Stmt {
             | Stmt::ForEach { span, .. }
             | Stmt::Assert { span, .. }
             | Stmt::SumType { span, .. }
-            | Stmt::RecordType { span, .. } => *span,
+            | Stmt::RecordType { span, .. }
+            | Stmt::StepLoop { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }

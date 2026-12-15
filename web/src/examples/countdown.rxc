@@ -1,0 +1,11 @@
+list<nat> countdown(nat n) {
+    list<nat> xs = {};
+    for (nat i = 1; i <= n; i++) {
+        xs = cons(i, xs);
+    }
+    return xs;
+}
+
+list<nat> main() {
+    return countdown(4);
+}

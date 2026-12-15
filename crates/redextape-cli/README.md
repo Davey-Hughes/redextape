@@ -7,6 +7,7 @@
     redextape fmt -                  stdin to stdout
     redextape lint foo.rxt           parse, type and lint diagnostics
     redextape run foo.rxt            evaluate the program, print the value
+    redextape run foo.rxc            evaluate a C-like program
     redextape run foo.tm             simulate the machine, decode its tapes
     redextape run foo.rxm            execute the listing, decode its result
     redextape emit foo.rxt --lang tm compile to a backend text form
@@ -21,12 +22,19 @@ that same parse failure as a diagnostic and exits `1`. Diagnostics go to stderr,
 `redextape fmt - > out.rxt` and `redextape lint f.rxt | …` both stay clean, and they are coloured
 only when stderr is a terminal and `NO_COLOR` is not set.
 
-A file's kind comes from its extension, matched in any letter case, so `M.TM` is a machine; a file
-whose extension is not `.tm`, `.rxm` or `.rxlambda` is read as `.rxt` source. `fmt` and `run` take
-`.rxt`, `.tm` and `.rxm` files; `lint` and `emit` take `.rxt` only. A `.rxlambda` file given to any
-of the four, or a `.tm` or `.rxm` file given to `lint` or `emit`, is refused by its extension before
-it is read, at exit `2`, with a message naming what the file is, unless `fmt`'s `--form` names a
-form for it.
+A file's kind comes from its extension, matched in any letter case, so `M.TM` is a machine and
+`P.RXC` is C-like source. `lint`, `emit` and `run` accept `.rxt` and `.rxc` source; stdin and unknown
+file extensions use redextape syntax. Running C-like source prints results in its spelling, for
+example `{4, 3, 2, 1}`; running the emitted `.tm` or `.rxm` prints `[4, 3, 2, 1]`. `fmt` accepts
+`.rxt`, `.tm` and `.rxm`, and `run` also accepts those two compiled forms. A `.rxlambda` file given
+to any of the four commands, or a `.tm` or `.rxm` file given to `lint` or `emit`, is refused by its
+extension before it is read, at exit `2`, unless `fmt`'s `--form` names a form for it.
+
+For C-like source, a `for` initializer runs even when the test is false. A step runs after the body
+or `continue`; `break` and `return` skip it. The λ backend refuses a potentially reached initializer
+or step that calls a function or uses division or remainder with a possibly zero divisor, including
+in declarations and assignments. Normal-order reduction could otherwise skip the fault or
+divergence. The reference and Turing machine backends evaluate these clauses as written.
 
 `run` and `emit` use those same two codes under one rule: **`1` means the program is at fault, `2`
 means this tool could not answer.** A parse error, a type error, `head(nil)`, and a computation that

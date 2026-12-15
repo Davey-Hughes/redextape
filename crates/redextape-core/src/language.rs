@@ -99,7 +99,8 @@ impl Language {
                     (parsed.map(|p| p.program), diagnostics)
                 }
             },
-            Language::C | Language::Ml => (None, vec![not_in_this_build(self)]),
+            Language::C => crate::frontend::c::parse(src, purpose),
+            Language::Ml => (None, vec![not_in_this_build(self)]),
         }
     }
 
@@ -109,7 +110,8 @@ impl Language {
     #[must_use]
     pub fn type_text(self, ty: &Ty) -> String {
         match self {
-            Language::Redextape | Language::C | Language::Ml => crate::ty::show(ty),
+            Language::Redextape | Language::Ml => crate::ty::show(ty),
+            Language::C => crate::frontend::c::type_text(ty, &std::collections::HashMap::new()),
         }
     }
 
@@ -118,7 +120,8 @@ impl Language {
     #[must_use]
     pub fn type_text_named(self, ty: &Ty, names: &std::collections::HashMap<u32, String>) -> String {
         match self {
-            Language::Redextape | Language::C | Language::Ml => crate::ty::show_named(ty, names),
+            Language::Redextape | Language::Ml => crate::ty::show_named(ty, names),
+            Language::C => crate::frontend::c::type_text(ty, names),
         }
     }
 
@@ -127,7 +130,8 @@ impl Language {
     #[must_use]
     pub fn value_text(self, v: &Value, ty: &Ty, budget: usize) -> Option<String> {
         match self {
-            Language::Redextape | Language::C | Language::Ml => crate::value::format_value_capped(v, ty, budget),
+            Language::Redextape | Language::Ml => crate::value::format_value_capped(v, ty, budget),
+            Language::C => crate::value::format_value_capped_in(v, ty, budget, ['{', '}']),
         }
     }
 }
@@ -172,14 +176,33 @@ mod tests {
 
     #[test]
     fn an_unbuilt_front_end_answers_one_error_at_the_start_and_no_tree() {
-        for (l, message) in [
-            (Language::C, "the C-like front-end is not in this build yet"),
-            (Language::Ml, "the ML-like front-end is not in this build yet"),
-        ] {
-            for purpose in [ParseFor::Run, ParseFor::Nav] {
-                assert_eq!(l.parse(F, purpose), (None, vec![Diagnostic::error(Span::new(0, 0), message)]));
-            }
+        let message = "the ML-like front-end is not in this build yet";
+        for purpose in [ParseFor::Run, ParseFor::Nav] {
+            assert_eq!(Language::Ml.parse(F, purpose), (None, vec![Diagnostic::error(Span::new(0, 0), message)]));
         }
+    }
+
+    /// The fact program in the C-like front-end.
+    const C_F: &str =
+        "nat fact(nat n) { if (n == 0) return 1; return n * fact(n - 1); }\nnat main() { return fact(4); }\n";
+
+    #[test]
+    fn c_runs_only_a_whole_parse_and_navigates_a_recovered_one() {
+        let broken = "nat f(nat a) { return a";
+        assert_eq!(Language::C.parse(broken, ParseFor::Run).0, None);
+        let (tree, diagnostics) = Language::C.parse(broken, ParseFor::Nav);
+        let tree = tree.expect("navigation reads a recovered tree");
+        assert!(
+            matches!(tree.block.stmts.first(), Some(crate::ast::Stmt::Fn { name, .. }) if name == "f"),
+            "the open function is kept: {:?}",
+            tree.block.stmts
+        );
+        assert!(!diagnostics.is_empty());
+        let (tree, diagnostics) = Language::C.parse(C_F, ParseFor::Run);
+        assert_eq!(diagnostics, Vec::new());
+        assert_eq!(tree.map(|p| p.language), Some(Language::C));
+        // The redextape program is not C: the C-like parse refuses it rather than reading it as redextape.
+        assert_eq!(Language::C.parse(F, ParseFor::Run).0, None);
     }
 
     #[test]
@@ -202,11 +225,11 @@ mod tests {
     }
 
     #[test]
-    fn every_display_arm_prints_redextape_spelling() {
+    fn every_display_arm_but_c_prints_redextape_spelling() {
         let types = [Ty::List(Box::new(Ty::Nat)), Ty::Fun(vec![Ty::Nat], Box::new(Ty::Nat))];
         let list =
             Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Cons(Rc::new(Value::Nat(2)), Rc::new(Value::Nil))));
-        for l in Language::ALL {
+        for l in [Language::Redextape, Language::Ml] {
             for ty in &types {
                 assert_eq!(l.type_text(ty), crate::ty::show(ty), "{l:?}");
             }
@@ -218,21 +241,55 @@ mod tests {
             assert_eq!(l.value_text(&list, &types[0], 1), None, "{l:?} keeps the budget");
         }
         assert_eq!(Language::Ml.type_text(&types[0]), "List<Nat>");
-        assert_eq!(Language::C.value_text(&list, &types[0], 100).as_deref(), Some("[1, 2]"));
+    }
+
+    #[test]
+    fn c_spells_types_and_values_as_c_writes_them() {
+        let list_of = |t| Ty::List(Box::new(t));
+        let list =
+            Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Cons(Rc::new(Value::Nat(2)), Rc::new(Value::Nil))));
+        assert_eq!(Language::C.type_text(&list_of(Ty::Nat)), "list<nat>");
+        assert_eq!(Language::C.type_text(&Ty::Fun(vec![Ty::Nat], Box::new(Ty::Bool))), "bool(nat)");
+        let names = std::collections::HashMap::from([(0, "T".to_string())]);
+        assert_eq!(Language::C.type_text_named(&list_of(Ty::Var(0)), &names), "list<T>");
+        assert_eq!(Language::Redextape.type_text_named(&list_of(Ty::Var(0)), &names), "List<T>");
+        assert_eq!(Language::C.value_text(&list, &list_of(Ty::Nat), 100).as_deref(), Some("{1, 2}"));
+        assert_eq!(Language::C.value_text(&Value::Nil, &list_of(Ty::Nat), 100).as_deref(), Some("{}"));
+        let one = Rc::new(Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Nil)));
+        let nested = Value::Cons(one, Rc::new(Value::Cons(Rc::new(Value::Nil), Rc::new(Value::Nil))));
+        assert_eq!(Language::C.value_text(&nested, &list_of(list_of(Ty::Nat)), 100).as_deref(), Some("{{1}, {}}"));
+        assert_eq!(Language::C.value_text(&list, &list_of(Ty::Nat), 1), None, "C keeps the budget");
+    }
+
+    #[test]
+    fn c_display_preserves_named_result_definitions() {
+        let src = "enum Item { Empty, Number(Nat) } struct Box<T> { items: List<T> } Box { items: [Item::Number(1)] }";
+        let (program, _) = Language::Redextape.parse(src, ParseFor::Run);
+        let ty = crate::typeck::result_type(&program.expect("parsed named result")).expect("typed named result");
+        let value = crate::run(src).expect("evaluated named result");
+        assert_eq!(Language::C.type_text(&ty), "Box<Item>");
+        assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some("Box { items: [Number(1)] }"));
+        assert_eq!(Language::C.value_text(&value, &ty, 4), None);
     }
 
     #[test]
     fn an_unbuilt_front_end_has_nothing_to_navigate_hover_or_classify() {
         let zero = F.find("0 {").unwrap();
-        for l in [Language::C, Language::Ml] {
-            assert!(crate::binder::nav(l, F).is_none(), "{l:?}");
-            assert!(crate::hover::source(l, F, zero, None).is_none(), "{l:?}");
-            assert_eq!(crate::analysis::classify(l, F), Vec::new(), "{l:?}");
-        }
+        assert!(crate::binder::nav(Language::Ml, F).is_none());
+        assert!(crate::hover::source(Language::Ml, F, zero, None).is_none());
+        assert_eq!(crate::analysis::classify(Language::Ml, F), Vec::new());
         // Redextape answers all three for the same text, so the empty answers above are the language's.
         assert!(crate::binder::nav(Language::Redextape, F).is_some());
         assert!(crate::hover::source(Language::Redextape, F, zero, None).is_some());
         assert!(!crate::analysis::classify(Language::Redextape, F).is_empty());
+    }
+
+    #[test]
+    fn c_navigates_hovers_and_classifies() {
+        let zero = C_F.find("0)").unwrap();
+        assert!(crate::binder::nav(Language::C, C_F).is_some());
+        assert!(crate::hover::source(Language::C, C_F, zero, None).is_some());
+        assert!(!crate::analysis::classify(Language::C, C_F).is_empty());
     }
 
     #[cfg(feature = "serde")]
