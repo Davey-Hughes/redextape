@@ -275,15 +275,20 @@ fn write_undecodable_result(
     file: &str,
     grounded: &redextape_core::ty::Ty,
 ) -> std::io::Result<()> {
-    use redextape_core::ty::{MAX_TY_DEPTH, depth};
-    // `parse_ty` refuses a ground type only past `MAX_TY_DEPTH`, so depth is the one reason to give.
-    let (shown, depth) = (language.type_text(grounded), depth(grounded));
-    writeln!(
-        err,
-        "error: `--lang {lang}` cannot emit a result of type `{shown}`\n  \
-         {file} `result` line must name a type `run` can decode, which nests types at most \
-         {MAX_TY_DEPTH} deep; this type nests them {depth} deep"
-    )
+    use redextape_core::ty::{HeaderTypeError, MAX_TY_DEPTH, check_ground_header_type};
+    let shown = language.type_text(grounded);
+    writeln!(err, "error: `--lang {lang}` cannot emit a result of type `{shown}`")?;
+    match check_ground_header_type(grounded) {
+        Err(HeaderTypeError::TooDeep(depth)) => writeln!(
+            err,
+            "  {file} `result` line must name a type `run` can decode, which nests types at most \
+             {MAX_TY_DEPTH} deep; this type nests them {depth} deep"
+        ),
+        Err(HeaderTypeError::IncompatibleName(name)) => {
+            writeln!(err, "  {file} type declarations cannot represent the name `{name}`")
+        }
+        _ => writeln!(err, "  {file} type header cannot represent this result and its declarations"),
+    }
 }
 
 /// `run_tm_described` rather than `lower_tm`, because only it produces a `TmHeader` — and a `.tm`

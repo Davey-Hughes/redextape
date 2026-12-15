@@ -7,8 +7,8 @@
  * `analysis::classify(Language::C, …)` span for span.
  *
  * It covers what the front-end runs and nothing it refuses: no `void`, strings, pointers, arrays,
- * members, casts, the comma or conditional operator, or an increment inside an expression. See "What
- * the grammar covers" in the README.
+ * casts, `->`, nested designators, the comma or conditional operator, or an increment inside an
+ * expression. See "What the grammar covers" in the README.
  */
 
 function commaSeparated(rule) {
@@ -27,9 +27,8 @@ const LEVELS = [
 
 // `Void` and `RESERVED` in the C lexer.
 const UNSUPPORTED = [
-  'void', 'auto', 'case', 'char', 'const', 'default', 'do', 'double', 'enum', 'extern', 'float', 'goto',
-  'inline', 'int', 'long', 'register', 'restrict', 'short', 'signed', 'sizeof', 'static', 'struct',
-  'switch', 'typedef', 'union', 'unsigned', 'volatile',
+  'void', 'auto', 'char', 'const', 'do', 'double', 'extern', 'float', 'goto', 'inline', 'int', 'long',
+  'register', 'restrict', 'short', 'signed', 'sizeof', 'static', 'typedef', 'union', 'unsigned', 'volatile',
 ]
 
 // `{` at a statement's start opens a block, so an expression statement cannot START with a list
@@ -56,10 +55,15 @@ module.exports = grammar({
 
   reserved: {
     global: _ => [
-      'if', 'else', 'while', 'for', 'return', 'break', 'continue', 'true', 'false', 'nat', 'bool', 'list',
+      'if', 'else', 'while', 'for', 'return', 'break', 'continue', 'switch', 'case', 'default', 'struct', 'enum',
+      'true', 'false', 'nat', 'bool', 'list',
       ...UNSUPPORTED,
     ],
   },
+
+  // A name followed by `.` starts a member read in an expression and a member path in a stored-into
+  // target alike, and only the token after the path tells them apart, as `simple_inner` looks ahead.
+  conflicts: $ => [[$._primary, $._member_target]],
 
   // EXACTLY the code points `is_ascii_whitespace()` accepts: TAB, LF, FF, CR, SPACE. Vertical tab and
   // no-break space are not whitespace to the lexer. `tests/c.rs` asks the parser itself, the only
@@ -67,10 +71,29 @@ module.exports = grammar({
   extras: $ => [/[\t\n\f\r ]/, $.comment],
 
   rules: {
-    source_file: $ => repeat(choice($.function_definition, $.unsupported_keyword)),
+    source_file: $ => repeat(choice($.function_definition, $.enum_declaration, $.struct_declaration, $.unsupported_keyword)),
 
     // Keep unsupported words reserved inside functions and recover at the next top-level item.
     unsupported_keyword: _ => choice(...UNSUPPORTED),
+
+    // `enum tag { A, B = 5, C };`, the tag optional and a trailing comma allowed, as `enum_decl` reads it.
+    // A value is a decimal natural, never an expression.
+    enum_declaration: $ => seq(
+      'enum',
+      optional(field('name', $.identifier)),
+      '{',
+      commaSeparated($.enumerator),
+      optional(','),
+      '}',
+      ';',
+    ),
+
+    enumerator: $ => seq(field('name', $.identifier), optional(seq('=', field('value', $.number)))),
+
+    // `struct tag { T member; … };`: a tag, and one member to a declaration.
+    struct_declaration: $ => seq('struct', field('name', $.identifier), '{', repeat1($.member_declaration), '}', ';'),
+
+    member_declaration: $ => seq(field('type', $._type), field('name', $.identifier), ';'),
 
     function_definition: $ => seq(
       field('type', $._type),
@@ -86,9 +109,13 @@ module.exports = grammar({
 
     parameter: $ => seq(field('type', $._type), field('name', $.identifier)),
 
-    // `nat`, `bool` and `list<T>`. `>>` lexes as two `>`, so `list<list<nat>>` closes twice: this grammar
-    // has no `>>` token at all.
-    _type: $ => choice($.primitive_type, $.list_type),
+    // `nat`, `bool`, `list<T>`, `struct tag` and `enum tag`. `>>` lexes as two `>`, so `list<list<nat>>`
+    // closes twice: this grammar has no `>>` token at all.
+    _type: $ => choice($.primitive_type, $.list_type, $.struct_type, $.enum_type),
+
+    struct_type: $ => seq('struct', field('name', $.identifier)),
+
+    enum_type: $ => seq('enum', field('name', $.identifier)),
 
     primitive_type: _ => choice('nat', 'bool'),
 
@@ -102,6 +129,7 @@ module.exports = grammar({
       $.if_statement,
       $.while_statement,
       $.for_statement,
+      $.switch_statement,
       $.return_statement,
       $.break_statement,
       $.continue_statement,
@@ -138,29 +166,62 @@ module.exports = grammar({
       field('body', $._statement),
     ),
 
+    // `switch (e) { case 1: case A: … default: … }`. A section is its stacked `case` labels, or `default`
+    // alone, and the statements after them; a statement before the first label is refused, as
+    // `switch_stmt` refuses it.
+    switch_statement: $ => seq(
+      'switch',
+      '(',
+      field('value', $._expression),
+      ')',
+      '{',
+      repeat($.switch_section),
+      '}',
+    ),
+
+    switch_section: $ => prec.right(seq(
+      choice(repeat1($.case_label), $.default_label),
+      repeat($._statement),
+    )),
+
+    // A label is a decimal number or an enumerator, never an expression.
+    case_label: $ => seq('case', field('value', choice($.number, $.identifier)), ':'),
+
+    default_label: _ => seq('default', ':'),
+
     return_statement: $ => seq('return', optional(field('value', $._expression)), ';'),
 
     break_statement: _ => seq('break', ';'),
 
     continue_statement: _ => seq('continue', ';'),
 
-    // `T name = value`: always initialized, one name at a time.
-    declaration: $ => seq(field('type', $._type), field('name', $.identifier), '=', field('value', $._expression)),
+    // `T name = value`: always initialized, one name at a time. The value may be a designated
+    // initializer, which the front end takes where the written type holds a struct.
+    declaration: $ => seq(field('type', $._type), field('name', $.identifier), '=', field('value', $._initial)),
 
     // What a `for` clause other than the condition reads: `simple` without its `;`. Unlike a statement,
     // a clause may start with a list: `{` opens a block only at a statement's start.
     _simple: $ => choice($.assignment, $.update, $._expression),
 
     assignment: $ => seq(
-      field('target', $.identifier),
+      field('target', $._target),
       field('operator', choice('=', '+=', '-=', '*=', '/=', '%=')),
       field('value', $._expression),
     ),
 
     // `x++`, `++x`, `x--` or `--x`, a statement and never an operand.
     update: $ => choice(
-      seq(field('operator', choice('++', '--')), field('target', $.identifier)),
-      seq(field('target', $.identifier), field('operator', choice('++', '--'))),
+      seq(field('operator', choice('++', '--')), field('target', $._target)),
+      seq(field('target', $._target), field('operator', choice('++', '--'))),
+    ),
+
+    // What a store names: a name, or a member path rooted in one, `p.inner.x`. `f().x = 2` is refused.
+    _target: $ => choice($.identifier, alias($._member_target, $.member_expression)),
+
+    _member_target: $ => seq(
+      field('object', choice($.identifier, alias($._member_target, $.member_expression))),
+      '.',
+      field('field', $.identifier),
     ),
 
     expression_statement: $ => seq($._lead_expression, ';'),
@@ -174,17 +235,37 @@ module.exports = grammar({
     ...binaryRules(true),
 
     // What a binary operand can start with besides a list: prefix `!` stacks, and binds tighter than
-    // every infix operator.
+    // every infix operator; a member read binds tighter still.
     _operand: $ => choice(
       $.not_expression,
-      $.call_expression,
-      $.parenthesized_expression,
-      $.identifier,
+      $.member_expression,
+      $._primary,
       $.number,
       $.boolean,
     ),
 
+    // What a member may be read from: `postfix` takes one after any primary, but a number or a boolean
+    // has no member to read, so the grammar leaves those out.
+    _primary: $ => choice($.call_expression, $.parenthesized_expression, $.compound_literal, $.identifier),
+
+    member_expression: $ => prec(8, seq(
+      field('object', choice($._primary, $.member_expression)),
+      '.',
+      field('field', $.identifier),
+    )),
+
     not_expression: $ => prec(7, seq('!', field('operand', choice($._operand, $.list)))),
+
+    // `(struct tag){.x = e, …}`: a struct's value wherever an expression stands.
+    compound_literal: $ => seq('(', field('type', $.struct_type), ')', field('value', $.initializer_list)),
+
+    // `{.x = e, .y = e}`, each member named once, a trailing comma allowed.
+    initializer_list: $ => seq('{', commaSeparated($.designator), optional(','), '}'),
+
+    designator: $ => seq('.', field('field', $.identifier), '=', field('value', $._initial)),
+
+    // A value where a written type may supply a struct: an expression, or a designated initializer.
+    _initial: $ => choice($._expression, $.initializer_list),
 
     // Only a named function is called, and a call's result is not called again.
     call_expression: $ => seq(field('function', $.identifier), '(', optional($.arguments), ')'),
@@ -193,8 +274,9 @@ module.exports = grammar({
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
-    // `{}` or `{a, b}`: a list literal, no trailing comma.
-    list: $ => seq('{', optional(commaSeparated($._expression)), '}'),
+    // `{}` or `{a, b}`: a list literal. Its items may be designated initializers, with a trailing comma,
+    // as a list of structs reads them; see "What the grammar covers" in the README.
+    list: $ => seq('{', optional(seq(commaSeparated($._initial), optional(','))), '}'),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 

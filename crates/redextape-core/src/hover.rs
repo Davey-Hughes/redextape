@@ -65,8 +65,10 @@ struct Walked {
     /// Every `struct` declaration, by the span of its NAME as `fns` is keyed: its head as written
     /// (`struct P<T>`) and each field's line (`x: Nat`).
     records: Vec<(Span, String, Vec<String>)>,
-    /// Every declared field, by the span of its name, with its line as written.
-    fields: Vec<(Span, String)>,
+    /// Every declared field, by the span of its name, with its line as written and any lines under it.
+    fields: Vec<(Span, String, Vec<String>)>,
+    /// Each C-like `enum` tag, which a C type names as `enum kind` rather than `struct kind`.
+    enums: std::collections::HashSet<String>,
 }
 
 /// Note a `struct` declaration's head and field lines as the formatter writes them, keyed by name spans.
@@ -77,10 +79,39 @@ fn record_struct(out: &mut Walked, name: &str, name_span: Span, type_params: &[T
     for field in fields {
         let mut line = String::new();
         crate::printer::field_line(&mut line, field);
-        out.fields.push((field.span, line.clone()));
+        out.fields.push((field.span, line.clone(), Vec::new()));
         lines.push(line);
     }
     out.records.push((name_span, head, lines));
+}
+
+/// A C-like `struct` declaration: `struct shape` over a line per member as C declares it, `nat w;`, and
+/// each member as `nat w` over the line naming its `struct`.
+fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Param]) {
+    let head = format!("struct {name}");
+    let mut lines = Vec::with_capacity(fields.len());
+    for field in fields {
+        let member = crate::frontend::c::member(field, &out.enums);
+        out.fields.push((field.span, member.clone(), vec![format!("A member of `{head}`.")]));
+        lines.push(format!("{member};"));
+    }
+    out.records.push((name_span, head, lines));
+}
+
+/// A C-like `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
+/// and each enumerator as that line over the one naming its `enum`.
+fn record_nat_consts(out: &mut Walked, name: Option<&(String, Span)>, items: &[crate::ast::NatConstItem]) {
+    let lines: Vec<String> = items.iter().map(|item| format!("{} = {}", item.name, item.value)).collect();
+    let owner = match name {
+        Some((tag, _)) => format!("`enum {tag}`"),
+        None => "an anonymous `enum`".to_string(),
+    };
+    for (item, line) in items.iter().zip(&lines) {
+        out.sums.push((item.name_span, line.clone(), vec![format!("An enumerator of {owner}.")]));
+    }
+    if let Some((tag, tag_span)) = name {
+        out.sums.push((*tag_span, format!("enum {tag}"), lines));
+    }
 }
 
 fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypeParam], variants: &[crate::ast::Variant]) {
@@ -111,6 +142,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
     // deep and states that its own `Drop` is iterative for exactly that reason. A recursive walk here
     // would overflow on the documents that module already guards against.
     let mut out = Walked::default();
+    if program.language == Language::C {
+        out.enums = crate::frontend::c::enum_tags(program);
+    }
     let mut blocks: Vec<&Block> = vec![&program.block];
     let mut exprs: Vec<&Expr> = Vec::new();
 
@@ -134,7 +168,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     }
                 }
                 Stmt::Fn { name_span, body, .. } => {
-                    out.fns.extend(fn_head(program.language, stmt).map(|(head, arity)| (*name_span, head, arity)));
+                    let head = fn_head(program.language, stmt, &out.enums);
+                    out.fns.extend(head.map(|(head, arity)| (*name_span, head, arity)));
                     blocks.push(body);
                 }
                 // A `while` holds both an expression and a block: a walk that visited neither would
@@ -149,9 +184,13 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     blocks.push(body);
                 }
                 Stmt::Error { .. } => {}
+                Stmt::RecordType { name, name_span, fields, .. } if program.language == Language::C => {
+                    record_c_struct(&mut out, name, *name_span, fields);
+                }
                 Stmt::RecordType { name, name_span, type_params, fields, .. } => {
                     record_struct(&mut out, name, *name_span, type_params, fields);
                 }
+                Stmt::NatConsts { name, items, .. } => record_nat_consts(&mut out, name.as_ref(), items),
                 // Both bounds and the body: a literal can sit in any of the three.
                 Stmt::For { start, end, body, .. } => {
                     exprs.push(start);
@@ -211,6 +250,7 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Lambda { body, .. } => exprs.push(body),
                 Expr::Var { .. }
                 | Expr::Qualified { .. }
+                | Expr::NatConst { .. }
                 | Expr::Error { .. }
                 | Expr::Fail { .. }
                 | Expr::Break { .. }
@@ -236,14 +276,14 @@ fn walk(program: &Program, offset: usize) -> Walked {
 
 /// A `fn`'s head as its language writes it, `fn id<T>(x: T) -> T` or `let rec add`, and how many
 /// parameters it takes as written.
-fn fn_head(language: Language, stmt: &Stmt) -> Option<(String, usize)> {
+fn fn_head(language: Language, stmt: &Stmt, enums: &std::collections::HashSet<String>) -> Option<(String, usize)> {
     let Stmt::Fn { name, params, body, type_params, ret, starts_run, .. } = stmt else { return None };
     if language == Language::Ml {
         let keyword = if *starts_run { "let rec" } else { "and" };
         return Some((format!("{keyword} {name}"), params.len() + sugar_arity(body.tail.as_deref())));
     }
     if language == Language::C {
-        return Some((crate::frontend::c::fn_head(name, params, ret.as_ref()), params.len()));
+        return Some((crate::frontend::c::fn_head(name, params, ret.as_ref(), enums), params.len()));
     }
     let mut head = String::new();
     crate::printer::fn_head(&mut head, name, type_params, params, ret.as_ref());
@@ -292,8 +332,12 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
                 pats.extend(items);
                 continue;
             }
-            // A path hovers as the variant it names, through the binder's reference.
-            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Variant { fields: None, .. } => continue,
+            // A path hovers as the variant it names, through the binder's reference; an enumerator as its
+            // declaration, through the name index.
+            PatternKind::Wildcard
+            | PatternKind::Binding(_)
+            | PatternKind::Variant { fields: None, .. }
+            | PatternKind::NatConst { .. } => continue,
         };
         record_literal(out, offset, p.span, lit);
     }
@@ -465,8 +509,8 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     if let Some((_, head, lines)) = walked.records.iter().find(|(s, _, _)| *s == definition.span) {
         return Some(HoverAnswer { title: head.clone(), lines: lines.clone(), span });
     }
-    if let Some((_, line)) = walked.fields.iter().find(|(s, _)| *s == definition.span) {
-        return Some(HoverAnswer { title: line.clone(), lines: Vec::new(), span });
+    if let Some((_, line, lines)) = walked.fields.iter().find(|(s, _, _)| *s == definition.span) {
+        return Some(HoverAnswer { title: line.clone(), lines: lines.clone(), span });
     }
     let (_, head, arity) = walked.fns.iter().find(|(s, _, _)| *s == definition.span)?;
     Some(HoverAnswer {

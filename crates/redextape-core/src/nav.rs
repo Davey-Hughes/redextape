@@ -75,6 +75,11 @@ pub enum DefKind {
     RecordType,
     /// A field a `.rxt` `struct` declares, over its name and type.
     Field,
+    /// A C-like `enum` tag, a type name that stands for `nat`, over the whole declaration, so the
+    /// outline nests its enumerators under it.
+    NatConsts,
+    /// One C-like enumerator, a named natural constant. Extentless, as a variant is.
+    NatConst,
 }
 
 /// Whether an occurrence introduces a name or mentions one.

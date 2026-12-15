@@ -44,20 +44,39 @@ fn reserved_words_are_not_names_but_longer_words_are() {
 }
 
 #[test]
-fn unsupported_keywords_only_recover_between_functions() {
-    let src = "nat f() { return 1; }\nvoid\nint\nnat main() { return f(); }";
+fn unsupported_keywords_only_recover_between_top_level_items() {
+    let src = "nat f() { return 1; }\nvoid\nstruct s { nat x; };\nint\nenum e { A };\nnat main() { return f(); }";
     assert!(!Language::C.parse(src, ParseFor::Run).1.is_empty());
     let tree = C.parse(src).expect("the grammar must return a tree");
     assert!(C.error_nodes(&tree).is_empty(), "{}", tree.root_node().to_sexp());
     let mut cursor = tree.walk();
     let kinds: Vec<_> = tree.root_node().named_children(&mut cursor).map(|node| node.kind()).collect();
-    assert_eq!(kinds, ["function_definition", "unsupported_keyword", "unsupported_keyword", "function_definition"]);
+    assert_eq!(
+        kinds,
+        [
+            "function_definition",
+            "unsupported_keyword",
+            "struct_declaration",
+            "unsupported_keyword",
+            "enum_declaration",
+            "function_definition",
+        ]
+    );
     compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
 
     for src in ["voided", "int f() { return 1; }", "nat main() { return int; }", "nat main() { return f(int); }"] {
         assert!(!Language::C.parse(src, ParseFor::Run).1.is_empty(), "{src}");
         let tree = C.parse(src).expect("the grammar must return a tree");
         assert!(!C.error_nodes(&tree).is_empty(), "grammar accepted {src}");
+    }
+}
+
+#[test]
+fn struct_and_switch_keywords_are_not_top_level_recovery_items() {
+    for keyword in ["struct", "enum", "switch", "case", "default"] {
+        let src = format!("{keyword}\nnat main() {{ return 1; }}");
+        let tree = C.parse(&src).expect("the grammar must return a tree");
+        assert!(!C.error_nodes(&tree).is_empty(), "grammar accepted bare {keyword}");
     }
 }
 
@@ -153,7 +172,7 @@ fn every_tree_sitter_corpus_input_is_a_c_program_the_grammar_classifies_as_the_f
             }
         }
     }
-    assert_eq!(cases, 23, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 28, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not C, so the grammar produces an `ERROR` node and the comparison

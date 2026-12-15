@@ -1,0 +1,246 @@
+================================================================================
+an enum, a struct and a struct-typed parameter
+================================================================================
+
+enum kind { SQUARE, RECT = 4 };
+struct shape { enum kind kind; nat w; };
+nat area(struct shape s) { return s.w; }
+nat main() { return RECT; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (identifier)
+    (enumerator
+      (identifier))
+    (enumerator
+      (identifier)
+      (number)))
+  (struct_declaration
+    (identifier)
+    (member_declaration
+      (enum_type
+        (identifier))
+      (identifier))
+    (member_declaration
+      (primitive_type)
+      (identifier)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (struct_type
+          (identifier))
+        (identifier)))
+    (block
+      (return_statement
+        (member_expression
+          (identifier)
+          (identifier)))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (identifier)))))
+
+================================================================================
+designated initializers and a compound literal
+================================================================================
+
+struct p { nat x; nat y; };
+struct p mk(nat n) { struct p a = {.x = n, .y = 1}; return (struct p){.y = a.y, .x = n}; }
+struct p main() { return mk(3); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (member_declaration
+      (primitive_type)
+      (identifier))
+    (member_declaration
+      (primitive_type)
+      (identifier)))
+  (function_definition
+    (struct_type
+      (identifier))
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (declaration
+        (struct_type
+          (identifier))
+        (identifier)
+        (initializer_list
+          (designator
+            (identifier)
+            (identifier))
+          (designator
+            (identifier)
+            (number))))
+      (return_statement
+        (compound_literal
+          (struct_type
+            (identifier))
+          (initializer_list
+            (designator
+              (identifier)
+              (member_expression
+                (identifier)
+                (identifier)))
+            (designator
+              (identifier)
+              (identifier)))))))
+  (function_definition
+    (struct_type
+      (identifier))
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (number)))))))
+
+================================================================================
+member targets in assignment, update and for
+================================================================================
+
+struct p { nat x; };
+nat main() { struct p a = {.x = 0}; a.x += 2; a.x++; --a.x; for (; a.x < 3; a.x = a.x + 1) {} return a.x; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (member_declaration
+      (primitive_type)
+      (identifier)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (struct_type
+          (identifier))
+        (identifier)
+        (initializer_list
+          (designator
+            (identifier)
+            (number))))
+      (assignment
+        (member_expression
+          (identifier)
+          (identifier))
+        (number))
+      (update
+        (member_expression
+          (identifier)
+          (identifier)))
+      (update
+        (member_expression
+          (identifier)
+          (identifier)))
+      (for_statement
+        (binary_expression
+          (member_expression
+            (identifier)
+            (identifier))
+          (number))
+        (assignment
+          (member_expression
+            (identifier)
+            (identifier))
+          (binary_expression
+            (member_expression
+              (identifier)
+              (identifier))
+            (number)))
+        (block))
+      (return_statement
+        (member_expression
+          (identifier)
+          (identifier))))))
+
+================================================================================
+a switch whose default comes first and whose labels stack
+================================================================================
+
+enum e { B };
+nat main() { switch (2) { default: return 0; case 1: case B: return 4; } return 0; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (identifier)
+    (enumerator
+      (identifier)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (switch_statement
+        (number)
+        (switch_section
+          (default_label)
+          (return_statement
+            (number)))
+        (switch_section
+          (case_label
+            (number))
+          (case_label
+            (identifier))
+          (return_statement
+            (number))))
+      (return_statement
+        (number)))))
+
+================================================================================
+a list of structs written with designators
+================================================================================
+
+struct p { nat x; };
+nat main() { list<struct p> ps = {{.x = 1}, {.x = 2}}; return head(ps).x; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (member_declaration
+      (primitive_type)
+      (identifier)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (list_type
+          (struct_type
+            (identifier)))
+        (identifier)
+        (list
+          (initializer_list
+            (designator
+              (identifier)
+              (number)))
+          (initializer_list
+            (designator
+              (identifier)
+              (number)))))
+      (return_statement
+        (member_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier)))
+          (identifier))))))

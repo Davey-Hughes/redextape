@@ -2305,6 +2305,24 @@ mod tests {
         );
     }
 
+    /// A C-like struct reads with C's designators on all four legs, since each prints by the program's
+    /// language as well as its type.
+    #[test]
+    fn a_c_like_struct_reads_with_designators_on_four_legs() {
+        let src = "struct point { nat x; nat y; }; \
+                   struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
+                   struct point main() { struct point p = mk(3); p.y *= 2; return p; }";
+        let c = Session::compile_at(Language::C, Options::default(), src, EncodingKind::Binary, None);
+        assert_eq!(c.diagnostics, Vec::new());
+        let mut s = c.session.expect("a session");
+        let want = Decoded::Value { text: "{.x = 3, .y = 8}".to_string() };
+        assert_eq!(s.evaluate(), want, "the reference's print");
+        assert_eq!(s.run_lambda(10_000_000).expect("λ leg present"), RunStatus::Ended);
+        assert_eq!(s.lambda_value(), Ok(want.clone()), "λ");
+        assert_eq!(s.rxm_value(), Ok(want.clone()), "rxm");
+        assert_eq!(s.tm_value(), Ok(want), "TM");
+    }
+
     /// `analyze` is the CHEAP diagnostics path, and its separation from `compile` is the whole point:
     /// linting through `compile` would lower the program three ways, run its rxm to the end and simulate
     /// a Turing machine to a halt on every keystroke.

@@ -277,6 +277,12 @@ fn fixtures() -> Vec<Fixture> {
             src: C_PROGRAM.to_string(),
         },
         Fixture {
+            language_id: "redextape_c",
+            name: "shapes with structs, enumerators and switch",
+            grammar: &C,
+            src: include_str!("../../../web/src/examples/shapes.rxc").to_string(),
+        },
+        Fixture {
             language_id: "redextape_ml",
             name: "a commented function and its call",
             grammar: &ML,

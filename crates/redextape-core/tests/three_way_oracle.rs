@@ -3072,16 +3072,33 @@ fn match_enum_demos_stay_synced_with_every_copy() {
 /// in the C-like or ML-like front-end runs to the value its redextape twin, the `.rxt` of the same stem,
 /// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
 /// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
+///
+/// `TWIN_PENDING` names the C-like examples that have no redextape twin yet, with the value each runs
+/// to. Each must exist, run to that value and still lack its twin, so the exception goes with the twin.
 #[test]
 fn every_task_gives_the_same_value_in_each_language() {
+    const TWIN_PENDING: &[(&str, &str)] = &[("shapes", "19")];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    for &(stem, want) in TWIN_PENDING {
+        let path = dir.join(format!("{stem}.rxc"));
+        let src = read(&path);
+        let value = run_in(Language::C, &src).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
+        let (prog, _) = Language::C.parse(&src, ParseFor::Run);
+        let ty = result_type(&prog.unwrap()).unwrap();
+        assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some(want), "{}", path.display());
+        let twin = dir.join(format!("{stem}.rxt"));
+        assert!(!twin.exists(), "{} now has a twin: drop it from TWIN_PENDING", path.display());
+    }
     let mut pairs = 0;
     for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
         let language = path.extension().and_then(|x| Language::from_extension(&x.to_string_lossy()));
         let Some(language @ (Language::C | Language::Ml)) = language else { continue };
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        if language == Language::C && TWIN_PENDING.iter().any(|&(s, _)| s == stem) {
+            continue;
+        }
         let twin = dir.join(format!("{stem}.rxt"));
-        let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
         let got = run_in(language, &read(&path)).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
         let want = run_in(Language::Redextape, &read(&twin)).unwrap_or_else(|e| panic!("{}: {e:?}", twin.display()));
         assert_eq!(got, want, "{} and {} give different values", path.display(), twin.display());
@@ -3133,6 +3150,26 @@ const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat x = 1; for (nat i = 0; i < 1; x /= 0) i++; return 1; }",
     "nat main() { nat x = 1; for (nat i = 0; i < 1; x = head({})) { i++; continue; } return 1; }",
 ];
+
+/// C-like structs, enumerators and `switch`: a struct copied on assignment and passed by value, a
+/// compound literal returned and printed with C's designators, a `switch` over enumerators whose
+/// `default` comes first and whose stacked labels share a section, and stacked numeric labels.
+/// Copied into `redextape-native`'s oracles and kept equal by `c_struct_demos_stay_synced_with_every_copy`.
+const C_STRUCT_DEMOS: &[&str] = &[
+    "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
+     nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
+    "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
+     struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
+    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+     switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
+     return n; }",
+    "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
+];
+
+/// A C-like struct member that holds an empty list, whose head is taken: the reference faults, and λ
+/// and both TM legs run to their caps. Copied as `C_STRUCT_DEMOS` is.
+const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
+     nat main() { struct bag b = {.xs = {}}; return head(b.xs); }"];
 
 #[test]
 fn the_c_demos_run_to_their_values() {
@@ -3288,8 +3325,14 @@ fn three_way_c_faults_diverge_on_all_backends() {
 #[test]
 fn three_way_oracle_on_the_c_examples() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
-    let want =
-        [("countdown", "{4, 3, 2, 1}"), ("fact", "24"), ("is-even", "true"), ("map-fold", "9"), ("sum-to", "15")];
+    let want = [
+        ("countdown", "{4, 3, 2, 1}"),
+        ("fact", "24"),
+        ("is-even", "true"),
+        ("map-fold", "9"),
+        ("shapes", "19"),
+        ("sum-to", "15"),
+    ];
     let mut seen = Vec::new();
     for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
         let ext = path.extension().map(|x| x.to_string_lossy().into_owned());
@@ -3320,6 +3363,71 @@ fn c_demos_stay_synced_with_every_copy() {
         ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS.len()),
         ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS.len()),
         ("C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS", C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS.len()),
+    ]);
+}
+
+#[test]
+fn the_c_struct_demos_run_to_their_values() {
+    let want = ["28", "{.x = 3, .y = 8}", "39", "4"];
+    assert_eq!(C_STRUCT_DEMOS.len(), want.len());
+    for (src, want) in C_STRUCT_DEMOS.iter().zip(want) {
+        let value = run_in(Language::C, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        let (prog, _) = Language::C.parse(src, ParseFor::Run);
+        let ty = result_type(&prog.unwrap()).unwrap();
+        assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some(want), "{src}");
+    }
+}
+
+#[test]
+fn three_way_oracle_on_the_c_struct_demos() {
+    for src in C_STRUCT_DEMOS {
+        assert_three_way_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_switch_exit_analysis_follows_literal_branches() {
+    for branch in ["if (true) return 2;", "if (false) {} else return 2;"] {
+        let src = format!("nat main() {{ switch (0) {{ case 0: {branch} case 1: return 1; default: return 0; }} }}");
+        assert_eq!(run_in(Language::C, &src).ok(), Some(Value::Nat(2)), "{src}");
+        assert_three_way_in(Language::C, &src);
+    }
+}
+
+#[test]
+fn c_switch_demands_its_scrutinee_on_lambda_only_when_a_case_tests_it() {
+    for (section, demanded) in
+        [("", false), ("default: return 19;", false), ("case 1: return 1; default: return 19;", true)]
+    {
+        let src = format!("nat main() {{ switch (head({{}})) {{ {section} }} return 19; }}");
+        let reference = run_in(Language::C, &src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == "head of empty list"), "{src}");
+        let core = desugar(&parsed(Language::C, &src, &reference));
+        let rxm = lower_program(&core).unwrap();
+        assert!(matches!(run_rxm(&rxm, RXM_CAPS), RxmRun::Fault(message) if message == "head of empty list"), "{src}");
+        let caps = TmCaps { steps: 20_000, cells: 20_000 };
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        match run_lambda(&core, 20_000) {
+            LambdaRun::HitCap if demanded => {}
+            LambdaRun::Reduced(term) if !demanded => assert_eq!(decode(&term, &Value::Nat(19)), Some(Value::Nat(19))),
+            other => panic!("unexpected λ outcome on {src}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn three_way_c_struct_faults_diverge_on_all_backends() {
+    for src in C_STRUCT_FAULT_DEMOS {
+        assert_three_way_diverges_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_struct_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("C_STRUCT_DEMOS", C_STRUCT_DEMOS.len()),
+        ("C_STRUCT_FAULT_DEMOS", C_STRUCT_FAULT_DEMOS.len()),
     ]);
 }
 

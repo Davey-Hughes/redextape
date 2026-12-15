@@ -2,19 +2,20 @@
 //! values and function heads.
 //!
 //! Spelling follows C where C has a form: `nat`, `list<nat>`, `void`, a function as `nat(nat, bool)`, a
-//! list as `{4, 3, 2, 1}`. Where C has none (a character, a string, a function that returns a
-//! function) the redextape spelling stands in.
+//! list as `{4, 3, 2, 1}`, a struct type as `struct point` and its value as `{.x = 3, .y = 8}`. Where C
+//! has none (a character, a string, a function that returns a function) the redextape spelling stands
+//! in. An `enum` tag names `nat`, so no value or inferred type spells one; only a written type does.
 
 mod lexer;
 mod parser;
 
 use crate::analysis::{Classified, TokenClass};
-use crate::ast::{Param, Program, TypeExpr, TypeExprKind};
+use crate::ast::{Param, Program, Stmt, TypeExpr, TypeExprKind};
 use crate::diagnostic::Diagnostic;
 use crate::language::ParseFor;
 use crate::ty::Ty;
 use lexer::Tok;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 /// `src` as C, to the shared tree, every declaration an assignment reaches marked mutable. `Run`
@@ -54,6 +55,11 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Return
         | Tok::Break
         | Tok::Continue
+        | Tok::Switch
+        | Tok::Case
+        | Tok::Default
+        | Tok::Struct
+        | Tok::Enum
         | Tok::NatTy
         | Tok::BoolTy
         | Tok::ListTy
@@ -80,8 +86,7 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Amp
         | Tok::Bitwise
         | Tok::Question
-        | Tok::Colon
-        | Tok::Member => TokenClass::Operator,
+        | Tok::Arrow => TokenClass::Operator,
         Tok::LParen
         | Tok::RParen
         | Tok::LBrace
@@ -89,7 +94,9 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::LBracket
         | Tok::RBracket
         | Tok::Comma
-        | Tok::Semi => TokenClass::Punct,
+        | Tok::Semi
+        | Tok::Dot
+        | Tok::Colon => TokenClass::Punct,
         Tok::Str | Tok::Char | Tok::Directive | Tok::Eof => return None,
     })
 }
@@ -129,6 +136,11 @@ pub(crate) fn type_text(ty: &Ty, names: &HashMap<u32, String>) -> String {
                 todo.extend([Part::Text("("), Part::Ty(r)]);
             }
             Part::Ty(Ty::WithDefs(_, root)) => todo.push(Part::Ty(root)),
+            // The only named types C declares are structs, which take no parameters.
+            Part::Ty(Ty::Named(name, args)) if args.is_empty() => {
+                out.push_str("struct ");
+                out.push_str(name);
+            }
             Part::Ty(t @ (Ty::Char | Ty::String | Ty::Named(..) | Ty::Tuple(..))) => {
                 out.push_str(&crate::ty::show_named(t, names));
             }
@@ -150,19 +162,35 @@ where
     }
 }
 
-/// A written type, as the source spelled it. Recursive: a written type's nesting is bounded by the
-/// parser's `MAX_PARSE_DEPTH`.
-fn type_expr(out: &mut String, ty: &TypeExpr) {
+/// Each `enum` tag `program` declares: a written type naming one is `enum kind`, any other tag `struct`.
+pub(crate) fn enum_tags(program: &Program) -> HashSet<String> {
+    program
+        .block
+        .stmts
+        .iter()
+        .filter_map(|s| match s {
+            Stmt::NatConsts { name: Some((name, _)), .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A written type, as the source spelled it, a tag in `enums` as an `enum`'s. Recursive: a written
+/// type's nesting is bounded by the parser's `MAX_PARSE_DEPTH`.
+fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>) {
     match &ty.kind {
         TypeExprKind::Named { name, args, .. } => match (name.as_str(), args.as_slice()) {
             ("Nat", []) => out.push_str("nat"),
             ("Bool", []) => out.push_str("bool"),
             ("List", [item]) => {
                 out.push_str("list<");
-                type_expr(out, item);
+                type_expr(out, item, enums);
                 out.push('>');
             }
-            _ => out.push_str(name),
+            _ => {
+                out.push_str(if enums.contains(name) { "enum " } else { "struct " });
+                out.push_str(name);
+            }
         },
         // Only a refused type word parses to this, and it names no type to spell.
         TypeExprKind::Infer | TypeExprKind::Tuple(_) | TypeExprKind::Fun { .. } => out.push('?'),
@@ -170,10 +198,10 @@ fn type_expr(out: &mut String, ty: &TypeExpr) {
 }
 
 /// A function's head as its declaration writes it: `nat fact(nat n)`.
-pub(crate) fn fn_head(name: &str, params: &[Param], ret: Option<&TypeExpr>) -> String {
+pub(crate) fn fn_head(name: &str, params: &[Param], ret: Option<&TypeExpr>, enums: &HashSet<String>) -> String {
     let mut out = String::new();
     match ret {
-        Some(ret) => type_expr(&mut out, ret),
+        Some(ret) => type_expr(&mut out, ret, enums),
         None => out.push('?'),
     }
     out.push(' ');
@@ -184,12 +212,23 @@ pub(crate) fn fn_head(name: &str, params: &[Param], ret: Option<&TypeExpr>) -> S
             out.push_str(", ");
         }
         if let Some(ty) = &p.ty {
-            type_expr(&mut out, ty);
+            type_expr(&mut out, ty, enums);
             out.push(' ');
         }
         out.push_str(&p.name);
     }
     out.push(')');
+    out
+}
+
+/// A struct member as its declaration writes it, without the `;`: `enum kind kind`, `nat w`.
+pub(crate) fn member(field: &Param, enums: &HashSet<String>) -> String {
+    let mut out = String::new();
+    if let Some(ty) = &field.ty {
+        type_expr(&mut out, ty, enums);
+        out.push(' ');
+    }
+    out.push_str(&field.name);
     out
 }
 

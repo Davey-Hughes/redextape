@@ -18,8 +18,8 @@
 use std::borrow::Borrow;
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, IfLetElse, MatchArm, MatchForm, Message, Param, Pattern, PatternKind, Program, Stmt,
-    TypeExpr, TypeExprKind, TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, IfLetElse, MatchArm, MatchForm, Message, NatConstItem, Param, Pattern, PatternKind,
+    Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -301,7 +301,8 @@ impl<'a> Printer<'a> {
                 }
                 self.out.push('"');
             }
-            Expr::Var { name, .. } => self.out.push_str(name),
+            // Only the C-like front-end builds one, and C is not formatted: its name stands for it.
+            Expr::Var { name, .. } | Expr::NatConst { name, .. } => self.out.push_str(name),
             Expr::Qualified { ty, variant, .. } => {
                 self.out.push_str(ty);
                 self.out.push_str("::");
@@ -524,7 +525,7 @@ impl<'a> Printer<'a> {
     fn pattern(&mut self, p: &Pattern) {
         match &p.kind {
             PatternKind::Wildcard => self.out.push('_'),
-            PatternKind::Binding(name) => self.out.push_str(name),
+            PatternKind::Binding(name) | PatternKind::NatConst { name, .. } => self.out.push_str(name),
             PatternKind::Nat(value) => self.out.push_str(&value.to_string()),
             PatternKind::Bool(value) => self.out.push_str(if *value { "true" } else { "false" }),
             PatternKind::Char(value) => {
@@ -1419,7 +1420,28 @@ impl Printer<'_> {
             Stmt::RecordType { name, type_params: params, fields, span, .. } => {
                 self.record_type(name, params, fields, *span);
             }
+            // Only the C-like front-end builds one, and C is not formatted: written as C declares it.
+            Stmt::NatConsts { name, items, .. } => self.nat_consts(name.as_ref().map(|(n, _)| n.as_str()), items),
         }
+    }
+
+    /// A C-like `enum` as C declares it, each enumerator with its value.
+    fn nat_consts(&mut self, name: Option<&str>, items: &[NatConstItem]) {
+        self.out.push_str("enum ");
+        if let Some(name) = name {
+            self.out.push_str(name);
+            self.out.push(' ');
+        }
+        self.out.push_str("{ ");
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                self.out.push_str(", ");
+            }
+            self.out.push_str(&item.name);
+            self.out.push_str(" = ");
+            self.out.push_str(&item.value.to_string());
+        }
+        self.out.push_str(" };");
     }
 
     /// An `enum`'s body: `{ A, B(T) }` on the declaration's line when it fits and holds no comment, and otherwise

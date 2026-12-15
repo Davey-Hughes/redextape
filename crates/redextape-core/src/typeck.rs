@@ -91,10 +91,25 @@ struct Decls {
     top: HashSet<Span>,
     /// The accepted `enum`s as coverage reads them: the same table lints and desugar build.
     sums: pattern::Sums,
+    /// Each C-like `enum` tag, a name for `Nat` wherever a type is written.
+    enums: HashSet<String>,
 }
 
 /// One accepted declaration: its name, its definition and its constructors' schemes.
 type Declared = (String, TyDef, Vec<(String, Scheme)>);
+
+/// Why a type cannot be declared as `name`: a built-in type's, a compiled header's or a declared type's.
+fn taken_type_name(decls: &Decls, name: &str) -> Option<String> {
+    if BUILTIN_TYPES.iter().any(|(b, _)| *b == name) {
+        Some(format!("`{name}` is a built-in type and cannot be declared"))
+    } else if HEADER_TYPE_NAMES.contains(&name) {
+        Some(format!("`{name}` is reserved by compiled headers"))
+    } else if decls.defs.contains_key(name) || decls.enums.contains(name) {
+        Some(format!("the type `{name}` is declared twice"))
+    } else {
+        None
+    }
+}
 
 /// Collect the program's types before any body is checked: first every name with its parameters, so
 /// the declarations may name each other in any order, then each variant's fields against those names.
@@ -104,6 +119,18 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
     for stmt in &program.block.stmts {
+        if let Stmt::NatConsts { name, span, .. } = stmt {
+            decls.top.insert(*span);
+            if let Some((name, name_span)) = name {
+                match taken_type_name(&decls, name) {
+                    Some(msg) => diags.push(Diagnostic::error(*name_span, msg)),
+                    None => {
+                        decls.enums.insert(name.clone());
+                    }
+                }
+            }
+            continue;
+        }
         let (name, name_span, type_params, span, kind) = match stmt {
             Stmt::SumType { name, name_span, type_params, span, .. } => {
                 (name, name_span, type_params, span, TyDefKind::Sum(Vec::new()))
@@ -114,17 +141,10 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
             _ => continue,
         };
         decls.top.insert(*span);
-        let refusal = if BUILTIN_TYPES.iter().any(|(b, _)| b == name) {
-            Some(format!("`{name}` is a built-in type and cannot be declared"))
-        } else if HEADER_TYPE_NAMES.contains(&name.as_str()) {
-            Some(format!("`{name}` is reserved by compiled headers"))
-        } else if decls.defs.contains_key(name) {
-            Some(format!("the type `{name}` is declared twice"))
-        } else if matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty()) {
-            Some(format!("`{name}` declares no variants"))
-        } else {
-            None
-        };
+        let refusal = taken_type_name(&decls, name).or_else(|| {
+            matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty())
+                .then(|| format!("`{name}` declares no variants"))
+        });
         if let Some(msg) = refusal {
             diags.push(Diagnostic::error(*name_span, msg));
             continue;
@@ -150,7 +170,7 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     // variables, and any a bad field leaves behind, are numbered far above anything a run makes.
     let mut inf = Infer::new(program.language, HashSet::new());
     inf.next = u32::MAX / 2;
-    inf.decls = Rc::new(Decls { defs: decls.defs.clone(), ..Decls::default() });
+    inf.decls = Rc::new(Decls { defs: decls.defs.clone(), enums: decls.enums.clone(), ..Decls::default() });
     let mut built: Vec<Declared> = Vec::new();
     for stmt in accepted {
         if let Stmt::RecordType { name, fields, .. } = stmt {
@@ -718,6 +738,11 @@ impl<'a> Infer<'a> {
 
     fn type_text(&self, ty: &Ty) -> String {
         self.language.type_text_named(ty, &self.rigid)
+    }
+
+    /// A record type's name as a message gives it: C's has its `struct`.
+    fn record_name(&self, name: &str) -> String {
+        if self.language == Language::C { format!("struct {name}") } else { name.to_string() }
     }
 
     /// Two types for one message, so a variable in both has one name: `'a -> 'a` against `'b list`.
@@ -1494,6 +1519,11 @@ impl<'a> Infer<'a> {
                         return Ty::Named(name.clone(), arg_tys);
                     }
                     def.params.len()
+                } else if self.decls.enums.contains(name) {
+                    if found == 0 {
+                        return Ty::Nat;
+                    }
+                    0
                 } else {
                     self.error(*name_span, format!("unknown type `{name}`"));
                     return self.fresh();
@@ -1573,7 +1603,8 @@ impl<'a> Infer<'a> {
                     self.node_types.insert((site, TypedSite::Field), recv);
                     return Some(field);
                 }
-                self.error(at, format!("`{n}` has no field `{name}`"));
+                let shown = self.record_name(n);
+                self.error(at, format!("`{shown}` has no field `{name}`"));
             }
             other => {
                 let msg = format!("`{}` has no field `{name}`", self.type_text(other));
@@ -1623,9 +1654,11 @@ impl<'a> Infer<'a> {
             }
             given.push(&field.name);
             if let Some((_, body)) = &decl {
-                match body.iter().find(|(n, _)| *n == field.name) {
-                    Some((_, ty)) => self.unify(ty, &vt, field.value.span()),
-                    None => self.error(field.name_span, format!("`{name}` has no field `{}`", field.name)),
+                if let Some((_, ty)) = body.iter().find(|(n, _)| *n == field.name) {
+                    self.unify(ty, &vt, field.value.span());
+                } else {
+                    let shown = self.record_name(name);
+                    self.error(field.name_span, format!("`{shown}` has no field `{}`", field.name));
                 }
             }
         }
@@ -1642,7 +1675,8 @@ impl<'a> Infer<'a> {
         } else {
             for (field, _) in &body {
                 if !given.contains(&field.as_str()) {
-                    self.error(name_span, format!("missing field `{field}` in `{name}`"));
+                    let shown = self.record_name(name);
+                    self.error(name_span, format!("missing field `{field}` in `{shown}`"));
                 }
             }
         }
@@ -1946,7 +1980,7 @@ impl<'a> Infer<'a> {
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
             // A declaration is `declared_at_top`'s, which the block calls before this.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
             // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
@@ -2076,7 +2110,7 @@ impl<'a> Infer<'a> {
     #[allow(clippy::too_many_lines)]
     fn infer_expr_inner(&mut self, env: &TyEnv, expr: &'a Expr) -> Ty {
         match expr {
-            Expr::Nat { .. } => Ty::Nat,
+            Expr::Nat { .. } | Expr::NatConst { .. } => Ty::Nat,
             Expr::Bool { .. } => Ty::Bool,
             Expr::Char { .. } => Ty::Char,
             Expr::Str { .. } => Ty::String,
@@ -2157,8 +2191,10 @@ impl<'a> Infer<'a> {
                 }
                 self.field_type(&rt, name, *name_span, *span).unwrap_or_else(|| self.fresh())
             }
-            Expr::RecordLit { name, name_span, fields, base, .. } => {
-                self.infer_record_lit(env, name, *name_span, fields, base.as_deref())
+            Expr::RecordLit { name, name_span, fields, base, span } => {
+                // A C initializer whose type its declaration supplies has no written name: report at the whole.
+                let at = if name_span.start == name_span.end { *span } else { *name_span };
+                self.infer_record_lit(env, name, at, fields, base.as_deref())
             }
             Expr::Binary { op, lhs, rhs, span } => {
                 let lt = self.infer_expr(env, lhs);
@@ -2473,6 +2509,10 @@ impl<'a> Infer<'a> {
     fn infer_match(&mut self, env: &TyEnv, scrutinee: &'a Expr, arms: &'a [MatchArm], open: bool) -> Ty {
         let st = self.infer_expr(env, scrutinee);
         self.require_value(&st, scrutinee.span());
+        // A C `switch` is over a `nat`, its patterns or not: a wildcard alone would take anything.
+        if self.language == Language::C {
+            self.expect(&st, &Ty::Nat, scrutinee.span());
+        }
         let before = self.diags.len();
         let coverage = pattern::check_arms(arms, &self.decls.sums);
         let report = coverage.as_ref().ok();
@@ -2571,7 +2611,7 @@ impl<'a> Infer<'a> {
                     self.infer_pattern(field, &ty, names);
                 }
             }
-            PatternKind::Nat(_) => self.unify(expected, &Ty::Nat, p.span),
+            PatternKind::Nat(_) | PatternKind::NatConst { .. } => self.unify(expected, &Ty::Nat, p.span),
             PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
             PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
             PatternKind::Str(_) => self.unify(expected, &Ty::String, p.span),

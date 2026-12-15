@@ -60,7 +60,9 @@
 //! (`library.rs`): `include_library` binds the functions the program uses, and what they reach,
 //! around the whole program under their `$` names.
 
-use crate::ast::{self, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
+use crate::ast::{
+    self, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
+};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::library::{self, Library};
 use crate::pattern::Sums;
@@ -353,8 +355,8 @@ fn lower_items_at(
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
     // Rule 2: nothing after an item that always exits runs, so it is not lowered at all.
-    let cut = if cx.in_step_body {
-        crate::exits::first_always_exiting_step_body(stmts)
+    let cut = if cx.literal_exits {
+        crate::exits::first_always_exiting_literal_branches(stmts)
     } else {
         with_sums(|sums| crate::exits::first_always_exiting(stmts, sums))
     };
@@ -455,7 +457,8 @@ fn lower_items_at(
             // An error statement contributes no link to the chain: it bound nothing and computed
             // nothing, so the accumulator passes through unchanged. A declaration is a type's, and
             // computes nothing either; its constructors are built where a path names them.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => acc,
+            // An enumerator's uses are its value, so its declaration lowers to nothing.
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => acc,
             Stmt::For { var, start, end, inclusive: false, body, span } => {
                 lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
@@ -475,7 +478,7 @@ fn lower_items_at(
             Stmt::StepLoop { init, cond, body, .. }
                 if crate::exits::step_loop_exits_on_first_turn(cond.as_ref(), body) =>
             {
-                let result = lower_ctl_block_at(g, body, item_cx.step_body(), &mut flags, spans);
+                let result = lower_ctl_block_at(g, body, item_cx.with_literal_exits(), &mut flags, spans);
                 match init.as_deref() {
                     Some(init) => lower_for_clause_at(g, init, result, spans),
                     None => result,
@@ -491,7 +494,8 @@ fn lower_items_at(
                     None => bool_at(g, true, *span, spans),
                 };
                 let mut inner = Flags::new();
-                let turn = lower_ctl_block_at(g, body, item_cx.loop_body(while_id).step_body(), &mut inner, spans);
+                let turn =
+                    lower_ctl_block_at(g, body, item_cx.loop_body(while_id).with_literal_exits(), &mut inner, spans);
                 let step =
                     step.as_deref().filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body)).map(|s| {
                         let at = s.span();
@@ -558,17 +562,23 @@ fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut V
 
 fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
     matches!(op, crate::ast::BinOp::Div | crate::ast::BinOp::Mod)
-        && !matches!(rhs, Expr::Nat { value, .. } if *value > 0)
+        && !matches!(rhs, Expr::Nat { value, .. } | Expr::NatConst { value, .. } if *value > 0)
 }
 
 /// Calls can fault or diverge, even when their results are unused. The other C-like expressions are
-/// total apart from division or remainder by a possibly zero divisor.
+/// total apart from division or remainder by a possibly zero divisor: an enumerator is a number, and
+/// a struct's value and its members are read without a test.
 fn expr_may_fault(expr: &Expr) -> bool {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match expr {
-            Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
+            Expr::Nat { .. } | Expr::NatConst { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
             Expr::List { items, .. } => work.extend(items),
+            Expr::Field { recv, .. } => work.push(recv),
+            Expr::RecordLit { fields, base, .. } => {
+                work.extend(fields.iter().map(|f| &f.value));
+                work.extend(base.as_deref());
+            }
             Expr::Not { operand, .. } => work.push(operand),
             Expr::Binary { op, lhs, rhs, .. } => {
                 if division_may_fault(*op, rhs) {
@@ -629,13 +639,13 @@ struct Cx {
     ret_tail: bool,
     /// Nothing of the loop's body runs after this item.
     loop_tail: bool,
-    /// In a C-like step loop's body, where exit analysis uses literal conditions.
-    in_step_body: bool,
+    /// In a C-like step loop or switch section, where exit analysis uses literal conditions.
+    literal_exits: bool,
 }
 
 impl Cx {
     /// A value position, or the program's top level: no exit has anything to leave.
-    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false, in_step_body: false };
+    const VALUE: Cx = Cx { fn_id: None, loop_id: None, ret_tail: false, loop_tail: false, literal_exits: false };
 
     /// The body of the fn or closure whose `Lambda` is `id`.
     fn body(id: NodeId) -> Cx {
@@ -647,8 +657,8 @@ impl Cx {
         Cx { loop_id: Some(id), ret_tail: false, loop_tail: true, ..self }
     }
 
-    fn step_body(self) -> Cx {
-        Cx { in_step_body: true, ..self }
+    fn with_literal_exits(self) -> Cx {
+        Cx { literal_exits: true, ..self }
     }
 
     /// An item with more of its block after it.
@@ -746,9 +756,9 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             }
             None => lower_expr_at(g, expr, spans),
         },
-        // A literal picks the same branch here as the step loop's exit analysis.
+        // A literal picks the same branch here as the exit analysis.
         Expr::If { cond, then_blk, else_blk, span, .. }
-            if cx.in_step_body && matches!(cond.as_ref(), Expr::Bool { .. }) =>
+            if cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) =>
         {
             let branch = if matches!(cond.as_ref(), Expr::Bool { value: true, .. }) {
                 Some(then_blk)
@@ -771,7 +781,10 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             Core::If(mint(g, *span, spans), test, then_c, else_c)
         }
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
-        Expr::Match { scrutinee, arms, span, .. } => lower_match_at(g, scrutinee, arms, *span, cx, log, spans),
+        Expr::Match { scrutinee, arms, span, form } => {
+            let cx = if *form == MatchForm::Switch { cx.with_literal_exits() } else { cx };
+            lower_match_at(g, scrutinee, arms, *span, cx, log, spans)
+        }
         _ => lower_expr_at(g, expr, spans),
     }
 }
@@ -818,7 +831,7 @@ fn guard_clause_at(
 ) -> Result<Core, Core> {
     use crate::exits::{block_always_exits, has_exit};
     let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { return Err(acc) };
-    if cx.in_step_body && matches!(cond.as_ref(), Expr::Bool { .. }) {
+    if cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) {
         return Err(acc);
     }
     if cx.fn_id.is_none() && cx.loop_id.is_none() {
@@ -1444,6 +1457,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 | Expr::Char { .. }
                 | Expr::Str { .. }
                 | Expr::Qualified { .. }
+                | Expr::NatConst { .. }
                 | Expr::Fail { .. } => {}
                 Expr::Var { name, .. } => note(&mut out.values, members, &chain, scope, name.as_str()),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -1589,7 +1603,10 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         // An error statement references nothing and binds nothing, so it neither
                         // contributes a dependency nor shadows a member name. Nor does a declaration:
                         // its variants are reached by path, never by a value name.
-                        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {
+                        Stmt::Error { .. }
+                        | Stmt::SumType { .. }
+                        | Stmt::RecordType { .. }
+                        | Stmt::NatConsts { .. } => {
                             i += 1;
                         }
                         // The bounds sit in the statement's own scope; the variable shadows a member
@@ -2041,7 +2058,8 @@ fn cons_at(g: &mut Lower<'_>, head: &Expr, tail: &Expr, at: Span, spans: &mut Ve
 #[allow(clippy::too_many_lines, reason = "one arm per expression form, each lowered in place or by its own helper")]
 fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
-        Expr::Nat { value, span } => {
+        // An enumerator is its value where it is written: the declaration binds nothing at run time.
+        Expr::Nat { value, span } | Expr::NatConst { value, span, .. } => {
             let id = g.fresh();
             spans.push((id, *span));
             Core::Nat(id, *value)
@@ -3043,7 +3061,11 @@ impl Default for Plan<'_> {
 fn refutable(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => false,
-        PatternKind::Nat(_) | PatternKind::Bool(_) | PatternKind::Char(_) | PatternKind::Str(_) => true,
+        PatternKind::Nat(_)
+        | PatternKind::NatConst { .. }
+        | PatternKind::Bool(_)
+        | PatternKind::Char(_)
+        | PatternKind::Str(_) => true,
         PatternKind::Tuple(parts) => parts.iter().any(refutable),
         PatternKind::List { items, tail } => tail.is_none() || !items.is_empty(),
         PatternKind::Or(alternatives) => alternatives.iter().all(refutable),
@@ -3084,7 +3106,9 @@ impl<'a> Plan<'a> {
     fn test(&mut self, p: &'a Pattern, at: usize, out: &mut Vec<Test<'a>>) {
         match &p.kind {
             PatternKind::Wildcard | PatternKind::Binding(_) => {}
-            PatternKind::Nat(n) => self.check(Check::Nat(*n), at, p.span, out),
+            PatternKind::Nat(n) | PatternKind::NatConst { value: n, .. } => {
+                self.check(Check::Nat(*n), at, p.span, out);
+            }
             PatternKind::Char(c) => self.check(Check::Nat(u64::from(*c)), at, p.span, out),
             PatternKind::Bool(b) => self.check(if *b { Check::True } else { Check::False }, at, p.span, out),
             PatternKind::Str(chars) => {
@@ -3168,6 +3192,7 @@ impl<'a> Plan<'a> {
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)
+            | PatternKind::NatConst { .. }
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
             | PatternKind::Str(_) => {}

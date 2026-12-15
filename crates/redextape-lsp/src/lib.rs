@@ -1071,6 +1071,98 @@ state q1: accept
         assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats C-like source");
     }
 
+    /// A C-like tagged struct, an `enum` and a `switch` over it.
+    const SHAPES_RXC: &str = "enum kind { SQUARE, RECT };\nstruct shape { enum kind kind; nat w; nat h; };\nnat area(struct shape s) { switch (s.kind) { case SQUARE: return s.w * s.w; default: return s.w * s.h; } }\nnat main() { return area((struct shape){.kind = RECT, .w = 2, .h = 5}); }\n";
+
+    /// `(line, start, end)` of each location `v` lists, all on one line each.
+    fn ranges(v: &serde_json::Value) -> Vec<(u64, u64, u64)> {
+        let at = |l: &serde_json::Value, end: &str, key: &str| l["range"][end][key].as_u64().expect("a position");
+        let mut out: Vec<_> = v
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| {
+                assert_eq!(at(l, "start", "line"), at(l, "end", "line"), "{l}");
+                (at(l, "start", "line"), at(l, "start", "character"), at(l, "end", "character"))
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn c_like_structs_enumerators_and_switch_labels_navigate_and_hover() {
+        let uri = "file:///s.rxc";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_c", SHAPES_RXC);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let refs = |server: &mut Server, line: u64, character: u64| {
+            let out = server.handle(request(
+                5,
+                "textDocument/references",
+                &json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                    "context": {"includeDeclaration": true}
+                }),
+            ));
+            ranges(&success_value(&out))
+        };
+        assert_eq!(refs(&mut server, 0, 12), [(0, 12, 18), (2, 50, 56)], "`SQUARE` and its `case` label");
+        assert_eq!(refs(&mut server, 2, 52), [(0, 12, 18), (2, 50, 56)], "from the label too");
+        assert_eq!(refs(&mut server, 0, 5), [(0, 5, 9), (1, 20, 24)], "the tag `kind`, not the member `kind`");
+        assert_eq!(refs(&mut server, 1, 25), [(1, 25, 29), (2, 37, 41), (3, 41, 45)], "the member `kind`");
+        for (line, character) in [(2, 67), (3, 55)] {
+            let v = ask_at(&mut server, "textDocument/definition", uri, line, character);
+            assert_eq!(
+                (v["range"]["start"].clone(), v["range"]["end"].clone()),
+                (json!({"line": 1, "character": 35}), json!({"line": 1, "character": 36})),
+                "`w` at {line}:{character} is the member `w`"
+            );
+        }
+
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+                .expect("a hover")
+        };
+        assert_eq!(hover(&mut server, 2, 52), "SQUARE = 0\nAn enumerator of `enum kind`.");
+        assert_eq!(hover(&mut server, 0, 12), "SQUARE = 0\nAn enumerator of `enum kind`.");
+        assert_eq!(hover(&mut server, 1, 7), "struct shape\nenum kind kind;\nnat w;\nnat h;");
+        assert_eq!(hover(&mut server, 1, 35), "nat w\nA member of `struct shape`.");
+        assert_eq!(hover(&mut server, 2, 67), "nat w\nA member of `struct shape`.");
+        assert_eq!(hover(&mut server, 0, 5), "enum kind\nSQUARE = 0\nRECT = 1");
+
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let value = success_value(&out);
+        let roots = value.as_array().expect("the hierarchical arm is an array");
+        let outline: Vec<_> = roots
+            .iter()
+            .map(|s| {
+                let children = s["children"].as_array().map_or_else(Vec::new, |c| {
+                    c.iter().map(|c| (c["name"].as_str().expect("a name").to_owned(), c["kind"].clone())).collect()
+                });
+                (s["name"].as_str().expect("a name").to_owned(), s["kind"].clone(), children)
+            })
+            .collect();
+        let (enum_, member, struct_, field, function) = (json!(10), json!(22), json!(23), json!(8), json!(12));
+        assert_eq!(
+            outline,
+            [
+                ("kind".to_owned(), enum_, vec![("SQUARE".to_owned(), member.clone()), ("RECT".to_owned(), member)]),
+                (
+                    "shape".to_owned(),
+                    struct_,
+                    vec![("kind".to_owned(), field.clone()), ("w".to_owned(), field.clone()), ("h".to_owned(), field)]
+                ),
+                ("area".to_owned(), function.clone(), Vec::new()),
+                ("main".to_owned(), function, Vec::new()),
+            ]
+        );
+    }
+
     #[test]
     fn a_c_like_builtin_hovers_as_a_c_declaration() {
         let mut server = Server::new();

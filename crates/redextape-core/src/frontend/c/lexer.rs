@@ -20,12 +20,18 @@ pub(crate) enum Tok {
     Return,
     Break,
     Continue,
+    Switch,
+    Case,
+    Default,
     // The written types.
     NatTy,
     BoolTy,
     ListTy,
     Void,
-    /// A C keyword this front-end refuses wherever it stands: `struct`, `switch`, `int`, `sizeof`.
+    /// `struct` and `enum`, which declare a tag and name the type it stands for.
+    Struct,
+    Enum,
+    /// A C keyword this front-end refuses wherever it stands: `union`, `int`, `sizeof`.
     Reserved,
     // Operators.
     Plus,
@@ -55,10 +61,13 @@ pub(crate) enum Tok {
     /// `| ^ ~ <<` and every compound assignment that stores one of them, or `>>`'s.
     Bitwise,
     Question,
-    Colon,
-    /// `.` and `->`.
-    Member,
+    /// `->`, a member reached through a pointer.
+    Arrow,
     // Delimiters.
+    /// `.`, a member of a struct, or a designator in an initializer.
+    Dot,
+    /// After a `case` or `default` label, and in the refused `?:`.
+    Colon,
     LParen,
     RParen,
     LBrace,
@@ -91,6 +100,11 @@ fn word(text: &str) -> Tok {
         "return" => Tok::Return,
         "break" => Tok::Break,
         "continue" => Tok::Continue,
+        "switch" => Tok::Switch,
+        "case" => Tok::Case,
+        "default" => Tok::Default,
+        "struct" => Tok::Struct,
+        "enum" => Tok::Enum,
         "true" => Tok::True,
         "false" => Tok::False,
         "nat" => Tok::NatTy,
@@ -105,9 +119,8 @@ fn word(text: &str) -> Tok {
 /// C's keywords that this front-end has no construct for. Reserved, so none of them can name a variable
 /// and each refusal can name it.
 pub(crate) const RESERVED: &[&str] = &[
-    "auto", "case", "char", "const", "default", "do", "double", "enum", "extern", "float", "goto", "inline", "int",
-    "long", "register", "restrict", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
-    "unsigned", "volatile",
+    "auto", "char", "const", "do", "double", "extern", "float", "goto", "inline", "int", "long", "register",
+    "restrict", "short", "signed", "sizeof", "static", "typedef", "union", "unsigned", "volatile",
 ];
 
 /// `src` as tokens ending in `Eof`, the comment spans in source order, and what could not be lexed.
@@ -226,7 +239,7 @@ fn operator(rest: &[u8]) -> Option<(Tok, usize)> {
         (b"&&", Tok::AndAnd),
         (b"||", Tok::OrOr),
         (b"<<", Tok::Bitwise),
-        (b"->", Tok::Member),
+        (b"->", Tok::Arrow),
         (b"+", Tok::Plus),
         (b"-", Tok::Minus),
         (b"*", Tok::Star),
@@ -242,7 +255,7 @@ fn operator(rest: &[u8]) -> Option<(Tok, usize)> {
         (b"~", Tok::Bitwise),
         (b"?", Tok::Question),
         (b":", Tok::Colon),
-        (b".", Tok::Member),
+        (b".", Tok::Dot),
         (b"(", Tok::LParen),
         (b")", Tok::RParen),
         (b"{", Tok::LBrace),
@@ -301,6 +314,15 @@ mod tests {
         assert_eq!(toks[0].kind, Tok::Ident);
         assert_eq!(kinds("\"s\" 'c' int"), [Tok::Str, Tok::Char, Tok::Reserved, Tok::Eof]);
         assert_eq!(kinds("#include <x>\n1"), [Tok::Directive, Tok::Nat(1), Tok::Eof]);
+    }
+
+    #[test]
+    fn struct_enum_and_switch_words_lex_as_their_own_and_a_dot_is_not_an_arrow() {
+        assert_eq!(
+            kinds("struct enum switch case default union"),
+            [Tok::Struct, Tok::Enum, Tok::Switch, Tok::Case, Tok::Default, Tok::Reserved, Tok::Eof]
+        );
+        assert_eq!(kinds("p.x->y"), [Tok::Ident, Tok::Dot, Tok::Ident, Tok::Arrow, Tok::Ident, Tok::Eof]);
     }
 
     #[test]

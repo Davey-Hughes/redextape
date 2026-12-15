@@ -9,7 +9,8 @@ use crate::ty::Ty;
 use crate::value::Spelling;
 
 /// Values as OCaml's toplevel prints them: `[1; 2]` and an opaque `<fun>`.
-pub(crate) const VALUES: Spelling = Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>" };
+pub(crate) const VALUES: Spelling =
+    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false };
 
 /// Each of `tys`, with one naming of variables across all of them. A variable in `rigid` keeps its
 /// name; the others take `'a`, `'b`, … as they first appear.

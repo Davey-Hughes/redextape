@@ -10,7 +10,7 @@
 //! code after an item that always exits never runs, so a tail-less block ending in one
 //! has whatever type its context asks for.
 
-use crate::ast::{Block, Expr, Stmt};
+use crate::ast::{Block, Expr, MatchForm, PatternKind, Stmt};
 use crate::diagnostic::Diagnostic;
 use crate::pattern::Sums;
 
@@ -27,6 +27,7 @@ pub fn always_exits(e: &Expr, sums: &Sums) -> bool {
         Expr::If { then_blk, else_blk: Some(else_blk), .. } => {
             block_always_exits(then_blk, sums) && block_always_exits(else_blk, sums)
         }
+        Expr::Match { form: MatchForm::Switch, .. } => !Turn::expr(e).falls_through,
         Expr::Match { arms, .. } => {
             // No earlier pattern can hide the first arm. Check its body before running coverage
             // analysis so a match that plainly falls through doesn't need the extra check.
@@ -72,8 +73,14 @@ pub(crate) fn step_loop_skips_step(cond: Option<&Expr>, body: &Block) -> bool {
     !turn.falls_through && !turn.continues
 }
 
+/// Whether some path through `stmts` reaches their end: a C `switch` section that does may not fall
+/// through to the next. A `break`, which the section's own rules handle, leaves it.
+pub(crate) fn falls_through(stmts: &[Stmt]) -> bool {
+    Turn::stmts(stmts).falls_through
+}
+
 /// The cut used when lowering the body with the same literal-branch rules as the loop proof.
-pub(crate) fn first_always_exiting_step_body(stmts: &[Stmt]) -> Option<usize> {
+pub(crate) fn first_always_exiting_literal_branches(stmts: &[Stmt]) -> Option<usize> {
     stmts.iter().position(|stmt| !Turn::stmt(stmt).falls_through)
 }
 
@@ -98,13 +105,21 @@ impl Turn {
         }
     }
 
-    fn block(block: &Block) -> Self {
+    fn stmts(stmts: &[Stmt]) -> Self {
         let mut turn = Self::FALLS_THROUGH;
-        for stmt in &block.stmts {
+        for stmt in stmts {
             turn = Self { falls_through: false, ..turn }.either(Self::stmt(stmt));
             if !turn.falls_through {
                 return turn;
             }
+        }
+        turn
+    }
+
+    fn block(block: &Block) -> Self {
+        let turn = Self::stmts(&block.stmts);
+        if !turn.falls_through {
+            return turn;
         }
         match block.tail.as_deref() {
             Some(tail) => Self { falls_through: false, ..turn }.either(Self::expr(tail)),
@@ -131,6 +146,14 @@ impl Turn {
                 Expr::Bool { value: false, .. } => else_blk.as_ref().map_or(Self::FALLS_THROUGH, Self::block),
                 _ => Self::block(then_blk).either(else_blk.as_ref().map_or(Self::FALLS_THROUGH, Self::block)),
             },
+            // A C `switch`: any arm may run, and with no catch-all last arm, none may.
+            Expr::Match { arms, .. } => {
+                let caught = arms.last().is_some_and(|arm| {
+                    arm.guard.is_none() && matches!(arm.pattern.kind, PatternKind::Wildcard | PatternKind::Binding(_))
+                });
+                let start = if caught { Self::LEAVES_FN } else { Self::FALLS_THROUGH };
+                arms.iter().fold(start, |turn, arm| turn.either(Self::expr(&arm.body)))
+            }
             _ => Self::FALLS_THROUGH,
         }
     }
@@ -169,7 +192,11 @@ pub fn has_exit(b: &Block) -> bool {
                         blocks.push((body, true));
                     }
                     Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
-                    Stmt::Fn { .. } | Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+                    Stmt::Fn { .. }
+                    | Stmt::Error { .. }
+                    | Stmt::SumType { .. }
+                    | Stmt::RecordType { .. }
+                    | Stmt::NatConsts { .. } => {}
                 }
             }
             work.extend(b.tail.as_deref().map(|t| (t, looped)));
@@ -323,7 +350,7 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
         Stmt::Assert { cond, .. } => work.push(Work::E(cond, cx.value())),
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
     }
 }
 
@@ -390,6 +417,7 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         | Expr::Bool { .. }
         | Expr::Var { .. }
         | Expr::Qualified { .. }
+        | Expr::NatConst { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }

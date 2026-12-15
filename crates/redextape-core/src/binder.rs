@@ -89,6 +89,8 @@ struct Binder<'a> {
     types: NodeTypes,
     /// The event of each assignment's target, in walk order.
     assigned: Vec<usize>,
+    /// Each C-like enumerator's definition event, by name: a use names its value, through no scope.
+    nat_consts: HashMap<&'a str, usize>,
 }
 
 struct EnumNames<'a> {
@@ -142,7 +144,7 @@ impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
-        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType | DefKind::RecordType) {
+        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType | DefKind::RecordType | DefKind::NatConsts) {
             Ns::Type
         } else {
             Ns::Value
@@ -218,6 +220,10 @@ impl<'a> Binder<'a> {
     fn declare_types(&mut self, stmts: &'a [Stmt]) -> usize {
         let mut cur = ROOT;
         for stmt in stmts {
+            if let Stmt::NatConsts { name, items, span } = stmt {
+                cur = self.declare_nat_consts(cur, name.as_ref(), items, *span);
+                continue;
+            }
             let (name, name_span, span, kind) = match stmt {
                 Stmt::SumType { name, name_span, variants, span, .. } if !variants.is_empty() => {
                     (name, name_span, span, DefKind::SumType)
@@ -263,6 +269,40 @@ impl<'a> Binder<'a> {
         cur
     }
 
+    /// A C-like `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
+    /// enumerator, the first declaration of a name keeping it, as the parser keeps it.
+    fn declare_nat_consts(
+        &mut self,
+        mut cur: usize,
+        name: Option<&'a (String, Span)>,
+        items: &'a [crate::ast::NatConstItem],
+        span: Span,
+    ) -> usize {
+        if let Some((name, name_span)) = name
+            && self.resolve(cur, name, Ns::Type).is_none()
+        {
+            cur = self.bind(cur, name.as_str(), *name_span, DefKind::NatConsts, Some(span));
+        }
+        for item in items {
+            if let std::collections::hash_map::Entry::Vacant(entry) = self.nat_consts.entry(item.name.as_str()) {
+                entry.insert(self.events.len());
+                self.events.push(Ev::Def {
+                    name: &item.name,
+                    span: item.name_span,
+                    kind: DefKind::NatConst,
+                    extent: None,
+                });
+            }
+        }
+        cur
+    }
+
+    /// A use of a C-like enumerator, at its name.
+    fn note_nat_const(&mut self, name: &'a str, span: Span) {
+        let def = self.nat_consts.get(name).copied();
+        self.events.push(Ev::Ref { name, span, def });
+    }
+
     /// Constructors name a declared enum even where a type parameter shadows it in annotations.
     fn path(&mut self, ty: &'a str, ty_span: Span, variant: &'a str, variant_span: Span) {
         let declared = self.enums.get(ty);
@@ -287,6 +327,7 @@ impl<'a> Binder<'a> {
                 PatternKind::Wildcard
                 | PatternKind::Binding(_)
                 | PatternKind::Nat(_)
+                | PatternKind::NatConst { .. }
                 | PatternKind::Bool(_)
                 | PatternKind::Char(_)
                 | PatternKind::Str(_) => {}
@@ -340,6 +381,26 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// Each enumerator a pattern names, as a use. A worklist over its alternatives and parts.
+    fn pattern_nat_consts(&mut self, pattern: &'a crate::ast::Pattern) {
+        use crate::ast::PatternKind;
+        let mut work = vec![pattern];
+        while let Some(p) = work.pop() {
+            match &p.kind {
+                PatternKind::NatConst { name, .. } => self.note_nat_const(name, p.span),
+                PatternKind::Variant { fields, .. } => work.extend(fields.iter().flatten()),
+                PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
+                PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::Wildcard
+                | PatternKind::Binding(_)
+                | PatternKind::Nat(_)
+                | PatternKind::Bool(_)
+                | PatternKind::Char(_)
+                | PatternKind::Str(_) => {}
+            }
+        }
+    }
+
     /// A mention of field `name` at `span`, of the record the checker found at `site`. Nothing when the
     /// record is unknown there: like an unknown type, such a field has no definition to point at.
     fn note_field(&mut self, site: Span, name: &'a str, span: Span) {
@@ -362,6 +423,7 @@ impl<'a> Binder<'a> {
             // A zero-width name is the call a front-end appends, `main()`, which no source spells.
             Expr::Var { span, .. } if span.start == span.end => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
+            Expr::NatConst { name, span, .. } => self.note_nat_const(name, *span),
             Expr::Qualified { ty, ty_span, variant, variant_span, .. } => {
                 self.path(ty, *ty_span, variant, *variant_span);
             }
@@ -381,7 +443,11 @@ impl<'a> Binder<'a> {
             // through it. A shorthand label is its own value, so it is the variable it names and nothing
             // else: one span holds one occurrence.
             Expr::RecordLit { name, name_span, fields, base, .. } => {
-                if let Some(&def) = self.records.get(name.as_str()) {
+                // A zero-width name is the type a C-like initializer takes from its declaration, which
+                // that declaration's own type already mentions.
+                if name_span.start < name_span.end
+                    && let Some(&def) = self.records.get(name.as_str())
+                {
                     self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
                 }
                 for f in fields {
@@ -434,6 +500,7 @@ impl<'a> Binder<'a> {
                 work.push(Work::E(scrutinee, scope));
                 for arm in arms {
                     self.pattern_paths(&arm.pattern);
+                    self.pattern_nat_consts(&arm.pattern);
                     let mut inner = scope;
                     let mut bound: Vec<&str> = Vec::new();
                     for (name, span) in arm.pattern.bindings() {
@@ -521,8 +588,8 @@ impl<'a> Binder<'a> {
                     i += 1;
                 }
                 // An error statement binds nothing and mentions nothing: the source it covers is
-                // the source the parser could not read.
-                Stmt::Error { .. } => {
+                // the source the parser could not read. An `enum`'s names were defined before the walk.
+                Stmt::Error { .. } | Stmt::NatConsts { .. } => {
                     i += 1;
                 }
                 // The name and fields were defined before the walk (`declare_types`); the field types

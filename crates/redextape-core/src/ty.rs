@@ -536,6 +536,10 @@ fn is_type_name(s: &str) -> bool {
     matches!(toks.next(), Tok::Name(0, len) if len == s.len())
 }
 
+fn is_header_member_name(s: &str) -> bool {
+    is_type_name(s) || HEADER_TYPE_NAMES.contains(&s)
+}
+
 /// The keyword a header line declaring `def` opens with: `enum` for a sum, `struct` for a record.
 #[must_use]
 pub fn def_keyword(def: &TyDef) -> &'static str {
@@ -672,7 +676,7 @@ pub(crate) fn parse_def(keyword: &str, rest: &str) -> Result<(String, TyDef), St
             let item = item.trim();
             let len = item.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
             let (variant, fields) = (&item[..len], item[len..].trim());
-            if !is_type_name(variant) && !HEADER_TYPE_NAMES.contains(&variant) {
+            if !is_header_member_name(variant) {
                 return Err(shape());
             }
             let fields = if fields.is_empty() {
@@ -696,7 +700,7 @@ pub(crate) fn parse_def(keyword: &str, rest: &str) -> Result<(String, TyDef), St
         for item in items {
             let (field, ty) = item.split_once(':').ok_or_else(shape)?;
             let field = field.trim();
-            if !is_type_name(field) && !HEADER_TYPE_NAMES.contains(&field) {
+            if !is_header_member_name(field) {
                 return Err(shape());
             }
             let ty = parse_ty_in(ty, &params).ok_or_else(shape)?;
@@ -902,28 +906,63 @@ pub(crate) fn arity_refusal(name: &str, want: usize, found: usize) -> String {
     format!("`{name}` takes {want} type argument{s}, found {found}")
 }
 
-/// Check the header round-trip for an already grounded type. `RxmHeader::for_type` and the CLI
-/// emitter already have the grounded value, so this avoids walking it again in `is_decodable`.
+/// Why a grounded result cannot round-trip through a compiled file's type header.
+#[derive(Debug)]
+pub enum HeaderTypeError<'a> {
+    /// The deepest root or field type exceeds the header limit.
+    TooDeep(usize),
+    /// The header syntax cannot represent this declaration, parameter, variant or field name.
+    IncompatibleName(&'a str),
+    /// The result or its declarations fail another part of header validation.
+    Invalid,
+}
+
 /// Check the root with `parse_ty`, each definition with `parse_def`, and their references with `check_defs`.
-#[must_use]
-pub fn is_decodable_ground(ty: &Ty) -> bool {
+///
+/// # Errors
+/// Returns the reason that the already grounded type cannot round-trip through a header.
+pub fn check_ground_header_type(ty: &Ty) -> Result<(), HeaderTypeError<'_>> {
     let (root, defs) = peel(ty);
     let empty = TyDefs::new();
-    let defs = defs.unwrap_or(&empty);
-    depth(root) <= MAX_TY_DEPTH
-        && defs.values().flat_map(TyDef::field_types).all(|t| depth(t) <= MAX_TY_DEPTH)
-        && parse_ty(&show(root)).is_some()
-        && check_defs(root, defs).is_ok()
-        && defs.iter().all(|(name, def)| {
+    let declarations = defs.unwrap_or(&empty);
+    let nesting = declarations.values().flat_map(TyDef::field_types).map(depth).fold(depth(root), usize::max);
+    if nesting > MAX_TY_DEPTH {
+        return Err(HeaderTypeError::TooDeep(nesting));
+    }
+    for (name, def) in defs.into_iter().flatten() {
+        for name in std::iter::once(name).chain(&def.params) {
+            if !is_type_name(name) {
+                return Err(HeaderTypeError::IncompatibleName(name));
+            }
+        }
+        if let Some(name) = match &def.kind {
+            TyDefKind::Record(fields) => fields.iter().map(|(name, _)| name).find(|n| !is_header_member_name(n)),
+            TyDefKind::Sum(variants) => variants.iter().map(|(name, _)| name).find(|n| !is_header_member_name(n)),
+        } {
+            return Err(HeaderTypeError::IncompatibleName(name));
+        }
+    }
+    if parse_ty(&show(root)).is_none()
+        || check_defs(root, declarations).is_err()
+        || declarations.iter().any(|(name, def)| {
             let line = show_def(name, def);
             let (keyword, rest) = line.split_once(' ').unwrap_or_default();
-            parse_def(keyword, rest).is_ok_and(|(n, d)| n == *name && d == *def)
+            !parse_def(keyword, rest).is_ok_and(|(n, d)| n == *name && d == *def)
         })
+    {
+        return Err(HeaderTypeError::Invalid);
+    }
+    Ok(())
+}
+
+/// Check the header round-trip without grounding a type that a caller has already grounded.
+#[must_use]
+pub fn is_decodable_ground(ty: &Ty) -> bool {
+    check_ground_header_type(ty).is_ok()
 }
 
 /// Whether `ty` names a type a header's `result` line can carry: grounded, shown, and read back
-/// through `parse_ty`. Once grounded every type round-trips but one nested past `MAX_TY_DEPTH`: a free
-/// variable does once `ground` writes it as `Nat`, and a function does as it is.
+/// through the same validation as `is_decodable_ground`.
 ///
 /// **THE ONE PREDICATE A HEADER WRITER ASKS BEFORE NAMING A `result` LINE — THROUGH `is_decodable_ground`
 /// ABOVE, NOT THIS FUNCTION, ONCE A CALLER HAS ALREADY GROUNDED ITS OWN TYPE.** `RxmHeader::for_type` and

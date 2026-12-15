@@ -1795,6 +1795,60 @@ fn a_c_fault_diverges_on_native() {
     }
 }
 
+/// C-like structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `C_STRUCT_DEMOS`, kept equal to it by that file's `c_struct_demos_stay_synced_with_every_copy`.
+const C_STRUCT_DEMOS: &[&str] = &[
+    "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
+     nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
+    "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
+     struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
+    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+     switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
+     return n; }",
+    "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
+];
+
+/// A copy of `three_way_oracle.rs`'s `C_STRUCT_FAULT_DEMOS`, kept equal to it the same way.
+const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
+     nat main() { struct bag b = {.xs = {}}; return head(b.xs); }"];
+
+#[test]
+fn four_way_oracle_on_the_c_struct_demos() {
+    for (_, kind) in encodings() {
+        for src in C_STRUCT_DEMOS {
+            assert_four_way_in(Language::C, src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_c_struct_demos() {
+    for src in C_STRUCT_DEMOS {
+        assert_native_matches_rxm_in(Language::C, src);
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_c_shapes_example() {
+    let src = include_str!("../../../web/src/examples/shapes.rxc");
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(19)));
+    assert_native_matches_rxm_in(Language::C, src);
+    for (_, kind) in encodings() {
+        assert_four_way_in(Language::C, src, kind);
+    }
+}
+
+/// A C-like struct fault is native's fault, worded as the reference words it.
+#[test]
+fn a_c_struct_fault_diverges_on_native() {
+    for src in C_STRUCT_FAULT_DEMOS {
+        match (run_in(Language::C, src), run_native(&core_of_in(Language::C, src), DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
+            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
+    }
+}
+
 #[test]
 fn native_matches_rxm_interp_on_the_ml_demos() {
     for src in ML_DEMOS {

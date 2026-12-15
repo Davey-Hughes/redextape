@@ -303,6 +303,57 @@ fn emit_then_run_rxm_of_a_c_like_program_reproduces_the_reference_answer() {
         .stdout("[4, 3, 2, 1]\n");
 }
 
+/// A C-like struct prints with C's designators from every source backend, and the `.rxm` file it emits
+/// prints it as the register machine's own listing language prints a record, `point { x: 3, y: 8 }`.
+#[test]
+fn a_c_like_struct_prints_with_designators_from_every_backend_and_in_rxm_spelling_from_its_file() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-c-struct").unwrap();
+    let src = dir.join("point.rxc");
+    let art = dir.join("point.rxm");
+    std::fs::write(
+        &src,
+        "struct point { nat x; nat y; };\n\
+         struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; }\n\
+         struct point main() { struct point p = mk(3); p.y *= 2; return p; }\n",
+    )
+    .unwrap();
+    let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    for backend in ["reference", "lambda", "tm"] {
+        let (code, out, err) = redextape(&["--no-config", "run", src.to_str().unwrap(), "--backend", backend]);
+        got.push((backend, code, out));
+        want.push((backend, Some(0), "{.x = 3, .y = 8}\n".to_owned()));
+        stderr += &err;
+    }
+    let emitted =
+        redextape(&["--no-config", "emit", src.to_str().unwrap(), "--lang", "rxm", "-o", art.to_str().unwrap()]);
+    let ran = redextape(&["--no-config", "run", art.to_str().unwrap()]);
+    got.push(("rxm", emitted.0.and(ran.0), ran.1));
+    want.push(("rxm", Some(0), "point { x: 3, y: 8 }\n".to_owned()));
+    stderr += &(emitted.2 + &ran.2);
+    assert_eq!(got, want, "stderr:\n{stderr}");
+}
+
+#[test]
+fn compiled_headers_report_incompatible_c_result_names() {
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-c-result-name").unwrap();
+    let src = dir.join("names.rxc");
+    for (tag, member) in [("_", "x"), ("point", "_")] {
+        std::fs::write(
+            &src,
+            format!(
+                "struct {tag} {{ nat {member}; }}; struct {tag} main() {{ return (struct {tag}){{.{member} = 3}}; }}"
+            ),
+        )
+        .unwrap();
+        for form in ["rxm", "tm"] {
+            let (code, out, err) = redextape(&["--no-config", "emit", src.to_str().unwrap(), "--lang", form]);
+            assert_eq!(code, Some(2), "{err}");
+            assert!(out.is_empty(), "{out}");
+            assert!(err.contains("name `_`") && !err.contains("nests"), "{form}: {err}");
+        }
+    }
+}
+
 /// The rxm oracle on a higher-order program: a closure over `n` passed to `map` as a value.
 /// `lower_rxm` alone refuses it, so it emits only because `emit --lang rxm` lowers through the
 /// defunctionalising fallback `emit --lang tm` and `run --backend tm` use, and the file it writes must

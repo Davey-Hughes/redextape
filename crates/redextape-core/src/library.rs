@@ -557,6 +557,7 @@ impl<'a> Body<'a> {
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
             Expr::Qualified { .. } => self.refuse("a path to an enum variant"),
+            Expr::NatConst { .. } => self.refuse("an enumerator"),
             Expr::Var { name, .. } => self.refer(scope, name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 work.extend(items.iter().map(|e| Work::E(e, scope)));
@@ -693,6 +694,7 @@ fn check_body<'a>(
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
+                        Stmt::NatConsts { .. } => b.refuse("a C-like `enum` declaration"),
                         // A library is redextape source, which never parses to one.
                         Stmt::StepLoop { .. } => b.refuse("a C-like `for` loop"),
                     }

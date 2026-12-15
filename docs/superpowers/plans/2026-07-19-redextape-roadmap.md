@@ -57280,3 +57280,42 @@ restored from a saved copy and compared with `cmp`.
 - **`llvm_oracle.rs`'s lifted-function tests were not compiled or run**: there is no LLVM 23 here.
 - **λ still refuses a nested function that reads or writes a mutable** (demos 14 to 18 and 25), and demo 19 still
   hits the λ and TM caps before its "head of empty list" fault.
+
+#### C-LIKE `struct`, `enum` CONSTANTS AND `switch`: TAGGED RECORDS, NAMED NATURALS AND A `match` WITH `break` RULES, ALL ON THE SHARED TREE (2026-12-15 UTC, lane `frontend-c-structs`, round 3, on `629ea10` (#296))
+
+A `.rxc` file may now declare `struct tag { T member; … };` and `enum tag { A, B = 5, C };` (the tag optional on an
+`enum`) at its top level, in any order around its functions. A struct is the shared record: `struct point p =
+{.x = 1, .y = 2}`, `(struct point){…}` anywhere an expression stands, `p.x` reads, and `=`, `op=`, `++` and `--`
+through a member path, a `for` step's included. An `enum` tag names `nat`, and each enumerator is its value where
+it is written, so the declaration lowers to nothing and no function closes over it. `switch` over a `nat` becomes a
+`match`: stacked labels one arm with `|`, `default` the last arm wherever it was written, and with no `default` an
+empty wildcard arm of no width just before the `}`.
+
+New tree nodes are `Stmt::NatConsts`, `Expr::NatConst` and `PatternKind::NatConst`; struct values, reads and stores
+reuse `RecordType`, `RecordLit`, `Field` and `Assign.path`. No Core node, backend, decoder or compiled-format change.
+
+##### WHAT A PERSON SEES
+
+- `web/src/examples/shapes.rxc` sums two shapes' areas through a tagged struct and a `switch` to `19` on every leg.
+  It has no `.rxt` twin yet: `every_task_gives_the_same_value_in_each_language` holds it in `TWIN_PENDING`, which
+  fails once `shapes.rxt` exists, so the exception goes with the twin.
+- A C program's struct prints as C initializes one, `{.x = 3, .y = 8}`, from the reference, λ, the Turing machines,
+  rxm and wasm, and its type as `struct point`; the `.rxm` file `emit` writes keeps redextape's `point { x: 3, y: 8 }`.
+- Each section of a `switch` but the last ends in `break;` or leaves on every path; one that runs on is refused at its
+  `case`, and a `break` anywhere else in a section is refused at the `break`. Duplicate values, a second `default`,
+  a non-constant label, a `switch` on a non-`nat`, a positional or untyped initializer, a name an enumerator already
+  holds and an enumerator past the largest `nat` are each refused at their own text.
+- Hover, references, definitions and the outline know tags, members and enumerators: `struct shape` over its
+  members, `SQUARE = 0` over "An enumerator of `enum kind`."
+- λ now lowers a `for` whose initializer reads an enumerator or a member: `expr_may_fault` counts both as total.
+
+Unions, `typedef`, pointers, arrays, bit-fields, casts, nested or positional designators, local type declarations,
+struct equality and fall-through stay refused. The C grammar's delta waits for the grammar lane; this lane changes
+no grammar, picker or browser example. The lane's return README has the mutation runs.
+
+Intake on `047edcfa` (#302) added the C grammar and kept reserved-word recovery. Review found two new recursive
+parse paths that exhausted the debug stack; switch and contextual initializer nesting now use a smaller shared
+depth budget, checked on a 1 MiB stack. Case labels share the enumerator's checked decimal conversion, so an
+out-of-range label cannot match `Nat`'s maximum. Switch exit checking and lowering agree on literal branches.
+A compiled header that cannot spell a tag or member named `_` identifies that name. The strict legs demand the
+scrutinee even for default-only and empty switches; λ may skip it, and caps when a case forces `head({})`.

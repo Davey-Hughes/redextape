@@ -1059,6 +1059,54 @@ fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
     }
 }
 
+/// C-like structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `C_STRUCT_DEMOS`, kept equal to it by that file's `c_struct_demos_stay_synced_with_every_copy`.
+const C_STRUCT_DEMOS: &[&str] = &[
+    "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
+     nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
+    "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
+     struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
+    "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+     switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
+     return n; }",
+    "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
+];
+
+/// A copy of `three_way_oracle.rs`'s `C_STRUCT_FAULT_DEMOS`, kept equal to it the same way.
+const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
+     nat main() { struct bag b = {.xs = {}}; return head(b.xs); }"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_c_struct_demos() {
+    for src in C_STRUCT_DEMOS {
+        assert_cross_backend_agree_in(Language::C, src);
+    }
+}
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_c_shapes_example() {
+    let src = include_str!("../../../web/src/examples/shapes.rxc");
+    assert_eq!(run_in(Language::C, src).ok(), Some(Value::Nat(19)));
+    assert_cross_backend_agree_in(Language::C, src);
+}
+
+/// A C-like struct fault: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_a_c_struct_fault_demo() {
+    for src in C_STRUCT_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
+            panic!("the reference must fault on `{src}`")
+        };
+        let core = core_of_in(Language::C, src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
 /// A copy of `three_way_oracle.rs`'s `ML_DEMOS`, kept equal by that file's
 /// `ml_demos_stay_synced_with_every_copy`.
 const ML_DEMOS: &[&str] = &[

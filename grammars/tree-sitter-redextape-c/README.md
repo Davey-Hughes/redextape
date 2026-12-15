@@ -44,8 +44,8 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **23** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, and where a comment ends |
-| `c::CORPUS` in `src/c.rs` | ten programs: the smallest, the five `C_DEMOS` of `three_way_oracle.rs`, the golden fixture and three more, compared span for span; every one must also parse under `Language::C.parse` |
+| `tree-sitter test` | `test/corpus/` holds **28** `tree-sitter test` cases, pinning tree shapes the differential cannot see: the dangling `else`, a block against a list, `a == b < c`, left-associative arithmetic, recursive `!`, where a comment ends, and the struct, enum and `switch` shapes |
+| `c::CORPUS` in `src/c.rs` | fourteen programs: the smallest, the five `C_DEMOS` of `three_way_oracle.rs`, the golden fixture, three more and the four `C_STRUCT_DEMOS`, compared span for span; every one must also parse under `Language::C.parse` |
 | `tests/c.rs` | every `.rxc` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds, each held to the front end's parser and to the classifier |
 | `tests/golden.rs` | the fixture *a commented function and its call*, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
 
@@ -312,19 +312,24 @@ copy adapted.
 
 ## What the grammar covers
 
-`grammar.js` is **213 lines**. `queries/highlights.scm` holds **12 patterns** over **12 capture
+`grammar.js` is **295 lines**. `queries/highlights.scm` holds **12 patterns** over **12 capture
 names**, and `CAPTURE_CLASSES` has **12 rows**, one per name, which project onto **7** distinct
 `TokenClass` values. Both directions are checked: every capture has a row, and every row is used.
 
-A program is typed top-level functions. Types are `nat`, `bool` and `list<T>`, recursively; a nested
+A program is typed top-level functions, `struct` declarations of typed members, and `enum`
+declarations whose enumerators may take a number. Types are `nat`, `bool`, `list<T>`, `struct s` and
+`enum e`, recursively; a nested
 `>>` is two `>` tokens, as the lexer reads it. Statements are blocks, the empty statement,
-declarations (always initialized), `=` and the five compound assignments to a name, prefix and
-postfix `++` and `--`, expression statements, `if` with an optional `else` that binds to the nearest
+declarations (always initialized), `=` and the five compound assignments to a name or a member path
+such as `p.a.x`, prefix and postfix `++` and `--` on either, `switch` with `case` labels (a number
+or a name), which may stack, and `default`, which can appear before or after `case` sections.
+There are also expression statements, `if` with an optional `else` that binds to the nearest
 `if`, `while`, `for` with every clause optional (only the first may declare, and a clause may start with a list, where a
 statement cannot),
 `return` with or without a value, `break` and `continue`. Expressions are, loosest first: `||`, `&&`,
-`== !=`, `< <= > >=`, `+ -`, `* / %`, all left-associative, then recursive prefix `!`, calls on a name,
-parentheses, names, naturals, booleans and `{…}` lists. `a == b < c` is `a == (b < c)`.
+`== !=`, `< <= > >=`, `+ -`, `* / %`, all left-associative, then recursive prefix `!`, member reads `e.x`, calls on a name,
+parentheses, names, naturals, booleans, `{…}` lists, `{.x = …}` initializer lists and
+`(struct s){…}` compound literals. `a == b < c` is `a == (b < c)`.
 
 **`{` means two things and the grammar keeps them apart where the parser does.** At the start of a
 statement it opens a block; inside an expression it opens a list. An expression statement cannot start
@@ -336,10 +341,15 @@ reads them, including NUL bytes inside a comment. Both are `extras`, so they may
 two tokens.
 
 **Top-level recovery.** Unsupported C keywords such as `void` and `int` are reserved everywhere.
-A stand-alone word between functions is an `unsupported_keyword` node highlighted as a keyword, so
-the editor can recover at the next function. The node does not stand for a declaration, expression
+A stand-alone word between top-level items is an `unsupported_keyword` node highlighted as a keyword,
+so the editor can recover at the next declaration or function. The node does not stand for a declaration, expression
 or name. The grammar also accepts a file with no `main`, or a `main` with parameters, so an
 unfinished file still highlights. The front end rejects these forms.
+
+**Initializer and label recovery.** The grammar accepts a designated initializer as any list item
+and a trailing comma in any list; the front end requires the appropriate initializer context.
+The grammar also accepts `default:` immediately followed by `case`; the front end requires a
+section of its own for `default`.
 
 `word` is the identifier, so a keyword-prefixed name such as `iffy` or `returned` is one name.
 

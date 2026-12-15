@@ -216,6 +216,7 @@ fn nodes(p: &Pattern) -> usize {
         PatternKind::Wildcard
         | PatternKind::Binding(_)
         | PatternKind::Nat(_)
+        | PatternKind::NatConst { .. }
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
         | PatternKind::Str(_)
@@ -235,7 +236,7 @@ pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
     let all = |ps: &[Pattern]| ps.iter().map(|q| lower(q, sums)).collect::<Option<Vec<_>>>();
     Some(match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => Pat::Wild,
-        PatternKind::Nat(n) => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
+        PatternKind::Nat(n) | PatternKind::NatConst { value: n, .. } => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
         PatternKind::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         PatternKind::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
         PatternKind::Str(chars) => Pat::Ctor(Ctor::Str(chars.iter().map(|(c, _)| *c).collect()), Vec::new()),

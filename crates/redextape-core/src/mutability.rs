@@ -69,7 +69,7 @@ fn stmt<'a>(
             stmts.extend(step.as_deref_mut());
             blocks.push(body);
         }
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
     }
 }
 
@@ -115,6 +115,7 @@ fn expr<'a>(e: &'a mut Expr, blocks: &mut Vec<&'a mut Block>, exprs: &mut Vec<&'
         | Expr::Bool { .. }
         | Expr::Var { .. }
         | Expr::Qualified { .. }
+        | Expr::NatConst { .. }
         | Expr::Char { .. }
         | Expr::Str { .. }
         | Expr::Error { .. }

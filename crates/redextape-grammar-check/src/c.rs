@@ -15,8 +15,8 @@ unsafe extern "C" {
 /// It opens with the smallest program, then the five `C_DEMOS` of
 /// `crates/redextape-core/tests/three_way_oracle.rs` as written there, the golden fixture, and the cases
 /// that reach what those leave out: both comment forms, a nested list type and list, an empty `for`,
-/// every assignment operator, `else if`, a bare `return` and the empty statement. Between them they
-/// fire every pattern in `queries/highlights.scm`.
+/// every assignment operator, `else if`, a bare `return`, the empty statement and the four
+/// `C_STRUCT_DEMOS`. Between them they fire every pattern in `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "nat main() { return 1; }"),
     (
@@ -54,6 +54,23 @@ pub const CORPUS: &[(&str, &str)] = &[
         "nat g(list<nat> xs) { return 0; }\n\
          nat main() { nat t = 0; for (t = 1; !(t == 4); t += 1) { g({t, t * 2}); } return t; }",
     ),
+    (
+        "a struct copied on assignment and passed by value",
+        "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
+         nat main() { struct point a = {.x = 1, .y = 2}; struct point b = a; b.x = 7; return a.x * 10 + b.x + bump(a); }",
+    ),
+    (
+        "a compound literal returned",
+        "struct point { nat x; nat y; }; struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
+         struct point main() { struct point p = mk(3); p.y *= 2; return p; }",
+    ),
+    (
+        "a switch over enumerators with default first and stacked labels",
+        "enum light { RED, AMBER, GREEN, OFF }; nat main() { nat n = 0; for (nat c = RED; c <= OFF; c++) { \
+         switch (c) { case OFF: continue; default: n += 1; break; case AMBER: case GREEN: n += 4; break; } n += 10; } \
+         return n; }",
+    ),
+    ("stacked numeric labels", "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }"),
 ];
 
 /// The C-like language's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -68,6 +85,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/programs.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/statements.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/expressions.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/structs.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

@@ -6,7 +6,7 @@
 ; role is `Ident`.
 
 ; Keywords. `true`/`false` are NOT here: the C classifier makes them `Bool`.
-["if" "else" "while" "for" "return" "break" "continue" (unsupported_keyword)] @keyword
+["if" "else" "while" "for" "return" "break" "continue" "switch" "case" "default" "struct" "enum" (unsupported_keyword)] @keyword
 
 ; The written types. The C lexer reads each as a keyword wherever it stands, so all three are
 ; `Keyword` to the classifier; the capture lets an editor colour them as types.
@@ -23,7 +23,8 @@
 
 ["(" ")" "{" "}"] @punctuation.bracket
 
-["," ";"] @punctuation.delimiter
+; `.` reads a member or names one in a designator; `:` ends a `switch` label.
+["," ";" "." ":"] @punctuation.delimiter
 
 ; Every identifier, whatever its role. Without it, an identifier in a position no narrow pattern below
 ; names would go uncaptured and the differential would fail on a length mismatch.

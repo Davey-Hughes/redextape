@@ -198,7 +198,7 @@ impl Lints {
             Stmt::Expr(e) => self.expr(e),
             // No binding to push and no children to walk. A declaration's variants are reached by path,
             // never by name, so they are no locals to report.
-            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
             Stmt::For { var, start, end, body, .. } => {
@@ -282,6 +282,7 @@ impl Lints {
             | Expr::Char { .. }
             | Expr::Str { .. }
             | Expr::Qualified { .. }
+            | Expr::NatConst { .. }
             | Expr::Fail { .. } => {}
             Expr::Var { name, .. } => self.mark_use(name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -367,7 +368,7 @@ impl Lints {
                 if let Ok(report) = crate::pattern::check_arms(arms, &self.sums) {
                     for i in report.unreachable {
                         let message = match form {
-                            MatchForm::Match => "unreachable pattern",
+                            MatchForm::Match | MatchForm::Switch => "unreachable pattern",
                             MatchForm::IfLet(IfLetElse::None) => "this pattern always matches",
                             MatchForm::IfLet(IfLetElse::Block | IfLetElse::If) => {
                                 "this pattern always matches, so the `else` branch never runs"
@@ -375,7 +376,7 @@ impl Lints {
                             MatchForm::WhileLet => "this pattern always matches; the loop has no pattern-based exit",
                         };
                         // A conditional form has one written pattern, and only its fallback can be unreachable.
-                        let at = if *form == MatchForm::Match { i } else { 0 };
+                        let at = if matches!(form, MatchForm::Match | MatchForm::Switch) { i } else { 0 };
                         self.out.push(Diagnostic::warning(arms[at].pattern.span, message));
                     }
                 }

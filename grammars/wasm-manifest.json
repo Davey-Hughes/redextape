@@ -5,8 +5,8 @@
       "wasm_sha256": "9e7841b7a494c1fc1495bd671b97128c16dce37e7719085414b323a939e342c6"
     },
     "tree-sitter-redextape-c": {
-      "parser_c_sha256": "3a7b241b30dd34bb9957789095815c2ef4f4c0925399dc709498ef13f699d375",
-      "wasm_sha256": "e6bd3bb3a59ec7889c558a8997745e4f190242f7ae657b95416ec8ce65ba239c"
+      "parser_c_sha256": "a65c86650e4024f43ced28cb7c6035f1fc22973a9c75922239d737a69994202c",
+      "wasm_sha256": "946ae8662c84e358c7abe3d83ca97009720390b89fb1d34f6255e7692468ac58"
     },
     "tree-sitter-redextape-lambda": {
       "parser_c_sha256": "a216f9f875f93b0594621cf8d7ab98cfeb86874723158f13b8a898f50b5aabcb",

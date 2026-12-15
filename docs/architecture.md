@@ -240,6 +240,25 @@ loop rules out the shortcut. A `for` initializer or potentially reached step tha
 diverge carries a marker for λ lowering. The strict backends evaluate the clause normally; λ
 declines it because normal-order reduction could discard its result or store update.
 
+In C-like source, `struct` uses the shared record representation, with copies and arguments passed
+by value. Initializers evaluate in written order and results print in member declaration order.
+An `enum` tag names `nat`; its enumerators are compile-time constants. A `switch` on a `nat` lowers
+to a match with stacked `case` labels sharing an arm and `default` tried last. A section that is
+followed by another must leave on all paths or end in a direct `break;`. A `continue` inside a
+switch targets the enclosing loop, including its `for` step. Exit checking and lowering follow
+the taken branch of a literal `if` in a switch section. Numeric `case` labels and explicit
+enumerator values must fit in a `nat`. Switches and contextual struct initializers use a lower
+parser depth limit because they add parser frames and AST levels. Member reads and assignment
+targets count each member against the enclosing depth limit, including targets in `for` clauses.
+
+The strict legs evaluate a `switch` scrutinee once, including for empty and default-only switches.
+Normal-order λ can discard the scrutinee in those two forms: `switch (head({})) { default: return 19; }`
+returns `19` on λ and faults on the strict evaluators (the Turing machines loop to their cap).
+A numeric or enumerator case that tests `head({})` makes λ hit its cap too.
+
+C allows `_` as a struct tag or member name. A result that needs such a declaration cannot be
+emitted to `.tm` or `.rxm`, whose type headers reserve `_`.
+
 By default, ML-like functions take one argument at a time. `let rec` starts a recursive group and
 `and` adds to it. `::` lowers to the shared list constructor. Under that default the ML-like map-fold
 example uses partial application and hits the fitted Turing machines' default step caps; the other

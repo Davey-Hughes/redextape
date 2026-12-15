@@ -332,6 +332,40 @@ mod tests {
         );
     }
 
+    /// The C-like front-end's struct, enum and `switch` words are keywords, `.` and `:` are punctuation and a
+    /// label's number is a number.
+    #[test]
+    fn classify_reads_c_struct_enum_and_switch_words_as_keywords() {
+        let src = "enum e { A = 3 }; struct s { nat x; }; nat f(struct s p) { switch (p.x) { case 1: default: } }";
+        let got: Vec<_> = classify(Language::C, src)
+            .into_iter()
+            .filter(|(s, _)| {
+                ["enum", "struct", "switch", "case", "default", ".", ":", "3", "1", "x", "A"]
+                    .contains(&&src[s.start..s.end])
+            })
+            .map(|(s, c)| (&src[s.start..s.end], c))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("enum", TokenClass::Keyword),
+                ("A", TokenClass::Ident),
+                ("3", TokenClass::Nat),
+                ("struct", TokenClass::Keyword),
+                ("x", TokenClass::Ident),
+                ("struct", TokenClass::Keyword),
+                ("switch", TokenClass::Keyword),
+                (".", TokenClass::Punct),
+                ("x", TokenClass::Ident),
+                ("case", TokenClass::Keyword),
+                ("1", TokenClass::Nat),
+                (":", TokenClass::Punct),
+                ("default", TokenClass::Keyword),
+                (":", TokenClass::Punct),
+            ]
+        );
+    }
+
     #[test]
     fn classify_source_labels_keywords_names_and_literals() {
         let src = "let mut x = 1 + y;";

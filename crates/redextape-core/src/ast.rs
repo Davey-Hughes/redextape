@@ -224,6 +224,26 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    /// A C-like `enum tag { A, B = 5, C };`: named natural constants, and with a tag, a type name that
+    /// stands for `Nat`. A compile-time declaration of the top level: each use is its value, so the
+    /// declaration itself lowers to nothing.
+    NatConsts {
+        /// The tag and its span, or `None` for an anonymous group.
+        name: Option<(String, Span)>,
+        items: Vec<NatConstItem>,
+        span: Span,
+    },
+}
+
+/// One enumerator of a `Stmt::NatConsts`: its name and the value the declaration gives it, written or
+/// counted on from the one before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NatConstItem {
+    pub name: String,
+    pub name_span: Span,
+    pub value: u64,
+    /// The name through its written `= n`, if any.
+    pub span: Span,
 }
 
 /// One field of a record literal, `x: e`, or the shorthand `x`, which reads the variable `x`: `value`
@@ -396,6 +416,12 @@ pub enum Expr {
         name_span: Span,
         span: Span,
     },
+    /// A use of a declared natural constant, a C-like enumerator: its name as written and its value.
+    NatConst {
+        name: String,
+        value: u64,
+        span: Span,
+    },
 }
 
 /// How a `Match` was written. An `if let` or `while let` has exactly two arms: the written pattern with
@@ -404,6 +430,8 @@ pub enum Expr {
 pub enum MatchForm {
     /// `match e { … }`.
     Match,
+    /// C's `switch`, whose section exit proof follows literal conditions.
+    Switch,
     /// `if let p = e { A }` and what follows it. The second arm's body is the `else` block, the next
     /// `if` or `if let` of an `else if` chain, or, when the chain ends here, an empty block at `if`.
     IfLet(IfLetElse),
@@ -475,6 +503,11 @@ pub enum PatternKind {
         variant_span: Span,
         fields: Option<Vec<Pattern>>,
     },
+    /// A declared natural constant, a C-like `case` label naming an enumerator: matches its value.
+    NatConst {
+        name: String,
+        value: u64,
+    },
 }
 
 /// What follows the items of a list pattern that does not stop at them: `..`, or `name @ ..`, which
@@ -523,6 +556,7 @@ impl Pattern {
             }
             PatternKind::Wildcard
             | PatternKind::Nat(_)
+            | PatternKind::NatConst { .. }
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
             | PatternKind::Str(_)
@@ -669,7 +703,8 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         | Expr::Break { .. }
         | Expr::Continue { .. }
         | Expr::Fail { .. }
-        | Expr::Qualified { .. } => {}
+        | Expr::Qualified { .. }
+        | Expr::NatConst { .. } => {}
     }
 }
 
@@ -699,7 +734,7 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         }
         // Childless: an error statement holds a span and nothing to unlink, and a declaration's fields are
         // types, which hold no expression.
-        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
         Stmt::For { start, end, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
             work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
@@ -776,7 +811,8 @@ impl Expr {
             | Expr::Fail { span, .. }
             | Expr::Qualified { span, .. }
             | Expr::RecordLit { span, .. }
-            | Expr::Field { span, .. } => *span,
+            | Expr::Field { span, .. }
+            | Expr::NatConst { span, .. } => *span,
         }
     }
 }
@@ -799,6 +835,7 @@ impl Stmt {
             | Stmt::Assert { span, .. }
             | Stmt::SumType { span, .. }
             | Stmt::RecordType { span, .. }
+            | Stmt::NatConsts { span, .. }
             | Stmt::StepLoop { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }

@@ -306,11 +306,15 @@ pub(crate) struct Spelling {
     pub list: [char; 2],
     pub list_separator: &'static str,
     pub function: &'static str,
+    /// A record of a type without parameters as C initializes one, `{.x = 3, .y = 8}`, its fields in
+    /// this spelling; otherwise `P { x: 3, y: 8 }`, its fields in redextape's.
+    pub designated: bool,
 }
 
 impl Spelling {
-    pub const REDEXTAPE: Spelling = Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>" };
-    pub const C: Spelling = Spelling { list: ['{', '}'], ..Self::REDEXTAPE };
+    pub const REDEXTAPE: Spelling =
+        Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>", designated: false };
+    pub const C: Spelling = Spelling { list: ['{', '}'], designated: true, ..Self::REDEXTAPE };
 }
 
 /// `format_value_capped` with the source language's spelling.
@@ -343,7 +347,7 @@ fn fmt_into(
     let Some(next) = budget.checked_sub(1) else { return false };
     *budget = next;
     if let Some(named @ Ty::Named(name, _)) = ty
-        && let Some(fits) = fmt_named(v, named, name, out, budget, unfold, depth)
+        && let Some(fits) = fmt_named(v, named, name, out, budget, unfold, depth, spelling)
     {
         return fits;
     }
@@ -415,6 +419,7 @@ fn fmt_into(
 /// A value of the named type `ty` as its variant or record, `Some(false)` when `budget` runs out or a field nests too
 /// deep. `None` when the value does not fit the definition (no definition, a tag with no variant, a field count
 /// other than the variant's), so the caller prints it untyped, nothing written and nothing more charged.
+#[expect(clippy::too_many_arguments, reason = "the walk's state, as `fmt_into` takes it")]
 fn fmt_named(
     v: &Value,
     ty: &Ty,
@@ -423,6 +428,7 @@ fn fmt_named(
     budget: &mut usize,
     unfold: &mut Unfolder<'_>,
     depth: usize,
+    spelling: &Spelling,
 ) -> Option<bool> {
     let unfolded = match unfold.unfold(ty, || {
         let Value::Cons(tag, _) = v else { return None };
@@ -442,7 +448,12 @@ fn fmt_named(
         return None;
     }
     let skip = usize::from(record.is_none()); // a sum's tag cell, charged and not printed
-    out.push_str(label);
+    // C declares records without parameters; one with them came from another language and keeps its form.
+    let designated = spelling.designated && record.is_some() && matches!(ty, Ty::Named(_, args) if args.is_empty());
+    let fields_spelling = if designated { spelling } else { &Spelling::REDEXTAPE };
+    if !designated {
+        out.push_str(label);
+    }
     let mut cur = v;
     let mut i = 0;
     while let Value::Cons(h, t) = cur {
@@ -455,15 +466,17 @@ fn fmt_named(
         } else {
             let field = i - skip;
             match (record, field) {
+                (Some(_), 0) if designated => out.push_str("{."),
+                (Some(_), _) if designated => out.push_str(", ."),
                 (Some(_), 0) => out.push_str(" { "),
                 (None, 0) => out.push('('),
                 _ => out.push_str(", "),
             }
             if let Some(names) = record {
                 out.push_str(&names[field].0);
-                out.push_str(": ");
+                out.push_str(if designated { " = " } else { ": " });
             }
-            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, &Spelling::REDEXTAPE) {
+            if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, fields_spelling) {
                 return Some(false);
             }
         }
@@ -471,6 +484,8 @@ fn fmt_named(
         cur = t.as_ref();
     }
     match record {
+        Some(_) if designated && !parts.is_empty() => out.push('}'),
+        Some(_) if designated => out.push_str("{}"),
         Some(_) if !parts.is_empty() => out.push_str(" }"),
         Some(_) => out.push_str(" {}"),
         None if parts.len() > skip => out.push(')'),
