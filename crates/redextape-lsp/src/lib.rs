@@ -2412,6 +2412,128 @@ state q1: accept
         assert!(text.contains("A variant of `Tree`."), "{hover}");
     }
 
+    /// `method` at byte `character` of the one-line `src` open as `file:///m.rxt`.
+    fn ask_line(src: &str, method: &str, character: usize, extra: &serde_json::Value) -> serde_json::Value {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///m.rxt", "redextape", src);
+        let mut params =
+            json!({"textDocument": {"uri": "file:///m.rxt"}, "position": {"line": 0, "character": character}});
+        if let (Some(p), Some(e)) = (params.as_object_mut(), extra.as_object()) {
+            p.extend(e.clone());
+        }
+        success_value(&server.handle(request(4, method, &params)))
+    }
+
+    /// A variant pattern, in a `match` and in a tuple `let`, on one line: its type component jumps to the
+    /// type and its variant component to the variant, the variant's references include both patterns'
+    /// spellings of it, and each component hovers as the path in an expression does.
+    const VARIANT_PATTERNS: &str = "enum Option<T> { None, Some(T) } enum W { Wrap(Nat) } \
+        fn f(o) { match o { Option::Some(x) => x, Option::None => 0 } } \
+        let (W::Wrap(y), z) = (W::Wrap(1), 2); f(Option::Some(y)) + z";
+
+    #[test]
+    fn a_variant_pattern_jumps_to_its_type_and_its_variant() {
+        let src = VARIANT_PATTERNS;
+        let col = |needle: &str, nth: usize| src.match_indices(needle).nth(nth).expect("present").0;
+        for (from, to) in [
+            (col("Option::Some(x)", 0), col("Option", 0)),
+            (col("Some(x)", 0), col("Some(T)", 0)),
+            (col("None => 0", 0), col("None,", 0)),
+            (col("W::Wrap(y)", 0), col("W {", 0)),
+            (col("Wrap(y)", 0), col("Wrap(Nat)", 0)),
+        ] {
+            let def = ask_line(src, "textDocument/definition", from + 1, &json!({}));
+            assert_eq!(def["range"]["start"], json!({"line": 0, "character": to}), "from {from}: {def}");
+        }
+    }
+
+    #[test]
+    fn a_variants_references_include_its_patterns() {
+        let src = VARIANT_PATTERNS;
+        let refs = ask_line(
+            src,
+            "textDocument/references",
+            src.find("Some(T)").expect("declared") + 1,
+            &json!({"context": {"includeDeclaration": false}}),
+        );
+        let mut starts: Vec<u64> = refs
+            .as_array()
+            .expect("an array")
+            .iter()
+            .filter_map(|l| l["range"]["start"]["character"].as_u64())
+            .collect();
+        starts.sort_unstable();
+        let want: Vec<u64> = src
+            .match_indices("Option::Some")
+            .map(|(i, _)| u64::try_from(i + "Option::".len()).expect("small"))
+            .collect();
+        assert_eq!(starts, want, "the pattern and the call: {refs}");
+        let refs = ask_line(
+            src,
+            "textDocument/references",
+            src.find("Wrap(Nat)").expect("declared") + 1,
+            &json!({"context": {"includeDeclaration": false}}),
+        );
+        assert_eq!(refs.as_array().expect("an array").len(), 2, "the tuple let's pattern and the call: {refs}");
+    }
+
+    #[test]
+    fn a_variant_pattern_hovers_as_its_path_does() {
+        let src = VARIANT_PATTERNS;
+        let hover_at =
+            |character: usize| ask_line(src, "textDocument/hover", character, &json!({}))["contents"].clone();
+        for (pattern, call) in [("Some(x)", "Some(y)"), ("Wrap(y)", "Wrap(1)")] {
+            let got = hover_at(src.find(pattern).expect("pattern") + 1);
+            assert_eq!(got, hover_at(src.find(call).expect("call") + 1), "{pattern}");
+            assert!(got["value"].as_str().unwrap_or_default().contains("A variant of"), "{got}");
+        }
+    }
+
+    /// Patterns bind no name the outline lists, so it is the declarations, the `fn` and the tuple
+    /// `let`'s names; the outline nests a tuple `let`'s later names under its first, so `z` sits under `y`.
+    #[test]
+    fn variant_patterns_leave_the_outline_as_it_was() {
+        fn names(symbols: &serde_json::Value) -> String {
+            let parts: Vec<String> = symbols
+                .as_array()
+                .expect("an array")
+                .iter()
+                .map(|s| match s.get("children") {
+                    Some(c) if c.as_array().is_some_and(|c| !c.is_empty()) => {
+                        format!("{}[{}]", s["name"].as_str().unwrap_or("?"), names(c))
+                    }
+                    _ => s["name"].as_str().unwrap_or("?").to_string(),
+                })
+                .collect();
+            parts.join(" ")
+        }
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///m.rxt", "redextape", VARIANT_PATTERNS);
+        let out = server.handle(request(
+            5,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///m.rxt"}}),
+        ));
+        assert_eq!(names(&success_value(&out)), "Option[None Some] W[Wrap] f y[z]");
+    }
+
+    /// An `if let` binder shadows the outer `x` in its then-branch alone: the else-branch's `x` is still
+    /// the outer `let`'s.
+    #[test]
+    fn an_if_let_binder_shadows_only_its_then_branch() {
+        let src = "let x = 7; let o = [1]; if let [x] = o { x } else { x }";
+        let outer = src.find("x =").expect("outer");
+        let binder = src.find("[x]").expect("binder") + 1;
+        for (from, to) in
+            [(src.find("{ x }").expect("then") + 2, binder), (src.rfind("{ x }").expect("else") + 2, outer)]
+        {
+            let def = ask_line(src, "textDocument/definition", from, &json!({}));
+            assert_eq!(def["range"]["start"], json!({"line": 0, "character": to}), "from {from}: {def}");
+        }
+    }
+
     #[test]
     fn a_type_parameter_shadows_annotations_but_not_paths() {
         let src = "enum E { Z } fn f<E>(x: E) { E::Z } f(1)";

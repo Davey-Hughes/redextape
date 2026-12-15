@@ -85,6 +85,8 @@ struct Decls {
     /// The span of every declaration at the program's top level, the refused ones included; one
     /// anywhere else is reported where `infer_stmt` meets it.
     top: HashSet<Span>,
+    /// The accepted `enum`s as coverage reads them: the same table lints and desugar build.
+    sums: pattern::Sums,
 }
 
 /// One accepted declaration: its name, its definition and its constructors' schemes.
@@ -183,6 +185,10 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
         }
         decls.defs.insert(name, def);
     }
+    decls.sums = pattern::Sums::of(program);
+    debug_assert!(decls.ctors.iter().all(|(name, ctors)| {
+        decls.sums.get(name).is_some_and(|sum| sum.variants.iter().map(|(v, _)| v).eq(ctors.iter().map(|(v, _)| v)))
+    }));
     (decls, diags)
 }
 
@@ -455,6 +461,88 @@ struct Infer<'a> {
     /// The parameter types a closure argument is expected to take, set by `infer_args` just before it checks
     /// that argument and taken by the `Lambda` it is, so the body meets them already known.
     expected_params: Option<Vec<Ty>>,
+    /// Every name a pattern, `let` or closure parameter binds, checked once the run's types settle for
+    /// a name that spells a field-less variant of its own type.
+    spelling: Vec<SpellingSite>,
+}
+
+/// A bound name, its type and, from a later arm, the `enum` it sits where a variant of was written.
+struct SpellingSite {
+    name: String,
+    ty: Ty,
+    span: Span,
+    hint: Option<String>,
+}
+
+/// One step from a pattern to a part of it: which part of a tuple, a variant's fields or a list's
+/// items. Alternatives take no step: each is tried.
+#[derive(Clone, PartialEq, Eq)]
+enum PatternStep<'p> {
+    Part(usize, usize),
+    Field(&'p str, &'p str, usize),
+    Item(usize),
+}
+
+/// The steps from `p` to the binding written at `target`. Recursion is per nested pattern, which the
+/// parser bounds.
+fn steps_to<'p>(p: &'p Pattern, target: Span, out: &mut Vec<PatternStep<'p>>) -> bool {
+    let parts = |out: &mut Vec<PatternStep<'p>>, ps: &'p [Pattern], step: &dyn Fn(usize) -> PatternStep<'p>| {
+        for (i, q) in ps.iter().enumerate() {
+            out.push(step(i));
+            if steps_to(q, target, out) {
+                return true;
+            }
+            out.pop();
+        }
+        false
+    };
+    match &p.kind {
+        PatternKind::Binding(_) => p.span == target,
+        PatternKind::Tuple(ps) => parts(out, ps, &|i| PatternStep::Part(ps.len(), i)),
+        PatternKind::Variant { ty, variant, fields: Some(ps), .. } => {
+            parts(out, ps, &|i| PatternStep::Field(ty, variant, i))
+        }
+        PatternKind::List { items, .. } => parts(out, items, &PatternStep::Item),
+        PatternKind::Or(alternatives) => alternatives.iter().any(|q| steps_to(q, target, out)),
+        _ => false,
+    }
+}
+
+/// Follow the same tuple parts, variant fields and list items to a declared variant.
+fn variant_at<'p>(p: &'p Pattern, steps: &[PatternStep<'_>], sums: &pattern::Sums) -> Option<&'p str> {
+    match (&p.kind, steps.split_first()) {
+        (PatternKind::Or(alternatives), _) => alternatives.iter().find_map(|q| variant_at(q, steps, sums)),
+        (PatternKind::Tuple(ps), Some((PatternStep::Part(n, i), rest))) if ps.len() == *n => {
+            variant_at(&ps[*i], rest, sums)
+        }
+        (PatternKind::Variant { ty, variant, fields, .. }, next) => {
+            let fields = fields.as_deref().unwrap_or_default();
+            let (_, arity) = sums.variant(ty, variant)?;
+            if fields.len() != arity {
+                return None;
+            }
+            match next {
+                None => Some(ty),
+                Some((PatternStep::Field(t, v, i), rest)) if ty == t && variant == v => {
+                    fields.get(*i).and_then(|q| variant_at(q, rest, sums))
+                }
+                _ => None,
+            }
+        }
+        (PatternKind::List { items, .. }, Some((PatternStep::Item(i), rest))) => {
+            items.get(*i).and_then(|q| variant_at(q, rest, sums))
+        }
+        _ => None,
+    }
+}
+
+/// The `enum` the first of `later` arms names a variant of where `pattern` binds the name at `target`.
+fn later_variant(later: &[MatchArm], pattern: &Pattern, target: Span, sums: &pattern::Sums) -> Option<String> {
+    let mut steps = Vec::new();
+    if !steps_to(pattern, target, &mut steps) {
+        return None;
+    }
+    later.iter().find_map(|arm| variant_at(&arm.pattern, &steps, sums)).map(str::to_string)
 }
 
 impl<'a> Infer<'a> {
@@ -488,12 +576,14 @@ impl<'a> Infer<'a> {
             dead_signatures: HashMap::new(),
             decls: Rc::default(),
             expected_params: None,
+            spelling: Vec::new(),
         }
     }
 
     fn settle_constraints(&mut self) {
         self.settle_eq_sites();
         self.report_value_tails();
+        self.report_variant_spellings();
         for v in std::mem::take(&mut self.unit_tails).into_keys() {
             self.bind(v, Ty::Unit);
         }
@@ -1022,7 +1112,7 @@ impl<'a> Infer<'a> {
     fn infer_block_inner(&mut self, env: &TyEnv, block: &'a Block) -> Ty {
         let mut env = clone_env(env);
         let tail = block.tail.as_deref();
-        if let Some(cut) = crate::exits::first_always_exiting(&block.stmts) {
+        if let Some(cut) = crate::exits::first_always_exiting(&block.stmts, &self.decls.sums) {
             let (live, dead) = block.stmts.split_at(cut + 1);
             self.infer_items(&mut env, live, None);
             if !dead.is_empty() || tail.is_some() {
@@ -1124,7 +1214,7 @@ impl<'a> Infer<'a> {
     }
 
     fn infer_generic_dependencies(&mut self, env: &mut TyEnv, fns: &'a [Stmt], sigs: &[Sig], mark: usize) {
-        let edges = crate::desugar::fn_run_dependencies(fns);
+        let edges = crate::desugar::fn_run_dependencies(fns, &self.decls.sums);
         let mut needed = vec![false; sigs.len()];
         let mut pending: Vec<_> =
             sigs.iter().enumerate().filter(|(_, sig)| !sig.declared.is_empty()).map(|(i, _)| i).collect();
@@ -1712,7 +1802,7 @@ impl<'a> Infer<'a> {
     #[allow(clippy::too_many_lines)]
     fn infer_stmt(&mut self, env: &mut TyEnv, stmt: &'a Stmt) {
         match stmt {
-            Stmt::Let { name, mutable, value, ty, .. } => {
+            Stmt::Let { name, name_span, mutable, value, ty, .. } => {
                 let vt = self.infer_expr(env, value);
                 // A `let` binding a tail-less block (`Unit`) is using a statement as a value.
                 self.require_value(&vt, value.span());
@@ -1730,6 +1820,7 @@ impl<'a> Infer<'a> {
                     }
                     None => vt,
                 };
+                self.note_binding(name, &vt, *name_span);
                 let scheme = if *mutable {
                     Scheme::mono(self.resolve(&vt))
                 } else {
@@ -1754,7 +1845,7 @@ impl<'a> Infer<'a> {
                     && let (Some(first), Some(last)) = (parts.first(), parts.last())
                 {
                     let at = first.span.merge(last.span);
-                    match pattern::check_let(parts) {
+                    match pattern::check_let(parts, &self.decls.sums) {
                         Ok(None) => {}
                         Ok(Some(witness)) => {
                             self.error(at, format!("refutable pattern in `let`: `{witness}` is not covered"));
@@ -1996,7 +2087,7 @@ impl<'a> Infer<'a> {
                 let et = else_blk.as_ref().map(|b| self.infer_block(env, b));
                 if expr.is_open_if() {
                     if let Some(tail) = then_blk.tail.as_deref()
-                        && !crate::exits::block_always_exits(then_blk)
+                        && !crate::exits::block_always_exits(then_blk, &self.decls.sums)
                     {
                         self.require_unit_tail(&tt, tail.span());
                     }
@@ -2008,7 +2099,12 @@ impl<'a> Infer<'a> {
                 tt
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
-            Expr::Match { scrutinee, arms, .. } => self.infer_match(env, scrutinee, arms),
+            // An `if let` chain that ends without `else` is `Unit`, as an open `if` is.
+            Expr::Match { scrutinee, arms, .. } if expr.is_open_if() => {
+                self.infer_match(env, scrutinee, arms, true);
+                Ty::Unit
+            }
+            Expr::Match { scrutinee, arms, .. } => self.infer_match(env, scrutinee, arms, false),
             Expr::Lambda { params, body, span } => {
                 // Each parameter's type is set before the body is checked, so `|p: (Nat, Nat)| p.0`
                 // knows `p` is a tuple when it projects. So is what the callee expects of a closure
@@ -2021,6 +2117,7 @@ impl<'a> Infer<'a> {
                 }
                 let mut env2 = clone_env(env);
                 for (p, pt) in params.iter().zip(&param_tys) {
+                    self.note_binding(&p.name, pt, p.span);
                     env2.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
                 }
                 // The result is made before the body, so a `return` in it has a type to give its value.
@@ -2275,11 +2372,13 @@ impl<'a> Infer<'a> {
         }
     }
 
-    fn infer_match(&mut self, env: &TyEnv, scrutinee: &'a Expr, arms: &'a [MatchArm]) -> Ty {
+    /// `open` for an `if let` whose chain ends without `else`: its block must be `Unit`, as an open `if`'s
+    /// is, and the arms' types are not unified, since what follows the chain checks its own.
+    fn infer_match(&mut self, env: &TyEnv, scrutinee: &'a Expr, arms: &'a [MatchArm], open: bool) -> Ty {
         let st = self.infer_expr(env, scrutinee);
         self.require_value(&st, scrutinee.span());
         let before = self.diags.len();
-        let coverage = pattern::check_arms(arms);
+        let coverage = pattern::check_arms(arms, &self.decls.sums);
         let report = coverage.as_ref().ok();
         let scrutinee_slot = report.filter(|report| !report.unreachable.is_empty()).map(|_| {
             let index = self.dead_scrutinees.len();
@@ -2300,7 +2399,13 @@ impl<'a> Infer<'a> {
                     return None;
                 }
                 let mut names = Vec::new();
+                let sites = self.spelling.len();
                 self.infer_pattern(&arm.pattern, &st, &mut names);
+                // A binding whose type inference leaves open may still sit where a later arm, live or
+                // not, names a variant: that arm says which `enum` the binding was meant to match.
+                for site in &mut self.spelling[sites..] {
+                    site.hint = later_variant(&arms[i + 1..], &arm.pattern, site.span, &self.decls.sums);
+                }
                 Some((arm, names))
             })
             .collect();
@@ -2308,7 +2413,14 @@ impl<'a> Infer<'a> {
         for (arm, names) in live {
             let mut inner = clone_env(env);
             let bt = self.infer_arm(&mut inner, arm, names);
-            if let Some(rt) = &result {
+            if open {
+                if let Expr::Block { block, .. } = &arm.body
+                    && let Some(tail) = block.tail.as_deref()
+                    && !crate::exits::block_always_exits(block, &self.decls.sums)
+                {
+                    self.require_unit_tail(&bt, tail.span());
+                }
+            } else if let Some(rt) = &result {
                 self.unify(rt, &bt, arm.body.span());
             } else {
                 result = Some(bt);
@@ -2350,7 +2462,19 @@ impl<'a> Infer<'a> {
     fn infer_pattern(&mut self, p: &Pattern, expected: &Ty, names: &mut Vec<(String, Ty, Span)>) {
         match &p.kind {
             PatternKind::Wildcard => {}
-            PatternKind::Binding(name) => self.bind_pattern_name(name, expected.clone(), p.span, names),
+            PatternKind::Binding(name) => {
+                self.note_binding(name, expected, p.span);
+                self.bind_pattern_name(name, expected.clone(), p.span, names);
+            }
+            PatternKind::Variant { fields, .. } => {
+                let written = fields.as_deref().unwrap_or_default();
+                let field_tys = self.variant_field_types(p, expected);
+                // A field the path gives no type still binds its names, so a body reads them unrefused.
+                for (i, field) in written.iter().enumerate() {
+                    let ty = field_tys.get(i).cloned().unwrap_or_else(|| self.fresh());
+                    self.infer_pattern(field, &ty, names);
+                }
+            }
             PatternKind::Nat(_) => self.unify(expected, &Ty::Nat, p.span),
             PatternKind::Bool(_) => self.unify(expected, &Ty::Bool, p.span),
             PatternKind::Char(_) => self.unify(expected, &Ty::Char, p.span),
@@ -2406,6 +2530,72 @@ impl<'a> Infer<'a> {
                 for (name, ty, span) in first.unwrap_or_default() {
                     self.bind_pattern_name(&name, ty, span, names);
                 }
+            }
+        }
+    }
+
+    /// The field types of the variant pattern `p` names, its value unified with `expected`; none when
+    /// the path names nothing. Kept out of `infer_pattern`, whose frame nested patterns stack once per
+    /// level, so that frame holds none of this one's locals.
+    #[inline(never)]
+    fn variant_field_types(&mut self, p: &Pattern, expected: &Ty) -> Vec<Ty> {
+        let PatternKind::Variant { ty, ty_span, variant, variant_span, fields } = &p.kind else {
+            return Vec::new();
+        };
+        let written = fields.as_ref().map_or(0, Vec::len);
+        match self.constructor(ty, variant) {
+            Ok(scheme) => {
+                let (field_tys, result) = match self.instantiate_library(&scheme) {
+                    Ty::Fun(params, result) => (params, *result),
+                    value => (Vec::new(), value),
+                };
+                self.unify(expected, &result, p.span);
+                if written != field_tys.len() {
+                    let count = |n: usize| if n == 1 { "1 field".to_string() } else { format!("{n} fields") };
+                    let msg = format!(
+                        "the variant `{ty}::{variant}` has {}, but the pattern has {}",
+                        count(field_tys.len()),
+                        written
+                    );
+                    self.error(p.span, msg);
+                }
+                field_tys
+            }
+            Err(true) => {
+                self.error(*ty_span, format!("unknown type `{ty}`"));
+                Vec::new()
+            }
+            Err(false) => {
+                self.error(*variant_span, format!("`{ty}` has no variant `{variant}`"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Remember that `name` binds a value of type `ty` at `span`, for `report_variant_spellings`.
+    fn note_binding(&mut self, name: &str, ty: &Ty, span: Span) {
+        self.spelling.push(SpellingSite { name: name.to_string(), ty: ty.clone(), span, hint: None });
+    }
+
+    /// A bare name that spells a field-less variant of the `enum` it binds binds a new name, which is
+    /// rarely what its author meant: `None` on an `Option` matches everything. The type is read once
+    /// the run's constraints settle; one still open takes the `enum` a later arm names there, and
+    /// one with neither, a payload variant's name and another type's are left alone.
+    fn report_variant_spellings(&mut self) {
+        for site in std::mem::take(&mut self.spelling) {
+            let ty = match self.resolve(&site.ty) {
+                Ty::Named(name, _) => Some(name),
+                Ty::Var(_) => site.hint,
+                _ => None,
+            };
+            let Some(ty) = ty else { continue };
+            let fieldless = self.decls.sums.get(&ty).is_some_and(|sum| sum.variants.contains(&(site.name.clone(), 0)));
+            if fieldless {
+                let msg = format!(
+                    "`{name}` binds a new name here; to match the variant, write `{ty}::{name}`",
+                    name = site.name
+                );
+                self.error(site.span, msg);
             }
         }
     }

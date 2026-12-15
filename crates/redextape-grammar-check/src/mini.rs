@@ -12,7 +12,8 @@ unsafe extern "C" {
 /// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
 /// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
-/// and enum declarations with the paths that name their variants, and structs with field access and assignment.
+/// and enum declarations with the paths that name their variants, and structs with field access and assignment,
+/// variant patterns, `if let` and `while let`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -77,6 +78,12 @@ pub const CORPUS: &[(&str, &str)] = &[
         "let x = [1, 2].map(Option::Some); // above its declaration\nenum Option<T> { None, Some(T) }\n\
          enum Void {}\nenum Op<A, B,> {\n    Inc(fn(Nat) -> Nat,),\n    Pair((A, B), List<Option<A>>),\n}\n\
          (x, Op::Inc(|n| n + 1), Option::None)",
+    ),
+    (
+        "variant patterns, if let and while let",
+        "enum Option<T> { None, Some(T) }\nfn f(o, a, b) {\n    match o {\n        Option::Some(Option::None | Option::Some(_),) => 1,\n        \
+         Option::None => 0,\n    }\n}\nlet mut q = [Option::Some(1)]; // a queue\nwhile let [Option::Some(x), r @ ..] = q { q = r; }\n\
+         if let true = (1 > 0 && 2 > 1) { 1 } else if 1 > 2 { 2 } else if let Option::Some(y) = Option::Some(3) { y } else { 0 }",
     ),
 ];
 

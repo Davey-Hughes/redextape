@@ -126,6 +126,16 @@ module.exports = grammar({
       $.tuple_pattern,
       $.list_pattern,
       $.parenthesized_pattern,
+      $.variant_pattern,
+    ),
+
+    // `Type::Variant`, or `Type::Variant(p, …)` with at least one field and a trailing comma allowed, as
+    // `parse_variant_path` reads it. The path is the expression's `scoped_identifier`, so a pattern's type
+    // and variant take the same captures as a path's. Whether the field count matches is the type
+    // checker's question.
+    variant_pattern: $ => seq(
+      field('path', $.scoped_identifier),
+      optional(seq('(', $._pattern, repeat(seq(',', $._pattern)), optional(','), ')')),
     ),
 
     parenthesized_pattern: $ => seq('(', $._pattern, ')'),
@@ -186,9 +196,14 @@ module.exports = grammar({
 
     while_statement: $ => seq(
       'while',
-      field('condition', $._head_expression),
+      field('condition', choice($._head_expression, $.let_condition)),
       field('body', $.block),
     ),
+
+    // `let p = e` as the head of an `if` or a `while`, as `parse_let_head` reads it: one pattern, no
+    // guard and no chain. `parse_let_head` refuses a bare `&&` or `||` scrutinee; this grammar takes
+    // one, which only widens what it accepts.
+    let_condition: $ => seq('let', field('pattern', $._pattern), '=', field('value', $._head_expression)),
 
     // A range head counts directly; other expressions supply a list to walk.
     for_statement: $ => seq(
@@ -299,7 +314,7 @@ module.exports = grammar({
     // an operand too, which only widens what it accepts.
     if_expression: $ => prec.right(seq(
       'if',
-      field('condition', $._head_expression),
+      field('condition', choice($._head_expression, $.let_condition)),
       field('consequence', $.block),
       optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
     )),

@@ -26,12 +26,16 @@ spelling, such as `[4; 3; 2; 1]` and `nat list` for `.rxml`.
   `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
   `let xs: List<Nat> = [];`, `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`.
   Top-level enums can be generic and recursive. Declare `enum Option<T> { None, Some(T) }`
-  and construct `Option::Some(3)`, which prints `Some(3)`. Constructor patterns and equality on
-  enums are not supported yet.
+  and construct `Option::Some(3)`, which prints `Some(3)`. `match` takes one apart by its variant,
+  `Option::Some(x)` or `Option::None`, nested in any pattern, and the checker searches for a
+  missing case in variant declaration order. `if let Option::Some(x) = o { … } else { … }` and
+  `while let [h, t @ ..] = xs { … }` test one pattern. Parenthesize `&&` and `||` in those
+  scrutinees. Equality on enums is not supported yet.
   `match` picks an arm by pattern, with nested tuple and list patterns, list rest `[h, t @ ..]`,
   `|` alternatives and `if` guards. The checker names a value no arm covers and warns about arms
-  that can never be taken. The reference interpreter evaluates the scrutinee even if no arm needs
-  its value; normal-order λ can skip a fault there, as it can in an unused `let`.
+  that can never be taken. The strict backends evaluate the scrutinee of `match`, `if let`, and
+  each turn of `while let`. Normal-order λ can skip a fault when the pattern test and the selected
+  body do not need the scrutinee, as it can in an unused `let`.
   In value positions, `a..b` and `a..=b` build lists. Lists have `len`, `append`, `reverse`, `map`,
   `filter`, `fold`, `sum` and `zip`, written in the language itself and compiled in only when used.
   `panic("message")` stops with a message, and `assert(condition)` or `assert(condition, "message")`

@@ -3,8 +3,8 @@
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, ListRest, MatchArm, Message, Param, Pattern, PatternKind, Program, RestBinding,
-    Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, IfLetElse, ListRest, MatchArm, MatchForm, Message, Param, Pattern, PatternKind,
+    Program, RestBinding, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -125,6 +125,7 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
         tokens,
         pos: 0,
         depth: 0,
+        depth_limit: MAX_PARSE_DEPTH,
         diags: Vec::new(),
         recovered: 0,
         open_if_end: usize::MAX,
@@ -156,6 +157,10 @@ pub fn parse(src: &str) -> (Option<Program>, Vec<Diagnostic>) {
 /// depth that overflows an 8 MiB debug main thread.
 pub const MAX_PARSE_DEPTH: u32 = 300;
 
+/// A let condition introduces synthetic match and block nodes in addition to the written nesting.
+/// Reserve stack space for their parser and AST consumers on a 1 MiB debug stack.
+const MAX_LET_CONDITION_DEPTH: u32 = 24;
+
 /// The most parts a tuple literal, and the most names a tuple pattern, may have. A tuple is the cons list
 /// of its parts, so `t.k` desugars to `k` `$tail` calls and a `$head`: without a cap, a wide tuple projected
 /// at its far end over and over costs (uses × width) `Core` nodes, which grows with the square of the file's
@@ -179,6 +184,7 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     depth: u32,
+    depth_limit: u32,
     /// Diagnostics recovery recorded rather than propagated through `PResult`.
     diags: Vec<Diagnostic>,
     /// How many times recovery fired. `parse_full` answers `None` when this is non-zero, which is
@@ -207,6 +213,16 @@ struct PatternFrame {
     open: Token,
     parts: Vec<Pattern>,
     outer_alternatives: Vec<Pattern>,
+    /// For `Type::Variant(`, the path the fields belong to; `None` for a tuple, group or list.
+    variant: Option<Box<VariantPath>>,
+}
+
+/// A variant pattern's path, held while its fields are read.
+struct VariantPath {
+    ty: String,
+    ty_span: Span,
+    variant: String,
+    variant_span: Span,
 }
 
 impl Parser<'_> {
@@ -581,8 +597,12 @@ impl Parser<'_> {
 
     /// Parse the head of an `if`, `while`, `for` or `match`, where `Ident {` starts the body.
     fn parse_head(&mut self) -> PResult<Expr> {
+        self.parse_head_with_lazy_ops(true)
+    }
+
+    fn parse_head_with_lazy_ops(&mut self, allow_lazy_ops: bool) -> PResult<Expr> {
         let outer = std::mem::replace(&mut self.no_struct, true);
-        let r = self.parse_expr();
+        let r = self.parse_expr_with_lazy_ops(allow_lazy_ops);
         self.no_struct = outer;
         r
     }
@@ -598,10 +618,61 @@ impl Parser<'_> {
 
     fn parse_while(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::While, "`while`")?;
+        if self.peek().kind == TokenKind::Let {
+            return self.with_let_condition_depth(kw, Self::parse_while_let);
+        }
         let cond = self.parse_head()?;
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
         Ok(Stmt::While { cond, body, span })
+    }
+
+    /// Bound the entire subtree, including ordinary blocks and else-if links inside it.
+    fn with_let_condition_depth<T>(&mut self, kw: Token, parse: fn(&mut Self, Token) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_LET_CONDITION_DEPTH {
+            return Err(Diagnostic::error(kw.span, "let condition nested too deeply"));
+        }
+        let outer = std::mem::replace(&mut self.depth_limit, MAX_LET_CONDITION_DEPTH);
+        let result = parse(self, kw);
+        self.depth_limit = outer;
+        result
+    }
+
+    /// `while let p = e { b }`, at `let`, as `while true { match e { p => { b }, _ => break } }`: the
+    /// scrutinee is read again each turn, a miss leaves the loop, and `break` and `continue` in `b`
+    /// belong to this loop. The `true`, the `_` and the `break` take the `while` keyword's span.
+    fn parse_while_let(&mut self, kw: Token) -> PResult<Stmt> {
+        let (pattern, scrutinee) = self.parse_let_head()?;
+        let open = self.peek().span;
+        let body = self.parse_braced_block()?;
+        let body_span = open.merge(body.span);
+        let span = kw.span.merge(body.span);
+        let found = MatchArm {
+            span: pattern.span.merge(body_span),
+            pattern,
+            guard: None,
+            body: Expr::Block { block: Box::new(body), span: body_span },
+        };
+        let miss = MatchArm {
+            pattern: Pattern { kind: PatternKind::Wildcard, span: kw.span },
+            guard: None,
+            body: Expr::Break { span: kw.span },
+            span: kw.span,
+        };
+        let turn =
+            Expr::Match { scrutinee: Box::new(scrutinee), arms: vec![found, miss], form: MatchForm::WhileLet, span };
+        let body = Block { stmts: Vec::new(), tail: Some(Box::new(turn)), span };
+        Ok(Stmt::While { cond: Expr::Bool { value: true, span: kw.span }, body, span })
+    }
+
+    /// `let p = e` in the head of an `if let` or `while let`, at `let`. A `&&` or `||` scrutinee needs
+    /// parentheses, as Rust asks, so that a later let chain cannot change what a head means.
+    fn parse_let_head(&mut self) -> PResult<(Pattern, Expr)> {
+        self.expect(TokenKind::Let, "`let`")?;
+        let pattern = self.parse_pattern()?;
+        self.expect(TokenKind::Assign, "`=` and the value to match")?;
+        let scrutinee = self.parse_head_with_lazy_ops(false)?;
+        Ok((pattern, scrutinee))
     }
 
     /// A range head counts without allocating a list, even if it was parenthesized. Every other
@@ -729,7 +800,7 @@ impl Parser<'_> {
                 return Err(Diagnostic::error(seg.span, "a tuple part cannot be assigned"));
             }
             // Each field costs one level, as it does in an expression: the path rebuilds by recursion.
-            if self.depth + u32::try_from(path.len()).unwrap_or(u32::MAX) >= MAX_PARSE_DEPTH {
+            if self.depth + u32::try_from(path.len()).unwrap_or(u32::MAX) >= self.depth_limit {
                 return Err(Diagnostic::error(seg.span, "field path nested too deeply"));
             }
             path.push(Param { name: self.text(seg.span), span: seg.span, ty: None });
@@ -771,7 +842,7 @@ impl Parser<'_> {
     /// counted and every return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
     fn parse_braced_block(&mut self) -> PResult<Block> {
         self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "block nested too deeply"));
         }
@@ -798,7 +869,13 @@ impl Parser<'_> {
     /// `||` and does not associate, so `0..n + 1` ends at `n + 1`, `a || b..c` starts at `a || b`, and
     /// a bound that is itself a range needs parentheses.
     fn parse_expr(&mut self) -> PResult<Expr> {
-        let start = self.parse_binary(0)?;
+        self.parse_expr_with_lazy_ops(true)
+    }
+
+    /// A let condition forbids lazy operators at its top level, including both range bounds.
+    /// Grouped expressions enter through `parse_expr` and use ordinary precedence.
+    fn parse_expr_with_lazy_ops(&mut self, allow_lazy_ops: bool) -> PResult<Expr> {
+        let start = self.parse_binary(0, allow_lazy_ops)?;
         if self.pos == self.open_if_end {
             return Ok(start);
         }
@@ -808,7 +885,7 @@ impl Parser<'_> {
             _ => return Ok(start),
         };
         self.bump();
-        let end = self.parse_binary(0)?;
+        let end = self.parse_binary(0, allow_lazy_ops)?;
         if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotEq) {
             return Err(Diagnostic::error(self.peek().span, "a range bound cannot be a range; add parentheses"));
         }
@@ -822,25 +899,28 @@ impl Parser<'_> {
     /// args, nested blocks, `if`/lambda bodies) passes back through here, so it's where the depth
     /// guard lives. The check wraps `parse_binary_inner` so every nesting level is counted and every
     /// return path (`Ok` and `?`-propagated `Err`) decrements `self.depth`.
-    fn parse_binary(&mut self, min_bp: u8) -> PResult<Expr> {
+    fn parse_binary(&mut self, min_bp: u8, allow_lazy_ops: bool) -> PResult<Expr> {
         self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
         }
-        let r = self.parse_binary_inner(min_bp);
+        let r = self.parse_binary_inner(min_bp, allow_lazy_ops);
         self.depth -= 1;
         r
     }
 
-    fn parse_binary_inner(&mut self, min_bp: u8) -> PResult<Expr> {
+    fn parse_binary_inner(&mut self, min_bp: u8, allow_lazy_ops: bool) -> PResult<Expr> {
         let mut lhs = self.parse_prefix()?;
         while let Some((op, bp)) = infix_op(self.peek().kind) {
             if bp < min_bp || self.pos == self.open_if_end {
                 break;
             }
-            self.bump();
-            let rhs = self.parse_binary(bp + 1)?; // left-associative: rhs binds tighter
+            let token = self.bump();
+            if !allow_lazy_ops && matches!(op, BinOp::And | BinOp::Or) {
+                return Err(Diagnostic::error(token.span, "put a `&&` or `||` scrutinee in parentheses"));
+            }
+            let rhs = self.parse_binary(bp + 1, allow_lazy_ops)?; // left-associative: rhs binds tighter
             let span = lhs.span().merge(rhs.span());
             lhs = Expr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), span };
         }
@@ -858,7 +938,7 @@ impl Parser<'_> {
             return self.parse_postfix();
         }
         self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
         }
@@ -908,7 +988,7 @@ impl Parser<'_> {
                     let index_tok = self.bump();
                     let TokenKind::Nat(index) = index_tok.kind else { unreachable!("checked by the guard") };
                     self.depth += 1;
-                    if self.depth > MAX_PARSE_DEPTH {
+                    if self.depth > self.depth_limit {
                         return Err(Diagnostic::error(index_tok.span, "projection chain nested too deeply"));
                     }
                     let span = e.span().merge(index_tok.span);
@@ -921,7 +1001,7 @@ impl Parser<'_> {
                     if self.peek().kind != TokenKind::LParen {
                         // A field read recurses into its receiver as a projection does, so costs a level.
                         self.depth += 1;
-                        if self.depth > MAX_PARSE_DEPTH {
+                        if self.depth > self.depth_limit {
                             return Err(Diagnostic::error(name_tok.span, "field chain nested too deeply"));
                         }
                         let span = e.span().merge(name_tok.span);
@@ -1226,7 +1306,7 @@ impl Parser<'_> {
     /// result is a whole type, so it runs to whatever cannot continue one: `,` `)` `>` `|` `=` `{`.
     fn parse_type(&mut self) -> PResult<TypeExpr> {
         self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "type nested too deeply"));
         }
@@ -1325,6 +1405,9 @@ impl Parser<'_> {
     /// followed by a braced block or, for `else if`, the next `if` of the chain. A chain that ends
     /// without `else` is open: see `open_if_end`.
     fn parse_if_rest(&mut self, kw: Token) -> PResult<Expr> {
+        if self.peek().kind == TokenKind::Let {
+            return self.with_let_condition_depth(kw, Self::parse_if_let_rest);
+        }
         let cond = self.parse_head()?;
         let then_blk = self.parse_braced_block()?;
         if self.peek().kind != TokenKind::Else {
@@ -1344,13 +1427,58 @@ impl Parser<'_> {
         Ok(Expr::If { cond: Box::new(cond), then_blk, else_blk: Some(else_blk), else_if, span })
     }
 
+    /// The rest of an `if let p = e { A }` after its keyword `kw`, at `let`, as a two-arm `match`:
+    /// `p => { A }`, then a `_` arm whose body is what follows: the `else` block, the next link of an
+    /// `else if` chain, or, when the chain ends here, an empty block at `if`. An open chain ends at its
+    /// `}` as an open `if` does.
+    fn parse_if_let_rest(&mut self, kw: Token) -> PResult<Expr> {
+        let (pattern, scrutinee) = self.parse_let_head()?;
+        let open = self.peek().span;
+        let then_blk = self.parse_braced_block()?;
+        let then_span = open.merge(then_blk.span);
+        let found = MatchArm {
+            span: pattern.span.merge(then_span),
+            pattern,
+            guard: None,
+            body: Expr::Block { block: Box::new(then_blk), span: then_span },
+        };
+        let (fallback, at, otherwise) = if self.peek().kind == TokenKind::Else {
+            let else_tok = self.bump();
+            if self.peek().kind == TokenKind::If {
+                (IfLetElse::If, else_tok.span, self.parse_else_if()?)
+            } else {
+                let open = self.peek().span;
+                let block = self.parse_braced_block()?;
+                let span = open.merge(block.span);
+                (IfLetElse::Block, else_tok.span, Expr::Block { block: Box::new(block), span })
+            }
+        } else {
+            self.open_if_end = self.pos;
+            let empty = Block { stmts: Vec::new(), tail: None, span: kw.span };
+            (IfLetElse::None, kw.span, Expr::Block { block: Box::new(empty), span: kw.span })
+        };
+        let span = kw.span.merge(then_span).merge(otherwise.span());
+        let miss = MatchArm {
+            pattern: Pattern { kind: PatternKind::Wildcard, span: at },
+            guard: None,
+            span: at.merge(otherwise.span()),
+            body: otherwise,
+        };
+        Ok(Expr::Match {
+            scrutinee: Box::new(scrutinee),
+            arms: vec![found, miss],
+            form: MatchForm::IfLet(fallback),
+            span,
+        })
+    }
+
     /// One `else if` link. Links recurse here without passing through `parse_braced_block` or
     /// `parse_binary`, so each counts against `MAX_PARSE_DEPTH` itself: the printer and typeck recurse
     /// on nested `if`s bounded only by that limit, and `redextape fmt` reaches the printer without
     /// typeck's guard.
     fn parse_else_if(&mut self) -> PResult<Expr> {
         self.depth += 1;
-        if self.depth > MAX_PARSE_DEPTH {
+        if self.depth > self.depth_limit {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "expression nested too deeply"));
         }
@@ -1375,7 +1503,12 @@ impl Parser<'_> {
         match self.allowing_struct(Self::parse_match_arms) {
             Ok(arms) => {
                 let close = self.expect(TokenKind::RBrace, "`}`")?;
-                Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, span: kw.span.merge(close.span) })
+                Ok(Expr::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms,
+                    form: MatchForm::Match,
+                    span: kw.span.merge(close.span),
+                })
             }
             Err(d) => {
                 // Recover through the match's own brace as one expression. Propagating the error
@@ -1444,7 +1577,7 @@ impl Parser<'_> {
                 list
             } else {
                 let token = self.peek();
-                if self.depth as usize + frames.len() >= MAX_PARSE_DEPTH as usize {
+                if self.depth as usize + frames.len() >= self.depth_limit as usize {
                     return Err(Diagnostic::error(token.span, "pattern nested too deeply"));
                 }
                 if matches!(token.kind, TokenKind::LParen | TokenKind::LBracket) {
@@ -1452,10 +1585,33 @@ impl Parser<'_> {
                         open: self.bump(),
                         parts: Vec::new(),
                         outer_alternatives: std::mem::take(&mut alternatives),
+                        variant: None,
                     });
                     continue 'atom;
                 }
-                self.parse_pattern_leaf(token)?
+                if token.kind == TokenKind::Ident && self.tokens[self.pos + 1].kind == TokenKind::ColonColon {
+                    let path = self.parse_variant_path()?;
+                    if self.peek().kind == TokenKind::LParen {
+                        let open = self.bump();
+                        if self.peek().kind == TokenKind::RParen {
+                            let close = self.peek().span;
+                            let msg = "a variant with no fields is written without parentheses";
+                            return Err(Diagnostic::error(open.span.merge(close), msg));
+                        }
+                        frames.push(PatternFrame {
+                            open,
+                            parts: Vec::new(),
+                            outer_alternatives: std::mem::take(&mut alternatives),
+                            variant: Some(Box::new(path)),
+                        });
+                        continue 'atom;
+                    }
+                    let span = path.ty_span.merge(path.variant_span);
+                    let VariantPath { ty, ty_span, variant, variant_span } = path;
+                    Pattern { kind: PatternKind::Variant { ty, ty_span, variant, variant_span, fields: None }, span }
+                } else {
+                    self.parse_pattern_leaf(token)?
+                }
             };
             loop {
                 if self.peek().kind == TokenKind::Pipe {
@@ -1479,12 +1635,25 @@ impl Parser<'_> {
         }
     }
 
+    /// `Type::Variant` in a pattern, read as an expression's path is, with the same refusals.
+    fn parse_variant_path(&mut self) -> PResult<VariantPath> {
+        let ty = self.bump();
+        let Expr::Qualified { ty, ty_span, variant, variant_span, .. } = &mut self.parse_path(ty)? else {
+            unreachable!("`parse_path` reads only a path")
+        };
+        let (ty, variant) = (std::mem::take(ty), std::mem::take(variant));
+        Ok(VariantPath { ty, ty_span: *ty_span, variant, variant_span: *variant_span })
+    }
+
     fn parse_pattern_leaf(&mut self, t: Token) -> PResult<Pattern> {
         let kind = match t.kind {
             TokenKind::Ident => {
                 if self.tokens[self.pos + 1].kind == TokenKind::At {
                     let at = self.tokens[self.pos + 1].span;
                     return Err(Diagnostic::error(t.span.merge(at), AT_BINDS_ONLY_A_REST));
+                }
+                if self.tokens[self.pos + 1].kind == TokenKind::LParen {
+                    return Err(Diagnostic::error(t.span, "a variant pattern names its type, as `Option::Some(…)`"));
                 }
                 self.bump();
                 let name = self.text(t.span);
@@ -1516,6 +1685,21 @@ impl Parser<'_> {
 
     /// Finish one part of a tuple, group or list; `None` means another part follows a comma.
     fn finish_pattern_part(&mut self, frame: &mut PatternFrame, part: Pattern) -> PResult<Option<Pattern>> {
+        if frame.variant.is_some() {
+            let max_fields = crate::pattern::MAX_VARIANT_PATTERN_FIELDS;
+            if frame.parts.len() == max_fields {
+                let msg = format!("a variant pattern has at most {max_fields} fields");
+                return Err(Diagnostic::error(part.span, msg));
+            }
+            frame.parts.push(part);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+                if self.peek().kind != TokenKind::RParen {
+                    return Ok(None);
+                }
+            }
+            return self.close_pattern(frame, None).map(Some);
+        }
         let tuple = frame.open.kind == TokenKind::LParen;
         let first = frame.parts.is_empty();
         if tuple && first && self.peek().kind != TokenKind::Comma {
@@ -1549,6 +1733,13 @@ impl Parser<'_> {
     }
 
     fn close_pattern(&mut self, frame: &mut PatternFrame, tail: Option<ListRest>) -> PResult<Pattern> {
+        if let Some(path) = frame.variant.take() {
+            let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+            let VariantPath { ty, ty_span, variant, variant_span } = *path;
+            let fields = Some(std::mem::take(&mut frame.parts));
+            let kind = PatternKind::Variant { ty, ty_span, variant, variant_span, fields };
+            return Ok(Pattern { kind, span: ty_span.merge(close.span) });
+        }
         let (close, kind) = if frame.open.kind == TokenKind::LParen {
             (self.expect(TokenKind::RParen, "`)`")?, PatternKind::Tuple(std::mem::take(&mut frame.parts)))
         } else {

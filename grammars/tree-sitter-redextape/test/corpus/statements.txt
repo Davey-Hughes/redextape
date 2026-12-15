@@ -681,3 +681,28 @@ o
           (identifier))
         (identifier))))
   (identifier))
+
+================================================================================
+while let over a list pattern
+================================================================================
+
+while let [Option::Some(x), r @ ..] = q { q = r; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (while_statement
+    (let_condition
+      (list_pattern
+        (variant_pattern
+          (scoped_identifier
+            (identifier)
+            (identifier))
+          (identifier))
+        (rest_pattern
+          (identifier)))
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (identifier)))))

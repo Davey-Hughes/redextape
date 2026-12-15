@@ -301,6 +301,8 @@ const MATCH_FAULT_DEMOS: &[&str] = &[
 
 /// The scrutinee faults even though the arm never uses it.
 const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
+const LET_CONDITION_SKIPPED_FAULTS: &[&str] =
+    &["if let _ = panic(\"head\") { 1 } else { 2 }", "while let _ = panic(\"head\") { break; } 7"];
 
 #[test]
 fn reference_cranelift_llvm_agree_on_match() {
@@ -350,10 +352,12 @@ fn llvm_faults_and_caps_match() {
         .chain(LOOP_SUGAR_SKIPPED_FAULTS)
         .chain(MATCH_FAULT_DEMOS)
         .chain(MATCH_SKIPPED_FAULTS)
+        .chain(LET_CONDITION_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
         .chain(ENUM_FAULT_DEMOS)
         .chain(RECORD_FAULT_DEMOS)
+        .chain(MATCH_ENUM_FAULT_DEMOS)
     {
         let core = core_of(src);
         assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
@@ -916,6 +920,45 @@ const ENUM_FAULT_DEMOS: &[&str] = &["enum Option<T> { None, Some(T) } Option::So
 #[test]
 fn reference_cranelift_llvm_agree_on_enums() {
     for src in ENUM_DEMOS {
+        assert_cross_backend_agree(src);
+    }
+}
+
+/// Matching on enum variants, `if let` and `while let`. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `MATCH_ENUM_DEMOS`, kept equal to it by that file's `match_enum_demos_stay_synced_with_every_copy`.
+const MATCH_ENUM_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn head(x) { x } fn tail(x) { x } fn or_else(o, d) { match o { Option::Some(x) => x, Option::None => d } } or_else(Option::Some(3), 0) + or_else(Option::None, 4)",
+    "enum Option<T> { None, Some(T) } fn add(a, b) { match (a, b) { (Option::Some(x), Option::Some(y)) => x + y, (Option::Some(x), _) | (_, Option::Some(x)) => x, _ => 0, } } [add(Option::Some(1), Option::Some(2)), add(Option::None, Option::Some(5))]",
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn sum(t) { match t { Tree::Leaf => 0, Tree::Node(l, v, r) => sum(l) + v + sum(r) } } fn depth(t) { match t { Tree::Leaf => 0, Tree::Node(l, _, r) => { let a = depth(l); let b = depth(r); if a > b { a + 1 } else { b + 1 } } } } let e = Tree::Leaf; let t = Tree::Node(Tree::Node(e, 1, e), 2, Tree::Node(Tree::Node(e, 3, e), 4, e)); (sum(t), depth(t))",
+    "enum Option<T> { None, Some(T) } fn f(a, b) { let mut n = 0; if let Option::Some(x) = a { n = x; } if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 9; } n } [f(Option::Some(1), Option::None), f(Option::None, Option::Some(2)), f(Option::None, Option::None)]",
+    "enum Option<T> { None, Some(T) } let mut q = [Option::Some(1), Option::Some(2), Option::Some(4), Option::None, Option::Some(9)]; let mut s = 0; while let [Option::Some(x), r @ ..] = q { q = r; if x == 2 { continue; } s = s + x; } s",
+    "enum E { Lit(Nat), Add(E, E), Mul(E, E) } fn ev(e) { match e { E::Lit(n) => n, E::Add(a, b) => ev(a) + ev(b), E::Mul(a, b) => ev(a) * ev(b), } } ev(E::Add(E::Lit(2), E::Mul(E::Lit(3), E::Lit(4))))",
+    "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::Lam(Tm::Var(0)), Tm::Var(5)), 2)",
+    "enum Option<T> { None, Some(T) } fn g(o) { match o { Option::Some(x) if x > 0 => x, Option::Some(_) => 9, Option::None => 0 } } [g(Option::Some(3)), g(Option::Some(0)), g(Option::None)]",
+    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } a(A::X) + b(B::X) + one(One::Value(4))",
+    "enum E { A(Nat), B(Nat, Nat) } fn f(e) { match e { E::A(x) | E::B(_, x) => x } } [f(E::A(3)), f(E::B(1, 5))]",
+];
+
+/// A copy of `three_way_oracle.rs`'s `MATCH_ENUM_WIDE_DEMOS`. Only the unary TM refuses it, so both
+/// native backends run it.
+const MATCH_ENUM_WIDE_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn f(a, b) { let mut n = 0; if let Option::Some(x) = a { n = x; } if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 99; } n } [f(Option::Some(1), Option::None), f(Option::None, Option::Some(2)), f(Option::None, Option::None)]",
+];
+
+/// A copy of `three_way_oracle.rs`'s `MATCH_ENUM_UNARY_CAPPED_DEMOS`. Only the unary TM caps it, so both
+/// native backends run it.
+const MATCH_ENUM_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::App(Tm::Lam(Tm::Lam(Tm::Var(1))), Tm::Var(5)), Tm::Var(3)), 5)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `MATCH_ENUM_FAULT_DEMOS`; `llvm_faults_and_caps_match` compares its text.
+const MATCH_ENUM_FAULT_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn un(o) { match o { Option::Some(x) => x, Option::None => panic(\"empty\") } } un(Option::None)",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_match_enums() {
+    for src in MATCH_ENUM_DEMOS.iter().chain(MATCH_ENUM_WIDE_DEMOS).chain(MATCH_ENUM_UNARY_CAPPED_DEMOS) {
         assert_cross_backend_agree(src);
     }
 }

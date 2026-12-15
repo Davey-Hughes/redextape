@@ -29,7 +29,9 @@
 //! nothing here, which is the right answer for a name with no definition in the source.
 
 use crate::Span;
-use crate::ast::{Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant, fn_run_at};
+use crate::ast::{
+    Block, Expr, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, Variant, fn_run_at,
+};
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
 use crate::prelude::BUILTIN_TYPES;
@@ -270,6 +272,28 @@ impl<'a> Binder<'a> {
         self.events.push(Ev::Ref { name: variant, span: variant_span, def: target });
     }
 
+    /// Each variant path a pattern writes: its type and its variant, as an expression's path. A worklist,
+    /// as the walk is.
+    fn pattern_paths(&mut self, pattern: &'a Pattern) {
+        let mut work = vec![pattern];
+        while let Some(p) = work.pop() {
+            match &p.kind {
+                PatternKind::Variant { ty, ty_span, variant, variant_span, fields } => {
+                    self.path(ty, *ty_span, variant, *variant_span);
+                    work.extend(fields.iter().flatten());
+                }
+                PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
+                PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::Wildcard
+                | PatternKind::Binding(_)
+                | PatternKind::Nat(_)
+                | PatternKind::Bool(_)
+                | PatternKind::Char(_)
+                | PatternKind::Str(_) => {}
+            }
+        }
+    }
+
     /// Every name in a written type, against `scope`, as `typeck::resolve_type` reads it. A name that
     /// resolves to a type parameter is a reference to it; a built-in or unknown name is no occurrence,
     /// since it has no definition in the source and an `Occurrence` names no namespace. Recursive,
@@ -409,6 +433,7 @@ impl<'a> Binder<'a> {
             Expr::Match { scrutinee, arms, .. } => {
                 work.push(Work::E(scrutinee, scope));
                 for arm in arms {
+                    self.pattern_paths(&arm.pattern);
                     let mut inner = scope;
                     let mut bound: Vec<&str> = Vec::new();
                     for (name, span) in arm.pattern.bindings() {
@@ -478,6 +503,7 @@ impl<'a> Binder<'a> {
                     work.push(Work::E(value, cur));
                     let mut bound: Vec<&str> = Vec::new();
                     for part in parts {
+                        self.pattern_paths(part);
                         for (name, name_span) in part.bindings() {
                             if bound.contains(&name) {
                                 self.note(cur, name, name_span);

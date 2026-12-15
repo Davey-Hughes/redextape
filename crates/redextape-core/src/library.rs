@@ -222,7 +222,7 @@ impl Library {
                 continue;
             }
             // Validation checks even discarded syntax; inclusion follows the edges used in lowering.
-            let deps = crate::desugar::fn_run_dependencies(&program.block.stmts);
+            let deps = crate::desugar::fn_run_dependencies(&program.block.stmts, &crate::pattern::Sums::of(&program));
             let file_offset = kept.len();
             for (((stmt, doc), (name, scheme)), deps) in file_fns.into_iter().zip(schemes).zip(deps) {
                 let scheme = canonical(&scheme);

@@ -57027,3 +57027,100 @@ copy and compared with `cmp`. The Node ones rebuilt the wasm package.
 - **`llvm_oracle.rs`'s new test was not compiled or run**: there is no LLVM 23 here.
 - **The site has no picker for the mode.** The menu, share links and wording belong to the web lane, which can pass
   `{ml: {currying}}` in `didChangeConfiguration`'s `settings` and read `loweredCurried()` beside the TM status.
+
+#### `match` ON ENUM VARIANTS, WITH EXHAUSTIVENESS, `if let` AND `while let` (2026-12-15 UTC, lane `lang-match-enums` on `main` at `629ea10` (#296), two commits)
+
+Before this branch an enum value could be built and printed but not taken apart: `match o { Option::Some(x) => x,
+Option::None => 0 }` failed to parse at `::`. On the branch a pattern may name a variant, `E::V` or `E::V(p, …)`,
+nested in tuples, lists, alternatives and guarded arms, in `match`, tuple `let` and the two new heads. `if let p = e { A }
+else { B }` parses to a `match` marked `MatchForm::IfLet` whose second arm is a synthetic `_`; `while let p = e { b }`
+parses to `while true { match e { p => b, _ => break } }` marked `MatchForm::WhileLet`. The printer reads both marks
+back to the written form. No Core node, builtin, backend, wire type or result type changes: a variant test lowers to
+`$head(v) == tag` and field `i` to the `$head` after `i + 1` `$tail`s, the `$cons(tag, fields)` encoding values
+already had.
+
+##### WHAT A PERSON SEES
+
+- `match` takes an enum apart by variant, and a missed case is an error that names one qualified witness in
+  declaration order: `Option::None`, `Tree::Node(Tree::Node(_, _, _), _, _)`, `Option::Some(false)`. A guarded arm
+  covers nothing; an arm after full coverage warns "unreachable pattern" at its pattern.
+- A bare name where a field-less variant was meant is an error at the name: "`None` binds a new name here; to match
+  the variant, write `Option::None`". It is checked once the run's types settle, in `match` arms, simple and tuple
+  `let`, closure parameters and both conditional heads. When the name's type is still open, a later arm that names a
+  variant at the same place says which `enum` was meant.
+- Wrong arity, an unknown type and an unknown variant each have their own error at the part written wrong. `V(x)`
+  with no type is a parse error, and so is an `&&` or `||` scrutinee without parentheses.
+- An `if let` or `while let` whose pattern always matches warns at the pattern, in one of three wordings for the
+  three forms. An `if let` without `else` is a statement, as an open `if` is.
+- The language server jumps from a variant in a pattern to its type and to its variant, lists the pattern among the
+  variant's references, hovers it as it hovers the same path in an expression, and leaves the outline as it was. An
+  `if let` binder is in scope in its `then` block only.
+- The tree-sitter grammar parses variant patterns and `let` conditions; highlighting is unchanged.
+
+##### DECISIONS
+
+- **Coverage has one enum table.** `pattern::Sums::of(program)` is built from the accepted declarations, and typeck,
+  the lints, `exits` and desugar all read it, so they agree on which arms are reachable and which statements an
+  exiting `match` cuts off. Desugar keeps it in a thread-local for one lowering; `fn_run_dependencies` takes it as an
+  argument, because typeck and the library loader group functions before lowering runs.
+- **A path that names nothing covers nothing.** An arm whose path is unknown or has the wrong arity lowers to no
+  checker row and is never reported unreachable, so a half-written editor buffer gets typeck's error and no second
+  one from coverage.
+- **A variant's field costs two checker nodes,** its cell and itself, as a list item does, so `MAX_PATTERN_NODES`
+  still bounds nesting at about 128 levels and an arm at the cap still checks on a 512 KiB stack. Typing a variant's
+  path sits in a helper outside `infer_pattern`, whose frame stacks once per level.
+- **The spelling check skips `fn` parameters** and a binding whose type never settles and that no later arm hints.
+- **Synthetic arms carry the keyword's span**, `else` or `if` for the fallback of `if let` and `while` for the `break`
+  of `while let`; they are never warned on. Hover skips a `while let`'s made-up `true` condition.
+- **The grammar README's figures were stale at the base**: it said forty-one corpus cases and thirty programs where
+  there were fifty-one and thirty-two. It now says fifty-four and thirty-three.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of the file named, run alone under `cargo nextest run -p redextape-core
+--no-fail-fast` (`cargo test -p redextape-lsp --no-fail-fast` for the binder; the last four under `--test
+match_enums` alone), then restored from a saved copy and compared.
+
+| Broken | Failed |
+| --- | --- |
+| tags looked up by variant name alone | `tags_come_from_the_type_and_the_variant_together` (demo 10 is 6, not 9) |
+| field `i` read after `i` tails | 15, first `a_de_bruijn_reducer_normalizes_one_redex`; demo 1 is 5, not 7 |
+| no later-arm hint for the spelling check | `a_bare_variant_name_is_caught_by_a_later_arm` (case 23 has no error) |
+| guarded arms counted as covering | 17, first `exits`' guarded `match` test |
+| a bare `V(…)` not refused at its name | `a_bare_variant_pattern_names_its_type` (the error moves to the `(`) |
+| `&&` scrutinees printed without parentheses | `a_mixed_chain_formats_to_itself_and_takes_each_branch` |
+| `while let` parsed as a block, not a loop | 13; demo 5's `continue` is "outside a loop" |
+| a variant pattern's spans swapped in the binder | the three LSP definition, reference and hover tests |
+| the `if let` binder's scope hoisted over every arm | `an_if_let_binder_shadows_only_its_then_branch` |
+| the irrefutable `if let` worded "unreachable pattern" | `an_irrefutable_if_let_warns_that_its_else_never_runs` |
+| an alternative's own test dropped on the last arm | 8, among them demo 11 giving `[3, 1]` |
+| the dependency walk run without the enum table | both generic-function dependency tests |
+| a variant's field counted as one node | `a_variant_chain_past_the_node_cap_is_refused_on_a_small_stack` (overflow) |
+| hover reading a `while let`'s condition | `hovering_while_in_a_while_let_shows_nothing_it_was_not_written_with` |
+| the variant typing helper inlined back | the small-stack test again (overflow) |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`llvm_oracle.rs`'s enum-match test was not compiled or run**: there is no LLVM 23 here.
+- **The regenerated tree-sitter parser is not committed.** `src/`, the `.wasm` and the wasm manifest are left to
+  intake, so the grammar leg of `scripts/check-all.sh` fails until they are regenerated.
+- **On the unary machine demo 4 overflows with 99 and the full De Bruijn reducer hits the default caps**; both run on
+  the binary machine at width 8. Demo 8's `panic` is a fault on the strict legs and a cap on λ and both machines.
+- **Out of scope**: struct patterns, `let` chains, `let … else`, a refutable simple `let`, equality on enums and
+  more than one witness.
+
+##### INTAKE REVIEW (2026-12-15)
+
+- In a 2 MiB debug subprocess, 100 nested `while let` loops aborted in the parser; nested `if let` could also abort.
+  Both forms now use a lower depth limit for the whole subtree, including their written body and `else if` links.
+- The variant-pattern field limit follows the existing 256-node budget, so a 65-field constructor's missing case can
+  be written as a pattern. A witness needing a variant wider than 127 fields reports the coverage limit; the
+  constructor and wildcard arm still work.
+- The checker tries an earlier variant's payload before reporting a wholly absent later variant. An absent variant's
+  fields need no recursive search. A top-level `&&` or `||` in either let condition is diagnosed at its token, even
+  when the right side starts a let chain. Parenthesized expressions keep their grammar.
+- A fault in the scrutinee of `if let _` or `while let _` is observable on strict legs. Normal-order λ can skip it
+  if its value is unused. The oracles pin the two outcomes separately.
+- A second review found that 46 nested `while let` loops could still abort with a 1 MiB debug stack, and that a
+  127-field variant could produce an unusable witness when wrapped in another pattern. Let conditions now have a
+  lower depth ceiling, and `match` and tuple `let` check the node budget of the whole witness before printing it.

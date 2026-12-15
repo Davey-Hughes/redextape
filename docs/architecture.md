@@ -214,7 +214,17 @@ Every backend is checked against every other on a shared 46-program corpus, whic
 - Both text forms have a **foreign reader** (`tests/lambda_foreign_reader.rs`,
   `tests/tm_foreign_reader.rs`) — an independent parser / reducer / simulator / decoder written from
   the doc comments alone. It is the only check that the printed formats are documented well enough
-  to reimplement.
+   to reimplement.
+
+`if let` and each turn of `while let` evaluate their scrutinee once on the strict legs. On the
+normal-order λ leg a scrutinee that the pattern and selected body do not need can be skipped.
+For example, `if let _ = panic("head") { 1 } else { 2 }` returns `1` on λ, while the reference,
+rxm and native report `head` and both Turing machines run their fault loop to the cap.
+
+Let conditions use a lower parser depth limit because they introduce extra match and block nodes.
+Variant patterns can use up to 127 fields within the 256-node pattern budget. Wider constructors
+can still be built and covered by a wildcard. The same node budget applies to the whole missing
+case, including surrounding patterns; if it exceeds the budget, the checker reports a coverage limit.
 
 For C-like `for` loops, an absent or literal-`true` test and a body that must leave the function on
 the first turn are lowered as one scoped block. The proof follows the taken branch of a literal

@@ -350,10 +350,12 @@ pub enum Expr {
         span: Span,
     },
     /// A value taken apart by the first arm whose pattern matches it and whose guard, if any, holds.
-    /// One or more arms; that they cover every value is checked in typeck.
+    /// One or more arms; that they cover every value is checked in typeck. `form` says how it was
+    /// written: an `if let` and the inside of a `while let` are matches too.
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
+        form: MatchForm,
         span: Span,
     },
     /// The natural numbers between `start` and `end`, including `end` only when `inclusive`.
@@ -394,6 +396,31 @@ pub enum Expr {
         name_span: Span,
         span: Span,
     },
+}
+
+/// How a `Match` was written. An `if let` or `while let` has exactly two arms: the written pattern with
+/// its block, then a `_` the parser made, which no source spells and which never warns as unreachable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchForm {
+    /// `match e { … }`.
+    Match,
+    /// `if let p = e { A }` and what follows it. The second arm's body is the `else` block, the next
+    /// `if` or `if let` of an `else if` chain, or, when the chain ends here, an empty block at `if`.
+    IfLet(IfLetElse),
+    /// The match a `while let p = e { b }` loops on: `while true { match e { p => { b }, _ => break } }`,
+    /// the `true` and the `break` at `while`.
+    WhileLet,
+}
+
+/// What follows an `if let`'s block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfLetElse {
+    /// Nothing: the chain is open, so it has no value.
+    None,
+    /// `else { B }`.
+    Block,
+    /// `else if …` or `else if let …`, the next link of the chain.
+    If,
 }
 
 /// One arm of a `Match`: a pattern, an optional `Bool` guard that sees the pattern's names, and the
@@ -438,6 +465,16 @@ pub enum PatternKind {
     /// Two or more alternatives; the value matches when any one does. Every alternative binds the
     /// same names at the same types.
     Or(Vec<Pattern>),
+    /// `Type::Variant`, or `Type::Variant(p, …)` with a pattern per field: the value is that variant, and
+    /// its fields match the patterns. Each component of the path keeps its own span, as an expression
+    /// path's does. `fields` is `None` when no parentheses follow the path.
+    Variant {
+        ty: String,
+        ty_span: Span,
+        variant: String,
+        variant_span: Span,
+        fields: Option<Vec<Pattern>>,
+    },
 }
 
 /// What follows the items of a list pattern that does not stop at them: `..`, or `name @ ..`, which
@@ -471,7 +508,7 @@ impl Pattern {
     fn collect_bindings<'a>(&'a self, out: &mut Vec<(&'a str, Span)>) {
         match &self.kind {
             PatternKind::Binding(name) => out.push((name.as_str(), self.span)),
-            PatternKind::Tuple(parts) | PatternKind::Or(parts) => {
+            PatternKind::Tuple(parts) | PatternKind::Or(parts) | PatternKind::Variant { fields: Some(parts), .. } => {
                 for p in parts {
                     p.collect_bindings(out);
                 }
@@ -488,7 +525,8 @@ impl Pattern {
             | PatternKind::Nat(_)
             | PatternKind::Bool(_)
             | PatternKind::Char(_)
-            | PatternKind::Str(_) => {}
+            | PatternKind::Str(_)
+            | PatternKind::Variant { fields: None, .. } => {}
         }
     }
 }
@@ -685,7 +723,8 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
 
 impl Expr {
     /// True for an `if` whose chain ends without an `else`: `if a { .. }` or `if a { .. } else if b
-    /// { .. }`. Such an `if` is a statement: it has no value and takes no operator, call or method.
+    /// { .. }`, with any link an `if let`. Such an `if` is a statement: it has no value and takes no
+    /// operator, call or method.
     ///
     /// A loop over the `else if` links, not recursion: a chain is as long as the parser allows.
     #[must_use]
@@ -693,9 +732,15 @@ impl Expr {
         let mut e = self;
         loop {
             match e {
-                Expr::If { else_blk: None, .. } => return true,
+                Expr::If { else_blk: None, .. } | Expr::Match { form: MatchForm::IfLet(IfLetElse::None), .. } => {
+                    return true;
+                }
                 Expr::If { else_blk: Some(b), else_if: true, .. } => match b.tail.as_deref() {
                     Some(nested) => e = nested,
+                    None => return false,
+                },
+                Expr::Match { form: MatchForm::IfLet(IfLetElse::If), arms, .. } => match arms.get(1) {
+                    Some(fallback) => e = &fallback.body,
                     None => return false,
                 },
                 _ => return false,

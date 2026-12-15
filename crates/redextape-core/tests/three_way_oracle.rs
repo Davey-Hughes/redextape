@@ -623,6 +623,10 @@ const MATCH_FAULT_DEMOS: &[&str] = &[
 /// Strict legs fault even when normal-order λ can discard the scrutinee.
 const MATCH_SKIPPED_FAULTS: &[&str] = &["match head([]) { _ => 7 }"];
 
+/// Strict legs evaluate a let condition even when normal-order λ need not demand the scrutinee.
+const LET_CONDITION_SKIPPED_FAULTS: &[&str] =
+    &["if let _ = panic(\"head\") { 1 } else { 2 }", "while let _ = panic(\"head\") { break; } 7"];
+
 /// Strings and characters, every code point below 64 so the unary leg holds it (a Char is its code
 /// point, a String the cons list of them). A String, `""`, a Char, `List<Char>` and `List<String>`
 /// results; each conversion called directly and by UFCS; the escapes; a reversed string; a character
@@ -792,9 +796,10 @@ fn read_back_from_files(demos: &[&str]) {
 fn extract_str_array(source: &str, const_name: &str) -> Vec<String> {
     let stripped: String =
         source.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
-    let needle = format!("const {const_name}: &[&str] = &[");
+    let needle = format!("const {const_name}: &[&str] =");
     let start = stripped.find(&needle).unwrap_or_else(|| panic!("`{const_name}` not found")) + needle.len();
-    let chars: Vec<char> = stripped[start..].chars().collect();
+    let array = stripped[start..].trim_start().strip_prefix("&[").expect("demo initializer is an array");
+    let chars: Vec<char> = array.chars().collect();
     let mut depth = 1i32;
     let mut end = 0usize;
     for (i, &c) in chars.iter().enumerate() {
@@ -947,6 +952,7 @@ fn match_demos_stay_synced_with_every_copy() {
         ("MATCH_DEMOS", MATCH_DEMOS.len()),
         ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS.len()),
         ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS.len()),
+        ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS.len()),
     ] {
         let canonical = extract_str_array(&own, name);
         assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
@@ -1139,23 +1145,32 @@ fn three_way_match_faults_diverge_on_all_backends() {
 #[test]
 fn lambda_can_skip_an_undemanded_match_scrutinee_fault() {
     for &src in MATCH_SKIPPED_FAULTS.iter().chain(&["let unused = head([]); 7"]) {
-        let reference = run(src);
-        assert!(
-            matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains("head of empty list")),
-            "{src}: {reference:?}"
-        );
-        let core = desugar(&parsed(Language::Redextape, src, &reference));
-        let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
-        assert!(matches!(rxm, RxmRun::Fault(_)), "{src}: expected RXM fault, got {rxm:?}");
-        let lambda = run_lambda(&core, 20_000);
-        let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return 7: {lambda:?}") };
-        assert_eq!(decode(&nf, &Value::Nat(7)), Some(Value::Nat(7)), "{src}: λ result");
-        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
-            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
-            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
-        }
+        assert_lambda_skips_scrutinee_fault(src, "head of empty list", 7);
     }
     assert_three_way_diverges("let n = head([]); n");
+}
+
+#[test]
+fn lambda_can_skip_an_undemanded_let_condition_fault() {
+    assert_eq!(LET_CONDITION_SKIPPED_FAULTS.len(), 2);
+    for (&src, want) in LET_CONDITION_SKIPPED_FAULTS.iter().zip([1, 7]) {
+        assert_lambda_skips_scrutinee_fault(src, "head", want);
+    }
+}
+
+fn assert_lambda_skips_scrutinee_fault(src: &str, message: &str, want: u64) {
+    let reference = run(src);
+    assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains(message)), "{src}: {reference:?}");
+    let core = desugar(&parsed(Language::Redextape, src, &reference));
+    let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
+    assert!(matches!(rxm, RxmRun::Fault(_)), "{src}: expected RXM fault, got {rxm:?}");
+    let lambda = run_lambda(&core, 20_000);
+    let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not return {want}: {lambda:?}") };
+    assert_eq!(decode(&nf, &Value::Nat(want)), Some(Value::Nat(want)), "{src}: λ result");
+    for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+        let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
+        assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
+    }
 }
 
 #[test]
@@ -2928,6 +2943,114 @@ fn three_way_enum_faults_diverge_on_all_backends() {
 #[test]
 fn enum_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("ENUM_DEMOS", ENUM_DEMOS.len()), ("ENUM_FAULT_DEMOS", ENUM_FAULT_DEMOS.len())]);
+}
+
+/// Matching on enum variants, `if let` and `while let`: a payload with a fallback, alternatives across a
+/// tuple, a tree, mixed `else if` and `else if let`, a `while let` that `continue`s, an evaluator, a
+/// β-step, a guard that falls through, look-alike variants of two enums and a one-variant enum, and an
+/// alternative binding fields at different places. A match lowers to `$head`/`$tail` reads and `if`s,
+/// so no backend gains a node. `native_oracle.rs` and `llvm_oracle.rs` copy this list and the three
+/// below (`match_enum_demos_stay_synced_with_every_copy`); `tests/match_enums.rs` pins the values.
+const MATCH_ENUM_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn head(x) { x } fn tail(x) { x } fn or_else(o, d) { match o { Option::Some(x) => x, Option::None => d } } or_else(Option::Some(3), 0) + or_else(Option::None, 4)",
+    "enum Option<T> { None, Some(T) } fn add(a, b) { match (a, b) { (Option::Some(x), Option::Some(y)) => x + y, (Option::Some(x), _) | (_, Option::Some(x)) => x, _ => 0, } } [add(Option::Some(1), Option::Some(2)), add(Option::None, Option::Some(5))]",
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn sum(t) { match t { Tree::Leaf => 0, Tree::Node(l, v, r) => sum(l) + v + sum(r) } } fn depth(t) { match t { Tree::Leaf => 0, Tree::Node(l, _, r) => { let a = depth(l); let b = depth(r); if a > b { a + 1 } else { b + 1 } } } } let e = Tree::Leaf; let t = Tree::Node(Tree::Node(e, 1, e), 2, Tree::Node(Tree::Node(e, 3, e), 4, e)); (sum(t), depth(t))",
+    "enum Option<T> { None, Some(T) } fn f(a, b) { let mut n = 0; if let Option::Some(x) = a { n = x; } if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 9; } n } [f(Option::Some(1), Option::None), f(Option::None, Option::Some(2)), f(Option::None, Option::None)]",
+    "enum Option<T> { None, Some(T) } let mut q = [Option::Some(1), Option::Some(2), Option::Some(4), Option::None, Option::Some(9)]; let mut s = 0; while let [Option::Some(x), r @ ..] = q { q = r; if x == 2 { continue; } s = s + x; } s",
+    "enum E { Lit(Nat), Add(E, E), Mul(E, E) } fn ev(e) { match e { E::Lit(n) => n, E::Add(a, b) => ev(a) + ev(b), E::Mul(a, b) => ev(a) * ev(b), } } ev(E::Add(E::Lit(2), E::Mul(E::Lit(3), E::Lit(4))))",
+    "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::Lam(Tm::Var(0)), Tm::Var(5)), 2)",
+    "enum Option<T> { None, Some(T) } fn g(o) { match o { Option::Some(x) if x > 0 => x, Option::Some(_) => 9, Option::None => 0 } } [g(Option::Some(3)), g(Option::Some(0)), g(Option::None)]",
+    "enum A { X, Y } enum B { Y, X } enum One { Value(Nat) } fn a(v) { match v { A::X => 2, A::Y => 0 } } fn b(v) { match v { B::X => 3, B::Y => 0 } } fn one(v) { match v { One::Value(n) => n } } a(A::X) + b(B::X) + one(One::Value(4))",
+    "enum E { A(Nat), B(Nat, Nat) } fn f(e) { match e { E::A(x) | E::B(_, x) => x } } [f(E::A(3)), f(E::B(1, 5))]",
+];
+
+/// The mixed `if let` chain of `MATCH_ENUM_DEMOS` with 99 in place of 9: the fitted unary field cannot
+/// hold 99, so the unary leg refuses with `Overflow` while every other leg runs it. Copied with
+/// `MATCH_ENUM_DEMOS`.
+const MATCH_ENUM_WIDE_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn f(a, b) { let mut n = 0; if let Option::Some(x) = a { n = x; } if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 99; } n } [f(Option::Some(1), Option::None), f(Option::None, Option::Some(2)), f(Option::None, Option::None)]",
+];
+
+/// The whole de Bruijn reducer, two β-steps to `Tm::Var(5)`: the unary leg stops at `TM_DEFAULT_CAPS`
+/// while every other leg runs it. A cap, not a width refusal, so it is asserted apart from
+/// `MATCH_ENUM_WIDE_DEMOS`. Copied with `MATCH_ENUM_DEMOS`.
+const MATCH_ENUM_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } enum Tm { Var(Nat), Lam(Tm), App(Tm, Tm) } fn up(t, c) { match t { Tm::Var(k) => if k < c { t } else { Tm::Var(k + 1) }, Tm::Lam(b) => Tm::Lam(up(b, c + 1)), Tm::App(f, a) => Tm::App(up(f, c), up(a, c)), } } fn sub(t, j, s) { match t { Tm::Var(k) => if k == j { s } else if k > j { Tm::Var(k - 1) } else { t }, Tm::Lam(b) => Tm::Lam(sub(b, j + 1, up(s, 0))), Tm::App(f, a) => Tm::App(sub(f, j, s), sub(a, j, s)), } } fn step(t) { match t { Tm::App(Tm::Lam(b), a) => Option::Some(sub(b, 0, a)), Tm::App(f, a) => if let Option::Some(g) = step(f) { Option::Some(Tm::App(g, a)) } else { Option::None }, _ => Option::None, } } fn norm(t, n) { if n == 0 { t } else if let Option::Some(u) = step(t) { norm(u, n - 1) } else { t } } norm(Tm::App(Tm::App(Tm::Lam(Tm::Lam(Tm::Var(1))), Tm::Var(5)), Tm::Var(3)), 5)",
+];
+
+/// An arm whose body panics, taken: each strict leg faults with `empty`, and λ and both TM legs run to
+/// their caps, as `FAULT_DEMOS` do. Copied with `MATCH_ENUM_DEMOS`.
+const MATCH_ENUM_FAULT_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } fn un(o) { match o { Option::Some(x) => x, Option::None => panic(\"empty\") } } un(Option::None)",
+];
+
+#[test]
+fn three_way_oracle_on_match_enums() {
+    for src in MATCH_ENUM_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn match_enum_demos_read_back_from_their_files() {
+    read_back_from_files(MATCH_ENUM_DEMOS);
+}
+
+/// The reference, λ and the binary leg agree on each program, while the unary leg stops as `unary`
+/// says: `Overflow` for a value too wide for its fitted field, `HitCap` for one it cannot reach within
+/// `TM_DEFAULT_CAPS`. Without the unary half, a demo that slipped under the ceiling would pass here
+/// while proving nothing about it.
+fn assert_unary_stops(src: &str, unary: fn(&TmRun) -> bool, why: &str) {
+    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
+    let want = reference.observable();
+    let prog = parse(src).0.unwrap();
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    assert_mints_no_bindable_name(Language::Redextape, src, &core);
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not reduce {src}") };
+    assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
+    assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
+    let utm = run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0;
+    assert!(unary(&utm), "the unary leg must stop with {why} on {src}, not {utm:?}");
+    let (btm, bwidth) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    let TmRun::Ran { tapes } = btm else { panic!("binary did not run {src}: {btm:?}") };
+    let benc = Binary::at(bwidth.expect("Binary::field_width() is always Some"));
+    assert_eq!(decode_tape_reason(&tapes, &reference, &benc).ok(), Some(want.clone()), "binary-TM for: {src}");
+    assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &benc), Some(want), "binary-TM's type decode for: {src}");
+}
+
+#[test]
+fn match_enum_wide_demos_overflow_only_the_unary_leg() {
+    for src in MATCH_ENUM_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+}
+
+#[test]
+fn match_enum_capped_demos_cap_only_the_unary_leg() {
+    for src in MATCH_ENUM_UNARY_CAPPED_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::HitCap), "HitCap");
+    }
+}
+
+#[test]
+fn three_way_match_enum_faults_diverge_on_all_backends() {
+    for src in MATCH_ENUM_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+/// `redextape-native/tests/native_oracle.rs` and `redextape-native/tests/llvm_oracle.rs` copy the four
+/// match-on-enum lists, for the reason `first_order_demos_stay_synced_across_every_copy` gives.
+/// `git grep -l 'const MATCH_ENUM_DEMOS' -- crates` finds every copy.
+#[test]
+fn match_enum_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("MATCH_ENUM_DEMOS", MATCH_ENUM_DEMOS.len()),
+        ("MATCH_ENUM_WIDE_DEMOS", MATCH_ENUM_WIDE_DEMOS.len()),
+        ("MATCH_ENUM_UNARY_CAPPED_DEMOS", MATCH_ENUM_UNARY_CAPPED_DEMOS.len()),
+        ("MATCH_ENUM_FAULT_DEMOS", MATCH_ENUM_FAULT_DEMOS.len()),
+    ]);
 }
 
 /// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written

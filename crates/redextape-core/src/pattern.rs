@@ -2,21 +2,34 @@
 //! ("Warnings for pattern matching", 2007), with one witness for a miss.
 //!
 //! The checker reads no types. A constructor names its own signature: `true` and `false` make up
-//! `Bool`, a tuple of `n` parts is the only constructor of its type, and `[]` and a cons make up a
-//! list. Nat, Char and String literals have infinite signatures, so a column of them is complete only
-//! with a `_`. Typeck runs `check` once a `match`'s arms typed cleanly, so every column holds
-//! constructors of one type.
+//! `Bool`, a tuple of `n` parts is the only constructor of its type, `[]` and a cons make up a list,
+//! and an `enum`'s variants, in declaration order, make up that `enum`. Nat, Char and String literals
+//! have infinite signatures, so a column of them is complete only with a `_`. Typeck reports what
+//! `check` found only once a `match`'s arms typed cleanly, so a reported column holds constructors of
+//! one type; before then a column may mix types, and the result is dropped.
+//!
+//! What a variant pattern names comes from `Sums`, the program's accepted declarations, which every
+//! caller builds the same way. An arm whose path names no declared variant, or gives it the wrong
+//! number of fields, is typeck's to refuse: until it is fixed the arm covers nothing and is never
+//! reported unreachable, wherever coverage is asked, on an editor's half-written buffer too.
 //!
 //! Recursion here is per pattern node, so `lower` refuses an arm of more than `MAX_PATTERN_NODES`
 //! nodes, and usefulness stops past `MAX_USEFULNESS_DEPTH` levels, since arms nesting deep in
 //! different parts add up, and after `MAX_USEFULNESS_STEPS` steps: 64 parts of `true | false` would
 //! otherwise be 2^64 rows.
 
-use crate::ast::{MatchArm, Pattern, PatternKind};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-/// The most checker nodes one arm may lower to. Each literal, binding, `_`, tuple, list item, list end
-/// and alternative group is a node; a list item is two (its cons and itself).
+use crate::ast::{MatchArm, Pattern, PatternKind, Program, Stmt};
+
+/// The most checker nodes one arm may lower to. Each literal, binding, `_`, tuple, list item, list end,
+/// variant and alternative group is a node; a list item and a variant's field are two each (the cell
+/// that holds it and itself), so each level of nesting costs at least two.
 pub const MAX_PATTERN_NODES: usize = 256;
+
+/// A variant and its fields must fit even when every field is a single wildcard.
+pub(crate) const MAX_VARIANT_PATTERN_FIELDS: usize = (MAX_PATTERN_NODES - 1) / 2;
 
 /// The most steps one `match`'s check may cost: a usefulness call is one step and one per row it
 /// copies, and an or-pattern expansion is one per alternative.
@@ -26,6 +39,77 @@ pub const MAX_USEFULNESS_STEPS: usize = 100_000;
 /// arms that nest deep in different parts add up to a deeper check than any one arm, so the depth has
 /// a cap of its own: a little over one arm's worth, which a 512 KiB stack holds in a debug build.
 pub const MAX_USEFULNESS_DEPTH: usize = MAX_PATTERN_NODES + 32;
+
+/// A declared `enum` as the checker sees it: its name and each variant's name and field count, in
+/// declaration order, which is the order a witness tries them and the variant's tag in Core.
+#[derive(Debug)]
+pub struct SumSig {
+    pub name: String,
+    pub variants: Vec<(String, usize)>,
+}
+
+/// One program declares one type of a name, so the name is the type's identity.
+impl PartialEq for SumSig {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for SumSig {}
+
+/// The `enum`s a program declares, by name: what a variant pattern's path refers to, for every
+/// coverage question and for desugar's tags, so they all agree on one table.
+#[derive(Clone, Debug, Default)]
+pub struct Sums(HashMap<String, Arc<SumSig>>);
+
+impl Sums {
+    /// The program's top-level `enum`s, as `typeck::declare` accepts them: not a built-in or header
+    /// type's name, not a name declared before (a `struct`'s included), with at least one variant, and
+    /// each variant at its first declaration. A refused declaration declares nothing here either.
+    #[must_use]
+    pub fn of(program: &Program) -> Sums {
+        let mut sums = HashMap::new();
+        let mut declared: Vec<&str> = Vec::new();
+        for stmt in &program.block.stmts {
+            let (name, variants) = match stmt {
+                Stmt::SumType { name, variants, .. } => (name, Some(variants)),
+                Stmt::RecordType { name, .. } => (name, None),
+                _ => continue,
+            };
+            let refused = crate::prelude::BUILTIN_TYPES.iter().any(|(b, _)| b == name)
+                || crate::ty::HEADER_TYPE_NAMES.contains(&name.as_str())
+                || declared.contains(&name.as_str())
+                || variants.is_some_and(Vec::is_empty);
+            if refused {
+                continue;
+            }
+            declared.push(name);
+            let Some(variants) = variants else { continue };
+            let mut sig = SumSig { name: name.clone(), variants: Vec::new() };
+            for v in variants {
+                if !sig.variants.iter().any(|(n, _)| *n == v.name) {
+                    sig.variants.push((v.name.clone(), v.fields.len()));
+                }
+            }
+            sums.insert(name.clone(), Arc::new(sig));
+        }
+        Sums(sums)
+    }
+
+    /// The declared `enum` named `ty`.
+    #[must_use]
+    pub fn get(&self, ty: &str) -> Option<&Arc<SumSig>> {
+        self.0.get(ty)
+    }
+
+    /// `ty::variant` as a constructor, with its field count, or `None` when no declaration answers it.
+    #[must_use]
+    pub fn variant(&self, ty: &str, variant: &str) -> Option<(Ctor, usize)> {
+        let sum = self.0.get(ty)?;
+        let index = sum.variants.iter().position(|(n, _)| n == variant)?;
+        Some((Ctor::Variant(Arc::clone(sum), index), sum.variants[index].1))
+    }
+}
 
 /// A constructor of a checked type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +124,8 @@ pub enum Ctor {
     Nil,
     /// A list's first item and its rest.
     Cons,
+    /// The variant at this index of a declared `enum`.
+    Variant(Arc<SumSig>, usize),
 }
 
 impl Ctor {
@@ -50,6 +136,7 @@ impl Ctor {
             Ctor::Bool(_) | Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) | Ctor::Nil => 0,
             Ctor::Tuple(n) => *n,
             Ctor::Cons => 2,
+            Ctor::Variant(sum, i) => sum.variants[*i].1,
         }
     }
 
@@ -61,6 +148,7 @@ impl Ctor {
             Ctor::Bool(_) => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
             Ctor::Tuple(n) => Some(vec![Ctor::Tuple(*n)]),
             Ctor::Nil | Ctor::Cons => Some(vec![Ctor::Nil, Ctor::Cons]),
+            Ctor::Variant(sum, _) => Some((0..sum.variants.len()).map(|i| Ctor::Variant(Arc::clone(sum), i)).collect()),
             Ctor::Nat(_) | Ctor::Char(_) | Ctor::Str(_) => None,
         }
     }
@@ -81,7 +169,7 @@ pub enum Pat {
 pub enum Limit {
     /// The arm at this index lowers to more than `MAX_PATTERN_NODES` nodes.
     TooLarge(usize),
-    /// Usefulness took more than `MAX_USEFULNESS_STEPS` steps or recursed past `MAX_USEFULNESS_DEPTH`.
+    /// Usefulness exceeded its step or depth budget, or the witness exceeds `MAX_PATTERN_NODES`.
     TooComplex,
 }
 
@@ -116,9 +204,9 @@ impl Report {
     }
 }
 
-pub(crate) fn check_arms(arms: &[MatchArm]) -> Result<Report, Limit> {
+pub(crate) fn check_arms(arms: &[MatchArm], sums: &Sums) -> Result<Report, Limit> {
     let patterns: Vec<_> = arms.iter().map(|arm| (&arm.pattern, arm.guard.is_some())).collect();
-    check(&patterns)
+    check(&patterns, sums)
 }
 
 /// How many checker nodes `p` lowers to, saturating. Recursion is bounded by the parser's depth limit,
@@ -130,9 +218,10 @@ fn nodes(p: &Pattern) -> usize {
         | PatternKind::Nat(_)
         | PatternKind::Bool(_)
         | PatternKind::Char(_)
-        | PatternKind::Str(_) => 1,
+        | PatternKind::Str(_)
+        | PatternKind::Variant { fields: None, .. } => 1,
         PatternKind::Tuple(parts) => parts.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
-        PatternKind::List { items, .. } => {
+        PatternKind::List { items, .. } | PatternKind::Variant { fields: Some(items), .. } => {
             items.iter().fold(1usize, |n, q| n.saturating_add(1).saturating_add(nodes(q)))
         }
         PatternKind::Or(alternatives) => alternatives.iter().fold(1usize, |n, q| n.saturating_add(nodes(q))),
@@ -140,48 +229,62 @@ fn nodes(p: &Pattern) -> usize {
 }
 
 /// `p` as the checker's `Pat`. A list `[a, b]` is `Cons(a, Cons(b, Nil))`, and `[a, ..]` ends in `Wild`.
-pub fn lower(p: &Pattern) -> Pat {
-    match &p.kind {
+/// `None` when a variant path in it names nothing `sums` declares or gives the wrong number of fields.
+#[must_use]
+pub fn lower(p: &Pattern, sums: &Sums) -> Option<Pat> {
+    let all = |ps: &[Pattern]| ps.iter().map(|q| lower(q, sums)).collect::<Option<Vec<_>>>();
+    Some(match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => Pat::Wild,
         PatternKind::Nat(n) => Pat::Ctor(Ctor::Nat(*n), Vec::new()),
         PatternKind::Bool(b) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         PatternKind::Char(c) => Pat::Ctor(Ctor::Char(*c), Vec::new()),
         PatternKind::Str(chars) => Pat::Ctor(Ctor::Str(chars.iter().map(|(c, _)| *c).collect()), Vec::new()),
-        PatternKind::Tuple(parts) => Pat::Ctor(Ctor::Tuple(parts.len()), parts.iter().map(lower).collect()),
+        PatternKind::Tuple(parts) => Pat::Ctor(Ctor::Tuple(parts.len()), all(parts)?),
         PatternKind::List { items, tail } => {
             let end = if tail.is_some() { Pat::Wild } else { Pat::Ctor(Ctor::Nil, Vec::new()) };
-            items.iter().rev().fold(end, |rest, item| Pat::Ctor(Ctor::Cons, vec![lower(item), rest]))
+            let items = all(items)?;
+            items.into_iter().rev().fold(end, |rest, item| Pat::Ctor(Ctor::Cons, vec![item, rest]))
         }
-        PatternKind::Or(alternatives) => Pat::Or(alternatives.iter().map(lower).collect()),
-    }
+        PatternKind::Or(alternatives) => Pat::Or(all(alternatives)?),
+        PatternKind::Variant { ty, variant, fields, .. } => {
+            let (ctor, arity) = sums.variant(ty, variant)?;
+            let fields = all(fields.as_deref().unwrap_or_default())?;
+            if fields.len() != arity {
+                return None;
+            }
+            Pat::Ctor(ctor, fields)
+        }
+    })
 }
 
 /// Check a `match`'s arms, each with whether it has a guard. A guarded arm covers nothing, but is
-/// itself unreachable when earlier unguarded arms leave nothing for it.
+/// itself unreachable when earlier unguarded arms leave nothing for it. An arm `lower` refuses covers
+/// nothing and is not reported.
 ///
 /// # Errors
 ///
 /// `Limit::TooLarge` with the arm's index when an arm's pattern has more than `MAX_PATTERN_NODES`
-/// nodes, and `Limit::TooComplex` when the check takes more than `MAX_USEFULNESS_STEPS` steps.
-pub fn check(arms: &[(&Pattern, bool)]) -> Result<Report, Limit> {
+/// nodes, and `Limit::TooComplex` when the check or its witness exceeds a budget.
+pub fn check(arms: &[(&Pattern, bool)], sums: &Sums) -> Result<Report, Limit> {
     let mut lowered = Vec::with_capacity(arms.len());
     for (i, (p, guarded)) in arms.iter().enumerate() {
         if nodes(p) > MAX_PATTERN_NODES {
             return Err(Limit::TooLarge(i));
         }
-        lowered.push((lower(p), *guarded));
+        lowered.push((lower(p, sums), *guarded));
     }
-    let mut checker = Checker { steps: 0, depth: 0 };
+    let mut checker = Checker { steps: 0, depth: 0, witness: false };
     let mut report = Report::default();
     let mut rows: Vec<Vec<&Pat>> = Vec::new();
     for (i, (p, guarded)) in lowered.iter().enumerate() {
+        let Some(p) = p else { continue };
         if checker.useful(&rows, &[p])?.is_none() {
             report.unreachable.push(i);
         } else if !guarded {
             rows.push(vec![p]);
         }
     }
-    report.missing = checker.useful(&rows, &[&WILD])?.and_then(|w| w.into_iter().next());
+    report.missing = checker.missing_pattern(&rows)?;
     Ok(report)
 }
 
@@ -190,15 +293,34 @@ pub fn check(arms: &[(&Pattern, bool)]) -> Result<Report, Limit> {
 /// # Errors
 ///
 /// `Limit::TooLarge(0)` when the parts have more than `MAX_PATTERN_NODES` nodes between them, and
-/// `Limit::TooComplex` when the check takes more than `MAX_USEFULNESS_STEPS` steps.
-pub fn check_let(parts: &[Pattern]) -> Result<Option<String>, Limit> {
+/// `Limit::TooComplex` when the check or its witness exceeds a budget.
+pub fn check_let(parts: &[Pattern], sums: &Sums) -> Result<Option<String>, Limit> {
     let total = parts.iter().fold(1usize, |n, p| n.saturating_add(nodes(p)));
     if total > MAX_PATTERN_NODES {
         return Err(Limit::TooLarge(0));
     }
-    let tuple = Pat::Ctor(Ctor::Tuple(parts.len()), parts.iter().map(lower).collect());
-    let mut checker = Checker { steps: 0, depth: 0 };
-    Ok(checker.useful(&[vec![&tuple]], &[&WILD])?.map(|w| show(&w[0])))
+    // A part `lower` refuses is typeck's to report; the `let` has no other miss to name.
+    let Some(parts) = parts.iter().map(|p| lower(p, sums)).collect::<Option<Vec<_>>>() else { return Ok(None) };
+    let tuple = Pat::Ctor(Ctor::Tuple(parts.len()), parts);
+    let mut checker = Checker { steps: 0, depth: 0, witness: false };
+    Ok(checker.missing_pattern(&[vec![&tuple]])?.as_ref().map(show))
+}
+
+/// Count the whole assembled witness by the same rules as a written pattern. The list's extra
+/// nodes are already represented by cons cells; variant field cells are implicit.
+fn check_witness_size(witness: &Pat) -> Result<(), Limit> {
+    let mut remaining = MAX_PATTERN_NODES;
+    let mut pending = vec![witness];
+    while let Some(pat) = pending.pop() {
+        let (parts, cells): (&[Pat], usize) = match pat {
+            Pat::Ctor(Ctor::Variant(..), fields) => (fields, fields.len()),
+            Pat::Ctor(_, fields) | Pat::Or(fields) => (fields, 0),
+            Pat::Wild => (&[], 0),
+        };
+        remaining = remaining.checked_sub(1 + cells).ok_or(Limit::TooComplex)?;
+        pending.extend(parts);
+    }
+    Ok(())
 }
 
 static WILD: Pat = Pat::Wild;
@@ -206,9 +328,20 @@ static WILD: Pat = Pat::Wild;
 struct Checker {
     steps: usize,
     depth: usize,
+    /// Arm reachability needs only existence; only the final exhaustiveness query prints a witness.
+    witness: bool,
 }
 
 impl Checker {
+    fn missing_pattern(&mut self, rows: &[Vec<&Pat>]) -> Result<Option<Pat>, Limit> {
+        self.witness = true;
+        let missing = self.useful(rows, &[&WILD])?.and_then(|w| w.into_iter().next());
+        if let Some(witness) = &missing {
+            check_witness_size(witness)?;
+        }
+        Ok(missing)
+    }
+
     fn step(&mut self, n: usize) -> Result<(), Limit> {
         self.steps = self.steps.saturating_add(n);
         if self.steps > MAX_USEFULNESS_STEPS { Err(Limit::TooComplex) } else { Ok(()) }
@@ -292,22 +425,72 @@ impl Checker {
     }
 
     fn useful_wild(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat]) -> Result<Option<Vec<Pat>>, Limit> {
+        let first = rows.iter().find_map(|row| match row[0] {
+            Pat::Ctor(ctor, _) => Some(ctor),
+            _ => None,
+        });
+        if let Some(Ctor::Variant(sum, _)) = first {
+            return self.useful_enum(rows, rest, sum);
+        }
         let heads = heads(rows);
         if let Some(sig) = complete(&heads) {
             for c in &sig {
-                let mut q = vec![&WILD; c.arity()];
-                q.extend_from_slice(rest);
-                if let Some(w) = self.useful(&specialize(rows, c), &q)? {
-                    return Ok(Some(rebuild(c, w)));
+                if let Some(w) = self.useful_wild_ctor(rows, rest, c)? {
+                    return Ok(Some(w));
                 }
             }
             return Ok(None);
         }
-        let default: Vec<Vec<&Pat>> =
-            rows.iter().filter(|r| matches!(r[0], Pat::Wild)).map(|r| r[1..].to_vec()).collect();
-        let Some(mut w) = self.useful(&default, rest)? else { return Ok(None) };
+        let Some(mut w) = self.useful_default(rows, rest)? else { return Ok(None) };
         w.insert(0, missed(&heads));
         Ok(Some(w))
+    }
+
+    /// An earlier constructor can miss a payload even when a later constructor is wholly absent.
+    /// An absent constructor has only default rows; do not expand its (possibly recursive) fields.
+    fn useful_enum(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat], sum: &Arc<SumSig>) -> Result<Option<Vec<Pat>>, Limit> {
+        let present: HashSet<_> = rows
+            .iter()
+            .filter_map(|row| match row[0] {
+                Pat::Ctor(Ctor::Variant(found, i), _) if found == sum => Some(*i),
+                _ => None,
+            })
+            .collect();
+        if !self.witness && present.len() < sum.variants.len() {
+            return Ok(self.useful_default(rows, rest)?.map(|mut w| {
+                w.insert(0, Pat::Wild);
+                w
+            }));
+        }
+        for (i, (_, arity)) in sum.variants.iter().enumerate() {
+            let ctor = Ctor::Variant(Arc::clone(sum), i);
+            if !present.contains(&i) {
+                // If wildcard rows cover the remaining columns, they cover every constructor here.
+                let Some(mut w) = self.useful_default(rows, rest)? else { return Ok(None) };
+                if *arity > MAX_VARIANT_PATTERN_FIELDS {
+                    return Err(Limit::TooComplex);
+                }
+                self.step(1 + arity)?;
+                w.insert(0, Pat::Ctor(ctor, vec![Pat::Wild; *arity]));
+                return Ok(Some(w));
+            }
+            if let Some(w) = self.useful_wild_ctor(rows, rest, &ctor)? {
+                return Ok(Some(w));
+            }
+        }
+        Ok(None)
+    }
+
+    fn useful_wild_ctor(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat], c: &Ctor) -> Result<Option<Vec<Pat>>, Limit> {
+        let mut q = vec![&WILD; c.arity()];
+        q.extend_from_slice(rest);
+        Ok(self.useful(&specialize(rows, c), &q)?.map(|w| rebuild(c, w)))
+    }
+
+    fn useful_default(&mut self, rows: &[Vec<&Pat>], rest: &[&Pat]) -> Result<Option<Vec<Pat>>, Limit> {
+        let default: Vec<Vec<&Pat>> =
+            rows.iter().filter(|r| matches!(r[0], Pat::Wild)).map(|r| r[1..].to_vec()).collect();
+        self.useful(&default, rest)
     }
 }
 
@@ -430,15 +613,14 @@ fn write(out: &mut String, p: &Pat) {
                 }
                 out.push('"');
             }
-            Ctor::Tuple(_) => {
-                out.push('(');
-                for (i, f) in fields.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    write(out, f);
+            Ctor::Tuple(_) => write_fields(out, fields),
+            Ctor::Variant(sum, i) => {
+                out.push_str(&sum.name);
+                out.push_str("::");
+                out.push_str(&sum.variants[*i].0);
+                if !fields.is_empty() {
+                    write_fields(out, fields);
                 }
-                out.push(')');
             }
             Ctor::Nil | Ctor::Cons => {
                 out.push('[');
@@ -470,6 +652,18 @@ fn write(out: &mut String, p: &Pat) {
     }
 }
 
+/// `(a, b, …)`.
+fn write_fields(out: &mut String, fields: &[Pat]) {
+    out.push('(');
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        write(out, f);
+    }
+    out.push(')');
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,7 +681,7 @@ mod tests {
     fn report(src: &str) -> Result<Report, Limit> {
         let arms = arms_of(src);
         let refs: Vec<(&Pattern, bool)> = arms.iter().map(|(p, g)| (p, *g)).collect();
-        check(&refs)
+        check(&refs, &Sums::default())
     }
 
     fn missing(src: &str) -> Option<String> {
@@ -538,10 +732,10 @@ mod tests {
         assert!(ds.is_empty());
         let program = program.expect("parses");
         let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
-        assert_eq!(check_let(parts), Ok(Some("(_, 1)".to_string())));
+        assert_eq!(check_let(parts, &Sums::default()), Ok(Some("(_, 1)".to_string())));
         let program = crate::parser::parse("let (a, (b, c)) = t; a").0.expect("parses");
         let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
-        assert_eq!(check_let(parts), Ok(None));
+        assert_eq!(check_let(parts, &Sums::default()), Ok(None));
     }
 
     #[test]
@@ -578,8 +772,8 @@ mod tests {
             .stack_size(512 * 1024)
             .spawn(move || {
                 let refs: Vec<(&Pattern, bool)> = at_cap_arms.iter().map(|(p, g)| (p, *g)).collect();
-                let at = check(&refs);
-                let past = check(&[(&over_arms[0].0, false)]);
+                let at = check(&refs, &Sums::default());
+                let past = check(&[(&over_arms[0].0, false)], &Sums::default());
                 // The whole front end and the desugar, as an editor runs them, on the same stack.
                 let analysis = crate::analyze(&at_cap);
                 (at, past, analysis.diagnostics, analysis.core.is_some())
@@ -603,8 +797,9 @@ mod tests {
             1 => format!("({part}, _,)"),
             _ => format!("(_, {part})"),
         });
-        for pattern in [format!("({nested_list}, _, _)"), left, right, middle, mixed] {
-            let src = format!("fn f(t) {{ match t {{ {pattern} => 1, _ => 0 }} }}");
+        let variants = format!("{}0{}", "Option::Some(".repeat(127), ")".repeat(127));
+        for pattern in [format!("({nested_list}, _, _)"), left, right, middle, mixed, variants] {
+            let src = format!("enum Option<T> {{ None, Some(T) }} fn f(t) {{ match t {{ {pattern} => 1, _ => 0 }} }}");
             let analysis = std::thread::Builder::new()
                 .stack_size(512 * 1024)
                 .spawn(move || {

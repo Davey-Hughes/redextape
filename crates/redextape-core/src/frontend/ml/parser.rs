@@ -7,7 +7,9 @@
 
 use super::lexer::{Keyword, Token, TokenKind, lex};
 use super::lower::{Binding, Lowering, cons_pattern, type_name};
-use crate::ast::{BinOp, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind};
+use crate::ast::{
+    BinOp, Block, Expr, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
+};
 use crate::diagnostic::Diagnostic;
 use crate::language::{Currying, Language, ParseFor};
 use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS};
@@ -496,7 +498,7 @@ impl Parser<'_> {
             arms.push(self.arm()?);
         }
         let span = kw.span.merge(arms.last().map_or(kw.span, |a| a.span));
-        Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, span })
+        Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, form: MatchForm::Match, span })
     }
 
     fn arm(&mut self) -> PResult<MatchArm> {

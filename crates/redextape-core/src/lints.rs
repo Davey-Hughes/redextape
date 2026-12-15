@@ -14,8 +14,9 @@
 //! first, and `check` never sees it. `check` is `pub`: a caller that skips that gate and hands it an
 //! unchecked tree loses this guarantee and can recurse without bound.
 
-use crate::ast::{Block, Expr, Pattern, Program, Stmt, fn_run_at};
+use crate::ast::{Block, Expr, IfLetElse, MatchForm, Pattern, Program, Stmt, fn_run_at};
 use crate::diagnostic::Diagnostic;
+use crate::pattern::Sums;
 use crate::span::Span;
 
 /// One binding, live while the walk is inside the block that introduced it.
@@ -40,6 +41,8 @@ struct Lints {
     out: Vec<Diagnostic>,
     /// Inside code already reported unreachable, which reports nothing unreachable again.
     dead: bool,
+    /// The program's `enum`s, which a variant pattern's coverage reads.
+    sums: Sums,
 }
 
 /// Every binding this program declares `mut` and never assigns, plus every binding (`mut` or not)
@@ -48,7 +51,7 @@ struct Lints {
 /// Diagnostics come back ordered by span so the CLI and the editor both render them in source order.
 #[must_use]
 pub fn check(program: &Program) -> Vec<Diagnostic> {
-    let mut l = Lints::default();
+    let mut l = Lints { sums: Sums::of(program), ..Lints::default() };
     l.block(&program.block);
     l.out.sort_by_key(|d| d.span.start);
     l.out
@@ -57,7 +60,7 @@ pub fn check(program: &Program) -> Vec<Diagnostic> {
 impl Lints {
     fn block(&mut self, b: &Block) {
         // Desugaring drops the items after one that always exits; this says why they are gone.
-        let cut = crate::exits::first_always_exiting(&b.stmts);
+        let cut = crate::exits::first_always_exiting(&b.stmts, &self.sums);
         if let Some(k) = cut {
             let next = b.stmts.get(k + 1).map(Stmt::span).or_else(|| b.tail.as_deref().map(Expr::span));
             if let (Some(span), false) = (next, self.dead) {
@@ -347,8 +350,10 @@ impl Lints {
             Expr::Break { .. } | Expr::Continue { .. } => {}
             // Each arm's names live over its guard and body. An arm no earlier unguarded arm leaves
             // anything for warns at its pattern; typeck has already refused a match too large or too
-            // complex to check, so a limit here only means there is nothing to add.
-            Expr::Match { scrutinee, arms, .. } => {
+            // complex to check, so a limit here only means there is nothing to add. An `if let` or
+            // `while let` whose fallback the pattern leaves nothing for says so at the pattern: its
+            // `_` is the parser's, never the author's, so it never warns itself.
+            Expr::Match { scrutinee, arms, form, .. } => {
                 self.expr(scrutinee);
                 for arm in arms {
                     let mark = self.scope.len();
@@ -359,9 +364,19 @@ impl Lints {
                     self.expr(&arm.body);
                     self.close(mark);
                 }
-                if let Ok(report) = crate::pattern::check_arms(arms) {
+                if let Ok(report) = crate::pattern::check_arms(arms, &self.sums) {
                     for i in report.unreachable {
-                        self.out.push(Diagnostic::warning(arms[i].pattern.span, "unreachable pattern"));
+                        let message = match form {
+                            MatchForm::Match => "unreachable pattern",
+                            MatchForm::IfLet(IfLetElse::None) => "this pattern always matches",
+                            MatchForm::IfLet(IfLetElse::Block | IfLetElse::If) => {
+                                "this pattern always matches, so the `else` branch never runs"
+                            }
+                            MatchForm::WhileLet => "this pattern always matches; the loop has no pattern-based exit",
+                        };
+                        // A conditional form has one written pattern, and only its fallback can be unreachable.
+                        let at = if *form == MatchForm::Match { i } else { 0 };
+                        self.out.push(Diagnostic::warning(arms[at].pattern.span, message));
                     }
                 }
             }

@@ -12,7 +12,7 @@
 //! **`None` IS THE ORDINARY ANSWER.** A cursor on whitespace, on a keyword, or in `.rxlambda` has
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
-use crate::ast::{Block, Expr, Param, Pattern, PatternKind, Program, Stmt, TypeParam};
+use crate::ast::{Block, Expr, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeParam};
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
@@ -138,8 +138,13 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 // A `while` holds both an expression and a block: a walk that visited neither would
                 // leave a literal in a loop condition with no hover.
+                // A `while let`'s condition is the parser's `true` at the keyword, which no one wrote.
                 Stmt::While { cond, body, .. } => {
-                    exprs.push(cond);
+                    let while_let = body.stmts.is_empty()
+                        && matches!(body.tail.as_deref(), Some(Expr::Match { form: MatchForm::WhileLet, .. }));
+                    if !while_let {
+                        exprs.push(cond);
+                    }
                     blocks.push(body);
                 }
                 Stmt::Error { .. } => {}
@@ -276,7 +281,9 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             PatternKind::Bool(value) => Lit::Bool(*value),
             PatternKind::Char(value) => Lit::Char(*value),
             PatternKind::Str(chars) => Lit::Str(chars.len()),
-            PatternKind::Tuple(subpatterns) | PatternKind::Or(subpatterns) => {
+            PatternKind::Tuple(subpatterns)
+            | PatternKind::Or(subpatterns)
+            | PatternKind::Variant { fields: Some(subpatterns), .. } => {
                 pats.extend(subpatterns);
                 continue;
             }
@@ -284,7 +291,8 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
                 pats.extend(items);
                 continue;
             }
-            PatternKind::Wildcard | PatternKind::Binding(_) => continue,
+            // A path hovers as the variant it names, through the binder's reference.
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Variant { fields: None, .. } => continue,
         };
         record_literal(out, offset, p.span, lit);
     }

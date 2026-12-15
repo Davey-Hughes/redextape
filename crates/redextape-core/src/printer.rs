@@ -18,8 +18,8 @@
 use std::borrow::Borrow;
 
 use crate::ast::{
-    BinOp, Block, Expr, FieldInit, MatchArm, Message, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
-    TypeExprKind, TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, IfLetElse, MatchArm, MatchForm, Message, Param, Pattern, PatternKind, Program, Stmt,
+    TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -376,7 +376,10 @@ impl<'a> Printer<'a> {
                     self.expr_prec(value, 0);
                 }
             }
-            Expr::Match { scrutinee, arms, span } => self.match_arms(scrutinee, arms, *span),
+            Expr::Match { scrutinee, arms, form: MatchForm::IfLet(fallback), .. } => {
+                self.if_let_chain(scrutinee, arms, *fallback);
+            }
+            Expr::Match { scrutinee, arms, span, .. } => self.match_arms(scrutinee, arms, *span),
             Expr::Range { start, end, inclusive, .. } => self.range(start, end, *inclusive),
         }
     }
@@ -556,6 +559,14 @@ impl<'a> Printer<'a> {
                     self.out.push_str("..");
                 }
                 self.out.push(']');
+            }
+            PatternKind::Variant { ty, variant, fields, .. } => {
+                self.out.push_str(ty);
+                self.out.push_str("::");
+                self.out.push_str(variant);
+                if let Some(fields) = fields {
+                    self.pattern_parts('(', ')', fields);
+                }
             }
             PatternKind::Or(alternatives) => {
                 for (i, alt) in alternatives.iter().enumerate() {
@@ -984,6 +995,40 @@ impl<'a> Printer<'a> {
         self.out.push('}');
     }
 
+    /// `if let p = e { A }` and its `else`, from the two arms the parser made: what the `_` arm holds is
+    /// the `else` block, the next link of the chain, or nothing.
+    fn if_let_chain(&mut self, scrutinee: &Expr, arms: &[MatchArm], fallback: IfLetElse) {
+        let [found, miss] = arms else { unreachable!("an `if let` has its pattern's arm and the fallback") };
+        self.out.push_str("if ");
+        self.let_head(&found.pattern, scrutinee);
+        self.out.push(' ');
+        self.expr(&found.body);
+        match fallback {
+            IfLetElse::None => {}
+            IfLetElse::Block | IfLetElse::If => {
+                self.out.push_str(" else ");
+                self.expr(&miss.body);
+            }
+        }
+    }
+
+    /// `let p = e` at the head of an `if let` or `while let`. A `&&` or `||` outside every parenthesis
+    /// does not parse there, so a scrutinee holding one keeps its parentheses.
+    fn let_head(&mut self, pattern: &Pattern, scrutinee: &Expr) {
+        self.out.push_str("let ");
+        self.pattern(pattern);
+        self.out.push_str(" = ");
+        let lazy = |e: &Expr| matches!(e, Expr::Binary { op: BinOp::And | BinOp::Or, .. });
+        let bare = lazy(scrutinee) || matches!(scrutinee, Expr::Range { start, end, .. } if lazy(start) || lazy(end));
+        if bare {
+            self.out.push('(');
+            self.allowing_struct(|p| p.expr_prec(scrutinee, 0));
+            self.out.push(')');
+        } else {
+            self.head(scrutinee);
+        }
+    }
+
     fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: Option<&Block>, else_if: bool) {
         self.out.push_str("if ");
         self.head(cond);
@@ -1030,7 +1075,7 @@ fn bp_of(e: &Expr) -> u8 {
         // A lambda body runs as far as it can, and a range binds below every operator.
         Expr::Lambda { .. } | Expr::Range { .. } => 0,
         // An open `if` takes no operator, call or method after it, so in any of those it parenthesises.
-        Expr::If { .. } if e.is_open_if() => 0,
+        Expr::If { .. } | Expr::Match { .. } if e.is_open_if() => 0,
         // `return` takes the rest as its value, or with none would take the operator after it.
         #[allow(clippy::match_same_arms)]
         Expr::Return { .. } => 0,
@@ -1256,6 +1301,23 @@ impl Printer<'_> {
         self.flush_before(block.span.end, first);
     }
 
+    /// A `while`, or a `while let` as the parser builds one: a loop whose body is only the match of
+    /// the head against the pattern, whose first arm holds the written body.
+    fn while_stmt(&mut self, cond: &Expr, body: &Block) {
+        self.out.push_str("while ");
+        if let (true, Some(Expr::Match { scrutinee, arms, form: MatchForm::WhileLet, .. })) =
+            (body.stmts.is_empty(), body.tail.as_deref())
+        {
+            self.let_head(&arms[0].pattern, scrutinee);
+            self.out.push(' ');
+            self.expr(&arms[0].body);
+        } else {
+            self.head(cond);
+            self.out.push(' ');
+            self.braced(body);
+        }
+    }
+
     fn stmt(&mut self, s: &Stmt) {
         self.visit(s.span());
         match s {
@@ -1314,12 +1376,7 @@ impl Printer<'_> {
                 self.out.push(' ');
                 self.braced(body);
             }
-            Stmt::While { cond, body, .. } => {
-                self.out.push_str("while ");
-                self.head(cond);
-                self.out.push(' ');
-                self.braced(body);
-            }
+            Stmt::While { cond, body, .. } => self.while_stmt(cond, body),
             Stmt::Expr(e) => {
                 self.expr_prec(e, 0);
                 // An open `if` ends at its `}`. An `if` with `else` keeps its `;`: a next statement

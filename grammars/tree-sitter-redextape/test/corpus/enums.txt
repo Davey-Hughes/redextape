@@ -108,3 +108,47 @@ x
       (identifier)
       (type_identifier)))
   (identifier))
+
+================================================================================
+a match on variants, nested in an alternative with a trailing comma
+================================================================================
+
+fn f(o) {
+    match o {
+        Option::Some(Option::None | Option::Some(_),) => 1,
+        Option::None => 0,
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (identifier)
+    (parameters
+      (identifier))
+    (block
+      (match_expression
+        (identifier)
+        (match_arm
+          (variant_pattern
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (or_pattern
+              (variant_pattern
+                (scoped_identifier
+                  (identifier)
+                  (identifier)))
+              (variant_pattern
+                (scoped_identifier
+                  (identifier)
+                  (identifier))
+                (identifier))))
+          (number))
+        (match_arm
+          (variant_pattern
+            (scoped_identifier
+              (identifier)
+              (identifier)))
+          (number))))))

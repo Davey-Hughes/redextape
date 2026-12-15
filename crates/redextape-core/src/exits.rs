@@ -12,43 +12,46 @@
 
 use crate::ast::{Block, Expr, Stmt};
 use crate::diagnostic::Diagnostic;
+use crate::pattern::Sums;
 
 /// True when `e` leaves its block on every path: an exit, a block with an item that always exits, or
 /// an `if` with `else` whose blocks both do, or an exhaustive `match` whose reachable arms all do.
-/// A step loop whose first turn must leave the function also ends its enclosing block.
+/// A step loop whose first turn must leave the function also ends its enclosing block. `sums` is the
+/// program's, which a variant pattern's coverage reads.
 ///
 /// Recursive over nested control positions, so the parser's `MAX_PARSE_DEPTH` bounds it.
 #[must_use]
-pub fn always_exits(e: &Expr) -> bool {
+pub fn always_exits(e: &Expr, sums: &Sums) -> bool {
     match e {
         Expr::Break { .. } | Expr::Continue { .. } | Expr::Return { .. } | Expr::Fail { .. } => true,
         Expr::If { then_blk, else_blk: Some(else_blk), .. } => {
-            block_always_exits(then_blk) && block_always_exits(else_blk)
+            block_always_exits(then_blk, sums) && block_always_exits(else_blk, sums)
         }
         Expr::Match { arms, .. } => {
             // No earlier pattern can hide the first arm. Check its body before running coverage
             // analysis so a match that plainly falls through doesn't need the extra check.
-            arms.first().is_some_and(|first| always_exits(&first.body))
-                && crate::pattern::check_arms(arms).is_ok_and(|report| {
-                    report.missing.is_none() && report.reachable_arms(arms).skip(1).all(|arm| always_exits(&arm.body))
+            arms.first().is_some_and(|first| always_exits(&first.body, sums))
+                && crate::pattern::check_arms(arms, sums).is_ok_and(|report| {
+                    report.missing.is_none()
+                        && report.reachable_arms(arms).skip(1).all(|arm| always_exits(&arm.body, sums))
                 })
         }
-        Expr::Block { block, .. } => block_always_exits(block),
+        Expr::Block { block, .. } => block_always_exits(block, sums),
         _ => false,
     }
 }
 
 /// True when some item of `b`, a statement or its tail, always exits.
 #[must_use]
-pub fn block_always_exits(b: &Block) -> bool {
-    first_always_exiting(&b.stmts).is_some() || b.tail.as_deref().is_some_and(always_exits)
+pub fn block_always_exits(b: &Block, sums: &Sums) -> bool {
+    first_always_exiting(&b.stmts, sums).is_some() || b.tail.as_deref().is_some_and(|t| always_exits(t, sums))
 }
 
 /// The index of the first of `stmts` that always exits, if any: every item after it is unreachable.
 #[must_use]
-pub fn first_always_exiting(stmts: &[Stmt]) -> Option<usize> {
+pub fn first_always_exiting(stmts: &[Stmt], sums: &Sums) -> Option<usize> {
     stmts.iter().position(|s| match s {
-        Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => always_exits(e),
+        Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => always_exits(e, sums),
         Stmt::StepLoop { cond, body, .. } => step_loop_exits_on_first_turn(cond.as_ref(), body),
         _ => false,
     })
@@ -464,10 +467,12 @@ mod tests {
     fn always_exits_needs_every_path_to_leave() {
         let tail = |src: &str| {
             let (program, _) = crate::parser::parse(src);
-            let block = program.expect("parses").block;
+            let program = program.expect("parses");
+            let sums = Sums::of(&program);
+            let block = program.block;
             match (block.tail.as_deref(), block.stmts.last()) {
-                (Some(tail), _) => always_exits(tail),
-                (None, Some(Stmt::Expr(e))) => always_exits(e),
+                (Some(tail), _) => always_exits(tail, &sums),
+                (None, Some(Stmt::Expr(e))) => always_exits(e, &sums),
                 _ => panic!("{src} has no item"),
             }
         };
@@ -483,5 +488,11 @@ mod tests {
         assert!(tail("match b { true => return 1, false => return 2, _ => {} }"));
         assert!(!tail("match n { 0 => return 7 }"));
         assert!(!tail("match n { _ if n > 0 => return 7, _ => {} }"));
+        // A variant's coverage reads the program's own declaration.
+        let o = "enum Option<T> { None, Some(T) } ";
+        assert!(tail(&format!("{o}match o {{ Option::None => return 1, Option::Some(_) => break }}")));
+        assert!(!tail(&format!("{o}match o {{ Option::Some(_) => break }}")));
+        assert!(tail(&format!("{o}if let Option::Some(_) = o {{ return 1 }} else {{ break }}")));
+        assert!(!tail(&format!("{o}if let Option::Some(_) = o {{ return 1 }}")));
     }
 }

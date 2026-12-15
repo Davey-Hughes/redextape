@@ -671,3 +671,40 @@ match || P { x: 1 } { _ => 0 }
     (match_arm
       (identifier)
       (number))))
+
+================================================================================
+an if let chain mixed with a plain else if
+================================================================================
+
+if let true = (a && b) { 1 } else if a { 2 } else if let Tree::Node(l, _, r) = t { l } else { 0 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (if_expression
+    (let_condition
+      (boolean)
+      (parenthesized_expression
+        (binary_expression
+          (identifier)
+          (identifier))))
+    (block
+      (number))
+    (if_expression
+      (identifier)
+      (block
+        (number))
+      (if_expression
+        (let_condition
+          (variant_pattern
+            (scoped_identifier
+              (identifier)
+              (identifier))
+            (identifier)
+            (identifier)
+            (identifier))
+          (identifier))
+        (block
+          (identifier))
+        (block
+          (number))))))

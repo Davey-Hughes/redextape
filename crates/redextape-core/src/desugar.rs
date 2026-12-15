@@ -63,6 +63,7 @@
 use crate::ast::{self, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::library::{self, Library};
+use crate::pattern::Sums;
 use crate::span::Span;
 use crate::ty::Ty;
 use crate::typeck::{NodeTypes, TypedSite, node_types};
@@ -95,7 +96,7 @@ pub const ASSERTION_FAILED: &str = "assertion failed";
 /// See `Expr::List`'s arm in `lower_expr_at`.
 #[must_use]
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
-    let _sums = SumsInScope::enter(sums_of(program));
+    let _sums = SumsInScope::enter(Sums::of(program));
     let types = node_types(program);
     let mut g = Lower::new(program, &types);
     let mut spans = Vec::new();
@@ -145,26 +146,18 @@ pub fn desugar(program: &Program) -> Core {
     desugar_mapped(program).0
 }
 
-/// Each declared variant's tag and field count, by `(type, variant)`: what `lower_expr_at` needs of an
-/// `enum` to build its values. The program typechecked, so each name is declared once.
-type Sums = HashMap<(String, String), (u64, usize)>;
-
-fn sums_of(program: &Program) -> Sums {
-    let mut sums = Sums::new();
-    for stmt in &program.block.stmts {
-        if let Stmt::SumType { name, variants, .. } = stmt {
-            for (tag, v) in (0u64..).zip(variants) {
-                sums.entry((name.clone(), v.name.clone())).or_insert((tag, v.fields.len()));
-            }
-        }
-    }
-    sums
+thread_local! {
+    /// The `Sums` of the program `desugar_mapped` is lowering: each declared variant's tag, its index in
+    /// declaration order, and field count, what a path needs to build a value and a pattern to test one,
+    /// and the table typeck's and the lints' coverage reads. Set for one call and put back after it,
+    /// rather than threaded through every lowering function, since only paths and patterns read it.
+    /// A caller outside lowering sets it too: see `fn_run_dependencies`.
+    static SUMS: RefCell<Sums> = RefCell::new(Sums::default());
 }
 
-thread_local! {
-    /// The `Sums` of the program `desugar_mapped` is lowering. Set for one call and put back after it,
-    /// rather than threaded through every lowering function, since only a path reads it.
-    static SUMS: RefCell<Sums> = RefCell::new(Sums::new());
+/// `f` with the program's `Sums`.
+fn with_sums<R>(f: impl FnOnce(&Sums) -> R) -> R {
+    SUMS.with(|s| f(&s.borrow()))
 }
 
 /// While alive, `SUMS` holds one program's table; dropping it restores the table that was there.
@@ -187,7 +180,15 @@ impl Drop for SumsInScope {
 /// `ty::variant`'s tag and field count, or `None` for a path no declaration answers (never, once the
 /// program has typechecked).
 fn variant_of(ty: &str, variant: &str) -> Option<(u64, usize)> {
-    SUMS.with(|s| s.borrow().get(&(ty.to_string(), variant.to_string())).copied())
+    with_sums(|sums| match sums.variant(ty, variant)? {
+        (crate::pattern::Ctor::Variant(_, tag), fields) => Some((tag as u64, fields)),
+        _ => None,
+    })
+}
+
+/// Whether `ty` declares one variant only, whose values need no tag test.
+fn single_variant(ty: &str) -> bool {
+    with_sums(|sums| sums.get(ty).is_some_and(|sum| sum.variants.len() == 1))
 }
 
 /// `$cons(tag, fields)`: the tag and the outer cell at the path's span, the fields' list as a list
@@ -355,7 +356,7 @@ fn lower_items_at(
     let cut = if cx.in_step_body {
         crate::exits::first_always_exiting_step_body(stmts)
     } else {
-        crate::exits::first_always_exiting(stmts)
+        with_sums(|sums| crate::exits::first_always_exiting(stmts, sums))
     };
     let (stmts, tail) = match cut {
         Some(k) => (&stmts[..=k], None),
@@ -770,7 +771,7 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             Core::If(mint(g, *span, spans), test, then_c, else_c)
         }
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
-        Expr::Match { scrutinee, arms, span } => lower_match_at(g, scrutinee, arms, *span, cx, log, spans),
+        Expr::Match { scrutinee, arms, span, .. } => lower_match_at(g, scrutinee, arms, *span, cx, log, spans),
         _ => lower_expr_at(g, expr, spans),
     }
 }
@@ -823,8 +824,9 @@ fn guard_clause_at(
     if cx.fn_id.is_none() && cx.loop_id.is_none() {
         return Err(acc);
     }
-    let then_leaves = block_always_exits(then_blk) && !else_blk.as_ref().is_some_and(has_exit);
-    let else_leaves = else_blk.as_ref().is_some_and(block_always_exits) && !has_exit(then_blk);
+    let leaves = |b: &Block| with_sums(|sums| block_always_exits(b, sums));
+    let then_leaves = leaves(then_blk) && !else_blk.as_ref().is_some_and(has_exit);
+    let else_leaves = else_blk.as_ref().is_some_and(leaves) && !has_exit(then_blk);
     if !then_leaves && !else_leaves {
         return Err(acc);
     }
@@ -1227,7 +1229,7 @@ fn lower_compound_at(
 ///    INNERMOST while a sibling that calls the name wants it OUTERMOST, and no nesting satisfies
 ///    both. See `infer_fn_run`'s doc comment for the unsound shape it closes.
 fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
-    let groups = strongly_connected(&fn_run_dependencies(run));
+    let groups = strongly_connected(&run_dependencies(run));
     let mut acc = acc;
     for group in groups.iter().rev() {
         acc = match group.as_slice() {
@@ -1302,7 +1304,17 @@ fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(
 /// An edge `i -> j` means member `i`'s body references member `j`'s name free — by call or as a
 /// value (`free_member_refs`). Self-edges are dropped: a lone self-recursive `fn` is a component of
 /// one, and `LetRec` already handles it.
-pub(crate) fn fn_run_dependencies(stmts: &[Stmt]) -> Vec<Vec<usize>> {
+///
+/// `sums` is the program's `enum` table, which decides which `match` arms are reachable and which
+/// statements an exiting `match` cuts off. Typeck and the library loader group functions with this
+/// walk before lowering runs, so they pass the table in; lowering's own grouping must see the same.
+pub(crate) fn fn_run_dependencies(stmts: &[Stmt], sums: &Sums) -> Vec<Vec<usize>> {
+    let _sums = SumsInScope::enter(sums.clone());
+    run_dependencies(stmts)
+}
+
+/// `fn_run_dependencies` with the table `SUMS` holds.
+fn run_dependencies(stmts: &[Stmt]) -> Vec<Vec<usize>> {
     // name -> index. `typeck::infer_fn_run` rejects a run that binds the same name twice, so on any
     // program that got here from source this is a bijection and the insert never collides. It stays
     // last-wins for the raw-AST case (`desugar` is `pub`), matching `TyEnv::lookup`'s reverse scan
@@ -1481,7 +1493,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 Expr::Break { .. } | Expr::Continue { .. } => {}
                 Expr::Match { scrutinee, arms, .. } => {
                     work.push(Work::E(scrutinee, scope));
-                    let coverage = members.and_then(|_| crate::pattern::check_arms(arms).ok());
+                    let coverage = members.and_then(|_| with_sums(|sums| crate::pattern::check_arms(arms, sums).ok()));
                     for (i, arm) in arms.iter().enumerate() {
                         if coverage.as_ref().is_none_or(|report| report.is_reachable(i)) {
                             work.push(Work::Arm(arm, scope));
@@ -1508,7 +1520,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 // body in that run — the rule `typeck::infer_fn_run` applies.
                 // A discarded suffix must not create a recursive component in the live code.
                 let (stmts, tail) = if members.is_some()
-                    && let Some(cut) = crate::exits::first_always_exiting(stmts)
+                    && let Some(cut) = with_sums(|sums| crate::exits::first_always_exiting(stmts, sums))
                 {
                     (&stmts[..=cut], None)
                 } else {
@@ -2127,7 +2139,7 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             spans.push((id, *span));
             Core::Var(id, "$error".into())
         }
-        Expr::Match { scrutinee, arms, span } => {
+        Expr::Match { scrutinee, arms, span, .. } => {
             lower_match_at(g, scrutinee, arms, *span, Cx::VALUE, &mut Flags::new(), spans)
         }
         // `!a` is `if a { false } else { true }`. Both made-up `Bool`s and the `If` take the `!`
@@ -2699,7 +2711,7 @@ fn lower_match_at(
     spans.push((id, span));
     let root = format!("$match{id}");
     let value = Box::new(lower_expr_at(g, scrutinee, spans));
-    let (kept, exhaustive): (Vec<&MatchArm>, bool) = match crate::pattern::check_arms(arms) {
+    let (kept, exhaustive): (Vec<&MatchArm>, bool) = match with_sums(|sums| crate::pattern::check_arms(arms, sums)) {
         Ok(report) => (report.reachable_arms(arms).collect(), report.missing.is_none()),
         Err(_) => (arms.iter().collect(), false),
     };
@@ -2814,7 +2826,8 @@ impl Default for Plan<'_> {
     }
 }
 
-/// Does `p` test anything, or does every value of its type match it?
+/// Does `p` test anything, or does every value of its type match it? A variant of a one-variant
+/// `enum` tests only its fields.
 fn refutable(p: &Pattern) -> bool {
     match &p.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => false,
@@ -2822,6 +2835,9 @@ fn refutable(p: &Pattern) -> bool {
         PatternKind::Tuple(parts) => parts.iter().any(refutable),
         PatternKind::List { items, tail } => tail.is_none() || !items.is_empty(),
         PatternKind::Or(alternatives) => alternatives.iter().all(refutable),
+        PatternKind::Variant { ty, fields, .. } => {
+            !single_variant(ty) || fields.as_deref().unwrap_or_default().iter().any(refutable)
+        }
     }
 }
 
@@ -2893,6 +2909,27 @@ impl<'a> Plan<'a> {
                     self.check(Check::Empty, end, p.span, out);
                 }
             }
+            // `$head` of a variant's value is its tag, which is tested before any field is read; field
+            // `i` is the `$head` after `i + 1` `$tail`s. The path takes the tag's reads and test, and
+            // each field's pattern its own projection.
+            PatternKind::Variant { ty, ty_span, variant, variant_span, fields } => {
+                let path = ty_span.merge(*variant_span);
+                if !single_variant(ty) {
+                    let tag = variant_of(ty, variant).map_or(u64::MAX, |(tag, _)| tag);
+                    let head = self.child(at, "$head", path);
+                    self.check(Check::Nat(tag), head, path, out);
+                }
+                let fields = fields.as_deref().unwrap_or_default();
+                let Some(last) = fields.iter().rposition(refutable) else { return };
+                let mut cur = at;
+                for field in fields.iter().take(last + 1) {
+                    cur = self.child(cur, "$tail", field.span);
+                    if refutable(field) {
+                        let head = self.child(cur, "$head", field.span);
+                        self.test(field, head, out);
+                    }
+                }
+            }
             PatternKind::Or(alternatives) => {
                 if !refutable(p) {
                     return;
@@ -2923,6 +2960,18 @@ impl<'a> Plan<'a> {
             | PatternKind::Char(_)
             | PatternKind::Str(_) => {}
             PatternKind::Tuple(parts) => self.bind_parts(parts, at, out),
+            PatternKind::Variant { fields, .. } => {
+                let fields = fields.as_deref().unwrap_or_default();
+                let Some(last) = fields.iter().rposition(binds_any) else { return };
+                let mut cur = at;
+                for field in fields.iter().take(last + 1) {
+                    cur = self.child(cur, "$tail", field.span);
+                    if binds_any(field) {
+                        let head = self.child(cur, "$head", field.span);
+                        self.binds(field, head, out);
+                    }
+                }
+            }
             PatternKind::List { items, tail } => {
                 let rest = tail.as_ref().and_then(|t| t.binding.as_ref().map(|b| (b, t.span)));
                 let last = if rest.is_some() { Some(items.len()) } else { items.iter().rposition(binds_any) };

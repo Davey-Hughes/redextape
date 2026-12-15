@@ -28,8 +28,8 @@ use common::core_of;
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
 /// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
-/// `for` loops, `EXIT_DEMOS`' fifth, two `match`es, a `panic`, an `assert` and two enums.
-/// Both backends accept these programs, so both halves of the map must cover their generated nodes.
+/// `for` loops, `EXIT_DEMOS`' fifth, two `match`es, a `panic`, an `assert`, two enums, a variant
+/// `match`, and `if let` beside `while let`. Both backends accept these, so both halves must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
@@ -67,6 +67,15 @@ const BOTH_BACKENDS: &[&str] = &[
     // Enum variants, called and bare, whose tag and cells desugar makes up and points at the path.
     "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn build(n: Nat) -> Tree { if n == 0 { Tree::Leaf } else { Tree::Node(build(n - 1), n, Tree::Leaf) } } build(3)",
     "enum Option<T> { None, Some(T) } [Option::None, Option::Some(1)]",
+    // A `match` on variants: the tag tests and field reads desugar points at the paths and patterns.
+    "enum Tree { Leaf, Node(Tree, Nat, Tree) } fn sum(t) { match t { Tree::Leaf => 0, Tree::Node(l, v, r) => sum(l) + v + sum(r) } } \
+     fn depth(t) { match t { Tree::Leaf => 0, Tree::Node(l, _, r) => { let a = depth(l); let b = depth(r); if a > b { a + 1 } else { b + 1 } } } } \
+     let e = Tree::Leaf; let t = Tree::Node(Tree::Node(e, 1, e), 2, Tree::Node(Tree::Node(e, 3, e), 4, e)); (sum(t), depth(t))",
+    // `if let` and `while let`, whose fallback arms point at `else` and `while`.
+    "enum Option<T> { None, Some(T) } fn f(a, b) { let mut n = 0; if let Option::Some(x) = a { n = x; } \
+     if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 9; } n } \
+     let mut q = [Option::Some(1), Option::None]; let mut s = 0; while let [Option::Some(x), r @ ..] = q { q = r; s = s + x; } \
+     f(Option::None, Option::Some(2)) + s",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
