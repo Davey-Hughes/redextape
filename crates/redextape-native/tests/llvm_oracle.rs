@@ -26,18 +26,18 @@
 
 use proptest::prelude::*;
 use redextape_core::desugar::desugar;
-use redextape_core::language::Language;
+use redextape_core::language::{Currying, Language, Options};
 use redextape_core::parser::parse;
 use redextape_core::tm::{DEFAULT_CAPS, RxmRun, decode_rxm_reason, decode_rxm_ty_opaque, lower_program, run_rxm};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run, run_in};
+use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
 use redextape_test_support::arb_expr_below;
 
 mod common;
-use common::{assert_refused_at, core_of, core_of_in, parsed};
+use common::{assert_refused_at, core_of, core_of_in, parsed_with};
 
 /// Every level `OptLevel` offers, the size-oriented ones (`Os`/`Oz`) included, swept rather than
 /// spot-checking `O3` and hoping.
@@ -72,8 +72,13 @@ fn assert_cross_backend_agree(src: &str) {
 
 /// `assert_cross_backend_agree` over `src` written in `language`.
 fn assert_cross_backend_agree_in(language: Language, src: &str) {
-    let witness = run_in(language, src);
-    let prog = parsed(language, src, &witness);
+    assert_cross_backend_agree_with(language, Options::default(), src);
+}
+
+/// `assert_cross_backend_agree_in` with `src` parsed under `options`, on every leg including the reference.
+fn assert_cross_backend_agree_with(language: Language, options: Options, src: &str) {
+    let witness = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &witness);
     let witness = witness.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
     let reference = witness.observable();
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
@@ -97,7 +102,7 @@ fn assert_cross_backend_agree_in(language: Language, src: &str) {
 
 /// The twin reads its program in the language it is given. `1 + 2` is clean redextape that it passes,
 /// so a twin that read it as redextape would not stop at the refusal: a reference run that read
-/// redextape stops at `parsed`'s check that the reference refused too, and a parse reading redextape
+/// redextape stops at `parsed_with`'s check that the reference refused too, and a parse reading redextape
 /// reaches the reference's failure instead.
 #[test]
 fn the_cross_backend_oracle_reads_its_program_in_the_language_it_is_given() {
@@ -1044,5 +1049,30 @@ fn reference_cranelift_llvm_agree_on_the_ml_demos() {
     }
     for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
         assert_cross_backend_agree_in(Language::Ml, &ml_example(stem));
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `ML_CURRYING_DEMOS`, kept equal by that file's
+/// `ml_currying_demos_stay_synced_with_every_copy`.
+const ML_CURRYING_DEMOS: &[&str] = &[
+    "let rec add3 a b c = a + b + c let main = let f = add3 (1 + 1) in f 3 4",
+    "let pick b = if b then (fun x -> x + 1) else (fun x -> x * 2) let main = pick false 5",
+    "let add a b = a + b let ap add x = add x let main = ap (fun y -> y * 3) 4 + add 1 2",
+    "let mul = fun a b -> a * b let main = mul 6 7",
+    "let add3 a b c = a + b + c let main = let g = add3 1 in let h = g 2 in h 3",
+    "let ap2 (f : nat -> nat -> nat) x y = f x y let add a b = a + b let main = ap2 add 1 2",
+    "let f eq b c = if b then eq + c else c\nlet main = let g = f (1 + 1) ([1] = [1]) in g 3",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_currying_demos_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_CURRYING_DEMOS.iter().chain(ML_DEMOS) {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+        for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
+            assert_cross_backend_agree_with(Language::Ml, options, &ml_example(stem));
+        }
     }
 }

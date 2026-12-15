@@ -1,0 +1,4 @@
+note: the fitting run did not halt within 5000000 steps or 5000000 tape cells (`TM_DEFAULT_CAPS`)
+  the file is written and is faithful — a header records the INITIAL tapes and the decoding recipe, never the answer —
+  but `redextape run` will meet the same cap on it and exit 1
+  this ML-like program was lowered curried, one argument per call; `--ml-currying all-at-once` passes a function all its arguments in one call, which can cost a machine far fewer steps

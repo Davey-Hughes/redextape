@@ -1,0 +1,2 @@
+let rec spin a b = spin b a
+let main = spin 1 2

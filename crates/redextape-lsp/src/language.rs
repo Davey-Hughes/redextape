@@ -61,8 +61,14 @@ impl Language {
     /// that fails, so both kinds show together.
     #[must_use]
     pub fn diagnostics(self, src: &str) -> Vec<Diagnostic> {
+        self.diagnostics_with(src, redextape_core::language::Options::default())
+    }
+
+    /// `diagnostics`, with a source form parsed under `options`. Only the ML-like front end reads them.
+    #[must_use]
+    pub fn diagnostics_with(self, src: &str, options: redextape_core::language::Options) -> Vec<Diagnostic> {
         match self {
-            Language::Source(l) => redextape_core::analyze_in(l, src).diagnostics,
+            Language::Source(l) => redextape_core::analyze_with(l, options, src).diagnostics,
             Language::Lambda => redextape_core::lambda::parse_lambda(src).1,
             Language::Tm => redextape_core::tm::parse_tm_full(src).diagnostics,
             Language::Rxm => {

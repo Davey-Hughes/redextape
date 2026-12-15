@@ -93,3 +93,65 @@ describe('a source language named by its LSP id', () => {
     expect(() => analyze('1 + 2', 'c')).toThrow('unknown language "c"')
   })
 })
+
+/**
+ * **THE CURRYING MODE CROSSES AFTER THE LANGUAGE, AND ONLY ML-LIKE SOURCE READS IT.** R1 passes `add` where a function
+ * of one argument is expected and calls it with two: clean curried, refused all at once. An export that dropped its
+ * trailing mode would build R1 a session in every mode.
+ */
+describe('an ML-like currying mode', () => {
+  const r1 = 'let apply1 g = g 1 let add a b = a + b let main = apply1 add 2'
+  const arity = ['this function takes 1 argument(s) but 2 were supplied']
+  const example = (file: string) =>
+    readFileSync(fileURLToPath(new URL(`../../src/examples/${file}`, import.meta.url)), 'utf8')
+  const capped = (src: string, language: string, currying?: string) =>
+    compileWithCaps(src, 'unary', null, 1000, undefined, undefined, undefined, language, currying) as Compiled
+
+  it('refuses R1 all at once through compile, compileWithCaps and analyze, and runs it curried', () => {
+    for (const compiled of [
+      compile(r1, 'unary', null, 'redextape_ml', 'all-at-once') as Compiled,
+      capped(r1, 'redextape_ml', 'all-at-once'),
+    ]) {
+      expect(compiled.diagnostics.map((d) => d.message)).toEqual(arity)
+      expect(compiled.session).toBe(null)
+    }
+    expect((analyze(r1, 'redextape_ml', 'all-at-once') as { message: string }[]).map((d) => d.message)).toEqual(arity)
+    for (const currying of ['curried', undefined]) {
+      const compiled = compile(r1, 'unary', null, 'redextape_ml', currying) as Compiled
+      expect(compiled.diagnostics).toEqual([])
+      expect(compiled.session?.evaluate()).toEqual({ Value: { text: '3' } })
+      compiled.session?.free()
+      expect(analyze(r1, 'redextape_ml', currying)).toEqual([])
+    }
+  })
+
+  it('says whether a session was lowered curried', () => {
+    const mapFold = example('map-fold.rxml')
+    for (const [currying, want] of [
+      [undefined, true],
+      ['curried', true],
+      ['all-at-once', false],
+    ] as const) {
+      const session = capped(mapFold, 'redextape_ml', currying).session
+      expect(session?.loweredCurried()).toBe(want)
+      session?.free()
+    }
+    for (const [src, language] of [
+      [example('fact.rxml'), 'redextape_ml'],
+      [example('map-fold.rxc'), 'redextape_c'],
+      [example('map-fold.rxt'), 'redextape'],
+    ] as const) {
+      for (const currying of [undefined, 'curried', 'all-at-once']) {
+        const session = capped(src, language, currying).session
+        expect(session?.loweredCurried(), `${language} ${currying}`).toBe(false)
+        session?.free()
+      }
+    }
+  })
+
+  it('throws for a mode it does not know, as an unknown language does', () => {
+    expect(() => compile('1 + 2', 'unary', null, 'redextape', 'sideways')).toThrow('unknown currying "sideways"')
+    expect(() => capped('1 + 2', 'redextape', 'sideways')).toThrow('unknown currying "sideways"')
+    expect(() => analyze('1 + 2', 'redextape', 'sideways')).toThrow('unknown currying "sideways"')
+  })
+})

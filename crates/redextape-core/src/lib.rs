@@ -72,7 +72,13 @@ pub fn analyze(src: &str) -> Analysis {
 /// `analyze` for `src` written in `language`.
 #[must_use]
 pub fn analyze_in(language: language::Language, src: &str) -> Analysis {
-    let (program, mut diagnostics) = language.parse(src, language::ParseFor::Run);
+    analyze_with(language, language::Options::default(), src)
+}
+
+/// `analyze_in`, parsing with `options`.
+#[must_use]
+pub fn analyze_with(language: language::Language, options: language::Options, src: &str) -> Analysis {
+    let (program, mut diagnostics) = language.parse_with(src, language::ParseFor::Run, options);
     let Some(program) = program else {
         return Analysis { diagnostics, core: None };
     };
@@ -115,7 +121,16 @@ pub fn run(src: &str) -> Result<value::Value, RunError> {
 ///
 /// As `run`'s.
 pub fn run_in(language: language::Language, src: &str) -> Result<value::Value, RunError> {
-    let analysis = analyze_in(language, src);
+    run_with(language, language::Options::default(), src)
+}
+
+/// `run_in`, parsing with `options`.
+///
+/// # Errors
+///
+/// As `run`'s.
+pub fn run_with(language: language::Language, options: language::Options, src: &str) -> Result<value::Value, RunError> {
+    let analysis = analyze_with(language, options, src);
     match analysis.core {
         Some(core) => interp::eval(&core).map_err(RunError::Runtime),
         None => Err(RunError::Static(analysis.diagnostics)),

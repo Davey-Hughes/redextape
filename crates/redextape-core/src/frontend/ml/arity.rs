@@ -1,0 +1,242 @@
+//! What an application means all at once. `Lowering::apply` leaves each written application as one
+//! call of every argument, and this pass shapes it by what its callee owes, which needs the whole tree:
+//! a `let rec … and …` member calls a later one.
+//!
+//! A name owes the arity of the function it binds: a `let rec` or `and` member, or a `let`
+//! of a `fun`, of a name that owes, or of a partial application, which owes what it left. In
+//! `h a1 … an` with a bare `h` owing k, n = k is one call, n > k calls the first k and then calls the
+//! result with the rest, and 0 < n < k is one lambda for the owed suffix that calls `h` with all k.
+//! Every other callee, a parameter, a call's result or a name written in parentheses, takes all its
+//! arguments in one call, so a function it receives must be passed them all at once.
+//!
+//! A nonrecursive `let` sees the scope before it; a `let rec … and …` group sees all of itself.
+//! Parameters, pattern bindings and `let`s of unknown arity shadow what came before.
+
+use crate::ast::{Block, Expr, Param, Stmt};
+use crate::diagnostic::Diagnostic;
+use crate::span::Span;
+
+/// Limit the generated AST separately from the parsed tokens: one short call can fill many slots.
+const MAX_PARTIAL_APPLICATION_NODES: usize = crate::parser::MAX_TOKENS;
+
+/// Shapes applications by what their callees owe. On exhaustion the rest of the tree stays as parsed.
+pub(super) fn resolve(block: &mut Block) -> Result<(), Diagnostic> {
+    Resolver { scope: Vec::new(), next: 0, remaining: MAX_PARTIAL_APPLICATION_NODES }.block(block)
+        .map_err(|span| Diagnostic::error(span, format!(
+            "ML-like program exceeds the partial application expansion limit of {MAX_PARTIAL_APPLICATION_NODES} nodes"
+        )))
+}
+
+struct Resolver {
+    /// Arity alone lets even long alias chains share what a wide function owes at constant cost.
+    scope: Vec<(String, Option<usize>)>,
+    next: usize,
+    remaining: usize,
+}
+
+impl Resolver {
+    fn lookup(&self, name: &str) -> Option<usize> {
+        self.scope.iter().rev().find(|(n, _)| n == name).and_then(|(_, owed)| *owed)
+    }
+
+    fn shadow(&mut self, name: &str) {
+        self.scope.push((name.to_string(), None));
+    }
+
+    /// Reserve `$ml$` for these bindings: a single `$` also prefixes helpers inserted by desugaring.
+    fn mint(&mut self) -> String {
+        let id = self.next;
+        self.next += 1;
+        format!("$ml${id}")
+    }
+
+    fn block(&mut self, b: &mut Block) -> Result<(), Span> {
+        let mark = self.scope.len();
+        self.stmts(&mut b.stmts)?;
+        if let Some(tail) = &mut b.tail {
+            self.expr(tail)?;
+        }
+        self.scope.truncate(mark);
+        Ok(())
+    }
+
+    fn stmts(&mut self, stmts: &mut [Stmt]) -> Result<(), Span> {
+        let mut i = 0;
+        while i < stmts.len() {
+            if let Stmt::Let { name, value, .. } = &mut stmts[i] {
+                let owed = self.expr(value)?;
+                self.scope.push((name.clone(), owed));
+                i += 1;
+                continue;
+            }
+            if !matches!(stmts[i], Stmt::Fn { .. }) {
+                i += 1;
+                continue;
+            }
+            // A `let rec` group: its first member starts a run and each `and` continues it.
+            let end =
+                i + 1 + stmts[i + 1..].iter().take_while(|s| matches!(s, Stmt::Fn { starts_run: false, .. })).count();
+            for s in &stmts[i..end] {
+                if let Stmt::Fn { name, params, .. } = s {
+                    self.scope.push((name.clone(), Some(params.len())));
+                }
+            }
+            for s in &mut stmts[i..end] {
+                if let Stmt::Fn { params, body, .. } = s {
+                    let mark = self.scope.len();
+                    for p in params.iter() {
+                        self.shadow(&p.name);
+                    }
+                    self.block(body)?;
+                    self.scope.truncate(mark);
+                }
+            }
+            i = end;
+        }
+        Ok(())
+    }
+
+    /// Shapes the applications in `e` and answers what `e`'s value owes.
+    fn expr(&mut self, e: &mut Expr) -> Result<Option<usize>, Span> {
+        if matches!(e, Expr::Binary { .. }) {
+            // Iterative down the left spine: an operator chain nests one level per operator, which no
+            // parse depth limits.
+            let mut rights = Vec::new();
+            let mut cur = e;
+            while let Expr::Binary { lhs, rhs, .. } = cur {
+                rights.push(&mut **rhs);
+                cur = &mut **lhs;
+            }
+            self.expr(cur)?;
+            for r in rights.into_iter().rev() {
+                self.expr(r)?;
+            }
+            return Ok(None);
+        }
+        Ok(match e {
+            Expr::Var { name, .. } => self.lookup(name),
+            Expr::Lambda { params, body, .. } => {
+                let mark = self.scope.len();
+                for p in params.iter() {
+                    self.shadow(&p.name);
+                }
+                self.expr(body)?;
+                self.scope.truncate(mark);
+                Some(params.len())
+            }
+            Expr::Call { .. } => return self.call(e),
+            Expr::Cons { head, tail, .. } => {
+                self.expr(head)?;
+                self.expr(tail)?;
+                None
+            }
+            Expr::Not { operand, .. } => {
+                self.expr(operand)?;
+                None
+            }
+            Expr::List { items, .. } => {
+                for item in items {
+                    self.expr(item)?;
+                }
+                None
+            }
+            Expr::Block { block, .. } => {
+                self.block(block)?;
+                None
+            }
+            Expr::If { cond, then_blk, else_blk, .. } => {
+                self.expr(cond)?;
+                self.block(then_blk)?;
+                if let Some(b) = else_blk {
+                    self.block(b)?;
+                }
+                None
+            }
+            Expr::Match { scrutinee, arms, .. } => {
+                self.expr(scrutinee)?;
+                for arm in arms {
+                    let mark = self.scope.len();
+                    for (name, _) in arm.pattern.bindings() {
+                        self.shadow(name);
+                    }
+                    if let Some(guard) = &mut arm.guard {
+                        self.expr(guard)?;
+                    }
+                    self.expr(&mut arm.body)?;
+                    self.scope.truncate(mark);
+                }
+                None
+            }
+            // The ML-like parser builds no other expression.
+            _ => None,
+        })
+    }
+
+    /// One written application, `h a1 … an`.
+    fn call(&mut self, e: &mut Expr) -> Result<Option<usize>, Span> {
+        let Expr::Call { callee, args, span } = e else { return Ok(None) };
+        // A callee in parentheses starts after the application does.
+        let owed = match &mut **callee {
+            Expr::Var { name, span: at } if at.start == span.start => self.lookup(name),
+            Expr::Var { .. } => None,
+            other => {
+                self.expr(other)?;
+                None
+            }
+        };
+        for a in args.iter_mut() {
+            self.expr(a)?;
+        }
+        let Some(k) = owed else { return Ok(None) };
+        let n = args.len();
+        if n == k {
+            return Ok(None);
+        }
+        let span = *span;
+        if n > k {
+            let h = std::mem::replace(&mut **callee, Expr::Nat { value: 0, span });
+            let rest = args.split_off(k);
+            let first = std::mem::replace(args, rest);
+            let inner = Span::new(span.start, first[k - 1].span().end);
+            **callee = Expr::Call { callee: Box::new(h), args: first, span: inner };
+            return Ok(None);
+        }
+        let missing = k - n;
+        let eager = args.iter().filter(|arg| !copyable_argument(arg)).count();
+        // Pay for the call, lambda, optional block, and each new binding and variable use.
+        let cost = 2 + usize::from(eager != 0) + 2 * (missing + eager);
+        self.remaining = self.remaining.checked_sub(cost).ok_or(span)?;
+        let h = std::mem::replace(&mut **callee, Expr::Nat { value: 0, span });
+        // Partial: a literal or a name is copied into the call, and anything else is evaluated once, here
+        // and in order, so a fault in it is not put off until the closure is called.
+        let mut stmts = Vec::with_capacity(eager);
+        let mut passed = Vec::with_capacity(k);
+        for arg in std::mem::take(args) {
+            if copyable_argument(&arg) {
+                passed.push(arg);
+                continue;
+            }
+            let name = self.mint();
+            passed.push(Expr::Var { name: name.clone(), span });
+            stmts.push(Stmt::Let { name, mutable: false, value: arg, name_span: span, span, ty: None });
+        }
+        let mut params = Vec::with_capacity(missing);
+        for _ in 0..missing {
+            let name = self.mint();
+            passed.push(Expr::Var { name: name.clone(), span });
+            params.push(Param { name, span, ty: None });
+        }
+        let body = Expr::Call { callee: Box::new(h), args: passed, span };
+        let lambda = Expr::Lambda { params, body: Box::new(body), span };
+        *e = if stmts.is_empty() {
+            lambda
+        } else {
+            Expr::Block { block: Box::new(Block { stmts, tail: Some(Box::new(lambda)), span }), span }
+        };
+        Ok(Some(missing))
+    }
+}
+
+fn copyable_argument(arg: &Expr) -> bool {
+    matches!(arg, Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. })
+}

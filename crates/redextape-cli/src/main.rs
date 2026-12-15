@@ -20,6 +20,7 @@ use input::Input;
 use std::io::Write;
 use std::process::ExitCode;
 
+#[allow(clippy::too_many_lines, reason = "one arm per subcommand, each resolving its own flags against the config")]
 fn main() -> ExitCode {
     let args = cli::Cli::parse();
     let color = report::should_color();
@@ -66,7 +67,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Lint { paths, deny_warnings, no_deny_warnings } => {
+        cli::Command::Lint { paths, deny_warnings, no_deny_warnings, ml_currying } => {
             // flag > config > default, with the pair's last-one-wins already resolved by clap's
             // `overrides_with`: at most one of the two booleans is true here.
             let deny = if deny_warnings {
@@ -77,7 +78,8 @@ fn main() -> ExitCode {
                 cfg.lint.deny_warnings
             };
             let inputs: Vec<Input> = paths.iter().map(|p| Input::from_arg(p)).collect();
-            match lint::run(&inputs, &mut out, &mut err, color) {
+            let Some(options) = source_options(ml_currying, &cfg, &inputs, &mut err) else { return ExitCode::from(2) };
+            match lint::run(&inputs, options, &mut out, &mut err, color) {
                 Ok(lint::Outcome::Clean) => ExitCode::SUCCESS,
                 Ok(lint::Outcome::Warned) => {
                     if deny {
@@ -94,9 +96,11 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Run { path, backend } => {
+        cli::Command::Run { path, backend, ml_currying } => {
             let input = Input::from_arg(&path);
-            match run::run(&input, backend, &mut out, &mut err, color) {
+            let inputs = std::slice::from_ref(&input);
+            let Some(options) = source_options(ml_currying, &cfg, inputs, &mut err) else { return ExitCode::from(2) };
+            match run::run(&input, backend, options, &mut out, &mut err, color) {
                 Ok(run::Outcome::Ran) => ExitCode::SUCCESS,
                 Ok(run::Outcome::ProgramFailed) => ExitCode::from(1),
                 Ok(run::Outcome::ToolFailed) => ExitCode::from(2),
@@ -106,7 +110,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Emit { path, lang, encoding, field_width, reduce, out: dest } => {
+        cli::Command::Emit { path, lang, encoding, field_width, reduce, out: dest, ml_currying } => {
             // **THE FLAG IS RANGE-CHECKED HERE, BECAUSE THE CONFIG KEY IT OVERRIDES ALREADY IS.**
             // `config::validate` refuses `emit.field-width` outside `0 | PINNED_FIELD_WIDTHS` at exit 2.
             // Without this check core's pinned entry point still refuses such a width, but as `TooLarge`,
@@ -128,13 +132,16 @@ fn main() -> ExitCode {
             }
             // The two flags stay `Option` here — `run`'s guard is what reads them — and the config
             // values ride alongside as `defaults` rather than being merged in. Design §7.
+            let input = Input::from_arg(&path);
+            let inputs = std::slice::from_ref(&input);
+            let Some(source) = source_options(ml_currying, &cfg, inputs, &mut err) else { return ExitCode::from(2) };
             let opts = emit::Options {
                 encoding,
                 field_width,
                 reduce: reduce.as_deref(),
                 defaults: emit::Defaults { encoding: cfg.emit.encoding, field_width: cfg.emit.field_width },
+                source,
             };
-            let input = Input::from_arg(&path);
             match emit::run(&input, lang, opts, dest.as_deref(), &mut out, &mut err, color) {
                 Ok(emit::Outcome::Emitted) => ExitCode::SUCCESS,
                 Ok(emit::Outcome::ProgramFailed) => ExitCode::from(1),
@@ -146,4 +153,20 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// `--ml-currying` over `ml.currying` over the curried default, or `None` after writing the refusal a
+/// typed flag gets when no input is ML-like: a mode that changes nothing is a mistake worth naming. The
+/// config key is never refused, so a `redextape.toml` cannot break a command that works without it.
+fn source_options(
+    flag: Option<form::CurryingArg>,
+    cfg: &config::Config,
+    inputs: &[Input],
+    err: &mut impl Write,
+) -> Option<redextape_core::language::Options> {
+    if let Some(refusal) = form::currying_off_target(flag, inputs) {
+        let _ = writeln!(err, "{refusal}");
+        return None;
+    }
+    Some(form::source_options(flag, cfg.ml.currying))
 }

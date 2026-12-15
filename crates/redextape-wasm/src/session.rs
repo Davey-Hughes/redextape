@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use redextape_core::core::NodeId;
 use redextape_core::lambda::{self, LambdaTerm, LowerError};
-use redextape_core::language::{Language, ParseFor};
+use redextape_core::language::{Language, Options, ParseFor};
 use redextape_core::sourcemap::{Prepared, SourceMap};
 use redextape_core::tm::machine::Machine;
 use redextape_core::tm::rxm::{Program, RxmOutcome};
@@ -120,13 +120,15 @@ pub struct Compiled {
 /// rxm program to its end, which for a program that never halts is the whole five-million-step cap. An editor
 /// linting on every keystroke cannot go through that path, and this is the one it goes through
 /// instead. `Analysis.core` is dropped: a `Core` has no boundary representation and no consumer here.
-pub fn analyze(language: Language, src: &str) -> Vec<Diagnostic> {
-    redextape_core::analyze_in(language, src).diagnostics
+pub fn analyze(language: Language, options: Options, src: &str) -> Vec<Diagnostic> {
+    redextape_core::analyze_with(language, options, src).diagnostics
 }
 
 pub struct Session {
     /// The language the program was written in, which every value this session prints is spelled in.
     pub(crate) language: Language,
+    /// `Program.curried`: an ML-like program parsed curried whose lowering split a function or a call.
+    pub(crate) lowered_curried: bool,
     /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end. A free `evaluate(src)`
     /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach
     /// a `Core` this struct could have held.
@@ -620,14 +622,20 @@ impl Session {
     /// **THE RXM PROGRAM RUNS TO ITS END TOO**, and it is the map's own lowering, the program the TM ran, so the
     /// map's `rxm_owner` indexes the instructions the rxm cursor steps. See `RxmLeg::run` for what the run costs a
     /// program that never halts.
-    pub fn compile_at(language: Language, src: &str, kind: EncodingKind, width: Option<usize>) -> Compiled {
-        Session::compile_with_caps(language, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
+    pub fn compile_at(
+        language: Language,
+        options: Options,
+        src: &str,
+        kind: EncodingKind,
+        width: Option<usize>,
+    ) -> Compiled {
+        Session::compile_with_caps(language, options, src, kind, width, tm::TM_DEFAULT_CAPS, tm::rxm::DEFAULT_CAPS)
     }
 
     /// `compile_at` under auto-fit, the case almost every test here is about.
     #[cfg(test)]
     pub fn compile(src: &str, kind: EncodingKind) -> Compiled {
-        Session::compile_at(Language::Redextape, src, kind, None)
+        Session::compile_at(Language::Redextape, Options::default(), src, kind, None)
     }
 
     /// The TM run's and the rxm run's caps with each step cap at `steps` and every other cap at its default.
@@ -651,13 +659,14 @@ impl Session {
     /// A small budget reaches each in a few instructions of an ordinary program.
     pub fn compile_with_caps(
         language: Language,
+        options: Options,
         src: &str,
         kind: EncodingKind,
         width: Option<usize>,
         caps: tm::TmCaps,
         rxm_caps: tm::rxm::Caps,
     ) -> Compiled {
-        let (program, mut diagnostics) = language.parse(src, ParseFor::Run);
+        let (program, mut diagnostics) = language.parse_with(src, ParseFor::Run, options);
         let Some(program) = program else {
             return Compiled { diagnostics, session: None };
         };
@@ -753,6 +762,7 @@ impl Session {
             diagnostics,
             session: Some(Session {
                 language,
+                lowered_curried: program.curried,
                 core,
                 ty,
                 lambda,
@@ -1790,6 +1800,7 @@ mod tests {
             let compile = || {
                 Session::compile_with_caps(
                     Language::Redextape,
+                    Options::default(),
                     "[1, 2, 3]",
                     EncodingKind::Unary,
                     None,
@@ -1823,6 +1834,7 @@ mod tests {
         let compile = || {
             Session::compile_with_caps(
                 Language::Redextape,
+                Options::default(),
                 "[1, 2, 3]",
                 EncodingKind::Unary,
                 None,
@@ -1871,6 +1883,7 @@ mod tests {
             let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
             let mut s = Session::compile_with_caps(
                 Language::Redextape,
+                Options::default(),
                 src,
                 EncodingKind::Unary,
                 None,
@@ -1903,6 +1916,7 @@ mod tests {
             let caps = tm::rxm::Caps { steps: 3, ..tm::rxm::DEFAULT_CAPS };
             let mut s = Session::compile_with_caps(
                 Language::Redextape,
+                Options::default(),
                 src,
                 EncodingKind::Unary,
                 None,
@@ -1960,6 +1974,7 @@ mod tests {
         for caps in [by_steps, by_cells] {
             let s = Session::compile_with_caps(
                 Language::Redextape,
+                Options::default(),
                 "[1, 2, 3]",
                 EncodingKind::Unary,
                 None,
@@ -2133,6 +2148,7 @@ mod tests {
     fn a_halt_in_the_overflow_guard_names_no_heap_cells() {
         let mut s = Session::compile_at(
             Language::Redextape,
+            Options::default(),
             "fn one(n) { [n] } let xs = one(1); let a = 9; let b = 9; cons(a + b, xs)",
             EncodingKind::Binary,
             Some(4),
@@ -2270,19 +2286,23 @@ mod tests {
     fn a_c_like_program_compiles_through_its_own_front_end() {
         let countdown = include_str!("../../../web/src/examples/countdown.rxc");
         for width in [None, Some(16)] {
-            let c = Session::compile_at(Language::C, countdown, EncodingKind::Binary, width);
+            let c = Session::compile_at(Language::C, Options::default(), countdown, EncodingKind::Binary, width);
             assert_eq!(c.diagnostics, Vec::new(), "width {width:?}");
             let s = c.session.expect("a session");
             assert_eq!(s.evaluate(), Decoded::Value { text: "{4, 3, 2, 1}".to_string() }, "width {width:?}");
         }
-        let refused = Session::compile_at(Language::C, "1 + 2", EncodingKind::Binary, None);
+        let refused = Session::compile_at(Language::C, Options::default(), "1 + 2", EncodingKind::Binary, None);
         assert!(refused.session.is_none(), "no tree, so no session");
         assert_eq!(
             refused.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(),
             vec!["expected a function, found `1`", "the program has no `main` function"]
         );
-        assert_eq!(analyze(Language::C, "1 + 2"), refused.diagnostics);
-        assert!(Session::compile_at(Language::Redextape, "1 + 2", EncodingKind::Binary, None).session.is_some());
+        assert_eq!(analyze(Language::C, Options::default(), "1 + 2"), refused.diagnostics);
+        assert!(
+            Session::compile_at(Language::Redextape, Options::default(), "1 + 2", EncodingKind::Binary, None)
+                .session
+                .is_some()
+        );
     }
 
     /// `analyze` is the CHEAP diagnostics path, and its separation from `compile` is the whole point:
@@ -2290,10 +2310,10 @@ mod tests {
     /// a Turing machine to a halt on every keystroke.
     #[test]
     fn analyze_reports_diagnostics_without_building_a_session() {
-        let clean = analyze(Language::Redextape, "let x = 40; x + 2");
+        let clean = analyze(Language::Redextape, Options::default(), "let x = 40; x + 2");
         assert!(clean.is_empty(), "a clean program has no diagnostics, got {clean:?}");
 
-        let broken = analyze(Language::Redextape, "let x = ;");
+        let broken = analyze(Language::Redextape, Options::default(), "let x = ;");
         assert!(!broken.is_empty(), "a parse error must be reported");
         assert!(broken.iter().any(|d| d.severity == Severity::Error));
 
@@ -2307,7 +2327,7 @@ mod tests {
         // above cannot tell "compile also runs lints" apart from "compile has no error diagnostics to
         // compare against". A warning-only program closes that gap: `x` is declared `mut` and never
         // assigned, which is exactly `lints::check`'s does-not-need-`mut` rule and nothing else.
-        let warned = analyze(Language::Redextape, "let mut x = 1; x + 1");
+        let warned = analyze(Language::Redextape, Options::default(), "let mut x = 1; x + 1");
         assert!(!warned.is_empty(), "an unnecessary `mut` must be reported");
         assert!(warned.iter().all(|d| d.severity == Severity::Warning), "this program has no error, only a lint");
 
@@ -2443,6 +2463,7 @@ mod tests {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let mut s = Session::compile_with_caps(
             Language::Redextape,
+            Options::default(),
             "[1, 2, 3]",
             EncodingKind::Unary,
             None,
@@ -2482,6 +2503,7 @@ mod tests {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let mut s = Session::compile_with_caps(
             Language::Redextape,
+            Options::default(),
             src,
             EncodingKind::Binary,
             None,
@@ -2563,7 +2585,7 @@ mod tests {
         let auto = Session::compile("1 + 2", EncodingKind::Binary).session.expect("compiles");
         assert_eq!(auto.tm_status().width, Some(tm::MIN_FIELD_WIDTH), "the premise: auto fits the narrowest");
 
-        let s = Session::compile_at(Language::Redextape, "1 + 2", EncodingKind::Binary, Some(16))
+        let s = Session::compile_at(Language::Redextape, Options::default(), "1 + 2", EncodingKind::Binary, Some(16))
             .session
             .expect("compiles");
         assert_eq!(s.tm_status().width, Some(16));
@@ -2584,7 +2606,9 @@ mod tests {
             let width = auto.tm_status().width.expect("the TM leg runs this");
             assert!(width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");
 
-            let pinned = Session::compile_at(Language::Redextape, src, kind, Some(width)).session.expect("compiles");
+            let pinned = Session::compile_at(Language::Redextape, Options::default(), src, kind, Some(width))
+                .session
+                .expect("compiles");
             assert_eq!(pinned.tm_status(), auto.tm_status(), "{src} {kind:?}");
             assert_eq!(pinned.tm_program(), auto.tm_program(), "{src} {kind:?}");
             assert_eq!(pinned.tm_value(), auto.tm_value(), "{src} {kind:?}");
@@ -2599,10 +2623,15 @@ mod tests {
     /// not halted, and the answer is still the run's.
     #[test]
     fn a_pinned_width_that_overflows_keeps_its_tm_and_answers_a_fault() {
-        let mut s =
-            Session::compile_at(Language::Redextape, "let a = 9; let b = 9; a + b", EncodingKind::Binary, Some(4))
-                .session
-                .expect("compiles");
+        let mut s = Session::compile_at(
+            Language::Redextape,
+            Options::default(),
+            "let a = 9; let b = 9; a + b",
+            EncodingKind::Binary,
+            Some(4),
+        )
+        .session
+        .expect("compiles");
         let st = s.tm_status();
         assert!(st.available, "a pinned overflow keeps its leg, but: {}", st.reason);
         assert_eq!(st.width, Some(4));
@@ -2628,7 +2657,9 @@ mod tests {
     fn a_return_tag_that_outgrows_a_pinned_width_is_named_in_its_fault() {
         let src = many_call_sites();
         let at = |w| {
-            Session::compile_at(Language::Redextape, &src, EncodingKind::Binary, Some(w)).session.expect("compiles")
+            Session::compile_at(Language::Redextape, Options::default(), &src, EncodingKind::Binary, Some(w))
+                .session
+                .expect("compiles")
         };
         let wider = at(5).tm_value();
         assert_eq!(wider, Ok(Decoded::Value { text: "3".to_string() }), "the premise: five bits hold every number");
@@ -2653,8 +2684,9 @@ mod tests {
         assert_eq!(auto.tm_value(), Ok(Decoded::Value { text: "3".to_string() }), "auto");
         assert_eq!(auto.tm_status().width, Some(8), "auto-fit overflows at 4 and settles on the next rung");
 
-        let mut s =
-            Session::compile_at(Language::Redextape, &src, EncodingKind::Binary, Some(4)).session.expect("compiles");
+        let mut s = Session::compile_at(Language::Redextape, Options::default(), &src, EncodingKind::Binary, Some(4))
+            .session
+            .expect("compiles");
         let st = s.tm_status();
         assert!(st.available, "a pinned overflow keeps its leg, but: {}", st.reason);
         assert_eq!(st.width, Some(4));
@@ -2673,6 +2705,7 @@ mod tests {
     fn a_pinned_widest_width_that_overflows_is_kept() {
         let s = Session::compile_at(
             Language::Redextape,
+            Options::default(),
             "let mut n = 1; while n > 0 { n = n + 1; } n",
             EncodingKind::Unary,
             Some(tm::MAX_FIELD_WIDTH),
@@ -2691,6 +2724,7 @@ mod tests {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let mut s = Session::compile_with_caps(
             Language::Redextape,
+            Options::default(),
             "let a = 9; let b = 9; a + b",
             EncodingKind::Binary,
             Some(4),
@@ -2721,6 +2755,7 @@ mod tests {
             let caps = tm::TmCaps { steps, cells: tm::TM_DEFAULT_CAPS.cells };
             Session::compile_with_caps(
                 Language::Redextape,
+                Options::default(),
                 src,
                 EncodingKind::Binary,
                 None,
@@ -2757,6 +2792,7 @@ mod tests {
         let caps = tm::TmCaps { steps: 10, cells: tm::TM_DEFAULT_CAPS.cells };
         let mut s = Session::compile_with_caps(
             Language::Redextape,
+            Options::default(),
             src,
             EncodingKind::Binary,
             None,
@@ -2810,9 +2846,17 @@ mod tests {
 
     /// `compile` with `rxm_caps` for the rxm run and the TM's default for the TM run.
     fn compile_rxm_capped(src: &str, rxm_caps: tm::rxm::Caps) -> Session {
-        Session::compile_with_caps(Language::Redextape, src, EncodingKind::Unary, None, tm::TM_DEFAULT_CAPS, rxm_caps)
-            .session
-            .expect("compiles")
+        Session::compile_with_caps(
+            Language::Redextape,
+            Options::default(),
+            src,
+            EncodingKind::Unary,
+            None,
+            tm::TM_DEFAULT_CAPS,
+            rxm_caps,
+        )
+        .session
+        .expect("compiles")
     }
 
     /// A program, the caps under which compile's rxm run stops at a stack, heap or memory cap, and that cap:
@@ -3136,6 +3180,7 @@ mod tests {
         let tm_caps = tm::TmCaps { steps: 10, ..tm::TM_DEFAULT_CAPS };
         let s = Session::compile_with_caps(
             Language::Redextape,
+            Options::default(),
             src,
             EncodingKind::Unary,
             None,
@@ -3417,9 +3462,17 @@ mod tests {
             ("let x = 40; x + 2", EncodingKind::Binary, Some(13), tm::TM_DEFAULT_CAPS, true),
             (overflows, EncodingKind::Binary, Some(8), tm::TM_DEFAULT_CAPS, true),
         ] {
-            let s = Session::compile_with_caps(Language::Redextape, src, kind, pin, caps, tm::rxm::DEFAULT_CAPS)
-                .session
-                .expect("compiles");
+            let s = Session::compile_with_caps(
+                Language::Redextape,
+                Options::default(),
+                src,
+                kind,
+                pin,
+                caps,
+                tm::rxm::DEFAULT_CAPS,
+            )
+            .session
+            .expect("compiles");
             let program = s.tm_program().expect("the TM leg runs this");
             if widens {
                 assert!(program.width > tm::MIN_FIELD_WIDTH, "{src} {kind:?}: fits at the narrowest width");

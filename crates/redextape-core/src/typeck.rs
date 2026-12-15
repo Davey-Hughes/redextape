@@ -2751,6 +2751,7 @@ mod tests {
                 span: Span::new(0, 7),
             },
             language: crate::language::Language::Redextape,
+            curried: false,
         };
         assert_eq!(typecheck(&program), Vec::new(), "an error node must not cascade");
     }
@@ -2786,6 +2787,7 @@ mod tests {
                 span: Span::new(0, 7),
             },
             language: crate::language::Language::Redextape,
+            curried: false,
         };
         assert_eq!(typecheck(&program), Vec::new(), "an error node in a Bool-expecting position must not cascade");
     }

@@ -1,0 +1,51 @@
+; rxm listing, read back by `parse_rxm` and run by `redextape run`.
+result Nat
+
+    jmp	skip1
+spin.0:
+    mov	r0, a0
+    li	r1, #0
+    mov	r3, r0
+    nil	r4
+    cons	r2, r3, r4
+    cons	rr, r1, r2
+    ret
+skip1:
+    jmp	skip3
+$apply1.2:
+    mov	r0, a0
+    mov	r1, a1
+    mov	r4, r0
+    head	r3, r4
+    li	r5, #0
+    cmpeq	r2, r3, r5
+    jz	r2, else4
+    mov	r7, r0
+    tail	r6, r7
+    mov	r9, r6
+    head	r8, r9
+    mov	r10, r1
+    mov	r13, r10
+    mov	a0, r13
+    call	spin.0
+    mov	r11, rr
+    mov	r12, r8
+    mov	a0, r11
+    mov	a1, r12
+    call	$apply1.2
+    jmp	endif5
+else4:
+    nil	r14
+    head	rr, r14
+endif5:
+    ret
+skip3:
+    li	r2, #1
+    mov	a0, r2
+    call	spin.0
+    mov	r0, rr
+    li	r1, #2
+    mov	a0, r0
+    mov	a1, r1
+    call	$apply1.2
+    halt

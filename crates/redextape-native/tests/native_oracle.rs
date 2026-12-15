@@ -74,7 +74,7 @@ use proptest::prelude::*;
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, run_lambda};
-use redextape_core::language::Language;
+use redextape_core::language::{Currying, Language, Options};
 use redextape_core::parser::parse;
 use redextape_core::tm::{
     Binary, DEFAULT_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmRun, TM_DEFAULT_CAPS, TmRun, Unary,
@@ -83,12 +83,12 @@ use redextape_core::tm::{
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run, run_in};
+use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{NativeRun, run_native};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
-use common::{assert_refused_at, core_of, core_of_in, parsed};
+use common::{assert_refused_at, core_of, core_of_in, parsed_with};
 #[path = "common/corpus.rs"]
 mod corpus;
 use corpus::{BEYOND_FIELD_WIDTH_DEMOS, FAULT_DEMOS, FIRST_ORDER_DEMOS, LAMBDA_LIMITATION_DEMOS, SATURATION_DEMOS};
@@ -346,8 +346,13 @@ fn assert_four_way(src: &str, kind: EncodingKind) {
 
 /// `assert_four_way` over `src` written in `language`.
 fn assert_four_way_in(language: Language, src: &str, kind: EncodingKind) {
-    let reference = run_in(language, src);
-    let prog = parsed(language, src, &reference);
+    assert_four_way_with(language, Options::default(), src, kind);
+}
+
+/// `assert_four_way_in` with `src` parsed under `options`, on every leg including the reference.
+fn assert_four_way_with(language: Language, options: Options, src: &str, kind: EncodingKind) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
     let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
     let core = desugar(&prog);
@@ -380,7 +385,7 @@ fn assert_four_way_in(language: Language, src: &str, kind: EncodingKind) {
 
 /// Each twin and helper here reads its program in the language it is given. `1 + 2` is clean redextape
 /// that every one of them passes, so one that read it as redextape would not stop at the refusal: a
-/// twin's reference run that read redextape stops at `parsed`'s check that the reference refused too,
+/// twin's reference run that read redextape stops at `parsed_with`'s check that the reference refused too,
 /// and its parse reading redextape reaches the reference's failure instead.
 #[test]
 fn the_oracle_reads_its_program_in_the_language_it_is_given() {
@@ -419,8 +424,13 @@ fn assert_native_matches_rxm(src: &str) {
 
 /// `assert_native_matches_rxm` over `src` written in `language`.
 fn assert_native_matches_rxm_in(language: Language, src: &str) {
-    let reference = run_in(language, src);
-    let prog = parsed(language, src, &reference);
+    assert_native_matches_rxm_with(language, Options::default(), src);
+}
+
+/// `assert_native_matches_rxm_in` with `src` parsed under `options`.
+fn assert_native_matches_rxm_with(language: Language, options: Options, src: &str) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
     let reference = reference.unwrap_or_else(|e| panic!("reference run failed for `{src}`: {e:?}"));
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in `{src}`: {e:?}"));
     let core = desugar(&prog);
@@ -1733,5 +1743,53 @@ fn native_matches_rxm_interp_on_the_ml_demos() {
     }
     for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
         assert_native_matches_rxm_in(Language::Ml, &ml_example(stem));
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `ML_CURRYING_DEMOS`, kept equal by that file's
+/// `ml_currying_demos_stay_synced_with_every_copy`.
+const ML_CURRYING_DEMOS: &[&str] = &[
+    "let rec add3 a b c = a + b + c let main = let f = add3 (1 + 1) in f 3 4",
+    "let pick b = if b then (fun x -> x + 1) else (fun x -> x * 2) let main = pick false 5",
+    "let add a b = a + b let ap add x = add x let main = ap (fun y -> y * 3) 4 + add 1 2",
+    "let mul = fun a b -> a * b let main = mul 6 7",
+    "let add3 a b c = a + b + c let main = let g = add3 1 in let h = g 2 in h 3",
+    "let ap2 (f : nat -> nat -> nat) x y = f x y let add a b = a + b let main = ap2 add 1 2",
+    "let f eq b c = if b then eq + c else c\nlet main = let g = f (1 + 1) ([1] = [1]) in g 3",
+];
+
+/// Both modes, as `Options`.
+fn both_modes() -> [Options; 2] {
+    Currying::ALL.map(|currying| Options { currying })
+}
+
+/// The currying demos, `ML_DEMOS` and `ML_EXAMPLES` on all four legs in each mode, and map-fold too all
+/// at once, where its TMs halt.
+#[test]
+fn four_way_oracle_on_the_ml_currying_demos_in_both_modes() {
+    let all = Options { currying: Currying::AllAtOnce };
+    for (_, kind) in encodings() {
+        for options in both_modes() {
+            for src in ML_CURRYING_DEMOS.iter().chain(ML_DEMOS) {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+            for stem in ML_EXAMPLES {
+                assert_four_way_with(Language::Ml, options, &ml_example(stem), kind);
+            }
+        }
+        assert_four_way_with(Language::Ml, all, &ml_example("map-fold"), kind);
+    }
+}
+
+/// Native against the rxm interpreter on every ML list in each mode, map-fold included in both.
+#[test]
+fn native_matches_rxm_interp_on_the_ml_currying_demos_in_both_modes() {
+    for options in both_modes() {
+        for src in ML_CURRYING_DEMOS.iter().chain(ML_DEMOS) {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+        for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
+            assert_native_matches_rxm_with(Language::Ml, options, &ml_example(stem));
+        }
     }
 }

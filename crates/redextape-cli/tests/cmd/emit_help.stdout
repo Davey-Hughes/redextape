@@ -37,5 +37,12 @@ Options:
   -o, --out <OUT>
           Write here instead of standard output
 
+      --ml-currying <MODE>
+          How an ML-like (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. An error on any other input
+
+          Possible values:
+          - curried:     One argument per call, as OCaml reads an application. The default
+          - all-at-once: A function takes all its parameters, and an application of a known function passes them in one call, which can cost a machine far fewer steps
+
   -h, --help
           Print help (see a summary with '-h')

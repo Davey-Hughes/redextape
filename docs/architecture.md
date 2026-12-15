@@ -223,9 +223,15 @@ loop rules out the shortcut. A `for` initializer or potentially reached step tha
 diverge carries a marker for λ lowering. The strict backends evaluate the clause normally; λ
 declines it because normal-order reduction could discard its result or store update.
 
-ML-like functions take one argument at a time. `let rec` starts a recursive group and `and` adds to
-it. `::` lowers to the shared list constructor. The ML-like map-fold example uses partial
-application and hits the fitted Turing machines' default step caps; the other backends return `9`.
+By default, ML-like functions take one argument at a time. `let rec` starts a recursive group and
+`and` adds to it. `::` lowers to the shared list constructor. Under that default the ML-like map-fold
+example uses partial application and hits the fitted Turing machines' default step caps; the other
+backends return `9`. The all-at-once mode (`Currying::AllAtOnce`, `--ml-currying all-at-once`, the
+language server's and the web package's `ml.currying`) lowers a function of several parameters as one
+function and an application as one call. A pass after parsing gives each call of a known name what
+that name owes: one call when the counts match, a call of the rest on the result when there are more
+arguments, and a closure over fresh `$` parameters when there are fewer. Under it map-fold returns `9`
+on every backend. A program lowered curried that stops at the caps says so in its CLI message.
 In the ML outline, a declaration's range includes parentheses around its body and the selection
 range covers only the name. When an unfinished declaration reads the next `let` as a local binding,
 editor recovery can return to an aligned declaration that is still missing its `in`, even if

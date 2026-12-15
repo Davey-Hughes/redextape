@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["run", "--backend", "tm", "--ml-currying", "curried", "p.rxml"]
+fs.sandbox = true
+status.code = 1

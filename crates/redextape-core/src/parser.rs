@@ -113,8 +113,11 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
             whole,
             format!("program too large: {} tokens exceeds the maximum of {MAX_TOKENS} (deeply nested or very long programs are rejected to avoid stack overflow)", tokens.len()),
         ));
-        let program =
-            Program { block: Block { stmts: Vec::new(), tail: None, span: whole }, language: Language::Redextape };
+        let program = Program {
+            block: Block { stmts: Vec::new(), tail: None, span: whole },
+            language: Language::Redextape,
+            curried: false,
+        };
         return (Parsed { program, comments, src }, diags, Completeness::Refused);
     }
     let mut p = Parser {
@@ -279,7 +282,7 @@ impl Parser<'_> {
             block.stmts.push(Stmt::Error { span });
             block.span = block.span.merge(span);
         }
-        Program { block, language: Language::Redextape }
+        Program { block, language: Language::Redextape, curried: false }
     }
 
     /// What one turn of the statement loop produced. `close` is the token that ends the block.

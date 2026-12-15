@@ -10,7 +10,7 @@ use crate::form::{Form, source_language};
 use crate::input::Input;
 use crate::report;
 use redextape_core::RunError;
-use redextape_core::language::{Language, ParseFor};
+use redextape_core::language::{Language, Options, ParseFor};
 
 /// Which evaluator runs a `.rxt` program. A `.tm` file is already a machine and takes none of these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -50,6 +50,7 @@ pub enum Outcome {
 pub fn run(
     input: &Input,
     backend: Option<Backend>,
+    options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
@@ -117,9 +118,9 @@ pub fn run(
         Form::Tm => run_artifact_text(&src, &label, out, err, color),
         Form::Rxm => run_rxm_artifact(&src, &label, out, err, color),
         Form::Rxt => match backend.unwrap_or_default() {
-            Backend::Reference => run_reference(language, &src, &label, out, err, color),
-            Backend::Lambda => run_lambda_backend(language, &src, &label, out, err, color),
-            Backend::Tm => run_tm_backend(language, &src, &label, out, err, color),
+            Backend::Reference => run_reference(language, options, &src, &label, out, err, color),
+            Backend::Lambda => run_lambda_backend(language, options, &src, &label, out, err, color),
+            Backend::Tm => run_tm_backend(language, options, &src, &label, out, err, color),
         },
     }
 }
@@ -415,14 +416,15 @@ fn report_rxm_decode(
 
 fn run_reference(
     language: Language,
+    options: Options,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    match redextape_core::run_in(language, src) {
-        Ok(v) => print_reference_value(language, &v, &reference_result_ty(language, src), label, out, err),
+    match redextape_core::run_with(language, options, src) {
+        Ok(v) => print_reference_value(language, &v, &reference_result_ty(language, options, src), label, out, err),
         Err(RunError::Static(ds)) => {
             report::render(err, label, src, &ds, color)?;
             Ok(Outcome::ProgramFailed)
@@ -437,11 +439,11 @@ fn run_reference(
 }
 
 /// The result type `run_reference` prints its value at, read as `analyzed` reads it. Only called once
-/// `redextape_core::run_in` has succeeded, so the program parses and typechecks; should that ever not hold,
-/// a type variable prints the value untyped rather than panicking.
-fn reference_result_ty(language: Language, src: &str) -> redextape_core::ty::Ty {
+/// `redextape_core::run_with` has succeeded, so the program parses and typechecks; should that ever not hold,
+/// a type variable prints the value untyped rather than panicking. Parsed with the run's own `options`.
+fn reference_result_ty(language: Language, options: Options, src: &str) -> redextape_core::ty::Ty {
     language
-        .parse(src, ParseFor::Run)
+        .parse_with(src, ParseFor::Run, options)
         .0
         .and_then(|program| redextape_core::typeck::result_type(&program).ok())
         .unwrap_or(redextape_core::ty::Ty::Var(0))
@@ -485,17 +487,18 @@ fn print_reference_value(
     }
 }
 
-/// Parse, typecheck and desugar, returning the `Core` and the result type both non-reference
-/// backends need. `analyze` cannot serve here: it hands back a `Core` and no `Program`, and
-/// `result_type` takes a `&Program`.
+/// Parse, typecheck and desugar, returning the `Core`, the result type both non-reference backends
+/// need, and `Program.curried` for the TM leg's cap hint. `analyze` cannot serve here: it hands back a
+/// `Core` and no `Program`, and `result_type` takes a `&Program`.
 fn analyzed(
     language: Language,
+    options: Options,
     src: &str,
     label: &str,
     err: &mut impl std::io::Write,
     color: bool,
-) -> std::io::Result<Option<(redextape_core::core::Core, redextape_core::ty::Ty)>> {
-    let (program, diagnostics) = language.parse(src, ParseFor::Run);
+) -> std::io::Result<Option<(redextape_core::core::Core, redextape_core::ty::Ty, bool)>> {
+    let (program, diagnostics) = language.parse_with(src, ParseFor::Run, options);
     let Some(program) = program else {
         report::render(err, label, src, &diagnostics, color)?;
         return Ok(None);
@@ -507,18 +510,21 @@ fn analyzed(
             return Ok(None);
         }
     };
-    Ok(Some((redextape_core::desugar::desugar(&program), ty)))
+    Ok(Some((redextape_core::desugar::desugar(&program), ty, program.curried)))
 }
 
 fn run_lambda_backend(
     language: Language,
+    options: Options,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    let Some((core, ty)) = analyzed(language, src, label, err, color)? else { return Ok(Outcome::ProgramFailed) };
+    let Some((core, ty, _)) = analyzed(language, options, src, label, err, color)? else {
+        return Ok(Outcome::ProgramFailed);
+    };
     let term = match redextape_core::lambda::lower(&core) {
         Ok(t) => t,
         Err(e) => {
@@ -688,13 +694,16 @@ fn print_lambda_value(
 
 fn run_tm_backend(
     language: Language,
+    options: Options,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
 ) -> std::io::Result<Outcome> {
-    let Some((core, ty)) = analyzed(language, src, label, err, color)? else { return Ok(Outcome::ProgramFailed) };
+    let Some((core, ty, curried)) = analyzed(language, options, src, label, err, color)? else {
+        return Ok(Outcome::ProgramFailed);
+    };
     let enc = redextape_core::tm::Unary::default();
     let (outcome, _width) = redextape_core::tm::run_tm_fitted(&core, &enc, redextape_core::tm::TM_DEFAULT_CAPS);
     match outcome {
@@ -724,6 +733,7 @@ fn run_tm_backend(
                 redextape_core::tm::TM_DEFAULT_CAPS.steps,
                 redextape_core::tm::TM_DEFAULT_CAPS.cells
             )?;
+            write_curried_hint(err, curried)?;
             Ok(Outcome::ProgramFailed)
         }
         // The tool's limit, not the program's fault: the reference backend evaluates the same program,
@@ -750,6 +760,18 @@ fn run_tm_backend(
             Ok(Outcome::ToolFailed)
         }
     }
+}
+
+/// The line `run --backend tm`, `emit --lang tm`'s fitting note and `--reduce`'s cap refusal add when a
+/// source machine stops at `TM_DEFAULT_CAPS`, for a program `Program.curried` says was lowered curried.
+/// Only there: an artifact, λ, any other failure and ML-like source that split nothing get none.
+pub(crate) const CURRIED_HINT: &str = "  this ML-like program was lowered curried, one argument per call; \
+     `--ml-currying all-at-once` passes a function all its arguments in one call, which can cost a machine far \
+     fewer steps";
+
+/// `CURRIED_HINT` on its own line when `curried`, and nothing otherwise.
+pub(crate) fn write_curried_hint(err: &mut impl std::io::Write, curried: bool) -> std::io::Result<()> {
+    if curried { writeln!(err, "{CURRIED_HINT}") } else { Ok(()) }
 }
 
 /// What `run --backend tm` and `emit --lang tm` say of `TmRun::TooLarge`, after `error: `. The variant does
@@ -841,7 +863,7 @@ mod tests {
         let p = dir.join(filename);
         std::fs::write(&p, src).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(&Input::from_arg(&p), backend, &mut out, &mut err, false).unwrap();
+        let outcome = run(&Input::from_arg(&p), backend, Options::default(), &mut out, &mut err, false).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), outcome)
     }
 
@@ -909,7 +931,9 @@ mod tests {
     /// the sentence for a program the pre-checked bounds admit.
     #[test]
     fn a_program_the_pre_checked_bounds_admit_is_blamed_on_the_state_ceiling() {
-        let (core, _) = analyzed(Language::Redextape, "1 + 2", "p.rxt", &mut Vec::new(), false).unwrap().unwrap();
+        let (core, _, _) = analyzed(Language::Redextape, Options::default(), "1 + 2", "p.rxt", &mut Vec::new(), false)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             tm_too_large(&core),
             "this program lowers to more than 1000000 TM states\n  \
@@ -943,9 +967,12 @@ mod tests {
     #[test]
     fn the_reference_result_type_is_read_in_the_programs_language() {
         let c = "list<nat> main() { return {1}; }";
-        assert_eq!(reference_result_ty(Language::C, c), Ty::List(Box::new(Ty::Nat)));
-        assert_eq!(reference_result_ty(Language::Redextape, c), Ty::Var(0));
-        assert_eq!(reference_result_ty(Language::Redextape, "(1, true)"), Ty::Tuple(vec![Ty::Nat, Ty::Bool]));
+        assert_eq!(reference_result_ty(Language::C, Options::default(), c), Ty::List(Box::new(Ty::Nat)));
+        assert_eq!(reference_result_ty(Language::Redextape, Options::default(), c), Ty::Var(0));
+        assert_eq!(
+            reference_result_ty(Language::Redextape, Options::default(), "(1, true)"),
+            Ty::Tuple(vec![Ty::Nat, Ty::Bool])
+        );
     }
 
     /// `format_value_capped` renders a closure as `<fn>`, which is a RESULT rather than a failure: the
@@ -1224,7 +1251,9 @@ mod tests {
         // A file that does not exist gets the λ refusal, not the read error, so the refusal comes first.
         let dir = redextape_test_support::ScratchDir::new("cli-rxlambda-missing").unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(&Input::from_arg(&dir.join("nope.rxlambda")), None, &mut out, &mut err, false).unwrap();
+        let outcome =
+            run(&Input::from_arg(&dir.join("nope.rxlambda")), None, Options::default(), &mut out, &mut err, false)
+                .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(err.contains("is a λ term, which `run` does not take"), "refused before the read: {err}");
         assert!(matches!(outcome, Outcome::ToolFailed));

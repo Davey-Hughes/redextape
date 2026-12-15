@@ -1,0 +1,3 @@
+bin.name = "redextape"
+args = ["lint", "a.rxt", "b.rxc"]
+fs.sandbox = true

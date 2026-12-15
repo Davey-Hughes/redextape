@@ -45,6 +45,7 @@ pub enum Outcome {
 /// here — it is reported and folded into the returned `Outcome`, the same contract `fmt::run` keeps.
 pub fn run(
     inputs: &[Input],
+    options: redextape_core::language::Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
     color: bool,
@@ -77,7 +78,7 @@ pub fn run(
                 continue;
             }
         };
-        let ds = redextape_core::analyze_in(crate::form::source_language(input), &src).diagnostics;
+        let ds = redextape_core::analyze_with(crate::form::source_language(input), options, &src).diagnostics;
         render(err, &label, &src, &ds, color)?;
         worst = worst.max(outcome_for(&ds));
     }
@@ -126,7 +127,8 @@ mod tests {
     fn a_clean_program_reports_nothing() {
         let (_d, p) = write("clean", "let x = 1;\nx + 1");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&p)], &mut out, &mut err, false).unwrap();
+        let got = run(&[Input::from_arg(&p)], redextape_core::language::Options::default(), &mut out, &mut err, false)
+            .unwrap();
         assert!(matches!(got, Outcome::Clean), "got {got:?}");
         assert!(err.is_empty(), "nothing to say: {:?}", String::from_utf8_lossy(&err));
         assert!(out.is_empty(), "lint never writes to stdout: {:?}", String::from_utf8_lossy(&out));
@@ -136,7 +138,8 @@ mod tests {
     fn a_warning_is_reported_but_does_not_fail_the_run() {
         let (_d, p) = write("warn", "let mut x = 1;\nx + 1");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&p)], &mut out, &mut err, false).unwrap();
+        let got = run(&[Input::from_arg(&p)], redextape_core::language::Options::default(), &mut out, &mut err, false)
+            .unwrap();
         assert!(matches!(got, Outcome::Warned), "a warning is not a failure: {got:?}");
         let text = String::from_utf8(err).unwrap();
         assert!(text.contains("Warning"), "got {text}");
@@ -150,7 +153,8 @@ mod tests {
     fn an_error_fails_the_run() {
         let (_d, p) = write("err", "let x = ;");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&p)], &mut out, &mut err, false).unwrap();
+        let got = run(&[Input::from_arg(&p)], redextape_core::language::Options::default(), &mut out, &mut err, false)
+            .unwrap();
         assert!(matches!(got, Outcome::Errored), "got {got:?}");
         let text = String::from_utf8(err).unwrap();
         assert!(text.contains("Error"), "the parse error must actually be rendered: {text}");
@@ -165,7 +169,8 @@ mod tests {
         let d = tmpdir("missing");
         let p = d.join("nope.rxt");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&p)], &mut out, &mut err, false).unwrap();
+        let got = run(&[Input::from_arg(&p)], redextape_core::language::Options::default(), &mut out, &mut err, false)
+            .unwrap();
         assert!(matches!(got, Outcome::Failed), "got {got:?}");
         assert!(String::from_utf8(err).unwrap().contains("nope.rxt"), "the message must name the file");
         assert_eq!(out, [] as [u8; 0]);
@@ -218,7 +223,14 @@ mod tests {
         std::fs::write(&warn, "let mut x = 1;\nx + 1").unwrap();
         std::fs::write(&error, "let x = ;").unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&warn), Input::from_arg(&error)], &mut out, &mut err, false).unwrap();
+        let got = run(
+            &[Input::from_arg(&warn), Input::from_arg(&error)],
+            redextape_core::language::Options::default(),
+            &mut out,
+            &mut err,
+            false,
+        )
+        .unwrap();
         assert!(matches!(got, Outcome::Errored), "the worst outcome wins: {got:?}");
         assert_eq!(out, [] as [u8; 0]);
     }
@@ -231,7 +243,14 @@ mod tests {
         std::fs::write(&error, "let x = ;").unwrap();
         std::fs::write(&warn, "let mut x = 1;\nx + 1").unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&error), Input::from_arg(&warn)], &mut out, &mut err, false).unwrap();
+        let got = run(
+            &[Input::from_arg(&error), Input::from_arg(&warn)],
+            redextape_core::language::Options::default(),
+            &mut out,
+            &mut err,
+            false,
+        )
+        .unwrap();
         assert!(matches!(got, Outcome::Errored), "order must not matter: {got:?}");
         assert_eq!(out, [] as [u8; 0]);
     }
@@ -247,7 +266,14 @@ mod tests {
         let good = d.join("good.rxt");
         std::fs::write(&good, "let mut y = 1;\ny + 1").unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let got = run(&[Input::from_arg(&missing), Input::from_arg(&good)], &mut out, &mut err, false).unwrap();
+        let got = run(
+            &[Input::from_arg(&missing), Input::from_arg(&good)],
+            redextape_core::language::Options::default(),
+            &mut out,
+            &mut err,
+            false,
+        )
+        .unwrap();
         assert!(matches!(got, Outcome::Failed), "a missing file outranks a mere warning: {got:?}");
         let text = String::from_utf8(err).unwrap();
         assert!(text.contains("nope.rxt"), "the read failure must name the file it could not read: {text}");
@@ -285,7 +311,14 @@ mod tests {
                 std::fs::write(&p, src).unwrap();
             }
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let got = run(&[Input::from_arg(&p), Input::from_arg(&good)], &mut out, &mut err, false).unwrap();
+            let got = run(
+                &[Input::from_arg(&p), Input::from_arg(&good)],
+                redextape_core::language::Options::default(),
+                &mut out,
+                &mut err,
+                false,
+            )
+            .unwrap();
             let text = String::from_utf8(err).unwrap();
             assert!(text.contains(&format!("is {noun}, which `lint` does not check")), "{filename}: {text}");
             assert!(!text.contains("Error"), "{filename} was parsed as a program: {text}");

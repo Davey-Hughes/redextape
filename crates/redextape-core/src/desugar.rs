@@ -3696,6 +3696,7 @@ mod tests {
                 span: Span::new(0, 3),
             },
             language: crate::language::Language::Redextape,
+            curried: false,
         };
         let core = desugar(&program);
         let err = interp::eval(&core).expect_err("an error node must not evaluate to a value");

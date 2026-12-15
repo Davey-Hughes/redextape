@@ -56943,3 +56943,87 @@ Intake regenerated both parsers with tree-sitter 0.25.10 and rebuilt their `.was
 tests failed on the lane's parsers and passed after the recovery nodes were added. Both corpora and the
 browser differential passed with the rebuilt parsers, and Neovim activated highlighting for `fact.rxc`
 and `fact.rxml` through the plugin. The site still does not offer `.rxc` or `.rxml` in its editor.
+
+#### `.rxml` FUNCTIONS CAN TAKE ALL THEIR ARGUMENTS IN ONE CALL: `--ml-currying all-at-once`, `[ml] currying`, AND THE SAME SETTING IN THE LANGUAGE SERVER AND THE WEB PACKAGE (2026-12-15 UTC, lane `frontend-ml-currying`, round 3, on `main` at `629ea10` (#296))
+
+Before this branch an ML-like function of several parameters was always lowered curried: one lambda per parameter and
+one call per argument. `core::language::Currying` now has two modes. `Curried` is still the default and lowers
+exactly as before. `AllAtOnce` lowers `let add a b = …` as one function of two parameters and `add 1 2` as one call.
+The parser emits each application as one raw call, and `frontend/ml/arity.rs` then shapes every call of a known name
+by what that name owes. Equal counts stay one call. A call with more arguments calls the name with what it owes and
+the result with the rest. A call with fewer becomes a closure over fresh `$` parameters that calls the name with all
+of them, after binding any argument that is not a literal or a name, in order. `Language::parse_with`, `analyze_with`
+and `run_with` take the new `language::Options`. `ast::Program.curried` says whether a curried parse split anything.
+
+##### WHAT A PERSON SEES
+
+- `redextape run --backend tm --ml-currying all-at-once map-fold.rxml` prints `9`. Curried, the same program still
+  stops at `TM_DEFAULT_CAPS`, and the message gains one line naming the option. The line also follows `emit --lang
+  tm`'s fitting note (exit 0) and `--reduce`'s cap refusal (exit 2). Measured with raised caps, map-fold needs
+  38,733,403 unary and 5,737,479 binary steps curried, against 437,616 and 148,273 all at once.
+- `[ml] currying = "all-at-once"` in `redextape.toml` sets the mode, and the flag overrides it. A typed flag with no
+  `.rxml` input, standard input included, exits 2 with "`--ml-currying` applies to ML-like source (`.rxml`) only".
+  The config key never refuses a non-ML input.
+- A received function is called with everything it is given, so R1, `let apply1 g = g 1 let add a b = a + b let main
+  = apply1 add 2`, gives `3` curried and "this function takes 1 argument(s) but 2 were supplied" all at once.
+- The language server reads `ml.currying` from `initializationOptions` and from `workspace/didChangeConfiguration`'s
+  `settings`. A new mode republishes every open document. Hover, definitions, references and the outline keep the
+  curried parse.
+- `compile`, `compileWithCaps` and `analyze` in the web package take a trailing `currying`, and a session's
+  `loweredCurried()` says whether its program was lowered curried and split something. An unknown mode throws
+  `unknown currying "<x>"`.
+
+##### DECISIONS
+
+- **A written arrow chain is one function type all at once**: `nat -> nat -> nat` takes two parameters, and
+  `nat -> (nat -> nat)` takes one and returns a function, so parentheses group as written.
+- **Only a bare name written first in its application is shaped.** A parameter, a call's result or a parenthesized
+  name gets one call with every argument, so `(add) 1` and `(add 1) 2` are calls of what they are given.
+- **What a name owes follows scope**: a nonrecursive `let` sees the earlier scope, a `let rec … and` group sees all of
+  itself, and a parameter, a pattern binding or a `let` of unknown arity shadows an earlier name.
+- **Fresh partial-application bindings reserve `$ml$` followed by a counter.** They can neither copy a
+  long parameter name nor shadow another pass's helper: `f (1 + 1) ([1] = [1])` with first parameter `eq`
+  leaves desugar's `$eq0` visible and the regression returns `5` in both modes.
+- **Partial application expansion has a 100,000-node budget per file.** The resolver carries arity counts
+  through scope and aliases, and charges generated nodes before allocating each expansion. A discarded
+  run parse skips the pass. An over-budget navigation parse retains the declarations and reports the
+  first application that would go over the limit; the rest of the tree stays as parsed.
+- **The CLI hint is keyed on `Program.curried`, not on the mode**, so `let main = 1 + head []`, which splits nothing,
+  stops at the cap with no hint, and so does every `.tm`, `.rxm` and λ run.
+- **The language server republishes every open document on a mode change**, not only ML-like ones, so the editor never
+  shows diagnostics computed under the earlier mode. The same mode again publishes nothing.
+- **`lint`'s help switched to clap's long layout**, as `run`'s and `emit`'s already had, because the option's values
+  carry their own help.
+
+##### THE SABOTAGES
+
+Each was a regular-expression edit of the file named, run alone on the test target named, then restored from a saved
+copy and compared with `cmp`. The Node ones rebuilt the wasm package.
+
+| Broken | Failed |
+| --- | --- |
+| `Lowering::params` ignoring the mode | 3 currying tests, first `a_received_function_takes_all_its_arguments_in_one_call` |
+| an overapplied head given all n arguments | `a_received_function_takes_all_its_arguments_in_one_call`, `an_application_passes_what_its_head_owes` |
+| no shadowing in the arity pass | `a_received_function_takes_all_its_arguments_in_one_call` |
+| every partial argument copied | `a_partial_application_evaluates_what_it_does_not_copy_first` (F1 gives `5`) and 2 more |
+| every curried parse flagged | `the_curried_flag_says_whether_lowering_split_anything` |
+| the core oracle's parse dropping its options | `map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value` (both TMs cap) |
+| the native oracle's parse dropping its options | `four_way_oracle_on_the_ml_currying_demos_in_both_modes` |
+| curried arrows kept all at once | `ml_currying_demos_agree_on_every_leg_in_both_modes` (demo 6's arity error) |
+| `mul 7 6` in `llvm_oracle.rs`'s copy | `ml_currying_demos_stay_synced_with_every_copy` |
+| plain functions kept curried | `a_received_function_given_more_arguments_than_it_takes_is_an_arity_error` (R1 gives `3`) |
+| the hint keyed on language and mode | `cli_transcripts` (`run_ml_currying_unsplit_caps`) |
+| config over flag | `cli_transcripts` (`run_ml_currying_flag_over_config`) |
+| no off-target check | `cli_transcripts` (`emit_ml_currying_off_target`) |
+| no kebab-case rename on `CurryingArg` | `ml_currying_defaults_to_curried_and_reads_its_kebab_case_spelling` |
+| no republish on a mode change | 2 LSP tests, among them `ml_currying_follows_the_settings_and_republishes_every_open_document` |
+| `initializationOptions` ignored | `initialization_options_set_the_mode_before_the_first_open` |
+| the diagnostics arm ignoring the mode | 2 LSP tests |
+| `compile` dropping its trailing mode | the Node currying tests: R1 builds a session, `sideways` is accepted |
+| the session's flag never stored | the Node test `says whether a session was lowered curried` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`llvm_oracle.rs`'s new test was not compiled or run**: there is no LLVM 23 here.
+- **The site has no picker for the mode.** The menu, share links and wording belong to the web lane, which can pass
+  `{ml: {currying}}` in `didChangeConfiguration`'s `settings` and read `loweredCurried()` beside the TM status.

@@ -209,7 +209,7 @@ impl Parser<'_> {
         };
         // The errors after the functions, so a broken item does not split their run.
         fns.extend(errors);
-        Program { block: Block { stmts: fns, tail, span: Span::new(0, end) }, language: Language::C }
+        Program { block: Block { stmts: fns, tail, span: Span::new(0, end) }, language: Language::C, curried: false }
     }
 
     /// `T name(params) { body }`. Anything else at the top level is refused by what it is; a whole

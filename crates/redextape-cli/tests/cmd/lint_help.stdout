@@ -3,11 +3,28 @@ Report parse, type and lint diagnostics
 Usage: redextape lint [OPTIONS] <PATHS>...
 
 Arguments:
-  <PATHS>...  Files to check. `-` reads standard input
+  <PATHS>...
+          Files to check. `-` reads standard input
 
 Options:
-      --config <PATH>     Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
-      --deny-warnings     Make a warning fail the run: exit 1 rather than 0. Overrides `lint.deny-warnings` in `redextape.toml`
-      --no-config         Ignore any `redextape.toml` and use built-in defaults
-      --no-deny-warnings  Report warnings without failing, overriding `lint.deny-warnings` in `redextape.toml`
-  -h, --help              Print help
+      --config <PATH>
+          Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
+
+      --deny-warnings
+          Make a warning fail the run: exit 1 rather than 0. Overrides `lint.deny-warnings` in `redextape.toml`
+
+      --no-config
+          Ignore any `redextape.toml` and use built-in defaults
+
+      --no-deny-warnings
+          Report warnings without failing, overriding `lint.deny-warnings` in `redextape.toml`
+
+      --ml-currying <MODE>
+          How ML-like (`.rxml`) inputs lower functions of several parameters, overriding `ml.currying` in `redextape.toml`. Applied to the `.rxml` inputs only; an error when none is one
+
+          Possible values:
+          - curried:     One argument per call, as OCaml reads an application. The default
+          - all-at-once: A function takes all its parameters, and an application of a known function passes them in one call, which can cost a machine far fewer steps
+
+  -h, --help
+          Print help (see a summary with '-h')

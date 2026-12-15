@@ -26,6 +26,7 @@
 //! its caller still reported. In this module's own call graph the outermost item is `load`. Removing
 //! the innermost first buys silence and reads like progress.
 use crate::emit::EncodingArg;
+use crate::form::CurryingArg;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +53,7 @@ pub struct Config {
     pub lint: Lint,
     pub fmt: Fmt,
     pub emit: Emit,
+    pub ml: Ml,
 }
 
 /// `[lint]`.
@@ -90,6 +92,15 @@ pub struct Emit {
     /// sentinel exists so this struct holds no `Option` — `emit`'s flag is the only `Option` in the
     /// merge, which is what keeps its flag-presence guard readable.
     pub field_width: usize,
+}
+
+/// `[ml]`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Ml {
+    /// How ML-like source lowers functions of several parameters. Read by `.rxml` inputs only and
+    /// ignored for every other, so setting it cannot make another input's command fail.
+    pub currying: CurryingArg,
 }
 
 /// Why a config file was refused. `Display` is the message the user sees on stderr.
@@ -258,6 +269,22 @@ mod tests {
         // a container: a present `[lint]` with no keys, and two absent tables.
         let got = parse("[lint]\n", p()).unwrap();
         assert_eq!(got, Config::default());
+    }
+
+    #[test]
+    fn ml_currying_defaults_to_curried_and_reads_its_kebab_case_spelling() {
+        assert_eq!(parse("", p()).unwrap().ml.currying, CurryingArg::Curried);
+        assert_eq!(parse("[ml]\n", p()).unwrap().ml.currying, CurryingArg::Curried);
+        let got = parse("[ml]\ncurrying = \"all-at-once\"\n", p()).unwrap();
+        assert_eq!(got.ml.currying, CurryingArg::AllAtOnce);
+        assert_eq!(parse("[ml]\ncurrying = \"curried\"\n", p()).unwrap().ml.currying, CurryingArg::Curried);
+        // The Rust spelling is not a value: serde's rename is what makes the key match the flag.
+        for bad in ["all_at_once", "AllAtOnce", "sideways"] {
+            let err = parse(&format!("[ml]\ncurrying = \"{bad}\"\n"), p()).unwrap_err();
+            assert!(matches!(err, Error::Parse { .. }), "{bad}: {err:?}");
+            assert!(err.to_string().contains("all-at-once"), "the message names the spelling it wants: {err}");
+        }
+        assert!(matches!(parse("[ml]\nmode = \"curried\"\n", p()), Err(Error::Parse { .. })));
     }
 
     #[test]

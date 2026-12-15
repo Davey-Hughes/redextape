@@ -27,6 +27,52 @@ pub enum Language {
     Ml,
 }
 
+/// How the ML-like front-end lowers a function of several parameters and an application of several
+/// arguments. Every other language reads no option, so a mode never changes its parse.
+///
+/// Serialized by its name, which the CLI's flag and config key, the editor setting and the wasm
+/// exports share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Currying {
+    /// One parameter per lambda and one argument per call, as OCaml reads them: `curried`.
+    #[default]
+    #[cfg_attr(feature = "serde", serde(rename = "curried"))]
+    Curried,
+    /// A function takes all its written parameters, and an application of a name whose arity is known
+    /// passes them in one call: `all-at-once`.
+    #[cfg_attr(feature = "serde", serde(rename = "all-at-once"))]
+    AllAtOnce,
+}
+
+impl Currying {
+    /// Every mode, the default first.
+    pub const ALL: [Currying; 2] = [Currying::Curried, Currying::AllAtOnce];
+
+    /// The mode's one spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Currying::Curried => "curried",
+            Currying::AllAtOnce => "all-at-once",
+        }
+    }
+
+    /// The mode `name` spells exactly, or `None`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Currying> {
+        Currying::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// What a parse may be told beyond its language. The default is every entry point's reading before
+/// options existed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Options {
+    /// Read by the ML-like front-end only.
+    pub currying: Currying,
+}
+
 /// What a parse is for, which decides whether a partial tree is an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParseFor {
@@ -90,6 +136,12 @@ impl Language {
     /// it as the parse error it is, and none of them needs to name the language to do so.
     #[must_use]
     pub fn parse(self, src: &str, purpose: ParseFor) -> (Option<Program>, Vec<Diagnostic>) {
+        self.parse_with(src, purpose, Options::default())
+    }
+
+    /// `parse`, with `options` for the front-ends that read them.
+    #[must_use]
+    pub fn parse_with(self, src: &str, purpose: ParseFor, options: Options) -> (Option<Program>, Vec<Diagnostic>) {
         match self {
             Language::Redextape => match purpose {
                 ParseFor::Run => crate::parser::parse(src),
@@ -99,7 +151,7 @@ impl Language {
                 }
             },
             Language::C => crate::frontend::c::parse(src, purpose),
-            Language::Ml => crate::frontend::ml::parser::parse(src, purpose),
+            Language::Ml => crate::frontend::ml::parser::parse(src, purpose, options.currying),
         }
     }
 

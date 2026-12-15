@@ -650,6 +650,7 @@ mod tests {
                 span: Span::new(0, 15),
             },
             language: crate::language::Language::Redextape,
+            curried: false,
         };
         let ds = check(&program);
         assert_eq!(ds.len(), 1, "only the unused-variable warning for `x`: {ds:?}");

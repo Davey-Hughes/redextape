@@ -15,7 +15,7 @@
 
 mod session;
 
-use redextape_core::language::Language;
+use redextape_core::language::{Currying, Language, Options};
 use redextape_core::tm::EncodingKind;
 use redextape_core::tm::rxm::Caps;
 use redextape_wire::to_value;
@@ -32,7 +32,7 @@ pub fn init() {
 #[wasm_bindgen]
 pub struct Session(session::Session);
 
-/// `compile(src, encoding, width?, language?)` -> `{ diagnostics: Diagnostic[], session: Session | null }`.
+/// `compile(src, encoding, width?, language?, currying?)` -> `{ diagnostics: Diagnostic[], session: Session | null }`.
 ///
 /// BUILT WITH `js_sys::Object` RATHER THAN SERIALIZED WHOLE, because the two halves cross the boundary
 /// differently and cannot both go through serde: `diagnostics` is plain data, while `session` is an
@@ -40,24 +40,31 @@ pub struct Session(session::Session);
 /// `serde_wasm_bindgen` has no way to place that handle inside a serialized object, which is what
 /// `js-sys` is in the dependency table for.
 ///
-/// An unknown `encoding` or `language` (an LSP id, absent meaning redextape) is an error rather than a silent default,
-/// and a `width` (absent or `null` fits one) outside `fieldWidths()` an error rather than a TM leg declined as too
+/// An unknown `encoding`, `language` (an LSP id, absent meaning redextape) or `currying` (`curried` or `all-at-once`,
+/// absent meaning curried) is an error rather than a silent default, and a `width` (absent or `null` fits one) outside `fieldWidths()` an error rather than a TM leg declined as too
 /// large to build, which would be a claim about the program rather than about the request.
 ///
 /// # Errors
 ///
-/// Returns `Err` when `encoding`, `width` or `language` is not one `compile` accepts; the JS caller receives a
-/// thrown string naming the value it sent (`unknown encoding "..."`, `width ... is not one of fieldWidths()`,
-/// `unknown language "..."`). A `to_value`/`Reflect::set` marshalling failure is also possible in principle but not
+/// Returns `Err` when `encoding`, `width`, `language` or `currying` is not one `compile` accepts; the JS caller
+/// receives a thrown string naming the value it sent (`unknown encoding "..."`, `width ... is not one of
+/// fieldWidths()`, `unknown language "..."`, `unknown currying "..."`). A `to_value`/`Reflect::set` marshalling failure is also possible in principle but not
 /// expected for the types this crate marshals; either way it crosses as a thrown JS exception.
 #[allow(clippy::needless_pass_by_value, reason = "wasm-bindgen takes no `Option<&str>`")]
 #[wasm_bindgen]
-pub fn compile(src: &str, encoding: &str, width: Option<u32>, language: Option<String>) -> Result<JsValue, JsValue> {
+pub fn compile(
+    src: &str,
+    encoding: &str,
+    width: Option<u32>,
+    language: Option<String>,
+    currying: Option<String>,
+) -> Result<JsValue, JsValue> {
     let language = source_language(language.as_deref())?;
-    compiled(encoding, width, |kind, width| session::Session::compile_at(language, src, kind, width))
+    let options = source_options(currying.as_deref())?;
+    compiled(encoding, width, |kind, width| session::Session::compile_at(language, options, src, kind, width))
 }
 
-/// `compileWithCaps(src, encoding, width, steps, stack?, heap?, mem?, language?)`: `compile` with the TM and rxm runs'
+/// `compileWithCaps(src, encoding, width, steps, stack?, heap?, mem?, language?, currying?)`: `compile` with the TM and rxm runs'
 /// step caps at `steps`, and the rxm run's stack, heap and saved-frame memory caps at `stack`, `heap` and `mem`, each
 /// at its default when absent; the clif stepper takes the rxm caps, so it stops where they say too. No product module
 /// calls it: tests do, to reach a cap stop in a few thousand steps, or a full stack, heap or frames cap in a few calls
@@ -77,8 +84,10 @@ pub fn compile_with_caps(
     heap: Option<u32>,
     mem: Option<u32>,
     language: Option<String>,
+    currying: Option<String>,
 ) -> Result<JsValue, JsValue> {
     let language = source_language(language.as_deref())?;
+    let options = source_options(currying.as_deref())?;
     let (caps, stepped) = session::Session::step_caps(u64::from(steps));
     let rxm_caps = Caps {
         stack: stack.map_or(stepped.stack, u64::from),
@@ -87,7 +96,7 @@ pub fn compile_with_caps(
         ..stepped
     };
     compiled(encoding, width, |kind, width| {
-        session::Session::compile_with_caps(language, src, kind, width, caps, rxm_caps)
+        session::Session::compile_with_caps(language, options, src, kind, width, caps, rxm_caps)
     })
 }
 
@@ -96,6 +105,17 @@ fn source_language(id: Option<&str>) -> Result<Language, JsValue> {
     match id {
         None => Ok(Language::Redextape),
         Some(id) => Language::from_lsp_id(id).ok_or_else(|| JsValue::from_str(&format!("unknown language {id:?}"))),
+    }
+}
+
+/// The parse options a currying mode names, absent being curried; an unknown mode is an error naming it. A
+/// mode changes only ML-like source, so it is accepted beside any language.
+fn source_options(currying: Option<&str>) -> Result<Options, JsValue> {
+    match currying {
+        None => Ok(Options::default()),
+        Some(name) => Currying::parse(name)
+            .map(|currying| Options { currying })
+            .ok_or_else(|| JsValue::from_str(&format!("unknown currying {name:?}"))),
     }
 }
 
@@ -129,18 +149,18 @@ fn compiled(
     Ok(out.into())
 }
 
-/// `analyze(src, language?)` -> `Diagnostic[]`, `language` read as `compile` reads it.
+/// `analyze(src, language?, currying?)` -> `Diagnostic[]`, `language` and `currying` read as `compile` reads them.
 ///
 /// THE LINT PATH, and the reason it is not `compile`: see `session::analyze`.
 ///
 /// # Errors
 ///
-/// Returns `Err` when `language` is not an LSP id, as `compile` does, or if `to_value` cannot marshal the
+/// Returns `Err` when `language` is not an LSP id or `currying` not a mode, as `compile` does, or if `to_value` cannot marshal the
 /// diagnostics list to a JS value, which is not expected for the types this crate marshals.
 #[allow(clippy::needless_pass_by_value, reason = "wasm-bindgen takes no `Option<&str>`")]
 #[wasm_bindgen]
-pub fn analyze(src: &str, language: Option<String>) -> Result<JsValue, JsValue> {
-    to_value(&session::analyze(source_language(language.as_deref())?, src))
+pub fn analyze(src: &str, language: Option<String>, currying: Option<String>) -> Result<JsValue, JsValue> {
+    to_value(&session::analyze(source_language(language.as_deref())?, source_options(currying.as_deref())?, src))
 }
 
 /// `encodings()` -> every encoding name `compile` accepts, in `EncodingKind::ALL`'s declaration order.
@@ -295,6 +315,14 @@ fn tree_to_js(at: &session::TreeAt) -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen]
 impl Session {
+    /// Whether this ML-like program was lowered curried and the lowering split a function of several
+    /// parameters or a call of several arguments: `false` all at once, and for every other language.
+    #[wasm_bindgen(js_name = loweredCurried)]
+    #[must_use]
+    pub fn lowered_curried(&self) -> bool {
+        self.0.lowered_curried
+    }
+
     // --- the λ leg ----------------------------------------------------------------------------
 
     /// # Errors

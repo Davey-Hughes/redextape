@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["run", "--backend", "tm", "p.rxml"]
+fs.sandbox = true
+status.code = 1

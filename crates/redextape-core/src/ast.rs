@@ -10,6 +10,10 @@ pub struct Program {
     pub block: Block,
     /// The language the program was written in, which is what its types and values print in.
     pub language: Language,
+    /// True only for an ML-like program parsed curried whose lowering split a function of several
+    /// parameters or an application of several arguments into one per call. A front-end hint, not a
+    /// meaning: nothing after the parse reads it but what says so to the user.
+    pub curried: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

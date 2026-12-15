@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["run", "--ml-currying", "curried", "-"]
+stdin = "fn add(a, b) { a + b }\nadd(1, 2)\n"
+status.code = 2

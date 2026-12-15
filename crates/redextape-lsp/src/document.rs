@@ -83,6 +83,14 @@ impl Documents {
     pub fn close(&mut self, uri: &str) {
         self.0.remove(uri);
     }
+
+    /// Every open document's URI, sorted, so a republish of them all goes out in one order every time.
+    #[must_use]
+    pub fn uris(&self) -> Vec<String> {
+        let mut uris: Vec<String> = self.0.keys().cloned().collect();
+        uris.sort();
+        uris
+    }
 }
 
 #[cfg(test)]

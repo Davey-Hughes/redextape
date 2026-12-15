@@ -96,6 +96,9 @@ flag, so precedence is the same everywhere: **flag > config file > built-in defa
     encoding = "unary"        # unary | binary; applies to --lang tm only
     field-width = 0           # 0 = auto-fit (the default); otherwise 1..=64
 
+    [ml]
+    currying = "curried"      # curried | all-at-once; applies to .rxml source only
+
 `--deny-warnings` / `--no-deny-warnings` on `lint`, `--width` on `fmt`, and `--encoding` and
 `--field-width` on `emit` each override the matching key for one invocation. `emit`'s two keys
 apply only to `--lang tm`; a config file setting them does not make `--encoding`'s or `--field-width`'s
@@ -105,6 +108,29 @@ config file must never be able to trip *that guard* on an invocation that works 
 an absolute about config files as a whole: `field-width` pins a width, and a pinned
 width can refuse a program auto-fitting accepts, so `field-width = 4` really can turn a working
 `emit --lang tm` into an exit `2` — the refusal names the key, so the cause is visible.
+
+**`--ml-currying MODE` on `run`, `emit` and `lint`, and `ml.currying`, choose how an ML-like (`.rxml`)
+program lowers a function of several parameters.** `curried`, the default, reads `let add a b = a + b`
+the way OCaml does: one function per parameter, and `add 1 2` is two calls of one argument each.
+`all-at-once` makes `add` one function of two parameters and `add 1 2` one call. A bare name with a
+known arity can take fewer arguments (`add 1` returns a function) or pass extra arguments to the
+result. A parenthesized name, function parameter or call result gets all the written arguments in
+one call: `(add) 1` therefore gives an arity error. Likewise, passing `add` where a one-argument
+function is expected can give the diagnostic
+`this function takes 1 argument(s) but 2 were supplied`. Both modes give the same value wherever both
+typecheck; what differs is the machine. `web/src/examples/map-fold.rxml` gives `9` on every backend
+`all-at-once`, where curried its unary and binary TMs stop at `TM_DEFAULT_CAPS`. A source TM that stops at
+the cap for a program lowered curried adds one line naming the option: after `run --backend tm`'s error
+(exit `1`), `emit --lang tm`'s note (exit `0`), and `--reduce`'s refusal (exit `2`). A `.tm` or `.rxm`
+file, `--backend lambda`, any other failure, and an ML-like program with nothing to split get no such line.
+
+All-at-once partial applications can generate up to 100,000 syntax nodes per file. If expanding one
+would exceed that total, the compiler reports an error at that application.
+
+The flag is refused with exit `2` — ``error: `--ml-currying` applies to ML-like source (`.rxml`) only`` —
+when no input is ML-like, standard input included, since standard input is read as redextape. `lint`
+given a mix of inputs takes the flag when one of them is `.rxml` and applies it to those alone. The config
+key never refuses anything: a non-ML input simply ignores it.
 
 **Discovery walks up from the current directory, checking for the file before checking for `.git` in
 each directory, and stops at the first `.git` it crosses.** A repository root normally holds both, so

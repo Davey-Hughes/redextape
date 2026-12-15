@@ -30,6 +30,7 @@ use gen_lsp_types::{
     ReferenceParams, ReferencesProvider, ReferencesRequest, ServerCapabilities, ServerInfo, ShutdownRequest,
     SymbolInformation, TextDocumentContentChangeEvent, TextDocumentSync, TextDocumentSyncKind, TextEdit,
 };
+use redextape_core::language::{Currying, Options};
 use redextape_core::nav::NameIndex;
 
 use crate::document::Documents;
@@ -73,6 +74,10 @@ pub struct Server {
     /// Settled by `initialize`. `Utf16` until then, which is the protocol's default and the right
     /// answer for the window in which no negotiation has happened.
     encoding: Encoding,
+    /// How an ML-like document's diagnostics lower a function of several parameters: `ml.currying` in
+    /// `initializationOptions`, then in each `workspace/didChangeConfiguration`'s `settings`. Curried
+    /// when missing or unreadable. Hover, definitions, references and the outline keep the curried parse.
+    currying: Currying,
 }
 
 impl Default for Server {
@@ -89,6 +94,7 @@ impl Server {
             hierarchical_symbols: false,
             hover_markdown: false,
             encoding: Encoding::Utf16,
+            currying: Currying::Curried,
         }
     }
 
@@ -120,6 +126,7 @@ impl Server {
             ("textDocument/didOpen", None) => self.did_open(params),
             ("textDocument/didChange", None) => self.did_change(params),
             ("textDocument/didClose", None) => self.did_close(params),
+            ("workspace/didChangeConfiguration", None) => self.did_change_configuration(&params),
             ("textDocument/formatting", Some(id)) => vec![self.formatting(id, params)],
             ("textDocument/definition", Some(id)) => vec![self.definition(id, params)],
             ("textDocument/hover", Some(id)) => vec![self.hover(id, params)],
@@ -144,6 +151,7 @@ impl Server {
         // this server reads is optional, so `default()` answers exactly as a client that sent none
         // would be answered. Failing the handshake over an unrecognised extension field would be a
         // worse trade than ignoring it.
+        self.currying = currying_in(params.get("initializationOptions"));
         let params: InitializeParams = serde_json::from_value(params).unwrap_or_default();
         let offered = params.capabilities.general.as_ref().and_then(|g| g.position_encodings.as_deref());
         self.encoding = Encoding::negotiate(offered);
@@ -220,6 +228,17 @@ impl Server {
         };
         self.documents.replace(&uri, params.text_document.version, text);
         vec![self.publish(&uri)]
+    }
+
+    /// A new `ml.currying` republishes every open document, since an ML-like one's diagnostics may
+    /// change with it; the same mode again publishes nothing.
+    fn did_change_configuration(&mut self, params: &serde_json::Value) -> Vec<Outgoing> {
+        let currying = currying_in(params.get("settings"));
+        if currying == self.currying {
+            return Vec::new();
+        }
+        self.currying = currying;
+        self.documents.uris().iter().map(|uri| self.publish(uri)).collect()
     }
 
     fn did_close(&mut self, params: serde_json::Value) -> Vec<Outgoing> {
@@ -492,15 +511,28 @@ impl Server {
         // are one answer about one document.
         let doc = self.documents.get(uri);
         let version = doc.map(|d| d.version);
+        let options = Options { currying: self.currying };
         let diagnostics = doc.map_or_default(|doc| {
             doc.language.map_or_else(Vec::new, |lang| {
-                lang.diagnostics(&doc.text).into_iter().map(|d| to_lsp_diagnostic(&d, doc, self.encoding)).collect()
+                let found = lang.diagnostics_with(&doc.text, options);
+                found.into_iter().map(|d| to_lsp_diagnostic(&d, doc, self.encoding)).collect()
             })
         });
         Outgoing::Notification(RequestObject::from_notification::<PublishDiagnosticsNotification>(
             PublishDiagnosticsParams { uri: uri.into(), version, diagnostics },
         ))
     }
+}
+
+/// `ml.currying` in an `initializationOptions` or `settings` object, as core spells the mode. A missing
+/// object, key or string, or a name core does not know, is the curried default.
+fn currying_in(object: Option<&serde_json::Value>) -> Currying {
+    object
+        .and_then(|o| o.get("ml"))
+        .and_then(|ml| ml.get("currying"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(Currying::parse)
+        .unwrap_or_default()
 }
 
 /// The answer to a request this server could not READ.
@@ -2394,6 +2426,129 @@ state q1: accept
                 &json!({"textDocument": {"uri": "file:///e.rxt"}, "position": {"line": 0, "character": character}}),
             )));
             assert_eq!(def["range"]["start"], json!({"line": 0, "character": src.find(to).expect("definition")}));
+        }
+    }
+
+    /// R1: a one-argument function receives `add` and calls it with two. Clean curried; all at once the
+    /// call is one of two arguments, which the shared unifier refuses.
+    const R1_RXML: &str = "let apply1 g = g 1\nlet add a b = a + b\nlet main = apply1 add 2\n";
+    const R1_ARITY: &str = "this function takes 1 argument(s) but 2 were supplied";
+
+    fn configure(server: &mut Server, settings: &serde_json::Value) -> Vec<Outgoing> {
+        server.handle(notification("workspace/didChangeConfiguration", &json!({ "settings": settings })))
+    }
+
+    /// Every notification in `out`, each a `publishDiagnostics`.
+    fn every_published(out: &[Outgoing]) -> Vec<PublishDiagnosticsParams> {
+        out.iter().map(|o| published(std::slice::from_ref(o))).collect()
+    }
+
+    fn messages(p: &PublishDiagnosticsParams) -> Vec<serde_json::Value> {
+        p.diagnostics.iter().map(|d| json!(d.message)).collect()
+    }
+
+    #[test]
+    fn ml_currying_follows_the_settings_and_republishes_every_open_document() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, "file:///r1.rxml", "redextape_ml", R1_RXML);
+        assert_eq!(published(&out).diagnostics, Vec::new(), "curried by default, and R1 is clean curried");
+        did_open(&mut server, "file:///b.rxt", "redextape", "fn add(a, b) { a + b }\nadd(1, 2)\n");
+
+        let out = configure(&mut server, &json!({"ml": {"currying": "all-at-once"}}));
+        let all = every_published(&out);
+        let uris: Vec<_> = all.iter().map(|p| p.uri.to_string()).collect();
+        assert_eq!(uris, ["file:///b.rxt", "file:///r1.rxml"], "every open document, in URI order");
+        assert_eq!(all[0].diagnostics, Vec::new());
+        assert_eq!(messages(&all[1]), [json!(R1_ARITY)]);
+        assert_eq!(all[1].version, Some(1), "reported against the version the document has");
+
+        let same = configure(&mut server, &json!({"ml": {"currying": "all-at-once"}}));
+        assert_eq!(same, [] as [Outgoing; 0], "the same mode again publishes nothing");
+        let out = did_open(&mut server, "file:///r2.rxml", "redextape_ml", R1_RXML);
+        assert_eq!(messages(&published(&out)), [json!(R1_ARITY)], "a document opened later is read in the mode");
+
+        let out = configure(&mut server, &json!({"ml": {"currying": "curried"}}));
+        let all = every_published(&out);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|p| p.diagnostics.is_empty()), "curried again, and clean again: {all:?}");
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_mode_is_curried() {
+        for settings in [
+            json!(null),
+            json!({}),
+            json!({"ml": {}}),
+            json!({"ml": {"currying": "sideways"}}),
+            json!({"ml": {"currying": "all_at_once"}}),
+            json!({"ml": {"currying": 1}}),
+        ] {
+            let mut server = Server::new();
+            init_hierarchical(&mut server);
+            configure(&mut server, &json!({"ml": {"currying": "all-at-once"}}));
+            did_open(&mut server, "file:///r1.rxml", "redextape_ml", R1_RXML);
+            let all = every_published(&configure(&mut server, &settings));
+            assert_eq!(all.len(), 1, "{settings}");
+            assert_eq!(all[0].diagnostics, Vec::new(), "{settings}");
+        }
+    }
+
+    #[test]
+    fn initialization_options_set_the_mode_before_the_first_open() {
+        let mut server = Server::new();
+        server.handle(request(
+            1,
+            "initialize",
+            &json!({"capabilities": {}, "initializationOptions": {"ml": {"currying": "all-at-once"}}}),
+        ));
+        let out = did_open(&mut server, "file:///r1.rxml", "redextape_ml", R1_RXML);
+        assert_eq!(messages(&published(&out)), [json!(R1_ARITY)]);
+        assert_eq!(configure(&mut server, &json!({"ml": {"currying": "all-at-once"}})), [] as [Outgoing; 0]);
+    }
+
+    /// All at once changes only an ML-like document's diagnostics: C-like and redextape documents publish
+    /// what they publish curried, and an ML-like one navigates and outlines by the curried parse.
+    #[test]
+    fn the_mode_leaves_other_forms_and_ml_navigation_as_they_were() {
+        let servers = || {
+            let [mut curried, mut all] = [Server::new(), Server::new()];
+            init_hierarchical(&mut curried);
+            init_hierarchical(&mut all);
+            configure(&mut all, &json!({"ml": {"currying": "all-at-once"}}));
+            (curried, all)
+        };
+        let (mut curried, mut all) = servers();
+        for (uri, id, src) in [
+            (
+                "file:///c.rxc",
+                "redextape_c",
+                "nat add(nat a, nat b) { return a + b; }\nnat main() { return add(1); }\n",
+            ),
+            ("file:///t.rxt", "redextape", "fn add(a, b) { a + b }\nadd(1, true)\n"),
+        ] {
+            let want = did_open(&mut curried, uri, id, src);
+            assert_ne!(published(&want).diagnostics, Vec::new(), "{uri} has a diagnostic to compare");
+            assert_eq!(did_open(&mut all, uri, id, src), want, "{uri}");
+        }
+
+        let src = "let add a b = a + b\nlet main = let inc = add 1 in inc 2 + add 3 4\n";
+        did_open(&mut curried, "file:///m.rxml", "redextape_ml", src);
+        did_open(&mut all, "file:///m.rxml", "redextape_ml", src);
+        let at = |line: u64, character: u64| json!({"textDocument": {"uri": "file:///m.rxml"}, "position": {"line": line, "character": character}});
+        let asks = [
+            ("textDocument/definition", at(1, 38)),
+            ("textDocument/hover", at(1, 23)),
+            (
+                "textDocument/references",
+                json!({"textDocument": {"uri": "file:///m.rxml"}, "position": {"line": 0, "character": 4}, "context": {"includeDeclaration": true}}),
+            ),
+            ("textDocument/documentSymbol", json!({"textDocument": {"uri": "file:///m.rxml"}})),
+        ];
+        for (method, params) in asks {
+            let want = curried.handle(request(2, method, &params));
+            assert_ne!(success_value(&want), serde_json::Value::Null, "{method} has an answer to compare");
+            assert_eq!(all.handle(request(2, method, &params)), want, "{method}");
         }
     }
 }

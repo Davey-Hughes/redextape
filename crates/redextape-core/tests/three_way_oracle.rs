@@ -37,7 +37,7 @@ use redextape_core::analysis::{TokenClass, classify};
 use redextape_core::core::Core;
 use redextape_core::desugar::desugar;
 use redextape_core::lambda::{LambdaRun, MAX_REDUCTION_STEPS, decode, decode_lambda_ty_opaque, run_lambda};
-use redextape_core::language::{Language, ParseFor};
+use redextape_core::language::{Currying, Language, Options, ParseFor};
 use redextape_core::lexer::lex;
 use redextape_core::library;
 use redextape_core::parser::parse;
@@ -53,7 +53,7 @@ use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
 use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
-use redextape_core::{RunError, run, run_in};
+use redextape_core::{RunError, run, run_in, run_with};
 use redextape_test_support::{arb_expr_below, panic_message};
 
 /// reference == λ == unary-TM == binary-TM, guided by the reference value's type. All four must run
@@ -70,8 +70,13 @@ fn assert_three_way(src: &str) {
 
 /// `assert_three_way` over `src` written in `language`.
 fn assert_three_way_in(language: Language, src: &str) {
-    let reference = run_in(language, src);
-    let prog = parsed(language, src, &reference);
+    assert_three_way_with(language, Options::default(), src);
+}
+
+/// `assert_three_way_in` with `src` parsed under `options`, on every leg including the reference.
+fn assert_three_way_with(language: Language, options: Options, src: &str) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
     assert_mints_no_bindable_name(language, src, &core);
@@ -256,7 +261,17 @@ fn assert_tm_legs_match(src: &str, reference: Result<Value, RunError>, core: &Co
 /// front-end refuses the program, and the first assertion to fail hides every later one: this is the
 /// one place the reference's read of the language and the parse's meet.
 fn parsed(language: Language, src: &str, reference: &Result<Value, RunError>) -> redextape_core::ast::Program {
-    let (prog, ds) = language.parse(src, ParseFor::Run);
+    parsed_with(language, Options::default(), src, reference)
+}
+
+/// `parsed` under `options`, for a reference that ran `src` with `run_with` and the same options.
+fn parsed_with(
+    language: Language,
+    options: Options,
+    src: &str,
+    reference: &Result<Value, RunError>,
+) -> redextape_core::ast::Program {
+    let (prog, ds) = language.parse_with(src, ParseFor::Run, options);
     assert!(
         ds.is_empty() || matches!(reference, Err(RunError::Static(_))),
         "the reference ran {src:?}, which does not parse as {}: {reference:?}",
@@ -3203,16 +3218,30 @@ fn ml_example(stem: &str) -> String {
 /// `TM_DEFAULT_CAPS`. A program that later fits the caps fails here, so its stem moves to the
 /// uncapped list rather than staying exempt.
 fn assert_tm_capped_in(language: Language, src: &str) {
-    let reference = run_in(language, src);
-    let prog = parsed(language, src, &reference);
+    assert_tm_capped_with(language, Options::default(), src);
+}
+
+/// `assert_tm_capped_in` with `src` parsed under `options`.
+fn assert_tm_capped_with(language: Language, options: Options, src: &str) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
     assert_mints_no_bindable_name(language, src, &core);
     let want = reference.unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}")).observable();
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
     assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "reference vs λ disagree for: {src}");
-    let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
-    let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+    assert_rxm_listing_gives(&core, &ty, want, src);
+    for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+        let run = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS).0;
+        assert!(matches!(run, TmRun::HitCap), "{src}: expected the fitted TM to stop at its caps, got {run:?}");
+    }
+}
+
+/// The rxm listing `core` lowers to, printed with its header, read back and run, halts with `want`.
+fn assert_rxm_listing_gives(core: &Core, ty: &redextape_core::ty::Ty, want: Value, src: &str) {
+    let header = RxmHeader::for_type(ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+    let doc = parse_rxm_full(&print_rxm_with(&lower_program(core).unwrap(), &header));
     let (Some(listing), Some(header)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
     let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
     for _ in cursor.by_ref() {}
@@ -3220,10 +3249,6 @@ fn assert_tm_capped_in(language: Language, src: &str) {
     let got =
         decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result);
     assert_eq!(got, Ok(want), "reference vs rxm disagree for: {src}");
-    for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
-        let run = run_tm_fitted(&core, enc, TM_DEFAULT_CAPS).0;
-        assert!(matches!(run, TmRun::HitCap), "{src}: expected the fitted TM to stop at its caps, got {run:?}");
-    }
 }
 
 #[test]
@@ -3271,4 +3296,83 @@ fn ml_demos_stay_synced_with_every_copy() {
         ("ML_EXAMPLES", ML_EXAMPLES.len()),
         ("ML_TM_CAPPED", ML_TM_CAPPED.len()),
     ]);
+}
+
+/// ML-like programs whose shape depends on the currying mode: a partial application of a `let rec`
+/// head whose argument is bound first, a function returning one of two functions and called with both
+/// arguments at once, a parameter that shadows a top-level name and is called with fewer arguments than
+/// that name owes, a written `fun` of two parameters, a partial application of a partial application,
+/// a received function given all its arguments, and an eager partial argument using an equality
+/// helper. See `ml_currying_demos_stay_synced_with_every_copy` for the matching native lists.
+const ML_CURRYING_DEMOS: &[&str] = &[
+    "let rec add3 a b c = a + b + c let main = let f = add3 (1 + 1) in f 3 4",
+    "let pick b = if b then (fun x -> x + 1) else (fun x -> x * 2) let main = pick false 5",
+    "let add a b = a + b let ap add x = add x let main = ap (fun y -> y * 3) 4 + add 1 2",
+    "let mul = fun a b -> a * b let main = mul 6 7",
+    "let add3 a b c = a + b + c let main = let g = add3 1 in let h = g 2 in h 3",
+    "let ap2 (f : nat -> nat -> nat) x y = f x y let add a b = a + b let main = ap2 add 1 2",
+    "let f eq b c = if b then eq + c else c\nlet main = let g = f (1 + 1) ([1] = [1]) in g 3",
+];
+
+/// Both modes, as `Options`.
+fn both_modes() -> [Options; 2] {
+    Currying::ALL.map(|currying| Options { currying })
+}
+
+/// `src`'s observable reference value under `options`.
+fn reference_value(options: Options, src: &str) -> Value {
+    run_with(Language::Ml, options, src)
+        .unwrap_or_else(|e| panic!("the reference refused {src} ({options:?}): {e:?}"))
+        .observable()
+}
+
+/// Every leg agrees in each mode, and the two modes give the same value.
+fn assert_both_modes_agree(src: &str) {
+    for options in both_modes() {
+        assert_three_way_with(Language::Ml, options, src);
+    }
+    let [curried, all] = both_modes().map(|options| reference_value(options, src));
+    assert_eq!(curried, all, "the two modes disagree on {src}");
+}
+
+#[test]
+fn ml_currying_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_CURRYING_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn partial_application_keeps_the_list_equality_helper_in_scope() {
+    let src = "let f eq b c = if b then eq + c else c\nlet main = let g = f (1 + 1) ([1] = [1]) in g 3";
+    for options in both_modes() {
+        assert_eq!(reference_value(options, src), Value::Nat(5));
+    }
+}
+
+#[test]
+fn ml_demos_and_examples_agree_on_every_leg_in_both_modes() {
+    for src in ML_DEMOS.iter().map(|s| (*s).to_owned()).chain(ML_EXAMPLES.iter().map(|stem| ml_example(stem))) {
+        assert_both_modes_agree(&src);
+    }
+}
+
+/// Curried, map-fold stays in `ML_TM_CAPPED`; all at once, both fitted TMs and the decoded rxm listing
+/// give the reference's `9` too.
+#[test]
+fn map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value() {
+    let src = ml_example("map-fold");
+    let all = Options { currying: Currying::AllAtOnce };
+    assert_three_way_with(Language::Ml, all, &src);
+    let prog = parsed_with(Language::Ml, all, &src, &run_with(Language::Ml, all, &src));
+    let ty = result_type(&prog).unwrap();
+    assert_rxm_listing_gives(&desugar(&prog), &ty, reference_value(all, &src), &src);
+    assert_eq!(reference_value(all, &src), Value::Nat(9));
+    assert_eq!(reference_value(Options::default(), &src), Value::Nat(9));
+}
+
+/// The native oracles copy `ML_CURRYING_DEMOS`.
+#[test]
+fn ml_currying_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("ML_CURRYING_DEMOS", ML_CURRYING_DEMOS.len())]);
 }

@@ -6,18 +6,18 @@
 //! `+ -`; `*`; application (left); `not`, which takes one argument.
 
 use super::lexer::{Keyword, Token, TokenKind, lex};
-use super::lower::{Binding, cons_pattern, lower_apply, lower_binding, lower_params, type_name};
+use super::lower::{Binding, Lowering, cons_pattern, type_name};
 use crate::ast::{BinOp, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind};
 use crate::diagnostic::Diagnostic;
-use crate::language::{Language, ParseFor};
+use crate::language::{Currying, Language, ParseFor};
 use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS};
 use crate::span::Span;
 
 type PResult<T> = Result<T, Diagnostic>;
 
-/// A parse of `src`, its comments' spans, and its diagnostics. `None` for `ParseFor::Run` unless all of
-/// `src` lexed and parsed cleanly, and for `ParseFor::Nav` only past `MAX_TOKENS`.
-pub(crate) fn parse(src: &str, purpose: ParseFor) -> (Option<Program>, Vec<Diagnostic>) {
+/// A parse of `src` lowered as `currying` says, and its diagnostics. `None` for `ParseFor::Run` unless
+/// all of `src` lexed, parsed and lowered cleanly, and for `ParseFor::Nav` only past `MAX_TOKENS`.
+pub(crate) fn parse(src: &str, purpose: ParseFor, currying: Currying) -> (Option<Program>, Vec<Diagnostic>) {
     let (tokens, _comments, mut diags) = lex(src);
     let clean_lex = diags.is_empty();
     if tokens.len() > MAX_TOKENS {
@@ -27,13 +27,21 @@ pub(crate) fn parse(src: &str, purpose: ParseFor) -> (Option<Program>, Vec<Diagn
         ));
         return (None, diags);
     }
-    let mut p = Parser { tokens, pos: 0, depth: 0, missing_in: None, src, diags: Vec::new() };
-    let program = p.program();
-    let complete = clean_lex && p.diags.is_empty();
+    let lowering = Lowering { currying, split: false };
+    let mut p = Parser { tokens, pos: 0, depth: 0, missing_in: None, src, diags: Vec::new(), lowering };
+    let mut program = p.program();
+    program.curried = currying == Currying::Curried && p.lowering.split;
     diags.extend(p.diags);
+    // Only navigation can use a recovered tree, so skip the arity pass before discarding a run parse.
+    if currying == Currying::AllAtOnce
+        && (purpose == ParseFor::Nav || (clean_lex && diags.is_empty()))
+        && let Err(diagnostic) = super::arity::resolve(&mut program.block)
+    {
+        diags.push(diagnostic);
+    }
     diags.sort_by_key(|d| d.span.start);
     match purpose {
-        ParseFor::Run if !complete => (None, diags),
+        ParseFor::Run if !clean_lex || !diags.is_empty() => (None, diags),
         ParseFor::Run | ParseFor::Nav => (Some(program), diags),
     }
 }
@@ -45,6 +53,7 @@ struct Parser<'a> {
     missing_in: Option<usize>,
     src: &'a str,
     diags: Vec<Diagnostic>,
+    lowering: Lowering,
 }
 
 /// Where `main` stands among the top-level items.
@@ -145,7 +154,7 @@ impl Parser<'_> {
             }
         };
         let block = Block { stmts, tail, span: Span::new(0, self.src.len()) };
-        Program { block, language: Language::Ml }
+        Program { block, language: Language::Ml, curried: false }
     }
 
     /// Back to a swallowed `let` only if the parser missed its `in` at an item boundary. A `let` at
@@ -300,7 +309,7 @@ impl Parser<'_> {
         let span = kw.merge(body_span);
         let name = self.text(name_tok.span).to_string();
         let b = Binding { name, name_span: name_tok.span, params, ret, body, body_span, span };
-        Ok(lower_binding(b, rec.then_some(first)))
+        Ok(self.lowering.binding(b, rec.then_some(first)))
     }
 
     /// `x` or `(x : t)`, with the depth of its type after a missing annotation becomes `_`.
@@ -324,27 +333,32 @@ impl Parser<'_> {
         }
     }
 
-    /// A type and its AST depth. `list` suffixes wrap the AST without recursing in the parser.
+    /// A type and its depth as one arrow per parameter, which limits it in both modes. `list` suffixes
+    /// wrap the AST without recursing in the parser.
     fn ty(&mut self) -> PResult<(TypeExpr, usize)> {
+        self.ty_chain().map(|(ty, depth, _)| (ty, depth))
+    }
+
+    /// `ty`, and whether the type is an arrow written without parentheses around it.
+    fn ty_chain(&mut self) -> PResult<(TypeExpr, usize, bool)> {
         self.enter("type")?;
         let result = self.ty_arrow();
         self.depth -= 1;
         result
     }
 
-    fn ty_arrow(&mut self) -> PResult<(TypeExpr, usize)> {
+    fn ty_arrow(&mut self) -> PResult<(TypeExpr, usize, bool)> {
         let (input, depth) = self.ty_postfix()?;
         if !self.is(TokenKind::Arrow) {
-            return Ok((input, depth));
+            return Ok((input, depth, false));
         }
         let arrow = self.bump();
-        let (ret, ret_depth) = self.ty()?;
+        let (ret, ret_depth, ret_chain) = self.ty_chain()?;
         let depth = 1 + depth.max(ret_depth);
         if depth > MAX_PARSE_DEPTH as usize {
             return Err(type_too_deep(arrow.span));
         }
-        let span = input.span.merge(ret.span);
-        Ok((TypeExpr { kind: TypeExprKind::Fun { params: vec![input], ret: Box::new(ret) }, span }, depth))
+        Ok((self.lowering.arrow(input, ret, ret_chain), depth, true))
     }
 
     fn ty_postfix(&mut self) -> PResult<(TypeExpr, usize)> {
@@ -442,7 +456,7 @@ impl Parser<'_> {
         self.bump();
         let (body, body_span) = self.spanned_expr()?;
         let span = kw.span.merge(body_span);
-        let mut lambda = lower_params(params, body, body_span);
+        let mut lambda = self.lowering.params(params, body, body_span);
         if let Expr::Lambda { span: s, .. } = &mut lambda {
             *s = span;
         }
@@ -554,7 +568,8 @@ impl Parser<'_> {
         while self.starts_atom() {
             args.push(self.atom()?);
         }
-        Ok(lower_apply(callee, args))
+        let span = t.span.merge(self.tokens[self.pos - 1].span);
+        Ok(self.lowering.apply(callee, args, span))
     }
 
     fn starts_atom(&self) -> bool {

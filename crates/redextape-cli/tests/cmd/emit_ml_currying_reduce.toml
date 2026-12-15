@@ -1,0 +1,4 @@
+bin.name = "redextape"
+args = ["emit", "p.rxml", "--lang", "tm", "--reduce", "fold"]
+fs.sandbox = true
+status.code = 2

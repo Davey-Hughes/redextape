@@ -1,0 +1,2 @@
+nat add(nat a, nat b) { return a + b; }
+nat main() { return add(1, 2); }

@@ -117,6 +117,9 @@ pub struct Options<'a> {
     pub reduce: Option<&'a str>,
     /// `[emit]` from `redextape.toml`, or `Defaults::default()` under `--no-config`.
     pub defaults: Defaults,
+    /// How the source is parsed: `--ml-currying` over `[ml] currying`, resolved by `form::source_options`.
+    /// It changes only ML-like source.
+    pub source: redextape_core::language::Options,
 }
 
 /// Compile `input` to `lang` and write it to `dest`, or to `out` when `dest` is `None`.
@@ -204,7 +207,7 @@ pub fn run(
     };
     let label = input.label();
     let language = crate::form::source_language(input);
-    let (program, diagnostics) = language.parse(&src, redextape_core::language::ParseFor::Run);
+    let (program, diagnostics) = language.parse_with(&src, redextape_core::language::ParseFor::Run, opts.source);
     let Some(program) = program else {
         report::render(err, &label, &src, &diagnostics, color)?;
         return Ok(Outcome::ProgramFailed);
@@ -218,7 +221,7 @@ pub fn run(
     };
     let core = redextape_core::desugar::desugar(&program);
     let text = match lang {
-        Lang::Tm => match emit_tm(language, &core, ty, encoding, width, stages.as_deref(), err)? {
+        Lang::Tm => match emit_tm(language, &core, ty, encoding, width, stages.as_deref(), program.curried, err)? {
             Some(t) => t,
             None => return Ok(Outcome::ToolFailed),
         },
@@ -296,6 +299,7 @@ fn write_undecodable_result(
 ///
 /// `stages` is `--reduce`'s parsed list. The machine is still fitted and run first, since a reduction
 /// starts from that run and is checked against its value; `emit_reduced` decides what is written.
+#[allow(clippy::too_many_arguments)]
 fn emit_tm(
     language: redextape_core::language::Language,
     core: &redextape_core::core::Core,
@@ -303,6 +307,8 @@ fn emit_tm(
     encoding: EncodingArg,
     width: Width,
     stages: Option<&[StageKind]>,
+    // `Program.curried`: a capped fitting run adds `run::CURRIED_HINT` to its note or refusal.
+    curried: bool,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Option<String>> {
     // REFUSED BEFORE ANY LOWERING OR SIMULATION — a fact about `ty` alone, knowable before `core` is
@@ -332,8 +338,8 @@ fn emit_tm(
     };
     match described {
         Ok(d) => match stages {
-            Some(stages) => emit_reduced(&d, stages, encoding, width, err),
-            None => emit_described(&d, encoding, width, err),
+            Some(stages) => emit_reduced(&d, stages, encoding, width, curried, err),
+            None => emit_described(&d, encoding, width, curried, err),
         },
         Err(redextape_core::tm::TmRun::TooLarge) => {
             writeln!(err, "error: {}", crate::run::tm_too_large(core))?;
@@ -384,6 +390,7 @@ fn emit_described(
     d: &redextape_core::tm::DescribedRun,
     encoding: EncodingArg,
     width: Width,
+    curried: bool,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Option<String>> {
     match d.run {
@@ -398,6 +405,7 @@ fn emit_described(
                 redextape_core::tm::TM_DEFAULT_CAPS.steps,
                 redextape_core::tm::TM_DEFAULT_CAPS.cells
             )?;
+            crate::run::write_curried_hint(err, curried)?;
             Ok(Some(redextape_core::tm::print_tm_with(&d.machine, &d.header)))
         }
         redextape_core::tm::TmRun::Overflow => {
@@ -462,6 +470,7 @@ fn emit_reduced(
     stages: &[StageKind],
     encoding: EncodingArg,
     width: Width,
+    curried: bool,
     err: &mut impl std::io::Write,
 ) -> std::io::Result<Option<String>> {
     match d.run {
@@ -475,11 +484,12 @@ fn emit_reduced(
                 redextape_core::tm::TM_DEFAULT_CAPS.steps,
                 redextape_core::tm::TM_DEFAULT_CAPS.cells
             )?;
+            crate::run::write_curried_hint(err, curried)?;
             return Ok(None);
         }
         redextape_core::tm::TmRun::Overflow
         | redextape_core::tm::TmRun::TooLarge
-        | redextape_core::tm::TmRun::LowerError(_) => return emit_described(d, encoding, width, err),
+        | redextape_core::tm::TmRun::LowerError(_) => return emit_described(d, encoding, width, curried, err),
     }
     match redextape_core::tm::reduce(d, stages) {
         Ok((machine, header)) => Ok(Some(redextape_core::tm::print_tm_with(&machine, &header))),
@@ -616,7 +626,18 @@ mod tests {
 
     /// The common case: no width anywhere, so a test that calls this exercises auto-fit.
     fn emit_case(case: &str, src: &str, lang: Lang, encoding: Option<EncodingArg>) -> (String, String, Outcome) {
-        emit_opts(case, src, lang, Options { encoding, field_width: None, reduce: None, defaults: Defaults::default() })
+        emit_opts(
+            case,
+            src,
+            lang,
+            Options {
+                encoding,
+                field_width: None,
+                reduce: None,
+                defaults: Defaults::default(),
+                source: redextape_core::language::Options::default(),
+            },
+        )
     }
 
     /// Values needing more than four cells under unary, so a pin at 4 overflows. The same source
@@ -642,7 +663,13 @@ mod tests {
     /// `--encoding binary --field-width 8` emits.
     #[test]
     fn a_pinned_overflow_names_the_width_tried_and_the_flag_that_pinned_it() {
-        let opts = Options { encoding: None, field_width: Some(4), reduce: None, defaults: Defaults::default() };
+        let opts = Options {
+            encoding: None,
+            field_width: Some(4),
+            reduce: None,
+            defaults: Defaults::default(),
+            source: redextape_core::language::Options::default(),
+        };
         let (out, err, outcome) = emit_opts("pin-flag", PIN_SRC, Lang::Tm, opts);
         assert_eq!(out, "", "an overflowing program writes no machine, pinned or not");
         assert!(matches!(outcome, Outcome::ToolFailed));
@@ -662,6 +689,7 @@ mod tests {
             field_width: None,
             reduce: None,
             defaults: Defaults { encoding: EncodingArg::Unary, field_width: 4 },
+            source: redextape_core::language::Options::default(),
         };
         let (out, err, outcome) = emit_opts("pin-config", PIN_SRC, Lang::Tm, opts);
         assert_eq!(out, "");
@@ -854,7 +882,13 @@ mod tests {
 
     /// `--reduce` as typed, with nothing else set.
     fn reduce_opts(list: &str) -> Options<'_> {
-        Options { encoding: None, field_width: None, reduce: Some(list), defaults: Defaults::default() }
+        Options {
+            encoding: None,
+            field_width: None,
+            reduce: Some(list),
+            defaults: Defaults::default(),
+            source: redextape_core::language::Options::default(),
+        }
     }
 
     #[test]
@@ -912,7 +946,8 @@ mod tests {
         .unwrap();
         d.run = redextape_core::tm::TmRun::HitCap;
         let mut err = Vec::new();
-        let written = emit_reduced(&d, &[StageKind::Fold], EncodingArg::Unary, Width::AutoFit, &mut err).unwrap();
+        let written =
+            emit_reduced(&d, &[StageKind::Fold], EncodingArg::Unary, Width::AutoFit, false, &mut err).unwrap();
         let err = String::from_utf8(err).unwrap();
         assert_eq!(written, None, "no file");
         assert!(err.starts_with("error: no reduced machine was written: the fitting run did not halt"), "{err}");

@@ -1,0 +1,7 @@
+Error: this function takes 1 argument(s) but 2 were supplied
+   ╭─[ r1.rxml:3:12 ]
+   │
+ 3 │ let main = apply1 add 2
+   │            ─────┬────  
+   │                 ╰────── this function takes 1 argument(s) but 2 were supplied
+───╯
