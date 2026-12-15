@@ -1099,7 +1099,7 @@ fn bp_of_op(op: BinOp) -> u8 {
     }
 }
 
-fn op_text(op: BinOp) -> &'static str {
+pub(crate) fn op_text(op: BinOp) -> &'static str {
     match op {
         BinOp::Add => "+",
         BinOp::Sub => "-",

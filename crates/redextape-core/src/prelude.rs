@@ -8,11 +8,20 @@ use crate::value::{Builtin, Value};
 /// Names of the builtin values, in a stable order.
 pub const BUILTIN_NAMES: [&str; 9] = ["nil", "cons", "head", "tail", "is_empty", "chars", "string", "code", "char"];
 
-/// The five builtins with an uncapturable `$` alias in `runtime_env`, each beside its alias. Standard
+/// The nine builtins with an uncapturable `$` alias in `runtime_env`, each beside its alias. Standard
 /// library code calls a builtin only through its alias, so a user `fn head` cannot capture it; this
 /// is the map `desugar` renames by and `library::Library::build` checks against.
-pub const ALIASED_BUILTINS: [(&str, &str); 5] =
-    [("cons", "$cons"), ("nil", "$nil"), ("head", "$head"), ("tail", "$tail"), ("is_empty", "$is_empty")];
+pub const ALIASED_BUILTINS: [(&str, &str); 9] = [
+    ("cons", "$cons"),
+    ("nil", "$nil"),
+    ("head", "$head"),
+    ("tail", "$tail"),
+    ("is_empty", "$is_empty"),
+    ("chars", "$chars"),
+    ("string", "$string"),
+    ("code", "$code"),
+    ("char", "$char"),
+];
 
 /// The initial type environment: `name -> polymorphic scheme`.
 #[must_use]
@@ -61,6 +70,10 @@ pub fn runtime_env() -> Vec<(String, Value)> {
         ("$tail".into(), Value::Builtin(Builtin::Tail)),
         ("$nil".into(), Value::Nil),
         ("$is_empty".into(), Value::Builtin(Builtin::IsEmpty)),
+        ("$chars".into(), Value::Builtin(Builtin::Identity)),
+        ("$string".into(), Value::Builtin(Builtin::Identity)),
+        ("$code".into(), Value::Builtin(Builtin::Identity)),
+        ("$char".into(), Value::Builtin(Builtin::Identity)),
     ]
 }
 

@@ -28,8 +28,8 @@ use common::core_of;
 /// `classify` says about its kind — see `classify`'s doc — so a root example cannot pin these arms);
 /// a self-assigning `Var` that exercises `lower_rxm`'s `src == dst` short-circuit through an `If`;
 /// `else if`, `&&`, `||` and `!` together, whose desugar makes up `If`s and `Bool`s; a tuple; two nested
-/// `for` loops, `EXIT_DEMOS`' fifth, two `match`es, a `panic`, an `assert`, two enums, a variant
-/// `match`, and `if let` beside `while let`. Both backends accept these, so both halves must cover them.
+/// `for` loops, `EXIT_DEMOS`' fifth, two `match`es, a `panic`, an `assert`, two enums, a variant `match`,
+/// `if let` beside `while let`, and a `String` join. Both backends accept these, so both halves must cover them.
 const BOTH_BACKENDS: &[&str] = &[
     "1 + 2 * 3",
     "3 - 5",
@@ -76,6 +76,8 @@ const BOTH_BACKENDS: &[&str] = &[
      if let Option::Some(y) = b { n = n + y * 10; } else if let Option::None = a { n = 9; } n } \
      let mut q = [Option::Some(1), Option::None]; let mut s = 0; while let [Option::Some(x), r @ ..] = q { q = r; s = s + x; } \
      f(Option::None, Option::Some(2)) + s",
+    // `String` joins and orderings, whose root helpers desugar makes up and points at the operator.
+    "let mut s = \"1\" + \"2\"; s += \"3\"; s < \"2\" && \"0\" <= s",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is

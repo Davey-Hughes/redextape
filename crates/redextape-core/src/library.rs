@@ -1,7 +1,8 @@
 //! The standard library: functions written in redextape itself, in `library/*.rxt`, that a program
 //! reaches without defining them. Each file is a type's methods (`library/list.rxt`, called as
-//! `xs.map(f)`) or functions only `desugar` calls (`library/range.rxt`, which `a..b` and `a..=b`
-//! lower to).
+//! `xs.map(f)`; `library/string.rxt` and `library/nat.rxt` likewise) or functions only `desugar` calls
+//! (`library/range.rxt`, which `a..b` and `a..=b` lower to). Two types' files may spell a method alike
+//! (`List::len`, `String::len`): typeck picks one by the receiver's type, and `desugar` reads its pick.
 //!
 //! A library function is compiled in only when a program uses it: `desugar` lowers the functions a
 //! program names, and what they reach, as one `fn` run wrapped around the program, and a program
@@ -23,8 +24,9 @@ use crate::diagnostic::Severity;
 use crate::language::Language;
 use crate::parser::parse_full;
 use crate::prelude::{ALIASED_BUILTINS, BUILTIN_NAMES};
+use crate::span::Span;
 use crate::ty::{Scheme, Ty};
-use crate::typeck::fn_schemes;
+use crate::typeck::{NodeTypes, TypedSite, fn_schemes};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
@@ -32,17 +34,23 @@ use std::sync::OnceLock;
 const LIST_SRC: &str = include_str!("library/list.rxt");
 /// The two functions a range lowers to: `range` for `a..b`, `range_inclusive` for `a..=b`.
 const RANGE_SRC: &str = include_str!("library/range.rxt");
+/// The `String` methods: `s.len()`, `s.parse_nat()`.
+const STRING_SRC: &str = include_str!("library/string.rxt");
+/// The `Nat` methods: `n.to_string()`.
+const NAT_SRC: &str = include_str!("library/nat.rxt");
 
 /// The texts of the shipped library files, in the order `std_library` loads them.
 #[must_use]
-pub fn sources() -> [&'static str; 2] {
-    [LIST_SRC, RANGE_SRC]
+pub fn sources() -> [&'static str; 4] {
+    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC]
 }
 
 /// A built-in type a library file gives methods to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receiver {
     List,
+    String,
+    Nat,
 }
 
 impl Receiver {
@@ -51,6 +59,8 @@ impl Receiver {
     pub fn name(self) -> &'static str {
         match self {
             Receiver::List => "List",
+            Receiver::String => "String",
+            Receiver::Nat => "Nat",
         }
     }
 
@@ -58,13 +68,18 @@ impl Receiver {
     fn prefix(self) -> &'static str {
         match self {
             Receiver::List => "list",
+            Receiver::String => "string",
+            Receiver::Nat => "nat",
         }
     }
 
     /// Whether `ty` is this type, whatever its parts.
-    fn holds(self, ty: &Ty) -> bool {
+    #[must_use]
+    pub fn holds(self, ty: &Ty) -> bool {
         match self {
             Receiver::List => matches!(ty, Ty::List(_)),
+            Receiver::String => matches!(ty, Ty::String),
+            Receiver::Nat => matches!(ty, Ty::Nat),
         }
     }
 }
@@ -79,6 +94,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether two functions of these kinds may share a name: only methods of two different types, which
+    /// a call tells apart by its receiver.
+    fn may_share_a_name(self, other: Kind) -> bool {
+        matches!((self, other), (Kind::Methods(a), Kind::Methods(b)) if a != b)
+    }
+
     fn alias(self, name: &str) -> String {
         match self {
             Kind::Methods(receiver) => format!("${}_{name}", receiver.prefix()),
@@ -88,6 +109,28 @@ impl Kind {
             Kind::DesugarOnly => format!("$stdlib_{name}"),
         }
     }
+}
+
+/// One refusal per `+`, `+=` or ordering of `String`s in `stmts`, naming the function it is in. `==` is
+/// refused elsewhere, so a `String` operand type in `types` is one of these, which `desugar` lowers to a
+/// helper call it finds by a span library code does not keep. Discarded code's sites are typed too.
+fn string_operator_errors(stmts: &[Stmt], types: &NodeTypes) -> Vec<String> {
+    let mut strings: Vec<Span> = types
+        .iter()
+        .filter(|((_, site), ty)| *site == TypedSite::Operands && **ty == Ty::String)
+        .map(|((span, _), _)| *span)
+        .collect();
+    strings.sort_unstable_by_key(|span| (span.start, span.end));
+    strings
+        .into_iter()
+        .map(|at| {
+            let owner = stmts.iter().find_map(|stmt| match stmt {
+                Stmt::Fn { name, span, .. } if span.start <= at.start && at.end <= span.end => Some(name.as_str()),
+                _ => None,
+            });
+            format!("`{}` joins or orders `String`s, which library code may not", owner.unwrap_or("a library function"))
+        })
+        .collect()
 }
 
 /// One library file, read and not yet checked.
@@ -143,13 +186,29 @@ pub struct Function {
     pub doc: String,
     /// The library functions its live body refers to, as indices into `Library::functions`, itself left out.
     pub deps: Vec<usize>,
+    /// Which file it is in, counted in `Library::build`'s order. Its bare names mean that file's
+    /// functions, as a library body may call no other file's.
+    pub file: usize,
+}
+
+impl Function {
+    /// The type whose method it is, or `None` for a function only `desugar` calls.
+    #[must_use]
+    pub fn receiver(&self) -> Option<Receiver> {
+        match self.kind {
+            Kind::Methods(receiver) => Some(receiver),
+            Kind::DesugarOnly => None,
+        }
+    }
 }
 
 /// A checked set of library files.
 #[derive(Debug, Default)]
 pub struct Library {
     functions: Vec<Function>,
-    by_name: HashMap<String, usize>,
+    /// Each name with every function spelled so, in library order: more than one only for methods of
+    /// different types.
+    by_name: HashMap<String, Vec<usize>>,
     by_alias: HashMap<String, usize>,
 }
 
@@ -159,19 +218,22 @@ impl Library {
     /// # Errors
     ///
     /// The reasons the build can fail. A file is refused for a
-    /// non-`fn` statement or a tail; a function for a duplicate source or Core name, a builtin name,
-    /// a missing doc line, a parameter or local named like a builtin or library function, a free
-    /// name other than a same-file function or one of `prelude::ALIASED_BUILTINS`' bare names,
-    /// an `==` or `!=` (which `desugar` lowers by type, and library code has no single one), a range
-    /// (which would call back into the library), a type error, and, in a file of methods, a first
-    /// parameter not of the file's type.
+    /// non-`fn` statement or a tail; a function for a duplicate source name (but for methods of two
+    /// different types) or Core name, a builtin name, a missing doc line, a parameter or local named
+    /// like a builtin or library function, a free name other than a same-file function or one of
+    /// `prelude::ALIASED_BUILTINS`' bare names, an `==` or `!=` (which `desugar` lowers by type, and
+    /// library code has no single one), a `+`, `+=` or ordering of `String`s (which `desugar` finds by
+    /// a span library code does not keep), even in code lowering discards, a range (which would call
+    /// back into the library), a type error, and, in a file of methods, a first parameter not of the
+    /// file's type.
     pub fn build(files: Vec<File>) -> Result<Library, Vec<String>> {
         let mut errors = Vec::new();
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        // Per function, in library order: its file's kind, its statement, scheme, doc and dependencies.
-        let mut kept: Vec<(Kind, Stmt, Scheme, String, Vec<usize>)> = Vec::new();
+        let mut seen: HashMap<String, Vec<Kind>> = HashMap::new();
+        // Per function, in library order: its file and the file's kind, its statement, scheme, doc and
+        // dependencies.
+        let mut kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)> = Vec::new();
         let every_fn = fn_names(&files);
-        for file in files {
+        for (file_index, file) in files.into_iter().enumerate() {
             let File { program, docs, kind } = file;
             let before = errors.len();
             if program.block.tail.is_some() {
@@ -195,9 +257,11 @@ impl Library {
                 if BUILTIN_NAMES.contains(&name.as_str()) {
                     errors.push(format!("`{name}` is named like a builtin"));
                 }
-                if !seen.insert(name.clone()) {
+                let kinds = seen.entry(name.clone()).or_default();
+                if kinds.iter().any(|&other| !kind.may_share_a_name(other)) {
                     errors.push(format!("`{name}` is defined twice in the library"));
                 }
+                kinds.push(kind);
                 let doc = docs.get(i).cloned().flatten().filter(|d| !d.is_empty());
                 let Some(doc) = doc else {
                     errors.push(format!("`{name}` has no doc line"));
@@ -211,7 +275,7 @@ impl Library {
             }
             // Safe inside `std_library`'s initialiser only because `check_body` has already refused
             // every free name, so typeck's `Expr::Method` arm never asks the library being built.
-            let (schemes, diags) = fn_schemes(&program);
+            let (schemes, diags, types) = fn_schemes(&program);
             let type_errors: Vec<String> = diags
                 .iter()
                 .filter(|d| d.severity == Severity::Error)
@@ -219,6 +283,10 @@ impl Library {
                 .collect();
             if !type_errors.is_empty() {
                 errors.extend(type_errors);
+                continue;
+            }
+            errors.extend(string_operator_errors(&program.block.stmts, &types));
+            if errors.len() > before {
                 continue;
             }
             // Validation checks even discarded syntax; inclusion follows the edges used in lowering.
@@ -240,23 +308,35 @@ impl Library {
                         continue;
                     }
                 }
-                kept.push((kind, stmt.clone(), scheme, doc, deps.into_iter().map(|i| file_offset + i).collect()));
+                kept.push((
+                    file_index,
+                    kind,
+                    stmt.clone(),
+                    scheme,
+                    doc,
+                    deps.into_iter().map(|i| file_offset + i).collect(),
+                ));
             }
         }
         if !errors.is_empty() {
             return Err(errors);
         }
+        Library::assemble(kept)
+    }
+
+    /// The library of `kept`'s functions, checked, under their Core names.
+    fn assemble(kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)>) -> Result<Library, Vec<String>> {
         let mut library = Library::default();
-        for (kind, stmt, scheme, doc, deps) in kept {
+        for (file, kind, stmt, scheme, doc, deps) in kept {
             let Stmt::Fn { name, .. } = &stmt else { continue };
             let alias = kind.alias(name);
             if library.by_alias.contains_key(&alias) {
                 return Err(vec![format!("more than one library function has the Core name `{alias}`")]);
             }
             let index = library.functions.len();
-            library.by_name.insert(name.clone(), index);
+            library.by_name.entry(name.clone()).or_default().push(index);
             library.by_alias.insert(alias.clone(), index);
-            library.functions.push(Function { name: name.clone(), alias, kind, stmt, scheme, doc, deps });
+            library.functions.push(Function { name: name.clone(), alias, kind, stmt, scheme, doc, deps, file });
         }
         Ok(library)
     }
@@ -267,10 +347,17 @@ impl Library {
         &self.functions
     }
 
-    /// The method a `recv.name(args)` reaches when no `name` is in scope.
+    /// The methods a `recv.name(args)` may reach when no `name` is in scope, in library order: one, or
+    /// one for each type that has a method `name`, of which the receiver's type picks.
+    pub fn methods<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Function> + 'a {
+        let indices: &[usize] = self.by_name.get(name).map_or(&[], Vec::as_slice);
+        indices.iter().filter_map(|&i| self.functions.get(i)).filter(|f| matches!(f.kind, Kind::Methods(_)))
+    }
+
+    /// The method `recv.name(args)` reaches for a receiver of type `receiver`.
     #[must_use]
-    pub fn method(&self, name: &str) -> Option<&Function> {
-        self.by_name.get(name).and_then(|&i| self.functions.get(i)).filter(|f| matches!(f.kind, Kind::Methods(_)))
+    pub fn method_of(&self, receiver: Receiver, name: &str) -> Option<&Function> {
+        self.methods(name).find(|f| f.receiver() == Some(receiver))
     }
 
     /// The index of the function Core binds as `alias`.
@@ -279,10 +366,10 @@ impl Library {
         self.by_alias.get(alias).copied()
     }
 
-    /// The index of the function the library files name `name`.
+    /// The index of the first function, in library order, the library files name `name`.
     #[must_use]
     pub fn index_of_name(&self, name: &str) -> Option<usize> {
-        self.by_name.get(name).copied()
+        self.by_name.get(name).and_then(|indices| indices.first().copied())
     }
 
     /// `roots` and every function they reach through `deps`, in library order.
@@ -300,12 +387,13 @@ impl Library {
         found.into_iter().collect()
     }
 
-    /// Every name library code may call bare, beside its Core name: each library function's, and
-    /// each aliased builtin's. `desugar` renames included code by it.
+    /// Every name the code of file `file` may call bare, beside its Core name: each of that file's
+    /// functions', and each aliased builtin's. `desugar` renames that file's included code by it. Per
+    /// file, as two files may spell a function alike (`len`).
     #[must_use]
-    pub fn renames(&self) -> HashMap<&str, &str> {
+    pub fn renames_in(&self, file: usize) -> HashMap<&str, &str> {
         let mut out: HashMap<&str, &str> = ALIASED_BUILTINS.iter().copied().collect();
-        for f in &self.functions {
+        for f in self.functions.iter().filter(|f| f.file == file) {
             out.insert(f.name.as_str(), f.alias.as_str());
         }
         out
@@ -317,10 +405,15 @@ impl Library {
 pub fn std_library() -> &'static Library {
     static LIBRARY: OnceLock<Library> = OnceLock::new();
     LIBRARY.get_or_init(|| {
-        let files = [(LIST_SRC, Kind::Methods(Receiver::List)), (RANGE_SRC, Kind::DesugarOnly)]
-            .into_iter()
-            .map(|(src, kind)| File::read(src, kind))
-            .collect::<Result<Vec<_>, _>>();
+        let files = [
+            (LIST_SRC, Kind::Methods(Receiver::List)),
+            (RANGE_SRC, Kind::DesugarOnly),
+            (STRING_SRC, Kind::Methods(Receiver::String)),
+            (NAT_SRC, Kind::Methods(Receiver::Nat)),
+        ]
+        .into_iter()
+        .map(|(src, kind)| File::read(src, kind))
+        .collect::<Result<Vec<_>, _>>();
         files.ok().and_then(|files| Library::build(files).ok()).unwrap_or_default()
     })
 }

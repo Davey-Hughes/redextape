@@ -1,0 +1,11 @@
+// The number in decimal, with no leading zeroes: zero is "0".
+fn to_string(n: Nat) {
+    let mut m = n;
+    let mut out = cons(char(code('0') + m % 10), nil);
+    m = m / 10;
+    while m > 0 {
+        out = cons(char(code('0') + m % 10), out);
+        m = m / 10;
+    }
+    string(out)
+}

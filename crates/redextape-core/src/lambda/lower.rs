@@ -328,6 +328,7 @@ fn resolve(name: &str, scope: &[String]) -> Option<LambdaTerm> {
         "$tail" => Some(encode::tail()),
         "$nil" => Some(encode::nil()),
         "$is_empty" => Some(encode::is_empty()),
+        "$chars" | "$string" | "$code" | "$char" => Some(encode::identity()),
         _ => None,
     }
 }

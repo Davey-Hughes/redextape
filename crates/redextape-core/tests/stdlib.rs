@@ -10,6 +10,7 @@
 use redextape_core::ast::{BinOp, Expr, Stmt};
 use redextape_core::core::Core;
 use redextape_core::library::{File, Kind, Library, Receiver, sources, std_library};
+use redextape_core::prelude::{ALIASED_BUILTINS, BUILTIN_NAMES};
 use redextape_core::{Severity, analyze, binder::nav_rxt, desugar::desugar, format, hover, parser, ty};
 use std::collections::BTreeSet;
 
@@ -60,6 +61,8 @@ fn refusals(src: &str, kind: Kind) -> Vec<String> {
 }
 
 const LIST: Kind = Kind::Methods(Receiver::List);
+const STRING: Kind = Kind::Methods(Receiver::String);
+const NAT: Kind = Kind::Methods(Receiver::Nat);
 
 /// Whether one of `errors` contains `needle`.
 fn says(errors: &[String], needle: &str) -> bool {
@@ -208,10 +211,28 @@ const STDLIB_DEMOS: &[&str] = &[
 
 #[test]
 fn the_shipped_library_builds_clean() {
-    let files = vec![File::read(sources()[0], LIST).unwrap(), File::read(sources()[1], Kind::DesugarOnly).unwrap()];
+    let kinds = [LIST, Kind::DesugarOnly, STRING, NAT];
+    let files = sources().iter().zip(kinds).map(|(src, kind)| File::read(src, kind).unwrap()).collect();
     assert_eq!(Library::build(files).err(), None);
     let names: Vec<&str> = std_library().functions().iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["len", "append", "reverse", "map", "filter", "fold", "sum", "zip", "range", "range_inclusive"]);
+    assert_eq!(
+        names,
+        [
+            "len",
+            "append",
+            "reverse",
+            "map",
+            "filter",
+            "fold",
+            "sum",
+            "zip",
+            "range",
+            "range_inclusive",
+            "len",
+            "parse_nat",
+            "to_string"
+        ]
+    );
 }
 
 #[test]
@@ -238,6 +259,9 @@ fn the_library_schemes_are_pinned() {
             "zip : (List<t0>, List<t1>) -> List<(t0, t1)>",
             "range : (Nat, Nat) -> List<Nat>",
             "range_inclusive : (Nat, Nat) -> List<Nat>",
+            "len : (String) -> Nat",
+            "parse_nat : (String) -> Nat",
+            "to_string : (Nat) -> String",
         ]
     );
 }
@@ -246,7 +270,7 @@ fn the_library_schemes_are_pinned() {
 fn the_aliases_are_the_type_and_name() {
     let aliases: Vec<&str> = std_library().functions().iter().map(|f| f.alias.as_str()).collect();
     assert_eq!(aliases[3], "$list_map");
-    assert_eq!(aliases[8..], ["$range", "$range_inclusive"]);
+    assert_eq!(aliases[8..], ["$range", "$range_inclusive", "$string_len", "$string_parse_nat", "$nat_to_string"]);
 }
 
 #[test]
@@ -343,9 +367,64 @@ fn build_refuses_a_method_not_on_its_type() {
     assert!(says(&refusals("// f\nfn f(n) { n + 1 }\n", LIST), "first parameter must be a `List`"));
 }
 
+/// Library code may call a builtin only by an alias `desugar` renames it to, so every builtin needs one.
 #[test]
-fn build_refuses_a_builtin_without_an_alias() {
-    assert!(says(&refusals("// f\nfn f(xs) { string(xs) }\n", LIST), "refers to `string`"));
+fn every_builtin_has_an_alias() {
+    let aliased: BTreeSet<&str> = ALIASED_BUILTINS.iter().map(|(bare, _)| *bare).collect();
+    assert_eq!(aliased, BUILTIN_NAMES.into_iter().collect());
+}
+
+#[test]
+fn library_code_calls_the_conversions() {
+    let src = "// f\nfn f(s: String) { string(chars(s)) }\n// g\nfn g(s: String) { char(code(head(chars(s)))) }\n";
+    assert_eq!(refusals(src, STRING), Vec::<String>::new());
+}
+
+#[test]
+fn build_refuses_a_method_twice_on_one_receiver() {
+    let string = || File::read("// len\nfn len(s: String) { 0 }\n", STRING).unwrap();
+    let errors = Library::build(vec![string(), string()]).err().unwrap();
+    assert!(says(&errors, "defined twice"), "{errors:?}");
+}
+
+/// A method call picks between same-named methods by its receiver, so two receivers may share a name.
+#[test]
+fn two_receivers_share_a_method_name() {
+    let list = File::read("// len\nfn len(xs) { if is_empty(xs) { 0 } else { 1 } }\n", LIST).unwrap();
+    let string = File::read("// len\nfn len(s: String) { 1 }\n", STRING).unwrap();
+    let library = Library::build(vec![list, string]).unwrap();
+    let aliases: Vec<_> = library.functions().iter().map(|f| f.alias.as_str()).collect();
+    assert_eq!(aliases, ["$list_len", "$string_len"]);
+}
+
+#[test]
+fn build_refuses_a_desugar_only_function_named_like_a_method() {
+    let list = File::read("// len\nfn len(xs) { if is_empty(xs) { 0 } else { 1 } }\n", LIST).unwrap();
+    let other = File::read("// len\nfn len(n) { n }\n", Kind::DesugarOnly).unwrap();
+    assert!(says(&Library::build(vec![list, other]).err().unwrap(), "defined twice"));
+}
+
+/// `desugar` lowers a `String` operator after the library is included, so library code keeps to `Nat`
+/// and `Char` operators, including in code that never runs.
+#[test]
+fn build_refuses_string_operators() {
+    for body in [
+        "s + s",
+        "s < s",
+        "s >= s",
+        "let mut t = s; t += s; t",
+        "return 0; s + s",
+        "match true { _ => 0, false => s > s }",
+    ] {
+        let src = format!("// f\nfn f(s: String) {{ {body} }}\n");
+        assert!(says(&refusals(&src, STRING), "joins or orders `String`s"), "{body}: {:?}", refusals(&src, STRING));
+    }
+}
+
+#[test]
+fn library_code_keeps_nat_and_char_operators() {
+    let src = "// f\nfn f(s: String) { let c = head(chars(s)); if c < 'a' { code(c) + 1 } else { 2 * 3 } }\n";
+    assert_eq!(refusals(src, STRING), Vec::<String>::new());
 }
 
 #[test]
@@ -446,6 +525,32 @@ fn a_user_method_includes_nothing() {
     assert_eq!(bound_fns("fn len(xs) { 0 } [1].len()"), ["len"]);
 }
 
+/// `len` is a method of both lists and strings; each call includes the one its receiver picks.
+#[test]
+fn a_shared_method_includes_the_one_its_receiver_picks() {
+    assert_eq!(bound_fns("\"ab\".len()"), ["$string_len"]);
+    assert_eq!(bound_fns("[1].len()"), ["$list_len"]);
+    assert_eq!(bound_fns("[1].len() + \"ab\".len()"), ["$list_len", "$string_len"]);
+    assert_eq!(bound_fns("3.to_string().parse_nat()"), ["$nat_to_string", "$string_parse_nat"]);
+}
+
+#[test]
+fn the_string_and_nat_methods_call_builtins_by_their_aliases() {
+    let (program, _) = parser::parse("\"12\".parse_nat() + 3.to_string().len()");
+    let core = desugar(&program.unwrap());
+    let mut work = vec![&core];
+    while let Some(node) = work.pop() {
+        if let Core::Var(_, name) = node {
+            assert!(!BUILTIN_NAMES.contains(&name.as_str()), "bare `{name}` in {core:?}");
+        }
+        node.for_each_child(&mut |c| work.push(c));
+    }
+    assert_eq!(
+        redextape_core::run("\"12\".parse_nat() + 3.to_string().len()").ok(),
+        Some(redextape_core::value::Value::Nat(13))
+    );
+}
+
 /// Every name included code spells bare is one of the library's own parameters or locals: each
 /// library function and builtin is called by its `$` name, so no user binding can capture one.
 #[test]
@@ -512,4 +617,33 @@ fn a_user_method_hovers_as_the_users_function() {
 #[test]
 fn a_library_name_called_bare_has_no_library_hover() {
     assert_eq!(hover_at("map([1], |x| x)", "map"), None);
+}
+
+#[test]
+fn a_shared_method_hovers_as_the_one_its_receiver_picks() {
+    assert_eq!(
+        hover_at("\"ab\".len()", "len").as_deref(),
+        Some(
+            "String::len : (String) -> Nat\nThe length of `chars(s)`: one per Unicode scalar in text and one per \
+             constructed non-scalar `Char`.\nstandard library"
+        )
+    );
+    assert_eq!(
+        hover_at("[1].len()", "len").as_deref(),
+        Some("List::len : (List<t0>) -> Nat\nThe number of items in the list.\nstandard library")
+    );
+}
+
+/// With no receiver type to pick by, hover shows every method of the name, each with its doc.
+#[test]
+fn a_shared_method_with_an_unknown_receiver_hovers_every_row() {
+    assert_eq!(
+        hover_at("let f = |s| s.len(); 1", "len").as_deref(),
+        Some(
+            "List::len : (List<t0>) -> Nat\nString::len : (String) -> Nat\n\
+             List::len: The number of items in the list.\n\
+             String::len: The length of `chars(s)`: one per Unicode scalar in text and one per constructed \
+             non-scalar `Char`.\nstandard library"
+        )
+    );
 }

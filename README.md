@@ -22,7 +22,12 @@ spelling, such as `[4; 3; 2; 1]` and `nat list` for `.rxml`.
   `break` and `continue` in a loop, `return` from a function or closure, compound assignment (`+=`, `-=`,
   `*=`, `/=` and `%=`), natural numbers, booleans with `&&`, `||` and `!`, lists, tuples,
   characters and strings. A character `'a'` is its code point and a string `"hi"` a list of characters,
-  and `chars`, `string`, `code` and `char` convert between them. `t.0` takes a tuple's first part and
+  and `chars`, `string`, `code` and `char` convert between them. `+` and `+=` join strings, and `<`,
+  `<=`, `>` and `>=` order two numbers, two characters by code point or two strings character by
+  character, a string that starts another coming first. `s.len()` is `chars(s).len()`: one per Unicode
+  scalar in Unicode text and one for each non-scalar `Char` constructed with `char(n)`. Strings have
+  `parse_nat`, which reads decimal digits and stops with a message on anything else; numbers have
+  `to_string`. `t.0` takes a tuple's first part and
   `let (a, b) = t;` takes them all. Types may be written, Rust style, and are checked:
   `let xs: List<Nat> = [];`, `fn id<T>(x: T) -> T { x }` and `|p: (Nat, Nat)| p.0`.
   Top-level enums can be generic and recursive. Declare `enum Option<T> { None, Some(T) }`

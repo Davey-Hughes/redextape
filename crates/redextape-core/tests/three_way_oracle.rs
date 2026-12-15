@@ -722,6 +722,14 @@ fn three_way_oracle_on_strings_and_chars() {
 #[test]
 fn letters_run_on_lambda_and_binary_while_unary_overflows() {
     for src in ["\"hi\"", "'z'", "chars(\"Ab\")", "code('a')", "[\"ok\", \"\"]", "char(code('a') + 1)"] {
+        assert_letters_run_on_lambda_and_binary(src);
+    }
+}
+
+/// Reference == λ == binary-TM on `src`, each machine read by both decoders, and unary's `Overflow` as the
+/// control `letters_run_on_lambda_and_binary_while_unary_overflows` describes.
+fn assert_letters_run_on_lambda_and_binary(src: &str) {
+    {
         let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
         let want = reference.observable();
         let prog = parse(src).0.unwrap();
@@ -2700,6 +2708,13 @@ fn panic_demos_read_back_from_their_files() {
 #[test]
 fn panic_fault_demos_fault_from_their_files() {
     for src in PANIC_FAULT_DEMOS {
+        assert_faults_from_its_files(src);
+    }
+}
+
+/// `src`'s `.rxm` file faults with the reference's own text, and both `.tm` files spin in a fault state.
+fn assert_faults_from_its_files(src: &str) {
+    {
         let Err(RunError::Runtime(fault)) = run(src) else { panic!("{src} must fault in the reference") };
         let prog = parse(src).0.unwrap();
         let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
@@ -3498,4 +3513,169 @@ fn map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value() {
 #[test]
 fn ml_currying_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("ML_CURRYING_DEMOS", ML_CURRYING_DEMOS.len())]);
+}
+
+/// `String` joins and orderings and the `len`, `to_string` and `parse_nat` methods, every code point below
+/// 64 so the unary leg holds it: joins, the empty join, orderings (a proper prefix is smaller, and a `Char`
+/// ordering stays numeric), a join in `fold`, `len` mapped and on both receivers, a user `len` that wins,
+/// one-digit conversions both ways, leading zeroes, a round trip, compound joins on a variable and a field,
+/// and a join and ordering under a user `cons` and `head`. `redextape-native/tests/native_oracle.rs`
+/// and `llvm_oracle.rs` copy this list and the four below; see
+/// `string_op_demos_stay_synced_with_every_copy`.
+const STRING_OP_DEMOS: &[&str] = &[
+    "\"12\" + \"3\"",
+    "\"\" + \"\"",
+    "\"12\" < \"2\"",
+    "\"1\" < \"12\"",
+    "\"2\" <= \"2\"",
+    "\"3\" > \"21\"",
+    "'9' >= '0'",
+    "\"21\" >= \"3\"",
+    "[\"1\", \"2\", \"3\"].fold(\"\", |acc, s| acc + s)",
+    "[\"12\", \"3\"].map(|s| s.len())",
+    "([1].len(), \"123\".len())",
+    "fn len(s) { 7 } \"12\".len()",
+    "0.to_string()",
+    "7.to_string()",
+    "\"7\".parse_nat()",
+    "\"007\".parse_nat()",
+    "(3.to_string() + \"0\").parse_nat() + 1",
+    "let mut s = \"\"; for c in [\"1\", \"2\", \"3\"] { s += c; } s",
+    "struct Box { text: String } let mut b = Box { text: \"1\" }; b.text += \"2\"; b.text",
+    "fn cons(a, b) { b } fn head(x) { x } \"1\" + \"2\" < \"13\"",
+];
+
+/// Longer conversions, kept out of the routine λ tests for runtime; see the string-ops roadmap entry
+/// for the separate λ measurements.
+const STRING_OP_STRICT_DEMOS: &[&str] = &["42.to_string()", "(3.to_string() + \"0\").parse_nat().to_string()"];
+
+/// The operand-order demo, `13` because each block runs once, left first (`14` if swapped), and its `Nat`
+/// twin. λ refuses both for mutating `n` inside a nested block.
+const STRING_OP_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "let mut n = 1; let b = { n = n * 2; \"1\" } > { n = n + 1; \"2\" }; if b { n } else { n + 10 }",
+    "let mut n = 1; let b = { n = n * 2; 1 } > { n = n + 1; 2 }; if b { n } else { n + 10 }",
+];
+
+/// `parse_nat` faults: a character just past `'9'`, a sign, and the empty string. The reference's text,
+/// λ's divergence and both TM legs' fault spin.
+const STRING_OP_FAULT_DEMOS: &[&str] = &["\"4:\".parse_nat()", "\"-1\".parse_nat()", "\"\".parse_nat()"];
+
+/// `u64::MAX` and one past it, which saturates on the reference and rxm. At default caps the unary TM
+/// overflows and the binary TM hits the step cap.
+const STRING_OP_WIDE_DEMOS: &[&str] = &["\"18446744073709551615\".parse_nat()", "\"18446744073709551616\".parse_nat()"];
+
+#[test]
+fn three_way_oracle_on_string_operators_and_methods() {
+    for src in STRING_OP_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn string_op_demos_read_back_from_their_files() {
+    read_back_from_files(STRING_OP_DEMOS);
+}
+
+#[test]
+fn strict_legs_agree_on_longer_decimal_conversions() {
+    for (src, digits) in STRING_OP_STRICT_DEMOS.iter().zip([*b"42", *b"30"]) {
+        let prog = parse(src).0.unwrap();
+        let reference = run(src);
+        assert_eq!(reference.as_ref().unwrap(), &Value::list_of_nats(&digits.map(u64::from)), "{src}");
+        assert_tm_legs_match(src, reference, &desugar(&prog));
+    }
+}
+
+#[test]
+fn lambda_refuses_the_operand_order_demos_the_strict_legs_run() {
+    for (src, want) in STRING_OP_LAMBDA_REFUSED_DEMOS.iter().zip([13, 13]) {
+        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        assert_tm_only(src);
+    }
+}
+
+#[test]
+fn string_op_letters_run_on_lambda_and_binary_while_unary_overflows() {
+    for src in ["\"hello\" + \" \" + \"world\"", "\"ab\" < \"b\"", "'a' < 'b'", "\"héllo\".len()"] {
+        assert_letters_run_on_lambda_and_binary(src);
+    }
+}
+
+#[test]
+fn string_len_counts_a_constructed_surrogate_alongside_unicode_text() {
+    let src = "let s = string([char(55296)]); let mixed = s + \"é🍎\"; (s.len(), mixed.len(), chars(mixed).len())";
+    let want = Value::list_of_nats(&[1, 3, 3]);
+    assert_eq!(run(src).unwrap(), want);
+    let prog = parse(src).0.unwrap();
+    let ty = result_type(&prog).unwrap();
+    let core = desugar(&prog);
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else {
+        panic!("rxm must halt on {src}");
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(want.clone()), "rxm: {src}");
+    let (run, width) = run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS);
+    let TmRun::Ran { tapes } = run else { panic!("binary TM must halt on {src}: {run:?}") };
+    assert_eq!(decode_tape_ty_opaque(&tapes, &ty, &Binary::at(width.unwrap())), Some(want), "binary TM: {src}");
+}
+
+#[test]
+fn parse_nat_faults_diverge_on_all_backends() {
+    for src in STRING_OP_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn parse_nat_faults_fault_from_their_files() {
+    for (src, want) in STRING_OP_FAULT_DEMOS.iter().zip([
+        "parse_nat: not a digit",
+        "parse_nat: not a digit",
+        "parse_nat: empty string",
+    ]) {
+        assert!(matches!(run(src), Err(RunError::Runtime(e)) if e.message == want), "{src}");
+        assert_faults_from_its_files(src);
+    }
+}
+
+#[test]
+fn a_saturated_parse_reads_back_from_its_rxm_file() {
+    for src in STRING_OP_WIDE_DEMOS {
+        let want = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        assert_eq!(want, Value::Nat(u64::MAX), "{src}");
+        let prog = parse(src).0.unwrap();
+        let (core, ty) = (desugar(&prog), result_type(&prog).unwrap());
+        let header = RxmHeader::for_type(&ty).unwrap_or_else(|| panic!("{src} gets an rxm header"));
+        let doc = parse_rxm_full(&print_rxm_with(&lower_program(&core).unwrap(), &header));
+        let (Some(listing), Some(header)) = (doc.program, doc.header) else { panic!("{src}: {:?}", doc.diagnostics) };
+        let mut cursor = RxmCursor::new(&listing, RXM_CAPS);
+        for _ in cursor.by_ref() {}
+        assert_eq!(cursor.status(), Some(&RxmStatus::Halted), "{src}");
+        let got =
+            decode_rxm_ty_file_reason(cursor.rr(), cursor.rr_tag(), cursor.heap(), cursor.heap_tags(), &header.result);
+        assert_eq!(got, Ok(want.observable()), ".rxm of {src}");
+    }
+}
+
+#[test]
+fn wide_parses_overflow_unary_and_exhaust_binary_steps() {
+    for src in STRING_OP_WIDE_DEMOS {
+        let prog = parse(src).0.unwrap();
+        let core = desugar(&prog);
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0, TmRun::Overflow), "{src}");
+        let binary = run_tm_described(&core, EncodingKind::Binary, result_type(&prog).unwrap(), TM_DEFAULT_CAPS)
+            .unwrap_or_else(|outcome| panic!("binary TM did not start on {src}: {outcome:?}"));
+        assert!(matches!(binary.run, TmRun::HitCap), "binary TM on {src}: {:?}", binary.run);
+        assert_eq!(binary.steps, TM_DEFAULT_CAPS.steps, "binary TM on {src}");
+    }
+}
+
+#[test]
+fn string_op_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("STRING_OP_DEMOS", STRING_OP_DEMOS.len()),
+        ("STRING_OP_STRICT_DEMOS", STRING_OP_STRICT_DEMOS.len()),
+        ("STRING_OP_LAMBDA_REFUSED_DEMOS", STRING_OP_LAMBDA_REFUSED_DEMOS.len()),
+        ("STRING_OP_FAULT_DEMOS", STRING_OP_FAULT_DEMOS.len()),
+        ("STRING_OP_WIDE_DEMOS", STRING_OP_WIDE_DEMOS.len()),
+    ]);
 }

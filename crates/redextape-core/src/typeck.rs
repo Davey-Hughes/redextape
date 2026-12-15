@@ -44,13 +44,17 @@ pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
 /// What a `NodeTypes` entry records the type of, at the span of the node it keys.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TypedSite {
-    /// The operand type of an `==` or `!=`, at the comparison's own span (no two `Binary` nodes share one).
-    /// `desugar` reads it to lower a comparison of `Bool`s, strings, lists or tuples, which the backends
-    /// cannot compare as `Nat`s.
+    /// The operand type of an `==`, `!=`, `+` or ordering, at the operator's own span (no two `Binary`
+    /// nodes share one), or of a compound `+=` at its statement's span. `desugar` reads it to lower a
+    /// comparison of `Bool`s, strings, lists or tuples, which the backends cannot compare as `Nat`s, and
+    /// a `+` or ordering of `String`s.
     Operands,
     /// The record type a field is read from or stored into: at a `p.x` access's own span, or at a field's
     /// name span in the path of `p.x = e`. `desugar` reads it to find the field's place among the cells.
     Field,
+    /// The receiver type of a method call the standard library answers, at the whole call's span.
+    /// `desugar` reads it to pick which type's method a name several types share (`len`) means.
+    Receiver,
 }
 
 /// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
@@ -253,11 +257,12 @@ fn contains_tuple(ty: &Ty) -> bool {
     }
 }
 
-/// The generalized scheme of each top-level `fn` of `program`, in source order, and the diagnostics
-/// inference recorded: what `library::Library::build` keeps for a library file, which it checks
-/// against the builtins alone. Every statement is taken as one run of `fn`s, as `build` refuses any
+/// The generalized scheme of each top-level `fn` of `program`, in source order, the diagnostics
+/// inference recorded and the typed sites it found, discarded code's included: what
+/// `library::Library::build` keeps and checks for a library file, which it checks against the builtins
+/// alone. Every statement is taken as one run of `fn`s, as `build` refuses any
 /// other statement before it asks; a non-`fn` statement here is skipped by `infer_fn_run`.
-pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagnostic>) {
+pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagnostic>, NodeTypes) {
     let ((env, mark), mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, shared);
         inf.current_span = program.block.span;
@@ -276,18 +281,23 @@ pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagn
     let mut diags = crate::exits::check(&program.block);
     diags.append(&mut inf.diags);
     inf.diags = diags;
-    (schemes, inf.finish(&Ty::Unit).diags)
+    let inferred = inf.finish(&Ty::Unit);
+    (schemes, inferred.diags, inferred.node_types)
 }
 
-/// An `==` or `!=`: its span, its operator and its operands' type. It waits in `eq_pending` while
-/// that type still holds a variable.
-struct EqSite {
+/// A typed operator whose operands met at one type: an `==` or `!=`, a `+` (or `+=`), or an ordering.
+/// Its span, its operator and its operands' type. It waits in `operand_pending` while that type still
+/// holds a variable, and is checked once it is ground: `==` against `comparable`, `+` against `addable`,
+/// an ordering against `orderable`.
+struct OperandSite {
     span: Span,
     op: BinOp,
     ty: Ty,
     /// False when the operands failed to unify, which was reported already: one bad comparison gets one
     /// error.
     check: bool,
+    /// A compound assignment's `+=`, which its message spells so.
+    compound: bool,
 }
 
 struct ProjectionSite {
@@ -420,8 +430,8 @@ struct Infer<'a> {
     next: u32,
     diags: Vec<Diagnostic>,
     depth: u32,
-    /// `==`/`!=` sites whose operand type is still open. A site leaves once its type is ground.
-    eq_pending: Vec<EqSite>,
+    /// Typed-operator sites whose operand type is still open. A site leaves once its type is ground.
+    operand_pending: Vec<OperandSite>,
     /// The typed sites recorded so far. A comparison's enters once its operand type is ground, checked and
     /// final; any other's enters as inferred, and `finish` resolves it once constraints are settled.
     node_types: NodeTypes,
@@ -553,7 +563,7 @@ impl<'a> Infer<'a> {
             next: 1,
             diags: Vec::new(),
             depth: 0,
-            eq_pending: Vec::new(),
+            operand_pending: Vec::new(),
             node_types: HashMap::new(),
             field_type_work: MAX_FIELD_TYPE_WORK,
             current_span: Span::new(0, 0),
@@ -581,7 +591,7 @@ impl<'a> Infer<'a> {
     }
 
     fn settle_constraints(&mut self) {
-        self.settle_eq_sites();
+        self.settle_operand_sites();
         self.report_value_tails();
         self.report_variant_spellings();
         for v in std::mem::take(&mut self.unit_tails).into_keys() {
@@ -980,7 +990,7 @@ impl<'a> Infer<'a> {
             self.free_vars(&site.result, &mut projection_vars);
         }
         let mut site_vars = Vec::new();
-        for site in &self.eq_pending {
+        for site in &self.operand_pending {
             self.free_vars(&site.ty, &mut site_vars);
         }
         let mut vars = Vec::new();
@@ -996,28 +1006,28 @@ impl<'a> Infer<'a> {
                 vars.push(v);
             }
         }
-        self.settle_ground_eq_sites();
+        self.settle_ground_operand_sites();
         Scheme { vars, ty: self.resolve(ty) }
     }
 
-    /// Check and record every pending `==`/`!=` site whose operand type no longer holds a variable.
-    fn settle_ground_eq_sites(&mut self) {
-        let pending = std::mem::take(&mut self.eq_pending);
+    /// Check and record every pending operator site whose operand type no longer holds a variable.
+    fn settle_ground_operand_sites(&mut self) {
+        let pending = std::mem::take(&mut self.operand_pending);
         for site in pending {
             let mut vs = Vec::new();
             self.free_vars(&site.ty, &mut vs);
             if vs.is_empty() {
-                self.settle_eq_site(&site);
+                self.settle_operand_site(&site);
             } else {
-                self.eq_pending.push(site);
+                self.operand_pending.push(site);
             }
         }
     }
 
     /// After the program's block: every variable a site still holds becomes `Nat`, and every site is
     /// checked and recorded.
-    fn settle_eq_sites(&mut self) {
-        let pending = std::mem::take(&mut self.eq_pending);
+    fn settle_operand_sites(&mut self) {
+        let pending = std::mem::take(&mut self.operand_pending);
         for site in &pending {
             let mut vs = Vec::new();
             self.free_vars(&site.ty, &mut vs);
@@ -1027,25 +1037,48 @@ impl<'a> Infer<'a> {
             }
         }
         for site in &pending {
-            self.settle_eq_site(site);
+            self.settle_operand_site(site);
         }
     }
 
     /// Check a site whose operand type is ground, and record it. Checked only once the type is ground,
     /// not at the comparison, since a function type can arrive after it:
     /// `fn g(x) { let b = x == x; x(1) } 0` compares functions.
-    fn settle_eq_site(&mut self, site: &EqSite) {
+    fn settle_operand_site(&mut self, site: &OperandSite) {
         let ty = self.resolve(&site.ty);
-        if site.check && !comparable(&ty, &self.rigid) {
-            let op = match (self.language, site.op == BinOp::Ne) {
-                (Language::Ml, false) => "=",
-                (Language::Ml, true) => "<>",
-                (_, false) => "==",
-                (_, true) => "!=",
-            };
-            self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", self.type_text(&ty)));
+        let refusal = match site.op {
+            BinOp::Eq | BinOp::Ne if !comparable(&ty, &self.rigid) => {
+                let op = match (self.language, site.op == BinOp::Ne) {
+                    (Language::Ml, false) => "=",
+                    (Language::Ml, true) => "<>",
+                    (_, false) => "==",
+                    (_, true) => "!=",
+                };
+                Some(("compare", op))
+            }
+            BinOp::Add if !addable(&ty) => Some(("add", if site.compound { "+=" } else { "+" })),
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if !orderable(&ty) => {
+                Some(("order", crate::printer::op_text(site.op)))
+            }
+            _ => None,
+        };
+        if site.check
+            && let Some((verb, op)) = refusal
+        {
+            self.error(site.span, format!("cannot {verb} values of type `{}` with `{op}`", self.type_text(&ty)));
         }
         self.node_types.insert((site.span, TypedSite::Operands), ty);
+    }
+
+    /// Wait for, or settle, an operator site whose operands have just been unified.
+    fn push_operand_site(&mut self, site: OperandSite) {
+        let mut vs = Vec::new();
+        self.free_vars(&site.ty, &mut vs);
+        if vs.is_empty() {
+            self.settle_operand_site(&site);
+        } else {
+            self.operand_pending.push(site);
+        }
     }
 
     /// Instantiate a scheme with fresh variables for each quantified variable.
@@ -1385,11 +1418,11 @@ impl<'a> Infer<'a> {
             env.insert(name.clone(), scheme, false);
         }
         if !recovered.is_empty() {
-            let mut pending = std::mem::take(&mut self.eq_pending);
+            let mut pending = std::mem::take(&mut self.operand_pending);
             for site in &mut pending {
                 site.ty = subst_vars(&self.resolve(&site.ty), &recovered);
             }
-            self.eq_pending = pending;
+            self.operand_pending = pending;
             for v in recovered.into_keys() {
                 let recovery = self.fresh();
                 self.bind(v, recovery);
@@ -1766,6 +1799,41 @@ impl<'a> Infer<'a> {
         Some(format!("; to call the function in field `{name}`, write `({shown}.{name})(…)`"))
     }
 
+    /// The library method `recv.name(…)` reaches when no `name` is in scope, or `None` with the error
+    /// reported. A name one type's methods hold fixes the receiver through that method's signature; a
+    /// name several types share (`len`) picks by the receiver's type, which must be known by the call.
+    fn library_method(
+        &mut self,
+        recv: &Expr,
+        recv_ty: &Ty,
+        name: &str,
+        span: Span,
+    ) -> Option<&'static library::Function> {
+        let library = library::of(self.language);
+        let mut methods = library.methods(name);
+        let first = methods.next();
+        if first.is_some() && methods.next().is_none() {
+            return first;
+        }
+        if first.is_none() {
+            let mut msg = format!("unbound variable `{name}`");
+            msg.push_str(&self.field_call_hint(recv_ty, recv, name).unwrap_or_default());
+            self.error(span, msg);
+            return None;
+        }
+        let recv_ty = self.resolve(recv_ty);
+        if let Some(f) = library.methods(name).find(|f| f.receiver().is_some_and(|r| r.holds(&recv_ty))) {
+            return Some(f);
+        }
+        let msg = if matches!(recv_ty, Ty::Var(v) if !self.is_rigid(v)) {
+            format!("the type of this value must be known here to call `{name}`; add a type annotation")
+        } else {
+            format!("no method `{name}` on `{}`", self.type_text(&recv_ty))
+        };
+        self.error(span, msg);
+        None
+    }
+
     /// `target.path = value` or `target.path op= value`: the root must be a `mut` binding, the path's fields
     /// must exist, and the value (or `old op value`) must have the type at the end of the path.
     fn infer_assign(&mut self, env: &TyEnv, stmt: &'a Stmt) {
@@ -1787,7 +1855,8 @@ impl<'a> Infer<'a> {
                     None => self.unify(&target_ty, &vt, *span),
                     Some(op) => {
                         let before = self.diags.len();
-                        let result = self.operator_type(*op, &target_ty, target_span, &vt, value.span());
+                        let result =
+                            self.operator_type(*op, (&target_ty, target_span), (&vt, value.span()), *span, true);
                         // One error per mistake: an operand already refused says why the store would be.
                         if self.diags.len() == before {
                             self.unify(&target_ty, &result, *span);
@@ -1939,12 +2008,47 @@ impl<'a> Infer<'a> {
     }
 
     /// The type of `lhs op rhs` for an operator other than `==` and `!=`, once its operands are checked:
-    /// `&&` and `||` take `Bool`s, every other operator here `Nat`s. Shared by `Binary` and a compound
-    /// assignment, so the two accept the same operands.
-    fn operator_type(&mut self, op: BinOp, lt: &Ty, lhs: Span, rt: &Ty, rhs: Span) -> Ty {
+    /// `&&` and `||` take `Bool`s, every other operator here `Nat`s, but for two. `+` also joins
+    /// `String`s, and an ordering also takes two `Char`s or two `String`s. Shared by `Binary` and a
+    /// compound assignment, so the two accept the same operands. `site` is the operator's span, or the
+    /// whole statement's for a compound one, which is where `desugar` finds the operand type.
+    ///
+    /// An operand already known to be a `String` (or, for an ordering, a `Char`) picks that type and
+    /// the other must match. Two operands both still open meet at one type that waits, as an `==`'s
+    /// does, and defaults to `Nat` where an `==`'s would; anything else is checked as `Nat`, as before.
+    fn operator_type(
+        &mut self,
+        op: BinOp,
+        (lt, lhs): (&Ty, Span),
+        (rt, rhs): (&Ty, Span),
+        site: Span,
+        compound: bool,
+    ) -> Ty {
+        let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+        if op == BinOp::Add || ordering {
+            let (l, r) = (self.resolve(lt), self.resolve(rt));
+            let either = |ty: Ty| (l == ty || r == ty).then_some(ty);
+            let picked = either(Ty::String).or_else(|| if ordering { either(Ty::Char) } else { None });
+            let result = |ty: Ty| if ordering { Ty::Bool } else { ty };
+            if let Some(ty) = picked {
+                self.expect(&l, &ty, lhs);
+                self.expect(&r, &ty, rhs);
+                self.node_types.insert((site, TypedSite::Operands), ty.clone());
+                return result(ty);
+            }
+            let open = |ty: &Ty| matches!(ty, Ty::Var(v) if !self.is_rigid(*v));
+            if open(&l) && open(&r) {
+                self.unify(&l, &r, rhs);
+                self.push_operand_site(OperandSite { span: site, op, ty: l.clone(), check: true, compound });
+                return result(l);
+            }
+        }
         let operand = if op.is_logical() { Ty::Bool } else { Ty::Nat };
         self.expect(lt, &operand, lhs);
         self.expect(rt, &operand, rhs);
+        if op == BinOp::Add || ordering {
+            self.node_types.insert((site, TypedSite::Operands), Ty::Nat);
+        }
         if op.is_comparison() || op.is_logical() { Ty::Bool } else { Ty::Nat }
     }
 
@@ -2061,20 +2165,14 @@ impl<'a> Infer<'a> {
                 let rt = self.infer_expr(env, rhs);
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     // The operands agree with each other, at any comparable type. Whether that type is
-                    // comparable is checked once it is ground (`settle_eq_site`).
+                    // comparable is checked once it is ground (`settle_operand_site`).
                     let before = self.diags.len();
                     self.unify(&lt, &rt, rhs.span());
-                    let site = EqSite { span: *span, op: *op, ty: lt, check: self.diags.len() == before };
-                    let mut vs = Vec::new();
-                    self.free_vars(&site.ty, &mut vs);
-                    if vs.is_empty() {
-                        self.settle_eq_site(&site);
-                    } else {
-                        self.eq_pending.push(site);
-                    }
+                    let check = self.diags.len() == before;
+                    self.push_operand_site(OperandSite { span: *span, op: *op, ty: lt, check, compound: false });
                     Ty::Bool
                 } else {
-                    self.operator_type(*op, &lt, lhs.span(), &rt, rhs.span())
+                    self.operator_type(*op, (&lt, lhs.span()), (&rt, rhs.span()), *span, false)
                 }
             }
             // An `if` whose branches have no value is `Unit`, as a tail-less block is; a position that
@@ -2166,12 +2264,10 @@ impl<'a> Infer<'a> {
                 // `fn len` the user wrote is the `len` a method call reaches.
                 let fun_ty = if let Some(b) = env.lookup(name) {
                     self.instantiate(&b.scheme)
-                } else if let Some(f) = library::of(self.language).method(name) {
+                } else if let Some(f) = self.library_method(recv, &recv_ty, name, *span) {
+                    self.node_types.insert((*span, TypedSite::Receiver), recv_ty.clone());
                     self.instantiate_library(&f.scheme)
                 } else {
-                    let mut msg = format!("unbound variable `{name}`");
-                    msg.push_str(&self.field_call_hint(&recv_ty, recv, name).unwrap_or_default());
-                    self.error(*span, msg);
                     return self.fresh();
                 };
                 let arg_tys = self.infer_args(env, &fun_ty, vec![recv_ty], args, *span);
@@ -2628,6 +2724,41 @@ impl BinOp {
     }
 }
 
+/// Can `+` add values of `ty`? A `Nat` sums and a `String` joins; nothing else adds. Every arm is
+/// written out, with no `_`, so a new type has to answer here. A declared type parameter cannot reach
+/// a pending `+` but through a later unification, and is not addable either.
+fn addable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Nat | Ty::String => true,
+        Ty::Bool
+        | Ty::Char
+        | Ty::Unit
+        | Ty::Var(_)
+        | Ty::List(_)
+        | Ty::Tuple(_)
+        | Ty::Fun(..)
+        | Ty::Named(..)
+        | Ty::WithDefs(..) => false,
+    }
+}
+
+/// Can `<`, `<=`, `>` and `>=` order values of `ty`? `Nat`s and `Char`s by number (a `Char` by its code
+/// point), `String`s by their `Char`s in turn, a proper prefix first. Every arm is written out, with no
+/// `_`, so a new type has to answer here.
+fn orderable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Nat | Ty::Char | Ty::String => true,
+        Ty::Bool
+        | Ty::Unit
+        | Ty::Var(_)
+        | Ty::List(_)
+        | Ty::Tuple(_)
+        | Ty::Fun(..)
+        | Ty::Named(..)
+        | Ty::WithDefs(..) => false,
+    }
+}
+
 /// Can `==` and `!=` compare values of `ty`? `Nat`, `Bool`, `Char`, `String`, a list of a comparable type
 /// and a tuple whose parts are all comparable; a named type is not. Every arm is written out, with no `_`, so a new type has
 /// to answer here.
@@ -2640,7 +2771,7 @@ fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
     while let Some(ty) = work.pop() {
         match ty {
             Ty::Var(v) if rigid.contains_key(v) => return false,
-            // `settle_eq_sites` binds every flexible variable left in a site, so one is never met here.
+            // `settle_operand_sites` binds every flexible variable left in a site, so one is never met here.
             Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
             Ty::List(elem) => work.push(elem),
             Ty::Tuple(parts) => work.extend(parts),
@@ -2820,10 +2951,14 @@ mod tests {
     #[test]
     fn map_and_fold_written_in_language_typecheck() {
         let src = "\
-            fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }\n\
-            fn fold(xs, acc, f) { if is_empty(xs) { acc } else { fold(tail(xs), f(acc, head(xs)), f) } }\n\
-            fn add(a, b) { a + b }\n\
-            fn add1(x) { x + 1 }\n\
+            fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }
+\
+            fn fold(xs, acc, f) { if is_empty(xs) { acc } else { fold(tail(xs), f(acc, head(xs)), f) } }
+\
+            fn add(a, b) { a + b }
+\
+            fn add1(x) { x + 1 }
+\
             fold(map(cons(3, cons(1, cons(2, nil))), add1), 0, add)";
         assert_ok(src);
     }
@@ -3121,14 +3256,14 @@ mod tests {
     }
 
     #[test]
-    fn ordering_operators_stay_nat_only() {
+    fn ordering_operators_take_nats_chars_and_strings_only() {
         assert_err("true < false", "expected `Nat`");
         assert_err("[1] > [2]", "expected `Nat`");
         assert_err("true <= false", "expected `Nat`");
         assert_err("[1] >= [2]", "expected `Nat`");
-        assert_err("'a' < 'b'", "expected `Nat`");
-        assert_err("\"a\" > \"b\"", "expected `Nat`");
         assert_err("(1, 2) <= (1, 2)", "expected `Nat`");
+        assert_ok("'a' < 'b'");
+        assert_ok("\"a\" > \"b\"");
     }
 
     #[test]
@@ -3781,5 +3916,97 @@ mod enum_tests {
         assert!(arity.0.contains("argument"), "{arity:?}");
         // A declared type is no comparable value.
         assert!(only(&format!("{OPTION}Option::Some(1) == Option::Some(1)")).0.contains("Option<Nat>"));
+    }
+
+    // --- `String` joining and ordering, and methods shared by name ---
+
+    /// The result type of `src`, shown, or the first error's message.
+    fn typed(src: &str) -> Result<String, String> {
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "parse errors: {ds:?}");
+        result_type(&prog.unwrap()).map(|t| crate::ty::show(&t)).map_err(|ds| ds[0].message.clone())
+    }
+
+    #[test]
+    fn joining_and_ordering_type_by_the_known_operand() {
+        assert_eq!(typed("\"a\" + \"b\""), Ok("String".into()));
+        assert_eq!(typed("\"a\" < \"b\""), Ok("Bool".into()));
+        assert_eq!(typed("'a' >= 'b'"), Ok("Bool".into()));
+        assert_eq!(typed("|s| s + \"!\""), Ok("(String) -> String".into()));
+        assert_eq!(typed("|c| 'a' <= c"), Ok("(Char) -> Bool".into()));
+        assert_eq!(typed("let mut s = \"\"; s += \"a\"; s"), Ok("String".into()));
+    }
+
+    #[test]
+    fn joining_or_ordering_mismatched_operands_names_the_known_type() {
+        assert_eq!(typed("\"a\" + 'b'"), Err("expected `String`, found `Char`".into()));
+        assert_eq!(typed("1 < \"b\""), Err("expected `String`, found `Nat`".into()));
+        assert_eq!(typed("'a' < 1"), Err("expected `Char`, found `Nat`".into()));
+        assert_eq!(typed("'a' + 'b'"), Err("expected `Nat`, found `Char`".into()));
+        assert_eq!(typed("let mut s = \"\"; s += 1; s"), Err("expected `String`, found `Nat`".into()));
+    }
+
+    /// `fold`'s scheme already knows the accumulator is a `String` when the closure is checked.
+    #[test]
+    fn a_fold_joins_strings() {
+        assert_eq!(typed("[\"1\", \"2\"].fold(\"\", |acc, s| acc + s)"), Ok("String".into()));
+    }
+
+    /// Two open operands defer to the end of checking, where nothing else has fixed them, so they
+    /// default to `Nat` as equality's do.
+    #[test]
+    fn an_unconstrained_addition_stays_on_nats() {
+        assert_eq!(typed("fn add(a, b) { a + b } add"), Ok("(Nat, Nat) -> Nat".into()));
+        assert_eq!(typed("fn less(a, b) { a < b } less"), Ok("(Nat, Nat) -> Bool".into()));
+    }
+
+    #[test]
+    fn a_deferred_operand_of_another_type_cannot_be_ordered_or_added() {
+        assert_eq!(typed("(|a, b| a < b)([1], [2])"), Err("cannot order values of type `List<Nat>` with `<`".into()));
+        assert_eq!(typed("(|a, b| a + b)([1], [2])"), Err("cannot add values of type `List<Nat>` with `+`".into()));
+        assert_eq!(
+            typed("(|a, b| { let mut x = a; x += b; x })(true, false)"),
+            Err("cannot add values of type `Bool` with `+=`".into())
+        );
+        assert_eq!(typed("(|a, b| a < b)(\"1\", \"2\")"), Ok("Bool".into()));
+    }
+
+    #[test]
+    fn a_string_operator_records_its_operand_type() {
+        let src = "let mut s = \"a\" + \"b\"; s += \"c\"; s < \"d\"";
+        let types = node_types(&parse(src).0.unwrap());
+        let at = |part: &str| {
+            let start = src.find(part).unwrap();
+            types.get(&(Span::new(start, start + part.len()), TypedSite::Operands)).cloned()
+        };
+        assert_eq!(at("\"a\" + \"b\""), Some(Ty::String));
+        assert_eq!(at("s += \"c\";"), Some(Ty::String));
+        assert_eq!(at("s < \"d\""), Some(Ty::String));
+        assert_eq!(node_types(&parse("1 + 2 < 3").0.unwrap()).values().collect::<Vec<_>>(), [&Ty::Nat, &Ty::Nat]);
+    }
+
+    #[test]
+    fn a_shared_method_records_its_receiver() {
+        let src = "([1].len(), \"ab\".len(), 3.to_string())";
+        let types = node_types(&parse(src).0.unwrap());
+        let receiver = |call: &str| {
+            let start = src.find(call).unwrap();
+            types.get(&(Span::new(start, start + call.len()), TypedSite::Receiver)).map(crate::ty::show)
+        };
+        assert_eq!(receiver("\"ab\".len()"), Some("String".into()));
+        assert_eq!(receiver("[1].len()"), Some("List<Nat>".into()));
+        assert_eq!(receiver("3.to_string()"), Some("Nat".into()));
+        assert_eq!(typed(src), Ok("(Nat, Nat, String)".into()));
+    }
+
+    #[test]
+    fn a_shared_method_needs_its_receiver_known() {
+        assert_eq!(
+            typed("let f = |s| s.len(); 1"),
+            Err("the type of this value must be known here to call `len`; add a type annotation".into())
+        );
+        assert_eq!(typed("3.len()"), Err("no method `len` on `Nat`".into()));
+        assert_eq!(typed("let f = |s: String| s.len(); f"), Ok("(String) -> Nat".into()));
+        assert_eq!(typed("fn len(s) { 7 } \"12\".len()"), Ok("Nat".into()));
     }
 }

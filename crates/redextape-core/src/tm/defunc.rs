@@ -101,8 +101,9 @@ const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH)
 /// boxing rewrite emits `$box`/`$box_get`/`$box_set` applications, never a bare value-use of them.
 /// `$cons`/`$head`/`$tail` join them because desugar calls them for tuples and projections, and
 /// `$is_empty` with `$head`/`$tail` for its `==`/`!=` helpers, in programs that reach here
-/// (`dollar_aliases_stay_direct_calls`).
-const BUILTIN_FNS: [&str; 15] = [
+/// (`dollar_aliases_stay_direct_calls`); the four conversions' aliases for the standard library's
+/// `String` and `Nat` methods.
+const BUILTIN_FNS: [&str; 19] = [
     "cons",
     "head",
     "tail",
@@ -118,6 +119,10 @@ const BUILTIN_FNS: [&str; 15] = [
     "$head",
     "$tail",
     "$is_empty",
+    "$chars",
+    "$string",
+    "$code",
+    "$char",
 ];
 
 fn is_builtin_fn(name: &str) -> bool {
@@ -2759,6 +2764,29 @@ mod tests {
             assert!(calls.contains(alias), "no direct call to `{alias}` survived defunc: {calls:?}");
         }
         assert!(nils > 0, "no `$nil` value survived defunc");
+
+        // The conversion aliases the `String` and `Nat` methods call, inside a program that also passes
+        // closures, so defunc's own walk meets each of them.
+        let src =
+            "fn ap(g, x) { g(x) } ap(|s: String| s.len(), \"ab\") + \"7\".parse_nat() + ap(|n| n.to_string(), 3).len()";
+        defunc_preserves_and_lowers(src);
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "{ds:?}");
+        let d = defunc(&desugar(&prog.unwrap())).expect("defunc succeeds");
+        let mut calls = BTreeSet::new();
+        let mut stack = vec![&d];
+        while let Some(node) = stack.pop() {
+            if let Core::Apply(_, callee, _) = node
+                && let Core::Var(_, name) = callee.as_ref()
+                && name.starts_with('$')
+            {
+                calls.insert(name.as_str());
+            }
+            push_children(node, &mut stack);
+        }
+        for alias in ["$chars", "$string", "$code", "$char"] {
+            assert!(calls.contains(alias), "no direct call to `{alias}` survived defunc: {calls:?}");
+        }
 
         // Still refused as a VALUE: `fn ap(f) { f(1) } ap($head)`, hand-built since `$` cannot appear
         // in a source string.

@@ -1119,3 +1119,68 @@ fn reference_cranelift_llvm_agree_on_the_ml_currying_demos_in_both_modes() {
         }
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` string-operator lists, kept equal to them by that
+/// file's `string_op_demos_stay_synced_with_every_copy`.
+const STRING_OP_DEMOS: &[&str] = &[
+    "\"12\" + \"3\"",
+    "\"\" + \"\"",
+    "\"12\" < \"2\"",
+    "\"1\" < \"12\"",
+    "\"2\" <= \"2\"",
+    "\"3\" > \"21\"",
+    "'9' >= '0'",
+    "\"21\" >= \"3\"",
+    "[\"1\", \"2\", \"3\"].fold(\"\", |acc, s| acc + s)",
+    "[\"12\", \"3\"].map(|s| s.len())",
+    "([1].len(), \"123\".len())",
+    "fn len(s) { 7 } \"12\".len()",
+    "0.to_string()",
+    "7.to_string()",
+    "\"7\".parse_nat()",
+    "\"007\".parse_nat()",
+    "(3.to_string() + \"0\").parse_nat() + 1",
+    "let mut s = \"\"; for c in [\"1\", \"2\", \"3\"] { s += c; } s",
+    "struct Box { text: String } let mut b = Box { text: \"1\" }; b.text += \"2\"; b.text",
+    "fn cons(a, b) { b } fn head(x) { x } \"1\" + \"2\" < \"13\"",
+];
+
+const STRING_OP_STRICT_DEMOS: &[&str] = &["42.to_string()", "(3.to_string() + \"0\").parse_nat().to_string()"];
+
+const STRING_OP_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "let mut n = 1; let b = { n = n * 2; \"1\" } > { n = n + 1; \"2\" }; if b { n } else { n + 10 }",
+    "let mut n = 1; let b = { n = n * 2; 1 } > { n = n + 1; 2 }; if b { n } else { n + 10 }",
+];
+
+const STRING_OP_FAULT_DEMOS: &[&str] = &["\"4:\".parse_nat()", "\"-1\".parse_nat()", "\"\".parse_nat()"];
+
+const STRING_OP_WIDE_DEMOS: &[&str] = &["\"18446744073709551615\".parse_nat()", "\"18446744073709551616\".parse_nat()"];
+
+/// Every value-producing string-operator demo and the saturated parses: both codegens give the
+/// reference's value at every level.
+#[test]
+fn reference_cranelift_llvm_agree_on_string_operators_and_methods() {
+    for src in STRING_OP_DEMOS
+        .iter()
+        .chain(STRING_OP_STRICT_DEMOS)
+        .chain(STRING_OP_LAMBDA_REFUSED_DEMOS)
+        .chain(STRING_OP_WIDE_DEMOS)
+    {
+        assert_cross_backend_agree(src);
+    }
+}
+
+/// `parse_nat`'s faults: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_parse_nat() {
+    for src in STRING_OP_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}

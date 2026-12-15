@@ -1851,3 +1851,85 @@ fn native_matches_rxm_interp_on_the_ml_currying_demos_in_both_modes() {
         }
     }
 }
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` `STRING_OP_DEMOS`, `STRING_OP_STRICT_DEMOS`,
+/// `STRING_OP_LAMBDA_REFUSED_DEMOS`, `STRING_OP_FAULT_DEMOS` and `STRING_OP_WIDE_DEMOS`, kept equal to them
+/// by that file's `string_op_demos_stay_synced_with_every_copy`: `String` joins and orderings and the
+/// `len`, `to_string` and `parse_nat` methods. That file says which legs each list leaves out and why.
+const STRING_OP_DEMOS: &[&str] = &[
+    "\"12\" + \"3\"",
+    "\"\" + \"\"",
+    "\"12\" < \"2\"",
+    "\"1\" < \"12\"",
+    "\"2\" <= \"2\"",
+    "\"3\" > \"21\"",
+    "'9' >= '0'",
+    "\"21\" >= \"3\"",
+    "[\"1\", \"2\", \"3\"].fold(\"\", |acc, s| acc + s)",
+    "[\"12\", \"3\"].map(|s| s.len())",
+    "([1].len(), \"123\".len())",
+    "fn len(s) { 7 } \"12\".len()",
+    "0.to_string()",
+    "7.to_string()",
+    "\"7\".parse_nat()",
+    "\"007\".parse_nat()",
+    "(3.to_string() + \"0\").parse_nat() + 1",
+    "let mut s = \"\"; for c in [\"1\", \"2\", \"3\"] { s += c; } s",
+    "struct Box { text: String } let mut b = Box { text: \"1\" }; b.text += \"2\"; b.text",
+    "fn cons(a, b) { b } fn head(x) { x } \"1\" + \"2\" < \"13\"",
+];
+
+const STRING_OP_STRICT_DEMOS: &[&str] = &["42.to_string()", "(3.to_string() + \"0\").parse_nat().to_string()"];
+
+const STRING_OP_LAMBDA_REFUSED_DEMOS: &[&str] = &[
+    "let mut n = 1; let b = { n = n * 2; \"1\" } > { n = n + 1; \"2\" }; if b { n } else { n + 10 }",
+    "let mut n = 1; let b = { n = n * 2; 1 } > { n = n + 1; 2 }; if b { n } else { n + 10 }",
+];
+
+const STRING_OP_FAULT_DEMOS: &[&str] = &["\"4:\".parse_nat()", "\"-1\".parse_nat()", "\"\".parse_nat()"];
+
+const STRING_OP_WIDE_DEMOS: &[&str] = &["\"18446744073709551615\".parse_nat()", "\"18446744073709551616\".parse_nat()"];
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_string_operators_and_methods() {
+    for (_, kind) in encodings() {
+        for src in STRING_OP_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+/// Every value-producing string-operator demo, letters past unary's ceiling and the saturated parses,
+/// compared raw against the rxm interpreter. The operand-order demos are `13` here too: each operand runs
+/// once, left first.
+#[test]
+fn native_matches_rxm_interp_on_string_operators_and_methods() {
+    let letters = ["\"hello\" + \" \" + \"world\"", "\"ab\" < \"b\"", "'a' < 'b'", "\"héllo\".len()"];
+    for src in STRING_OP_DEMOS
+        .iter()
+        .chain(STRING_OP_STRICT_DEMOS)
+        .chain(STRING_OP_LAMBDA_REFUSED_DEMOS)
+        .chain(STRING_OP_WIDE_DEMOS)
+        .chain(&letters)
+    {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// `parse_nat`'s faults end native and the rxm interpreter on the reference's own text.
+#[test]
+fn native_and_rxm_interp_fault_with_the_same_text_on_parse_nat() {
+    for src in STRING_OP_FAULT_DEMOS {
+        let Err(RunError::Runtime(e)) = run(src) else { panic!("the reference must fault on {src}") };
+        assert!(e.message.starts_with("parse_nat: "), "{src}: {}", e.message);
+        let prog = lower_program(&core_of(src)).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (run_rxm(&prog, DEFAULT_CAPS), run_native(&core_of(src), DEFAULT_CAPS)) {
+            (RxmRun::Fault(r), NativeRun::Fault(n)) => {
+                assert_eq!(r, e.message, "rxm-interp vs reference for {src}");
+                assert_eq!(n, e.message, "native vs reference for {src}");
+            }
+            (r, n) => panic!("expected both to fault on {src}:\n  rxm={r:?}\n  native={n:?}"),
+        }
+    }
+}

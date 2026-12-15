@@ -2351,6 +2351,89 @@ state q1: accept
         assert_eq!(edits[0].new_text, "let a = [1].map(|x| x).len();\n(0..2).len() + a\n");
     }
 
+    /// A program calling the two library `len`s, a list's on line 0 and a string's on line 1, and
+    /// `to_string` on line 2.
+    const SHARED_LEN: &str = "let n = [1].len();\nlet s = \"ab\".len();\n(n + s).to_string() + \"!\"";
+
+    /// The server's answer to `method` at `line`/`character` in `file:///l.rxt`, holding `SHARED_LEN`.
+    fn ask_shared_len(method: &str, line: u64, character: u64) -> serde_json::Value {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///l.rxt", "redextape", SHARED_LEN);
+        let out = server.handle(request(
+            4,
+            method,
+            &json!({
+                "textDocument": {"uri": "file:///l.rxt"},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        success_value(&out)
+    }
+
+    /// Each `len` hovers as the one its receiver picks, and only that one.
+    #[test]
+    fn a_shared_method_name_hovers_as_the_method_its_receiver_picks() {
+        let mut server = Server::new();
+        let out = did_open(&mut server, "file:///l.rxt", "redextape", SHARED_LEN);
+        assert_eq!(published(&out).diagnostics, vec![]);
+        for (line, character, mine, other) in [
+            (0, 12, "List::len : (List<t0>) -> Nat", "String::len"),
+            (1, 13, "String::len : (String) -> Nat", "List::len"),
+        ] {
+            let value = ask_shared_len("textDocument/hover", line, character);
+            let text = value["contents"]["value"].as_str().unwrap_or_default();
+            assert!(text.contains(mine), "line {line}: {value}");
+            assert!(!text.contains(other), "line {line}: {value}");
+            assert!(text.contains("standard library"), "line {line}: {value}");
+        }
+        let value = ask_shared_len("textDocument/hover", 2, 9);
+        assert!(value["contents"]["value"].as_str().unwrap_or_default().contains("Nat::to_string : (Nat) -> String"));
+    }
+
+    #[test]
+    fn a_shared_method_name_has_no_definition() {
+        assert_eq!(ask_shared_len("textDocument/definition", 0, 12), serde_json::Value::Null);
+        assert_eq!(ask_shared_len("textDocument/definition", 1, 13), serde_json::Value::Null);
+    }
+
+    /// References group a library name by its spelling, as they do for any name with no definition, so
+    /// both `len`s answer each other.
+    #[test]
+    fn references_on_a_shared_method_name_list_both_receivers_calls() {
+        for (line, character) in [(0, 12), (1, 13)] {
+            let value = ask_shared_len("textDocument/references", line, character);
+            let lines: Vec<_> =
+                value.as_array().expect("an array").iter().map(|l| l["range"]["start"]["line"].clone()).collect();
+            assert_eq!(lines, vec![json!(0), json!(1)], "{value}");
+        }
+    }
+
+    #[test]
+    fn the_outline_leaves_out_the_shared_methods() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///l.rxt", "redextape", SHARED_LEN);
+        let out = server.handle(request(
+            5,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///l.rxt"}}),
+        ));
+        let value = success_value(&out);
+        let names: Vec<_> = value.as_array().expect("an array").iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(names, vec![json!("n"), json!("s")]);
+    }
+
+    #[test]
+    fn formatting_spaces_a_string_join_in_a_method_chain() {
+        let mut server = Server::new();
+        let src = "let x =  \"12\".len( ).to_string()+\"3\" ;\nx.parse_nat( )<=7";
+        did_open(&mut server, "file:///f.rxt", "redextape", src);
+        let edits = format_edits(&mut server, "file:///f.rxt").expect("a formattable file");
+        assert_eq!(edits[0].new_text, "let x = \"12\".len().to_string() + \"3\";\nx.parse_nat() <= 7\n");
+    }
+
     #[test]
     fn a_user_method_of_a_library_name_hovers_as_the_users_function() {
         let mut server = Server::new();

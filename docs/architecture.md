@@ -52,7 +52,10 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
   **Core AST**, and a reference tree-walking interpreter. Desugar reads the operand
   type of each `==` and `!=` from inference: a `Bool` operand becomes an `if` giving 1 or 0, a
   `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
-  the program's root, one per type, so every backend compares only numbers. A `match` is checked
+  the program's root, one per type, so every backend compares only numbers. `+` and `+=` on `String`s
+  call a root `$cat0`, which copies the left list in front of the right one in loops, and an ordering
+  of `String`s compares a root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1, so `Nat` and `Char`
+  operators keep their direct `BinOp`s. A `match` is checked
   for missing and unreachable arms (`pattern.rs`, usefulness with a witness) and lowers arm by arm
    to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. Enum constructors
    lower to pairs of a zero-based tag and a list of fields. Structs lower to lists of fields in
@@ -61,7 +64,11 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
    field names and field types, including when reading compiled `.tm` and `.rxm` files. A standard library
   written in the language itself (`src/library/*.rxt`, checked by `library.rs`) answers a method call
   no binding in scope answers, such as `xs.map(f)`, and the two functions a range `a..b` or `a..=b`
-  calls: desugar binds the functions a program uses, and what they reach, around the program under
+  calls. Two receivers may share a method name, as lists and strings share `len`; the checker records
+  the receiver type of each library call and desugar picks the method by it, and a call of a shared
+  name on a value of unknown type is an error asking for an annotation. String `s.len()` counts the
+  elements of `chars(s)` in a loop: one per Unicode scalar in text, and one per constructed non-scalar
+  `Char`. Desugar binds the functions a program uses, and what they reach, around the program under
   `$` names no user name can capture, so a program that uses none keeps the Core it had, and library
   nodes, which have no source text, carry no span. Every Core node carries
   a stable `NodeId`, and that id is the anchor everything downstream maps back to. Malformed input

@@ -57124,3 +57124,73 @@ match_enums` alone), then restored from a saved copy and compared.
 - A second review found that 46 nested `while let` loops could still abort with a 1 MiB debug stack, and that a
   127-field variant could produce an unusable witness when wrapped in another pattern. Let conditions now have a
   lower depth ceiling, and `match` and tuple `let` check the node budget of the whole witness before printing it.
+
+#### STRINGS JOIN WITH `+` AND ORDER WITH `<`; `len`, `parse_nat` AND `to_string` METHODS, WITH `len` SHARED BY `List` AND `String` (2026-12-15 UTC, lane `lang-string-ops`, round 3 of language batch 2, on `629ea10` (#296))
+
+Before this branch `+` and the orderings took only `Nat`s, and `len` was a `List` method alone. On the branch type
+checking picks an arithmetic or ordering operator's type from whichever operand is known, `String` first, then `Char`
+for an ordering, else `Nat`, and records it at the operator. When neither side is known it unifies the two and decides
+once the function is checked. Desugar turns a `String` join into a call of a root helper `$cat0` and a `String`
+ordering into `$cmp0(l, r)` compared with 1, so a `Nat` `+` keeps its `BinOp` on every backend. The library gains
+`library/string.rxt` and `library/nat.rxt`, and a method name may now be shared by two receivers: the checker records
+the receiver's type at the call, and desugar and hover pick the method whose receiver holds it.
+
+##### WHAT A PERSON SEES
+
+- `"ab" + "c"` is `"abc"`, `s += "!"` appends, and `"ab" < "b"`, `'a' < 'b'` and `"" <= "a"` are `true`. `'a' + 'b'`
+  and `[1] + [2]` are type errors, and `fn add(a, b) { a + b }` is still `(Nat, Nat) -> Nat`.
+- Operands run left first, once each; `s += f()` runs `f` before it reads `s`.
+- `(|a, b| a < b)([1], [2])` reads "cannot order values of type `List<Nat>` with `<`".
+- `s.len()` is `chars(s).len()`: one per Unicode scalar in text, and one per constructed non-scalar `Char`.
+  `"héllo".len()` is 5, `string([char(55296)]).len()` is 1, and `[1, 2].len()` is 2. `|s| s.len()` asks for
+  a type annotation and `3.len()` reads "no method `len` on `Nat`".
+- `0.to_string()` is `"0"`, `"007".parse_nat()` is 7, a parse past `u64::MAX` saturates, and `"4:"` and `""` fault with
+  `parse_nat: not a digit` and `parse_nat: empty string`.
+- Hover on `len` shows the one row its receiver picks, or both rows where the receiver is unknown. A shared name has no
+  single definition, so go-to-definition answers nothing there.
+
+##### DECISIONS
+
+- **`String` wins over `Char` in a mixed operand pair**, so `"a" + 'b'` reads "expected `String`, found `Char`".
+- **`parse_nat` counts up to each digit** instead of subtracting 48 from its code point: on λ, `code('7') - 48` took
+  about 173 s in a release build, against about 6 ms for the count-up loop. The digit check stays the handoff's.
+- **`to_string` keeps the handoff's `%` and `/` form.** The routine λ oracle stops at single-digit `to_string`
+  cases to keep test runtime down. In an intake release-build probe with the default λ budget, `42.to_string()`
+  normalized to `"42"` in 1,085,037 steps (15.4 s); `(3.to_string() + "0").parse_nat().to_string()` exhausted
+  the 5,000,000-step budget (16.1 s), without hitting the depth guard.
+- **TM conversion outcomes at the default budgets.** Both encodings halt with `"42"` and `"30"` for those
+  two programs. Parsing `"18446744073709551615"` or `"18446744073709551616"` instead overflows unary at
+  width 64 and reaches binary's 5,000,000-step cap at width 64. Reference, rxm and native return `u64::MAX`.
+- **Library code may not join or order `String`s**, `+=` included, since its nodes carry no spans for the rewrite.
+- **`Receiver` is recorded at the whole call's span**, so a method chain's calls never share a key.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of the file named, run alone under `cargo nextest run --no-fail-fast` with a filter (the
+LSP one under `cargo test`), then restored from a saved copy and compared with `cmp`.
+
+| Broken | First failure |
+| --- | --- |
+| two open operands forced to `Nat` | `a_deferred_operand_of_another_type_cannot_be_ordered_or_added` |
+| typeck always picking the `List` method | `a_shared_method_records_its_receiver` |
+| desugar always picking the `List` method | `a_shared_method_includes_the_one_its_receiver_picks` |
+| the helper's `LetRec` at the whole program's span | `a_string_helper_takes_the_span_of_its_first_operator` |
+| method names unique across receivers | every library test; `two_receivers_share_a_method_name` among them |
+| zero printing `""` | `to_string_writes_decimal_with_zero_as_zero` |
+| no upper digit check | `parse_nat_faults_name_their_cause` (`"4:"` gives 50) |
+| a recursive join helper | `a_long_left_operand_joins` (past the depth limit) |
+| `cons` for `$cons` in the join helper | `the_string_helpers_call_list_operations_by_their_aliases` |
+| `$code` dropped from defunc's builtins | `dollar_aliases_stay_direct_calls` |
+| every `+` through `$cat0` | `nat_addition_and_ordering_stay_direct` |
+| hover ignoring the receiver | `a_shared_method_name_hovers_as_the_method_its_receiver_picks` |
+| library code allowed `String` operators | `build_refuses_string_operators` |
+
+At intake, making `String::len` skip surrogate values made
+`string_len_counts_a_constructed_surrogate_alongside_unicode_text` report `(0, 2, 3)` instead of `(1, 3, 3)`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`llvm_oracle.rs`'s new tests were not compiled or run**: there is no LLVM 23 here.
+- **Whether `len` checks can depend on source order**: `fn g(s) { s.len() } g("ab")` asks for an annotation, while
+  the same `g` called from a function checked before it is fine.
+- **Slicing, indexing, `split`, ordering other types and other conversions** stay out of scope.

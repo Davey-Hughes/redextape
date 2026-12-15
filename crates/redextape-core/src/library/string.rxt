@@ -1,0 +1,37 @@
+// The length of `chars(s)`: one per Unicode scalar in text and one per constructed non-scalar `Char`.
+fn len(s: String) {
+    let mut rest = chars(s);
+    let mut count = 0;
+    while !is_empty(rest) {
+        count = count + 1;
+        rest = tail(rest);
+    }
+    count
+}
+
+// The `Nat` the string's decimal digits spell, which must be one or more ASCII digits.
+fn parse_nat(s: String) {
+    let digits = chars(s);
+    if is_empty(digits) {
+        panic("parse_nat: empty string")
+    } else {
+        let mut rest = digits;
+        let mut total = 0;
+        while !is_empty(rest) {
+            let point = code(head(rest));
+            let digit = if point < 48 || point > 57 {
+                panic("parse_nat: not a digit")
+            } else {
+                // Counts up to the digit: subtracting 48 from a code point takes minutes on λ.
+                let mut d = 0;
+                while 48 + d < point {
+                    d = d + 1;
+                }
+                d
+            };
+            total = total * 10 + digit;
+            rest = tail(rest);
+        }
+        total
+    }
+}

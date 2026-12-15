@@ -2162,24 +2162,38 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
     }
 }
 
-/// Bind the library functions `core` names, and what they reach, around it as ONE `fn` run, and answer
-/// `core` unchanged when it names none. The run lowers as a program's own does, callees first; its
-/// spans are thrown away, as a library node has no source text. Inside it every library function and
-/// aliased builtin is renamed to its `$` name, binders included: `Library::build` refuses a local
-/// spelled like one. `lower_typed_eq`'s helpers wrap the result, so they stay outermost.
+/// Bind the library functions `core` names, and what they reach, around it, and answer `core`
+/// unchanged when it names none. Each file's functions lower as ONE `fn` run, as a program's own do,
+/// callees first, and the files' runs nest in library order; their spans are thrown away, as a library
+/// node has no source text. Inside a file's run every function of that file and every aliased builtin
+/// is renamed to its `$` name, binders included, before the runs are joined: two files may spell a
+/// function alike (`len`), and a library body calls only its own file's (`Library::build` refuses a
+/// local spelled like either). `lower_typed_eq`'s helpers wrap the result, so they stay outermost.
 fn include_library(g: &mut Lower<'_>, mut core: Core, spans: &[(NodeId, Span)], library: &Library) -> Core {
     if library.functions().is_empty() {
         return core;
     }
-    let roots = name_library_calls(&mut core, spans, library);
+    let roots = name_library_calls(&mut core, spans, g.types, library);
     if roots.is_empty() {
         return core;
     }
-    let run: Vec<Stmt> =
-        library.reach(&roots).iter().filter_map(|&i| library.functions().get(i)).map(|f| f.stmt.clone()).collect();
+    let reached: Vec<&library::Function> =
+        library.reach(&roots).iter().filter_map(|&i| library.functions().get(i)).collect();
+    let mut files: Vec<usize> = reached.iter().map(|f| f.file).collect();
+    files.dedup();
+    // Innermost first: the last file's run takes `core`, and each earlier one wraps the next.
+    for file in files.into_iter().rev() {
+        let run: Vec<Stmt> = reached.iter().filter(|f| f.file == file).map(|f| f.stmt.clone()).collect();
+        core = include_file(g, &run, &library.renames_in(file), core);
+    }
+    core
+}
+
+/// One file's reached functions, `run`, lowered as one `fn` run with its names renamed by `renames`,
+/// around `core`.
+fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, core: Core) -> Core {
     let mut throwaway = Vec::new();
-    let mut included = lower_fn_run_at(g, &run, Core::Unit(0), &mut throwaway);
-    let renames = library.renames();
+    let mut included = lower_fn_run_at(g, run, Core::Unit(0), &mut throwaway);
     {
         let mut work: Vec<&mut Core> = vec![&mut included];
         while let Some(node) = work.pop() {
@@ -2245,8 +2259,10 @@ fn include_library(g: &mut Lower<'_>, mut core: Core, spans: &[(NodeId, Span)], 
 ///
 /// A method call is an `Apply` whose callee is a bare `Var` with the call's own span: the
 /// `Expr::Method` arm gives its callee the whole call's span, while a `Call`'s callee is an expression
-/// strictly inside the call. Reading it off the spans keeps the lowering signatures as they are.
-fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Library) -> Vec<usize> {
+/// strictly inside the call. Reading it off the spans keeps the lowering signatures as they are. A name
+/// several types' methods share is the method of the receiver type typeck recorded at that span; with
+/// none recorded (an ill-typed call), the name is left bare, as an unbound one is.
+fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTypes, library: &Library) -> Vec<usize> {
     /// Push `body` with `names` bound, those among library methods only, as nothing else is looked up.
     fn bind<'n>(
         chain: &mut Vec<(String, usize)>,
@@ -2255,7 +2271,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
         library: &Library,
     ) -> usize {
         for name in names {
-            if library.method(name).is_some() {
+            if library.methods(name).next().is_some() {
                 chain.push((name.clone(), scope));
                 scope = chain.len() - 1;
             }
@@ -2269,7 +2285,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
     while let Some((node, scope)) = work.pop() {
         if let Core::Apply(call, callee, _) = &mut *node
             && let Core::Var(id, name) = &mut **callee
-            && let Some(method) = library.method(name)
+            && library.methods(name).next().is_some()
         {
             let mut at = scope;
             let mut bound = false;
@@ -2281,7 +2297,10 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
                 at = *parent;
             }
             let span_of = span_of.get_or_insert_with(|| spans.iter().copied().collect());
-            if !bound && span_of.get(id).is_some_and(|s| span_of.get(call) == Some(s)) {
+            if !bound
+                && let Some(span) = span_of.get(id).filter(|s| span_of.get(call) == Some(*s))
+                && let Some(method) = pick_method(library, name, types.get(&(*span, TypedSite::Receiver)))
+            {
                 *name = method.alias.clone();
             }
         }
@@ -2330,10 +2349,24 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
     roots
 }
 
-/// Rewrite every `==`/`!=` whose operands `eq` types as other than `Nat`, which the backends compare
-/// as numbers. A `Core::BinOp`'s span is its comparison's, and `eq` is keyed by that span.
+/// The method a call of `name` on a receiver typed `receiver` means: the only one so spelled, or the one
+/// whose type `receiver` is.
+fn pick_method<'l>(library: &'l Library, name: &str, receiver: Option<&Ty>) -> Option<&'l library::Function> {
+    let mut methods = library.methods(name);
+    let first = methods.next()?;
+    if methods.next().is_none() {
+        return Some(first);
+    }
+    let receiver = receiver?;
+    library.methods(name).find(|f| f.receiver().is_some_and(|r| r.holds(receiver)))
+}
+
+/// Rewrite every `==`/`!=` typed other than `Nat`, and every `String` `+` or ordering: `l + r` becomes
+/// `$cat0(l, r)` and `l < r` becomes `$cmp0(l, r) < 1` (`$cmp0` answers 0, 1 or 2), keeping the
+/// operator's id. `eq` is keyed by a `Core::BinOp`'s span (a `+=`'s is its statement's) and must match
+/// the operator, so a `Nat` `+` or a numeric test desugar mints keeps its shape.
 ///
-/// The comparison helpers sit at the root, as `tm::defunc` refuses a nested function, and call only
+/// The helpers sit at the root, as `tm::defunc` refuses a nested function, and call only
 /// `$`-named list operations, as defunc peels the root binders into one namespace, where a user's
 /// `fn head` would win over the builtin. `$` is unforgeable in source, so no user name collides.
 ///
@@ -2346,15 +2379,24 @@ fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Sp
         let mut work: Vec<&mut Core> = vec![&mut core];
         while let Some(node) = work.pop() {
             let site = match node {
-                Core::BinOp(id, op @ (BinOp::Eq | BinOp::Ne), l, r) => span_of
+                Core::BinOp(id, op, l, r) => span_of
                     .get(id)
                     .and_then(|span| types.get(&(*span, TypedSite::Operands)).map(|ty| (*span, ty)))
+                    .filter(|(_, ty)| match op {
+                        BinOp::Eq | BinOp::Ne => true,
+                        BinOp::Add | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => **ty == Ty::String,
+                        BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => false,
+                    })
                     .map(|(span, ty)| (*id, *op, span, ty, take_core(l), take_core(r))),
                 _ => None,
             };
             if let Some((id, op, span, ty, l, r)) = site {
                 eqs.span = span;
-                *node = eqs.compare(ty, op, id, l, r);
+                *node = match op {
+                    BinOp::Eq | BinOp::Ne => eqs.compare(ty, op, id, l, r),
+                    BinOp::Add => eqs.concat(id, l, r),
+                    _ => eqs.order(op, id, l, r),
+                };
             }
             push_children_mut(node, &mut work);
         }
@@ -2404,13 +2446,13 @@ struct EqLowering<'a> {
     /// The span of the comparison being lowered, which every node minted for it takes: the `==`
     /// produced them. A helper's nodes take it until `bind_helpers` gives them the helper's `site`.
     span: Span,
-    /// Every helper minted, `$eq{n}` at index `n`.
+    /// Every helper minted, in order: the `$eq{n}`s, `$cat0` and `$cmp0`, each kind numbered from 0.
     helpers: Vec<Helper>,
     /// The index in `helpers` of each type's helper, so a type has one however many comparisons use it.
     by_key: HashMap<HelperKey, usize>,
 }
 
-/// A `$eq{n}` helper, built and not yet bound.
+/// A `$eq{n}`, `$cat0` or `$cmp0` helper, built and not yet bound.
 struct Helper {
     name: String,
     lambda: Core,
@@ -2442,6 +2484,10 @@ enum HelperKey {
     List(Compare),
     /// A tuple whose parts compare as these say, in order.
     Tuple(Vec<Compare>),
+    /// `String`s, joined (`$cat0`).
+    Concat,
+    /// `String`s, ordered (`$cmp0`).
+    Order,
 }
 
 impl EqLowering<'_> {
@@ -2547,6 +2593,8 @@ impl EqLowering<'_> {
             let index = match &key {
                 HelperKey::List(heads) => self.mint_list_helper(*heads),
                 HelperKey::Tuple(parts) => self.mint_tuple_helper(parts),
+                HelperKey::Concat => self.mint_concat_helper(),
+                HelperKey::Order => self.mint_order_helper(),
             };
             self.by_key.insert(key, index);
             index
@@ -2559,7 +2607,7 @@ impl EqLowering<'_> {
         Compare::Helper(index)
     }
 
-    /// Mint `$eq{n}`, `n` the index it is recorded at and returned:
+    /// Mint `$eq{n}`, `n` counting the `$eq` helpers before it, and answer the index it is recorded at:
     ///
     /// ```text
     /// |$xs, $ys| if $is_empty($xs) { $is_empty($ys) }
@@ -2572,7 +2620,7 @@ impl EqLowering<'_> {
     /// inside this one.
     fn mint_list_helper(&mut self, heads: Compare) -> usize {
         let index = self.helpers.len();
-        let name = format!("$eq{index}");
+        let name = self.helper_name("$eq");
         let first = self.spans.len();
         // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
         let lam_id = self.fresh();
@@ -2603,8 +2651,8 @@ impl EqLowering<'_> {
         index
     }
 
-    /// Mint `$eq{n}` for a tuple whose parts compare as `parts` say, `n` the index it is recorded at and
-    /// returned. A tuple is the cons list of its parts, and each part after the first rebinds `$xs` and
+    /// Mint `$eq{n}` for a tuple whose parts compare as `parts` say, `n` counting the `$eq` helpers
+    /// before it, and answer the index it is recorded at. A tuple is the cons list of its parts, and each part after the first rebinds `$xs` and
     /// `$ys` to their tails, so the helper takes one `$tail` per part, not one per part before it:
     ///
     /// ```text
@@ -2615,7 +2663,7 @@ impl EqLowering<'_> {
     /// ```
     fn mint_tuple_helper(&mut self, parts: &[Compare]) -> usize {
         let index = self.helpers.len();
-        let name = format!("$eq{index}");
+        let name = self.helper_name("$eq");
         let first = self.spans.len();
         // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
         let lam_id = self.fresh();
@@ -2667,6 +2715,170 @@ impl EqLowering<'_> {
             Some(body) => body,
             None => Core::Bool(self.fresh(), true),
         };
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
+        index
+    }
+
+    /// `prefix` and how many helpers already carry it: `$eq0`, `$eq1`, …; `$cat0`; `$cmp0`.
+    fn helper_name(&self, prefix: &str) -> String {
+        let n = self
+            .helpers
+            .iter()
+            .filter(|h| h.name.strip_prefix(prefix).is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit())))
+            .count();
+        format!("{prefix}{n}")
+    }
+
+    /// `l + r` for `String`s: `$cat0(l, r)`, which keeps the `+`'s `id`.
+    fn concat(&mut self, id: NodeId, l: Core, r: Core) -> Core {
+        let Compare::Helper(index) = self.helper(HelperKey::Concat) else {
+            unreachable!("a helper key mints a helper")
+        };
+        let name = self.helpers[index].name.clone();
+        let callee = self.var(&name);
+        Core::Apply(id, Box::new(callee), vec![l, r])
+    }
+
+    /// `l op r` for `String`s, `op` an ordering: `$cmp0(l, r) op 1`, which keeps the operator's `id`.
+    /// `$cmp0` answers 0, 1 or 2, so comparing its answer with 1 by `op` orders `l` and `r` by `op`.
+    fn order(&mut self, op: BinOp, id: NodeId, l: Core, r: Core) -> Core {
+        let Compare::Helper(index) = self.helper(HelperKey::Order) else { unreachable!("a helper key mints a helper") };
+        let name = self.helpers[index].name.clone();
+        let call = self.call(&name, vec![l, r]);
+        let one = Core::Nat(self.fresh(), 1);
+        Core::BinOp(id, op, Box::new(call), Box::new(one))
+    }
+
+    /// `let mut name = value; body`.
+    fn let_mut(&mut self, name: &str, value: Core, body: Core) -> Core {
+        Core::Let {
+            id: self.fresh(),
+            name: name.to_string(),
+            mutable: true,
+            value: Box::new(value),
+            body: Box::new(body),
+        }
+    }
+
+    /// `while !$is_empty(from) { to = $cons($head(from), to); from = $tail(from); }`: `from`'s items moved
+    /// onto the front of `to`, so `to` ends with them in the opposite order. A loop, not recursion: a
+    /// string can be longer than any backend's depth limit.
+    fn move_items(&mut self, from: &str, to: &str) -> Core {
+        let loop_id = self.fresh();
+        let source = self.var(from);
+        let empty = self.call("$is_empty", vec![source]);
+        let stop = Core::Bool(self.fresh(), false);
+        let go = Core::Bool(self.fresh(), true);
+        let cond = Core::If(self.fresh(), Box::new(empty), Box::new(stop), Box::new(go));
+        let source = self.var(from);
+        let item = self.call("$head", vec![source]);
+        let dest = self.var(to);
+        let pushed = self.call("$cons", vec![item, dest]);
+        let push = Core::Assign(self.fresh(), to.to_string(), Box::new(pushed));
+        let source = self.var(from);
+        let rest = self.call("$tail", vec![source]);
+        let pop = Core::Assign(self.fresh(), from.to_string(), Box::new(rest));
+        let unit = Core::Unit(self.fresh());
+        let pop = Core::Seq(self.fresh(), Box::new(pop), Box::new(unit));
+        let body = Core::Seq(self.fresh(), Box::new(push), Box::new(pop));
+        Core::While(loop_id, Box::new(cond), Box::new(body))
+    }
+
+    /// Mint `$cat0`, and answer the index it is recorded at: `$xs` reversed onto nothing, then that moved
+    /// onto `$ys`, which leaves `$xs`'s items, in order, before `$ys`'s:
+    ///
+    /// ```text
+    /// |$xs, $ys| let mut $rest = $xs; let mut $rev = $nil; <move $rest onto $rev>;
+    ///            let mut $out = $ys; <move $rev onto $out>; $out
+    /// ```
+    fn mint_concat_helper(&mut self) -> usize {
+        let index = self.helpers.len();
+        let name = self.helper_name("$cat");
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let reverse = self.move_items("$rest", "$rev");
+        let prepend = self.move_items("$rev", "$out");
+        let out = self.var("$out");
+        let after = Core::Seq(self.fresh(), Box::new(prepend), Box::new(out));
+        let ys = self.var("$ys");
+        let with_out = self.let_mut("$out", ys, after);
+        let rest = Core::Seq(self.fresh(), Box::new(reverse), Box::new(with_out));
+        let nil = self.var("$nil");
+        let with_rev = self.let_mut("$rev", nil, rest);
+        let xs = self.var("$xs");
+        let body = self.let_mut("$rest", xs, with_rev);
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
+        index
+    }
+
+    /// Mint `$cmp0`, and answer the index it is recorded at: past the equal heads, the first string to
+    /// end, or the smaller head, decides.
+    ///
+    /// ```text
+    /// |$xs, $ys| let mut $x = $xs; let mut $y = $ys;
+    ///            while if $is_empty($x) { false } else if $is_empty($y) { false }
+    ///                  else { $head($x) == $head($y) } { $x = $tail($x); $y = $tail($y); }
+    ///            if $is_empty($x) { if $is_empty($y) { 1 } else { 0 } }
+    ///            else if $is_empty($y) { 2 } else if $head($x) < $head($y) { 0 } else { 2 }
+    /// ```
+    fn mint_order_helper(&mut self) -> usize {
+        let index = self.helpers.len();
+        let name = self.helper_name("$cmp");
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let loop_id = self.fresh();
+        let x = self.var("$x");
+        let x_empty = self.call("$is_empty", vec![x]);
+        let x_ended = Core::Bool(self.fresh(), false);
+        let y = self.var("$y");
+        let y_empty = self.call("$is_empty", vec![y]);
+        let y_ended = Core::Bool(self.fresh(), false);
+        let x = self.var("$x");
+        let x_head = self.call("$head", vec![x]);
+        let y = self.var("$y");
+        let y_head = self.call("$head", vec![y]);
+        let same = Core::BinOp(self.fresh(), BinOp::Eq, Box::new(x_head), Box::new(y_head));
+        let on_y = Core::If(self.fresh(), Box::new(y_empty), Box::new(y_ended), Box::new(same));
+        let cond = Core::If(self.fresh(), Box::new(x_empty), Box::new(x_ended), Box::new(on_y));
+        let x = self.var("$x");
+        let x_rest = self.call("$tail", vec![x]);
+        let x_step = Core::Assign(self.fresh(), "$x".to_string(), Box::new(x_rest));
+        let y = self.var("$y");
+        let y_rest = self.call("$tail", vec![y]);
+        let y_step = Core::Assign(self.fresh(), "$y".to_string(), Box::new(y_rest));
+        let unit = Core::Unit(self.fresh());
+        let y_step = Core::Seq(self.fresh(), Box::new(y_step), Box::new(unit));
+        let step = Core::Seq(self.fresh(), Box::new(x_step), Box::new(y_step));
+        let skip = Core::While(loop_id, Box::new(cond), Box::new(step));
+        let x = self.var("$x");
+        let x_empty = self.call("$is_empty", vec![x]);
+        let y = self.var("$y");
+        let y_empty = self.call("$is_empty", vec![y]);
+        let equal = Core::Nat(self.fresh(), 1);
+        let less = Core::Nat(self.fresh(), 0);
+        let x_ends = Core::If(self.fresh(), Box::new(y_empty), Box::new(equal), Box::new(less));
+        let y = self.var("$y");
+        let y_empty = self.call("$is_empty", vec![y]);
+        let greater = Core::Nat(self.fresh(), 2);
+        let x = self.var("$x");
+        let x_head = self.call("$head", vec![x]);
+        let y = self.var("$y");
+        let y_head = self.call("$head", vec![y]);
+        let smaller = Core::BinOp(self.fresh(), BinOp::Lt, Box::new(x_head), Box::new(y_head));
+        let less = Core::Nat(self.fresh(), 0);
+        let greater_too = Core::Nat(self.fresh(), 2);
+        let on_heads = Core::If(self.fresh(), Box::new(smaller), Box::new(less), Box::new(greater_too));
+        let y_ends = Core::If(self.fresh(), Box::new(y_empty), Box::new(greater), Box::new(on_heads));
+        let answer = Core::If(self.fresh(), Box::new(x_empty), Box::new(x_ends), Box::new(y_ends));
+        let rest = Core::Seq(self.fresh(), Box::new(skip), Box::new(answer));
+        let ys = self.var("$ys");
+        let with_y = self.let_mut("$y", ys, rest);
+        let xs = self.var("$xs");
+        let body = self.let_mut("$x", xs, with_y);
         let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
         self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
         index
@@ -3442,6 +3654,8 @@ mod tests {
         for src in [
             "fn count_down(n) { let mut acc = 0; while n > 0 { acc = acc + 1; n = n - 1; } acc } count_down(3)",
             "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
+            "\"a\" + \"b\" < \"c\" + \"d\" && \"e\" >= \"f\"",
+            "struct S { t: String } let mut s = S { t: \"\" }; s.t += \"x\"; let mut u = \"\"; u += s.t; u.len()",
         ] {
             let c = core_of(src);
             let mut ids = Vec::new();
@@ -4171,6 +4385,119 @@ mod tests {
                 assert_eq!(span_of[&id], site, "node {id} of the helper bound by {binder}");
             }
         }
+    }
+
+    /// A `String` join keeps its `+`'s node ID and span, now on a call of the root helper `$cat0`.
+    #[test]
+    fn a_string_join_calls_the_root_join_helper_in_its_place() {
+        let src = "\"1\" + \"2\"";
+        let program = crate::parser::parse(src).0.unwrap();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let Core::LetRec { name, value, body, .. } = &core else {
+            panic!("expected a LetRec at the root, got {core:?}")
+        };
+        assert_eq!(name, "$cat0");
+        let Core::Lambda(_, params, _) = value.as_ref() else { panic!("expected a Lambda, got {value:?}") };
+        assert_eq!(params, &["$xs".to_string(), "$ys".to_string()]);
+        let Core::Apply(id, callee, args) = body.as_ref() else { panic!("expected the call, got {body:?}") };
+        assert!(matches!(callee.as_ref(), Core::Var(_, f) if f == "$cat0"), "{callee:?}");
+        assert_eq!(args.len(), 2);
+        assert_eq!(span_of[id], Span::new(0, src.len()));
+        assert_eq!(crate::interp::eval(&core).unwrap(), crate::value::Value::list_of_nats(&[49, 50]));
+    }
+
+    /// A `String` ordering compares `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1 by the same operator,
+    /// in a node that keeps the ordering's ID and span.
+    #[test]
+    fn a_string_ordering_compares_the_order_helpers_answer_with_one() {
+        for (op, src) in [(BinOp::Lt, "\"1\" < \"2\""), (BinOp::Ge, "\"1\" >= \"2\"")] {
+            let program = crate::parser::parse(src).0.unwrap();
+            let (core, spans) = desugar_mapped(&program);
+            let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+            let Core::LetRec { name, body, .. } = &core else { panic!("expected a LetRec at the root, got {core:?}") };
+            assert_eq!(name, "$cmp0");
+            let Core::BinOp(id, got, call, one) = body.as_ref() else {
+                panic!("expected the comparison, got {body:?}")
+            };
+            assert_eq!(*got, op);
+            assert!(matches!(one.as_ref(), Core::Nat(_, 1)), "{one:?}");
+            let Core::Apply(_, callee, _) = call.as_ref() else { panic!("expected the call, got {call:?}") };
+            assert!(matches!(callee.as_ref(), Core::Var(_, f) if f == "$cmp0"), "{callee:?}");
+            assert_eq!(span_of[id], Span::new(0, src.len()));
+        }
+    }
+
+    /// `Nat` operators keep their direct `BinOp`s, with no helper and no call, also beside a `String`
+    /// join, which sends the program through the rewrite.
+    #[test]
+    fn nat_addition_and_ordering_stay_direct() {
+        let c = core_of("let mut n = 1 + 2; n += 3; n < 7");
+        assert_eq!(count(&c, &|n| matches!(n, Core::Apply(..) | Core::LetRec { .. })), 0, "{c:?}");
+        assert_eq!(count(&c, &|n| matches!(n, Core::BinOp(_, BinOp::Add, ..))), 2, "{c:?}");
+        assert_eq!(count(&c, &|n| matches!(n, Core::BinOp(_, BinOp::Lt, ..))), 1, "{c:?}");
+        let c = core_of("let s = \"a\" + \"b\"; let mut n = 1 + 2; n += 3; n < 7");
+        let Core::LetRec { name, body, .. } = &c else { panic!("expected the join helper at the root, got {c:?}") };
+        assert_eq!(name, "$cat0");
+        assert_eq!(count(body, &|n| matches!(n, Core::Var(_, f) if f == "$cat0")), 1, "{c:?}");
+        assert_eq!(count(body, &|n| matches!(n, Core::BinOp(_, BinOp::Add, ..))), 2, "{c:?}");
+        assert_eq!(count(body, &|n| matches!(n, Core::BinOp(_, BinOp::Lt, ..))), 1, "{c:?}");
+    }
+
+    /// The helpers take list operations by their `$` names, so the program's own `cons` and `head` cannot
+    /// capture them.
+    #[test]
+    fn the_string_helpers_call_list_operations_by_their_aliases() {
+        let src = "fn cons(a, b) { b } fn head(x) { x } \"1\" + \"2\" < \"13\"";
+        let c = core_of(src);
+        let mut helpers = Vec::new();
+        let mut node = &c;
+        while let Core::LetRec { name, value, body, .. } = node {
+            if name.starts_with('$') {
+                helpers.push((name.as_str(), value.as_ref()));
+            }
+            node = body;
+        }
+        assert_eq!(helpers.iter().map(|(name, _)| *name).collect::<Vec<_>>(), ["$cmp0", "$cat0"], "{c:?}");
+        for (_, helper) in &helpers {
+            let bare =
+                count(helper, &|n| matches!(n, Core::Var(_, v) if crate::prelude::BUILTIN_NAMES.contains(&v.as_str())));
+            assert_eq!(bare, 0, "a helper names a builtin bare: {helper:?}");
+        }
+        let (_, join) = helpers[1];
+        assert!(count(join, &|n| matches!(n, Core::Var(_, v) if v == "$cons")) > 0, "{join:?}");
+        assert_eq!(crate::interp::eval(&c).unwrap(), crate::value::Value::Bool(true));
+    }
+
+    /// The root helper and every node in it take the span of the operator that first uses it, not the
+    /// program around it.
+    #[test]
+    fn a_string_helper_takes_the_span_of_its_first_operator() {
+        let src = "let a = 1; let b = \"x\" + \"y\"; let c = \"z\" + b; a";
+        let program = crate::parser::parse(src).0.unwrap();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let start = src.find("\"x\" + \"y\"").unwrap();
+        let site = Span::new(start, start + "\"x\" + \"y\"".len());
+        let Core::LetRec { id, name, value, .. } = &core else { panic!("expected a LetRec at the root, got {core:?}") };
+        assert_eq!(name, "$cat0");
+        assert_eq!(span_of[id], site);
+        let mut ids = Vec::new();
+        collect_ids(value, &mut ids);
+        for id in ids {
+            assert_eq!(span_of[&id], site, "node {id} of the helper");
+        }
+    }
+
+    /// A compound join lowers to an assignment of a call at the statement, for a variable and a field.
+    #[test]
+    fn a_compound_join_assigns_the_helpers_call() {
+        let c =
+            core_of("struct S { t: String } let mut s = S { t: \"a\" }; s.t += \"b\"; let mut u = s.t; u += \"c\"; u");
+        let calls =
+            count(&c, &|n| matches!(n, Core::Apply(_, f, _) if matches!(f.as_ref(), Core::Var(_, v) if v == "$cat0")));
+        assert_eq!(calls, 2, "{c:?}");
+        assert_eq!(crate::interp::eval(&c).unwrap(), crate::value::Value::list_of_nats(&[97, 98, 99]));
     }
 
     /// `n` top-level `let`s, each comparing two one-element lists, then `0`.

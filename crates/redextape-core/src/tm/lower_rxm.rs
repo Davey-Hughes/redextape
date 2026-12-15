@@ -327,6 +327,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
         "$box" | "$box_get" => 1,
         "$box_set" => 2,
         "chars" | "string" | "code" | "char" => 1,
+        "$chars" | "$string" | "$code" | "$char" => 1,
         _ => return Err(LowerError::Unsupported { node: id, what: format!("call of unknown function `{name}`") }),
     };
     if args.len() != expected_arity {
@@ -334,7 +335,7 @@ fn lower_builtin_apply(ctx: &mut Ctx, id: NodeId, name: &str, args: &[Core], dst
     }
     // The four conversions are the identity on a word: a `Char` is its code point and a `String` its
     // `List<Char>`. So the argument lowers straight into `dst`, with no instruction of its own.
-    if matches!(name, "chars" | "string" | "code" | "char") {
+    if matches!(name, "chars" | "string" | "code" | "char" | "$chars" | "$string" | "$code" | "$char") {
         return lower_into(ctx, &args[0], dst);
     }
     // Lower the argument expressions into fresh locals first.
@@ -1068,5 +1069,28 @@ mod tests {
         let dollar_is_empty = ap(&mut g, "$is_empty", vec![inner6]);
         let got = lower_and_run(&dollar_is_empty, &witness);
         assert_eq!(got, want, "`$is_empty(cons(7, nil))` must behave exactly as `is_empty(cons(7, nil))`");
+
+        // The four conversions, each on a value of its argument type: `chars(cons(55, nil))`,
+        // `string(cons(55, nil))`, `code(55)` and `char(55)` against their `$` twins.
+        for (bare, dollar, list) in
+            [("chars", "$chars", true), ("string", "$string", true), ("code", "$code", false), ("char", "$char", false)]
+        {
+            let arg = |g: &mut NodeGen| {
+                if list {
+                    let cell = vec![Core::Nat(g.fresh(), 55), Core::Var(g.fresh(), "nil".into())];
+                    ap(g, "cons", cell)
+                } else {
+                    Core::Nat(g.fresh(), 55)
+                }
+            };
+            let a = arg(&mut g);
+            let bare_call = ap(&mut g, bare, vec![a]);
+            let witness = crate::interp::eval(&bare_call).expect("reference eval failed");
+            let want = lower_and_run(&bare_call, &witness);
+            let a = arg(&mut g);
+            let dollar_call = ap(&mut g, dollar, vec![a]);
+            let got = lower_and_run(&dollar_call, &witness);
+            assert_eq!(got, want, "`{dollar}` must behave exactly as `{bare}`");
+        }
     }
 }

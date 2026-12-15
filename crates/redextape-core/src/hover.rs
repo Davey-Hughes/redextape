@@ -58,9 +58,10 @@ struct Walked {
     /// Every `enum`'s name and every variant's, each keyed by the span `NameIndex` stores for it, with
     /// the title and lines hover answers for it.
     sums: Vec<(Span, String, Vec<String>)>,
-    /// The span of every method call's NAME: a library method is reached only as one, so a name
-    /// spelled like one elsewhere is not one.
-    methods: Vec<Span>,
+    /// The span of every method call's NAME, beside the whole call's: a library method is reached only
+    /// as one, so a name spelled like one elsewhere is not one, and typeck records the receiver's type,
+    /// which picks among methods several types share (`len`), at the call's span.
+    methods: Vec<(Span, Span)>,
     /// Every `struct` declaration, by the span of its NAME as `fns` is keyed: its head as written
     /// (`struct P<T>`) and each field's line (`x: Nat`).
     records: Vec<(Span, String, Vec<String>)>,
@@ -196,8 +197,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     exprs.push(callee);
                     exprs.extend(args);
                 }
-                Expr::Method { recv, args, name_span, .. } => {
-                    out.methods.push(*name_span);
+                Expr::Method { recv, args, name_span, span, .. } => {
+                    out.methods.push((*name_span, *span));
                     exprs.push(recv);
                     exprs.extend(args);
                 }
@@ -326,6 +327,25 @@ fn builtin(language: Language, name: &str) -> Option<(String, &'static str)> {
     Some((signature, description))
 }
 
+/// The library methods a call of `name` at `call` may reach: the one so spelled, the one of the
+/// receiver type typeck recorded at `call` when several types share the name, or all of them when it
+/// recorded none (the receiver's type is not known there, or the program does not check).
+fn library_methods(
+    language: Language,
+    program: &crate::ast::Program,
+    name: &str,
+    call: Span,
+) -> Vec<&'static crate::library::Function> {
+    let all: Vec<_> = crate::library::of(language).methods(name).collect();
+    if all.len() < 2 {
+        return all;
+    }
+    let types = crate::typeck::node_types(program);
+    let Some(receiver) = types.get(&(call, crate::typeck::TypedSite::Receiver)) else { return all };
+    let picked: Vec<_> = all.iter().copied().filter(|f| f.receiver().is_some_and(|r| r.holds(receiver))).collect();
+    if picked.is_empty() { all } else { picked }
+}
+
 /// Hover for the `.rxt` source form.
 ///
 /// `nav` is the caller's already-built `NameIndex` for `src` — `binder::nav_rxt(src)`, or `None`
@@ -402,15 +422,29 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // A method call nothing in the document binds reaches the standard library, as `typeck` decides:
     // a user `fn map` in scope is a definition, so it answers `fn map` below instead.
     if nav.definition_of(i).is_none()
-        && walked.methods.contains(&span)
-        && let Some(method) = crate::library::of(language).method(&name)
-        && let crate::library::Kind::Methods(receiver) = method.kind
+        && let Some(&(_, call)) = walked.methods.iter().find(|(name_span, _)| *name_span == span)
     {
-        return Some(HoverAnswer {
-            title: format!("{}::{name} : {}", receiver.name(), language.type_text(&method.scheme.ty)),
-            lines: vec![method.doc.clone(), "standard library".to_string()],
-            span,
-        });
+        let methods = library_methods(language, &program, &name, call);
+        if let [method] = methods.as_slice()
+            && let Some(receiver) = method.receiver()
+        {
+            return Some(HoverAnswer {
+                title: format!("{}::{name} : {}", receiver.name(), language.type_text(&method.scheme.ty)),
+                lines: vec![method.doc.clone(), "standard library".to_string()],
+                span,
+            });
+        }
+        // A name several types share, on a receiver whose type is not known here: every row it may be.
+        if !methods.is_empty() {
+            let rows = || methods.iter().filter_map(|m| m.receiver().map(|r| (r, *m)));
+            let title = rows()
+                .map(|(r, m)| format!("{}::{name} : {}", r.name(), language.type_text(&m.scheme.ty)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut lines: Vec<String> = rows().map(|(r, m)| format!("{}::{name}: {}", r.name(), m.doc)).collect();
+            lines.push("standard library".to_string());
+            return Some(HoverAnswer { title, lines, span });
+        }
     }
 
     // **ARITY IS KEYED ON THE DEFINITION'S SPAN, NOT ON THE NAME.** `DefKind::Fn` is a bare

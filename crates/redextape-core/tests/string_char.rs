@@ -149,7 +149,8 @@ fn a_char_or_string_is_not_a_number_a_list_or_the_other() {
     for src in [
         "'a' + 1",
         "\"a\" == 'a'",
-        "\"a\" < \"a\"",
+        "\"a\" < 'a'",
+        "'a' + 'b'",
         "['a', \"b\"]",
         "['a', 1]",
         "head(\"ab\")",
