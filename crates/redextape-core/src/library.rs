@@ -468,7 +468,10 @@ impl<'a> Body<'a> {
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 work.extend(items.iter().map(|e| Work::E(e, scope)));
             }
-            Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push(Work::E(recv, scope)),
+            Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+                work.push(Work::E(recv, scope));
+            }
+            Expr::RecordLit { .. } => self.refuse("a struct literal"),
             Expr::Binary { op, lhs, rhs, .. } => {
                 if matches!(op, BinOp::Eq | BinOp::Ne) {
                     self.refuse("an `==` or `!=`");
@@ -592,6 +595,7 @@ fn check_body<'a>(
                         }
                         Stmt::Error { .. } => b.refuse("an unparsed statement"),
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
+                        Stmt::RecordType { .. } => b.refuse("a struct declaration"),
                     }
                     i += 1;
                 }

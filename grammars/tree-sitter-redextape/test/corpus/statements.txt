@@ -583,3 +583,101 @@ x
     (parenthesized_expression
       (string)))
   (identifier))
+
+================================================================================
+struct declarations, with type parameters and with no fields
+================================================================================
+
+struct Pair<A, B,> { a: A, b: List<B>, }
+struct U {}
+U {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (type_parameters
+      (type_identifier)
+      (type_identifier))
+    (field_declaration
+      (identifier)
+      (type_identifier))
+    (field_declaration
+      (identifier)
+      (generic_type
+        (type_identifier)
+        (type_identifier))))
+  (struct_declaration
+    (type_identifier))
+  (struct_expression
+    (type_identifier)))
+
+================================================================================
+a field path is assigned, plainly and compounded
+================================================================================
+
+let mut o = Out { i: In { v: 1 }, w: true };
+o.i.v = 7;
+o.w += 1;
+while o.i.v > 0 { o.i.v -= 1; }
+for x in xs { o.i.v = x; }
+o
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_statement
+    (identifier)
+    (struct_expression
+      (type_identifier)
+      (field_initializer
+        (identifier)
+        (struct_expression
+          (type_identifier)
+          (field_initializer
+            (identifier)
+            (number))))
+      (field_initializer
+        (identifier)
+        (boolean))))
+  (assignment
+    (field_expression
+      (field_expression
+        (identifier)
+        (identifier))
+      (identifier))
+    (number))
+  (assignment
+    (field_expression
+      (identifier)
+      (identifier))
+    (number))
+  (while_statement
+    (binary_expression
+      (field_expression
+        (field_expression
+          (identifier)
+          (identifier))
+        (identifier))
+      (number))
+    (block
+      (assignment
+        (field_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (identifier))
+        (number))))
+  (for_statement
+    (identifier)
+    (identifier)
+    (block
+      (assignment
+        (field_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (identifier))
+        (identifier))))
+  (identifier))

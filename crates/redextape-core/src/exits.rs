@@ -81,7 +81,7 @@ pub fn has_exit(b: &Block) -> bool {
                         blocks.push((body, true));
                     }
                     Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => work.push((e, looped)),
-                    Stmt::Fn { .. } | Stmt::Error { .. } | Stmt::SumType { .. } => {}
+                    Stmt::Fn { .. } | Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
                 }
             }
             work.extend(b.tail.as_deref().map(|t| (t, looped)));
@@ -103,7 +103,13 @@ pub fn has_exit(b: &Block) -> bool {
                 }
                 Expr::Block { block, .. } => blocks.push((block, looped)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| (i, looped))),
-                Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push((recv, looped)),
+                Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+                    work.push((recv, looped));
+                }
+                Expr::RecordLit { fields, base, .. } => {
+                    work.extend(fields.iter().map(|f| (&f.value, looped)));
+                    work.extend(base.as_deref().map(|b| (b, looped)));
+                }
                 Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
                     work.push((lhs, looped));
                     work.push((rhs, looped));
@@ -212,7 +218,7 @@ fn stmt<'a>(s: &'a Stmt, cx: Ctx, work: &mut Vec<Work<'a>>) {
         }
         Stmt::Expr(e) => work.push(Work::E(e, cx)),
         Stmt::Assert { cond, .. } => work.push(Work::E(cond, cx.value())),
-        Stmt::Error { .. } | Stmt::SumType { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
     }
 }
 
@@ -258,7 +264,13 @@ fn expr<'a>(e: &'a Expr, cx: Ctx, work: &mut Vec<Work<'a>>, out: &mut Vec<Diagno
         Expr::Block { block, .. } => work.push(Work::B(block, cx)),
         Expr::Lambda { body, .. } => work.push(Work::E(body, cx.body())),
         Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, v))),
-        Expr::Project { recv, .. } | Expr::Not { operand: recv, .. } => work.push(Work::E(recv, v)),
+        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+            work.push(Work::E(recv, v));
+        }
+        Expr::RecordLit { fields, base, .. } => {
+            work.extend(fields.iter().map(|f| Work::E(&f.value, v)));
+            work.extend(base.as_deref().map(|b| Work::E(b, v)));
+        }
         Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
             work.push(Work::E(lhs, v));
             work.push(Work::E(rhs, v));

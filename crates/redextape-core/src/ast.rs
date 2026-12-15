@@ -127,6 +127,8 @@ pub enum Stmt {
     },
     Assign {
         target: String,
+        /// The fields stored into, outermost first: empty for `x = e`, `[y]` for `x.y = e`.
+        path: Vec<Param>,
         value: Expr,
         /// `None` for `x = e`; `Some(op)` for the compound `x op= e`, which stores `x op e` with `e`
         /// evaluated first.
@@ -195,6 +197,26 @@ pub enum Stmt {
         variants: Vec<Variant>,
         span: Span,
     },
+    /// `struct P<T> { x: Nat, y: T }`: a record type, its fields in declaration order, each a `Param`
+    /// whose type is always written. Allowed only at the top level of a program.
+    RecordType {
+        name: String,
+        /// The span of the NAME, not of the statement. `span` above covers the whole statement.
+        name_span: Span,
+        type_params: Vec<TypeParam>,
+        fields: Vec<Param>,
+        span: Span,
+    },
+}
+
+/// One field of a record literal, `x: e`, or the shorthand `x`, which reads the variable `x`: `value`
+/// is then that `Expr::Var`, with the name's own span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldInit {
+    pub name: String,
+    pub name_span: Span,
+    pub value: Expr,
+    pub shorthand: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +353,22 @@ pub enum Expr {
         ty_span: Span,
         variant: String,
         variant_span: Span,
+        span: Span,
+    },
+    /// `P { x: 1, y }` or `P { x: 2, ..base }`: a value of the record type `name`, with its fields as
+    /// written, in source order, and the record the unwritten ones are taken from, if any.
+    RecordLit {
+        name: String,
+        name_span: Span,
+        fields: Vec<FieldInit>,
+        base: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// `recv.name`: a field of a record. `name_span` covers the name only.
+    Field {
+        recv: Box<Expr>,
+        name: String,
+        name_span: Span,
         span: Span,
     },
 }
@@ -505,8 +543,14 @@ fn take_expr_children(e: &mut Expr, work: &mut Vec<DropItem>) {
         Expr::List { items, .. } | Expr::Tuple { items, .. } => {
             work.extend(std::mem::take(items).into_iter().map(DropItem::E));
         }
-        Expr::Project { recv, .. } => {
+        Expr::Project { recv, .. } | Expr::Field { recv, .. } => {
             work.push(DropItem::E(*std::mem::replace(recv, Box::new(leaf_expr()))));
+        }
+        Expr::RecordLit { fields, base, .. } => {
+            work.extend(std::mem::take(fields).into_iter().map(|f| DropItem::E(f.value)));
+            if let Some(base) = base.take() {
+                work.push(DropItem::E(*base));
+            }
         }
         Expr::Binary { lhs, rhs, .. } => {
             work.push(DropItem::E(*std::mem::replace(lhs, Box::new(leaf_expr()))));
@@ -594,7 +638,7 @@ fn take_stmt_children(s: &mut Stmt, work: &mut Vec<DropItem>) {
         }
         // Childless: an error statement holds a span and nothing to unlink, and a declaration's fields are
         // types, which hold no expression.
-        Stmt::Error { .. } | Stmt::SumType { .. } => {}
+        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
         Stmt::For { start, end, body, .. } => {
             work.push(DropItem::E(*std::mem::replace(start, Box::new(leaf_expr()))));
             work.push(DropItem::E(*std::mem::replace(end, Box::new(leaf_expr()))));
@@ -655,7 +699,9 @@ impl Expr {
             | Expr::Match { span, .. }
             | Expr::Range { span, .. }
             | Expr::Fail { span, .. }
-            | Expr::Qualified { span, .. } => *span,
+            | Expr::Qualified { span, .. }
+            | Expr::RecordLit { span, .. }
+            | Expr::Field { span, .. } => *span,
         }
     }
 }
@@ -676,7 +722,8 @@ impl Stmt {
             | Stmt::For { span, .. }
             | Stmt::ForEach { span, .. }
             | Stmt::Assert { span, .. }
-            | Stmt::SumType { span, .. } => *span,
+            | Stmt::SumType { span, .. }
+            | Stmt::RecordType { span, .. } => *span,
             Stmt::Expr(e) => e.span(),
         }
     }

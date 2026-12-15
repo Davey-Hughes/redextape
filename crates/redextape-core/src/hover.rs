@@ -12,7 +12,7 @@
 //! **`None` IS THE ORDINARY ANSWER.** A cursor on whitespace, on a keyword, or in `.rxlambda` has
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
-use crate::ast::{Block, Expr, Pattern, PatternKind, Program, Stmt};
+use crate::ast::{Block, Expr, Param, Pattern, PatternKind, Program, Stmt, TypeParam};
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
@@ -61,6 +61,34 @@ struct Walked {
     /// The span of every method call's NAME: a library method is reached only as one, so a name
     /// spelled like one elsewhere is not one.
     methods: Vec<Span>,
+    /// Every `struct` declaration, by the span of its NAME as `fns` is keyed: its head as written
+    /// (`struct P<T>`) and each field's line (`x: Nat`).
+    records: Vec<(Span, String, Vec<String>)>,
+    /// Every declared field, by the span of its name, with its line as written.
+    fields: Vec<(Span, String)>,
+}
+
+/// Note a `struct` declaration's head and field lines as the formatter writes them, keyed by name spans.
+fn record_struct(out: &mut Walked, name: &str, name_span: Span, type_params: &[TypeParam], fields: &[Param]) {
+    let mut head = String::new();
+    crate::printer::struct_head(&mut head, name, type_params);
+    let mut lines = Vec::with_capacity(fields.len());
+    for field in fields {
+        let mut line = String::new();
+        crate::printer::field_line(&mut line, field);
+        out.fields.push((field.span, line.clone()));
+        lines.push(line);
+    }
+    out.records.push((name_span, head, lines));
+}
+
+fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypeParam], variants: &[crate::ast::Variant]) {
+    let (head, lines) = crate::printer::sum_head(name, params, variants);
+    out.sums.push((name_span, head, lines));
+    for v in variants {
+        let (sig, built) = crate::printer::variant_signature(name, params, v);
+        out.sums.push((v.span, sig, vec![format!("A variant of `{built}`.")]));
+    }
 }
 
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
@@ -112,6 +140,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // not the block's tail.
                 Stmt::Expr(e) => exprs.push(e),
                 Stmt::Error { .. } => {}
+                Stmt::RecordType { name, name_span, type_params, fields, .. } => {
+                    record_struct(&mut out, name, *name_span, type_params, fields);
+                }
                 // Both bounds and the body: a literal can sit in any of the three.
                 Stmt::For { start, end, body, .. } => {
                     exprs.push(start);
@@ -125,20 +156,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // The condition can hold a literal; the message is not an expression, and says nothing
                 // on hover that its text does not.
                 Stmt::Assert { cond, .. } => exprs.push(cond),
-                // No expression inside: what it gives hover is its own head and each constructor's.
                 Stmt::SumType { name, name_span, type_params, variants, .. } => {
-                    let (head, lines) = crate::printer::sum_head(name, type_params, variants);
-                    out.sums.push((*name_span, head, lines));
-                    for v in variants {
-                        let (sig, built) = crate::printer::variant_signature(name, type_params, v);
-                        out.sums.push((v.span, sig, vec![format!("A variant of `{built}`.")]));
-                    }
+                    record_enum(&mut out, name, *name_span, type_params, variants);
                 }
             }
         }
-        if let Some(tail) = block.tail.as_deref() {
-            exprs.push(tail);
-        }
+        exprs.extend(block.tail.as_deref());
 
         while let Some(expr) = exprs.pop() {
             match expr {
@@ -146,8 +169,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Expr::Bool { value, span } => record_literal(&mut out, offset, *span, Lit::Bool(*value)),
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => exprs.extend(items),
                 // The index is not a literal: `t.0` names a part, it does not hold the number 0.
-                Expr::Project { recv, .. } => exprs.push(recv),
-                Expr::Binary { lhs, rhs, .. } => {
+                Expr::Project { recv, .. } | Expr::Field { recv, .. } => exprs.push(recv),
+                Expr::RecordLit { fields, base, .. } => {
+                    exprs.extend(fields.iter().map(|f| &f.value));
+                    exprs.extend(base.as_deref());
+                }
+                Expr::Binary { lhs, rhs, .. } | Expr::Range { start: lhs, end: rhs, .. } => {
                     exprs.push(lhs);
                     exprs.push(rhs);
                 }
@@ -167,15 +194,14 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 }
                 Expr::Block { block, .. } => blocks.push(block),
                 Expr::Lambda { body, .. } => exprs.push(body),
-                Expr::Var { .. } | Expr::Qualified { .. } | Expr::Error { .. } | Expr::Fail { .. } => {}
+                Expr::Var { .. }
+                | Expr::Qualified { .. }
+                | Expr::Error { .. }
+                | Expr::Fail { .. }
+                | Expr::Break { .. }
+                | Expr::Continue { .. } => {}
                 Expr::Not { operand, .. } => exprs.push(operand),
-                Expr::Range { start, end, .. } => {
-                    exprs.push(start);
-                    exprs.push(end);
-                }
                 Expr::Return { value, .. } => exprs.extend(value.as_deref()),
-                #[allow(clippy::match_same_arms)]
-                Expr::Break { .. } | Expr::Continue { .. } => {}
                 Expr::Char { value, span } => record_literal(&mut out, offset, *span, Lit::Char(*value)),
                 Expr::Str { chars, span } => record_literal(&mut out, offset, *span, Lit::Str(chars.len())),
                 // A literal in a pattern hovers as one in an expression does.
@@ -349,6 +375,13 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // An `enum` or one of its variants, from the declaration or any path or type that names it.
     if let Some((_, title, lines)) = walked.sums.iter().find(|(s, _, _)| *s == definition.span) {
         return Some(HoverAnswer { title: title.clone(), lines: lines.clone(), span });
+    }
+    // A type shows its head and its fields, a field its own line, each found by its definition's span.
+    if let Some((_, head, lines)) = walked.records.iter().find(|(s, _, _)| *s == definition.span) {
+        return Some(HoverAnswer { title: head.clone(), lines: lines.clone(), span });
+    }
+    if let Some((_, line)) = walked.fields.iter().find(|(s, _)| *s == definition.span) {
+        return Some(HoverAnswer { title: line.clone(), lines: Vec::new(), span });
     }
     let (_, head, arity) = walked.fns.iter().find(|(s, _, _)| *s == definition.span)?;
     Some(HoverAnswer {

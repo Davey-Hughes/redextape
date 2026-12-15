@@ -2,7 +2,7 @@
 //! patterns, `&&`, `||` and `!` (each an `if`), `for` loops, early exits, `assert`, and the block/statement structure.
 //! Assumes the program has
 //! already parsed and typechecked, and reads the operand type of each `==` and `!=` from the
-//! typechecker (`typeck::eq_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
+//! typechecker (`typeck::node_types`) to lower a comparison of `Bool`s, strings, lists or tuples.
 //!
 //! A list, string or tuple literal is a cons list built from the `$`-prefixed aliases `$cons` and `$nil`, and a
 //! projection reads one with `$head` and `$tail`, rather than the bare builtin names: `$` is unforgeable in source, so
@@ -45,18 +45,27 @@
 //! that is not called is the value itself when its variant has no fields, and otherwise the function
 //! `|$f0, ...| $cons(tag, $cons($f0, ...))`. The declaration lowers to nothing. No new Core node is needed.
 //!
+//! # Records
+//!
+//! A record is the cons list of its fields in declaration order, so a literal builds one as a tuple is built
+//! and `p.x` reads one as `p.0` does, finding `x`'s place from the record type the checker recorded there
+//! (`TypedSite::Field`). A literal evaluates its written values in written order, then its base: when that is
+//! not declaration order, each value is first bound to `$field{n}` and the base to `$base{n}`. `p.x.y = e`
+//! binds `e` to `$rhs{n}`, then stores into `p` a rebuilt copy of it. The fields one record gives another
+//! are read along one chain of `$tail`s, a step two reads share bound to `$spine{n}`.
+//!
 //! # Standard library
 //!
 //! A method call no binding in scope answers, and a range, reach the standard library
 //! (`library.rs`): `include_library` binds the functions the program uses, and what they reach,
 //! around the whole program under their `$` names.
 
-use crate::ast::{self, Block, Expr, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
+use crate::ast::{self, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
 use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::library::{self, Library};
 use crate::span::Span;
 use crate::ty::Ty;
-use crate::typeck::{EqTypes, eq_types};
+use crate::typeck::{NodeTypes, TypedSite, node_types};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
@@ -87,16 +96,48 @@ pub const ASSERTION_FAILED: &str = "assertion failed";
 #[must_use]
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let _sums = SumsInScope::enter(sums_of(program));
-    let mut g = NodeGen::default();
+    let types = node_types(program);
+    let mut g = Lower::new(program, &types);
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
     let core = include_library(&mut g, core, &spans, library::of(program.language));
-    let eq = eq_types(program);
-    if eq.values().all(|ty| *ty == Ty::Nat) {
+    if types.iter().all(|((_, site), ty)| *site != TypedSite::Operands || *ty == Ty::Nat) {
         return (core, spans);
     }
-    let core = lower_typed_eq(&mut g, core, &eq, &mut spans);
+    let core = lower_typed_eq(&mut g, core, &mut spans);
     (core, spans)
+}
+
+/// What lowering carries down: the source of ids, the type the checker resolved at each typed site, and each
+/// declared record's field names in declaration order.
+struct Lower<'t> {
+    g: NodeGen,
+    types: &'t NodeTypes,
+    records: HashMap<String, Vec<String>>,
+}
+
+impl<'t> Lower<'t> {
+    /// Remember each record's field order for lowering to cons cells.
+    fn new(program: &Program, types: &'t NodeTypes) -> Self {
+        let mut records = HashMap::new();
+        for stmt in &program.block.stmts {
+            if let Stmt::RecordType { name, fields, .. } = stmt {
+                records.entry(name.clone()).or_insert_with(|| fields.iter().map(|f| f.name.clone()).collect());
+            }
+        }
+        Lower { g: NodeGen::default(), types, records }
+    }
+
+    fn fresh(&mut self) -> NodeId {
+        self.g.fresh()
+    }
+
+    /// The field names of the record type the checker recorded at `site`, and `name`'s place among them.
+    fn field_at(&self, site: Span, name: &str) -> Option<(usize, usize)> {
+        let Some(Ty::Named(record, _)) = self.types.get(&(site, TypedSite::Field)) else { return None };
+        let fields = self.records.get(record)?;
+        Some((fields.len(), fields.iter().position(|f| f == name)?))
+    }
 }
 
 #[must_use]
@@ -151,7 +192,7 @@ fn variant_of(ty: &str, variant: &str) -> Option<(u64, usize)> {
 
 /// `$cons(tag, fields)`: the tag and the outer cell at the path's span, the fields' list as a list
 /// literal's, at `at`.
-fn variant_at(g: &mut NodeGen, tag: u64, path: Span, fields: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn variant_at(g: &mut Lower<'_>, tag: u64, path: Span, fields: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let id = g.fresh();
     spans.push((id, path));
     let tag = Core::Nat(id, tag);
@@ -163,7 +204,7 @@ fn variant_at(g: &mut NodeGen, tag: u64, path: Span, fields: Core, spans: &mut V
 
 /// A path that is not called: the value of a variant with no fields, or the function that builds a
 /// variant from its fields. Every node takes the path's span.
-fn path_at(g: &mut NodeGen, tag: u64, fields: usize, path: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn path_at(g: &mut Lower<'_>, tag: u64, fields: usize, path: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     if fields == 0 {
         let nil = var_at(g, "$nil", path, spans);
         return variant_at(g, tag, path, nil, spans);
@@ -185,7 +226,7 @@ fn path_at(g: &mut NodeGen, tag: u64, fields: usize, path: Span, spans: &mut Vec
 
 /// `callee(args)` at `span`. A variant called with its fields builds its value in place: no function is made only to
 /// be applied. The fields' cells take their own spans and `$nil` the call's, as a list literal's do.
-fn call_at(g: &mut NodeGen, callee: &Expr, args: &[Expr], span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn call_at(g: &mut Lower<'_>, callee: &Expr, args: &[Expr], span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     if let Expr::Qualified { ty, variant, span: path, .. } = callee
         && let Some((tag, fields)) = variant_of(ty, variant)
         && fields == args.len()
@@ -221,7 +262,7 @@ fn map_op(op: ast::BinOp) -> Option<BinOp> {
 }
 
 /// A `Core::Bool` the desugar made up, answering for the operator expression at `at`.
-fn bool_at(g: &mut NodeGen, value: bool, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn bool_at(g: &mut Lower<'_>, value: bool, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let id = g.fresh();
     spans.push((id, at));
     Core::Bool(id, value)
@@ -229,7 +270,7 @@ fn bool_at(g: &mut NodeGen, value: bool, at: Span, spans: &mut Vec<(NodeId, Span
 
 /// A `Var` with no source text of its own — `$nil`/`$cons` synthesized for a literal, or a method
 /// call's UFCS callee — so the caller passes the span of the construct that caused it (`at`).
-fn var_at(g: &mut NodeGen, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn var_at(g: &mut Lower<'_>, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let id = g.fresh();
     spans.push((id, at));
     Core::Var(id, name.to_string())
@@ -237,7 +278,7 @@ fn var_at(g: &mut NodeGen, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>
 
 /// A string literal: the cons chain a list literal of its characters builds, each character a node of
 /// its own at the span that spells it, as a list's elements are. `$nil` takes the whole literal's `at`.
-fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn str_at(g: &mut Lower<'_>, chars: &[(char, Span)], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut acc = var_at(g, "$nil", at, spans);
     for (c, char_span) in chars.iter().rev() {
         let id = g.fresh();
@@ -253,7 +294,7 @@ fn str_at(g: &mut NodeGen, chars: &[(char, Span)], at: Span, spans: &mut Vec<(No
 
 /// A list or tuple literal: each `$cons` and its call exist for one element, so both take its span.
 /// The terminating `$nil` takes the whole literal's span.
-fn sequence_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn sequence_at(g: &mut Lower<'_>, items: &[Expr], at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut acc = var_at(g, "$nil", at, spans);
     for item in items.iter().rev() {
         let elem_span = item.span();
@@ -270,7 +311,7 @@ fn sequence_at(g: &mut NodeGen, items: &[Expr], at: Span, spans: &mut Vec<(NodeI
 /// in the tail expression (or the unit value for a tail-less block). A `Block` always carries its own
 /// span, so it is read straight off `block` rather than taken as a parameter; it is what the tail-less
 /// unit value inherits, having no source text of its own.
-fn lower_block_at(g: &mut NodeGen, block: &Block, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_block_at(g: &mut Lower<'_>, block: &Block, spans: &mut Vec<(NodeId, Span)>) -> Core {
     lower_stmts_at(g, &block.stmts, block.tail.as_deref(), block.span, spans)
 }
 
@@ -289,7 +330,7 @@ fn lower_block_at(g: &mut NodeGen, block: &Block, spans: &mut Vec<(NodeId, Span)
 /// `e.span()` instead, which ends AT the expression and so EXCLUDES a trailing `;` that the `Assign`
 /// and `While` arms' statement spans DO include.
 fn lower_stmts_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     stmts: &[Stmt],
     tail: Option<&Expr>,
     at: Span,
@@ -302,7 +343,7 @@ fn lower_stmts_at(
 /// it record the flags they set in `log`; see "Early exits" below for the rules.
 #[allow(clippy::too_many_lines)]
 fn lower_items_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     stmts: &[Stmt],
     tail: Option<&Expr>,
     at: Span,
@@ -391,10 +432,13 @@ fn lower_items_at(
             // lone one through the same helper (a run of one) keeps this arm correct rather than a
             // second, driftable copy of the lowering.
             Stmt::Fn { .. } => lower_fn_run_at(g, std::slice::from_ref(stmt), acc, spans),
-            Stmt::Assign { target, value, op: Some(op), target_span: _, span } => {
+            Stmt::Assign { target, path, value, op, target_span: _, span } if !path.is_empty() => {
+                lower_path_assign_at(g, target, path, *op, value, *span, acc, spans)
+            }
+            Stmt::Assign { target, value, op: Some(op), target_span: _, span, .. } => {
                 lower_compound_at(g, target, *op, value, *span, acc, spans)
             }
-            Stmt::Assign { target, value, op: None, target_span: _, span } => {
+            Stmt::Assign { target, value, op: None, target_span: _, span, .. } => {
                 // `g.fresh()` for the `Assign` id is read BEFORE `value` is lowered, so the `Assign` id
                 // precedes every id minted inside `value`.
                 let assign_id = g.fresh();
@@ -427,7 +471,7 @@ fn lower_items_at(
             // An error statement contributes no link to the chain: it bound nothing and computed
             // nothing, so the accumulator passes through unchanged. A declaration is a type's, and
             // computes nothing either; its constructors are built where a path names them.
-            Stmt::Error { .. } | Stmt::SumType { .. } => acc,
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => acc,
             Stmt::For { var, start, end, inclusive: false, body, span } => {
                 lower_for_at(g, ForParts { var, start, end, body, span: *span }, item_cx, acc, &mut flags, spans)
             }
@@ -525,20 +569,20 @@ impl Flag {
 /// The flags the exits lowered so far set, and that are still to be tested.
 type Flags = BTreeSet<Flag>;
 
-fn mint(g: &mut NodeGen, at: Span, spans: &mut Vec<(NodeId, Span)>) -> NodeId {
+fn mint(g: &mut Lower<'_>, at: Span, spans: &mut Vec<(NodeId, Span)>) -> NodeId {
     let id = g.fresh();
     spans.push((id, at));
     id
 }
 
 /// `flag = value`, the flag assignment an exit lowers to, at the exit's span.
-fn set_flag_at(g: &mut NodeGen, flag: Flag, value: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn set_flag_at(g: &mut Lower<'_>, flag: Flag, value: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     Core::Assign(mint(g, at, spans), flag.name(), Box::new(value))
 }
 
 /// `let mut flag = value; body`, at the loop's or fn's span.
 fn flag_let_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     flag: Flag,
     value: Core,
     body: Core,
@@ -549,7 +593,7 @@ fn flag_let_at(
 }
 
 /// `$name(flag)`, a call of a list builtin on `$return{f}`.
-fn call_on_flag_at(g: &mut NodeGen, name: &str, flag: Flag, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn call_on_flag_at(g: &mut Lower<'_>, name: &str, flag: Flag, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let callee = var_at(g, name, at, spans);
     let arg = var_at(g, &flag.name(), at, spans);
     Core::Apply(mint(g, at, spans), Box::new(callee), vec![arg])
@@ -557,7 +601,7 @@ fn call_on_flag_at(g: &mut NodeGen, name: &str, flag: Flag, at: Span, spans: &mu
 
 /// An exit lowered in a control position `cx`, or any other expression there. Blocks, `if` branches,
 /// and `match` arm bodies inherit `cx`.
-fn lower_ctl_expr_at(g: &mut NodeGen, expr: &Expr, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Break { span } => match cx.loop_id {
             Some(n) => {
@@ -609,14 +653,14 @@ fn lower_ctl_expr_at(g: &mut NodeGen, expr: &Expr, cx: Cx, log: &mut Flags, span
     }
 }
 
-fn lower_ctl_block_at(g: &mut NodeGen, b: &Block, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_ctl_block_at(g: &mut Lower<'_>, b: &Block, cx: Cx, log: &mut Flags, spans: &mut Vec<(NodeId, Span)>) -> Core {
     lower_items_at(g, &b.stmts, b.tail.as_deref(), b.span, cx, log, spans)
 }
 
 /// The body of the fn or closure whose `Lambda` is `id`, written at `at`, opened by
 /// `let mut $return{id} = $nil` when a `return` in it sets that flag.
 fn with_return_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     id: NodeId,
     body: Core,
     log: &Flags,
@@ -632,7 +676,7 @@ fn with_return_at(
 }
 
 /// A fn's body block, lowered as `with_return_at` says.
-fn lower_fn_body_at(g: &mut NodeGen, id: NodeId, body: &Block, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_fn_body_at(g: &mut Lower<'_>, id: NodeId, body: &Block, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut log = Flags::new();
     let core = lower_ctl_block_at(g, body, Cx::body(id), &mut log, spans);
     with_return_at(g, id, core, &log, at, spans)
@@ -642,7 +686,7 @@ fn lower_fn_body_at(g: &mut NodeGen, id: NodeId, body: &Block, at: Span, spans: 
 /// (perhaps missing) has no exit, or the other way round, is `if c { A' } else { F'; rest }`. `F'`
 /// is lowered on its own, so its `let`s do not reach `rest`. `Err` hands `acc` back otherwise.
 fn guard_clause_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     expr: &Expr,
     cx: Cx,
     acc: Core,
@@ -661,12 +705,12 @@ fn guard_clause_at(
     }
     let test = Box::new(lower_expr_at(g, cond, spans));
     // The branch that falls through to `rest` stands before it, as any other item does.
-    let mut branch = |g: &mut NodeGen, b: &Block, leaves: bool, spans: &mut Vec<(NodeId, Span)>| {
+    let mut branch = |g: &mut Lower<'_>, b: &Block, leaves: bool, spans: &mut Vec<(NodeId, Span)>| {
         lower_ctl_block_at(g, b, if leaves { cx } else { cx.inner() }, log, spans)
     };
     let then_c = branch(g, then_blk, then_leaves, spans);
     let else_c = else_blk.as_ref().map(|b| branch(g, b, else_leaves, spans));
-    let rest = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, first: Option<Core>| match first {
+    let rest = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, first: Option<Core>| match first {
         Some(first) => Core::Seq(mint(g, *span, spans), Box::new(first), Box::new(acc)),
         None => acc,
     };
@@ -680,7 +724,7 @@ fn guard_clause_at(
 
 /// Rule 4 on `item`, an item lowered as `Seq(id, S', rest)`: `rest` runs only while none of
 /// `flags` is set. Every node takes the item's span `at`.
-fn guard_at(g: &mut NodeGen, item: Core, flags: &Flags, cx: Cx, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn guard_at(g: &mut Lower<'_>, item: Core, flags: &Flags, cx: Cx, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut item = item;
     let Core::Seq(_, _, slot) = &mut item else { return item };
     // A placeholder, not a minted node: it is replaced below before anything can see it.
@@ -736,9 +780,9 @@ struct ForEachParts<'a> {
 /// Rules 6 to 8: the `While` for `parts`, its body's flags `inner` tested in its test and declared
 /// around it. `each` wraps one turn of the body (and step); a `return` flag goes on to `log`.
 fn loop_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     parts: LoopParts,
-    each: impl FnOnce(&mut NodeGen, &mut Vec<(NodeId, Span)>, Core) -> Core,
+    each: impl FnOnce(&mut Lower<'_>, &mut Vec<(NodeId, Span)>, Core) -> Core,
     mut inner: Flags,
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
@@ -787,14 +831,14 @@ fn loop_at(
 /// the outer `Seq` and the `While` take the statement's; the test, the step and the `Seq` placing it
 /// take the range's; `let var` and its `Var` take the variable's.
 fn lower_for_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     f: ForParts<'_>,
     cx: Cx,
     acc: Core,
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+    fn at(g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
         let id = g.fresh();
         spans.push((id, s));
         id
@@ -823,7 +867,7 @@ fn lower_for_at(
     let step = Core::Assign(at(g, spans, range), counter.clone(), Box::new(next));
     // The step runs after the body, so a `continue` still steps the counter.
     let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
-    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
+    let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
         mutable: false,
@@ -849,14 +893,14 @@ fn lower_for_at(
 /// numeric ceiling even when the last item fits. Names and spans as `lower_for_at`'s, `$more{n}`'s `let`
 /// taking the statement's span and its two comparisons the range's.
 fn lower_inclusive_for_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     f: ForParts<'_>,
     cx: Cx,
     acc: Core,
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+    fn at(g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
         let id = g.fresh();
         spans.push((id, s));
         id
@@ -869,7 +913,7 @@ fn lower_inclusive_for_at(
     let range = start.span().merge(end.span());
     let start = lower_expr_at(g, start, spans);
     let end = lower_expr_at(g, end, spans);
-    let mut compare = |g: &mut NodeGen, op: BinOp| {
+    let mut compare = |g: &mut Lower<'_>, op: BinOp| {
         Core::BinOp(
             at(g, spans, range),
             op,
@@ -898,7 +942,7 @@ fn lower_inclusive_for_at(
     );
     let step = Core::Seq(at(g, spans, range), Box::new(recheck), Box::new(advance));
     let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
-    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
+    let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
         mutable: false,
@@ -931,19 +975,19 @@ fn lower_inclusive_for_at(
 /// variable `list` named neither lengthens nor shortens the loop. Names and spans as `lower_for_at`'s,
 /// the list standing for the range.
 fn lower_for_each_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     f: ForEachParts<'_>,
     cx: Cx,
     acc: Core,
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    fn at(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
+    fn at(g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, s: Span) -> NodeId {
         let id = g.fresh();
         spans.push((id, s));
         id
     }
-    fn call(g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, f: &str, rest: &str, s: Span) -> Core {
+    fn call(g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, f: &str, rest: &str, s: Span) -> Core {
         let callee = var_at(g, f, s, spans);
         let arg = var_at(g, rest, s, spans);
         Core::Apply(at(g, spans, s), Box::new(callee), vec![arg])
@@ -965,7 +1009,7 @@ fn lower_for_each_at(
     let next = call(g, spans, "$tail", &rest_name, range);
     let step = Core::Assign(at(g, spans, range), rest_name.clone(), Box::new(next));
     let parts = LoopParts { id: while_id, span, test, body, step: Some((step, range)) };
-    let each = |g: &mut NodeGen, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
+    let each = |g: &mut Lower<'_>, spans: &mut Vec<(NodeId, Span)>, iter: Core| Core::Let {
         id: at(g, spans, var.span),
         name: var.name.clone(),
         mutable: false,
@@ -987,7 +1031,7 @@ fn lower_for_each_at(
 /// before `target` is read, as Rust orders a compound assignment. `n` is the `Assign`'s id, minted first;
 /// every node minted here takes the statement's span.
 fn lower_compound_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     target: &str,
     op: ast::BinOp,
     value: &Expr,
@@ -1042,7 +1086,7 @@ fn lower_compound_at(
 ///    program is rejected — `typeck::infer_fn_run` reports it. Last-wins wants the second definition
 ///    INNERMOST while a sibling that calls the name wants it OUTERMOST, and no nesting satisfies
 ///    both. See `infer_fn_run`'s doc comment for the unsound shape it closes.
-fn lower_fn_run_at(g: &mut NodeGen, run: &[Stmt], acc: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_fn_run_at(g: &mut Lower<'_>, run: &[Stmt], acc: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let groups = strongly_connected(&fn_run_dependencies(run));
     let mut acc = acc;
     for group in groups.iter().rev() {
@@ -1253,7 +1297,11 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                 Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                     work.extend(items.iter().map(|e| Work::E(e, scope)));
                 }
-                Expr::Project { recv, .. } => work.push(Work::E(recv, scope)),
+                Expr::Project { recv, .. } | Expr::Field { recv, .. } => work.push(Work::E(recv, scope)),
+                Expr::RecordLit { fields, base, .. } => {
+                    work.extend(fields.iter().map(|f| Work::E(&f.value, scope)));
+                    work.extend(base.as_deref().map(|b| Work::E(b, scope)));
+                }
                 Expr::Binary { lhs, rhs, .. } => {
                     work.push(Work::E(lhs, scope));
                     work.push(Work::E(rhs, scope));
@@ -1389,7 +1437,7 @@ fn free_member_refs<'a>(members: Option<&BTreeSet<&str>>, params: &'a [Param], r
                         // An error statement references nothing and binds nothing, so it neither
                         // contributes a dependency nor shadows a member name. Nor does a declaration:
                         // its variants are reached by path, never by a value name.
-                        Stmt::Error { .. } | Stmt::SumType { .. } => {
+                        Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {
                             i += 1;
                         }
                         // The bounds sit in the statement's own scope; the variable shadows a member
@@ -1549,7 +1597,7 @@ pub(crate) fn strongly_connected(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 /// Part `index` of the tuple `base`: `$head` after `index` `$tail`s, every node minted here at `at`.
-fn project_at(g: &mut NodeGen, base: Core, index: u64, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn project_at(g: &mut Lower<'_>, base: Core, index: u64, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let mut acc = base;
     for _ in 0..index {
         let tail = var_at(g, "$tail", at, spans);
@@ -1563,9 +1611,220 @@ fn project_at(g: &mut NodeGen, base: Core, index: u64, at: Span, spans: &mut Vec
     Core::Apply(id, Box::new(head), vec![acc])
 }
 
+/// `f(arg)` for a `$` function `f`, both nodes at `at`.
+fn apply_at(g: &mut Lower<'_>, f: &str, arg: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let f = var_at(g, f, at, spans);
+    let id = mint(g, at, spans);
+    Core::Apply(id, Box::new(f), vec![arg])
+}
+
+/// `$cons(cell, $cons(…, $nil))` of `cells`, each with its span, `$nil` at `at`.
+fn cells_at(g: &mut Lower<'_>, cells: Vec<(Core, Span)>, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let mut acc = var_at(g, "$nil", at, spans);
+    for (cell, cell_span) in cells.into_iter().rev() {
+        let cons = var_at(g, "$cons", cell_span, spans);
+        let id = mint(g, cell_span, spans);
+        acc = Core::Apply(id, Box::new(cons), vec![cell, acc]);
+    }
+    acc
+}
+
+/// `body` inside `let`s of `lets`, the first outermost: each was minted with its own span.
+fn wrap_lets(lets: Vec<(NodeId, String, Core)>, body: Core) -> Core {
+    lets.into_iter().rev().fold(body, |body, (id, name, value)| Core::Let {
+        id,
+        name,
+        mutable: false,
+        value: Box::new(value),
+        body: Box::new(body),
+    })
+}
+
+/// `$head` of the cell at each place in `places`, ascending, of the record `src`, an expression used at most
+/// once. The reads walk one chain of `$tail`s: a step that both a read and the next step use is bound in
+/// `lets` to `$spine{n}` (or read twice where it is already a name), so reading the fields after place `k`
+/// costs `k` `$tail`s in all, not one chain each. Every node minted here takes `at`.
+fn field_reads_at(
+    g: &mut Lower<'_>,
+    src: Core,
+    places: &[usize],
+    at: Span,
+    lets: &mut Vec<(NodeId, String, Core)>,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Vec<Core> {
+    let Some(&last) = places.last() else { return Vec::new() };
+    let mut out = Vec::with_capacity(places.len());
+    let mut step = src;
+    for k in 0..=last {
+        if k == last {
+            out.push(apply_at(g, "$head", step, at, spans));
+            break;
+        }
+        if places.binary_search(&k).is_ok() {
+            let name = if let Core::Var(_, name) = &step {
+                name.clone()
+            } else {
+                let id = mint(g, at, spans);
+                let name = format!("$spine{id}");
+                lets.push((id, name.clone(), step));
+                name
+            };
+            let read = var_at(g, &name, at, spans);
+            out.push(apply_at(g, "$head", read, at, spans));
+            step = var_at(g, &name, at, spans);
+        }
+        step = apply_at(g, "$tail", step, at, spans);
+    }
+    out
+}
+
+/// `recv.name`: the part at the field's place among the record's cells, read as `.k` reads a tuple's. Only an
+/// ill-typed read has no place, and is `$error`.
+fn field_read_at(g: &mut Lower<'_>, recv: &Expr, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let base = lower_expr_at(g, recv, spans);
+    match g.field_at(at, name).and_then(|(_, place)| u64::try_from(place).ok()) {
+        Some(place) => project_at(g, base, place, at, spans),
+        None => var_at(g, "$error", at, spans),
+    }
+}
+
+/// A record literal, `name { fields, ..base }`: written in declaration order with no base, each value is
+/// lowered into its cell; otherwise each written value is bound to `$field{n}` in written order, then the
+/// base to `$base{n}`, and the cells read those. A cell's `$cons` and call take the span of the field that
+/// gives its value, or the base's span for one the base gives, as do the base's reads; `$nil` takes the
+/// literal's. Only an ill-typed literal names no declared record or leaves a field out, and such a cell is
+/// `$error`.
+fn record_lit_at(
+    g: &mut Lower<'_>,
+    name: &str,
+    fields: &[FieldInit],
+    base: Option<&Expr>,
+    at: Span,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let field_span = |f: &FieldInit| f.name_span.merge(f.value.span());
+    let declared = g.records.get(name).cloned().unwrap_or_else(|| fields.iter().map(|f| f.name.clone()).collect());
+    if base.is_none() && fields.iter().map(|f| &f.name).eq(declared.iter()) {
+        let cells = fields.iter().map(|f| (lower_expr_at(g, &f.value, spans), field_span(f))).collect();
+        return cells_at(g, cells, at, spans);
+    }
+    let mut lets = Vec::new();
+    let mut written: Vec<(&str, String, Span)> = Vec::with_capacity(fields.len());
+    for f in fields {
+        let span = field_span(f);
+        let id = mint(g, span, spans);
+        let bound = format!("$field{id}");
+        let value = lower_expr_at(g, &f.value, spans);
+        lets.push((id, bound.clone(), value));
+        written.push((&f.name, bound, span));
+    }
+    let from_base: Vec<usize> =
+        (0..declared.len()).filter(|&k| !written.iter().any(|(n, _, _)| *n == declared[k])).collect();
+    let mut reads = match base {
+        Some(base) => {
+            let span = base.span();
+            let id = mint(g, span, spans);
+            let bound = format!("$base{id}");
+            let value = lower_expr_at(g, base, spans);
+            lets.push((id, bound.clone(), value));
+            let src = var_at(g, &bound, span, spans);
+            field_reads_at(g, src, &from_base, span, &mut lets, spans)
+                .into_iter()
+                .zip(std::iter::repeat(span))
+                .collect()
+        }
+        None => Vec::new(),
+    }
+    .into_iter();
+    let mut cells = Vec::with_capacity(declared.len());
+    for field in &declared {
+        let cell = match written.iter().find(|(n, _, _)| *n == field.as_str()) {
+            Some((_, bound, span)) => (var_at(g, bound, *span, spans), *span),
+            None => match reads.next() {
+                Some(read) => read,
+                None => (var_at(g, "$error", at, spans), at),
+            },
+        };
+        cells.push(cell);
+    }
+    let built = cells_at(g, cells, at, spans);
+    wrap_lets(lets, built)
+}
+
+/// `target.path = value`, or `op=`, onto `acc`: `let $rhs{n} = value; target = rebuilt`, where `rebuilt` is
+/// `target` with the field `path` names replaced by `$rhs{n}`, or by the old field `op` `$rhs{n}`. `value`
+/// runs before `target` is read, as `lower_compound_at` orders it. `n` is the `Assign`'s id, minted first.
+/// The assignment, binding, cells and `$nil`s take the statement's span; each record's reads take the span of
+/// the path segment that names its field.
+#[allow(clippy::too_many_arguments)]
+fn lower_path_assign_at(
+    g: &mut Lower<'_>,
+    target: &str,
+    path: &[Param],
+    op: Option<ast::BinOp>,
+    value: &Expr,
+    span: Span,
+    acc: Core,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let assign_id = g.fresh();
+    spans.push((assign_id, span));
+    let rhs = format!("$rhs{assign_id}");
+    let value = lower_expr_at(g, value, spans);
+    let root = var_at(g, target, span, spans);
+    let mut lets = Vec::new();
+    let rebuilt = rebuild_at(g, root, path, op, &rhs, span, &mut lets, spans);
+    let store = Core::Assign(assign_id, target.to_string(), Box::new(wrap_lets(lets, rebuilt)));
+    let id = mint(g, span, spans);
+    let with_rhs = Core::Let { id, name: rhs, mutable: false, value: Box::new(value), body: Box::new(store) };
+    let seq_id = mint(g, span, spans);
+    Core::Seq(seq_id, Box::new(with_rhs), Box::new(acc))
+}
+
+/// The record `src` with the field `path` names replaced, for `lower_path_assign_at`: every other cell is
+/// read from `src`, and the field's own only when `op` combines it with `$rhs{n}`, so a plain store reads
+/// nothing it overwrites. A longer path rebuilds the record in that field the same way.
+#[allow(clippy::too_many_arguments)]
+fn rebuild_at(
+    g: &mut Lower<'_>,
+    src: Core,
+    path: &[Param],
+    op: Option<ast::BinOp>,
+    rhs: &str,
+    span: Span,
+    lets: &mut Vec<(NodeId, String, Core)>,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Core {
+    let Some((seg, rest)) = path.split_first() else { return src };
+    let Some((count, place)) = g.field_at(seg.span, &seg.name) else { return var_at(g, "$error", span, spans) };
+    let leaf = rest.is_empty();
+    let places: Vec<usize> = (0..count).filter(|&k| k != place || !leaf || op.is_some()).collect();
+    let mut reads = field_reads_at(g, src, &places, seg.span, lets, spans).into_iter();
+    let mut cells = Vec::with_capacity(count);
+    for k in 0..count {
+        let cell = if k == place && leaf {
+            let stored = var_at(g, rhs, span, spans);
+            match op.map(map_op) {
+                None => stored,
+                Some(Some(op)) => {
+                    let old = reads.next().unwrap_or_else(|| var_at(g, "$error", span, spans));
+                    Core::BinOp(mint(g, span, spans), op, Box::new(old), Box::new(stored))
+                }
+                // As in `lower_compound_at`, the parser builds a compound only from an operator `map_op` maps.
+                Some(None) => var_at(g, "$error", span, spans),
+            }
+        } else {
+            let read = reads.next().unwrap_or_else(|| var_at(g, "$error", span, spans));
+            if k == place { rebuild_at(g, read, rest, op, rhs, span, lets, spans) } else { read }
+        };
+        cells.push((cell, span));
+    }
+    cells_at(g, cells, span, spans)
+}
+
 /// Lowers an `if`'s `else` block. A missing `else` does nothing: the unit value, at the `if`'s
 /// span `if_span`.
-fn lower_else_at(g: &mut NodeGen, else_blk: Option<&Block>, if_span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_else_at(g: &mut Lower<'_>, else_blk: Option<&Block>, if_span: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     if let Some(else_blk) = else_blk {
         lower_block_at(g, else_blk, spans)
     } else {
@@ -1577,7 +1836,7 @@ fn lower_else_at(g: &mut NodeGen, else_blk: Option<&Block>, if_span: Span, spans
 
 /// A range, `$range(start, end)` or `$range_inclusive(start, end)`, every node at the range's span.
 fn range_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     start: &Expr,
     end: &Expr,
     inclusive: bool,
@@ -1592,7 +1851,8 @@ fn range_at(
     Core::Apply(id, callee, args)
 }
 
-fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
+#[allow(clippy::too_many_lines, reason = "one arm per expression form, each lowered in place or by its own helper")]
+fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) -> Core {
     match expr {
         Expr::Nat { value, span } => {
             let id = g.fresh();
@@ -1620,6 +1880,10 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
         Expr::Project { recv, index, span, .. } => {
             let base = lower_expr_at(g, recv, spans);
             project_at(g, base, *index, *span, spans)
+        }
+        Expr::Field { recv, name, span, .. } => field_read_at(g, recv, name, *span, spans),
+        Expr::RecordLit { name, fields, base, span, .. } => {
+            record_lit_at(g, name, fields, base.as_deref(), *span, spans)
         }
         Expr::Binary { op, lhs, rhs, span } => {
             let l = Box::new(lower_expr_at(g, lhs, spans));
@@ -1715,7 +1979,7 @@ fn lower_expr_at(g: &mut NodeGen, expr: &Expr, spans: &mut Vec<(NodeId, Span)>) 
 /// spans are thrown away, as a library node has no source text. Inside it every library function and
 /// aliased builtin is renamed to its `$` name, binders included: `Library::build` refuses a local
 /// spelled like one. `lower_typed_eq`'s helpers wrap the result, so they stay outermost.
-fn include_library(g: &mut NodeGen, mut core: Core, spans: &[(NodeId, Span)], library: &Library) -> Core {
+fn include_library(g: &mut Lower<'_>, mut core: Core, spans: &[(NodeId, Span)], library: &Library) -> Core {
     if library.functions().is_empty() {
         return core;
     }
@@ -1886,16 +2150,17 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], library: &Libra
 /// `fn head` would win over the builtin. `$` is unforgeable in source, so no user name collides.
 ///
 /// ITERATIVE: an explicit worklist, as `Core::for_each_child` requires.
-fn lower_typed_eq(g: &mut NodeGen, mut core: Core, eq: &EqTypes, spans: &mut Vec<(NodeId, Span)>) -> Core {
+fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
-    let mut eqs = EqLowering { g, spans, span: Span::new(0, 0), helpers: Vec::new(), by_key: HashMap::new() };
+    let types = g.types;
+    let mut eqs = EqLowering { g: &mut g.g, spans, span: Span::new(0, 0), helpers: Vec::new(), by_key: HashMap::new() };
     {
         let mut work: Vec<&mut Core> = vec![&mut core];
         while let Some(node) = work.pop() {
             let site = match node {
                 Core::BinOp(id, op @ (BinOp::Eq | BinOp::Ne), l, r) => span_of
                     .get(id)
-                    .and_then(|span| eq.get(span).map(|ty| (*span, ty)))
+                    .and_then(|span| types.get(&(*span, TypedSite::Operands)).map(|ty| (*span, ty)))
                     .map(|(span, ty)| (*id, *op, span, ty, take_core(l), take_core(r))),
                 _ => None,
             };
@@ -2244,9 +2509,9 @@ impl EqLowering<'_> {
 /// the bare builtins; a guard comes last, inside the arm's bindings. Unreachable arms are not lowered,
 /// an exhaustive match's last arm is tested by nothing, and a match the checker could not pass ends in
 /// `$error`. Spans: a test takes its sub-pattern's, a binding's `let` its name's, arm i's `If` the
-/// arm's, `let $match{n}` the match's; a minted `==` takes a literal's, which keys no `eq_types` entry.
+/// arm's, `let $match{n}` the match's; a minted `==` takes a literal's, which keys no `node_types` entry.
 fn lower_match_at(
-    g: &mut NodeGen,
+    g: &mut Lower<'_>,
     scrutinee: &Expr,
     arms: &[MatchArm],
     span: Span,
@@ -2598,16 +2863,16 @@ enum Step {
 
 /// Core for a `Plan`'s reads, binding a read used twice to `$part{n}` the first time it is needed.
 /// The binding is local to the chain it is made in, so an alternative's test starts from a copy.
-struct Emit<'g, 'p> {
-    g: &'g mut NodeGen,
+struct Emit<'g, 'p, 't> {
+    g: &'g mut Lower<'t>,
     spans: &'g mut Vec<(NodeId, Span)>,
     plan: &'p Plan<'p>,
     root: &'p str,
     bound: HashMap<usize, String>,
 }
 
-impl<'g, 'p> Emit<'g, 'p> {
-    fn new(g: &'g mut NodeGen, spans: &'g mut Vec<(NodeId, Span)>, plan: &'p Plan<'p>, root: &'p str) -> Self {
+impl<'g, 'p, 't> Emit<'g, 'p, 't> {
+    fn new(g: &'g mut Lower<'t>, spans: &'g mut Vec<(NodeId, Span)>, plan: &'p Plan<'p>, root: &'p str) -> Self {
         Emit { g, spans, plan, root, bound: HashMap::new() }
     }
 
@@ -2851,11 +3116,12 @@ mod tests {
         .unwrap();
         let library = Library::build(vec![file]).unwrap();
         let program = crate::parser::parse("(0..1) == [0]").0.unwrap();
-        let mut g = NodeGen::default();
+        let types = node_types(&program);
+        let mut g = Lower::new(&program, &types);
         let mut spans = Vec::new();
         let core = lower_block_at(&mut g, &program.block, &mut spans);
         let core = include_library(&mut g, core, &spans, &library);
-        let core = lower_typed_eq(&mut g, core, &eq_types(&program), &mut spans);
+        let core = lower_typed_eq(&mut g, core, &mut spans);
 
         assert_eq!(crate::interp::eval(&core).unwrap(), Value::Bool(true));
     }
@@ -3474,7 +3740,8 @@ mod tests {
         let src = "let a = [[1]]; a == [[1]]";
         let program = crate::parser::parse(src).0.unwrap();
         // The ids the plain lowering mints; the rewrite mints every id after them.
-        let mut g = NodeGen::default();
+        let types = NodeTypes::new();
+        let mut g = Lower::new(&program, &types);
         lower_block_at(&mut g, &program.block, &mut Vec::new());
         let first_minted = g.fresh();
         let (core, spans) = desugar_mapped(&program);

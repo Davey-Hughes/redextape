@@ -453,6 +453,7 @@ fn fmt_named(
     }
     match record {
         Some(_) if !parts.is_empty() => out.push_str(" }"),
+        Some(_) => out.push_str(" {}"),
         None if parts.len() > skip => out.push(')'),
         _ => {}
     }

@@ -597,6 +597,28 @@ mod tests {
     }
 
     #[test]
+    fn a_record_declaration_writes_its_kind_and_named_fields() {
+        use redextape_core::ty::TyDef;
+        let def = TyDef { params: vec![], kind: TyDefKind::Record(vec![("x".into(), Ty::Bool)]) };
+        let defs = Box::new([("P".into(), def)].into_iter().collect());
+        let ty = Ty::WithDefs(defs, Box::new(Ty::Named("P".into(), vec![])));
+        let config = serialize_config(DEFAULT_CAPS, 0, &ty, &[]).unwrap();
+        let mut want = vec![10];
+        want.extend(1u64.to_le_bytes()); // One declaration.
+        want.extend(1u64.to_le_bytes());
+        want.extend([b'P', 1]); // Declaration name and kind.
+        want.extend(0u64.to_le_bytes()); // No type parameters.
+        want.extend(1u64.to_le_bytes()); // One field.
+        want.extend(1u64.to_le_bytes());
+        want.extend([b'x', 1, 8]); // Field name, Bool, Named root.
+        want.extend(1u64.to_le_bytes());
+        want.push(b'P');
+        want.extend(0u64.to_le_bytes()); // No type arguments.
+        want.extend(0u64.to_le_bytes()); // No messages.
+        assert_eq!(&config[32..], want);
+    }
+
+    #[test]
     fn aot_applies_the_declaration_field_depth_limit_before_emitting() {
         use redextape_core::ty::{TyDef, TyDefs};
         let with_field_at = |depth| {

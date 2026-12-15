@@ -2,7 +2,8 @@
 //! bindings are generalized; `let mut` bindings stay monomorphic (value restriction).
 
 use crate::ast::{
-    BinOp, Block, Expr, MatchArm, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam, fn_run_at,
+    BinOp, Block, Expr, FieldInit, MatchArm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
+    TypeParam, fn_run_at,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -10,7 +11,11 @@ use crate::library;
 use crate::pattern;
 use crate::prelude::{BUILTIN_TYPES, builtin_type, type_env};
 use crate::span::Span;
-use crate::ty::{HEADER_TYPE_NAMES, Scheme, Ty, TyDef, TyDefKind, TyDefs};
+use crate::ty::{
+    HEADER_TYPE_NAMES, MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Scheme, Ty, TyDef, TyDefKind, TyDefs, TypeVars,
+    reserve_type, subst_params,
+};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -36,24 +41,34 @@ pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
     Ok(crate::ty::with_defs(inferred.ty, &inferred.defs))
 }
 
-/// The operand type of every `==` and `!=` in a program, keyed by the comparison's own span (no two
-/// `Binary` nodes share one). `desugar` reads it to lower a comparison of `Bool`s, strings, lists or tuples,
-/// which the backends cannot compare as `Nat`s.
-pub type EqTypes = HashMap<Span, Ty>;
-
-/// Infer `program` and return each `==`/`!=` site's resolved operand type. An ill-typed program still
-/// gets a table: a site whose type stayed open reads `Nat`, as on a well-typed one.
-#[must_use]
-pub fn eq_types(program: &Program) -> EqTypes {
-    infer_program(program).eq_types
+/// What a `NodeTypes` entry records the type of, at the span of the node it keys.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TypedSite {
+    /// The operand type of an `==` or `!=`, at the comparison's own span (no two `Binary` nodes share one).
+    /// `desugar` reads it to lower a comparison of `Bool`s, strings, lists or tuples, which the backends
+    /// cannot compare as `Nat`s.
+    Operands,
+    /// The record type a field is read from or stored into: at a `p.x` access's own span, or at a field's
+    /// name span in the path of `p.x = e`. `desugar` reads it to find the field's place among the cells.
+    Field,
 }
 
-/// What one inference run over a whole program found. `typecheck`, `result_type` and `eq_types` each
+/// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
+pub type NodeTypes = HashMap<(Span, TypedSite), Ty>;
+
+/// Infer `program` and return the resolved type at each of its typed sites. An ill-typed program still
+/// gets a table: a comparison whose type stayed open reads `Nat`, as on a well-typed one.
+#[must_use]
+pub fn node_types(program: &Program) -> NodeTypes {
+    infer_program(program).node_types
+}
+
+/// What one inference run over a whole program found. `typecheck`, `result_type` and `node_types` each
 /// read one field of it, so the three cannot disagree about a program.
 struct Inferred {
     diags: Vec<Diagnostic>,
     ty: Ty,
-    eq_types: EqTypes,
+    node_types: NodeTypes,
     /// The program's declared types, which `result_type` wraps the result's in.
     defs: TyDefs,
 }
@@ -75,7 +90,7 @@ struct Decls {
 /// One accepted declaration: its name, its definition and its constructors' schemes.
 type Declared = (String, TyDef, Vec<(String, Scheme)>);
 
-/// Collect the program's `enum`s before any body is checked: first every name with its parameters, so
+/// Collect the program's types before any body is checked: first every name with its parameters, so
 /// the declarations may name each other in any order, then each variant's fields against those names.
 /// A refused declaration is reported here and declares nothing, so a later use of it reads as unknown.
 fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
@@ -83,7 +98,15 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
     for stmt in &program.block.stmts {
-        let Stmt::SumType { name, name_span, type_params, variants, span } = stmt else { continue };
+        let (name, name_span, type_params, span, kind) = match stmt {
+            Stmt::SumType { name, name_span, type_params, span, .. } => {
+                (name, name_span, type_params, span, TyDefKind::Sum(Vec::new()))
+            }
+            Stmt::RecordType { name, name_span, type_params, span, .. } => {
+                (name, name_span, type_params, span, TyDefKind::Record(Vec::new()))
+            }
+            _ => continue,
+        };
         decls.top.insert(*span);
         let refusal = if BUILTIN_TYPES.iter().any(|(b, _)| b == name) {
             Some(format!("`{name}` is a built-in type and cannot be declared"))
@@ -91,7 +114,7 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
             Some(format!("`{name}` is reserved by compiled headers"))
         } else if decls.defs.contains_key(name) {
             Some(format!("the type `{name}` is declared twice"))
-        } else if variants.is_empty() {
+        } else if matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty()) {
             Some(format!("`{name}` declares no variants"))
         } else {
             None
@@ -114,7 +137,7 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
             };
             diags.push(Diagnostic::error(tp.span, msg));
         }
-        decls.defs.insert(name.clone(), TyDef { params, kind: TyDefKind::Sum(Vec::new()) });
+        decls.defs.insert(name.clone(), TyDef { params, kind });
         accepted.push(stmt);
     }
     // Fields are read as annotations are, with a definition's parameters as positional variables. Those
@@ -124,6 +147,13 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     inf.decls = Rc::new(Decls { defs: decls.defs.clone(), ..Decls::default() });
     let mut built: Vec<Declared> = Vec::new();
     for stmt in accepted {
+        if let Stmt::RecordType { name, fields, .. } = stmt {
+            let params = decls.defs[name].params.clone();
+            let scope: Vec<_> = (0u32..).zip(&params).map(|(i, p)| (p.clone(), Ty::Var(i))).collect();
+            let kind = TyDefKind::Record(inf.record_fields(&scope, fields));
+            built.push((name.clone(), TyDef { params, kind }, Vec::new()));
+            continue;
+        }
         let Stmt::SumType { name, variants, .. } = stmt else { continue };
         let params = decls.defs[name].params.clone();
         let scope: Vec<(String, Ty)> = (0u32..).zip(&params).map(|(i, p)| (p.clone(), Ty::Var(i))).collect();
@@ -135,13 +165,7 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
                 inf.error(v.span, format!("`{}` is declared twice in `{name}`", v.name));
                 continue;
             }
-            let mut fields = Vec::with_capacity(v.fields.len());
-            for f in &v.fields {
-                if let Some(hole) = f.infer_span() {
-                    inf.error(hole, "a declaration writes each field's type; `_` cannot stand for one");
-                }
-                fields.push(inf.resolve_type(&scope, f));
-            }
+            let fields: Vec<_> = v.fields.iter().map(|f| inf.declared_field_type(&scope, f)).collect();
             let ty = if fields.is_empty() { result.clone() } else { Ty::Fun(fields.clone(), Box::new(result.clone())) };
             let mut vars: Vec<u32> = (0u32..).take(params.len()).collect();
             inf.free_vars(&ty, &mut vars);
@@ -154,8 +178,10 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     }
     diags.append(&mut inf.diags);
     for (name, def, ctors) in built {
-        decls.defs.insert(name.clone(), def);
-        decls.ctors.insert(name, ctors);
+        if matches!(&def.kind, TyDefKind::Sum(_)) {
+            decls.ctors.insert(name.clone(), ctors);
+        }
+        decls.defs.insert(name, def);
     }
     (decls, diags)
 }
@@ -166,6 +192,7 @@ fn infer_program(program: &Program) -> Inferred {
     let (ty, mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, shared);
         inf.decls = Rc::clone(&decls);
+        inf.current_span = program.block.span;
         let mut env = TyEnv::new();
         for (name, scheme) in type_env() {
             env.insert(name, scheme, false);
@@ -195,7 +222,7 @@ fn infer_with_replay<'a, Output>(run: impl Fn(HashSet<Span>) -> (Output, Infer<'
         // the implicated ordinary signatures shared on a fresh pass, and use that pass only
         // if all of its constraints agree. Independent generic schemes retain their meaning.
         let (retry_output, retry, more) = checked(shared.clone());
-        if retry.diags.is_empty() {
+        if retry.diags.is_empty() && retry.expansion_limit.get().is_none() {
             return (retry_output, retry);
         }
         // Resolving one projection can expose the shape needed by another. Each retry must
@@ -227,6 +254,7 @@ fn contains_tuple(ty: &Ty) -> bool {
 pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagnostic>) {
     let ((env, mark), mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, shared);
+        inf.current_span = program.block.span;
         let mut env = TyEnv::new();
         for (name, scheme) in type_env() {
             env.insert(name, scheme, false);
@@ -283,7 +311,8 @@ struct OrdinaryInstances {
 #[derive(Clone)]
 struct Binding {
     name: String,
-    scheme: Scheme,
+    /// Scopes share immutable schemes so a closure body need not copy the enclosing signatures.
+    scheme: Rc<Scheme>,
     mutable: bool,
     /// A diagnostic-only suffix can capture this binding before its siblings finish inference.
     fn_id: Option<u32>,
@@ -326,7 +355,7 @@ impl TyEnv {
     }
 
     fn insert(&mut self, name: String, scheme: Scheme, mutable: bool) {
-        self.stack.push(Binding { name, scheme, mutable, fn_id: None });
+        self.stack.push(Binding { name, scheme: Rc::new(scheme), mutable, fn_id: None });
     }
 
     fn lookup(&self, name: &str) -> Option<&Binding> {
@@ -349,6 +378,7 @@ impl TyEnv {
 /// this yields a `Diagnostic` instead of a typechecker stack overflow (an uncatchable process
 /// abort). Set at roughly half the depth that overflows an 8 MiB debug main thread.
 const MAX_TYPE_DEPTH: u32 = 1500;
+const MAX_FIELD_TYPE_WORK: usize = 16 * MAX_INSTANTIATION_WORK;
 
 #[derive(Clone, Copy)]
 enum ReturnSite {
@@ -386,8 +416,12 @@ struct Infer<'a> {
     depth: u32,
     /// `==`/`!=` sites whose operand type is still open. A site leaves once its type is ground.
     eq_pending: Vec<EqSite>,
-    /// `==`/`!=` sites whose operand type is ground, checked and final.
-    eq_types: EqTypes,
+    /// The typed sites recorded so far. A comparison's enters once its operand type is ground, checked and
+    /// final; any other's enters as inferred, and `finish` resolves it once constraints are settled.
+    node_types: NodeTypes,
+    field_type_work: usize,
+    current_span: Span,
+    expansion_limit: Cell<Option<Span>>,
     /// An early-checked helper can need an input type its sibling has not yet supplied.
     projections: Vec<ProjectionScope>,
     shared_functions: HashSet<Span>,
@@ -418,6 +452,9 @@ struct Infer<'a> {
     dead_signatures: HashMap<u32, Option<Scheme>>,
     /// The program's declared types. Empty until a run sets them; every run over one program shares one table.
     decls: Rc<Decls>,
+    /// The parameter types a closure argument is expected to take, set by `infer_args` just before it checks
+    /// that argument and taken by the `Lambda` it is, so the body meets them already known.
+    expected_params: Option<Vec<Ty>>,
 }
 
 impl<'a> Infer<'a> {
@@ -429,7 +466,10 @@ impl<'a> Infer<'a> {
             diags: Vec::new(),
             depth: 0,
             eq_pending: Vec::new(),
-            eq_types: HashMap::new(),
+            node_types: HashMap::new(),
+            field_type_work: MAX_FIELD_TYPE_WORK,
+            current_span: Span::new(0, 0),
+            expansion_limit: Cell::new(None),
             projections: Vec::new(),
             shared_functions,
             projection_sources: HashSet::new(),
@@ -447,6 +487,7 @@ impl<'a> Infer<'a> {
             dead_scrutinees: Vec::new(),
             dead_signatures: HashMap::new(),
             decls: Rc::default(),
+            expected_params: None,
         }
     }
 
@@ -460,14 +501,18 @@ impl<'a> Infer<'a> {
 
     fn finish(mut self, ty: &Ty) -> Inferred {
         let ty = self.resolve(ty);
+        self.resolve_node_types();
         let mut pending = Vec::new();
-        self.prepare_dead_code(&mut pending);
+        if self.expansion_limit.get().is_none() {
+            self.prepare_dead_code(&mut pending);
+        }
         while let Some(SettledDeadCode { code, rigid, next }) = pending.pop() {
             // Check against the completed live environment, but keep each discarded region's
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
                 let mut check = Self::new(self.language, shared);
                 check.decls = Rc::clone(&self.decls);
+                check.current_span = self.current_span;
                 check.next = next;
                 check.depth = code.depth;
                 check.dead = true;
@@ -487,11 +532,36 @@ impl<'a> Infer<'a> {
                 };
                 (ty, check)
             });
-            check.prepare_dead_code(&mut pending);
+            if check.expansion_limit.get().is_none() {
+                check.prepare_dead_code(&mut pending);
+            }
+            check.resolve_node_types();
+            check.report_expansion_limit();
             self.diags.extend(check.diags);
-            self.eq_types.extend(check.eq_types);
+            self.node_types.extend(check.node_types);
         }
-        Inferred { diags: self.diags, ty, eq_types: self.eq_types, defs: self.decls.defs.clone() }
+        self.report_expansion_limit();
+        Inferred { diags: self.diags, ty, node_types: self.node_types, defs: self.decls.defs.clone() }
+    }
+
+    /// Resolve every recorded site's type through this run's substitution, which only this run can read:
+    /// a discarded region's sites are resolved in its own check, before they join the live run's.
+    fn resolve_node_types(&mut self) {
+        let mut types: Vec<_> = self.node_types.drain().collect();
+        types.sort_unstable_by_key(|((span, _), _)| (span.start, span.end));
+        let mut left = MAX_FIELD_TYPE_WORK;
+        for ((span, site), ty) in types {
+            let ty = if site == TypedSite::Field {
+                if !reserve_field_work(&ty, TypeVars::Inferred(&self.subst), &mut left) {
+                    self.error(span, "field receiver type exceeds the field type expansion limit");
+                    continue;
+                }
+                self.clone_resolved(&ty)
+            } else {
+                self.resolve(&ty)
+            };
+            self.node_types.insert((span, site), ty);
+        }
     }
 
     fn prepare_dead_code(&mut self, pending: &mut Vec<SettledDeadCode<'a>>) {
@@ -507,13 +577,16 @@ impl<'a> Infer<'a> {
         for DeadCode { mut env, site, depth } in std::mem::take(&mut self.dead_code).into_iter().rev() {
             let mut vars = Vec::new();
             for binding in &mut env.stack {
-                if let Some(id) = binding.fn_id.take()
+                let scheme = if let Some(id) = binding.fn_id.take()
                     && let Some(Some(scheme)) = self.dead_signatures.get(&id)
                 {
-                    binding.scheme = scheme.clone();
-                }
-                binding.scheme.ty = self.resolve(&binding.scheme.ty);
-                self.free_vars(&binding.scheme.ty, &mut vars);
+                    scheme
+                } else {
+                    &binding.scheme
+                };
+                let ty = self.resolve(&scheme.ty);
+                self.free_vars(&ty, &mut vars);
+                binding.scheme = Rc::new(Scheme { vars: scheme.vars.clone(), ty });
             }
             for (_, ty) in &mut env.types {
                 *ty = self.resolve(ty);
@@ -562,31 +635,59 @@ impl<'a> Infer<'a> {
     }
 
     fn error(&mut self, span: Span, msg: impl Into<String>) {
-        self.diags.push(Diagnostic::error(span, msg));
-    }
-
-    /// Resolve a type through the current substitution (shallow at the head, deep on demand).
-    fn resolve(&self, ty: &Ty) -> Ty {
-        match ty {
-            Ty::Var(v) => match self.subst.get(v) {
-                Some(t) => self.resolve(&t.clone()),
-                None => Ty::Var(*v),
-            },
-            Ty::List(t) => Ty::List(Box::new(self.resolve(t))),
-            Ty::Fun(ps, r) => Ty::Fun(ps.iter().map(|p| self.resolve(p)).collect(), Box::new(self.resolve(r))),
-            Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| self.resolve(p)).collect()),
-            Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(|a| self.resolve(a)).collect()),
-            // Inference never builds one: `result_type` wraps its answer after inference ends.
-            Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
+        if self.expansion_limit.get().is_none() {
+            self.diags.push(Diagnostic::error(span, msg));
         }
     }
 
-    fn occurs(&self, v: u32, ty: &Ty) -> bool {
-        match self.resolve(ty) {
-            Ty::Var(w) => v == w,
-            Ty::List(t) => self.occurs(v, &t),
-            Ty::Fun(ps, r) => ps.iter().any(|p| self.occurs(v, p)) || self.occurs(v, &r),
-            Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().any(|p| self.occurs(v, p)),
+    fn report_expansion_limit(&mut self) {
+        if let Some(span) = self.expansion_limit.get() {
+            self.diags.push(Diagnostic::error(span, "inferred type exceeds the type expansion limit"));
+        }
+    }
+
+    fn resolve(&self, ty: &Ty) -> Ty {
+        self.resolve_at(ty, self.current_span)
+    }
+
+    /// A substitution can use one variable in several positions. Price the expanded tree before
+    /// copying it, including when the enclosing type only became large through aliases.
+    fn resolve_at(&self, ty: &Ty, span: Span) -> Ty {
+        if self.expansion_limit.get().is_some() {
+            return Ty::Nat;
+        }
+        let mut left = MAX_INSTANTIATION_WORK;
+        if reserve_type(ty, TypeVars::Inferred(&self.subst), MAX_TYPE_DEPTH as usize, &mut left).is_err() {
+            self.expansion_limit.set(Some(span));
+            return Ty::Nat;
+        }
+        self.clone_resolved(ty)
+    }
+
+    fn clone_resolved<'t>(&'t self, mut ty: &'t Ty) -> Ty {
+        while let Ty::Var(v) = ty
+            && let Some(next) = self.subst.get(v)
+        {
+            ty = next;
+        }
+        match ty {
+            Ty::List(t) => Ty::List(Box::new(self.clone_resolved(t))),
+            Ty::Fun(ps, r) => {
+                Ty::Fun(ps.iter().map(|p| self.clone_resolved(p)).collect(), Box::new(self.clone_resolved(r)))
+            }
+            Ty::Tuple(ps) => Ty::Tuple(ps.iter().map(|p| self.clone_resolved(p)).collect()),
+            Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(|a| self.clone_resolved(a)).collect()),
+            // Inference never builds one: `result_type` wraps its answer after inference ends.
+            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => ty.clone(),
+        }
+    }
+
+    fn occurs(v: u32, ty: &Ty) -> bool {
+        match ty {
+            Ty::Var(w) => v == *w,
+            Ty::List(t) => Self::occurs(v, t),
+            Ty::Fun(ps, r) => ps.iter().any(|p| Self::occurs(v, p)) || Self::occurs(v, r),
+            Ty::Tuple(ps) | Ty::Named(_, ps) => ps.iter().any(|p| Self::occurs(v, p)),
             Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String | Ty::WithDefs(..) => false,
         }
     }
@@ -647,14 +748,17 @@ impl<'a> Infer<'a> {
 
     /// Unify `a` and `b`; on failure report a mismatch at `span` and continue.
     fn unify(&mut self, a: &Ty, b: &Ty, span: Span) {
-        let a = self.resolve(a);
-        let b = self.resolve(b);
+        let a = self.resolve_at(a, span);
+        let b = self.resolve_at(b, span);
+        if self.expansion_limit.get().is_some() {
+            return;
+        }
         match (&a, &b) {
             (Ty::Var(v), Ty::Var(w)) if v == w => {}
             // Only a flexible variable is bound. The guard is tried for each side, so a flexible
             // variable meeting a rigid one is bound to it.
             (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) => {
-                if self.occurs(*v, other) {
+                if Self::occurs(*v, other) {
                     self.error(span, "recursive type (occurs check failed)");
                 } else {
                     self.bind(*v, other.clone());
@@ -841,7 +945,7 @@ impl<'a> Infer<'a> {
             let op = if site.op == BinOp::Ne { "!=" } else { "==" };
             self.error(site.span, format!("cannot compare values of type `{}` with `{op}`", self.type_text(&ty)));
         }
-        self.eq_types.insert(site.span, ty);
+        self.node_types.insert((site.span, TypedSite::Operands), ty);
     }
 
     /// Instantiate a scheme with fresh variables for each quantified variable.
@@ -922,8 +1026,13 @@ impl<'a> Infer<'a> {
     }
 
     fn infer_items(&mut self, env: &mut TyEnv, stmts: &'a [Stmt], tail: Option<&'a Expr>) -> Ty {
+        let outer = self.current_span;
         let mut i = 0;
         while let Some(stmt) = stmts.get(i) {
+            if self.expansion_limit.get().is_some() {
+                break;
+            }
+            self.current_span = stmt.span();
             if matches!(stmt, Stmt::Fn { .. }) {
                 // The maximal run of consecutive `Stmt::Fn`: pre-bind every name in the run
                 // monomorphically before checking any body, so a `fn` may forward-reference (or
@@ -934,13 +1043,14 @@ impl<'a> Infer<'a> {
                 i = run.end;
                 self.infer_fn_run(env, &stmts[run]);
             } else {
-                if let Stmt::SumType { name_span, span, .. } = stmt {
+                if let Stmt::SumType { name_span, span, .. } | Stmt::RecordType { name_span, span, .. } = stmt {
                     self.declared_at_top(*name_span, *span);
                 }
                 self.infer_stmt(env, stmt);
                 i += 1;
             }
         }
+        self.current_span = outer;
         tail.map_or(Ty::Unit, |e| self.infer_expr(env, e))
     }
 
@@ -984,7 +1094,7 @@ impl<'a> Infer<'a> {
             let id = self.fresh_id();
             env.stack.push(Binding {
                 name: name.clone(),
-                scheme: Scheme::mono(fun.clone()),
+                scheme: Rc::new(Scheme::mono(fun.clone())),
                 mutable: false,
                 fn_id: Some(id),
             });
@@ -1097,7 +1207,7 @@ impl<'a> Infer<'a> {
                     self.ordinary_instances.entry(v).or_insert(OrdinaryInstances { group: origin, vars: Vec::new() });
                 }
             }
-            env.stack[mark + i].scheme = scheme;
+            env.stack[mark + i].scheme = Rc::new(scheme);
         }
     }
 
@@ -1219,7 +1329,7 @@ impl<'a> Infer<'a> {
     }
 
     /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
-    /// a built-in from `prelude::BUILTIN_TYPES`, then a declared `enum`; `_` is a fresh flexible variable. A part that names no
+    /// a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
     /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
     /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
     /// `MAX_PARSE_DEPTH`, which every written type passed through.
@@ -1272,6 +1382,318 @@ impl<'a> Infer<'a> {
     fn declared_at_top(&mut self, name_span: Span, span: Span) {
         if !self.decls.top.contains(&span) {
             self.error(name_span, "a type declaration must be at the top level of the program");
+        }
+    }
+
+    fn declared_field_type(&mut self, scope: &[(String, Ty)], ty: &TypeExpr) -> Ty {
+        if let Some(hole) = ty.infer_span() {
+            self.error(hole, "a declaration writes each field's type; `_` cannot stand for one");
+        }
+        self.resolve_type(scope, ty)
+    }
+
+    fn record_fields(&mut self, scope: &[(String, Ty)], fields: &[Param]) -> Vec<(String, Ty)> {
+        let mut record = Vec::with_capacity(fields.len());
+        for field in fields {
+            if record.iter().any(|(n, _)| n == &field.name) {
+                self.error(field.span, format!("field `{}` is declared twice", field.name));
+                continue;
+            }
+            let ty = field.ty.as_ref().map_or(Ty::Nat, |ty| {
+                if let Some(hole) = ty.infer_span() {
+                    self.error(hole, "a field's type must be written out in full: `_` is not allowed here");
+                }
+                self.resolve_type(scope, ty)
+            });
+            record.push((field.name.clone(), ty));
+        }
+        record
+    }
+
+    /// The type of field `name` in a value of type `recv`, recorded at `site` as `TypedSite::Field` with the
+    /// record's type. The receiver's type must be known by here: a field is found by its record's name, which
+    /// nothing later can supply, so an open receiver is refused rather than deferred as a tuple part is.
+    /// `None` once a problem is reported at `at`.
+    fn field_type(&mut self, recv: &Ty, name: &str, at: Span, site: Span) -> Option<Ty> {
+        if !reserve_field_work(recv, TypeVars::Inferred(&self.subst), &mut self.field_type_work) {
+            self.error(at, format!("type of field `{name}` exceeds the field type expansion limit"));
+            return None;
+        }
+        let recv = self.resolve(recv);
+        match &recv {
+            Ty::Var(v) if !self.is_rigid(*v) => {
+                let msg =
+                    format!("the type of this value must be known here to read field `{name}`; add a type annotation");
+                self.error(at, msg);
+                return None;
+            }
+            Ty::Named(n, args) => {
+                if let Some(TyDef { kind: TyDefKind::Record(fields), .. }) = self.decls.defs.get(n)
+                    && let Some((_, ty)) = fields.iter().find(|(f, _)| f == name)
+                {
+                    if !reserve_field_work(ty, TypeVars::Params(args), &mut self.field_type_work) {
+                        self.error(at, format!("type of field `{name}` exceeds the field type expansion limit"));
+                        return None;
+                    }
+                    let field = subst_params(ty, args);
+                    self.node_types.insert((site, TypedSite::Field), recv);
+                    return Some(field);
+                }
+                self.error(at, format!("`{n}` has no field `{name}`"));
+            }
+            other => {
+                let msg = format!("`{}` has no field `{name}`", self.type_text(other));
+                self.error(at, msg);
+            }
+        }
+        None
+    }
+
+    /// `name { fields, ..base }`: each written value is checked in order, then the base, which must have the
+    /// literal's own type, then whether every field is given once. An unknown name still checks the values.
+    fn infer_record_lit(
+        &mut self,
+        env: &TyEnv,
+        name: &str,
+        name_span: Span,
+        fields: &'a [FieldInit],
+        base: Option<&'a Expr>,
+    ) -> Ty {
+        let decl = match self.decls.defs.get(name).map(|d| (d.params.len(), &d.kind)) {
+            Some((arity, TyDefKind::Record(body))) => {
+                let body = body.clone();
+                let args: Vec<Ty> = (0..arity).map(|_| self.fresh()).collect();
+                let fields: Vec<_> = body.into_iter().map(|(name, ty)| (name, subst_params(&ty, &args))).collect();
+                Some((args, fields))
+            }
+            Some((_, TyDefKind::Sum(_))) => {
+                self.error(name_span, format!("`{name}` is not a record type"));
+                None
+            }
+            None if BUILTIN_TYPES.iter().any(|(n, _)| *n == name) => {
+                self.error(name_span, format!("`{name}` is not a record type"));
+                None
+            }
+            None => {
+                self.error(name_span, format!("unknown type `{name}`"));
+                None
+            }
+        };
+        let mut given: Vec<&str> = Vec::with_capacity(fields.len());
+        for field in fields {
+            let vt = self.infer_expr(env, &field.value);
+            self.require_value(&vt, field.value.span());
+            if given.contains(&field.name.as_str()) {
+                self.error(field.name_span, format!("field `{}` is given twice", field.name));
+                continue;
+            }
+            given.push(&field.name);
+            if let Some((_, body)) = &decl {
+                match body.iter().find(|(n, _)| *n == field.name) {
+                    Some((_, ty)) => self.unify(ty, &vt, field.value.span()),
+                    None => self.error(field.name_span, format!("`{name}` has no field `{}`", field.name)),
+                }
+            }
+        }
+        let Some((args, body)) = decl else {
+            if let Some(base) = base {
+                self.infer_expr(env, base);
+            }
+            return self.fresh();
+        };
+        let ty = Ty::Named(name.to_string(), args);
+        if let Some(base) = base {
+            let bt = self.infer_expr(env, base);
+            self.unify(&ty, &bt, base.span());
+        } else {
+            for (field, _) in &body {
+                if !given.contains(&field.as_str()) {
+                    self.error(name_span, format!("missing field `{field}` in `{name}`"));
+                }
+            }
+        }
+        ty
+    }
+
+    /// The type stored into by `target.path = …`: the root's own, then each field's in turn. `None` once a
+    /// segment is refused, which `field_type` has reported.
+    fn path_type(&mut self, root: Ty, path: &[Param]) -> Option<Ty> {
+        let mut ty = root;
+        for seg in path {
+            ty = self.field_type(&ty, &seg.name, seg.span, seg.span)?;
+        }
+        Some(ty)
+    }
+
+    /// Check arguments in order. A closure sees the types supplied by the receiver and earlier arguments.
+    /// Only successful constraints are applied early; the whole-call unification reports mismatches.
+    fn infer_args(&mut self, env: &TyEnv, callee: &Ty, mut tys: Vec<Ty>, args: &'a [Expr], at: Span) -> Vec<Ty> {
+        let total = tys.len() + args.len();
+        let mut params = None;
+        let mut checked = 0;
+        for arg in args {
+            if let Expr::Lambda { params: closure, .. } = arg {
+                if params.is_none() {
+                    params = self.call_params(callee, total).map(<[Ty]>::to_vec);
+                }
+                if let Some(params) = &params {
+                    for (param, ty) in params[checked..tys.len()].iter().zip(&tys[checked..]) {
+                        self.constrain_closure_argument(param, ty, at);
+                    }
+                    checked = tys.len();
+                    if let Ty::Fun(expected, _) = self.resolve(&params[checked])
+                        && expected.len() == closure.len()
+                    {
+                        self.expected_params = Some(expected);
+                    }
+                }
+            }
+            let ty = self.infer_expr(env, arg);
+            self.expected_params = None;
+            tys.push(ty);
+        }
+        tys
+    }
+
+    fn call_params<'t>(&'t self, mut callee: &'t Ty, total: usize) -> Option<&'t [Ty]> {
+        while let Ty::Var(v) = callee {
+            callee = self.subst.get(v)?;
+        }
+        let Ty::Fun(params, _) = callee else { return None };
+        (params.len() == total).then_some(params)
+    }
+
+    fn constrain_closure_argument(&mut self, param: &Ty, given: &Ty, span: Span) {
+        if self.expansion_limit.get().is_some() {
+            return;
+        }
+        match self.unifiable(param, given) {
+            Some(true) => self.unify(param, given, span),
+            Some(false) => {}
+            None => self.expansion_limit.set(Some(span)),
+        }
+    }
+
+    /// Probe compatibility without changing inference. Distinct rigid variables are incompatible
+    /// here, even if the real unifier could align them as recursive siblings. `None` reports a type
+    /// that cannot fit the inference limit.
+    fn unifiable(&self, a: &Ty, b: &Ty) -> Option<bool> {
+        let mut local = HashMap::new();
+        let mut work = vec![(a, b, None)];
+        while let Some((a, b, checked_at)) = work.pop() {
+            let checked = Some(local.len());
+            let vars = TypeVars::Trial { inferred: &self.subst, provisional: &local };
+            // Each operand gets the real materialization limit. A new binding can enlarge pending
+            // parts, so they reuse their parent's check only while the substitution is the same.
+            if checked_at != checked {
+                for operand in [a, b] {
+                    let mut left = MAX_INSTANTIATION_WORK;
+                    reserve_type(operand, vars, MAX_TYPE_DEPTH as usize, &mut left).ok()?;
+                }
+            }
+            let (a, b) = (Self::trial_head(a, vars), Self::trial_head(b, vars));
+            match (a, b) {
+                (Ty::Var(v), Ty::Var(w)) if v == w => {}
+                (Ty::Var(v), other) | (other, Ty::Var(v)) if !self.is_rigid(*v) => {
+                    // The occurs walk visits only the type already reserved for this operand.
+                    if Self::trial_occurs(*v, other, vars) {
+                        return Some(false);
+                    }
+                    local.insert(*v, other);
+                }
+                (Ty::Nat, Ty::Nat)
+                | (Ty::Bool, Ty::Bool)
+                | (Ty::Unit, Ty::Unit)
+                | (Ty::Char, Ty::Char)
+                | (Ty::String, Ty::String) => {}
+                (Ty::List(x), Ty::List(y)) => work.push((x, y, checked)),
+                (Ty::Fun(p1, r1), Ty::Fun(p2, r2)) if p1.len() == p2.len() => {
+                    work.push((r1, r2, checked));
+                    work.extend(p1.iter().zip(p2).rev().map(|(x, y)| (x, y, checked)));
+                }
+                (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
+                    work.extend(xs.iter().zip(ys).rev().map(|(x, y)| (x, y, checked)));
+                }
+                (Ty::Named(n1, xs), Ty::Named(n2, ys)) if n1 == n2 && xs.len() == ys.len() => {
+                    work.extend(xs.iter().zip(ys).rev().map(|(x, y)| (x, y, checked)));
+                }
+                _ => return Some(false),
+            }
+        }
+        Some(true)
+    }
+
+    fn trial_head<'t>(mut ty: &'t Ty, vars: TypeVars<'t, '_>) -> &'t Ty {
+        while let Ty::Var(v) = ty
+            && let Some(next) = vars.binding(*v)
+        {
+            ty = next;
+        }
+        ty
+    }
+
+    fn trial_occurs(v: u32, ty: &Ty, vars: TypeVars<'_, '_>) -> bool {
+        let mut work = vec![ty];
+        while let Some(t) = work.pop() {
+            match Self::trial_head(t, vars) {
+                Ty::Var(w) if *w == v => return true,
+                Ty::List(e) => work.push(e),
+                Ty::Fun(ps, r) => {
+                    work.extend(ps);
+                    work.push(r);
+                }
+                Ty::Tuple(ps) | Ty::Named(_, ps) => work.extend(ps),
+                Ty::WithDefs(_, r) => work.push(r),
+                Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+            }
+        }
+        false
+    }
+
+    /// The hint an unresolved method `name` gets when its receiver is a record with a field of that name:
+    /// `.name(` is always a method call, so the field is called with parentheses around it.
+    fn field_call_hint(&self, recv_ty: &Ty, recv: &Expr, name: &str) -> Option<String> {
+        let Ty::Named(n, _) = self.resolve(recv_ty) else { return None };
+        let TyDefKind::Record(fields) = &self.decls.defs.get(&n)?.kind else { return None };
+        if !fields.iter().any(|(f, _)| f == name) {
+            return None;
+        }
+        let shown = match recv {
+            Expr::Var { name, .. } => name.as_str(),
+            _ => "…",
+        };
+        Some(format!("; to call the function in field `{name}`, write `({shown}.{name})(…)`"))
+    }
+
+    /// `target.path = value` or `target.path op= value`: the root must be a `mut` binding, the path's fields
+    /// must exist, and the value (or `old op value`) must have the type at the end of the path.
+    fn infer_assign(&mut self, env: &TyEnv, stmt: &'a Stmt) {
+        let Stmt::Assign { target, path, value, op, target_span, span } = stmt else { return };
+        match env.lookup(target) {
+            None => self.error(*span, format!("unbound variable `{target}`")),
+            Some(b) => {
+                if !b.mutable {
+                    self.error(*span, format!("cannot assign to immutable variable `{target}`"));
+                }
+                let root_ty = b.scheme.ty.clone();
+                let Some(target_ty) = self.path_type(root_ty, path) else {
+                    self.infer_expr(env, value);
+                    return;
+                };
+                let target_span = path.last().map_or(*target_span, |seg| target_span.merge(seg.span));
+                let vt = self.infer_expr(env, value);
+                match op {
+                    None => self.unify(&target_ty, &vt, *span),
+                    Some(op) => {
+                        let before = self.diags.len();
+                        let result = self.operator_type(*op, &target_ty, target_span, &vt, value.span());
+                        // One error per mistake: an operand already refused says why the store would be.
+                        if self.diags.len() == before {
+                            self.unify(&target_ty, &result, *span);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1337,28 +1759,9 @@ impl<'a> Infer<'a> {
             // routing a singleton through the same function keeps this arm correct — rather than
             // a second, driftable copy — if `infer_stmt` is ever called on a `Stmt::Fn` directly.
             Stmt::Fn { .. } => self.infer_fn_run(env, std::slice::from_ref(stmt)),
-            // A compound `x op= e` is checked as `x = e` is, then as `x op e`, whose type is stored back.
-            Stmt::Assign { target, value, op, target_span, span } => match env.lookup(target) {
-                None => self.error(*span, format!("unbound variable `{target}`")),
-                Some(b) => {
-                    if !b.mutable {
-                        self.error(*span, format!("cannot assign to immutable variable `{target}`"));
-                    }
-                    let target_ty = b.scheme.ty.clone();
-                    let vt = self.infer_expr(env, value);
-                    match op {
-                        None => self.unify(&target_ty, &vt, *span),
-                        Some(op) => {
-                            let before = self.diags.len();
-                            let result = self.operator_type(*op, &target_ty, *target_span, &vt, value.span());
-                            // One error per mistake: an operand already refused says why the store would be.
-                            if self.diags.len() == before {
-                                self.unify(&target_ty, &result, *span);
-                            }
-                        }
-                    }
-                }
-            },
+            // A compound `x op= e` is checked as `x = e` is, then as `x op e`, whose type is stored back. A
+            // path `x.f.g = e` stores into the last field's type, and needs `x` itself to be mutable.
+            Stmt::Assign { .. } => self.infer_assign(env, stmt),
             Stmt::While { cond, body, span } => {
                 let ct = self.infer_expr(env, cond);
                 self.expect(&ct, &Ty::Bool, *span);
@@ -1370,7 +1773,7 @@ impl<'a> Infer<'a> {
             // Nothing was parsed, so nothing is inferred and nothing is bound. A binding invented
             // here would be a name the source does not contain.
             // A declaration is `declared_at_top`'s, which the block calls before this.
-            Stmt::Error { .. } | Stmt::SumType { .. } => {}
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
             // Both bounds are checked in the statement's own env, before the variable exists, so a
             // range that names an outer binding of the same name sees that one. The variable is an
             // immutable `Nat` in `inner`, a clone only the body sees, so it cannot leak to the
@@ -1415,6 +1818,9 @@ impl<'a> Infer<'a> {
     /// Wraps `infer_expr_inner` with the depth guard so every nesting level (mutually recursive with
     /// `infer_block`) is counted and every return path decrements `self.depth`.
     fn infer_expr(&mut self, env: &TyEnv, expr: &'a Expr) -> Ty {
+        if self.expansion_limit.get().is_some() {
+            return Ty::Nat;
+        }
         self.depth += 1;
         if self.depth > MAX_TYPE_DEPTH {
             if self.depth == MAX_TYPE_DEPTH + 1 {
@@ -1423,7 +1829,9 @@ impl<'a> Infer<'a> {
             self.depth -= 1;
             return self.fresh();
         }
+        let outer = std::mem::replace(&mut self.current_span, expr.span());
         let ty = self.infer_expr_inner(env, expr);
+        self.current_span = outer;
         self.depth -= 1;
         ty
     }
@@ -1437,8 +1845,7 @@ impl<'a> Infer<'a> {
             Expr::Str { .. } => Ty::String,
             Expr::Var { name, span } => {
                 if let Some(b) = env.lookup(name) {
-                    let scheme = b.scheme.clone();
-                    self.instantiate(&scheme)
+                    self.instantiate(&b.scheme)
                 } else {
                     self.error(*span, format!("unbound variable `{name}`"));
                     self.fresh()
@@ -1495,6 +1902,20 @@ impl<'a> Infer<'a> {
                 }
                 self.project_type(rt, *index, *span).unwrap_or_else(|| self.fresh())
             }
+            // A field is read from a receiver whose type is known by here (`field_type`).
+            Expr::Field { recv, name, name_span, span } => {
+                let before = self.diags.len();
+                let rt = self.infer_expr(env, recv);
+                if matches!(recv.as_ref(), Expr::Error { .. })
+                    || (self.diags.len() > before && matches!(self.resolve(&rt), Ty::Var(_)))
+                {
+                    return self.fresh();
+                }
+                self.field_type(&rt, name, *name_span, *span).unwrap_or_else(|| self.fresh())
+            }
+            Expr::RecordLit { name, name_span, fields, base, .. } => {
+                self.infer_record_lit(env, name, *name_span, fields, base.as_deref())
+            }
             Expr::Binary { op, lhs, rhs, span } => {
                 let lt = self.infer_expr(env, lhs);
                 let rt = self.infer_expr(env, rhs);
@@ -1539,10 +1960,16 @@ impl<'a> Infer<'a> {
             }
             Expr::Block { block, .. } => self.infer_block(env, block),
             Expr::Match { scrutinee, arms, .. } => self.infer_match(env, scrutinee, arms),
-            Expr::Lambda { params, body, .. } => {
+            Expr::Lambda { params, body, span } => {
                 // Each parameter's type is set before the body is checked, so `|p: (Nat, Nat)| p.0`
-                // knows `p` is a tuple when it projects.
+                // knows `p` is a tuple when it projects. So is what the callee expects of a closure
+                // argument (`infer_args`), where that cannot fail: an annotation that disagrees is
+                // reported by the call, as it was before.
+                let expected = self.expected_params.take();
                 let param_tys: Vec<Ty> = params.iter().map(|p| self.annotated(&env.types, p.ty.as_ref())).collect();
+                for (pt, ep) in param_tys.iter().zip(expected.iter().flatten()) {
+                    self.constrain_closure_argument(pt, ep, *span);
+                }
                 let mut env2 = clone_env(env);
                 for (p, pt) in params.iter().zip(&param_tys) {
                     env2.insert(p.name.clone(), Scheme::mono(pt.clone()), true);
@@ -1581,7 +2008,7 @@ impl<'a> Infer<'a> {
             }
             Expr::Call { callee, args, span } => {
                 let ft = self.infer_expr(env, callee);
-                let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_expr(env, a)).collect();
+                let arg_tys = self.infer_args(env, &ft, Vec::new(), args, *span);
                 let ret = self.fresh();
                 self.unify(&ft, &Ty::Fun(arg_tys, Box::new(ret.clone())), *span);
                 ret
@@ -1592,16 +2019,16 @@ impl<'a> Infer<'a> {
                 // A user or builtin `m` in scope wins; only on a miss is the library asked, so a
                 // `fn len` the user wrote is the `len` a method call reaches.
                 let fun_ty = if let Some(b) = env.lookup(name) {
-                    let scheme = b.scheme.clone();
-                    self.instantiate(&scheme)
+                    self.instantiate(&b.scheme)
                 } else if let Some(f) = library::of(self.language).method(name) {
                     self.instantiate_library(&f.scheme)
                 } else {
-                    self.error(*span, format!("unbound variable `{name}`"));
+                    let mut msg = format!("unbound variable `{name}`");
+                    msg.push_str(&self.field_call_hint(&recv_ty, recv, name).unwrap_or_default());
+                    self.error(*span, msg);
                     return self.fresh();
                 };
-                let mut arg_tys = vec![recv_ty];
-                arg_tys.extend(args.iter().map(|a| self.infer_expr(env, a)));
+                let arg_tys = self.infer_args(env, &fun_ty, vec![recv_ty], args, *span);
                 let ret = self.fresh();
                 self.unify(&fun_ty, &Ty::Fun(arg_tys, Box::new(ret.clone())), *span);
                 ret
@@ -1704,7 +2131,7 @@ impl<'a> Infer<'a> {
             });
             for &instance in &instances.vars {
                 trial.unify(&Ty::Var(prototype), &self.resolve(&Ty::Var(instance)), instances.group);
-                if !trial.diags.is_empty() {
+                if !trial.diags.is_empty() || trial.expansion_limit.get().is_some() {
                     shared.remove(&instances.group);
                     break;
                 }
@@ -1981,6 +2408,14 @@ fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
         }
     }
     true
+}
+
+fn reserve_field_work(ty: &Ty, vars: TypeVars<'_, '_>, left: &mut usize) -> bool {
+    let cap = (*left).min(MAX_INSTANTIATION_WORK);
+    let mut remaining = cap;
+    let fits = reserve_type(ty, vars, MAX_TY_DEPTH, &mut remaining).is_ok();
+    *left -= cap - remaining;
+    fits
 }
 
 fn clone_env(env: &TyEnv) -> TyEnv {
@@ -2338,11 +2773,33 @@ mod tests {
         let src = "fn f() { return 1; true == false } f() == 1";
         let (prog, errors) = parse(src);
         assert!(errors.is_empty(), "{errors:?}");
-        let types = eq_types(&prog.unwrap());
+        let types = node_types(&prog.unwrap());
         let dead = src.find("true == false").unwrap();
         let live = src.find("f() == 1").unwrap();
-        assert_eq!(types.get(&Span::new(dead, dead + "true == false".len())), Some(&Ty::Bool));
-        assert_eq!(types.get(&Span::new(live, src.len())), Some(&Ty::Nat));
+        let at = |start: usize, end: usize| types.get(&(Span::new(start, end), TypedSite::Operands));
+        assert_eq!(at(dead, dead + "true == false".len()), Some(&Ty::Bool));
+        assert_eq!(at(live, src.len()), Some(&Ty::Nat));
+    }
+
+    #[test]
+    fn a_comparison_records_its_operand_type_after_open_parts_default() {
+        let src = "[] == []";
+        let types = node_types(&parse(src).0.unwrap());
+        assert_eq!(types.len(), 1);
+        assert_eq!(types.get(&(Span::new(0, src.len()), TypedSite::Operands)), Some(&Ty::List(Box::new(Ty::Nat))));
+    }
+
+    #[test]
+    fn a_discarded_region_resolves_its_field_reads_in_its_own_check() {
+        // `b.v` is read at `B<List<?>>`; the element is learned only later in the same discarded region.
+        let src =
+            "struct B<T> { v: T } fn f() -> Nat { return 1; let b = B { v: [] }; let n: List<Bool> = b.v; 0 } f()";
+        let (prog, errors) = parse(src);
+        assert!(errors.is_empty(), "{errors:?}");
+        let types = node_types(&prog.unwrap());
+        let read = src.find("b.v").unwrap();
+        let bools = Ty::Named("B".into(), vec![Ty::List(Box::new(Ty::Bool))]);
+        assert_eq!(types.get(&(Span::new(read, read + "b.v".len()), TypedSite::Field)), Some(&bools));
     }
 
     #[test]
@@ -2392,7 +2849,8 @@ mod tests {
         // NO ROW TYPES: a projection on a value whose type is not yet known is refused, not deferred.
         assert_err("fn first(p) { p.0 } first((1, 2))", "this value's type is not known yet here");
         let map = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }";
-        assert_err(&format!("{map} [(1, 2)].map(|p| p.0)"), "this value's type is not known yet here");
+        // A closure argument learns its parameter's type from the callee and the receiver (`infer_args`).
+        assert_ok(&format!("{map} [(1, 2)].map(|p| p.0)"));
         assert_ok(&format!("{map} [(1, 2)].map(|p| {{ let (a, _) = p; a }})"));
         // A receiver with an error of its own gets that error alone, not a second about `.0`.
         let ds = diags("nope.0");

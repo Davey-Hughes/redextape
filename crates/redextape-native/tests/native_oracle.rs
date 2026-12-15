@@ -741,6 +741,7 @@ fn faults_diverge_on_native() {
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
         .chain(ENUM_FAULT_DEMOS)
+        .chain(RECORD_FAULT_DEMOS)
     {
         let reference = run(src);
         let core = core_of(src);
@@ -1564,6 +1565,46 @@ fn four_way_oracle_on_enums() {
 #[test]
 fn native_matches_rxm_interp_on_enums() {
     for src in ENUM_DEMOS {
+        assert_native_matches_rxm(src);
+    }
+}
+
+/// Structs, field reads and field assignment. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// `RECORD_DEMOS`, kept equal to it by that file's `record_demos_stay_synced_with_every_copy`; here and
+/// not in `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives.
+const RECORD_DEMOS: &[&str] = &[
+    "struct Link<T> { next: Chain<T> } enum Chain<T> { End(T), Next(Link<T>) } \
+     Chain::Next(Link { next: Chain::End(true) })",
+    "struct P { x: Nat, y: Nat } P { x: 1, y: 2 }",
+    "struct P { x: Nat, y: Nat } let p = P { y: 2, x: 1 }; p.x * 10 + p.y",
+    "struct P { x: Nat, y: Nat } let x = 3; let p = P { x, y: 4 }; P { y: 9, ..p }",
+    "struct P { x: Nat, y: Nat } fn mk(n: Nat) -> P { P { x: n, y: n } } P { y: 7, ..mk(1) }",
+    "struct P { x: Nat, y: Nat } let mut c = P { x: 0, y: 0 }; while c.x < 5 { c.x = c.x + 1; c.y = c.y + c.x; } c",
+    "struct P { x: Nat, y: Nat } fn head(x) { x + 1 } fn tail(x) { x } P { x: 1, y: 2 }.y",
+    "struct P { x: Nat, y: Nat } let mut c = P { x: 1, y: 0 }; c.x += 4; c.x *= 3; c.x",
+    "struct Pair<A, B> { a: A, b: B } fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> { Pair { a: p.b, b: p.a } } swap(Pair { a: 1, b: [true] })",
+    "struct In { v: Nat } struct Out { i: In, w: Bool } let mut o = Out { i: In { v: 1 }, w: true }; let before = o; o.i.v = 7; (before.i.v, o)",
+    "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; (t.v + head(t.kids).v, t)",
+    "struct P { x: Nat, y: Nat } [P { x: 1, y: 2 }, P { x: 3, y: 4 }].map(|p| p.x)",
+];
+
+/// A field read feeding `head(nil)`, which native reports in the reference's words. A copy of
+/// `three_way_oracle.rs`'s `RECORD_FAULT_DEMOS`, kept equal the same way.
+const RECORD_FAULT_DEMOS: &[&str] = &["struct Q { xs: List<Nat> } head(Q { xs: [] }.xs)"];
+
+/// Both encodings in one test, as the function results run.
+#[test]
+fn four_way_oracle_on_records() {
+    for (_, kind) in encodings() {
+        for src in RECORD_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_records() {
+    for src in RECORD_DEMOS {
         assert_native_matches_rxm(src);
     }
 }

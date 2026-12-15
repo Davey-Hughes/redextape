@@ -78,6 +78,8 @@ pub enum TokenKind {
     // Sum types: `enum Name<T> { V, W(T) }`, and the path `Name::V` that names one of its variants.
     Enum,
     ColonColon, // ::
+    // Record types: `struct P { x: Nat }`.
+    Struct,
     // End of input.
     Eof,
 }

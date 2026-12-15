@@ -173,9 +173,13 @@ impl Lints {
                 }
             }
             // An assignment is not a READ. `let mut x = 1; x = 2;` never reads `x`, and both rules
-            // should say so independently — this is the behaviour rustc has for the same shapes.
-            Stmt::Assign { target, value, .. } => {
+            // should say so independently — this is the behaviour rustc has for the same shapes. A
+            // store into a field, `x.f = 2;`, is both: the rest of `x` is read to rebuild it.
+            Stmt::Assign { target, path, value, .. } => {
                 self.expr(value);
+                if !path.is_empty() {
+                    self.mark_use(target);
+                }
                 self.mark_assign(target);
             }
             // A lone `fn` is the degenerate case of a run of one; `block`'s loop is the normal call
@@ -191,7 +195,7 @@ impl Lints {
             Stmt::Expr(e) => self.expr(e),
             // No binding to push and no children to walk. A declaration's variants are reached by path,
             // never by name, so they are no locals to report.
-            Stmt::Error { .. } | Stmt::SumType { .. } => {}
+            Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } => {}
             // The bounds are read before the variable exists. The variable is an immutable local,
             // reported when unused as a `let` is (rustc does the same), and closed with the body.
             Stmt::For { var, start, end, body, .. } => {
@@ -266,7 +270,15 @@ impl Lints {
                     self.expr(i);
                 }
             }
-            Expr::Project { recv, .. } => self.expr(recv),
+            Expr::Project { recv, .. } | Expr::Field { recv, .. } => self.expr(recv),
+            Expr::RecordLit { fields, base, .. } => {
+                for f in fields {
+                    self.expr(&f.value);
+                }
+                if let Some(base) = base {
+                    self.expr(base);
+                }
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 self.expr(lhs);
                 self.expr(rhs);

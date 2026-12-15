@@ -54,9 +54,10 @@ behind the `serde` and `ts` features), which is what keeps it WASM-clean:
   the program's root, one per type, so every backend compares only numbers. A `match` is checked
   for missing and unreachable arms (`pattern.rs`, usefulness with a witness) and lowers arm by arm
    to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. Enum constructors
-   lower to pairs of a zero-based tag and a list of fields. Result types carry the reachable
-   declarations so the decoders can recover variant names and field types, including when reading
-   compiled `.tm` and `.rxm` files. A standard library
+   lower to pairs of a zero-based tag and a list of fields. Structs lower to lists of fields in
+   declaration order. The checker records each field access's receiver type for lowering and editor
+   navigation. Result types carry the reachable declarations so the decoders can recover variant names,
+   field names and field types, including when reading compiled `.tm` and `.rxm` files. A standard library
   written in the language itself (`src/library/*.rxt`, checked by `library.rs`) answers a method call
   no binding in scope answers, such as `xs.map(f)`, and the two functions a range `a..b` or `a..=b`
   calls: desugar binds the functions a program uses, and what they reach, around the program under
@@ -183,10 +184,16 @@ with 64 nested list types was accepted and one with 65 was refused.
 
 ### Named result limits
 
+The type checker checks the size and depth of struct field types before expanding type arguments.
+It uses the same per-type work and depth limits as compiled results, with a separate total budget
+for field types within an inference run. This keeps a chain of reads from repeatedly doubling a
+generic type in memory.
+
 Typed λ, rxm and Turing machine decoders, the value printer and the heap views use the same
 container depth and named-type instantiation limits. As of 2026-12-14, a path fits up to 512
 containers, counting each named value, list or tuple as one. Following a list spine adds no depth.
-An enum's tag selects the only variant whose field types are instantiated. Each walk can spend
+An enum's tag selects the only variant whose field types are instantiated. A struct uses its
+declared fields. Each walk can spend
 16,384 units on new field layouts, charging one per type node (including the layout tuple) and
 one per byte of a copied type name before substituting arguments. An instantiated field type
 must fit the compiled-header type depth limit. Cached layouts can be reused without another charge.

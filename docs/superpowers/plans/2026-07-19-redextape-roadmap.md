@@ -56632,3 +56632,96 @@ then restored from a saved copy and compared with `cmp`; every file compared equ
   lists in a field round-trip, and 65 are refused before object emission.
 - In `enum E { Z } fn f<E>(x: E) { E::Z } f(1)`, LSP navigation follows the annotation to the
   type parameter and the two constructor path names to the enum and its variant.
+
+#### STRUCTS: A DECLARED RECORD TYPE, LITERALS WITH SHORTHAND AND `..base`, FIELD READS AND ASSIGNMENT THROUGH A FIELD PATH, ALL DESUGARED TO THE LISTS THE BACKENDS ALREADY RUN (2026-12-14 UTC, lane `lang-records`, round 2 of language batch 2, on `aba020f` (#290))
+
+`struct P { x: Nat, y: Nat }` declares a record type at the top level of a program, with type parameters if it
+names any. `P { y: 2, x: 1 }` builds one, `P { x, ..p }` copies `p` with `x` given by the variable of that name,
+`p.x` reads a field and `p.x = 3;` or `p.i.v += 2;` stores through a path of fields into a `mut` binding. A record
+is the list of its fields in declaration order, so every backend runs it as it runs a list.
+
+##### WHAT A PERSON SEES
+
+- `P { x: 1, y: 2 }` prints as written; `[P { x: 1, y: 2 }, P { x: 3, y: 4 }].map(|p| p.x)` is `[1, 3]`, the closure
+  learning `p`'s type from the list it maps over.
+- A literal's values run in the order written, then its base once; `P { y: head([]), x: 1 / 0 }` faults on `head`.
+- In an `if`, `while`, `for` or `match` head a literal must be parenthesized, as in Rust: `if P { x: 1 }.x == 1`
+  is one error naming the fix, and `if (P { x: 1 }).x == 1 { 1 } else { 0 }` runs.
+- Refusals name what is wrong where: a type declared twice, a built-in name, `Unit` (reserved by compiled headers),
+  a declaration below the top level, an unknown type or field, a missing or repeated field, `_` in a field type, a
+  wrong type-argument count, a base of another type, a store into a tuple part or an immutable binding, and `==`
+  on a record.
+- `p.x = 2;` counts as a use of `p` for the unused-variable lints, since the rest of `p` is read to rebuild it.
+- The formatter writes a declaration one field to a line and a shorthand field as `x`. Typed prints read records
+  back in the λ, rxm and tape decoders and through compiled `.rxm` and `.tm` headers; a function field prints
+  `<fn>` and an empty struct `U {}`.
+- The language server resolves type uses, field labels, `p.x`, each assignment segment and a shorthand (to its
+  variable), lists references, hovers `struct P` with its fields, and nests fields under their struct in the
+  outline. The editor grammar reads `struct_declaration`, `struct_expression`, `field_initializer`,
+  `base_expression` and assignment to a `field_expression`, and highlights `struct`.
+
+##### WHAT THE BRANCH DOES
+
+- **Named types (commit 1):** the type model gains `Ty::Named` with `TyDefs` of record and sum bodies, decoders and
+  heap walks for both, header printing and reading of declarations, and AOT kind bytes. The enum lane carries its
+  own copy of this commit.
+- **Typed desugar table (commit 2):** `eq_types` becomes `node_types`, keyed by span and `TypedSite`, resolved in
+  the inference context that recorded each entry, so a discarded region's sites resolve in their own check.
+- **Structs (commit 3):** the lexer, parser, printer, binder, typeck, lints, hover, navigation and outline learn
+  the syntax. Typeck records each field read's receiver as `TypedSite::Field`, and desugar reads the record's field
+  order from it. A literal in declaration order with no base lowers each value into its cell; otherwise each written
+  value is bound to `$field{n}` in written order, the base to `$base{n}`, and the kept fields are read down one
+  shared `$tail` spine through `$spine{n}` lets. A read is `project_at`. A path assignment binds its value to
+  `$rhs{n}` first, then rebuilds the root with the path replaced. No new Core, instruction, operator or builtin.
+
+##### DECISIONS
+
+- **A field's type is written out in full**, so a declaration never needs inference.
+- **A literal in a statement head needs parentheses**, which keeps the head's `{` the body's; the editor grammar
+  gets the same reading from a precedence below every other use of a name.
+- **`.name(` is a method call**; a called field is written `(p.f)(x)`. A call's span starts at its grouped callee, as
+  it already did for any parenthesized callee.
+- **Only `mut` bindings take a path store**, and a tuple part cannot be stored into; neither existed before.
+- **Other front-ends** can reuse the typeck record arms, `record_lit_at`, `field_reads_at` and
+  `lower_path_assign_at` unchanged; only the surface syntax is redextape's.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit of the file named, run on the one test named, then restored from a saved copy and
+compared with `cmp`. Every one failed its test.
+
+| Broken | Failed |
+| --- | --- |
+| a parenthesized statement head no longer allows a literal | `what_the_refusals_leave_working_runs_without_a_diagnostic` |
+| a shorthand field printed `x: x` | `each_demo_prints_by_its_type_and_formats_to_itself` |
+| an unknown receiver's field read gives a fresh type, silently | `each_refused_program_names_what_is_wrong_where` |
+| a field store not counted as a use of its root | `what_the_refusals_leave_working_runs_without_a_diagnostic` |
+| no closure context for a call's closure argument | `each_demo_prints_by_its_type_and_formats_to_itself` (demo 11) |
+| the in-order fast path taken for any literal without a base | `each_demo_prints_by_its_type_and_formats_to_itself` (demo 2 reads 21) |
+| written values evaluated in declaration order | `a_literal_faults_on_the_first_field_written` |
+| an independent `$tail` chain per kept field | `kept_fields_are_read_down_one_shared_spine` |
+| a projection through bare `head` and `tail` | `a_projection_reads_through_the_hidden_builtins_at_its_own_span` |
+| the λ decoder accepting a list longer than the record | `a_record_is_read_only_from_a_list_of_exactly_its_fields` |
+| the rxm decoder without its final nil check | `a_record_is_read_only_from_a_list_of_exactly_its_fields` |
+| λ fields decoded at field 0's type | `every_typed_decoder_reads_each_demo_as_the_reference_prints_it` |
+| λ fields decoded in reverse | `every_typed_decoder_reads_each_demo_as_the_reference_prints_it` |
+| the AOT kind byte for a record written as 0 | `aot_binary_matches_reference` |
+| the binder without the typechecker's table | `a_struct_s_type_and_fields_resolve_to_their_declarations` |
+| fields hidden from the outline | `a_struct_s_fields_nest_under_it` |
+| the header-name guard dropped | `each_refused_program_names_what_is_wrong_where` (`Unit`) |
+| a discarded region's sites resolved in the live run | `a_discarded_region_resolves_its_field_reads_in_its_own_check` |
+| comparison operands left open instead of defaulting to `Nat` | `a_comparison_records_its_operand_type_after_open_parts_default` |
+| a called field printed without its parentheses | `a_called_field_keeps_its_parentheses_when_formatted` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The λ backend cannot lower a `mut` binding stored into inside a nested block**, its existing v1 limitation, so
+  the evaluation-order demos are read by the reference, rxm and the tape only.
+- **A record cannot be compared with `==`**; the error says so.
+- **A closure learns its parameter types only from the receiver and the arguments before it**, so
+  `twice(|p| P { x: p.x + 1 }, P { x: 1 })` asks for an annotation.
+- **Two errors for one mistake in two places**: a 65th field also reports "expected an expression", and a closure of
+  the wrong arity reports its field read as well as the arity.
+- **The formatter parenthesizes a literal in a `match` arm inside a statement head**, which is stable and means the
+  same, though not needed.
+- The LLVM oracle and the full gates are deferred to intake, as are the regenerated grammar sources and wasm.

@@ -71,6 +71,10 @@ pub enum DefKind {
     /// One variant of a `.rxt` `enum`, reached only through a path such as `Tree::Node`. Extentless,
     /// like a parameter: its line is its type's.
     Variant,
+    /// A `.rxt` `struct` declaration's name, over the whole declaration.
+    RecordType,
+    /// A field a `.rxt` `struct` declares, over its name and type.
+    Field,
 }
 
 /// Whether an occurrence introduces a name or mentions one.

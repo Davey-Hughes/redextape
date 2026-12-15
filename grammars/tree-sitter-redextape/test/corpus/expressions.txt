@@ -389,6 +389,35 @@ match t {
       (number))))
 
 ================================================================================
+the shared-bar closure also resets the restriction through its operands
+================================================================================
+
+match |p||q| p + P { x: 1 }.x { _ => 0 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (match_expression
+    (closure
+      (parameters
+        (identifier))
+      (closure
+        (parameters
+          (identifier))
+        (binary_expression
+          (identifier)
+          (field_expression
+            (struct_expression
+              (type_identifier)
+              (field_initializer
+                (identifier)
+                (number)))
+            (identifier)))))
+    (match_arm
+      (identifier)
+      (number))))
+
+================================================================================
 a braced arm body leaves out its comma, and a nested match is a body
 ================================================================================
 
@@ -538,3 +567,107 @@ if is_empty(xs) { panic((("index out of range"))) } else { head(xs) }
         (identifier)
         (arguments
           (identifier))))))
+
+================================================================================
+a struct literal with a shorthand field and a base, then a field read
+================================================================================
+
+P { y: 9, x, ..p }.x + P {}.y
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (field_expression
+      (struct_expression
+        (type_identifier)
+        (field_initializer
+          (identifier)
+          (number))
+        (field_initializer
+          (identifier))
+        (base_expression
+          (identifier)))
+      (identifier))
+    (field_expression
+      (struct_expression
+        (type_identifier))
+      (identifier))))
+
+================================================================================
+a name followed by `(` is a method call; a called field is grouped
+================================================================================
+
+p.f(1) + (p.f)(1)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (binary_expression
+    (method_call
+      (identifier)
+      (identifier)
+      (arguments
+        (number)))
+    (call_expression
+      (parenthesized_expression
+        (field_expression
+          (identifier)
+          (identifier)))
+      (arguments
+        (number)))))
+
+================================================================================
+a struct literal in an if head is grouped, and a name before a body is a value
+================================================================================
+
+if (P { x: 1 }).x == 1 { 1 } else if a { 2 } else { 0 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (if_expression
+    (binary_expression
+      (field_expression
+        (parenthesized_expression
+          (struct_expression
+            (type_identifier)
+            (field_initializer
+              (identifier)
+              (number))))
+        (identifier))
+      (number))
+    (block
+      (number))
+    (if_expression
+      (identifier)
+      (block
+        (number))
+      (block
+        (number)))))
+
+================================================================================
+a closure body resets a match head and can contain a bare struct literal
+================================================================================
+
+struct P { x: Nat }
+match || P { x: 1 } { _ => 0 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (type_identifier)
+    (field_declaration
+      (identifier)
+      (type_identifier)))
+  (match_expression
+    (closure
+      (struct_expression
+        (type_identifier)
+        (field_initializer
+          (identifier)
+          (number))))
+    (match_arm
+      (identifier)
+      (number))))

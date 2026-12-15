@@ -3,8 +3,8 @@
 //! always returns a tree (since a partial tree would be deleted by `format` = `print ∘ parse`).
 
 use crate::ast::{
-    BinOp, Block, Expr, ListRest, MatchArm, Message, Param, Pattern, PatternKind, Program, RestBinding, Stmt, TypeExpr,
-    TypeExprKind, TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, ListRest, MatchArm, Message, Param, Pattern, PatternKind, Program, RestBinding,
+    Stmt, TypeExpr, TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -117,7 +117,16 @@ fn parse_inner(src: &str) -> (Parsed<'_>, Vec<Diagnostic>, Completeness) {
             Program { block: Block { stmts: Vec::new(), tail: None, span: whole }, language: Language::Redextape };
         return (Parsed { program, comments, src }, diags, Completeness::Refused);
     }
-    let mut p = Parser { src, tokens, pos: 0, depth: 0, diags: Vec::new(), recovered: 0, open_if_end: usize::MAX };
+    let mut p = Parser {
+        src,
+        tokens,
+        pos: 0,
+        depth: 0,
+        diags: Vec::new(),
+        recovered: 0,
+        open_if_end: usize::MAX,
+        no_struct: false,
+    };
     let program = p.parse_program();
     p.finish_diagnostics();
     let completeness = if clean_lex && p.recovered == 0 { Completeness::Complete } else { Completeness::Recovered };
@@ -177,6 +186,10 @@ struct Parser<'a> {
     /// here, so `if c { x = 1; } (1, 2)` is two items. A position rather than a look at the parsed
     /// node, because `(if c { x = 1; }) + 1` hands back the same node from its parens and must go on.
     open_if_end: usize,
+    /// Whether an `Ident {` here starts a body rather than a struct literal: true in the head of an
+    /// `if`, `while`, `for` or `match`, false again inside any bracket, argument list, closure body or
+    /// field value written there.
+    no_struct: bool,
 }
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -278,10 +291,12 @@ impl Parser<'_> {
             TokenKind::For => return Ok(BlockItem::Stmt(self.parse_for()?)),
             TokenKind::Assert => return Ok(BlockItem::Stmt(self.parse_assert()?)),
             TokenKind::Enum => return Ok(BlockItem::Stmt(self.parse_enum()?)),
+            TokenKind::Struct => return Ok(BlockItem::Stmt(self.parse_struct()?)),
             _ => {}
         }
-        // An identifier followed by `=` or a compound `op=` is an assignment statement.
-        if self.peek().kind == TokenKind::Ident && starts_assignment(self.tokens[self.pos + 1].kind) {
+        // An identifier, any run of `.field` or `.k` after it, then `=` or a compound `op=`, is an
+        // assignment statement.
+        if self.peek().kind == TokenKind::Ident && starts_assignment(self.tokens[self.assign_path_end()].kind) {
             return Ok(BlockItem::Stmt(self.parse_assign()?));
         }
         let e = self.parse_expr()?;
@@ -534,9 +549,53 @@ impl Parser<'_> {
         Ok(Stmt::Fn { name, name_span: name_tok.span, params, body, span, type_params, ret })
     }
 
+    /// `struct Name<T> { field: Type, ... }`, a trailing comma allowed. Read wherever a statement may
+    /// stand; typeck refuses one below the top level.
+    fn parse_struct(&mut self) -> PResult<Stmt> {
+        let kw = self.expect(TokenKind::Struct, "`struct`")?;
+        let name_tok = self.expect(TokenKind::Ident, "a type name")?;
+        let type_params = self.parse_type_params()?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut fields = Vec::new();
+        while self.peek().kind != TokenKind::RBrace {
+            let tok = self.expect(TokenKind::Ident, "a field name")?;
+            self.expect(TokenKind::Colon, "`:` and the field's type")?;
+            let ty = self.parse_type()?;
+            if fields.len() == MAX_TUPLE_PARTS {
+                let msg = format!("a struct has at most {MAX_TUPLE_PARTS} fields");
+                return Err(Diagnostic::error(tok.span, msg));
+            }
+            fields.push(Param { name: self.text(tok.span), span: tok.span, ty: Some(ty) });
+            if self.peek().kind != TokenKind::Comma {
+                break;
+            }
+            self.bump();
+        }
+        let close = self.expect(TokenKind::RBrace, "`}`")?;
+        let name = self.text(name_tok.span);
+        Ok(Stmt::RecordType { name, name_span: name_tok.span, type_params, fields, span: kw.span.merge(close.span) })
+    }
+
+    /// Parse the head of an `if`, `while`, `for` or `match`, where `Ident {` starts the body.
+    fn parse_head(&mut self) -> PResult<Expr> {
+        let outer = std::mem::replace(&mut self.no_struct, true);
+        let r = self.parse_expr();
+        self.no_struct = outer;
+        r
+    }
+
+    /// Run `f` where `Ident {` starts a struct literal again: inside a bracket, an argument list, a
+    /// closure body or a field value.
+    fn allowing_struct<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        let outer = std::mem::replace(&mut self.no_struct, false);
+        let r = f(self);
+        self.no_struct = outer;
+        r
+    }
+
     fn parse_while(&mut self) -> PResult<Stmt> {
         let kw = self.expect(TokenKind::While, "`while`")?;
-        let cond = self.parse_expr()?;
+        let cond = self.parse_head()?;
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
         Ok(Stmt::While { cond, body, span })
@@ -549,7 +608,7 @@ impl Parser<'_> {
         let var_tok = self.expect(TokenKind::Ident, "a loop variable name")?;
         let var = Param { name: self.text(var_tok.span), span: var_tok.span, ty: None };
         self.expect(TokenKind::In, "`in`")?;
-        let mut head = self.parse_expr()?;
+        let mut head = self.parse_head()?;
         let body = self.parse_braced_block()?;
         let span = kw.span.merge(body.span);
         let Expr::Range { start, end, inclusive, span: range_span } = &mut head else {
@@ -645,9 +704,33 @@ impl Parser<'_> {
         Ok((args, kw.span.merge(close.span)))
     }
 
+    /// The position just past the identifier here and any run of `.name` or `.k` after it.
+    fn assign_path_end(&self) -> usize {
+        let mut i = self.pos + 1;
+        while self.tokens[i].kind == TokenKind::Dot
+            && matches!(self.tokens[i + 1].kind, TokenKind::Ident | TokenKind::Nat(_))
+        {
+            i += 2;
+        }
+        i
+    }
+
     fn parse_assign(&mut self) -> PResult<Stmt> {
         let name_tok = self.bump(); // Ident (checked by caller)
         let target = self.text(name_tok.span);
+        let mut path = Vec::new();
+        while self.peek().kind == TokenKind::Dot {
+            self.bump();
+            let seg = self.bump(); // Ident or Nat (checked by `assign_path_end`)
+            if matches!(seg.kind, TokenKind::Nat(_)) {
+                return Err(Diagnostic::error(seg.span, "a tuple part cannot be assigned"));
+            }
+            // Each field costs one level, as it does in an expression: the path rebuilds by recursion.
+            if self.depth + u32::try_from(path.len()).unwrap_or(u32::MAX) >= MAX_PARSE_DEPTH {
+                return Err(Diagnostic::error(seg.span, "field path nested too deeply"));
+            }
+            path.push(Param { name: self.text(seg.span), span: seg.span, ty: None });
+        }
         // The caller saw `=` or a compound token here, so the `expect` only ever passes.
         let op = compound_op(self.peek().kind);
         if op.is_some() {
@@ -657,7 +740,7 @@ impl Parser<'_> {
         }
         let value = self.parse_expr_recovering();
         let semi = self.expect_or_record(TokenKind::Semi, "`;`");
-        Ok(Stmt::Assign { target, target_span: name_tok.span, value, op, span: name_tok.span.merge(semi) })
+        Ok(Stmt::Assign { target, path, target_span: name_tok.span, value, op, span: name_tok.span.merge(semi) })
     }
 
     fn parse_param_list(&mut self, close: TokenKind) -> PResult<Vec<Param>> {
@@ -689,7 +772,7 @@ impl Parser<'_> {
             self.depth -= 1;
             return Err(Diagnostic::error(self.peek().span, "block nested too deeply"));
         }
-        let r = self.parse_braced_block_inner();
+        let r = self.allowing_struct(Self::parse_braced_block_inner);
         self.depth -= 1;
         r
     }
@@ -812,7 +895,7 @@ impl Parser<'_> {
             match self.peek().kind {
                 TokenKind::LParen => {
                     self.bump();
-                    let args = self.parse_expr_list(TokenKind::RParen)?;
+                    let args = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RParen))?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Call { callee: Box::new(e), args, span };
@@ -830,10 +913,20 @@ impl Parser<'_> {
                 }
                 TokenKind::Dot => {
                     self.bump();
-                    let name_tok = self.expect(TokenKind::Ident, "a method name")?;
+                    let name_tok = self.expect(TokenKind::Ident, "a field or method name")?;
                     let name = self.text(name_tok.span);
-                    self.expect(TokenKind::LParen, "`(`")?;
-                    let args = self.parse_expr_list(TokenKind::RParen)?;
+                    if self.peek().kind != TokenKind::LParen {
+                        // A field read recurses into its receiver as a projection does, so costs a level.
+                        self.depth += 1;
+                        if self.depth > MAX_PARSE_DEPTH {
+                            return Err(Diagnostic::error(name_tok.span, "field chain nested too deeply"));
+                        }
+                        let span = e.span().merge(name_tok.span);
+                        e = Expr::Field { recv: Box::new(e), name, name_span: name_tok.span, span };
+                        continue;
+                    }
+                    self.bump();
+                    let args = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RParen))?;
                     let close = self.expect(TokenKind::RParen, "`)`")?;
                     let span = e.span().merge(close.span);
                     e = Expr::Method { recv: Box::new(e), name, name_span: name_tok.span, args, span };
@@ -904,6 +997,23 @@ impl Parser<'_> {
                 if self.peek().kind == TokenKind::ColonColon {
                     return self.parse_path(t);
                 }
+                if self.peek().kind == TokenKind::LBrace {
+                    if !self.no_struct {
+                        return self.parse_record_rest(t);
+                    }
+                    let kind = |i: usize| self.tokens.get(self.pos + i).map(|t| t.kind);
+                    let (next, after) = (kind(1), kind(2));
+                    let literal = next == Some(TokenKind::DotDot)
+                        || (next == Some(TokenKind::Ident)
+                            && matches!(after, Some(TokenKind::Colon | TokenKind::Comma)));
+                    if literal {
+                        // Read as the literal it plainly is, so the head's body after it still parses
+                        // and the one mistake is one error.
+                        let msg = "a struct literal is not allowed here; wrap it in parentheses";
+                        self.record(Diagnostic::error(t.span.merge(self.peek().span), msg));
+                        return self.allowing_struct(|p| p.parse_record_rest(t));
+                    }
+                }
                 Ok(Expr::Var { name: self.text(t.span), span: t.span })
             }
             TokenKind::ColonColon => Err(Diagnostic::error(t.span, "a path names a type and one of its variants")),
@@ -918,38 +1028,10 @@ impl Parser<'_> {
                 let chars = crate::escape::scan(self.src, t.span.start).chars;
                 Ok(Expr::Str { chars, span: t.span })
             }
-            TokenKind::LParen => {
-                self.bump();
-                let first = self.parse_expr()?;
-                if self.peek().kind != TokenKind::Comma {
-                    // `(e)` is grouping: the expression itself, its span unwidened.
-                    self.expect(TokenKind::RParen, "`)`")?;
-                    return Ok(first);
-                }
-                let comma = self.bump();
-                if self.peek().kind == TokenKind::RParen {
-                    return Err(Diagnostic::error(comma.span, "a tuple needs two or more parts"));
-                }
-                let mut items = vec![first];
-                while self.peek().kind != TokenKind::RParen {
-                    let part = self.parse_expr()?;
-                    if items.len() == MAX_TUPLE_PARTS {
-                        let msg = format!("a tuple has at most {MAX_TUPLE_PARTS} parts");
-                        return Err(Diagnostic::error(part.span(), msg));
-                    }
-                    items.push(part);
-                    if self.peek().kind == TokenKind::Comma {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
-                let close = self.expect(TokenKind::RParen, "`)`")?;
-                Ok(Expr::Tuple { items, span: t.span.merge(close.span) })
-            }
+            TokenKind::LParen => self.allowing_struct(|p| p.parse_paren_rest(t)),
             TokenKind::LBracket => {
                 self.bump();
-                let items = self.parse_expr_list(TokenKind::RBracket)?;
+                let items = self.allowing_struct(|p| p.parse_expr_list(TokenKind::RBracket))?;
                 let close = self.expect(TokenKind::RBracket, "`]`")?;
                 Ok(Expr::List { items, span: t.span.merge(close.span) })
             }
@@ -980,7 +1062,7 @@ impl Parser<'_> {
                 self.bump();
                 let params = self.parse_param_list(TokenKind::Pipe)?;
                 self.closing_pipe()?;
-                let body = self.parse_expr()?;
+                let body = self.allowing_struct(Self::parse_expr)?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params, body: Box::new(body), span })
             }
@@ -989,7 +1071,7 @@ impl Parser<'_> {
             // before an atom is looked for.
             TokenKind::OrOr => {
                 self.bump();
-                let body = self.parse_expr()?;
+                let body = self.allowing_struct(Self::parse_expr)?;
                 let span = t.span.merge(body.span());
                 Ok(Expr::Lambda { params: Vec::new(), body: Box::new(body), span })
             }
@@ -1011,6 +1093,75 @@ impl Parser<'_> {
             TokenKind::Assert => Err(Diagnostic::error(t.span, "`assert` is a statement")),
             _ => Err(Diagnostic::error(t.span, "expected an expression")),
         }
+    }
+
+    /// The rest of `(e)` or a tuple `(e1, e2, ...)` after its `(`, `t`.
+    fn parse_paren_rest(&mut self, t: Token) -> PResult<Expr> {
+        self.bump();
+        let first = self.parse_expr()?;
+        if self.peek().kind != TokenKind::Comma {
+            // `(e)` is grouping: the expression itself, its span unwidened.
+            self.expect(TokenKind::RParen, "`)`")?;
+            return Ok(first);
+        }
+        let comma = self.bump();
+        if self.peek().kind == TokenKind::RParen {
+            return Err(Diagnostic::error(comma.span, "a tuple needs two or more parts"));
+        }
+        let mut items = vec![first];
+        while self.peek().kind != TokenKind::RParen {
+            let part = self.parse_expr()?;
+            if items.len() == MAX_TUPLE_PARTS {
+                let msg = format!("a tuple has at most {MAX_TUPLE_PARTS} parts");
+                return Err(Diagnostic::error(part.span(), msg));
+            }
+            items.push(part);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        let close = self.expect(TokenKind::RParen, "`)`")?;
+        Ok(Expr::Tuple { items, span: t.span.merge(close.span) })
+    }
+
+    /// The rest of a struct literal `Name { x: e, y, ..base }` after its name, `name`: the fields in
+    /// source order, a trailing comma allowed except after the base, which comes last.
+    fn parse_record_rest(&mut self, name: Token) -> PResult<Expr> {
+        self.bump(); // `{` (checked by caller)
+        let mut fields = Vec::new();
+        let mut base = None;
+        self.allowing_struct(|p| {
+            while p.peek().kind != TokenKind::RBrace {
+                if p.peek().kind == TokenKind::DotDot {
+                    p.bump();
+                    base = Some(Box::new(p.parse_expr()?));
+                    break;
+                }
+                let tok = p.expect(TokenKind::Ident, "a field name or `..`")?;
+                let field = p.text(tok.span);
+                let (value, shorthand) = if p.peek().kind == TokenKind::Colon {
+                    p.bump();
+                    (p.parse_expr()?, false)
+                } else {
+                    (Expr::Var { name: field.clone(), span: tok.span }, true)
+                };
+                if fields.len() == MAX_TUPLE_PARTS {
+                    let msg = format!("a struct literal has at most {MAX_TUPLE_PARTS} fields");
+                    return Err(Diagnostic::error(tok.span, msg));
+                }
+                fields.push(FieldInit { name: field, name_span: tok.span, value, shorthand });
+                if p.peek().kind != TokenKind::Comma {
+                    break;
+                }
+                p.bump();
+            }
+            Ok(())
+        })?;
+        let close = self.expect(TokenKind::RBrace, "`}`")?;
+        let span = name.span.merge(close.span);
+        Ok(Expr::RecordLit { name: self.text(name.span), name_span: name.span, fields, base, span })
     }
 
     /// The `|` that closes a closure's parameter list. The lexer always takes `||` as one token, so in
@@ -1171,7 +1322,7 @@ impl Parser<'_> {
     /// followed by a braced block or, for `else if`, the next `if` of the chain. A chain that ends
     /// without `else` is open: see `open_if_end`.
     fn parse_if_rest(&mut self, kw: Token) -> PResult<Expr> {
-        let cond = self.parse_expr()?;
+        let cond = self.parse_head()?;
         let then_blk = self.parse_braced_block()?;
         if self.peek().kind != TokenKind::Else {
             self.open_if_end = self.pos;
@@ -1211,14 +1362,14 @@ impl Parser<'_> {
     /// the last arm, and after a body that is a block, an `if` or a `match`, which end at their own
     /// `}`; no other body may run into the next arm's pattern.
     fn parse_match_rest(&mut self, kw: Token) -> PResult<Expr> {
-        let scrutinee = self.parse_expr()?;
+        let scrutinee = self.parse_head()?;
         let open = self.expect(TokenKind::LBrace, "`{`")?;
         if self.peek().kind == TokenKind::RBrace {
             let close = self.bump();
             self.record(Diagnostic::error(open.span.merge(close.span), "a `match` needs at least one arm"));
             return Ok(Expr::Error { span: kw.span.merge(close.span) });
         }
-        match self.parse_match_arms() {
+        match self.allowing_struct(Self::parse_match_arms) {
             Ok(arms) => {
                 let close = self.expect(TokenKind::RBrace, "`}`")?;
                 Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, span: kw.span.merge(close.span) })

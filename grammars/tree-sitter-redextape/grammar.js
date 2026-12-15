@@ -9,6 +9,41 @@
  * See "What the grammar covers" in the README for compact type-annotation captures and the
  * editor grammar's treatment of open `if`s and exit expressions.
  */
+function expressionRules(head) {
+  // Only these forms carry a head's brace restriction into their operands. Delimited expressions
+  // and closure bodies use the regular expression rule again, as `parse_head` and `allowing_struct` do.
+  const bound = $ => head ? $._head_range_bound : $._range_bound
+  const expr = $ => head ? $._head_expression : $._expression
+  const rules = {
+    // Binding powers match `infix_op`; each operator is left-associative.
+    binary_expression: $ => choice(
+      prec.left(1, seq(bound($), '||', bound($))),
+      prec.left(2, seq(bound($), '&&', bound($))),
+      prec.left(3, seq(bound($), choice('==', '!=', '<', '<=', '>', '>='), bound($))),
+      prec.left(4, seq(bound($), choice('+', '-'), bound($))),
+      prec.left(5, seq(bound($), choice('*', '/', '%'), bound($))),
+    ),
+    // A range binds below every infix operator. Nested ranges need grouping.
+    range_expression: $ => prec.left(0, seq(
+      field('start', bound($)),
+      choice('..', '..='),
+      field('end', bound($)),
+    )),
+    // Prefix `!` binds tighter than infix operators but looser than postfix ones.
+    unary_expression: $ => prec(6, seq('!', field('operand', bound($)))),
+    call_expression: $ => prec(10, seq(field('function', bound($)), '(', optional($.arguments), ')')),
+
+    // `.name(` is a method call; a called field must be grouped.
+    method_call: $ => prec(11, seq(
+      field('receiver', bound($)), '.', field('method', $.identifier), '(', optional($.arguments), ')',
+    )),
+    // A numeric field is a tuple projection; the same postfix precedence applies to named fields.
+    field_expression: $ => prec(10, seq(field('value', bound($)), '.', field('field', choice($.number, $.identifier)))),
+    return_expression: $ => prec.right(seq('return', optional(field('value', expr($))))),
+  }
+  return head ? Object.fromEntries(Object.entries(rules).map(([name, rule]) => [`_head_${name}`, rule])) : rules
+}
+
 module.exports = grammar({
   name: 'redextape',
 
@@ -16,8 +51,8 @@ module.exports = grammar({
   word: $ => $.identifier,
 
   conflicts: $ => [
-    [$._range_bound, $._braced_match_body],
-    [$._range_bound, $._grouped_statement_match],
+    [$._atoms, $._braced_match_body],
+    [$._atoms, $._grouped_statement_match],
   ],
 
   // The class lists EXACTLY the code points `is_ascii_whitespace()` accepts — the WhatWG Infra set:
@@ -44,6 +79,7 @@ module.exports = grammar({
     _statement: $ => choice(
       $.let_statement,
       $.function_definition,
+      $.struct_declaration,
       $.while_statement,
       $.for_statement,
       $.assignment,
@@ -135,9 +171,22 @@ module.exports = grammar({
       optional(seq('(', $._type, repeat(seq(',', $._type)), optional(','), ')')),
     ),
 
+    // Fields are written `name: T`, the type in full, a trailing comma allowed; `struct U {}` has none.
+    // The type checker, not the parser, refuses a declaration that is not at the top level.
+    struct_declaration: $ => seq(
+      'struct',
+      field('name', $._type_identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      '{',
+      optional(seq($.field_declaration, repeat(seq(',', $.field_declaration)), optional(','))),
+      '}',
+    ),
+
+    field_declaration: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
+
     while_statement: $ => seq(
       'while',
-      field('condition', $._expression),
+      field('condition', $._head_expression),
       field('body', $.block),
     ),
 
@@ -146,12 +195,14 @@ module.exports = grammar({
       'for',
       field('variable', $.identifier),
       'in',
-      field('list', $._expression),
+      field('list', $._head_expression),
       field('body', $.block),
     ),
 
+    // A path target is `root.field…`, field names only: `parse_assign` refuses a tuple part, which this
+    // grammar, wider, takes as a `field_expression` like any other.
     assignment: $ => seq(
-      field('target', $.identifier),
+      field('target', choice($.identifier, $.field_expression)),
       choice('=', '+=', '-=', '*=', '/=', '%='),
       field('value', $._expression),
       ';',
@@ -198,18 +249,36 @@ module.exports = grammar({
     // A closure or return takes the entire range before reducing its first bound as a value.
     _expression: $ => choice($.range_expression, prec.right($._range_bound)),
 
+    _head_expression: $ => choice(alias($._head_range_expression, $.range_expression), prec.right($._head_range_bound)),
+
+    _head_range_bound: $ => choice(
+      alias($._head_binary_expression, $.binary_expression),
+      alias($._head_unary_expression, $.unary_expression),
+      alias($._head_call_expression, $.call_expression),
+      alias($._head_method_call, $.method_call),
+      alias($._head_field_expression, $.field_expression),
+      alias($._head_return_expression, $.return_expression),
+      $._atoms,
+    ),
+
     _range_bound: $ => choice(
       $.binary_expression,
       $.unary_expression,
       $.call_expression,
       $.method_call,
+      $.field_expression,
+      $.return_expression,
+      $.struct_expression,
+      $._atoms,
+    ),
+
+    _atoms: $ => choice(
       $.if_expression,
       $.match_expression,
       $.closure,
       $.list,
       $.parenthesized_expression,
       $.tuple,
-      $.field_expression,
       $.block,
       $.scoped_identifier,
       $.identifier,
@@ -219,56 +288,18 @@ module.exports = grammar({
       $.char,
       $.break_expression,
       $.continue_expression,
-      $.return_expression,
       $.panic_expression,
     ),
 
-    // Binding powers mirror `parser.rs`'s `infix_op` exactly: `||` 1, `&&` 2, comparisons 3, additive 4,
-    // multiplicative (`*`, `/`, `%`) 5, all left-associative (`parse_binary_inner` recurses at `bp + 1`).
-    binary_expression: $ => choice(
-      prec.left(1, seq($._range_bound, '||', $._range_bound)),
-      prec.left(2, seq($._range_bound, '&&', $._range_bound)),
-      prec.left(3, seq($._range_bound, choice('==', '!=', '<', '<=', '>', '>='), $._range_bound)),
-      prec.left(4, seq($._range_bound, choice('+', '-'), $._range_bound)),
-      prec.left(5, seq($._range_bound, choice('*', '/', '%'), $._range_bound)),
-    ),
-
-    // `a..b` binds below `||`; a nested range needs grouping.
-    range_expression: $ => prec.left(0, seq(
-      field('start', $._range_bound),
-      choice('..', '..='),
-      field('end', $._range_bound),
-    )),
-
-    // Prefix `!` binds tighter than every infix operator and looser than the postfixes, matching
-    // `parse_prefix` running in `parse_binary_inner`'s operand position and calling `parse_postfix`
-    // for its operand: `!a == b` is `(!a) == b`, `!f(x)` is `!(f(x))`.
-    unary_expression: $ => prec(6, seq('!', field('operand', $._range_bound))),
-
-    // Postfix binds tighter than any infix operator, matching `parse_postfix` running inside
-    // `parse_binary_inner`'s operand position.
-    call_expression: $ => prec(10, seq(
-      field('function', $._range_bound),
-      '(',
-      optional($.arguments),
-      ')',
-    )),
-
-    method_call: $ => prec(10, seq(
-      field('receiver', $._range_bound),
-      '.',
-      field('method', $.identifier),
-      '(',
-      optional($.arguments),
-      ')',
-    )),
+    ...expressionRules(false),
+    ...expressionRules(true),
 
     // `else` is optional, and after it comes a block or another `if` (`else if`). An `if` without one
     // is a statement in `parse_if_rest`, which takes nothing after it; this grammar lets one stand as
     // an operand too, which only widens what it accepts.
     if_expression: $ => prec.right(seq(
       'if',
-      field('condition', $._expression),
+      field('condition', $._head_expression),
       field('consequence', $.block),
       optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
     )),
@@ -277,14 +308,11 @@ module.exports = grammar({
 
     continue_expression: _ => 'continue',
 
-    // `parse_exit_rest` reads the value with `parse_expr`, so it runs as far as an expression can.
-    return_expression: $ => prec.right(seq('return', optional(field('value', $._expression)))),
-
     // At least one arm. An arm whose body is a block, an `if` or a `match` may leave out its comma,
     // as `parse_match_arms` lets it; any other arm takes one unless it is the last.
     match_expression: $ => seq(
       'match',
-      field('value', $._expression),
+      field('value', $._head_expression),
       '{',
       choice(
         seq(repeat($._match_arm_before_another), $.match_arm),
@@ -370,17 +398,24 @@ module.exports = grammar({
       ')',
     ),
 
-    // `recv.k`: a postfix like a call or a method, so at the same precedence. The index is the lexer's
-    // `Nat` token, which is why `1.0` is a projection on `1` here as in `parse_postfix`.
-    field_expression: $ => prec(10, seq(
-      field('value', $._range_bound),
-      '.',
-      field('field', $.number),
-    )),
-
     // `Type::Variant`, as `parse_path` reads it: exactly two segments, no type arguments. Called, it is a
     // `call_expression` whose function is this node.
     scoped_identifier: $ => seq(field('type', $.identifier), '::', field('name', $.identifier)),
+
+    // A brace after a name starts a literal outside the restricted head grammar.
+    struct_expression: $ => prec(1, seq(
+      field('name', alias($.identifier, $.type_identifier)),
+      '{',
+      optional(choice(
+        seq($.field_initializer, repeat(seq(',', $.field_initializer)), optional(seq(',', optional($.base_expression)))),
+        $.base_expression,
+      )),
+      '}',
+    )),
+
+    field_initializer: $ => seq(field('name', $.identifier), optional(seq(':', field('value', $._expression)))),
+
+    base_expression: $ => seq('..', field('value', $._expression)),
 
     // Types, as `parse_type` reads them. A type parameter list takes at least one name, a trailing
     // comma allowed; `_` there is `parse_type_params`' error, not this grammar's, as a known escape is

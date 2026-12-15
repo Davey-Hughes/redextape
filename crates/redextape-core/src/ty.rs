@@ -603,7 +603,9 @@ pub(crate) fn show_def_mapped(out: &mut String, spans: &mut Classified, name: &s
             }
         }
     }
-    out.push(' ');
+    if !matches!(&def.kind, TyDefKind::Record(fields) if fields.is_empty()) {
+        out.push(' ');
+    }
     push_span(out, spans, "}", Punct);
 }
 
@@ -658,11 +660,11 @@ pub(crate) fn parse_def(keyword: &str, rest: &str) -> Result<(String, TyDef), St
     }
     let body = after.strip_prefix('{').and_then(|b| b.strip_suffix('}')).ok_or_else(shape)?;
     let mut items = split_top(body).ok_or_else(shape)?;
-    if items.last().is_some_and(|i| i.trim().is_empty()) && items.len() > 1 {
-        items.pop(); // a trailing comma
-    }
     if items.len() == 1 && items[0].trim().is_empty() {
         items.clear();
+    }
+    if items.last().is_some_and(|i| i.trim().is_empty()) && items.len() > 1 {
+        items.pop(); // a trailing comma
     }
     let kind = if keyword == "enum" {
         let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
@@ -702,9 +704,6 @@ pub(crate) fn parse_def(keyword: &str, rest: &str) -> Result<(String, TyDef), St
                 return Err(format!("`{field}` is declared twice in `{name}`"));
             }
             fields.push((field.to_string(), ty));
-        }
-        if fields.is_empty() {
-            return Err(format!("`{name}` declares no fields"));
         }
         TyDefKind::Record(fields)
     } else {
@@ -959,19 +958,45 @@ pub(crate) enum UnfoldError {
     Limit,
 }
 
-/// Charge repeated parameters at every use before allocating any substituted field types.
-fn reserve_instantiation(ty: &Ty, args: &[Ty], depth: usize, left: &mut usize) -> Result<(), UnfoldError> {
-    if depth > MAX_TY_DEPTH {
-        return Err(UnfoldError::Limit);
+#[derive(Clone, Copy)]
+pub(crate) enum TypeVars<'a, 'trial> {
+    Params(&'a [Ty]),
+    Inferred(&'a HashMap<u32, Ty>),
+    Trial { inferred: &'a HashMap<u32, Ty>, provisional: &'trial HashMap<u32, &'a Ty> },
+}
+
+impl<'a> TypeVars<'a, '_> {
+    pub(crate) fn binding(self, var: u32) -> Option<&'a Ty> {
+        match self {
+            Self::Params(_) => None,
+            Self::Inferred(subst) => subst.get(&var),
+            Self::Trial { inferred, provisional } => provisional.get(&var).copied().or_else(|| inferred.get(&var)),
+        }
     }
+}
+
+/// Charge repeated types at every use before allocating them.
+pub(crate) fn reserve_type<'t>(
+    mut ty: &'t Ty,
+    vars: TypeVars<'t, '_>,
+    depth_left: usize,
+    left: &mut usize,
+) -> Result<(), UnfoldError> {
     if let Ty::Var(i) = ty
+        && let TypeVars::Params(args) = vars
         && let Some(arg) = usize::try_from(*i).ok().and_then(|i| args.get(i))
     {
-        return reserve_instantiation(arg, &[], depth, left);
+        return reserve_type(arg, TypeVars::Params(&[]), depth_left, left);
+    }
+    while let Ty::Var(i) = ty
+        && let Some(next) = vars.binding(*i)
+    {
+        *left = left.checked_sub(1).ok_or(UnfoldError::Limit)?;
+        ty = next;
     }
     let name_bytes = if let Ty::Named(name, _) = ty { name.len() } else { 0 };
     *left = left.checked_sub(1 + name_bytes).ok_or(UnfoldError::Limit)?;
-    let mut child = |part| reserve_instantiation(part, args, depth + 1, left);
+    let mut child = |part| reserve_type(part, vars, depth_left.checked_sub(1).ok_or(UnfoldError::Limit)?, left);
     match ty {
         Ty::List(elem) => child(elem),
         Ty::Fun(params, result) => params.iter().chain([result.as_ref()]).try_for_each(child),
@@ -1005,7 +1030,7 @@ pub(crate) struct Unfolder<'d> {
 }
 
 /// Shared across all field layouts a typed walk builds, independent of its data budget.
-const MAX_INSTANTIATION_WORK: usize = 16_384;
+pub(crate) const MAX_INSTANTIATION_WORK: usize = 16_384;
 
 impl<'d> Unfolder<'d> {
     pub(crate) fn new(defs: Option<&'d TyDefs>) -> Self {
@@ -1045,7 +1070,7 @@ impl<'d> Unfolder<'d> {
         };
         let types = tag.map(|_| &Ty::Nat).into_iter().chain(sum_fields).chain(record_fields.iter().map(|(_, ty)| ty));
         self.left = self.left.checked_sub(1).ok_or(UnfoldError::Limit)?;
-        types.clone().try_for_each(|t| reserve_instantiation(t, args, 0, &mut self.left))?;
+        types.clone().try_for_each(|t| reserve_type(t, TypeVars::Params(args), MAX_TY_DEPTH, &mut self.left))?;
         let cells = Ty::Tuple(types.map(|t| subst_params(t, args)).collect());
         let unfolded = Rc::new(Unfolded { cells, layout });
         self.cache.insert(key, Rc::clone(&unfolded));
@@ -1498,6 +1523,7 @@ mod tests {
             "enum Either<A, B> { Left(A), Right(B) }",
             "enum Op { Inc((Nat) -> Nat), Stop }",
             "struct P<T> { x: Nat, y: (T) -> Option<T> }",
+            "struct Empty {}",
         ] {
             let (name, def) = def_of(line).unwrap_or_else(|why| panic!("`{line}`: {why}"));
             assert_eq!(show_def(&name, &def), line);
@@ -1516,7 +1542,6 @@ mod tests {
         for (line, said) in [
             ("enum List<T> { Nil }", "`List` is a built-in type and cannot be declared"),
             ("enum Void { }", "`Void` declares no variants"),
-            ("struct Empty { }", "`Empty` declares no fields"),
             ("enum Tree { Leaf, Leaf }", "`Leaf` is declared twice in `Tree`"),
             ("struct P { x: Nat, x: Bool }", "`x` is declared twice in `P`"),
             ("enum Pair<T, T> { P(T) }", "`T` is declared twice in `Pair`'s parameters"),

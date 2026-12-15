@@ -18,8 +18,8 @@
 use std::borrow::Borrow;
 
 use crate::ast::{
-    BinOp, Block, Expr, MatchArm, Message, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
-    TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, MatchArm, Message, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
+    TypeExprKind, TypeParam, Variant,
 };
 use crate::parser::Parsed;
 use crate::span::Span;
@@ -121,6 +121,9 @@ struct Printer<'a> {
     /// observable — some ancestor is guaranteed to rewind it and reprint, and that reprint runs with
     /// the counter one lower, until the outermost print runs at zero and prints for real.
     speculating: usize,
+    /// Whether a struct literal printed here must take parentheses, as the parser's flag of the same
+    /// name says: in the head of an `if`, `while`, `for` or `match`, outside any bracket.
+    no_struct: bool,
     /// Test-only count of `expr_prec` entries: the unit of work a discarded inline attempt repeats.
     /// DELIBERATELY NOT ON `Mark` — a rewind discards the OUTPUT of a speculative print, and what this
     /// counts is that the print happened at all. It is the only way to assert `speculating`'s
@@ -150,6 +153,7 @@ impl<'a> Printer<'a> {
             level: 0,
             last_end: 0,
             speculating: 0,
+            no_struct: false,
             width,
             #[cfg(test)]
             prints: 0,
@@ -313,11 +317,26 @@ impl<'a> Printer<'a> {
                 self.out.push('.');
                 self.out.push_str(&index.to_string());
             }
+            // Recursive for the same reason: the parser charges each field read a level.
+            Expr::Field { recv, name, .. } => {
+                self.expr_prec(recv, ATOM_BP);
+                self.out.push('.');
+                self.out.push_str(name);
+            }
+            Expr::RecordLit { name, name_span, fields, base, span } => {
+                if self.no_struct {
+                    self.out.push('(');
+                    self.allowing_struct(|p| p.expr_prec(e, 0));
+                    self.out.push(')');
+                    return;
+                }
+                self.record_lit(name, *name_span, fields, base.as_deref(), *span);
+            }
             Expr::Lambda { params, body, .. } => {
                 self.out.push('|');
                 param_list(&mut self.out, params);
                 self.out.push_str("| ");
-                self.expr_prec(body, 0);
+                self.allowing_struct(|p| p.expr_prec(body, 0));
             }
             Expr::Call { .. } | Expr::Method { .. } => self.postfix_chain(e),
             Expr::Block { block, .. } => self.braced(block),
@@ -354,6 +373,95 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Run `f` with `no_struct` set to `head`, then restore it.
+    fn with_no_struct(&mut self, head: bool, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.no_struct, head);
+        f(self);
+        self.no_struct = outer;
+    }
+
+    /// Print the head of an `if`, `while`, `for` or `match`, where a struct literal takes parentheses.
+    fn head(&mut self, e: &Expr) {
+        self.with_no_struct(true, |p| p.expr_prec(e, 0));
+    }
+
+    fn allowing_struct(&mut self, f: impl FnOnce(&mut Self)) {
+        self.with_no_struct(false, f);
+    }
+
+    /// `P { x: 1, y, ..base }` on one line when it fits and holds no comment, as `bracketed` decides,
+    /// and otherwise one field per line, each ending in a comma but the base, which Rust forbids one.
+    fn record_lit(&mut self, name: &str, name_span: Span, fields: &[FieldInit], base: Option<&Expr>, span: Span) {
+        self.out.push_str(name);
+        let open = self.outside_comments(name_span.end, '{').unwrap_or(name_span.end);
+        let region = Span::new(open, span.end);
+        let must_break = self.contains_comment(region);
+        if fields.is_empty() && base.is_none() && !must_break {
+            self.out.push_str(" {}");
+            return;
+        }
+        let outer = std::mem::replace(&mut self.no_struct, false);
+        if !must_break {
+            let mark = self.mark();
+            self.speculating += 1;
+            self.out.push_str(" { ");
+            for (i, f) in fields.iter().enumerate() {
+                if i > 0 {
+                    self.out.push_str(", ");
+                }
+                self.field_init(f);
+            }
+            if let Some(base) = base {
+                if !fields.is_empty() {
+                    self.out.push_str(", ");
+                }
+                self.out.push_str("..");
+                self.expr_prec(base, 0);
+            }
+            self.out.push_str(" }");
+            self.speculating -= 1;
+            if self.fits_inline_since(mark) {
+                self.no_struct = outer;
+                return;
+            }
+            self.rewind(mark);
+        }
+        if !self.abort_if_speculating() {
+            self.out.push_str(" {");
+            self.level += 1;
+            for (i, f) in fields.iter().enumerate() {
+                self.open_line(f.name_span.start, i == 0);
+                self.field_init(f);
+                self.out.push(',');
+                self.last_end = f.value.span().end.max(f.name_span.end);
+                let upto =
+                    fields.get(i + 1).map_or_else(|| base.map_or(span.end, |b| b.span().start), |n| n.name_span.start);
+                self.flush_before(upto.min(self.next_boundary(&f.value)), false);
+            }
+            if let Some(base) = base {
+                self.open_line(base.span().start, fields.is_empty());
+                self.out.push_str("..");
+                self.expr_prec(base, 0);
+                self.last_end = base.span().end;
+            }
+            self.flush_before(span.end, false);
+            self.level -= 1;
+            self.end_line();
+            self.indent();
+            self.out.push('}');
+        }
+        self.no_struct = outer;
+    }
+
+    /// One field of a struct literal: `x: e`, or `x` for the shorthand.
+    fn field_init(&mut self, f: &FieldInit) {
+        self.out.push_str(&f.name);
+        if !f.shorthand {
+            self.out.push_str(": ");
+            self.expr_prec(&f.value, 0);
+        }
+    }
+
     /// `match scrutinee {`, one arm per line, `}` at the keyword's indent. A `match` always breaks, as
     /// a block does, so an enclosing inline attempt holding one is doomed before it prints.
     ///
@@ -365,7 +473,7 @@ impl<'a> Printer<'a> {
             return;
         }
         self.out.push_str("match ");
-        self.expr_prec(scrutinee, 0);
+        self.head(scrutinee);
         self.out.push_str(" {");
         self.level += 1;
         for (i, arm) in arms.iter().enumerate() {
@@ -566,6 +674,12 @@ impl<'a> Printer<'a> {
             }
         }
         links.reverse();
+        // A field called directly keeps its parentheses: `p.f(1)` reads as the method `f` on `p`.
+        let base_bp = if matches!(cur, Expr::Field { .. }) && matches!(links.first(), Some(Link::Call(..))) {
+            ATOM_BP + 1
+        } else {
+            ATOM_BP
+        };
         // ONLY `.method(…)` LINKS ARE BREAKABLE FOR WIDTH. `f(1)(2)` has nowhere to put a newline
         // just because it is long, so a chain of plain calls stays on one line however wide it gets —
         // the same class of exception as §6.6's binary chains, and named here rather than discovered.
@@ -592,7 +706,7 @@ impl<'a> Printer<'a> {
             self.speculating += usize::from(breakable);
             // A `Binary`, `Not` or `Lambda` base would re-parse as something else without parens:
             // `|x| x (1)` reads the call as part of the lambda body, and `!a.m()` calls `m` on `a`.
-            self.expr_prec(cur, ATOM_BP);
+            self.expr_prec(cur, base_bp);
             let mut fits_inline = self.fits_inline_since(mark);
             for link in &links {
                 // Stop as soon as the attempt is doomed — `fits_inline_since` is monotone. Gated on
@@ -619,7 +733,7 @@ impl<'a> Printer<'a> {
         if self.abort_if_speculating() {
             return;
         }
-        self.expr_prec(cur, ATOM_BP);
+        self.expr_prec(cur, base_bp);
         self.last_end = cur.span().end;
         self.level += 1;
         for link in &links {
@@ -689,6 +803,10 @@ impl<'a> Printer<'a> {
     /// argument list to break, and print it after `.second`'s `(`. `postfix_chain`'s `Link` doc
     /// cross-references this list.
     fn bracketed<E: Borrow<Expr>>(&mut self, open: char, close: char, items: &[E], region: Span) {
+        self.allowing_struct(|p| p.bracketed_inner(open, close, items, region));
+    }
+
+    fn bracketed_inner<E: Borrow<Expr>>(&mut self, open: char, close: char, items: &[E], region: Span) {
         // A COMMENT ANYWHERE INSIDE FORCES THE BREAK, and the inline attempt is skipped rather than
         // made and discarded: `//` runs to end of line, so an inline form holding a comment is not an
         // ugly candidate to measure, it is a different program.
@@ -851,7 +969,7 @@ impl<'a> Printer<'a> {
         }
         self.out.push('{');
         self.level += 1;
-        self.block_body(block);
+        self.allowing_struct(|p| p.block_body(block));
         self.level -= 1;
         self.end_line();
         self.indent();
@@ -860,7 +978,7 @@ impl<'a> Printer<'a> {
 
     fn if_chain(&mut self, cond: &Expr, then_blk: &Block, else_blk: Option<&Block>, else_if: bool) {
         self.out.push_str("if ");
-        self.expr_prec(cond, 0);
+        self.head(cond);
         self.out.push(' ');
         self.braced(then_blk);
         let Some(else_blk) = else_blk else { return };
@@ -1169,8 +1287,12 @@ impl Printer<'_> {
                 self.expr_prec(value, 0);
                 self.out.push(';');
             }
-            Stmt::Assign { target, value, op, .. } => {
+            Stmt::Assign { target, path, value, op, .. } => {
                 self.out.push_str(target);
+                for field in path {
+                    self.out.push('.');
+                    self.out.push_str(&field.name);
+                }
                 self.out.push(' ');
                 if let Some(op) = op {
                     self.out.push_str(op_text(*op));
@@ -1186,7 +1308,7 @@ impl Printer<'_> {
             }
             Stmt::While { cond, body, .. } => {
                 self.out.push_str("while ");
-                self.expr_prec(cond, 0);
+                self.head(cond);
                 self.out.push(' ');
                 self.braced(body);
             }
@@ -1206,7 +1328,7 @@ impl Printer<'_> {
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
                 self.out.push_str(" in ");
-                self.range(start, end, *inclusive);
+                self.with_no_struct(true, |p| p.range(start, end, *inclusive));
                 self.out.push(' ');
                 self.braced(body);
             }
@@ -1214,7 +1336,7 @@ impl Printer<'_> {
                 self.out.push_str("for ");
                 self.out.push_str(&var.name);
                 self.out.push_str(" in ");
-                self.expr_prec(list, 0);
+                self.head(list);
                 self.out.push(' ');
                 self.braced(body);
             }
@@ -1225,18 +1347,21 @@ impl Printer<'_> {
                 self.out.push(';');
             }
             Stmt::SumType { name, type_params: params, variants, span, .. } => {
-                self.out.push_str("enum ");
-                self.out.push_str(name);
-                type_params(&mut self.out, params);
-                self.out.push(' ');
-                self.variants(variants, *span);
+                self.enum_type(name, params, variants, *span);
+            }
+            Stmt::RecordType { name, type_params: params, fields, span, .. } => {
+                self.record_type(name, params, fields, *span);
             }
         }
     }
 
     /// An `enum`'s body: `{ A, B(T) }` on the declaration's line when it fits and holds no comment, and otherwise
     /// one variant to a line, each with a trailing comma, a comment kept before the variant it precedes.
-    fn variants(&mut self, variants: &[Variant], span: Span) {
+    fn enum_type(&mut self, name: &str, params: &[TypeParam], variants: &[Variant], span: Span) {
+        self.out.push_str("enum ");
+        self.out.push_str(name);
+        type_params(&mut self.out, params);
+        self.out.push(' ');
         let commented = self.comments[self.next..].iter().any(|c| c.span.start < span.end);
         if !commented {
             let mark = self.mark();
@@ -1267,6 +1392,36 @@ impl Printer<'_> {
             self.last_end = v.fields.last().map_or(v.span.end, |f| f.span.end);
         }
         self.flush_before(span.end, first);
+        self.level -= 1;
+        self.end_line();
+        self.indent();
+        self.out.push('}');
+    }
+
+    /// `struct Name<T> {`, one field to a line with its trailing comma, `}` at the keyword's indent; a struct with
+    /// no fields and no comment inside is `struct Name {}`.
+    fn record_type(&mut self, name: &str, params: &[TypeParam], fields: &[Param], span: Span) {
+        struct_head(&mut self.out, name, params);
+        if fields.is_empty() && !self.contains_comment(span) {
+            self.out.push_str(" {}");
+            return;
+        }
+        if self.abort_if_speculating() {
+            return;
+        }
+        self.out.push_str(" {");
+        self.level += 1;
+        for (i, field) in fields.iter().enumerate() {
+            self.open_line(field.span.start, i == 0);
+            field_line(&mut self.out, field);
+            self.out.push(',');
+            self.last_end = field.ty.as_ref().map_or(field.span.end, |t| t.span.end);
+            let upto = fields.get(i + 1).map_or(span.end, |n| n.span.start);
+            let line_end =
+                self.src.get(self.last_end..).and_then(|r| r.find('\n')).map_or(self.src.len(), |o| self.last_end + o);
+            self.flush_before(upto.min(line_end), false);
+        }
+        self.flush_before(span.end, fields.is_empty());
         self.level -= 1;
         self.end_line();
         self.indent();
@@ -1479,6 +1634,18 @@ pub(crate) fn variant_signature(ty: &str, tps: &[TypeParam], v: &Variant) -> (St
     }
     sig.push_str(&built);
     (sig, built)
+}
+
+/// A `struct`'s head as written: `struct P<T>`. The printer and hover both write it here.
+pub(crate) fn struct_head(out: &mut String, name: &str, tps: &[TypeParam]) {
+    out.push_str("struct ");
+    out.push_str(name);
+    type_params(out, tps);
+}
+
+/// A declared field as written, `x: Nat`, without its comma. The printer and hover both write it here.
+pub(crate) fn field_line(out: &mut String, field: &Param) {
+    param_list(out, std::slice::from_ref(field));
 }
 
 #[cfg(test)]

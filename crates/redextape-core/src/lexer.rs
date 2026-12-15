@@ -196,6 +196,7 @@ fn keyword_kind(text: &str) -> Option<TokenKind> {
         "panic" => TokenKind::Panic,
         "assert" => TokenKind::Assert,
         "enum" => TokenKind::Enum,
+        "struct" => TokenKind::Struct,
         _ => return None,
     })
 }

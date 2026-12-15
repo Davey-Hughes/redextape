@@ -165,6 +165,19 @@ describe('session-worker', () => {
     }
   }, 70_000)
 
+  it('prints a struct inside an enum through all three worker legs', async () => {
+    const src = 'struct Box<T> { value: T } enum Result { Ok(Box<Bool>) } Result::Ok(Box { value: true })'
+    const { replies, worker } = await askAll(compile(src, 1, 'binary'))
+    worker.terminate()
+    const reply = replies.at(-1)
+    if (reply?.kind !== 'result') throw new Error(`the run ended in ${reply?.kind}, not result`)
+
+    const expected = { Value: { text: 'Ok(Box { value: true })' } }
+    expect(reply.legs.lambda.value).toEqual(expected)
+    expect(reply.legs.rxm.value).toEqual(expected)
+    expect(reply.legs.tm.value).toEqual(expected)
+  })
+
   it('answers no-session with diagnostics for a program that does not analyze', async () => {
     const { replies, worker } = await askAll(compile('let x = ;'))
     worker.terminate()

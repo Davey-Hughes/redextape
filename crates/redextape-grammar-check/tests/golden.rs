@@ -120,6 +120,10 @@ const RXM_FAULT_PROGRAM: &str = r#"assert(false, "a, b; \"c\" é"); 5"#;
 
 const ENUM_PROGRAM: &str = "enum Option<T> { None, Some(T) }\nOption::Some(3)\n";
 const TM_ENUM_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult Option<Nat>\nenum Option<T> { None, Some(T) }\n\nstate s: accept\n";
+const RECORD_PROGRAM: &str =
+    "struct P<T> { x: Option<T> }\nenum Option<T> { None, Some(T) }\nP { x: Option::Some(3) }\n";
+const RECORD_CLOSURE_HEAD: &str = "struct P { x: Nat }\nmatch || P { x: 1 } { _ => 0 }\n";
+const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult P<Nat>\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Option<T> }\n\nstate s: accept\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
@@ -185,6 +189,9 @@ fn fixtures() -> Vec<Fixture> {
         rxm::printed_program_with_header(ENUM_PROGRAM).expect("the rxm printer must lower ENUM_PROGRAM");
     let (tm_function_text, _) = tm_file_printed(TM_FUNCTION_FILE);
     let (tm_enum_text, _) = tm_file_printed(TM_ENUM_FILE);
+    let (rxm_record_text, _) =
+        rxm::printed_program_with_header(RECORD_PROGRAM).expect("the rxm printer must lower RECORD_PROGRAM");
+    let (tm_record_text, _) = tm_file_printed(TM_RECORD_FILE);
     vec![
         Fixture {
             language_id: "redextape",
@@ -242,6 +249,18 @@ fn fixtures() -> Vec<Fixture> {
             src: ENUM_PROGRAM.to_string(),
         },
         Fixture {
+            language_id: "redextape",
+            name: "a generic struct containing an enum",
+            grammar: &MINI,
+            src: RECORD_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape",
+            name: "a struct literal in a closure body inside a match head",
+            grammar: &MINI,
+            src: RECORD_CLOSURE_HEAD.to_string(),
+        },
+        Fixture {
             language_id: "redextape_lambda",
             name: "that program, lowered to λ",
             grammar: &LAMBDA,
@@ -266,6 +285,12 @@ fn fixtures() -> Vec<Fixture> {
             src: tm_enum_text,
         },
         Fixture {
+            language_id: "redextape_tm",
+            name: "a struct result with both declaration kinds",
+            grammar: &TM,
+            src: tm_record_text,
+        },
+        Fixture {
             language_id: "redextape_rxm",
             name: "that program, lowered to a headered listing",
             grammar: &RXM,
@@ -288,6 +313,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a generic enum lowered to a headered listing",
             grammar: &RXM,
             src: rxm_enum_text,
+        },
+        Fixture {
+            language_id: "redextape_rxm",
+            name: "a struct containing an enum lowered to a headered listing",
+            grammar: &RXM,
+            src: rxm_record_text,
         },
     ]
 }
@@ -557,6 +588,12 @@ fn every_fixture_agrees_with_its_own_authority() {
     if let Err(why) = mini::compare(ENUM_PROGRAM) {
         panic!("the enum fixture diverges from classify_source:\n{why}");
     }
+    if let Err(why) = mini::compare(RECORD_PROGRAM) {
+        panic!("the struct fixture diverges from classify_source:\n{why}");
+    }
+    if let Err(why) = mini::compare(RECORD_CLOSURE_HEAD) {
+        panic!("the closure head fixture diverges from classify_source:\n{why}");
+    }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {
         panic!("the λ fixture diverges from print_lambda_mapped:\n{why}");
@@ -586,6 +623,15 @@ fn every_fixture_agrees_with_its_own_authority() {
     let (text, want) = rxm::printed_program_with_header(ENUM_PROGRAM).expect("the rxm printer must lower ENUM_PROGRAM");
     if let Err(why) = rxm::compare_printed(&text, &want) {
         panic!("the rxm enum fixture diverges from print_rxm_with_mapped:\n{why}");
+    }
+    let (text, want) = tm_file_printed(TM_RECORD_FILE);
+    if let Err(why) = tm::compare_printed(&text, &want) {
+        panic!("the TM struct fixture diverges from print_tm_with_mapped:\n{why}");
+    }
+    let (text, want) =
+        rxm::printed_program_with_header(RECORD_PROGRAM).expect("the rxm printer must lower RECORD_PROGRAM");
+    if let Err(why) = rxm::compare_printed(&text, &want) {
+        panic!("the rxm struct fixture diverges from print_rxm_with_mapped:\n{why}");
     }
 }
 

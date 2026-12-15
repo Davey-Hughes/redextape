@@ -206,6 +206,15 @@ mod tests {
         assert_eq!(shape_with_spans(&outline(&nav, src)), "f@3-4[x@16-17] y@33-34");
     }
 
+    /// A struct's fields nest under it by its extent, and the next binding is its sibling. Offsets:
+    /// `P@7-8[x@11-12 y@19-20] p@32-33`.
+    #[test]
+    fn a_struct_s_fields_nest_under_it() {
+        let src = "struct P { x: Nat, y: Nat }\nlet p = P { x: 1, y: 2 };";
+        let nav = nav_rxt(src).expect("within the token cap");
+        assert_eq!(shape_with_spans(&outline(&nav, src)), "P@7-8[x@11-12 y@19-20] p@32-33");
+    }
+
     /// The nesting rule is containment, not statement structure: this `let` is inside a BLOCK
     /// EXPRESSION, so it is not a statement of the outer block at all and no walk over
     /// `Program::block::stmts` would find it. The binder reaches it through its worklist and the

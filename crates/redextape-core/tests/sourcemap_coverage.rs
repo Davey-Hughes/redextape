@@ -841,6 +841,55 @@ fn tuple_nodes_point_at_the_part_projection_or_name_that_made_them() {
     assert_eq!(seen, want);
 }
 
+/// A record's nodes point at what made them, as a tuple's do: each cell of a literal at its field, its
+/// `$nil` at the literal, a field read's `$tail`s and `$head` at the read, a kept field's read from an
+/// update's base at the base, and an assignment's rebuild at its statement, the kept field read at
+/// the path's segment.
+#[test]
+fn record_nodes_point_at_the_field_read_or_statement_that_made_them() {
+    let src = "struct P { x: Nat, y: Nat } let p = P { y: 2, x: 1 }; let mut q = P { x: 3, ..p }; q.y = 4; (p.x, q)";
+    let (program, ds) = redextape_core::parser::parse(src);
+    assert!(ds.is_empty(), "parse errors: {ds:?}");
+    let (core, spans) = redextape_core::desugar::desugar_mapped(&program.expect("parses"));
+    let by_id: std::collections::BTreeMap<_, _> = spans.into_iter().collect();
+    let mut seen: std::collections::BTreeMap<String, Vec<&str>> = std::collections::BTreeMap::new();
+    let mut stack = vec![&core];
+    while let Some(n) = stack.pop() {
+        let label = match n {
+            Core::Var(_, name) if name == "$nil" => Some(name.clone()),
+            Core::Apply(_, callee, _) => match callee.as_ref() {
+                Core::Var(_, name) if name.starts_with('$') => Some(format!("{name}(..)")),
+                _ => None,
+            },
+            Core::Let { name, .. } if name.starts_with('$') => {
+                Some(format!("let {}", name.trim_end_matches(|c: char| c.is_ascii_digit())))
+            }
+            _ => None,
+        };
+        if let Some(label) = label {
+            let span = by_id.get(&n.id()).copied().expect("every node has a span");
+            seen.entry(label).or_default().push(&src[span.start..span.end]);
+        }
+        n.for_each_child(&mut |c| stack.push(c));
+    }
+    for texts in seen.values_mut() {
+        texts.sort_unstable();
+    }
+    let want: std::collections::BTreeMap<String, Vec<&str>> = [
+        ("$cons(..)", vec!["p", "p.x", "q", "q.y = 4;", "q.y = 4;", "x: 1", "x: 3", "y: 2"]),
+        ("$head(..)", vec!["p", "p.x", "y"]),
+        ("$nil", vec!["(p.x, q)", "P { x: 3, ..p }", "P { y: 2, x: 1 }", "q.y = 4;"]),
+        ("$tail(..)", vec!["p"]),
+        ("let $base", vec!["p"]),
+        ("let $field", vec!["x: 1", "x: 3", "y: 2"]),
+        ("let $rhs", vec!["q.y = 4;"]),
+    ]
+    .into_iter()
+    .map(|(label, texts)| (label.to_string(), texts))
+    .collect();
+    assert_eq!(seen, want);
+}
+
 /// `desugar.rs` deliberately preserves `NodeId` ALLOCATION ORDER, because ids are the join key
 /// `node_to_lambda` and `node_to_tm` resolve through. A site that moved its mint to the other side of
 /// lowering its children would produce an equally well-formed `Core` (every id still unique, every tree

@@ -32,6 +32,12 @@ of the machine.
   `filter`, `fold`, `sum` and `zip`, written in the language itself and compiled in only when used.
   `panic("message")` stops with a message, and `assert(condition)` or `assert(condition, "message")`
   stops only when its condition is false.
+  `struct P { x: Nat, y: Nat }` declares a struct, which may take type parameters. `P { x: 1, y: 2 }`
+  builds one, `P { x, ..p }` copies `p` with `x` changed, `p.x` reads a field and `p.x = 3;` or
+  `p.x += 1;` changes one through a writable root, including through nested fields. Locals need
+  `let mut`; function and closure parameters are writable as they are for plain assignment. Call a
+  function stored in a field with `(p.f)(1)`; `p.f(1)` is a method call. Struct patterns and equality
+  are not supported yet.
   The site has a few example programs to start from.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the

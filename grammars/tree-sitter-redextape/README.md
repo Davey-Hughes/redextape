@@ -405,11 +405,11 @@ The grammar table key must be `snake_case`; `redextape` qualifies.
 
 ## What the grammar covers
 
-`grammar.js` is 452 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
+`grammar.js` is 487 lines. Statements: `let` (with `mut` and an optional `: T`, or a tuple pattern of two or
 more parts), `fn` (with optional `<T, …>` type parameters, parameter types and `-> R`),
-`while`, `for` over a list or a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`),
-expression statements, `assert` with a condition and optional string message, `enum` declarations (optional
-`<T, …>` type parameters, an empty body or a trailing comma, a `variant` with or without field types), `if` and `match` statements
+`struct` declarations (with optional type parameters and `name: T` fields), `while`, `for` over a list or
+a range (`..` or `..=`), assignment (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) to a name or a field path,
+expression statements, `assert` with a condition and optional string message, `enum` declarations (with optional type parameters and variants), `if` and `match` statements
 with no `;` after them (including grouped `match` statements), and blocks.
 Expressions: non-associative ranges (`..` and `..=` below `||`), binary operators (`||`, `&&`,
 comparisons, `+`, `-`, `*`) with the front end's precedence,
@@ -417,8 +417,10 @@ prefix `!`, calls, method calls (UFCS chains), `if` with or without `else` and `
 `continue` and `return` with or without a value, `match` with arms, guards and patterns (literals, names,
 tuples, lists with a `..` or `name @ ..` rest, `|` alternatives and parentheses), closures (`|x| …` and
 `|| …`), list literals, tuples of
-two or more parts, `.0` projections on a number token, parenthesized expressions, `panic` with a string message,
-`Type::Variant` paths (`scoped_identifier`, called or bare), identifiers, numbers,
+two or more parts, `.0` projections on a number token, `.name` field reads, struct literals
+(`P { x: e, y, ..base }`, which a name in an `if`, `while`, `for` or `match` head does not start, so a
+literal there is grouped unless inside a closure body or another nested expression that resets the head),
+parenthesized expressions, `panic` with a string message, `Type::Variant` paths (`scoped_identifier`, called or bare), identifiers, numbers,
 booleans, and string and character literals, each one token with its escapes inside it. A closure's
 parameters take optional types as a `fn`'s do. Types: a name (`type_identifier`, `_` included), a
 `generic_type` such as `List<Nat>`, a `tuple_type` of two or more parts, a `function_type` `fn(A, …) -> R`

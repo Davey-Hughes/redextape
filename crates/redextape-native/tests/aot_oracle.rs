@@ -116,6 +116,22 @@ fn aot_binary_matches_reference() {
             "[None, Some(\"hi\")]",
         ),
         ("enum_function", "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)", "Inc(<fn>)"),
+        (
+            "record_nested",
+            "struct In { v: Nat } struct Out { i: In, w: Bool } let mut o = Out { i: In { v: 1 }, w: true }; o.i.v = 7; o",
+            "Out { i: In { v: 7 }, w: true }",
+        ),
+        (
+            "record_generic",
+            "struct Pair<A, B> { a: A, b: B } struct U {} (Pair { a: [U {}], b: |x: Nat| x }, Pair { a: 'c', b: \"s\" })",
+            "(Pair { a: [U {}], b: <fn> }, Pair { a: 'c', b: \"s\" })",
+        ),
+        (
+            "enum_and_record",
+            "struct Link<T> { next: Chain<T> } enum Chain<T> { End(T), Next(Link<T>) } \
+             Chain::Next(Link { next: Chain::End(true) })",
+            "Next(Link { next: End(true) })",
+        ),
     ];
     for (name, src, expected) in typed_cases {
         let (stdout, code) = run_binary(src, name);

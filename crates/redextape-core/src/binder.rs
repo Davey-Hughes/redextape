@@ -33,7 +33,8 @@ use crate::ast::{Block, Expr, Param, Program, Stmt, TypeExpr, TypeExprKind, Type
 use crate::language::{Language, ParseFor};
 use crate::nav::{DefKind, NameIndex};
 use crate::prelude::BUILTIN_TYPES;
-use crate::ty::HEADER_TYPE_NAMES;
+use crate::ty::{HEADER_TYPE_NAMES, Ty};
+use crate::typeck::{NodeTypes, TypedSite};
 use std::collections::{HashMap, HashSet};
 
 /// One binding in the shadow chain: `(enclosing scope, the name it binds, the event that defines
@@ -50,8 +51,8 @@ type Scope<'a> = (usize, &'a str, usize, Ns);
 const ROOT: usize = usize::MAX;
 
 /// Which kind of name a binding introduces: a value (`let`, `fn`, a parameter) or a type (a declared
-/// type parameter or an `enum`). A variant is neither: it is reached only through its type's path. A built-in type name binds nothing here, so it
-/// resolves to nothing and is no occurrence at all.
+/// type parameter or a declared type). Variants and fields are reached through their type, and a
+/// built-in type name binds nothing here.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ns {
     Value,
@@ -77,6 +78,13 @@ struct Binder<'a> {
     chain: Vec<Scope<'a>>,
     events: Vec<Ev<'a>>,
     enums: HashMap<&'a str, EnumNames<'a>>,
+    /// Each declared `struct`'s definition event, by name, and each of its fields', by record and field
+    /// name: a field is found through its record's type, not through any scope.
+    records: HashMap<&'a str, usize>,
+    fields: HashMap<(&'a str, &'a str), usize>,
+    /// The checker's record type at each field read and path segment (`TypedSite::Field`), inferred on the
+    /// recovered tree, and only for a program that declares a `struct`: no other has a field to find.
+    types: NodeTypes,
 }
 
 struct EnumNames<'a> {
@@ -112,7 +120,11 @@ impl<'a> Binder<'a> {
     /// Introduce `name`, and answer the scope that has it. Emits the definition event here, so a
     /// binding and the occurrence that records it cannot get out of step.
     fn bind(&mut self, scope: usize, name: &'a str, span: Span, kind: DefKind, extent: Option<Span>) -> usize {
-        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType) { Ns::Type } else { Ns::Value };
+        let ns = if matches!(kind, DefKind::TypeParam | DefKind::SumType | DefKind::RecordType) {
+            Ns::Type
+        } else {
+            Ns::Value
+        };
         let ev = self.events.len();
         self.events.push(Ev::Def { name, span, kind, extent });
         self.chain.push((scope, name, ev, ns));
@@ -180,30 +192,51 @@ impl<'a> Binder<'a> {
         inner
     }
 
-    /// Bind every `enum` of the program's top level before anything else is walked, as `typeck` collects
-    /// them before it infers: a use above its declaration resolves, and the types may name each other.
-    /// As in type checking, reserve built-in header names and keep the first nonempty declaration
-    /// and the first occurrence of each variant.
+    /// Bind declared types before walking their uses, with the same first-declaration rule as typeck.
     fn declare_types(&mut self, stmts: &'a [Stmt]) -> usize {
         let mut cur = ROOT;
         for stmt in stmts {
-            let Stmt::SumType { name, name_span, variants, span, .. } = stmt else { continue };
-            if HEADER_TYPE_NAMES.contains(&name.as_str())
-                || variants.is_empty()
-                || self.enums.contains_key(name.as_str())
-            {
+            let (name, name_span, span, kind) = match stmt {
+                Stmt::SumType { name, name_span, variants, span, .. } if !variants.is_empty() => {
+                    (name, name_span, span, DefKind::SumType)
+                }
+                Stmt::RecordType { name, name_span, span, .. } => (name, name_span, span, DefKind::RecordType),
+                _ => continue,
+            };
+            if HEADER_TYPE_NAMES.contains(&name.as_str()) || self.resolve(cur, name, Ns::Type).is_some() {
                 continue;
             }
-            cur = self.bind(cur, name.as_str(), *name_span, DefKind::SumType, Some(*span));
+            cur = self.bind(cur, name.as_str(), *name_span, kind, Some(*span));
             let ty = self.chain[cur].2;
-            let mut named: Vec<(&'a str, usize)> = Vec::new();
-            for Variant { name, span, .. } in variants {
-                if named.iter().all(|(n, _)| n != name) {
-                    named.push((name.as_str(), self.events.len()));
-                    self.events.push(Ev::Def { name, span: *span, kind: DefKind::Variant, extent: None });
+            match stmt {
+                Stmt::SumType { variants, .. } => {
+                    let mut named: Vec<(&'a str, usize)> = Vec::new();
+                    for Variant { name, span, .. } in variants {
+                        if named.iter().all(|(n, _)| n != name) {
+                            named.push((name.as_str(), self.events.len()));
+                            self.events.push(Ev::Def { name, span: *span, kind: DefKind::Variant, extent: None });
+                        }
+                    }
+                    self.enums.insert(name, EnumNames { def: ty, variants: named });
                 }
+                Stmt::RecordType { fields, .. } => {
+                    self.records.insert(name, ty);
+                    for field in fields {
+                        let key = (name.as_str(), field.name.as_str());
+                        if let std::collections::hash_map::Entry::Vacant(entry) = self.fields.entry(key) {
+                            entry.insert(self.events.len());
+                            let extent = field.ty.as_ref().map_or(field.span, |t| field.span.merge(t.span));
+                            self.events.push(Ev::Def {
+                                name: &field.name,
+                                span: field.span,
+                                kind: DefKind::Field,
+                                extent: Some(extent),
+                            });
+                        }
+                    }
+                }
+                _ => {}
             }
-            self.enums.insert(name, EnumNames { def: ty, variants: named });
         }
         cur
     }
@@ -251,12 +284,24 @@ impl<'a> Binder<'a> {
 impl<'a> Binder<'a> {
     fn walk(&mut self, program: &'a Program) {
         let root = self.declare_types(&program.block.stmts);
+        if !self.records.is_empty() {
+            self.types = crate::typeck::node_types(program);
+        }
         let mut work = vec![Work::B(&program.block, root)];
         while let Some(item) = work.pop() {
             match item {
                 Work::E(e, scope) => self.expr(e, scope, &mut work),
                 Work::B(b, scope) => self.block(b, scope, &mut work),
             }
+        }
+    }
+
+    /// A mention of field `name` at `span`, of the record the checker found at `site`. Nothing when the
+    /// record is unknown there: like an unknown type, such a field has no definition to point at.
+    fn note_field(&mut self, site: Span, name: &'a str, span: Span) {
+        let Some(Ty::Named(record, _)) = self.types.get(&(site, TypedSite::Field)) else { return };
+        if let Some(&def) = self.fields.get(&(record.as_str(), name)) {
+            self.events.push(Ev::Ref { name, span, def: Some(def) });
         }
     }
 
@@ -282,6 +327,27 @@ impl<'a> Binder<'a> {
             // references either, for the same reason, and `$` names no source binding anyway.
             Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| Work::E(i, scope))),
             Expr::Project { recv, .. } => work.push(Work::E(recv, scope)),
+            Expr::Field { recv, name, name_span, span } => {
+                self.note_field(*span, name, *name_span);
+                work.push(Work::E(recv, scope));
+            }
+            // The type is found by name, as `typeck::infer_record_lit` finds it, and each written label
+            // through it. A shorthand label is its own value, so it is the variable it names and nothing
+            // else: one span holds one occurrence.
+            Expr::RecordLit { name, name_span, fields, base, .. } => {
+                if let Some(&def) = self.records.get(name.as_str()) {
+                    self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
+                }
+                for f in fields {
+                    if !f.shorthand
+                        && let Some(&def) = self.fields.get(&(name.as_str(), f.name.as_str()))
+                    {
+                        self.events.push(Ev::Ref { name: &f.name, span: f.name_span, def: Some(def) });
+                    }
+                    work.push(Work::E(&f.value, scope));
+                }
+                work.extend(base.as_deref().map(|b| Work::E(b, scope)));
+            }
             Expr::Binary { lhs, rhs, .. } => {
                 work.push(Work::E(lhs, scope));
                 work.push(Work::E(rhs, scope));
@@ -403,10 +469,14 @@ impl<'a> Binder<'a> {
                     }
                     i += 1;
                 }
-                Stmt::Assign { target, target_span, value, .. } => {
+                Stmt::Assign { target, target_span, path, value, .. } => {
                     // A REFERENCE, not a definition: `infer_stmt`'s `Assign` arm looks the target
-                    // up and reports `unbound variable` when it is not there.
+                    // up and reports `unbound variable` when it is not there. Each field of a path is
+                    // a mention of that field.
                     self.note(cur, target.as_str(), *target_span);
+                    for seg in path {
+                        self.note_field(seg.span, &seg.name, seg.span);
+                    }
                     work.push(Work::E(value, cur));
                     i += 1;
                 }
@@ -422,6 +492,15 @@ impl<'a> Binder<'a> {
                 // An error statement binds nothing and mentions nothing: the source it covers is
                 // the source the parser could not read.
                 Stmt::Error { .. } => {
+                    i += 1;
+                }
+                // The name and fields were defined before the walk (`declare_types`); the field types
+                // mention the declaration's own parameters and the declared types.
+                Stmt::RecordType { type_params, fields, .. } => {
+                    let sig = self.type_params(cur, type_params);
+                    for f in fields {
+                        self.types(sig, f.ty.as_ref());
+                    }
                     i += 1;
                 }
                 // `infer_stmt`'s `For` arm: the bounds in the statement's own scope, the variable
@@ -451,10 +530,8 @@ impl<'a> Binder<'a> {
                 // error `typeck` reports, and binds nothing.
                 Stmt::SumType { type_params, variants, .. } => {
                     let sig = self.type_params(cur, type_params);
-                    for v in variants {
-                        for field in &v.fields {
-                            self.types(sig, Some(field));
-                        }
+                    for field in variants.iter().flat_map(|v| &v.fields) {
+                        self.types(sig, Some(field));
                     }
                     i += 1;
                 }

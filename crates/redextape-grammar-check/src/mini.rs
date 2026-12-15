@@ -12,7 +12,7 @@ unsafe extern "C" {
 /// and a list, compound assignment, closures, UFCS chains, list literals, comments, `mut`, `else if`,
 /// `&&`, `||`, `!`, the `||` closure, closure bars run together into one `||`, type annotations,
 /// an `if` without `else`, `break`, `continue`, `return`, `match` with its patterns, ranges as values,
-/// and enum declarations with the paths that name their variants.
+/// and enum declarations with the paths that name their variants, and structs with field access and assignment.
 pub const CORPUS: &[(&str, &str)] = &[
     ("empty", ""),
     ("tail expression only", "1 + 2 * 3"),
@@ -61,6 +61,12 @@ pub const CORPUS: &[(&str, &str)] = &[
          let s = match \"ab\" { \"ab\" => 1, _ => 0 };\nf((a, [b])) + s",
     ),
     ("grouped match statement", "(match 0 { _ => {} }) let x = 1; x"),
+    (
+        "structs, literals, field paths and a called field",
+        "struct In { v: Nat }\nstruct Out<T,> { i: In, f: fn(Nat) -> T, }\nlet v = 1;\n\
+         let mut o = Out { i: In { v }, f: |n| n };\no.i.v += 2;\nlet p = Out { i: In { v: 3 }, ..o };\n\
+         if (In { v: 0 }).v == 0 { (p.f)(o.i.v) } else { p.i.v }",
+    ),
     (
         "panic and assert",
         "fn get(xs) { if is_empty(xs) { panic((\"empty\")) } else { head(xs) } }\n\

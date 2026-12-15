@@ -164,6 +164,9 @@ pub(crate) fn outline_kind(kind: DefKind) -> Option<SymbolKind> {
         // A declared type and its constructors are what the protocol's `Enum` and `EnumMember` name.
         DefKind::SumType => Some(SymbolKind::Enum),
         DefKind::Variant => Some(SymbolKind::EnumMember),
+        // A `struct` lists its fields under it, by their extents.
+        DefKind::RecordType => Some(SymbolKind::Struct),
+        DefKind::Field => Some(SymbolKind::Field),
         DefKind::Param | DefKind::TypeParam | DefKind::Pattern => None,
     }
 }
@@ -391,6 +394,87 @@ f: ; the entry
         assert_eq!(Language::Rxm.hover(src, at, None), None);
     }
 
+    /// A struct's source, in which each use of a type, a field and a shorthand is checked below.
+    const RECORDS: &str = "struct P { x: Nat, y: Nat }\nfn mk(x: Nat) -> P { P { x, y: 2 } }\n\
+                           let mut p: P = mk(1);\np.y = p.x;\np\n";
+
+    /// The definition the name at the `n`th match of `needle` (from 0) resolves to, by its offset.
+    fn resolves(src: &str, needle: &str, n: usize) -> Option<usize> {
+        let nav = Language::Source(Source::Redextape).nav(src).expect("indexes");
+        let at = src.match_indices(needle).nth(n).expect("fixture holds it").0;
+        let (i, _) = nav.at(at)?;
+        nav.definition_of(i).and_then(|d| nav.get(d)).map(|o| o.span.start)
+    }
+
+    /// Type uses, explicit labels, `p.x` and an assignment's segment resolve to their declarations,
+    /// which name them among their references; a shorthand resolves to the variable it reads.
+    #[test]
+    fn a_struct_s_type_and_fields_resolve_to_their_declarations() {
+        let src = RECORDS;
+        let (p, x, y) = (7, 11, 19);
+        assert_eq!(resolves(src, "P", 1), Some(p), "`-> P`");
+        assert_eq!(resolves(src, "P", 2), Some(p), "the literal's `P`");
+        assert_eq!(resolves(src, "P", 3), Some(p), "`: P`");
+        assert_eq!(resolves(src, "y: 2", 0), Some(y), "the label `y`");
+        assert_eq!(resolves(src, "p.x", 0).map(|_| ()), Some(()), "the root `p`");
+        assert_eq!(resolves(src, "x;", 0), Some(x), "`p.x`'s `x`");
+        assert_eq!(resolves(src, "y =", 0), Some(y), "the assigned segment `y`");
+        let param = src.find("x: Nat)").unwrap();
+        assert_eq!(resolves(src, "x, y", 0), Some(param), "the shorthand `x` reads the parameter");
+        let nav = Language::Source(Source::Redextape).nav(src).unwrap();
+        let refs = |def: usize| {
+            let (i, _) = nav.at(def).unwrap();
+            nav.references_to(i).map(|o| o.span.start).collect::<Vec<_>>()
+        };
+        assert_eq!(refs(y), [src.find("y: 2").unwrap(), src.find("y =").unwrap()], "`y`'s references");
+        assert_eq!(refs(x), [src.find("x;").unwrap()], "`x`'s references, not the shorthand");
+    }
+
+    #[test]
+    fn structs_and_enums_navigate_across_each_others_declarations() {
+        let src = "struct Link<T> { next: Chain<T> }\n\
+                   enum Chain<T> { End(T), Next(Link<T>) }\n\
+                   let link = Link { next: Chain::End(true) };\n\
+                   Chain::Next(Link { next: link.next })";
+        let link = src.find("Link").unwrap();
+        let chain = src.find("Chain<T> {").unwrap();
+        let field = src.find("next:").unwrap();
+        assert_eq!(resolves(src, "Chain<T>", 0), Some(chain), "struct field type");
+        assert_eq!(resolves(src, "Link<T>", 1), Some(link), "enum variant field type");
+        assert_eq!(resolves(src, "End", 1), src.find("End(T)"), "qualified variant");
+        assert_eq!(resolves(src, "Next", 1), src.find("Next(Link"), "qualified variant");
+        assert_eq!(resolves(src, "next:", 1), Some(field), "literal label");
+        assert_eq!(resolves(src, "next }", 0), Some(field), "field read");
+    }
+
+    /// Hover on `P` shows its declaration, a field per line, and on a field its declared type.
+    #[test]
+    fn hover_shows_a_struct_s_declaration_and_a_field_s_type() {
+        let src = RECORDS;
+        let lang = Language::Source(Source::Redextape);
+        let nav = lang.nav(src);
+        let at = |needle: &str| src.find(needle).unwrap();
+        for needle in ["P {", ": P"] {
+            let p = lang.hover(src, at(needle) + needle.find('P').unwrap(), nav.as_ref()).expect("hover on `P`");
+            assert_eq!(
+                (p.title.as_str(), p.lines.as_slice()),
+                ("struct P", &["x: Nat".to_string(), "y: Nat".to_string()][..])
+            );
+        }
+        let x = lang.hover(src, at("x;"), nav.as_ref()).expect("hover on `p.x`'s `x`");
+        assert_eq!((x.title.as_str(), x.lines.len()), ("x: Nat", 0));
+    }
+
+    /// A program of nested structs and a copy formats to itself through the editor, demo 9's form.
+    #[test]
+    fn a_struct_program_formats_to_itself() {
+        let src = "struct In {\n    v: Nat,\n}\nstruct Out {\n    i: In,\n    w: Bool,\n}\n\
+                   let mut o = Out { i: In { v: 1 }, w: true };\nlet before = o;\no.i.v = 7;\n(before.i.v, o)\n";
+        let lang = Language::Source(Source::Redextape);
+        assert_eq!(lang.format(src).as_deref(), Some(src));
+        assert_eq!(lang.format(&src.replace('\n', " ")).as_deref(), Some(src));
+    }
+
     #[test]
     fn an_outline_lists_functions_and_bindings_and_not_parameters() {
         // A parameter must be IN the index — go-to-definition on one has to land — but an outline
@@ -406,5 +490,7 @@ f: ; the entry
         assert_eq!(outline_kind(DefKind::Pattern), None);
         assert_eq!(outline_kind(DefKind::SumType), Some(SymbolKind::Enum));
         assert_eq!(outline_kind(DefKind::Variant), Some(SymbolKind::EnumMember));
+        assert_eq!(outline_kind(DefKind::RecordType), Some(SymbolKind::Struct));
+        assert_eq!(outline_kind(DefKind::Field), Some(SymbolKind::Field));
     }
 }
