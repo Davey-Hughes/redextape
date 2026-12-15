@@ -57194,3 +57194,89 @@ At intake, making `String::len` skip surrogate values made
 - **Whether `len` checks can depend on source order**: `fn g(s) { s.len() } g("ab")` asks for an annotation, while
   the same `g` called from a function checked before it is fine.
 - **Slicing, indexing, `split`, ordering other types and other conversions** stay out of scope.
+
+#### NESTED FUNCTIONS ARE LIFTED TO THE TOP LEVEL ON EVERY BACKEND (2026-12-15 UTC, lane `lift-nested-functions`, on `629ea10` (#296))
+
+Before this branch `defunc` refused any `fn` that was not a root function: a `fn` in a body, a loop, a block, an
+ordinary `if` branch or a lambda ran on the reference and λ but was "nested function definition" on both TMs, rxm,
+Cranelift and LLVM. On the branch each such function is lifted to the top level, and the values it reads from the
+scope around it travel with it as extra parameters.
+
+##### WHAT A PERSON SEES
+
+- `fn outer(n) { fn add(x) { x + n } add(1) + add(2) } outer(5)` runs to 13, and the `.rxml` program
+  `let rec sum_to n = let rec go acc k = … in go 0 1` with `let main = sum_to 4` runs to 10, on every backend.
+- A nested function that writes a `let mut` of its parent runs on both TMs, rxm and native:
+  `fn count(n) { let mut c = 0; fn bump(k) { c = c + k; c } bump(n); bump(1) } count(3)` is 4. The λ backend
+  still refuses it, as it did.
+- Nested mutual recursion, functions three levels deep, nested functions passed as values or called from a lambda,
+  and nested functions in a `while` body or an `if` branch run the same way.
+- Four shapes are refused by name. `fn p(n) { fn g(x) { x + n } let n = 100; g(1) } p(5)` is "nested function `g`
+  used where `n` is rebound"; a nested function that calls its own parent is "cyclic higher-order call graph through
+  `p`"; a nested function that assigns its parent's parameter is "boxed mutable `c` is also used as a parameter or
+  function name"; and a nested function that reads a root `let` refuses its root function with "function `p`
+  references an outer let binding `k`".
+
+##### WHAT THE BRANCH DOES
+
+- **Step 1c** collects every `LetRec` and `LetRecGroup` that is not a root function, anywhere in the program. A
+  group's members stay one binder unit; each lifted solo or group is a unit of its own, never folded into its
+  ancestor. Their binders are skipped by `analyze` and the rewriter, as a past-split root function's are.
+- **Extras:** `lift_extras` numbers every binder in one walk. A lifted function's extras are the parameters and
+  `let`s outside it that it reads, plus, to a least fixed point, those of every lifted function it calls or uses as
+  a value, unless they are bound inside it. They follow its own parameters, in name order. After propagation,
+  rebinding checks look up the required names in the binding history at each use's position.
+- **Every use passes the extras as they stand where it is.** A direct call appends them as arguments; a value use
+  puts them in the closure env; a lambda that calls a lifted function captures them too. A boxed extra goes as its
+  handle, so the cell is shared. A BOTH function's dispatcher arm forwards them after `$a1, .., $aN`.
+- **Names:** `rename_root_shadows` counts a nested function as a binder of its name, and counts one more meaning when
+  a parameter or `let` below the root shares that name, so the lifted function is spelled `name$i` apart from it.
+
+##### DECISIONS
+
+- **A rebound extra is refused, not renamed.** Renaming the inner `let` would widen support beyond the handoff;
+  the check compares the binder an extra needs with the binder in scope at each use. Intake records the mismatch
+  during capture analysis and reports it when rewriting the use. With lifting, only functions reached from the
+  main expression or strict initializers are emitted. An unused root function and its helpers no longer prevent
+  `fn ap(f, v) { f(v) } fn dead(n) { fn g(x) { x + n } let n = 1; g(1) } ap(|x| x + 1, 4)` from returning 5.
+- **Any local sharing a nested function's name respells the function**, not only one that intercepts a reference.
+  The spelling only ever changes an emitted name, so the broad rule is safe and keeps the walk one pass.
+- **Nested functions of one name are numbered in walk order from 1.** Desugar emits a run of `fn`s callees first, so
+  in `fn a(n) { fn go … } fn b(n) { fn go … }` the `go` in `b`'s body may be `go$1`.
+- **The ML demo sits in its own list**, `LIFT_ML_DEMOS`, beside `LIFT_DEMOS`, because the lists hold source text
+  only and the ML one needs `Language::Ml`. Both currying modes run the recursive example and a partially applied
+  local function that captures an enclosing parameter.
+- **The outer-`let` guard checks original root bodies in full.** It skips detached definitions when checking
+  lifted bodies. A detached definition's capture is passed only at its own uses.
+
+##### THE SABOTAGES
+
+Each was an exact-string edit, run under `cargo nextest run -p redextape-core --lib --test three_way_oracle` (the
+`defunc` unit tests and the whole three-way oracle), and the native lib and `native_oracle` where noted, then
+restored from a saved copy and compared with `cmp`.
+
+| Broken | Failed |
+| --- | --- |
+| no extras | 10, demo 01 at "free variable `n` (capture)" |
+| no transitive extras | 3; demo 04's `od` lacks `one`, so its call of `ev` is refused |
+| a closure not capturing a called lifted function's extras | 2; demo 33 at "`n` of nested function `g` is out of scope" |
+| call extras passed in reverse | 2; demo 06 is 0, not 3 |
+| an empty env for a named lifted function | 3; demo 07 does not halt |
+| the BOTH arm forwarding no extras | 2; demo 09 at "arity mismatch calling `add`" |
+| the BOTH arm duplicating the body | `no_output_node_id_is_duplicated` and 2 more |
+| nested functions not respelled | 4; demo 11 at "ordered name `go` was emitted" |
+| no respelling for a local of the same name | 3; demo 13 does not halt |
+| a boxed extra passed by value | the λ-refusal oracle; demo 14 at "unbound `c`" |
+| no rebinding check | `unsupported_boundary`; demo 20 is 101 on rxm |
+| a lifted unit merged into its root ancestor's | 6; demo 21 runs to 8 |
+| no box-clash guard | 3; demo 22 at "unbound `$boxh0`" |
+| no guard 2 | 3; demo 23 at "`k` of nested function `g` is out of scope" |
+| numbering from 0 | 5 name tests |
+| `$env` bound for an empty capture list | a source-map test, the hand-written twin, and 3 native snapshot tests |
+| an entry dropped from native's `LIFT_DEMOS` | `lift_demos_stay_synced_with_every_copy` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`llvm_oracle.rs`'s lifted-function tests were not compiled or run**: there is no LLVM 23 here.
+- **λ still refuses a nested function that reads or writes a mutable** (demos 14 to 18 and 25), and demo 19 still
+  hits the λ and TM caps before its "head of empty list" fault.

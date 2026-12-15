@@ -355,6 +355,7 @@ fn llvm_faults_and_caps_match() {
         .chain(LET_CONDITION_SKIPPED_FAULTS)
         .chain(PANIC_FAULT_DEMOS)
         .chain(ROOT_FN_FAULT_DEMOS)
+        .chain(LIFT_FAULT_DEMOS)
         .chain(ENUM_FAULT_DEMOS)
         .chain(RECORD_FAULT_DEMOS)
         .chain(MATCH_ENUM_FAULT_DEMOS)
@@ -1181,6 +1182,56 @@ fn cranelift_and_llvm_fault_on_parse_nat() {
             assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
+/// Nested functions, which `defunc` lifts to the top level. Copies of `redextape-core`'s
+/// `three_way_oracle.rs` `LIFT_DEMOS`, `LIFT_ML_DEMOS`, `LIFT_TM_ONLY_DEMOS` and `LIFT_FAULT_DEMOS`, kept
+/// equal to them by that file's `lift_demos_stay_synced_with_every_copy`.
+const LIFT_DEMOS: &[&str] = &[
+    "fn outer(n) { fn add(x) { x + n } add(1) + add(2) } outer(5)",
+    "fn sum_to(n) { fn go(acc, k) { if k > n { acc } else { go(acc + k, k + 1) } } go(0, 1) } sum_to(4)",
+    "fn parity(n, one) { fn ev(k) { if k == 0 { one } else { od(k - 1) } } fn od(k) { if k == 0 { 0 } else { ev(k - 1) } } ev(n) } parity(4, 7)",
+    "fn p(n) { fn a(x) { x + n } fn b(y) { a(y) * 2 } b(1) } p(3)",
+    "fn p(n) { fn q(m) { fn r(k) { k + n - m } r(1) } q(2) } p(4)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn scale(xs, k) { fn times(x) { x * k } map(xs, times) } scale([1, 2, 3], 2)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn dbl(xs) { fn twice(x) { x * 2 } map(xs, twice) } dbl([1, 2, 3])",
+    "fn ap(g, v) { g(v) } fn p(k) { fn add(x) { x + k } add(1) + ap(add, 2) } p(10)",
+    "fn ap(g, v) { g(v) } ap(|x| { fn d(y) { y * 2 } d(x) + 1 }, 3)",
+    "fn a(n) { fn go(k) { k + n } go(1) } fn b(n) { fn go(k) { k * n } go(2) } a(3) + b(4)",
+    "fn go(k) { k + 50 } fn p(n) { fn go(k) { k + n } go(1) } p(2) + go(0)",
+    "fn p(g, n) { let r = g + n; fn g(x) { x * n } g(r) } p(3, 4)",
+    "fn ap(g, v) { g(v) } fn p(n) { fn g(x) { x + n } ap(|x| g(x), 2) } p(5)",
+];
+
+/// See `LIFT_DEMOS`.
+const LIFT_ML_DEMOS: &[&str] = &[
+    "let rec sum_to n = let rec go acc k = if k > n then acc else go (acc + k) (k + 1) in go 0 1\nlet main = sum_to 4",
+    "let outer n = let rec add a b = n + a + b in let with_one = add 1 in with_one 2\nlet main = outer 4",
+];
+
+/// See `LIFT_DEMOS`.
+const LIFT_TM_ONLY_DEMOS: &[&str] = &[
+    "fn count(n) { let mut c = 0; fn bump(k) { c = c + k; c } bump(n); bump(1) } count(3)",
+    "fn f(a) { let mut c = a; fn get() { c } c = c + 5; get() } f(1)",
+    "fn p(a) { let mut c = a; fn get() { c } let f = get; c = 5; f() } p(1)",
+    "let k = 2; let mut x = 0; while x < 4 { fn f(y) { y + k } x = f(x); } x",
+    "let mut x = 0; let mut s = 0; while x < 3 { fn add(y) { y + x } x = x + 1; s = add(s); } s",
+    "fn ap(g, v) { g(v) } let mut x = 0; while x < 1 { fn f(y) { y + 1 } x = ap(f, x); } x",
+];
+
+/// See `LIFT_DEMOS`; `llvm_faults_and_caps_match` compares their texts.
+const LIFT_FAULT_DEMOS: &[&str] = &["fn p(xs) { fn first(k) { head(xs) + k } first(1) } p(tail([1]))"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_lifted_functions() {
+    for src in LIFT_DEMOS.iter().chain(LIFT_TM_ONLY_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+    for currying in Currying::ALL {
+        for src in LIFT_ML_DEMOS {
+            assert_cross_backend_agree_with(Language::Ml, Options { currying }, src);
         }
     }
 }

@@ -3679,3 +3679,110 @@ fn string_op_demos_stay_synced_with_every_copy() {
         ("STRING_OP_WIDE_DEMOS", STRING_OP_WIDE_DEMOS.len()),
     ]);
 }
+
+/// Nested functions, which `defunc` lifts to the top level with the values they read from their own
+/// scope as extra parameters: one capturing a parameter twice, a recursive one, a mutually recursive
+/// pair one of which reaches a capture through the other, one calling a sibling, a nest two deep,
+/// one passed to `map` with and without a capture, one called by name and used as a value, one inside
+/// a lambda, two of one name in two functions, one named like a root function, one named like a
+/// parameter, and one called from a lambda that must carry its capture.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and the three below;
+/// see `lift_demos_stay_synced_with_every_copy`.
+const LIFT_DEMOS: &[&str] = &[
+    "fn outer(n) { fn add(x) { x + n } add(1) + add(2) } outer(5)",
+    "fn sum_to(n) { fn go(acc, k) { if k > n { acc } else { go(acc + k, k + 1) } } go(0, 1) } sum_to(4)",
+    "fn parity(n, one) { fn ev(k) { if k == 0 { one } else { od(k - 1) } } fn od(k) { if k == 0 { 0 } else { ev(k - 1) } } ev(n) } parity(4, 7)",
+    "fn p(n) { fn a(x) { x + n } fn b(y) { a(y) * 2 } b(1) } p(3)",
+    "fn p(n) { fn q(m) { fn r(k) { k + n - m } r(1) } q(2) } p(4)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn scale(xs, k) { fn times(x) { x * k } map(xs, times) } scale([1, 2, 3], 2)",
+    "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } fn dbl(xs) { fn twice(x) { x * 2 } map(xs, twice) } dbl([1, 2, 3])",
+    "fn ap(g, v) { g(v) } fn p(k) { fn add(x) { x + k } add(1) + ap(add, 2) } p(10)",
+    "fn ap(g, v) { g(v) } ap(|x| { fn d(y) { y * 2 } d(x) + 1 }, 3)",
+    "fn a(n) { fn go(k) { k + n } go(1) } fn b(n) { fn go(k) { k * n } go(2) } a(3) + b(4)",
+    "fn go(k) { k + 50 } fn p(n) { fn go(k) { k + n } go(1) } p(2) + go(0)",
+    "fn p(g, n) { let r = g + n; fn g(x) { x * n } g(r) } p(3, 4)",
+    "fn ap(g, v) { g(v) } fn p(n) { fn g(x) { x + n } ap(|x| g(x), 2) } p(5)",
+];
+
+/// ML local functions that read the enclosing parameter, including a partial application whose
+/// resulting closure must carry that parameter when it calls the lifted function.
+const LIFT_ML_DEMOS: &[&str] = &[
+    "let rec sum_to n = let rec go acc k = if k > n then acc else go (acc + k) (k + 1) in go 0 1\nlet main = sum_to 4",
+    "let outer n = let rec add a b = n + a + b in let with_one = add 1 in with_one 2\nlet main = outer 4",
+];
+
+/// Lifted functions that read a mutable, so `defunc` boxes it and passes the handle: one that writes it,
+/// one that reads it after a write, one used as a value after a write, and functions in a loop body
+/// reading a root `let` and a mutable. λ refuses each, as it does `MUTABLE_TM_ONLY_DEMOS`.
+const LIFT_TM_ONLY_DEMOS: &[&str] = &[
+    "fn count(n) { let mut c = 0; fn bump(k) { c = c + k; c } bump(n); bump(1) } count(3)",
+    "fn f(a) { let mut c = a; fn get() { c } c = c + 5; get() } f(1)",
+    "fn p(a) { let mut c = a; fn get() { c } let f = get; c = 5; f() } p(1)",
+    "let k = 2; let mut x = 0; while x < 4 { fn f(y) { y + k } x = f(x); } x",
+    "let mut x = 0; let mut s = 0; while x < 3 { fn add(y) { y + x } x = x + 1; s = add(s); } s",
+    "fn ap(g, v) { g(v) } let mut x = 0; while x < 1 { fn f(y) { y + 1 } x = ap(f, x); } x",
+];
+
+/// A lifted function whose capture is the empty list it takes the head of.
+const LIFT_FAULT_DEMOS: &[&str] = &["fn p(xs) { fn first(k) { head(xs) + k } first(1) } p(tail([1]))"];
+
+#[test]
+fn three_way_oracle_on_lifted_functions() {
+    for src in LIFT_DEMOS {
+        assert_three_way(src);
+    }
+    for currying in Currying::ALL {
+        for src in LIFT_ML_DEMOS {
+            assert_three_way_with(Language::Ml, Options { currying }, src);
+        }
+    }
+}
+
+#[test]
+fn a_detached_unused_definition_does_not_make_its_lifted_parent_capture() {
+    let src = "let k = 5; if true { fn g(x) { fn dead(y) { y + k } x } g(1) } else { 0 }";
+    assert_eq!(run(src).unwrap(), Value::Nat(1));
+    assert_three_way(src);
+}
+
+#[test]
+fn lifted_functions_lambda_refuses_agree_reference_and_tm() {
+    for src in LIFT_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+}
+
+#[test]
+fn three_way_lifted_function_faults_diverge_on_all_backends() {
+    for src in LIFT_FAULT_DEMOS {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == "head of empty list"), "{reference:?}");
+        assert_three_way_diverges(src);
+    }
+}
+
+/// The native oracles copy the lifted-function lists; see `root_fn_demos_stay_synced_with_every_copy`.
+#[test]
+fn lift_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("LIFT_DEMOS", LIFT_DEMOS.len()),
+        ("LIFT_ML_DEMOS", LIFT_ML_DEMOS.len()),
+        ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS.len()),
+        ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS.len()),
+    ]);
+}
+
+#[test]
+fn a_rebound_capture_in_an_unused_root_function_does_not_prevent_lowering() {
+    let src = "fn ap(f, v) { f(v) } fn dead(n) { fn g(x) { x + n } let n = 1; g(1) } ap(|x| x + 1, 4)";
+    assert_eq!(redextape_core::run(src).unwrap(), Value::Nat(5));
+    assert_three_way(src);
+}
+
+#[test]
+fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_prevent_lowering() {
+    let src = "fn ap(f, v) { f(v) } fn dead(n) { fn g(x) { x + n } \
+               fn h(y) { let n = 1; g(y) } h(1) } ap(|x| x + 1, 4)";
+    assert_eq!(redextape_core::run(src).unwrap(), Value::Nat(5));
+    assert_three_way(src);
+}
