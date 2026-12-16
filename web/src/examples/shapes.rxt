@@ -1,0 +1,10 @@
+enum Shape { Square(Nat), Rect(Nat, Nat) }
+
+fn area(s: Shape) -> Nat {
+    match s {
+        Shape::Square(n) => n * n,
+        Shape::Rect(w, h) => w * h,
+    }
+}
+
+[Shape::Square(3), Shape::Rect(2, 5)].map(area).sum()

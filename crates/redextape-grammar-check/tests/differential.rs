@@ -11,6 +11,18 @@ fn the_grammar_agrees_with_classify_source_on_every_corpus_program() {
     }
 }
 
+#[test]
+fn rewritten_examples_match_the_classifier() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    for stem in ["map-fold", "countdown", "shapes"] {
+        let path = dir.join(format!("{stem}.rxt"));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        if let Err(why) = compare(&src) {
+            panic!("{} diverges:\n{why}", path.display());
+        }
+    }
+}
+
 /// The differential must be capable of failing. A grammar that agreed with nothing would pass a
 /// comparison that silently compared nothing.
 #[test]

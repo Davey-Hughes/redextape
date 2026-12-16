@@ -57319,3 +57319,79 @@ depth budget, checked on a 1 MiB stack. Case labels share the enumerator's check
 out-of-range label cannot match `Nat`'s maximum. Switch exit checking and lowering agree on literal branches.
 A compiled header that cannot spell a tag or member named `_` identifies that name. The strict legs demand the
 scrutinee even for default-only and empty switches; λ may skip it, and caps when a case forces `head({})`.
+
+#### METHOD CHAINS, RANGE COUNTDOWN AND AN ENUM MATCH IN THE EXAMPLE PICKER (2026-12-15 UTC, lane `examples-method-chains`, on `dd78019d` (#303))
+
+The picker goes from eight redextape examples to nine. Map and fold now chains library methods with anonymous
+functions; countdown builds the same list with an inclusive `for`; the new `shapes.rxt` matches qualified enum
+variants and agrees with the C twin's `19`. The picker keeps `sum-to` as its default. Verification below starts
+from `674d0b2`, after the example change and its manifest checks.
+
+##### WHAT A PERSON SEES
+
+The new descriptions are “library methods chained over a list, each given a function; every leg ends at 9”
+(formerly “functions passed as values over a list”); “a for loop that builds a list; every leg ends, and the λ,
+TM, rxm, clif and asm views mark the list” (formerly “a while loop”); and “matches on an enum and sums the areas;
+every leg ends at 19”.
+
+Final worker steps, before → after where changed. All five legs ended in both encodings at each row's value, before
+and after where applicable. TM width is automatic (in parentheses), CLIF and x86-64 asm are as built, and LLVM
+follows rxm. All three use `EVERY_LEG_ENDS`: λ reached normal form before 10,000 steps, with no declines, runtime
+caps or faults on these runs.
+
+| Example | Encoding | λ | rxm | TM (width) | clif | asm | Value |
+| --- | --- | ---: | ---: | --- | ---: | ---: | --- |
+| map-fold | unary | 555 → 535 | 260 | 266,863 (16) | 665 | 837 | `9` |
+| map-fold | binary | 555 → 535 | 260 | 91,785 (4) | 665 | 837 | `9` |
+| countdown | unary | 536 → 4,641 | 71 → 93 | 22,033 → 41,397 (8) | 157 → 186 | 143 → 161 | `[4, 3, 2, 1]` |
+| countdown | binary | 536 → 4,641 | 71 → 93 | 13,182 → 24,310 (4) | 157 → 186 | 143 → 161 | `[4, 3, 2, 1]` |
+| shapes | unary | 548 | 160 | 630,767 (32) | 471 | 623 | `19` |
+| shapes | binary | 548 | 160 | 203,280 (8) | 471 | 623 | `19` |
+
+##### WHAT THE CHECKS HOLD
+
+- **History:** the 32 MiB first fills for map-fold TM still stop at 78,458 unary and 69,008 binary; exact seeks
+  23,000 and 46,000 remain in the first window. The 69,008-frame history unit test uses a synthetic ring. Layout
+  row/warning counts hold; Explorer chips at 390 px moved from `63/22/5/12` to `63/18/5/16` (whole/cut/number/none).
+  The 320/390 px sweeps and the 1280 px split gutter checks still pass. Shapes first fills at 76,831 unary and
+  70,147 binary. Countdown TM ends in its first window in both encodings; countdown λ now fills at step 1,469,
+  still reducing, and the mark check explicitly advances to its final term.
+- **Browser and node pins:** the picker checks visible and accessible descriptions, selects shapes, and still
+  withdraws the map-fold encoding/width undo. Countdown's final and previous-frame mark checks hold, both asm
+  listings agree with Session for nine examples, and heap 2 still stops at `rt_cons` in browser asm and
+  `heap-full` in the node session. The LLVM held-row check pins the `+` in `acc + x`. The listing checks retain
+  the old row forms and add CLIF `ne` and `ult` and LLVM `ult`.
+- **Tight CLIF/JIT caps:** with steps 40, stack 6, heap 4 and default frame memory, countdown still ends and
+  map-fold still hits heap. The new listings take 186/145 instructions for countdown and stop at 324/216
+  for map-fold (as built/optimised). Shapes hits heap at 56/34 instructions and ends at 471/322 under default
+  caps. Only `HEAP_CAPPED` gains `example-shapes`; `STACK_CAPPED`, `STEPS_CAPPED` and `FRAME_MEMORY_LIST` hold.
+  JIT `Ran/Fault/HitCap` moves `57/2/14` → `57/2/15` at tight caps and `66/2/0` → `67/2/0` at default caps
+  (excluding measure programs for default caps).
+- **Corpus:** the real files are checked for format, diagnostics, value, grammar agreement and backend agreement;
+  same-stem parity removes the pending exception for C shapes and leaves its independent `19` pin in place.
+  The native snapshot corpus grows from 73 to 74. Only the three examples' `.clif`, `.ll` and `.opt.ll` files
+  changed or were added, under the existing LLVM 23.1.7 pin.
+
+##### THE SABOTAGES
+
+Each edit ran alone; the original file was restored from a clean copy and compared with `cmp` after each.
+
+| Broken | Check that failed |
+| --- | --- |
+| spaces before `.fold` | formatter fixed point |
+| rectangle `w + h` | manifest value and C parity: `16` against `19` |
+| shapes dropped separately from native `EXAMPLE_DEMOS`, the manifest and `WEB_EXAMPLES` | demo sync, missing manifest id and snapshot census, respectively |
+| `SUM_TO` declaration kept but its membership dropped; shapes id duplicated in a separate run | manifest requires `SUM_TO` membership and unique ids |
+| map-fold's `x + 1` changed to `x + 2` | CLIF snapshot comparison |
+| one built return instruction changed in `example-shapes.ll` | built LLVM snapshot and node LLVM package comparison; LLVM value oracle still passed |
+| shapes moved from the heap to the stack cap list | tight CLIF agreement's measured heap membership |
+| shapes unary λ declared `unfinished` | browser worker measured `ended` |
+
+##### WHAT THIS DID NOT CLOSE
+
+The expansion probe passed within the same budgets. `sum-to` still has the largest rendered example term:
+17,831 nodes at step 460, expanded to 34,981 px. Renderable peaks for map-fold and countdown moved
+2,921 → 2,633 and 11,022 → 15,017 nodes respectively; shapes reached 2,616. Within the measured first fills,
+countdown now has the largest term overall, 2,544,630 nodes (its old peak was 32,730; the old corpus peak was
+104,416). It exceeds the 20,000-node tree cap and did not render as a tree. The separate final-leg check still
+reached normal form. The grouped picker, C picker description and ML shapes twin remain for their own lanes.

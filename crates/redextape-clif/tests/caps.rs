@@ -60,7 +60,7 @@ fn held(stepper: &Stepper<'_>) -> Held {
     (caps, rt.depth_cap, rt.steps, rt.depth, heap.cells().len(), heap.boxes().len(), rt.hit_cap, rt.fault.clone())
 }
 
-/// The corpus programs `TIGHT` pauses as built: 14, which `agreement.rs` names by cap.
+/// The corpus programs `TIGHT` pauses as built, which `agreement.rs` names by cap.
 fn paused_at_tight() -> Vec<(String, Program)> {
     let paused: Vec<(String, Program)> = corpus()
         .into_iter()
@@ -71,7 +71,7 @@ fn paused_at_tight() -> Vec<(String, Program)> {
             matches!(stepper.status(), Some(ClifEnd::Capped(_)))
         })
         .collect();
-    assert_eq!(paused.len(), 14, "the programs TIGHT pauses");
+    assert_eq!(paused.len(), 15, "the programs TIGHT pauses");
     paused
 }
 

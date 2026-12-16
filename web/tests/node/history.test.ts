@@ -456,8 +456,8 @@ describe('History', () => {
   /**
    * **NO EVICTION MOVES OR COPIES THE FRAMES THE RING KEEPS THROUGH AN `Array` METHOD, HOWEVER MANY IT KEEPS**, but the
    * one cut that follows each run of as many evictions as frames kept. A `shift` of both arrays at every eviction
-   * would, on a ring as large as a TM leg's first fill, move every frame kept (`History`'s doc). TWO RINGS: 1,000 frames,
-   * and 69,008, about that TM ring (`map and fold`'s TM first fill ends at step 69,008). What `arrayWork` charges is
+   * would, on a ring as large as a TM leg's first fill, move every frame kept (`History`'s doc). TWO SYNTHETIC RINGS:
+   * 1,000 frames, and 69,008 to exercise a TM-sized history. What `arrayWork` charges is
    * what goes through its methods, and only that (its doc).
    *
    * **FOUR ELEMENTS PER EVICTION, AND THE BOUND HAS NO SLACK**: each cut slices the frames and their sizes out of arrays

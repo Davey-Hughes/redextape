@@ -68,6 +68,9 @@ describe('examples ▾', () => {
     expect(open()).toBe(true)
     expect(examplesButton().getAttribute('aria-expanded')).toBe('true')
     expect(items().map((b) => b.dataset.example)).toEqual(EXAMPLES.map((e) => e.id))
+    expect(items().map((b) => b.querySelector('.example-description')?.textContent)).toEqual(
+      EXAMPLES.map((e) => e.description),
+    )
     // NAMED BY `aria-label`, SO THE NAME DOES NOT HANG ON THE TWO SPANS' `display` (spec §4.2).
     const names = EXAMPLES.map((e) => `${e.title} ${e.description}`)
     expect(items().map((b) => b.getAttribute('aria-label'))).toEqual(names)
@@ -216,6 +219,18 @@ describe('examples ▾', () => {
     expect(open()).toBe(false)
     expect(examplesButton().getAttribute('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(examplesButton())
+  })
+
+  it('opens the enum match example and runs it', async () => {
+    await userEvent.click(examplesButton())
+    expect(item('shapes'), 'the enum match example is in the menu').not.toBeNull()
+    await userEvent.click(item('shapes'))
+    expect(open()).toBe(false)
+    expect(view.state.doc.toString()).toBe(example('shapes').text)
+    await until(
+      () => stateIdle() && (segments()[1] ?? '').startsWith(`rxm ${example('shapes').value}`),
+      'the match result',
+    )
   })
 
   /**

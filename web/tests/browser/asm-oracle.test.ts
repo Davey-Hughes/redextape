@@ -71,8 +71,8 @@ async function runStepperToStop(
 }
 
 describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
-  it('covers all 8 web examples at both as-built and optimised matching Session', async () => {
-    expect(EXAMPLES).toHaveLength(8)
+  it('covers all 9 web examples at both as-built and optimised matching Session', async () => {
+    expect(EXAMPLES).toHaveLength(9)
     for (const example of EXAMPLES) {
       const { input, rxmValue } = compileProgram(example.text)
       expect(rxmValue).toEqual({ Value: { text: example.value } })
@@ -82,6 +82,9 @@ describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
         if (stop.kind === 'halted') {
           expect(stop.outcome.kind, `${example.id} (${listing})`).toBe('Value')
           expect(stop.outcome.decoded, `${example.id} (${listing})`).toEqual(rxmValue)
+          if (example.id === 'countdown') {
+            expect(stop.outcome.heap.result, listing).toEqual({ shown: [4, 3, 2, 1], len: 4 })
+          }
         }
       }
     }

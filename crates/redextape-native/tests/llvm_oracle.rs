@@ -70,6 +70,18 @@ fn assert_cross_backend_agree(src: &str) {
     assert_cross_backend_agree_in(Language::Redextape, src);
 }
 
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+
+#[test]
+fn llvm_oracle_on_the_rewritten_examples() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    for stem in EXAMPLE_DEMOS {
+        let path = dir.join(format!("{stem}.rxt"));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        assert_cross_backend_agree(&src);
+    }
+}
+
 /// `assert_cross_backend_agree` over `src` written in `language`.
 fn assert_cross_backend_agree_in(language: Language, src: &str) {
     assert_cross_backend_agree_with(language, Options::default(), src);

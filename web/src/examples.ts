@@ -5,6 +5,7 @@ import fact from './examples/fact.rxt?raw'
 import fact12 from './examples/fact-12.rxt?raw'
 import isEven from './examples/is-even.rxt?raw'
 import mapFold from './examples/map-fold.rxt?raw'
+import shapes from './examples/shapes.rxt?raw'
 import sumTo from './examples/sum-to.rxt?raw'
 import type { StoredProgram } from './program-store'
 import type { Leg } from './protocol'
@@ -117,16 +118,23 @@ export const EXAMPLES: readonly Example[] = [
   {
     id: 'map-fold',
     title: 'map and fold',
-    description: 'functions passed as values over a list; every leg ends at 9',
+    description: 'library methods chained over a list, each given a function; every leg ends at 9',
     text: mapFold,
     value: '9',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
   {
+    id: 'shapes',
+    title: 'match on an enum',
+    description: 'matches on an enum and sums the areas; every leg ends at 19',
+    text: shapes,
+    value: '19',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
+  {
     id: 'countdown',
     title: 'countdown(4)',
-    description:
-      'a while loop that builds a list; every leg ends, and the λ, TM, rxm, clif and asm views mark the list',
+    description: 'a for loop that builds a list; every leg ends, and the λ, TM, rxm, clif and asm views mark the list',
     text: countdown,
     value: '[4, 3, 2, 1]',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),

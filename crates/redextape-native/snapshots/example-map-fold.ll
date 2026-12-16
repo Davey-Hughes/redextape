@@ -1,30 +1,6 @@
 ;; example-map-fold
 ;; source:
-;;   fn map(xs, f) {
-;;       if is_empty(xs) {
-;;           nil
-;;       } else {
-;;           cons(f(head(xs)), map(tail(xs), f))
-;;       }
-;;   }
-;;
-;;   fn fold(xs, acc, f) {
-;;       if is_empty(xs) {
-;;           acc
-;;       } else {
-;;           fold(tail(xs), f(acc, head(xs)), f)
-;;       }
-;;   }
-;;
-;;   fn add(a, b) {
-;;       a + b
-;;   }
-;;
-;;   fn add1(x) {
-;;       x + 1
-;;   }
-;;
-;;   fold([3, 1, 2].map(add1), 0, add)
+;;   [3, 1, 2].map(|x| x + 1).fold(0, |acc, x| acc + x)
 ;; ==== built: O0 O1 O2 O3 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"
@@ -265,7 +241,7 @@ cont12:                                           ; preds = %i93
 cont15:                                           ; preds = %i96
   %a0.v = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @map.4(ptr %0, i64 %a0.v, i64 %a1.v)
+  %call = call i64 @"$list_map.4"(ptr %0, i64 %a0.v, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i97
@@ -277,7 +253,7 @@ cont22:                                           ; preds = %i105
   %a0.v23 = load i64, ptr %a0, align 8
   %a1.v24 = load i64, ptr %a1, align 8
   %a2.v = load i64, ptr %a2, align 8
-  %call25 = call i64 @fold.12(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
+  %call25 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
   store i64 %call25, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i106
@@ -403,7 +379,7 @@ cont4:                                            ; preds = %i14
   br label %i15
 }
 
-define private i64 @map.4(ptr %0, i64 %1, i64 %2) {
+define private i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -579,7 +555,7 @@ cont10:                                           ; preds = %i32
 cont14:                                           ; preds = %i36
   %a0.v15 = load i64, ptr %a0, align 8
   %a1.v16 = load i64, ptr %a1, align 8
-  %call17 = call i64 @map.4(ptr %0, i64 %a0.v15, i64 %a1.v16)
+  %call17 = call i64 @"$list_map.4"(ptr %0, i64 %a0.v15, i64 %a1.v16)
   store i64 %call17, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i37
@@ -725,7 +701,7 @@ cont4:                                            ; preds = %i56
   br label %i57
 }
 
-define private i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) {
+define private i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -914,7 +890,7 @@ cont16:                                           ; preds = %i82
   %a0.v17 = load i64, ptr %a0, align 8
   %a1.v18 = load i64, ptr %a1, align 8
   %a2.v19 = load i64, ptr %a2, align 8
-  %call20 = call i64 @fold.12(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
+  %call20 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
   store i64 %call20, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i83
@@ -1162,7 +1138,7 @@ cont12:                                           ; preds = %i93
 cont15:                                           ; preds = %i96
   %a0.v = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @map.4(ptr %0, i64 %a0.v, i64 %a1.v)
+  %call = call i64 @"$list_map.4"(ptr %0, i64 %a0.v, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i97
@@ -1174,7 +1150,7 @@ cont22:                                           ; preds = %i105
   %a0.v23 = load i64, ptr %a0, align 8
   %a1.v24 = load i64, ptr %a1, align 8
   %a2.v = load i64, ptr %a2, align 8
-  %call25 = call i64 @fold.12(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
+  %call25 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
   store i64 %call25, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i106
@@ -1302,7 +1278,7 @@ cont4:                                            ; preds = %i14
 }
 
 ; Function Attrs: optsize
-define private i64 @map.4(ptr %0, i64 %1, i64 %2) #1 {
+define private i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -1478,7 +1454,7 @@ cont10:                                           ; preds = %i32
 cont14:                                           ; preds = %i36
   %a0.v15 = load i64, ptr %a0, align 8
   %a1.v16 = load i64, ptr %a1, align 8
-  %call17 = call i64 @map.4(ptr %0, i64 %a0.v15, i64 %a1.v16)
+  %call17 = call i64 @"$list_map.4"(ptr %0, i64 %a0.v15, i64 %a1.v16)
   store i64 %call17, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i37
@@ -1626,7 +1602,7 @@ cont4:                                            ; preds = %i56
 }
 
 ; Function Attrs: optsize
-define private i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) #1 {
+define private i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -1815,7 +1791,7 @@ cont16:                                           ; preds = %i82
   %a0.v17 = load i64, ptr %a0, align 8
   %a1.v18 = load i64, ptr %a1, align 8
   %a2.v19 = load i64, ptr %a2, align 8
-  %call20 = call i64 @fold.12(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
+  %call20 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
   store i64 %call20, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i83
@@ -2064,7 +2040,7 @@ cont12:                                           ; preds = %i93
 cont15:                                           ; preds = %i96
   %a0.v = load i64, ptr %a0, align 8
   %a1.v = load i64, ptr %a1, align 8
-  %call = call i64 @map.4(ptr %0, i64 %a0.v, i64 %a1.v)
+  %call = call i64 @"$list_map.4"(ptr %0, i64 %a0.v, i64 %a1.v)
   store i64 %call, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i97
@@ -2076,7 +2052,7 @@ cont22:                                           ; preds = %i105
   %a0.v23 = load i64, ptr %a0, align 8
   %a1.v24 = load i64, ptr %a1, align 8
   %a2.v = load i64, ptr %a2, align 8
-  %call25 = call i64 @fold.12(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
+  %call25 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v23, i64 %a1.v24, i64 %a2.v)
   store i64 %call25, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i106
@@ -2204,7 +2180,7 @@ cont4:                                            ; preds = %i14
 }
 
 ; Function Attrs: minsize optsize
-define private i64 @map.4(ptr %0, i64 %1, i64 %2) #1 {
+define private i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -2380,7 +2356,7 @@ cont10:                                           ; preds = %i32
 cont14:                                           ; preds = %i36
   %a0.v15 = load i64, ptr %a0, align 8
   %a1.v16 = load i64, ptr %a1, align 8
-  %call17 = call i64 @map.4(ptr %0, i64 %a0.v15, i64 %a1.v16)
+  %call17 = call i64 @"$list_map.4"(ptr %0, i64 %a0.v15, i64 %a1.v16)
   store i64 %call17, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i37
@@ -2528,7 +2504,7 @@ cont4:                                            ; preds = %i56
 }
 
 ; Function Attrs: minsize optsize
-define private i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) #1 {
+define private i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) #1 {
 prologue:
   %a0 = alloca i64, align 8
   store i64 %1, ptr %a0, align 8
@@ -2717,7 +2693,7 @@ cont16:                                           ; preds = %i82
   %a0.v17 = load i64, ptr %a0, align 8
   %a1.v18 = load i64, ptr %a1, align 8
   %a2.v19 = load i64, ptr %a2, align 8
-  %call20 = call i64 @fold.12(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
+  %call20 = call i64 @"$list_fold.12"(ptr %0, i64 %a0.v17, i64 %a1.v18, i64 %a2.v19)
   store i64 %call20, ptr %rr, align 8
   call void @rt_leave(ptr %0)
   br label %i83

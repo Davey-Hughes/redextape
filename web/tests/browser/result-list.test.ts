@@ -189,9 +189,11 @@ async function tmHalt(src: string): Promise<TmState> {
 /** Put `src` in the editor and wait for every view to record its run, from step 0. */
 async function run(src: string, value: string): Promise<void> {
   await compile(view, src)
-  await until(() => segments().some((s) => s.startsWith(`λ ${value} `)), "the readout's λ value")
-  for (const pane of [rxm(), clif(), tm(), lam()])
+  await until(() => segments().some((s) => s.startsWith(`rxm ${value} `)), "the readout's rxm value")
+  for (const pane of [rxm(), clif(), tm()])
     await until(() => /^step 0 of [\d,]+$/.test(stepOf(pane)), 'each view to record its run')
+  // Countdown fills λ history before it ends; its total and value arrive after stepping on.
+  await until(() => /^step 0(?: of [\d,]+)?$/.test(stepOf(lam())), 'the λ view to record from step 0')
 }
 
 /** The room a heap line leaves either side of its glyphs: a `Range` over them against the line's box. */
@@ -332,6 +334,7 @@ describe('a list result in the app', () => {
     'marks the list in the λ view as one block, and not at the step before',
     async () => {
       await toEnd(lam())
+      await until(() => segments().some((s) => s.startsWith('λ [4, 3, 2, 1] ')), "the readout's λ value")
       await treeShown()
       const marks = lambdaMarks(lambdaTerm())
       expect(marks.length, 'the list marked').toBeGreaterThan(0)

@@ -138,10 +138,12 @@ describe('an llvm view across a recompile', () => {
           llvm().querySelector('.clif-rows')?.querySelector(marks),
           'map-fold’s run marks none of fact’s rows',
         ).toBeNull()
-        // A PIN MADE DURING THE HOLD, on map-fold's `a + b`: it marks none of fact's rows, and a press on one clears
+        // A PIN MADE DURING THE HOLD, on map-fold's `acc + x`: it marks none of fact's rows, and a press on one clears
         // it, as a press on a row with no pc does, rather than pinning that row's pc in map-fold's run.
-        linkAt(view, MAP_FOLD.indexOf('a + b') + 2)
-        await until(() => sourceLinked() !== null, 'precondition: a construct of map-fold’s pinned in the source')
+        const fold = MAP_FOLD.indexOf('acc + x')
+        expect(fold, 'precondition: map-fold has a fold addition').toBeGreaterThanOrEqual(0)
+        linkAt(view, fold + 'acc '.length)
+        expect(sourceLinked(), 'the fold addition is pinned in the source').toBe('acc + x')
         expect(llvm().querySelector('.clif-rows')?.querySelector(marks), 'the pin marks none of fact’s rows').toBeNull()
         // A ROW OF ONE OF FACT'S INSTRUCTIONS: a press that linked would pin its pc in map-fold's run, or say that pc
         // has no owner.

@@ -1,9 +1,7 @@
-fn countdown(n) {
+fn countdown(n: Nat) -> List<Nat> {
     let mut xs = nil;
-    let mut i = 1;
-    while i <= n {
+    for i in 1..=n {
         xs = cons(i, xs);
-        i = i + 1;
     }
     xs
 }

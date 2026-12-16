@@ -3072,32 +3072,15 @@ fn match_enum_demos_stay_synced_with_every_copy() {
 /// in the C-like or ML-like front-end runs to the value its redextape twin, the `.rxt` of the same stem,
 /// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
 /// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
-///
-/// `TWIN_PENDING` names the C-like examples that have no redextape twin yet, with the value each runs
-/// to. Each must exist, run to that value and still lack its twin, so the exception goes with the twin.
 #[test]
 fn every_task_gives_the_same_value_in_each_language() {
-    const TWIN_PENDING: &[(&str, &str)] = &[("shapes", "19")];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
     let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-    for &(stem, want) in TWIN_PENDING {
-        let path = dir.join(format!("{stem}.rxc"));
-        let src = read(&path);
-        let value = run_in(Language::C, &src).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
-        let (prog, _) = Language::C.parse(&src, ParseFor::Run);
-        let ty = result_type(&prog.unwrap()).unwrap();
-        assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some(want), "{}", path.display());
-        let twin = dir.join(format!("{stem}.rxt"));
-        assert!(!twin.exists(), "{} now has a twin: drop it from TWIN_PENDING", path.display());
-    }
     let mut pairs = 0;
     for path in std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()) {
         let language = path.extension().and_then(|x| Language::from_extension(&x.to_string_lossy()));
         let Some(language @ (Language::C | Language::Ml)) = language else { continue };
         let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        if language == Language::C && TWIN_PENDING.iter().any(|&(s, _)| s == stem) {
-            continue;
-        }
         let twin = dir.join(format!("{stem}.rxt"));
         let got = run_in(language, &read(&path)).unwrap_or_else(|e| panic!("{}: {e:?}", path.display()));
         let want = run_in(Language::Redextape, &read(&twin)).unwrap_or_else(|e| panic!("{}: {e:?}", twin.display()));
@@ -3105,6 +3088,25 @@ fn every_task_gives_the_same_value_in_each_language() {
         pairs += 1;
     }
     assert!(pairs > 0, "no C-like or ML-like example stands beside a redextape twin");
+}
+
+/// Both native oracles copy these stems so the sync check catches a backend dropping a case.
+/// Each oracle reads the web file so an edit to an example reaches every backend.
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+
+#[test]
+fn three_way_oracle_on_the_rewritten_examples() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    for stem in EXAMPLE_DEMOS {
+        let path = dir.join(format!("{stem}.rxt"));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        assert_three_way(&src);
+    }
+}
+
+#[test]
+fn example_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("EXAMPLE_DEMOS", EXAMPLE_DEMOS.len())]);
 }
 
 /// Programs written in the C-like front-end: a `for` that `continue`s, `k--` then `k++` across zero,

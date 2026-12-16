@@ -259,8 +259,7 @@ const recorded = (): number => tmHeard(hearing.heard)
  * past each of `marks` steps, and the result.
  *
  * **A WAIT FOR EACH STRETCH OF A LONG RUN, EACH WITH ITS OWN NAME AND ITS OWN 10S**, as `view-strip-narrow.test.ts`
- * splits its two. `map and fold`'s TM leg records 69,008 steps, and under a 25% CPU quota one wait from its lines to
- * its result took up to 9,600ms of the 10,000. A run that ends before a mark passes that wait by its result.
+ * splits its two. `map and fold`'s binary TM first fill reaches step 69,008, with both marks in that history.
  */
 async function pick(id: string, marks: readonly number[]): Promise<void> {
   await page.viewport(1280, 800)
@@ -274,7 +273,7 @@ async function pick(id: string, marks: readonly number[]): Promise<void> {
   await until(() => view.state.doc.toString() === text, `${id}’s text in the editor`)
   await until(() => stepOf('lambda-0') !== before.lambda && stepOf('tm-0') !== before.tm, `${id}’s lines`)
   await until(() => stateIdle() || recorded() >= 0, `${id}’s TM leg recording`)
-  for (const mark of marks) await until(() => stateIdle() || recorded() >= mark, `${id}’s TM leg past step ${mark}`)
+  for (const mark of marks) await until(() => recorded() >= mark, `${id}’s TM leg past step ${mark}`)
   await until(stateIdle, `${id}’s run to its result`)
 }
 
@@ -1065,7 +1064,7 @@ const COUNTED: readonly {
         edges: 'chips',
         rows: 112,
         warned: 10,
-        drawn: { whole: 63, cut: 22, number: 5, none: 12 },
+        drawn: { whole: 63, cut: 18, number: 5, none: 16 },
         flagged: { whole: 10, cut: 0, number: 0, none: 0 },
       },
       {

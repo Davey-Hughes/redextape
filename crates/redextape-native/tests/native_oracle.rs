@@ -424,6 +424,18 @@ fn assert_native_matches_rxm(src: &str) {
     assert_native_matches_rxm_in(Language::Redextape, src);
 }
 
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+
+#[test]
+fn native_oracle_on_the_rewritten_examples() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
+    for stem in EXAMPLE_DEMOS {
+        let path = dir.join(format!("{stem}.rxt"));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        assert_native_matches_rxm(&src);
+    }
+}
+
 /// `assert_native_matches_rxm` over `src` written in `language`.
 fn assert_native_matches_rxm_in(language: Language, src: &str) {
     assert_native_matches_rxm_with(language, Options::default(), src);

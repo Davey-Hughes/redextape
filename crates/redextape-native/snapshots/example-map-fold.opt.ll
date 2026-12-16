@@ -1,30 +1,6 @@
 ;; example-map-fold
 ;; source:
-;;   fn map(xs, f) {
-;;       if is_empty(xs) {
-;;           nil
-;;       } else {
-;;           cons(f(head(xs)), map(tail(xs), f))
-;;       }
-;;   }
-;;
-;;   fn fold(xs, acc, f) {
-;;       if is_empty(xs) {
-;;           acc
-;;       } else {
-;;           fold(tail(xs), f(acc, head(xs)), f)
-;;       }
-;;   }
-;;
-;;   fn add(a, b) {
-;;       a + b
-;;   }
-;;
-;;   fn add1(x) {
-;;       x + 1
-;;   }
-;;
-;;   fold([3, 1, 2].map(add1), 0, add)
+;;   [3, 1, 2].map(|x| x + 1).fold(0, |acc, x| acc + x)
 ;; ==== O1 ====
 ; ModuleID = 'redextape'
 source_filename = "redextape"
@@ -83,7 +59,7 @@ cont12:                                           ; preds = %cont8
   br i1 %trip14.not, label %cont15, label %common.ret
 
 cont15:                                           ; preds = %cont12
-  %call = tail call fastcc i64 @map.4(ptr %0, i64 %cons5, i64 %cons9)
+  %call = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %cons5, i64 %cons9)
   tail call void @rt_leave(ptr %0)
   %cons16 = tail call i64 @rt_cons(ptr %0, i64 0, i64 0)
   %guard17 = tail call i64 @rt_faulted(ptr %0)
@@ -96,12 +72,12 @@ cont19:                                           ; preds = %cont15
   br i1 %trip21.not, label %cont22, label %common.ret
 
 cont22:                                           ; preds = %cont19
-  %call25 = tail call fastcc i64 @fold.12(ptr %0, i64 %call, i64 0, i64 %cons16)
+  %call25 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %call, i64 0, i64 %cons16)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
-define private fastcc i64 @map.4(ptr %0, i64 %1, i64 %2) unnamed_addr {
+define private fastcc i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -157,7 +133,7 @@ cont10:                                           ; preds = %"$apply1.0.exit"
   br i1 %trip13.not, label %cont14, label %common.ret32
 
 cont14:                                           ; preds = %cont10
-  %call17 = tail call fastcc i64 @map.4(ptr %0, i64 %tail, i64 %2)
+  %call17 = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %tail, i64 %2)
   tail call void @rt_leave(ptr %0)
   %cons = tail call i64 @rt_cons(ptr %0, i64 %common.ret.op.i, i64 %call17)
   %guard19 = tail call i64 @rt_faulted(ptr %0)
@@ -193,7 +169,7 @@ cont:                                             ; preds = %prologue
   br i1 %cmp.not, label %i49, label %i55
 }
 
-define private fastcc i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
+define private fastcc i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -228,7 +204,7 @@ cont9:                                            ; preds = %cont6
   br i1 %trip15.not, label %cont16, label %common.ret33
 
 cont16:                                           ; preds = %cont9
-  %call20 = tail call fastcc i64 @fold.12(ptr %0, i64 %tail, i64 %call, i64 %3)
+  %call20 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %tail, i64 %call, i64 %3)
   tail call void @rt_leave(ptr %0)
   br label %common.ret33
 }
@@ -292,7 +268,7 @@ cont12:                                           ; preds = %cont8
   br i1 %trip14.not, label %cont15, label %common.ret
 
 cont15:                                           ; preds = %cont12
-  %call = tail call fastcc i64 @map.4(ptr %0, i64 %cons5, i64 %cons9)
+  %call = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %cons5, i64 %cons9)
   tail call void @rt_leave(ptr %0)
   %cons16 = tail call i64 @rt_cons(ptr %0, i64 0, i64 0)
   %guard17 = tail call i64 @rt_faulted(ptr %0)
@@ -305,12 +281,12 @@ cont19:                                           ; preds = %cont15
   br i1 %trip21.not, label %cont22, label %common.ret
 
 cont22:                                           ; preds = %cont19
-  %call25 = tail call fastcc i64 @fold.12(ptr %0, i64 %call, i64 0, i64 %cons16)
+  %call25 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %call, i64 0, i64 %cons16)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
-define private fastcc i64 @map.4(ptr %0, i64 %1, i64 %2) unnamed_addr {
+define private fastcc i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -366,7 +342,7 @@ cont10:                                           ; preds = %"$apply1.0.exit"
   br i1 %trip13.not, label %cont14, label %common.ret
 
 cont14:                                           ; preds = %cont10
-  %call17 = tail call fastcc i64 @map.4(ptr %0, i64 %tail, i64 %2)
+  %call17 = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %tail, i64 %2)
   tail call void @rt_leave(ptr %0)
   %cons = tail call i64 @rt_cons(ptr %0, i64 %common.ret.op.i, i64 %call17)
   %guard19 = tail call i64 @rt_faulted(ptr %0)
@@ -402,7 +378,7 @@ cont:                                             ; preds = %prologue
   br i1 %cmp.not, label %i49, label %i55
 }
 
-define private fastcc i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
+define private fastcc i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -437,7 +413,7 @@ cont9:                                            ; preds = %cont6
   br i1 %trip15.not, label %cont16, label %common.ret
 
 cont16:                                           ; preds = %cont9
-  %call20 = tail call fastcc i64 @fold.12(ptr %0, i64 %tail, i64 %call, i64 %3)
+  %call20 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %tail, i64 %call, i64 %3)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -501,7 +477,7 @@ cont12:                                           ; preds = %cont8
   br i1 %trip14.not, label %cont15, label %common.ret
 
 cont15:                                           ; preds = %cont12
-  %call = tail call fastcc i64 @map.4(ptr %0, i64 %cons5, i64 %cons9)
+  %call = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %cons5, i64 %cons9)
   tail call void @rt_leave(ptr %0)
   %cons16 = tail call i64 @rt_cons(ptr %0, i64 0, i64 0)
   %guard17 = tail call i64 @rt_faulted(ptr %0)
@@ -514,12 +490,12 @@ cont19:                                           ; preds = %cont15
   br i1 %trip21.not, label %cont22, label %common.ret
 
 cont22:                                           ; preds = %cont19
-  %call25 = tail call fastcc i64 @fold.12(ptr %0, i64 %call, i64 0, i64 %cons16)
+  %call25 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %call, i64 0, i64 %cons16)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
-define private fastcc i64 @map.4(ptr %0, i64 %1, i64 %2) unnamed_addr {
+define private fastcc i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -575,7 +551,7 @@ cont10:                                           ; preds = %"$apply1.0.exit"
   br i1 %trip13.not, label %cont14, label %common.ret
 
 cont14:                                           ; preds = %cont10
-  %call17 = tail call fastcc i64 @map.4(ptr %0, i64 %tail, i64 %2)
+  %call17 = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %tail, i64 %2)
   tail call void @rt_leave(ptr %0)
   %cons = tail call i64 @rt_cons(ptr %0, i64 %common.ret.op.i, i64 %call17)
   %guard19 = tail call i64 @rt_faulted(ptr %0)
@@ -611,7 +587,7 @@ cont:                                             ; preds = %prologue
   br i1 %cmp.not, label %i49, label %i55
 }
 
-define private fastcc i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
+define private fastcc i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -646,7 +622,7 @@ cont9:                                            ; preds = %cont6
   br i1 %trip15.not, label %cont16, label %common.ret
 
 cont16:                                           ; preds = %cont9
-  %call20 = tail call fastcc i64 @fold.12(ptr %0, i64 %tail, i64 %call, i64 %3)
+  %call20 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %tail, i64 %call, i64 %3)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -711,7 +687,7 @@ cont12:                                           ; preds = %cont8
   br i1 %trip14.not, label %cont15, label %common.ret
 
 cont15:                                           ; preds = %cont12
-  %call = tail call fastcc i64 @map.4(ptr %0, i64 %cons5, i64 %cons9)
+  %call = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %cons5, i64 %cons9)
   tail call void @rt_leave(ptr %0)
   %cons16 = tail call i64 @rt_cons(ptr %0, i64 0, i64 0)
   %guard17 = tail call i64 @rt_faulted(ptr %0)
@@ -724,13 +700,13 @@ cont19:                                           ; preds = %cont15
   br i1 %trip21.not, label %cont22, label %common.ret
 
 cont22:                                           ; preds = %cont19
-  %call25 = tail call fastcc i64 @fold.12(ptr %0, i64 %call, i64 0, i64 %cons16)
+  %call25 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %call, i64 0, i64 %cons16)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
 ; Function Attrs: optsize
-define private fastcc i64 @map.4(ptr %0, i64 %1, i64 %2) unnamed_addr #1 {
+define private fastcc i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -786,7 +762,7 @@ cont10:                                           ; preds = %"$apply1.0.exit"
   br i1 %trip13.not, label %cont14, label %common.ret
 
 cont14:                                           ; preds = %cont10
-  %call17 = tail call fastcc i64 @map.4(ptr %0, i64 %tail, i64 %2)
+  %call17 = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %tail, i64 %2)
   tail call void @rt_leave(ptr %0)
   %cons = tail call i64 @rt_cons(ptr %0, i64 %common.ret.op.i, i64 %call17)
   %guard19 = tail call i64 @rt_faulted(ptr %0)
@@ -824,7 +800,7 @@ cont:                                             ; preds = %prologue
 }
 
 ; Function Attrs: optsize
-define private fastcc i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr #1 {
+define private fastcc i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -859,7 +835,7 @@ cont9:                                            ; preds = %cont6
   br i1 %trip15.not, label %cont16, label %common.ret
 
 cont16:                                           ; preds = %cont9
-  %call20 = tail call fastcc i64 @fold.12(ptr %0, i64 %tail, i64 %call, i64 %3)
+  %call20 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %tail, i64 %call, i64 %3)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
@@ -925,7 +901,7 @@ cont12:                                           ; preds = %cont8
   br i1 %trip14.not, label %cont15, label %common.ret
 
 cont15:                                           ; preds = %cont12
-  %call = tail call fastcc i64 @map.4(ptr %0, i64 %cons5, i64 %cons9)
+  %call = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %cons5, i64 %cons9)
   tail call void @rt_leave(ptr %0)
   %cons16 = tail call i64 @rt_cons(ptr %0, i64 0, i64 0)
   %guard17 = tail call i64 @rt_faulted(ptr %0)
@@ -938,13 +914,13 @@ cont19:                                           ; preds = %cont15
   br i1 %trip21.not, label %cont22, label %common.ret
 
 cont22:                                           ; preds = %cont19
-  %call25 = tail call fastcc i64 @fold.12(ptr %0, i64 %call, i64 0, i64 %cons16)
+  %call25 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %call, i64 0, i64 %cons16)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
 
 ; Function Attrs: minsize optsize
-define private fastcc i64 @map.4(ptr %0, i64 %1, i64 %2) unnamed_addr #1 {
+define private fastcc i64 @"$list_map.4"(ptr %0, i64 %1, i64 %2) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -1000,7 +976,7 @@ cont10:                                           ; preds = %"$apply1.0.exit"
   br i1 %trip13.not, label %cont14, label %common.ret
 
 cont14:                                           ; preds = %cont10
-  %call17 = tail call fastcc i64 @map.4(ptr %0, i64 %tail, i64 %2)
+  %call17 = tail call fastcc i64 @"$list_map.4"(ptr %0, i64 %tail, i64 %2)
   tail call void @rt_leave(ptr %0)
   %cons = tail call i64 @rt_cons(ptr %0, i64 %common.ret.op.i, i64 %call17)
   %guard19 = tail call i64 @rt_faulted(ptr %0)
@@ -1010,7 +986,7 @@ cont14:                                           ; preds = %cont10
 }
 
 ; Function Attrs: minsize optsize
-define private fastcc i64 @fold.12(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr #1 {
+define private fastcc i64 @"$list_fold.12"(ptr %0, i64 %1, i64 %2, i64 %3) unnamed_addr #1 {
 prologue:
   %isempty = tail call i64 @rt_is_empty(ptr %0, i64 %1)
   %jz = icmp eq i64 %isempty, 0
@@ -1066,7 +1042,7 @@ cont.i:                                           ; preds = %cont9
   br i1 %trip15.not, label %cont16, label %common.ret
 
 cont16:                                           ; preds = %"$apply2.8.exit"
-  %call20 = tail call fastcc i64 @fold.12(ptr %0, i64 %tail, i64 %common.ret.op.i, i64 %3)
+  %call20 = tail call fastcc i64 @"$list_fold.12"(ptr %0, i64 %tail, i64 %common.ret.op.i, i64 %3)
   tail call void @rt_leave(ptr %0)
   br label %common.ret
 }
