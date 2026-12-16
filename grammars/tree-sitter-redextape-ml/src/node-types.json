@@ -12,6 +12,10 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -79,6 +83,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -190,6 +202,14 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
+            "named": true
+          },
+          {
             "type": "fun_expression",
             "named": true
           },
@@ -251,6 +271,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -316,6 +344,10 @@
         "required": false,
         "types": [
           {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
             "type": "function_type",
             "named": true
           },
@@ -329,6 +361,14 @@
           },
           {
             "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
             "named": true
           },
           {
@@ -366,6 +406,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -424,6 +472,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -479,6 +535,14 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -529,6 +593,340 @@
     }
   },
   {
+    "type": "constructed_type",
+    "named": true,
+    "fields": {
+      "argument": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "list_type",
+            "named": true
+          },
+          {
+            "type": "parenthesized_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "constructor_arguments",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "application_expression",
+          "named": true
+        },
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "cons_expression",
+          "named": true
+        },
+        {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_expression",
+          "named": true
+        },
+        {
+          "type": "fun_expression",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "if_expression",
+          "named": true
+        },
+        {
+          "type": "let_expression",
+          "named": true
+        },
+        {
+          "type": "list",
+          "named": true
+        },
+        {
+          "type": "match_expression",
+          "named": true
+        },
+        {
+          "type": "not_expression",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "parenthesized_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "constructor_declaration",
+    "named": true,
+    "fields": {
+      "field": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "list_type",
+            "named": true
+          },
+          {
+            "type": "parenthesized_type",
+            "named": true
+          },
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "constructor",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "constructor_expression",
+    "named": true,
+    "fields": {
+      "constructor": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "constructor",
+            "named": true
+          }
+        ]
+      },
+      "payload": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_arguments",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "list",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "constructor_pattern",
+    "named": true,
+    "fields": {
+      "constructor": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "constructor",
+            "named": true
+          }
+        ]
+      },
+      "payload": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern_arguments",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_pattern",
+            "named": true
+          },
+          {
+            "type": "wildcard",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "constructor_pattern_arguments",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "cons_pattern",
+          "named": true
+        },
+        {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_pattern",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "list_pattern",
+          "named": true
+        },
+        {
+          "type": "number",
+          "named": true
+        },
+        {
+          "type": "or_pattern",
+          "named": true
+        },
+        {
+          "type": "parenthesized_pattern",
+          "named": true
+        },
+        {
+          "type": "wildcard",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "fun_expression",
     "named": true,
     "fields": {
@@ -550,6 +948,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -611,6 +1017,10 @@
         "required": true,
         "types": [
           {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
             "type": "list_type",
             "named": true
           },
@@ -623,6 +1033,14 @@
             "named": true
           },
           {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
+            "named": true
+          },
+          {
             "type": "wildcard",
             "named": true
           }
@@ -632,6 +1050,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "constructed_type",
+            "named": true
+          },
           {
             "type": "function_type",
             "named": true
@@ -646,6 +1068,14 @@
           },
           {
             "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
             "named": true
           },
           {
@@ -678,6 +1108,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -739,6 +1177,14 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
+            "named": true
+          },
+          {
             "type": "fun_expression",
             "named": true
           },
@@ -794,6 +1240,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -876,6 +1330,14 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
+            "named": true
+          },
+          {
             "type": "fun_expression",
             "named": true
           },
@@ -950,6 +1412,14 @@
           "named": true
         },
         {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_expression",
+          "named": true
+        },
+        {
           "type": "fun_expression",
           "named": true
         },
@@ -1005,6 +1475,14 @@
           "named": true
         },
         {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_pattern",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -1040,6 +1518,10 @@
         "required": true,
         "types": [
           {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
             "type": "list_type",
             "named": true
           },
@@ -1049,6 +1531,14 @@
           },
           {
             "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
             "named": true
           },
           {
@@ -1081,6 +1571,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -1142,6 +1640,14 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
+            "named": true
+          },
+          {
             "type": "fun_expression",
             "named": true
           },
@@ -1189,6 +1695,14 @@
           },
           {
             "type": "cons_pattern",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern",
             "named": true
           },
           {
@@ -1241,6 +1755,14 @@
           },
           {
             "type": "cons_expression",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_expression",
             "named": true
           },
           {
@@ -1306,6 +1828,10 @@
             "named": true
           },
           {
+            "type": "constructor",
+            "named": true
+          },
+          {
             "type": "identifier",
             "named": true
           },
@@ -1339,6 +1865,14 @@
         },
         {
           "type": "cons_pattern",
+          "named": true
+        },
+        {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_pattern",
           "named": true
         },
         {
@@ -1383,6 +1917,10 @@
         "required": false,
         "types": [
           {
+            "type": "constructed_type",
+            "named": true
+          },
+          {
             "type": "function_type",
             "named": true
           },
@@ -1396,6 +1934,14 @@
           },
           {
             "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "type_identifier",
+            "named": true
+          },
+          {
+            "type": "type_variable",
             "named": true
           },
           {
@@ -1443,6 +1989,14 @@
         },
         {
           "type": "cons_expression",
+          "named": true
+        },
+        {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_expression",
           "named": true
         },
         {
@@ -1501,6 +2055,14 @@
           "named": true
         },
         {
+          "type": "constructor",
+          "named": true
+        },
+        {
+          "type": "constructor_pattern",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -1536,6 +2098,10 @@
       "required": true,
       "types": [
         {
+          "type": "constructed_type",
+          "named": true
+        },
+        {
           "type": "function_type",
           "named": true
         },
@@ -1549,6 +2115,14 @@
         },
         {
           "type": "primitive_type",
+          "named": true
+        },
+        {
+          "type": "type_identifier",
+          "named": true
+        },
+        {
+          "type": "type_variable",
           "named": true
         },
         {
@@ -1577,7 +2151,77 @@
           "named": true
         },
         {
+          "type": "type_definition",
+          "named": true
+        },
+        {
           "type": "unsupported_keyword",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "type_binding",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_parameters",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "constructor_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "type_definition",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "type_binding",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "type_parameters",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "type_variable",
           "named": true
         }
       ]
@@ -1606,6 +2250,10 @@
   },
   {
     "type": "+",
+    "named": false
+  },
+  {
+    "type": ",",
     "named": false
   },
   {
@@ -1700,6 +2348,10 @@
   {
     "type": "constraint",
     "named": false
+  },
+  {
+    "type": "constructor",
+    "named": true
   },
   {
     "type": "do",
@@ -1904,6 +2556,14 @@
   {
     "type": "type",
     "named": false
+  },
+  {
+    "type": "type_identifier",
+    "named": true
+  },
+  {
+    "type": "type_variable",
+    "named": true
   },
   {
     "type": "val",

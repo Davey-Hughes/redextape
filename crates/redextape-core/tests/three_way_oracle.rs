@@ -3451,10 +3451,27 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes"];
 
 /// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
 const ML_TM_CAPPED: &[&str] = &["map-fold"];
+
+/// These programs exercise both construction and matching, including guarded patterns in lists
+/// and recursive trees. The native and LLVM oracles run the same programs in both currying modes;
+/// see `ml_variant_demos_stay_synced_with_every_copy`.
+const ML_VARIANT_DEMOS: &[&str] = &[
+    "type shape = Square of nat | Rect of nat * nat let main = [Square 3; Rect (2, 5)]",
+    "type 'a option = None | Some of 'a let get d o = match o with None -> d | Some x -> x \
+     let main = get 0 (Some 3) + get 4 None",
+    "type 'a option = None | Some of 'a let rec somes xs = match xs with [] -> [] \
+     | Some x :: r when x > 1 -> x :: somes r | _ :: r -> somes r let main = somes [Some 1; None; Some 3]",
+    "type tree = Leaf | Node of tree * nat * tree let rec sum t = match t with Leaf -> 0 \
+     | Node (l, v, r) -> sum l + v + sum r let main = sum (Node (Node (Leaf, 1, Leaf), 2, Node (Leaf, 3, Leaf)))",
+    "type 'a option = None | Some of 'a let f o = match o with Some (Some x) -> x | Some None -> 1 | None -> 0 \
+     let main = f (Some (Some 5)) + f (Some None) + f None",
+    "type tree = Leaf | Node of tree * nat * tree type 'a option = None | Some of 'a \
+     let main = [Some (Node (Leaf, 1, Leaf)); Some Leaf; None]",
+];
 
 /// The text of `web/src/examples/{stem}.rxml`.
 fn ml_example(stem: &str) -> String {
@@ -3623,6 +3640,64 @@ fn map_fold_all_at_once_agrees_on_every_leg_with_the_curried_value() {
 #[test]
 fn ml_currying_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("ML_CURRYING_DEMOS", ML_CURRYING_DEMOS.len())]);
+}
+
+#[test]
+fn ml_variant_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_VARIANT_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+/// In all-at-once mode the constructor takes its fields together, but the function inside
+/// its payload still needs the missing argument supplied by a closure.
+#[test]
+fn a_constructor_field_can_hold_a_partial_application() {
+    let src = "type box = Box of (nat -> nat)\nlet add x y = x + y\n\
+               let main = match Box (add 1) with Box f -> f 2";
+    for options in both_modes() {
+        assert_eq!(reference_value(options, src), Value::Nat(3));
+        assert_three_way_with(Language::Ml, options, src);
+    }
+}
+
+/// Each variant demo's value and type, as the ML-like front-end spells them, in both modes.
+#[test]
+fn ml_variant_demos_print_their_values_in_ml_spelling() {
+    let want = [
+        ("[Square 3; Rect (2, 5)]", "shape list"),
+        ("7", "nat"),
+        ("[3]", "nat list"),
+        ("6", "nat"),
+        ("6", "nat"),
+        ("[Some (Node (Leaf, 1, Leaf)); Some Leaf; None]", "tree option list"),
+    ];
+    assert_eq!(want.len(), ML_VARIANT_DEMOS.len());
+    for (src, (value, ty)) in ML_VARIANT_DEMOS.iter().zip(want) {
+        for options in both_modes() {
+            let got = reference_value(options, src);
+            let prog = parsed_with(Language::Ml, options, src, &run_with(Language::Ml, options, src));
+            let t = result_type(&prog).unwrap();
+            assert_eq!(Language::Ml.value_text(&got, &t, 100).as_deref(), Some(value), "{src} ({options:?})");
+            assert_eq!(Language::Ml.type_text(&t), ty, "{src} ({options:?})");
+        }
+    }
+}
+
+/// `shapes.rxml` gives 19 in both modes, and both its fitted TMs finish within the default caps.
+#[test]
+fn shapes_gives_nineteen_in_both_modes() {
+    let src = ml_example("shapes");
+    for options in both_modes() {
+        assert_three_way_with(Language::Ml, options, &src);
+        assert_eq!(reference_value(options, &src), Value::Nat(19), "{options:?}");
+    }
+}
+
+/// The native oracles copy `ML_VARIANT_DEMOS`.
+#[test]
+fn ml_variant_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[("ML_VARIANT_DEMOS", ML_VARIANT_DEMOS.len())]);
 }
 
 /// `String` joins and orderings and the `len`, `to_string` and `parse_nat` methods, every code point below

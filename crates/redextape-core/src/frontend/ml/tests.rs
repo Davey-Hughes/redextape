@@ -180,11 +180,7 @@ fn top_level_separators_and_a_trailing_semicolon_in_a_list_are_read() {
 #[test]
 fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
     for (src, message, at) in [
-        (
-            "let Foo = 1\nlet main = 0",
-            "`Foo` starts with a capital: constructors and modules are not supported, and names start lowercase",
-            "Foo",
-        ),
+        ("let Foo = 1\nlet main = 0", "expected a name, found the constructor `Foo`", "Foo"),
         ("let x' = 1\nlet main = 0", "`x'` has a prime: names in the ML-like front-end cannot contain `'`", "x'"),
         ("let main = 1 == 1", "`==` is physical equality in ML: write `=`", "=="),
         ("let main = 1 != 1", "`!=` is physical inequality in ML: write `<>`", "!="),
@@ -209,11 +205,7 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         ("let main = (f 1; 2)", "sequencing with `;` is not supported", ";"),
         ("let main = if true then 1", "an `if` needs an `else` here: without one it has no value", ""),
         ("let main = not a b", "`not` takes one argument: write `not (f x)`", "b"),
-        (
-            "let f (x : string) = x\nlet main = 0",
-            "unknown type `string`: the types are `nat`, `bool`, `t list` and `t -> t`",
-            "string",
-        ),
+        ("let f (x : string) = x\nlet main = 0", "unbound type constructor `string`", "string"),
         ("let f (x : nat * nat) = x\nlet main = 0", "tuple types are not supported", "*"),
         (
             "let main = (1 : nat)",
@@ -224,7 +216,7 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         ("let main = 4 / 2", "unexpected `/`: division is not supported", "/"),
         ("let main = match x with (a, b) -> 0", "tuple patterns are not supported", ","),
         ("let main = match x with a :: (b + 1) -> 0", "expected `)`, found `+`", "+"),
-        ("main", "a top-level item is a `let`: write the program's value as `let main = …`", "main"),
+        ("main", "a top-level item is a `let` or a `type`: write the program's value as `let main = …`", "main"),
     ] {
         let (tree, diags) = Language::Ml.parse(src, ParseFor::Run);
         assert_eq!(tree, None, "{src}");
@@ -232,6 +224,40 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         let Some(d) = found else { panic!("{src}: no `{message}` in {diags:?}") };
         assert_eq!(text(src, d.span), at, "{src}");
     }
+}
+
+#[test]
+fn constructor_fields_must_be_grouped_even_when_the_count_is_right() {
+    for call in ["Rect 2 5", "Rect (2) 5"] {
+        let src = format!("type shape = Rect of nat * nat\nlet main = {call}");
+        let (tree, diags) = Language::Ml.parse(&src, ParseFor::Run);
+        assert!(tree.is_none(), "{src}");
+        let diagnostic = &diags[0];
+        assert_eq!(
+            diagnostic.message,
+            "the constructor `Rect` takes 2 arguments; put all fields together in parentheses, separated by commas"
+        );
+        assert_eq!(text(&src, diagnostic.span), call);
+    }
+    assert!(matches!(
+        main_of("type shape = Rect of nat * nat\nlet main = Rect (2, 5)"),
+        Expr::Call { ref args, .. } if args.len() == 2
+    ));
+}
+
+#[test]
+fn a_bare_wide_constructor_gets_brief_advice_instead_of_a_full_example() {
+    let fields = ["nat"; 32].join(" * ");
+    let src = format!("type wide = Wide of {fields}\nlet main = Wide");
+    let (tree, diags) = Language::Ml.parse(&src, ParseFor::Run);
+    assert!(tree.is_none(), "{src}");
+    let [diagnostic] = diags.as_slice() else { panic!("{diags:?}") };
+    assert_eq!(
+        diagnostic.message,
+        "the constructor `Wide` takes 32 arguments; as a function, write a lambda that passes its parameters \
+         together in parentheses, separated by commas"
+    );
+    assert_eq!(text(&src, diagnostic.span), "Wide");
 }
 
 #[test]

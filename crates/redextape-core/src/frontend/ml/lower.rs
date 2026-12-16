@@ -123,19 +123,20 @@ fn written(p: &Param) -> TypeExpr {
     p.ty.clone().unwrap_or(TypeExpr { kind: TypeExprKind::Infer, span: p.span })
 }
 
-/// A written type name as the shared one: `nat`, `bool` and `list` are `Nat`, `Bool` and `List`.
-/// `span` is the whole written type, `t list` included.
-pub(super) fn type_name(name: &str, name_span: Span, args: Vec<TypeExpr>, span: Span) -> Result<TypeExpr, Diagnostic> {
-    let shared = match name {
-        "nat" => "Nat",
-        "bool" => "Bool",
-        "list" => "List",
-        _ => {
-            let message = format!("unknown type `{name}`: the types are `nat`, `bool`, `t list` and `t -> t`");
-            return Err(Diagnostic::error(name_span, message));
-        }
-    };
-    Ok(TypeExpr { kind: TypeExprKind::Named { name: shared.to_string(), name_span, args }, span })
+/// The shared name of a built-in written type: `nat`, `bool` and `list` are `Nat`, `Bool` and `List`.
+pub(super) fn builtin_type_name(name: &str) -> Option<&'static str> {
+    match name {
+        "nat" => Some("Nat"),
+        "bool" => Some("Bool"),
+        "list" => Some("List"),
+        _ => None,
+    }
+}
+
+/// A type parameter's shared name: `'a` is `A`, `'elem` is `Elem`.
+pub(super) fn type_param_name(written: &str) -> String {
+    let mut chars = written.trim_start_matches('\'').chars();
+    chars.next().map_or_default(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
 }
 
 /// `head :: tail` as a list pattern: `x :: y :: t` is `[x, y]` with the rest bound to `t`, a `_` rest

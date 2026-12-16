@@ -7,7 +7,8 @@
  * `analysis::classify(Language::Ml, …)` span for span.
  *
  * It covers what the front-end runs and nothing it refuses: no tuples, unit, strings, sequencing with
- * `;`, unary minus, constructors or modules. See "What the grammar covers" in the README.
+ * `;`, unary minus or modules. Variant types and their constructors are in: `type`, `of`, `Some x`,
+ * `Rect (w, h)` and the patterns that match them. See "What the grammar covers" in the README.
  */
 
 // Binding powers, loosest first, as `binding_power` orders them. `let`, `fun`, `if` and `match` sit
@@ -22,14 +23,15 @@ const PREC = {
   add: 5,
   multiply: 6,
   apply: 7,
+  construct: 8,
 }
 
 // `UNSUPPORTED` in the ML lexer. The type words remain available as names.
 const UNSUPPORTED = [
   'as', 'assert', 'begin', 'class', 'constraint', 'do', 'done', 'downto', 'end', 'exception', 'external', 'for',
   'function', 'functor', 'include', 'inherit', 'initializer', 'land', 'lazy', 'lor', 'lsl', 'lsr', 'lxor', 'asr',
-  'method', 'mod', 'module', 'mutable', 'new', 'nonrec', 'object', 'of', 'open', 'or', 'private', 'raise', 'ref',
-  'sig', 'struct', 'to', 'try', 'type', 'val', 'virtual', 'while',
+  'method', 'mod', 'module', 'mutable', 'new', 'nonrec', 'object', 'open', 'or', 'private', 'raise', 'ref',
+  'sig', 'struct', 'to', 'try', 'val', 'virtual', 'while',
 ]
 
 module.exports = grammar({
@@ -41,6 +43,7 @@ module.exports = grammar({
   reserved: {
     global: $ => [
       'let', 'rec', 'and', 'in', 'fun', 'if', 'then', 'else', 'match', 'with', 'when', 'true', 'false', 'not',
+      'type', 'of',
       $.wildcard,
       ...UNSUPPORTED,
     ],
@@ -59,7 +62,32 @@ module.exports = grammar({
     // turn a bad application argument into a separate item: line breaks do not end expressions.
     source_file: $ => seq(
       repeat($.unsupported_keyword),
-      repeat(choice($.let_definition, seq(';;', repeat($.unsupported_keyword)))),
+      repeat(choice($.let_definition, $.type_definition, seq(';;', repeat($.unsupported_keyword)))),
+    ),
+
+    // `type t = …`, or a group of them joined by `and`, each seeing the others.
+    type_definition: $ => seq('type', $.type_binding, repeat(seq('and', $.type_binding))),
+
+    // `['a | ('a, 'b)] name = [|] C [of t * …] | …`.
+    type_binding: $ => seq(
+      optional(field('parameters', $.type_parameters)),
+      field('name', $._type_name),
+      '=',
+      optional('|'),
+      $.constructor_declaration,
+      repeat(seq('|', $.constructor_declaration)),
+    ),
+
+    type_parameters: $ => choice(
+      $.type_variable,
+      seq('(', $.type_variable, repeat(seq(',', $.type_variable)), ')'),
+    ),
+
+    // A constructor and its fields, separated by `*`. Only one field may be an unparenthesized arrow,
+    // which the front end checks; the grammar reads any type in each place.
+    constructor_declaration: $ => seq(
+      field('name', $.constructor),
+      optional(seq('of', field('field', $._type), repeat(seq('*', field('field', $._type))))),
     ),
 
     unsupported_keyword: _ => choice(...UNSUPPORTED),
@@ -95,14 +123,34 @@ module.exports = grammar({
       seq('(', field('name', $.identifier), ':', field('type', $._type), ')'),
     ),
 
-    // Types: `nat`, `bool` and `_`, grouping, postfix `list`, and `->` to the right.
+    // Types: `nat`, `bool`, `_`, a declared type and a type variable, grouping, postfix `list` and
+    // declared types, `(t, u) name`, and `->` to the right.
     _type: $ => choice($.function_type, $._postfix_type),
 
     function_type: $ => prec.right(seq(field('parameter', $._postfix_type), '->', field('result', $._type))),
 
-    _postfix_type: $ => choice($.list_type, $.primitive_type, $.wildcard, $.parenthesized_type),
+    _postfix_type: $ => choice(
+      $.list_type,
+      $.constructed_type,
+      $.primitive_type,
+      $._type_name,
+      $.type_variable,
+      $.wildcard,
+      $.parenthesized_type,
+    ),
 
     list_type: $ => seq(field('item', $._postfix_type), 'list'),
+
+    // A declared type applied to its arguments: `nat option`, `(nat, bool) either`.
+    constructed_type: $ => seq(
+      choice(field('argument', $._postfix_type), seq('(', field('argument', $._type), repeat1(seq(',', field('argument', $._type))), ')')),
+      field('name', $._type_name),
+    ),
+
+    _type_name: $ => alias($.identifier, $.type_identifier),
+
+    // `'a`: only a type declaration's fields name one, which the front end checks.
+    type_variable: _ => /'[a-z][A-Za-z0-9_]*/,
 
     primitive_type: _ => choice('nat', 'bool'),
 
@@ -120,6 +168,7 @@ module.exports = grammar({
       $.cons_expression,
       $.not_expression,
       $.application_expression,
+      $.constructor_expression,
       $._atom,
     ),
 
@@ -169,13 +218,25 @@ module.exports = grammar({
 
     cons_expression: $ => prec.right(PREC.cons, seq(field('head', $._expression), '::', field('tail', $._expression))),
 
-    // A function and its arguments, all atoms, read left to right.
-    application_expression: $ => prec.left(PREC.apply, seq(field('function', $._atom), repeat1(field('argument', $._atom)))),
+    // A function and its arguments, all atoms, read left to right. A constructor is never the function:
+    // `Some x` is a constructor applied to its payload, and an argument constructor takes none.
+    application_expression: $ => prec.left(PREC.apply, seq(
+      field('function', choice($.identifier, $.number, $.boolean, $.parenthesized_expression, $.list)),
+      repeat1(field('argument', $._atom)),
+    )),
+
+    // `Some x`, `Rect (w, h)`: one payload, an atom or a parenthesized list of the fields.
+    constructor_expression: $ => prec(PREC.construct, seq(
+      field('constructor', $.constructor),
+      field('payload', choice($._atom, $.constructor_arguments)),
+    )),
+
+    constructor_arguments: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
 
     // `not` takes ONE atom: `not (f x)`, never `not f x`, and nothing follows it.
     not_expression: $ => seq('not', field('operand', $._atom)),
 
-    _atom: $ => choice($.identifier, $.number, $.boolean, $.parenthesized_expression, $.list),
+    _atom: $ => choice($.identifier, $.constructor, $.number, $.boolean, $.parenthesized_expression, $.list),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
@@ -187,9 +248,17 @@ module.exports = grammar({
 
     or_pattern: $ => seq($._cons_level_pattern, repeat1(seq('|', $._cons_level_pattern))),
 
-    _cons_level_pattern: $ => choice($.cons_pattern, $._pattern_atom),
+    _cons_level_pattern: $ => choice($.cons_pattern, $.constructor_pattern, $._pattern_atom),
 
-    cons_pattern: $ => seq(field('head', $._pattern_atom), '::', field('tail', $._cons_tail)),
+    cons_pattern: $ => seq(field('head', choice($._pattern_atom, $.constructor_pattern)), '::', field('tail', $._cons_tail)),
+
+    // `Some p`, `Rect (p, q)` or `Rect _`. As an atom, a constructor takes no payload.
+    constructor_pattern: $ => seq(
+      field('constructor', $.constructor),
+      field('payload', choice($._pattern_atom, $.constructor_pattern_arguments)),
+    ),
+
+    constructor_pattern_arguments: $ => seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')'),
 
     // Parentheses preserve the kind of pattern that `lower::cons_pattern` checks at the tail.
     _cons_tail: $ => choice(
@@ -204,6 +273,7 @@ module.exports = grammar({
 
     _pattern_atom: $ => choice(
       $.identifier,
+      $.constructor,
       $.wildcard,
       $.number,
       $.boolean,
@@ -220,6 +290,9 @@ module.exports = grammar({
 
     // Extract `_` from a whole word, like the type words, so `_list` cannot split in a type.
     identifier: _ => /[a-z_][A-Za-z0-9_]*/,
+
+    // A capitalized word is a constructor: the ML lexer has no modules.
+    constructor: _ => /[A-Z][A-Za-z0-9_]*/,
 
     number: _ => /[0-9]+/,
 

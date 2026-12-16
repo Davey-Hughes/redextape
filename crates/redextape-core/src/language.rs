@@ -349,8 +349,8 @@ mod tests {
         let names = std::collections::HashMap::from([(9, "T".to_string())]);
         assert_eq!(
             Language::Ml.types_text(&[&pair, &Ty::List(Box::new(Ty::Var(9)))], &names),
-            ["'a * 'a", "T list"],
-            "one namer for the message, and a named variable keeps its name"
+            ["'a * 'a", "'t list"],
+            "one namer for the message, and a declaration's parameter keeps its name, quoted"
         );
         assert_eq!(
             Language::Redextape.types_text(&[&pair, &Ty::Var(9)], &names),

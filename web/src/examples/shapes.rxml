@@ -1,0 +1,15 @@
+type shape =
+  | Square of nat
+  | Rect of nat * nat
+
+let area s =
+  match s with
+  | Square n -> n * n
+  | Rect (w, h) -> w * h
+
+let rec total shapes =
+  match shapes with
+  | [] -> 0
+  | s :: rest -> area s + total rest
+
+let main = total [Square 3; Rect (2, 5)]

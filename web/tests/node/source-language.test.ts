@@ -25,7 +25,7 @@ describe('a source language named by its LSP id', () => {
       'redextape_ml',
       'ML-like',
       [
-        "a top-level item is a `let`: write the program's value as `let main = …`",
+        "a top-level item is a `let` or a `type`: write the program's value as `let main = …`",
         'an ML-like program ends with `let main = …`, which it lacks',
       ],
     ],

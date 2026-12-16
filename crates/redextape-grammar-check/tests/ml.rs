@@ -27,11 +27,22 @@ fn type_words_are_whole_identifiers() {
     assert!(Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "{src}");
     compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
 
-    for ty in ["natlist", "boollist", "nat listlist", "_list"] {
+    // A longer word is a declared type's name to the grammar, which cannot know the program declares
+    // none: the front end refuses it as unbound, and the grammar reads it whole, never `nat` and `list`.
+    for (ty, word) in
+        [("natlist", "natlist"), ("boollist", "boollist"), ("nat listlist", "listlist"), ("_list", "_list")]
+    {
         let src = format!("let f (x : {ty}) = x let main = 1");
         assert!(!Language::Ml.parse(&src, ParseFor::Run).1.is_empty(), "{src}");
         let tree = ML.parse(&src).expect("the grammar must return a tree");
-        assert!(!ML.error_nodes(&tree).is_empty(), "grammar split one identifier in {src}");
+        let start = src.find(word).expect("the word");
+        let node = tree.root_node().descendant_for_byte_range(start, start + word.len()).expect("a node");
+        assert_eq!(
+            (node.kind(), node.start_byte(), node.end_byte()),
+            ("type_identifier", start, start + word.len()),
+            "grammar split one identifier in {src}"
+        );
+        compare(&src).unwrap_or_else(|why| panic!("{src}: {why}"));
     }
 }
 
@@ -145,7 +156,7 @@ fn reserved_words_are_not_names_but_longer_words_are() {
 
 #[test]
 fn unsupported_keywords_only_recover_between_items() {
-    let src = "type\nlet f x = x;;\nmodule\nlet main = f 1";
+    let src = "open\nlet f x = x;;\nmodule\nlet main = f 1";
     assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty());
     let tree = ML.parse(src).expect("the grammar must return a tree");
     assert!(ML.error_nodes(&tree).is_empty(), "{}", tree.root_node().to_sexp());
@@ -155,15 +166,40 @@ fn unsupported_keywords_only_recover_between_items() {
     compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
 
     for src in [
-        "typealias",
-        "type t = nat\nlet main = 1",
+        "valalias",
+        "val t = nat\nlet main = 1",
+        "let main = val",
+        "let main = f val",
+        "let main = f val\nlet g = 1",
+        "let main = f\nval\nlet g = 1",
+        "let main = f (val)",
+        "let f (x : val) = x let main = 1",
+        "let f (x : val list) = x let main = 1",
+    ] {
+        assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "{src}");
+        let tree = ML.parse(src).expect("the grammar must return a tree");
+        assert!(!ML.error_nodes(&tree).is_empty(), "grammar accepted {src}");
+    }
+}
+
+/// A `type` is an item now, so it no longer recovers as an unsupported word does: each malformed
+/// declaration, and `type` or `of` where an item or a name stands, is refused by both.
+#[test]
+fn a_malformed_type_declaration_is_refused_by_both() {
+    for src in [
+        "type\nlet main = 1",
+        "type t =\nlet main = 1",
+        "type t = a\nlet main = 1",
+        "type T = A\nlet main = 1",
+        "type t = A of\nlet main = 1",
+        "type t = A |\nlet main = 1",
+        "type t = A of nat *\nlet main = 1",
+        "type 'a = A\nlet main = 1",
+        "type ('a) t = A\nlet main = 1 + ,",
+        "type t = A of 'b c d,\nlet main = 1",
         "let main = type",
-        "let main = f type",
-        "let main = f type\nlet g = 1",
-        "let main = f\ntype\nlet g = 1",
-        "let main = f (type)",
-        "let f (x : type) = x let main = 1",
-        "let f (x : type list) = x let main = 1",
+        "let main = f of",
+        "let main = match 1 with A x y -> 1",
     ] {
         assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "{src}");
         let tree = ML.parse(src).expect("the grammar must return a tree");
@@ -270,7 +306,7 @@ fn every_tree_sitter_corpus_input_is_an_ml_program_the_grammar_classifies_as_the
         }
     }
     assert_eq!(nested, 1, "`{NESTED_OPENER_CASE}` is no longer in the corpus");
-    assert_eq!(cases, 25, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 29, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not ML, so the grammar produces an `ERROR` node and the comparison

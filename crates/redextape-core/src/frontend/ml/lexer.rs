@@ -10,6 +10,10 @@ pub enum TokenKind {
     Nat(u64),
     /// A lowercase name, `[a-z_][A-Za-z0-9_]*`, other than a lone `_`.
     Ident,
+    /// A capitalized name, `[A-Z][A-Za-z0-9_]*`: a constructor.
+    Ctor,
+    /// A type variable, `'a`: a quote and a lowercase name, which only a type declaration reads.
+    TyVar,
     /// A keyword this subset reads.
     Keyword(Keyword),
     /// An OCaml keyword this subset does not read: the parser names it in its refusal.
@@ -56,6 +60,8 @@ pub enum Keyword {
     True,
     False,
     Not,
+    Type,
+    Of,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +103,6 @@ const UNSUPPORTED: &[&str] = &[
     "new",
     "nonrec",
     "object",
-    "of",
     "open",
     "or",
     "private",
@@ -107,7 +112,6 @@ const UNSUPPORTED: &[&str] = &[
     "struct",
     "to",
     "try",
-    "type",
     "val",
     "virtual",
     "while",
@@ -129,6 +133,8 @@ fn keyword(word: &str) -> Option<Keyword> {
         "true" => Keyword::True,
         "false" => Keyword::False,
         "not" => Keyword::Not,
+        "type" => Keyword::Type,
+        "of" => Keyword::Of,
         _ => return None,
     })
 }
@@ -165,6 +171,14 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             toks.push(Token { kind: TokenKind::Nat(value), span: Span::new(start, i) });
             continue;
         }
+        if c == b'\'' {
+            let end = type_variable(src, start, &mut diags);
+            if end > start + 1 {
+                toks.push(Token { kind: TokenKind::TyVar, span: Span::new(start, end) });
+            }
+            i = end.max(start + 1);
+            continue;
+        }
         if c == b'_' || c.is_ascii_alphabetic() {
             let (kind, end) = word(src, start, &mut diags);
             toks.push(Token { kind, span: Span::new(start, end) });
@@ -190,8 +204,8 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
     (toks, comments, diags)
 }
 
-/// The name or keyword starting at `start`, and where it ends. A prime or a capital is refused, but
-/// the word still lexes, so the parser reads on past it.
+/// The name, constructor or keyword starting at `start`, and where it ends. A capitalized word is a
+/// constructor. A prime is refused, but the word still lexes, so the parser reads on past it.
 fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usize) {
     let bytes = src.as_bytes();
     let mut i = start;
@@ -207,11 +221,9 @@ fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usi
     if i > primes {
         let message = format!("`{}` has a prime: names in the ML-like front-end cannot contain `'`", &src[start..i]);
         diags.push(Diagnostic::error(span, message));
-    } else if bytes[start].is_ascii_uppercase() {
-        let message = format!(
-            "`{word}` starts with a capital: constructors and modules are not supported, and names start lowercase"
-        );
-        diags.push(Diagnostic::error(span, message));
+    }
+    if bytes[start].is_ascii_uppercase() {
+        return (TokenKind::Ctor, i);
     }
     let kind = match keyword(word) {
         Some(k) => TokenKind::Keyword(k),
@@ -220,6 +232,30 @@ fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usi
         None => TokenKind::Ident,
     };
     (kind, i)
+}
+
+/// The end of the type variable `'a` starting at `start`, its quote included, or `start + 1` past a
+/// lone quote. A quote with no name after it, a character literal and a capitalized variable are
+/// refused, the last still lexing as a type variable so the parser reads on.
+fn type_variable(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> usize {
+    let bytes = src.as_bytes();
+    let mut i = start + 1;
+    while i < bytes.len() && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'\'') {
+        diags.push(Diagnostic::error(Span::new(start, i + 1), "character literals are not supported"));
+        return i + 1;
+    }
+    if i == start + 1 {
+        diags.push(Diagnostic::error(Span::new(start, i), unexpected('\'')));
+        return i;
+    }
+    if !bytes[start + 1].is_ascii_lowercase() {
+        let message = format!("the type variable `{}` must start with a lowercase letter", &src[start..i]);
+        diags.push(Diagnostic::error(Span::new(start, i), message));
+    }
+    i
 }
 
 /// The operator or bracket that `c`, then `next`, open, and its length. `==` and `!=` lex as `=` and
@@ -256,7 +292,7 @@ fn punctuation(c: u8, next: Option<u8>) -> Option<(TokenKind, usize)> {
 /// The refusal for a character no token starts with, naming the construct it most likely opens.
 fn unexpected(ch: char) -> String {
     let what = match ch {
-        '\'' => "type variables and character literals are not supported",
+        '\'' => "a type variable is a quote and a lowercase name, `'a`, and character literals are not supported",
         '"' => "strings are not supported",
         '/' => "division is not supported",
         '.' => "`.` is not supported: there are no modules, records or floats",

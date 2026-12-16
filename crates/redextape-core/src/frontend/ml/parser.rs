@@ -3,12 +3,19 @@
 //!
 //! Precedence, loosest first: `let`, `fun`, `if` and `match`, which reach as far right as they can and
 //! may stand as an operator's right operand; `||`, `&&` (both right); comparisons (left); `::` (right);
-//! `+ -`; `*`; application (left); `not`, which takes one argument.
+//! `+ -`; `*`; application (left) and a constructor with its payload; `not`, which takes one argument.
+//!
+//! A `type` item declares a sum type, `Stmt::SumType`, which the rest of the program sees from there on:
+//! the parser keeps the declared type names and a table from each constructor to its type and arity,
+//! and lowers a constructor to `Expr::Qualified` or `PatternKind::Variant` with all its fields at once.
+
+use std::collections::{HashMap, HashSet};
 
 use super::lexer::{Keyword, Token, TokenKind, lex};
-use super::lower::{Binding, Lowering, cons_pattern, type_name};
+use super::lower::{Binding, Lowering, builtin_type_name, cons_pattern, type_param_name};
 use crate::ast::{
     BinOp, Block, Expr, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
+    TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::{Currying, Language, ParseFor};
@@ -30,7 +37,20 @@ pub(crate) fn parse(src: &str, purpose: ParseFor, currying: Currying) -> (Option
         return (None, diags);
     }
     let lowering = Lowering { currying, split: false };
-    let mut p = Parser { tokens, pos: 0, depth: 0, missing_in: None, src, diags: Vec::new(), lowering };
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        depth: 0,
+        missing_in: None,
+        src,
+        diags: Vec::new(),
+        lowering,
+        types: HashSet::new(),
+        ctors: HashMap::new(),
+        decl: None,
+        ctor_result_args_left: MAX_TOKENS,
+        wildcard_fields_left: MAX_TOKENS,
+    };
     let mut program = p.program();
     program.curried = currying == Currying::Curried && p.lowering.split;
     diags.extend(p.diags);
@@ -56,6 +76,43 @@ struct Parser<'a> {
     src: &'a str,
     diags: Vec<Diagnostic>,
     lowering: Lowering,
+    /// The type names declared so far: a type sees the earlier declarations and its own group only.
+    types: HashSet<String>,
+    /// Each constructor declared so far: the type it builds and how many fields it takes.
+    ctors: HashMap<String, Ctor>,
+    /// Inside a type declaration's fields: its parameters and the type names they use.
+    decl: Option<DeclScope>,
+    /// The type checker gives each constructor its own copy of the result type's arguments.
+    ctor_result_args_left: usize,
+    /// The remaining fields a shorthand like `Rect _` can add to parsed patterns.
+    wildcard_fields_left: usize,
+}
+
+/// What a constructor name stands for.
+#[derive(Clone)]
+struct Ctor {
+    owner: String,
+    arity: usize,
+}
+
+/// The parameters of the declaration whose fields are being read, as written (`'a`), the depth a
+/// field's own `*` is read at, and each declared type name the fields use, which is checked once the
+/// whole group's names are known.
+struct DeclScope {
+    params: Vec<String>,
+    field_depth: u32,
+    names: Vec<(String, Span)>,
+}
+
+/// One declaration of a `type … and …` group, read but not yet checked against the group.
+struct Decl {
+    kw: Span,
+    name: String,
+    name_span: Span,
+    params: Vec<TypeParam>,
+    variants: Vec<Variant>,
+    names: Vec<(String, Span)>,
+    end: Span,
 }
 
 /// Where `main` stands among the top-level items.
@@ -109,6 +166,7 @@ impl Parser<'_> {
             TokenKind::Unsupported => format!("`{}` is not supported in the ML-like front-end", self.text(t.span)),
             TokenKind::Comma => "tuples are not supported: separate list items with `;`".to_string(),
             TokenKind::Semi => "sequencing with `;` is not supported".to_string(),
+            TokenKind::Ctor => format!("expected {what}, found the constructor `{}`", self.text(t.span)),
             _ => format!("expected {what}, found `{}`", self.text(t.span)),
         };
         Diagnostic::error(t.span, message)
@@ -167,7 +225,7 @@ impl Parser<'_> {
         let restart = self.missing_in.take();
         // A parsed binding can end at an inline `let`; forward scanning needs a line boundary.
         if let Some(i) = restart
-            && (self.is_kw(Keyword::Let) || self.at_item_boundary())
+            && (self.is_kw(Keyword::Let) || self.at_item_boundary(false))
             && self.line_indent(self.tokens[i].span).is_some_and(|column| column <= indent)
             && !self.in_group(start, i)
         {
@@ -175,16 +233,19 @@ impl Parser<'_> {
             return Some(self.tokens[i].span);
         }
         self.pos = self.pos.max(start + 1);
-        while !self.at_item_boundary() {
+        // A type item cannot contain local declarations, so either keyword starts a new item.
+        let allow_inline = self.tokens[start].kind == TokenKind::Keyword(Keyword::Type);
+        while !self.at_item_boundary(allow_inline) {
             self.bump();
         }
         None
     }
 
-    fn at_item_boundary(&self) -> bool {
+    fn at_item_boundary(&self, allow_inline: bool) -> bool {
         self.is(TokenKind::Eof)
             || self.is(TokenKind::SemiSemi)
-            || (self.is_kw(Keyword::Let) && self.line_indent(self.peek().span).is_some())
+            || ((self.is_kw(Keyword::Let) || self.is_kw(Keyword::Type))
+                && (allow_inline || self.line_indent(self.peek().span).is_some()))
     }
 
     fn line_indent(&self, span: Span) -> Option<usize> {
@@ -200,14 +261,15 @@ impl Parser<'_> {
         }) != 0
     }
 
-    /// One top-level `let`, or `let rec … and …`. `let main = e` makes `e` the program's tail.
+    /// One top-level `let`, `let rec … and …` or `type … and …`. `let main = e` makes `e` the
+    /// program's tail.
     fn item(&mut self, main: &mut Main) -> PResult<Vec<Stmt>> {
-        if !self.is_kw(Keyword::Let) {
+        if !self.is_kw(Keyword::Let) && !self.is_kw(Keyword::Type) {
             return Err(match self.peek().kind {
                 TokenKind::Unsupported => self.unexpected("`let`"),
                 _ => Diagnostic::error(
                     self.peek().span,
-                    "a top-level item is a `let`: write the program's value as `let main = …`",
+                    "a top-level item is a `let` or a `type`: write the program's value as `let main = …`",
                 ),
             });
         }
@@ -216,6 +278,9 @@ impl Parser<'_> {
                 self.peek().span,
                 "nothing may follow `let main = …`, the program's last item",
             ));
+        }
+        if self.is_kw(Keyword::Type) {
+            return self.type_group();
         }
         let is_main = !matches!(self.peek_at(1).kind, TokenKind::Keyword(Keyword::Rec))
             && self.peek_at(1).kind == TokenKind::Ident
@@ -363,6 +428,9 @@ impl Parser<'_> {
         Ok((self.lowering.arrow(input, ret, ret_chain), depth, true))
     }
 
+    /// An atom and the type constructors written after it: `nat`, `'a`, `_`, `t list`, `nat option`,
+    /// `(nat, bool) either` or a parenthesized type. A `*` is a tuple, which only separates a
+    /// declaration's fields.
     fn ty_postfix(&mut self) -> PResult<(TypeExpr, usize)> {
         let t = self.peek();
         let (mut ty, mut depth) = match t.kind {
@@ -372,16 +440,49 @@ impl Parser<'_> {
             }
             TokenKind::Ident => {
                 self.bump();
-                (type_name(self.text(t.span), t.span, Vec::new(), t.span)?, 1)
+                (self.named_type(t.span, Vec::new(), t.span)?, 1)
+            }
+            TokenKind::TyVar => {
+                self.bump();
+                (self.type_variable(t.span)?, 1)
             }
             TokenKind::LParen => {
                 self.bump();
-                let inner = self.ty()?;
-                if self.is(TokenKind::Star) || self.is(TokenKind::Comma) {
+                let (mut first, mut depth) = self.ty()?;
+                if self.is(TokenKind::Star) {
                     return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
                 }
-                self.expect(TokenKind::RParen, "`)`")?;
-                inner
+                if self.is(TokenKind::Comma) {
+                    let mut args = vec![first];
+                    while self.is(TokenKind::Comma) {
+                        self.bump();
+                        let (arg, arg_depth) = self.ty()?;
+                        depth = depth.max(arg_depth);
+                        args.push(arg);
+                    }
+                    if self.is(TokenKind::Star) {
+                        return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
+                    }
+                    let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+                    if !self.is(TokenKind::Ident) {
+                        let message = "a list of types in parentheses, `(t, u)`, is followed by the type it applies to";
+                        return Err(Diagnostic::error(t.span.merge(close.span), message));
+                    }
+                    let word = self.bump();
+                    depth += 1;
+                    if depth > MAX_PARSE_DEPTH as usize {
+                        return Err(type_too_deep(word.span));
+                    }
+                    (self.named_type(word.span, args, t.span.merge(word.span))?, depth)
+                } else {
+                    let close = self.expect(TokenKind::RParen, "`)`")?;
+                    // The curried navigation tree nests both `a -> b -> c` and `a -> (b -> c)`.
+                    // Keep a grouped field arrow's extent so hover can preserve that distinction.
+                    if self.decl.is_some() && matches!(first.kind, TypeExprKind::Fun { .. }) {
+                        first.span = t.span.merge(close.span);
+                    }
+                    (first, depth)
+                }
             }
             _ => return Err(self.unexpected("a type")),
         };
@@ -392,15 +493,247 @@ impl Parser<'_> {
                 return Err(type_too_deep(word.span));
             }
             let span = ty.span.merge(word.span);
-            ty = type_name(self.text(word.span), word.span, vec![ty], span)?;
-            if !matches!(&ty.kind, TypeExprKind::Named { name, .. } if name == "List") {
-                return Err(Diagnostic::error(word.span, format!("`{}` takes no type argument", self.text(word.span))));
-            }
+            ty = self.named_type(word.span, vec![ty], span)?;
         }
-        if self.is(TokenKind::Star) {
+        if self.is(TokenKind::Star) && self.decl.as_ref().is_none_or(|d| d.field_depth != self.depth) {
             return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
         }
         Ok((ty, depth))
+    }
+
+    /// The type the name at `name_span` builds from `args`: a built-in, or a declared type this point
+    /// of the program sees. Inside a declaration, a declared name waits for the group's names.
+    fn named_type(&mut self, name_span: Span, args: Vec<TypeExpr>, span: Span) -> PResult<TypeExpr> {
+        let name = self.text(name_span).to_string();
+        if let Some(shared) = builtin_type_name(&name) {
+            if shared != "List" && !args.is_empty() {
+                return Err(Diagnostic::error(name_span, format!("`{name}` takes no type argument")));
+            }
+            return Ok(TypeExpr { kind: TypeExprKind::Named { name: shared.to_string(), name_span, args }, span });
+        }
+        match &mut self.decl {
+            Some(scope) => scope.names.push((name.clone(), name_span)),
+            None if self.types.contains(&name) => {}
+            None => return Err(unbound_type(&name, name_span)),
+        }
+        Ok(TypeExpr { kind: TypeExprKind::Named { name, name_span, args }, span })
+    }
+
+    /// `'a`, which only a type declaration's fields may name, and only among its own parameters.
+    fn type_variable(&self, span: Span) -> PResult<TypeExpr> {
+        let written = self.text(span);
+        let Some(scope) = &self.decl else {
+            let message = format!("the type variable `{written}` can only be written in a type declaration");
+            return Err(Diagnostic::error(span, message));
+        };
+        if !scope.params.iter().any(|p| p == written) {
+            let message = format!("the type variable `{written}` is unbound in this type declaration");
+            return Err(Diagnostic::error(span, message));
+        }
+        let name = type_param_name(written);
+        Ok(TypeExpr { kind: TypeExprKind::Named { name, name_span: span, args: Vec::new() }, span })
+    }
+
+    /// `type … and …`: the group declares fresh type and constructor names. Every type its fields
+    /// name must be an earlier type or one of the group.
+    fn type_group(&mut self) -> PResult<Vec<Stmt>> {
+        let mut kw = self.bump();
+        let mut decls = vec![self.type_declaration(kw.span)?];
+        while self.is_kw(Keyword::And) {
+            kw = self.bump();
+            decls.push(self.type_declaration(kw.span)?);
+        }
+        // A valid prefix of a broken declaration must not reserve names in the recovery tree.
+        if !self.at_item_boundary(true) {
+            if self.is(TokenKind::Comma) {
+                return Err(Diagnostic::error(self.peek().span, "separate constructor fields with `*`, not `,`"));
+            }
+            return Err(self.unexpected("the end of a type declaration"));
+        }
+        let mut names = HashSet::new();
+        for d in &decls {
+            if self.types.contains(&d.name) || !names.insert(d.name.as_str()) {
+                return Err(Diagnostic::error(d.name_span, format!("the type `{}` is declared twice", d.name)));
+            }
+        }
+        for d in &decls {
+            for (name, span) in &d.names {
+                if !self.types.contains(name) && !names.contains(name.as_str()) {
+                    return Err(unbound_type(name, *span));
+                }
+            }
+        }
+        let mut ctors: HashMap<String, Ctor> = HashMap::new();
+        let mut result_args_left = self.ctor_result_args_left;
+        for d in &decls {
+            for v in &d.variants {
+                if let Some(c) = self.ctors.get(&v.name).or_else(|| ctors.get(&v.name)) {
+                    let message = format!("the constructor `{}` is already declared by type `{}`", v.name, c.owner);
+                    return Err(Diagnostic::error(v.span, message));
+                }
+                ctors.insert(v.name.clone(), Ctor { owner: d.name.clone(), arity: v.fields.len() });
+            }
+            let result_args = d.params.len().checked_mul(d.variants.len());
+            let Some(left) = result_args.and_then(|n| result_args_left.checked_sub(n)) else {
+                let message = format!("ML-like program exceeds the constructor result argument limit of {MAX_TOKENS}");
+                return Err(Diagnostic::error(d.name_span, message));
+            };
+            result_args_left = left;
+        }
+        self.ctor_result_args_left = result_args_left;
+        self.ctors.extend(ctors);
+        self.types.extend(decls.iter().map(|d| d.name.clone()));
+        Ok(decls
+            .into_iter()
+            .map(|d| Stmt::SumType {
+                name: d.name,
+                name_span: d.name_span,
+                type_params: d.params,
+                variants: d.variants,
+                span: d.kw.merge(d.end),
+            })
+            .collect())
+    }
+
+    /// `['a | ('a, …)] name = [|] C [of t * …] | …`, after its `type` or `and` at `kw`.
+    fn type_declaration(&mut self, kw: Span) -> PResult<Decl> {
+        let mut written: Vec<String> = Vec::new();
+        let mut params = Vec::new();
+        if self.is(TokenKind::TyVar) {
+            let t = self.bump();
+            self.type_param(t, &mut written, &mut params)?;
+        } else if self.is(TokenKind::LParen) && self.peek_at(1).kind == TokenKind::TyVar {
+            self.bump();
+            loop {
+                let t = self.expect(TokenKind::TyVar, "a type variable")?;
+                self.type_param(t, &mut written, &mut params)?;
+                if !self.is(TokenKind::Comma) {
+                    break;
+                }
+                self.bump();
+            }
+            self.expect(TokenKind::RParen, "`,` or `)`")?;
+        }
+        let name_tok = self.peek();
+        if name_tok.kind != TokenKind::Ident {
+            return Err(self.unexpected("a type name"));
+        }
+        self.bump();
+        let name = self.text(name_tok.span).to_string();
+        if builtin_type_name(&name).is_some() {
+            let message = format!("`{name}` is a built-in type and cannot be declared");
+            return Err(Diagnostic::error(name_tok.span, message));
+        }
+        self.expect(TokenKind::Eq, "`=`")?;
+        if self.is(TokenKind::Bar) {
+            self.bump();
+        }
+        self.decl = Some(DeclScope { params: written, field_depth: 0, names: Vec::new() });
+        let result = self.variants();
+        let scope = self.decl.take();
+        let (variants, end) = result?;
+        let names = scope.map_or_default(|s| s.names);
+        Ok(Decl { kw, name, name_span: name_tok.span, params, variants, names, end })
+    }
+
+    /// Records the parameter `t` names, `'a`, which must be new and must not spell a built-in type.
+    fn type_param(&self, t: Token, written: &mut Vec<String>, params: &mut Vec<TypeParam>) -> PResult<()> {
+        let text = self.text(t.span).to_string();
+        let name = type_param_name(&text);
+        if crate::ty::HEADER_TYPE_NAMES.contains(&name.as_str()) {
+            return Err(Diagnostic::error(t.span, format!("`{text}` cannot name a type parameter")));
+        }
+        if written.contains(&text) {
+            return Err(Diagnostic::error(t.span, format!("the type parameter `{text}` is declared twice")));
+        }
+        written.push(text);
+        params.push(TypeParam { name, span: t.span });
+        Ok(())
+    }
+
+    /// `C [of t * …] | …`, and the last token read.
+    fn variants(&mut self) -> PResult<(Vec<Variant>, Span)> {
+        let mut variants = Vec::new();
+        loop {
+            let tok = self.peek();
+            if tok.kind != TokenKind::Ctor {
+                return Err(self.unexpected("a constructor"));
+            }
+            self.bump();
+            let name = self.text(tok.span).to_string();
+            let mut fields = Vec::new();
+            if self.is_kw(Keyword::Of) {
+                self.bump();
+                loop {
+                    if let Some(refusal) = self.tuple_field(&name) {
+                        return Err(refusal);
+                    }
+                    let (field, chain) = self.field()?;
+                    fields.push(field);
+                    if chain && (fields.len() > 1 || self.is(TokenKind::Star)) {
+                        let span = fields[fields.len() - 1].span;
+                        let message = "a function field among several is written in parentheses: `(t -> u)`";
+                        return Err(Diagnostic::error(span, message));
+                    }
+                    if !self.is(TokenKind::Star) {
+                        break;
+                    }
+                    self.bump();
+                }
+            }
+            variants.push(Variant { name, span: tok.span, fields });
+            if !self.is(TokenKind::Bar) {
+                break;
+            }
+            self.bump();
+        }
+        Ok((variants, self.tokens[self.pos - 1].span))
+    }
+
+    /// One field's type, and whether it is an arrow written without parentheses. A `*` after it is
+    /// the next field's separator, not a tuple.
+    fn field(&mut self) -> PResult<(TypeExpr, bool)> {
+        if let Some(scope) = &mut self.decl {
+            scope.field_depth = self.depth + 1;
+        }
+        self.ty_chain().map(|(ty, _, chain)| (ty, chain))
+    }
+
+    /// The refusal for a field that is a parenthesized tuple, `C of (t * u)`, which in OCaml is one
+    /// field and here would be read as two: the parentheses and nothing after them.
+    fn tuple_field(&self, ctor: &str) -> Option<Diagnostic> {
+        if !self.is(TokenKind::LParen) {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut stars = 0usize;
+        let mut at = self.pos;
+        loop {
+            match self.tokens[at].kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Star if depth == 1 => stars += 1,
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+            at += 1;
+        }
+        let after = self.tokens.get(at + 1).map(|t| t.kind);
+        if stars == 0 || matches!(after, Some(TokenKind::Ident | TokenKind::Arrow)) {
+            return None;
+        }
+        let (open, close) = (self.tokens[self.pos].span, self.tokens[at].span);
+        let inner = self.src[open.end..close.start].trim();
+        let message = format!(
+            "tuples are not in the ML-like front-end; `{ctor} of {inner}` takes {} arguments",
+            count_word(stars + 1)
+        );
+        Some(Diagnostic::error(open.merge(close), message))
     }
 
     /// A whole expression.
@@ -565,6 +898,9 @@ impl Parser<'_> {
         if t.kind == TokenKind::Minus {
             return Err(Diagnostic::error(t.span, "unary minus is not supported: numbers are naturals"));
         }
+        if t.kind == TokenKind::Ctor {
+            return self.construct();
+        }
         let callee = self.atom()?;
         let mut args = Vec::new();
         while self.starts_atom() {
@@ -574,11 +910,81 @@ impl Parser<'_> {
         Ok(self.lowering.apply(callee, args, span))
     }
 
+    /// A constructor and its payload, `Some x` or `Rect (w, h)`: one call of every field, whatever the
+    /// currying mode, or a nullary constructor alone.
+    fn construct(&mut self) -> PResult<Expr> {
+        let tok = self.bump();
+        let (name, ctor) = self.constructor(tok)?;
+        if !self.starts_atom() {
+            return Ok(self.constructor_atom(tok, &name, &ctor));
+        }
+        let callee = qualified(&ctor.owner, tok, &name);
+        let mut args = match self.peek().kind {
+            _ if ctor.arity == 0 => Vec::new(),
+            TokenKind::LParen => self.payload()?,
+            _ => vec![self.atom()?],
+        };
+        // Retain the constructor and all its arguments for navigation even when a run is refused.
+        let grouped = args.len();
+        while self.starts_atom() {
+            args.push(self.atom()?);
+        }
+        let given = args.len();
+        let span = tok.span.merge(self.tokens[self.pos - 1].span);
+        if given != ctor.arity {
+            self.diags.push(Diagnostic::error(span, format!("{}, but is given {given}", takes(&name, ctor.arity))));
+        } else if given != grouped {
+            let requirement = takes(&name, ctor.arity);
+            let message = format!("{requirement}; put all fields together in parentheses, separated by commas");
+            self.diags.push(Diagnostic::error(span, message));
+        }
+        Ok(Expr::Call { callee: Box::new(callee), args, span })
+    }
+
+    /// `(e1, …, ek)` after a constructor: its fields.
+    fn payload(&mut self) -> PResult<Vec<Expr>> {
+        let open = self.bump();
+        if self.is(TokenKind::RParen) {
+            return Err(Diagnostic::error(open.span.merge(self.peek().span), "`()` is not supported"));
+        }
+        let mut fields = vec![self.expr()?];
+        while self.is(TokenKind::Comma) {
+            self.bump();
+            fields.push(self.expr()?);
+        }
+        if self.is(TokenKind::Colon) {
+            return Err(Diagnostic::error(
+                self.peek().span,
+                "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
+            ));
+        }
+        self.expect(TokenKind::RParen, "`,` or `)`")?;
+        Ok(fields)
+    }
+
+    /// The type and arity of the constructor `tok` names, which an earlier declaration declares.
+    fn constructor(&self, tok: Token) -> PResult<(String, Ctor)> {
+        let name = self.text(tok.span).to_string();
+        match self.ctors.get(&name) {
+            Some(ctor) => Ok((name, ctor.clone())),
+            None => Err(Diagnostic::error(tok.span, format!("unbound constructor `{name}`"))),
+        }
+    }
+
+    fn constructor_atom(&mut self, tok: Token, name: &str, ctor: &Ctor) -> Expr {
+        if ctor.arity > 0 {
+            // Keep the known reference in the navigation tree even though a run will be refused.
+            self.diags.push(bare_constructor(name, ctor.arity, tok.span));
+        }
+        qualified(&ctor.owner, tok, name)
+    }
+
     fn starts_atom(&self) -> bool {
         matches!(
             self.peek().kind,
             TokenKind::Nat(_)
                 | TokenKind::Ident
+                | TokenKind::Ctor
                 | TokenKind::LParen
                 | TokenKind::LBracket
                 | TokenKind::Keyword(Keyword::True | Keyword::False)
@@ -599,6 +1005,12 @@ impl Parser<'_> {
             TokenKind::Ident => {
                 self.bump();
                 Ok(Expr::Var { name: self.text(t.span).to_string(), span: t.span })
+            }
+            // A constructor as an argument takes no payload: `f Some x` passes `Some` to `f`.
+            TokenKind::Ctor => {
+                self.bump();
+                let (name, ctor) = self.constructor(t)?;
+                Ok(self.constructor_atom(t, &name, &ctor))
             }
             TokenKind::LParen => {
                 self.bump();
@@ -659,7 +1071,7 @@ impl Parser<'_> {
     }
 
     fn cons_pattern(&mut self) -> PResult<Pattern> {
-        let head = self.atom_pattern()?;
+        let head = if self.is(TokenKind::Ctor) { self.constructor_pattern(true)? } else { self.atom_pattern()? };
         if !self.is(TokenKind::ColonColon) {
             return Ok(head);
         }
@@ -670,9 +1082,77 @@ impl Parser<'_> {
         cons_pattern(head, tail?)
     }
 
+    /// `C`, `C p`, `C (p1, …, pk)` or a lone wildcard, which matches every field. Without
+    /// `payload`, as an atom, the constructor takes no fields.
+    fn constructor_pattern(&mut self, payload: bool) -> PResult<Pattern> {
+        let tok = self.bump();
+        let (name, ctor) = self.constructor(tok)?;
+        let given = payload && self.starts_atom_pattern();
+        let mut fields = match self.peek().kind {
+            _ if !given => Vec::new(),
+            TokenKind::LParen => self.pattern_payload()?,
+            _ => vec![self.atom_pattern()?],
+        };
+        if let [field] = fields.as_slice()
+            && matches!(field.kind, PatternKind::Wildcard)
+            && ctor.arity > 1
+        {
+            if ctor.arity > crate::pattern::MAX_VARIANT_PATTERN_FIELDS {
+                return Err(too_many_fields(field.span));
+            }
+            self.wildcard_fields_left = self.wildcard_fields_left.checked_sub(ctor.arity - 1).ok_or_else(|| {
+                let message =
+                    format!("ML-like program exceeds the constructor wildcard expansion limit of {MAX_TOKENS}");
+                Diagnostic::error(field.span, message)
+            })?;
+            fields.resize(ctor.arity, field.clone());
+        }
+        let span = tok.span.merge(self.tokens[self.pos - 1].span);
+        if fields.len() != ctor.arity {
+            let message = format!("{}, but the pattern gives {}", takes(&name, ctor.arity), fields.len());
+            return Err(Diagnostic::error(span, message));
+        }
+        let ty_span = Span::new(tok.span.start, tok.span.start);
+        let fields = (ctor.arity > 0).then_some(fields);
+        let kind = PatternKind::Variant { ty: ctor.owner, ty_span, variant: name, variant_span: tok.span, fields };
+        Ok(Pattern { kind, span })
+    }
+
+    /// `(p1, …, pk)` after a constructor: its fields' patterns.
+    fn pattern_payload(&mut self) -> PResult<Vec<Pattern>> {
+        self.bump();
+        let mut fields = vec![self.pattern()?];
+        while self.is(TokenKind::Comma) {
+            self.bump();
+            if fields.len() == crate::pattern::MAX_VARIANT_PATTERN_FIELDS {
+                return Err(too_many_fields(self.peek().span));
+            }
+            fields.push(self.pattern()?);
+        }
+        if self.is(TokenKind::Colon) {
+            return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
+        }
+        self.expect(TokenKind::RParen, "`,` or `)`")?;
+        Ok(fields)
+    }
+
+    fn starts_atom_pattern(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            TokenKind::Underscore
+                | TokenKind::Ident
+                | TokenKind::Ctor
+                | TokenKind::Nat(_)
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::Keyword(Keyword::True | Keyword::False)
+        )
+    }
+
     fn atom_pattern(&mut self) -> PResult<Pattern> {
         let t = self.peek();
         let kind = match t.kind {
+            TokenKind::Ctor => return self.constructor_pattern(false),
             TokenKind::Underscore => PatternKind::Wildcard,
             TokenKind::Ident => PatternKind::Binding(self.text(t.span).to_string()),
             TokenKind::Nat(n) => PatternKind::Nat(n),
@@ -718,6 +1198,59 @@ impl Parser<'_> {
 
 fn type_too_deep(span: Span) -> Diagnostic {
     Diagnostic::error(span, "type nested too deeply")
+}
+
+fn too_many_fields(span: Span) -> Diagnostic {
+    let max = crate::pattern::MAX_VARIANT_PATTERN_FIELDS;
+    Diagnostic::error(span, format!("a constructor pattern has at most {max} fields"))
+}
+
+fn unbound_type(name: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(span, format!("unbound type constructor `{name}`"))
+}
+
+/// `n` as a word, for the small counts a message names.
+fn count_word(n: usize) -> String {
+    const WORDS: [&str; 9] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    n.checked_sub(2).and_then(|i| WORDS.get(i)).map_or_else(|| n.to_string(), |w| (*w).to_string())
+}
+
+/// "takes 2 arguments" or "takes 1 argument".
+fn takes(name: &str, arity: usize) -> String {
+    let s = if arity == 1 { "" } else { "s" };
+    format!("the constructor `{name}` takes {arity} argument{s}")
+}
+
+/// The refusal for a constructor of fields written where a value stands, `f Square` or `Square`
+/// alone, which suggests the function that takes its fields.
+fn bare_constructor(name: &str, arity: usize, span: Span) -> Diagnostic {
+    let requirement = takes(name, arity);
+    let (params, payload) = match arity {
+        1 => ("x", "x"),
+        2 => ("x y", "(x, y)"),
+        3 => ("x y z", "(x, y, z)"),
+        _ => {
+            let message = format!(
+                "{requirement}; as a function, write a lambda that passes its parameters together in parentheses, \
+                 separated by commas"
+            );
+            return Diagnostic::error(span, message);
+        }
+    };
+    let message = format!("{requirement}; as a function, write `fun {params} -> {name} {payload}`");
+    Diagnostic::error(span, message)
+}
+
+/// `Type::Variant` as an ML constructor names it: no type is written, so the type's span is empty at
+/// the constructor's start, and navigation reads no type occurrence there.
+fn qualified(owner: &str, tok: Token, name: &str) -> Expr {
+    Expr::Qualified {
+        ty: owner.to_string(),
+        ty_span: Span::new(tok.span.start, tok.span.start),
+        variant: name.to_string(),
+        variant_span: tok.span,
+        span: tok.span,
+    }
 }
 
 enum Infix {

@@ -289,6 +289,12 @@ fn fixtures() -> Vec<Fixture> {
             src: ML_PROGRAM.to_string(),
         },
         Fixture {
+            language_id: "redextape_ml",
+            name: "shapes with a variant type",
+            grammar: &ML,
+            src: include_str!("../../../web/src/examples/shapes.rxml").to_string(),
+        },
+        Fixture {
             language_id: "redextape_lambda",
             name: "that program, lowered to λ",
             grammar: &LAMBDA,

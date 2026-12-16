@@ -15,8 +15,9 @@ unsafe extern "C" {
 /// It opens with the smallest program, then the six `ML_DEMOS` of
 /// `crates/redextape-core/tests/three_way_oracle.rs` as written there, the golden fixture, and the cases
 /// that reach what those leave out: `;;`, a list result type, adjacent comments, `_` in a pattern and a
-/// type, or-patterns, a leading `|`, and the comparisons the demos never write. Between them they fire
-/// every pattern in `queries/highlights.scm`.
+/// type, or-patterns, a leading `|`, the comparisons the demos never write, and the six
+/// `ML_VARIANT_DEMOS` of that file with their type declarations, `'a` and `(nat, bool) either`. Between
+/// them they fire every pattern in `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
     (
@@ -54,6 +55,42 @@ pub const CORPUS: &[(&str, &str)] = &[
          let k (b : bool) (g : nat -> bool list) = match 2 with 0 | 1 -> b | n -> n >= 2 || n <= 1 && n > 5 - 1\n\
          let main = len [1; 2; 3;]\n",
     ),
+    ("a list of shapes", "type shape = Square of nat | Rect of nat * nat let main = [Square 3; Rect (2, 5)]"),
+    (
+        "an option with a default",
+        "type 'a option = None | Some of 'a let get d o = match o with None -> d | Some x -> x \
+         let main = get 0 (Some 3) + get 4 None",
+    ),
+    (
+        "a guarded constructor at a cons head",
+        "type 'a option = None | Some of 'a \
+         let rec somes xs = match xs with [] -> [] | Some x :: r when x > 1 -> x :: somes r | _ :: r -> somes r \
+         let main = somes [Some 1; None; Some 3]",
+    ),
+    (
+        "a tree summed",
+        "type tree = Leaf | Node of tree * nat * tree \
+         let rec sum t = match t with Leaf -> 0 | Node (l, v, r) -> sum l + v + sum r \
+         let main = sum (Node (Node (Leaf, 1, Leaf), 2, Node (Leaf, 3, Leaf)))",
+    ),
+    (
+        "nested constructor patterns",
+        "type 'a option = None | Some of 'a \
+         let f o = match o with Some (Some x) -> x | Some None -> 1 | None -> 0 \
+         let main = f (Some (Some 5)) + f (Some None) + f None",
+    ),
+    (
+        "a list of options of trees",
+        "type tree = Leaf | Node of tree * nat * tree type 'a option = None | Some of 'a \
+         let main = [Some (Node (Leaf, 1, Leaf)); Some Leaf; None]",
+    ),
+    (
+        "a two-parameter type in an annotation, an and group and an arrow field",
+        "type 'a option = None | Some of 'a\ntype ('a, 'b) either =\n  | L of 'a\n  | R of 'b\n\
+         type t = A of (nat -> nat) * u and u = B | C of t list\n\
+         let f (e : (nat, bool) either) : nat option list = match e with L n -> [Some n] | R _ -> [None]\n\
+         let main = f (R true)",
+    ),
 ];
 
 /// The ML-like language's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -67,6 +104,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/programs.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/expressions.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/items.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/variants.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

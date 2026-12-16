@@ -306,8 +306,11 @@ impl<'a> Binder<'a> {
     /// Constructors name a declared enum even where a type parameter shadows it in annotations.
     fn path(&mut self, ty: &'a str, ty_span: Span, variant: &'a str, variant_span: Span) {
         let declared = self.enums.get(ty);
-        let def = declared.map(|e| e.def);
-        self.events.push(Ev::Ref { name: ty, span: ty_span, def });
+        // An ML constructor writes no type: its type's span is empty, and names nothing to navigate.
+        if ty_span.start != ty_span.end {
+            let def = declared.map(|e| e.def);
+            self.events.push(Ev::Ref { name: ty, span: ty_span, def });
+        }
         let target = declared.and_then(|e| e.variants.iter().find(|(n, _)| *n == variant)).map(|&(_, ev)| ev);
         self.events.push(Ev::Ref { name: variant, span: variant_span, def: target });
     }

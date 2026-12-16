@@ -12,8 +12,9 @@ step in the λ view is one β-reduction of the term, and a step in the Turing ma
 of the machine.
 
 The compiler also reads C-like `.rxc` and ML-like `.rxml` source. The ML-like syntax has `let rec`,
-`match` and curried functions. The command-line tool shows values and types in the source language's
-spelling, such as `[4; 3; 2; 1]` and `nat list` for `.rxml`.
+`match`, curried functions and `type` declarations whose constructors build and match values. The
+command-line tool shows values and types in the source language's spelling, such as `[4; 3; 2; 1]`,
+`nat list` and `Rect (2, 5)` for `.rxml`.
 
 ## What it does
 

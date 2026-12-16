@@ -1958,6 +1958,127 @@ state q1: accept
         );
     }
 
+    /// An ML variant type, a function matching on it and a constructor call, one item a line.
+    const SHAPES_RXML: &str = "type shape = Square of nat | Rect of nat * nat\nlet area (s : shape) = match s with Square n -> n * n | Rect (w, h) -> w * h\nlet main = area (Rect (2, 5))\n";
+
+    /// The ranges of `v`'s locations as `((line, character), (line, character))`, sorted.
+    fn line_ranges(v: &serde_json::Value) -> Vec<((u64, u64), (u64, u64))> {
+        let pos =
+            |p: &serde_json::Value| (p["line"].as_u64().expect("a line"), p["character"].as_u64().expect("a column"));
+        let mut out: Vec<_> = v
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|l| (pos(&l["range"]["start"]), pos(&l["range"]["end"])))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// A constructor writes no type, so a type's references are its declaration and the annotation, and
+    /// no empty range at a constructor; a constructor's own references are the declaration, the pattern
+    /// and the call, and it hovers as its declaration writes it.
+    #[test]
+    fn ml_variant_types_and_constructors_navigate_and_hover() {
+        let uri = "file:///s.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", SHAPES_RXML);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let refs = |server: &mut Server, line: u64, character: u64| {
+            let out = server.handle(request(
+                5,
+                "textDocument/references",
+                &json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                    "context": {"includeDeclaration": true}
+                }),
+            ));
+            line_ranges(&success_value(&out))
+        };
+        assert_eq!(refs(&mut server, 0, 7), [((0, 5), (0, 10)), ((1, 14), (1, 19))], "the type `shape`");
+        assert_eq!(refs(&mut server, 1, 16), [((0, 5), (0, 10)), ((1, 14), (1, 19))], "from the annotation");
+        let rect = [((0, 29), (0, 33)), ((1, 56), (1, 60)), ((2, 17), (2, 21))];
+        for (line, character) in [(0, 30), (1, 56), (2, 17)] {
+            assert_eq!(refs(&mut server, line, character), rect, "`Rect` from {line}:{character}");
+        }
+        let def = ask_at(&mut server, "textDocument/definition", uri, 1, 56);
+        assert_eq!(
+            def["range"],
+            json!({"start": {"line": 0, "character": 29}, "end": {"line": 0, "character": 33}}),
+            "the pattern's `Rect` is the declared one"
+        );
+
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+                .expect("a hover")
+        };
+        assert_eq!(hover(&mut server, 2, 17), "Rect of nat * nat\nA constructor of `shape`.");
+        assert_eq!(hover(&mut server, 1, 37), "Square of nat\nA constructor of `shape`.");
+        assert_eq!(hover(&mut server, 0, 6), "type shape\n| Square of nat\n| Rect of nat * nat");
+
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let value = success_value(&out);
+        let roots = value.as_array().expect("the hierarchical arm is an array");
+        let outline: Vec<_> = roots
+            .iter()
+            .map(|s| {
+                let children = s["children"].as_array().map_or_else(Vec::new, |c| {
+                    c.iter().map(|c| (c["name"].as_str().expect("a name").to_owned(), c["kind"].clone())).collect()
+                });
+                (s["name"].as_str().expect("a name").to_owned(), s["kind"].clone(), children)
+            })
+            .collect();
+        // An ML `let` is a variable to the outline, and `main` is the program's value, not listed.
+        let (enum_, member, variable) = (json!(10), json!(22), json!(13));
+        assert_eq!(
+            outline,
+            [
+                ("shape".to_owned(), enum_, vec![("Square".to_owned(), member.clone()), ("Rect".to_owned(), member)]),
+                ("area".to_owned(), variable, Vec::new()),
+            ]
+        );
+        assert_eq!(
+            roots[0]["selectionRange"],
+            json!({"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 10}})
+        );
+        assert_eq!(
+            roots[0]["range"],
+            json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 46}}),
+            "the type's extent holds its constructors"
+        );
+        let selections: Vec<_> =
+            roots[0]["children"].as_array().expect("children").iter().map(|c| c["selectionRange"].clone()).collect();
+        assert_eq!(
+            selections,
+            [
+                json!({"start": {"line": 0, "character": 13}, "end": {"line": 0, "character": 19}}),
+                json!({"start": {"line": 0, "character": 29}, "end": {"line": 0, "character": 33}}),
+            ]
+        );
+
+        let out = server.handle(request(
+            7,
+            "textDocument/formatting",
+            &json!({"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": true}}),
+        ));
+        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats ML-like source");
+    }
+
+    /// A `match` that misses a constructor is reported with the ML spelling of what it misses.
+    #[test]
+    fn an_incomplete_ml_match_names_the_missing_constructor() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let src = "type shape = Square of nat | Rect of nat * nat\nlet area s = match s with Square n -> n * n\nlet main = 0\n";
+        let out = did_open(&mut server, "file:///i.rxml", "redextape_ml", src);
+        let [diagnostic] = published(&out).diagnostics.try_into().expect("one diagnostic");
+        assert_eq!(json!(diagnostic.message), json!("non-exhaustive match: `Rect (_, _)` is not covered"));
+    }
+
     #[test]
     fn an_ml_outline_recovers_an_indented_declaration() {
         let mut server = Server::new();
@@ -2802,6 +2923,46 @@ state q1: accept
         let out = did_open(&mut server, "file:///r1.rxml", "redextape_ml", R1_RXML);
         assert_eq!(messages(&published(&out)), [json!(R1_ARITY)]);
         assert_eq!(configure(&mut server, &json!({"ml": {"currying": "all-at-once"}})), [] as [Outgoing; 0]);
+    }
+
+    #[test]
+    fn ml_constructor_hover_distinguishes_returning_a_function_from_taking_two_arguments() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        configure(&mut server, &json!({"ml": {"currying": "all-at-once"}}));
+        let uri = "file:///callbacks.rxml";
+        let declaration = "type callback = Grouped of nat -> (* ) -> *) (nat -> nat)\n\
+                           | Flat of nat (* -> *) -> (* ( -> *) nat -> nat\n\
+                           | Higher of nat -> (nat -> nat) -> nat";
+        let out = did_open(&mut server, uri, "redextape_ml", &format!("{declaration}\nlet main = 0\n"));
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        for (line, col, want) in [
+            (0, 16, "Grouped of nat -> (nat -> nat)\nA constructor of `callback`."),
+            (1, 2, "Flat of nat -> nat -> nat\nA constructor of `callback`."),
+            (2, 2, "Higher of nat -> (nat -> nat) -> nat\nA constructor of `callback`."),
+            (
+                0,
+                5,
+                "type callback\n| Grouped of nat -> (nat -> nat)\n| Flat of nat -> nat -> nat\n| Higher of nat -> (nat -> nat) -> nat",
+            ),
+        ] {
+            let hover = ask_at(&mut server, "textDocument/hover", uri, line, col);
+            assert_eq!(hover["contents"]["value"], want, "{line}:{col}");
+        }
+    }
+
+    #[test]
+    fn ml_type_parameter_hover_uses_the_source_spelling() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let uri = "file:///box.rxml";
+        let declaration = "type 'a box = Box of 'a";
+        let out = did_open(&mut server, uri, "redextape_ml", &format!("{declaration}\nlet main = Box 0\n"));
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        for (col, _) in declaration.match_indices("'a") {
+            let hover = ask_at(&mut server, "textDocument/hover", uri, 0, u64::try_from(col).expect("column"));
+            assert_eq!(hover["contents"]["value"], "type parameter 'a", "column {col}");
+        }
     }
 
     /// All at once changes only an ML-like document's diagnostics: C-like and redextape documents publish

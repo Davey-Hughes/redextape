@@ -57419,3 +57419,83 @@ of the old action by its accessible name.
 Typecheck, the Node suite, and the focused and full Chromium suites passed. The built page opened in Chromium with
 the source editor and Examples available. The focused Firefox run passed the new keyboard and order checks. Its one
 failure, the desktop workspace menu's preset row wrapping onto two lines, also reproduced on the unchanged base.
+
+#### `.rxml` GETS `type` DECLARATIONS, CONSTRUCTORS AND CONSTRUCTOR PATTERNS, AND AN ML `shapes` TWIN (2026-12-16 UTC, on `main` at `88eeb8a` (#304))
+
+Before this branch the ML-like front-end refused `type`. An ML `type [params] name = [|] C [of t1 * … * tk] | …`,
+with `and` for a recursive group, now lowers to the shared `Stmt::SumType`, so typeck, exhaustiveness, desugar and
+every backend take it unchanged. The parser keeps a table from each constructor to its type and field count and
+resolves `None`, `Some e` and `Rect (e1, e2)` itself: one `Expr::Call` of an `Expr::Qualified` with all fields, in
+both currying modes, whose `ty_span` is empty at the constructor's start. `binder::path` skips that empty type
+occurrence, so references and renames of a type see only what the source writes. Patterns lower to
+`PatternKind::Variant` the same way, and `Rect _` is one wildcard per field.
+
+##### WHAT A PERSON SEES
+
+- `redextape run --backend tm` on `type shape = Square of nat | Rect of nat * nat let main = [Square 3; Rect (2, 5)]`
+  prints `[Square 3; Rect (2, 5)]` in both modes. The emitted rxm file runs to `[Square(3), Rect(2, 5)]`, and its
+  header line for `'a option` reads `enum option<A> { None, Some(A) }`.
+- Values read `None`, `Some 3`, `Rect (2, 5)`, `Some (Some 3)` and `Some None`. Types read `shape`, `nat option`,
+  `(nat, bool) either`, `(nat -> nat) option` and `'a option`, with one variable namer per message, so `O let main =
+  if true then None else 2` reads "type mismatch: expected `'a option`, found `nat`".
+- Missed cases read `Rect (_, _)`, `Some None`, `Node (Node (_, _, _), _, _)` and `Some _ :: _`.
+- Refusals name the constructor or declaration: "the constructor `Rect` takes 2 arguments, but is given 1", "… but
+  the pattern gives 1", "the constructor `Square` takes 1 argument; as a function, write `fun x -> Square x`" (also
+  for `f Some x`), "unbound constructor `Circle`", "the constructor `X` is already declared by type `a`", "`nat` is a
+  built-in type and cannot be declared", "tuples are not in the ML-like front-end; `P of nat * nat` takes two
+  arguments", "the type variable `'b` is unbound in this type declaration", "unbound type constructor `u`" and
+  "`'nat` cannot name a type parameter".
+- The language server finds a type's references only where it is written, goes from a constructor to its
+  declaration, hovers `type 'a option` with `| None` and `| Some of 'a`, and a constructor as `Some of 'a` with "A
+  constructor of `'a option`.". The outline nests `Square` and `Rect` (`EnumMember`) under `shape` (`Enum`), whose
+  range runs to the last variant.
+- The tree-sitter grammar reads `type_definition`, constructors and type variables; `@type` and `@constructor` join
+  the ML capture table, which grows from 12 to 14 rows. `web/src/examples/shapes.rxml` gives `19` on every leg in
+  both modes, beside its `.rxt` and `.rxc` twins.
+
+##### DECISIONS
+
+- **Constructors take every field at once in both modes**, and a payload is an atom, so `Some x :: r` is
+  `(Some x) :: r` and `f Some x` passes `f` a bare constructor, which is refused for its missing payload.
+  The arity pass still visits the fields: with `let add x y = x + y`, matching `Box (add 1)` against
+  `Box f` and calling `f 2` gives `3` in both modes.
+- **A capitalized word is always a constructor.** An undeclared one such as `Foo` now reads "unbound constructor
+  `Foo`" instead of "`Foo` starts with a capital: constructors and modules are not supported".
+- **A parameter `'a` is stored as `A`**, the shared header's spelling, and printed back as `'a`, so a declaration's
+  own parameter keeps its name in messages while inferred variables are named in the order a message meets them.
+- **A type sees earlier declarations, itself and its `and` group**, never a later group.
+  Check a group's names together before publishing any of them, so a rejected declaration cannot
+  prevent a later one from introducing a constructor. An unfinished `type` can recover at an inline
+  `type` or `let`, and a constructor missing a payload still navigates to its declaration.
+- **The written token count does not bound every expansion.** Each constructor's result repeats the
+  type's parameters. Each `Rect _` adds a wildcard for every other field. The parser gives these
+  two kinds of expansion separate program-wide budgets of `MAX_TOKENS`, checked before the group
+  is published or the pattern grows. A wide constructor's missing-payload diagnostic gives the arity
+  without generating a lambda with that many parameters.
+- **The web picker stays redextape-only**: its nine-example Node pin and the Rust `web_examples.rs` check are
+  unchanged. Registering `shapes.rxml` needs a picker that knows which language to run.
+
+##### THE SABOTAGES
+
+Each was a single text edit run alone on the targets named, then restored from a saved copy and compared byte for
+byte; all ten copies compared equal.
+
+| Broken | Failed |
+| --- | --- |
+| a constructor's payload parsed as a whole expression | `constructed_values_and_declared_types_read_as_ml_writes_them` |
+| the zero-width qualifier bound as a type reference | LSP `ml_variant_types_and_constructors_navigate_and_hover` |
+| `Rect` curried, one call per field | 6 tests, among them `ml_variant_demos_agree_on_every_leg_in_both_modes` and `shapes_gives_nineteen_in_both_modes` |
+| no parentheses around a lone constructed field | 3 tests, among them `ml_variant_demos_print_their_values_in_ml_spelling` |
+| redextape witnesses for ML constructor patterns | `a_missing_constructor_pattern_is_spelled_as_an_ml_pattern` |
+| the enum extent cut at its name | LSP `an_ml_type_s_constructors_nest_under_it` and `ml_variant_types_and_constructors_navigate_and_hover` |
+| the parameter's quote kept in the stored name | CLI roundtrip `an_ml_variant_prints_in_ml_spelling_and_its_rxm_file_in_rxm_spelling` and `each_refused_constructor_or_declaration_names_what_is_wrong` |
+| the rectangle's height 4 in `shapes.rxml` (17) | `every_task_gives_the_same_value_in_each_language` and `shapes_gives_nineteen_in_both_modes` |
+| the ML `constructor` row dropped from `REDEXTAPE_ML` | 9 tests, among them the capture-map row count, wasm `capture_classes_carries_all_six_tables_unchanged` and `the_capture_map_is_total_over_the_queries` |
+| the `@constructor` capture dropped from `highlights.scm` | 5 tests, among them `every_map_row_is_used_by_a_query` and the golden comparison |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Tuples, records, `function`, `as`, type abbreviations, type variables in annotations, constructor shadowing and
+  equality on variants** are still refused.
+- **The outline lists `area` beside `shape` but not `main`**, as it did before this branch for every ML program.
+- **The site's picker does not list `shapes.rxml`.**

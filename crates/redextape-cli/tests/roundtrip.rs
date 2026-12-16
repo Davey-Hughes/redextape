@@ -303,6 +303,55 @@ fn emit_then_run_rxm_of_a_c_like_program_reproduces_the_reference_answer() {
         .stdout("[4, 3, 2, 1]\n");
 }
 
+/// An ML variant prints in ML's spelling from the `.rxml` source, `[Square 3; Rect (2, 5)]`, and the
+/// `.rxm` file it emits, in either currying mode, prints it as the register machine's own listing
+/// language prints a variant, `[Square(3), Rect(2, 5)]`: the file carries the declarations, not the
+/// source's language. A type with a parameter declares it in the header as `option<A>`.
+#[test]
+fn an_ml_variant_prints_in_ml_spelling_and_its_rxm_file_in_rxm_spelling() {
+    let programs = [
+        (
+            "type shape = Square of nat | Rect of nat * nat\nlet main = [Square 3; Rect (2, 5)]\n",
+            "[Square 3; Rect (2, 5)]\n",
+            "[Square(3), Rect(2, 5)]\n",
+        ),
+        ("type 'a option = None | Some of 'a\nlet main = Some 3\n", "Some 3\n", "Some(3)\n"),
+    ];
+    let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
+    for (i, (program, source, listing)) in programs.into_iter().enumerate() {
+        let dir = redextape_test_support::ScratchDir::new(&format!("roundtrip-ml-variant-{i}")).unwrap();
+        let src = dir.join("p.rxml");
+        std::fs::write(&src, program).unwrap();
+        for mode in [&[][..], &["--ml-currying", "all-at-once"][..]] {
+            let (code, out, err) = redextape(&[&["--no-config", "run", src.to_str().unwrap()][..], mode].concat());
+            got.push((program, mode.join(" "), "source", vec![code], out));
+            want.push((program, mode.join(" "), "source", vec![Some(0)], source.to_owned()));
+            stderr += &err;
+            let art = dir.join("p.rxm");
+            let emitted = redextape(
+                &[
+                    &["--no-config", "emit", src.to_str().unwrap(), "--lang", "rxm", "-o", art.to_str().unwrap()][..],
+                    mode,
+                ]
+                .concat(),
+            );
+            let header = std::fs::read_to_string(&art).unwrap_or_default();
+            assert!(header.lines().any(|l| l.starts_with("enum ")), "{program}: the rxm file declares its type");
+            let ran = redextape(&["--no-config", "run", art.to_str().unwrap()]);
+            got.push((program, mode.join(" "), "rxm", vec![emitted.0, ran.0], ran.1));
+            want.push((program, mode.join(" "), "rxm", vec![Some(0), Some(0)], listing.to_owned()));
+            stderr += &(emitted.2 + &ran.2);
+        }
+    }
+    assert_eq!(got, want, "stderr:\n{stderr}");
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-ml-variant-header").unwrap();
+    let src = dir.join("p.rxml");
+    std::fs::write(&src, programs[1].0).unwrap();
+    let (code, out, err) = redextape(&["--no-config", "emit", src.to_str().unwrap(), "--lang", "rxm"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.lines().any(|l| l == "enum option<A> { None, Some(A) }"), "{out}");
+}
+
 /// A C-like struct prints with C's designators from every source backend, and the `.rxm` file it emits
 /// prints it as the register machine's own listing language prints a record, `point { x: 3, y: 8 }`.
 #[test]

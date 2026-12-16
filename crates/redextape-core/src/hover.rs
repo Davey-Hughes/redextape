@@ -123,6 +123,26 @@ fn record_enum(out: &mut Walked, name: &str, name_span: Span, params: &[TypePara
     }
 }
 
+/// An ML `type`: `type 'a option` over a line per constructor, `| Some of 'a`, and each constructor
+/// as its declaration writes it over the line naming its type.
+fn record_ml_type(
+    out: &mut Walked,
+    name: &str,
+    name_span: Span,
+    params: &[TypeParam],
+    variants: &[crate::ast::Variant],
+) {
+    use crate::frontend::ml::display::{constructor_text, type_head};
+    let built = type_head(name, params);
+    let mut lines = Vec::with_capacity(variants.len());
+    for v in variants {
+        let constructor = constructor_text(v, params);
+        lines.push(format!("| {constructor}"));
+        out.sums.push((v.span, constructor, vec![format!("A constructor of `{built}`.")]));
+    }
+    out.sums.push((name_span, format!("type {built}"), lines));
+}
+
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
 /// along the way.
 ///
@@ -208,6 +228,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 // The condition can hold a literal; the message is not an expression, and says nothing
                 // on hover that its text does not.
                 Stmt::Assert { cond, .. } => exprs.push(cond),
+                Stmt::SumType { name, name_span, type_params, variants, .. } if program.language == Language::Ml => {
+                    record_ml_type(&mut out, name, *name_span, type_params, variants);
+                }
                 Stmt::SumType { name, name_span, type_params, variants, .. } => {
                     record_enum(&mut out, name, *name_span, type_params, variants);
                 }
@@ -497,8 +520,9 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // `NameIndex` stores for a declaration is the same `name_span` the AST carries, so matching on
     // it is exact. A cursor on a `let` resolves to a definition no `fn` declares, and falls through.
     let definition = nav.get(nav.definition_of(i)?)?;
-    // A type parameter has nothing to show but what it is: its `fn`'s head already says where.
+    // ML lowers `'a` to `A` for binding, so use the source spelling at its declaration.
     if matches!(definition.role, crate::nav::Role::Definition { kind: crate::nav::DefKind::TypeParam, .. }) {
+        let name = if language == Language::Ml { src.get(definition.span.start..definition.span.end)? } else { &name };
         return Some(HoverAnswer { title: format!("type parameter {name}"), lines: Vec::new(), span });
     }
     // An `enum` or one of its variants, from the declaration or any path or type that names it.

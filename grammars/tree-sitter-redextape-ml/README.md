@@ -44,10 +44,10 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **25** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons to the left, application over atoms, `not` taking one atom, how far `let`, `fun`, `if` and `match` reach, and where a comment ends |
-| `ml::CORPUS` in `src/ml.rs` | ten programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture and two more, compared span for span; every one must also parse under `Language::Ml.parse` |
+| `tree-sitter test` | `test/corpus/` holds **29** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons to the left, application over atoms, `not` taking one atom, how far `let`, `fun`, `if` and `match` reach, where a comment ends, and how a constructor takes its payload |
+| `ml::CORPUS` in `src/ml.rs` | seventeen programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS` and one with a two-parameter type, an `and` group and an arrow field, compared span for span; every one must also parse under `Language::Ml.parse` |
 | `tests/ml.rs` | every `.rxml` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds but one, each held to the front end's parser and to the classifier |
-| `tests/golden.rs` | the fixture *a commented function and its call*, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
+| `tests/golden.rs` | the fixtures *a commented function and its call* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
 
 The one corpus input `tests/ml.rs` leaves out is *a comment is one token up to the first closer*,
 which the front end refuses; the test asserts that it does, so the case cannot quietly become valid.
@@ -62,7 +62,7 @@ spans agree whichever way the grammar goes; `tests/ml.rs` asks the parser first 
 to its answer.
 
 **One gap, stated rather than left to be discovered.** `@function`, `@function.call`, `@variable`,
-`@variable.parameter` and `@type.builtin` all project to `Ident`, so the differential asserts *that* a
+`@variable.parameter`, `@type.builtin`, `@type` and `@constructor` all project to `Ident`, so the differential asserts *that* a
 span is a name and never *which role* it has. The roles rest on `tree-sitter test` and on review.
 `@type.builtin` is `Ident` here and `Keyword` in the C table because the two lexers disagree: the ML
 lexer reads `nat`, `bool` and `list` as names, and they are names everywhere but a type.
@@ -316,25 +316,38 @@ and drift from this file, and Zed's capture vocabulary may need the copy adapted
 
 ## What the grammar covers
 
-`grammar.js` is **232 lines**. `queries/highlights.scm` holds **13 patterns** over **12 capture
-names** (`@variable` is captured twice, on a name and on `_`), and `CAPTURE_CLASSES` has **12 rows**,
-one per name, which project onto **7** distinct `TokenClass` values. Both directions are checked:
+`grammar.js` is **305 lines**. `queries/highlights.scm` holds **16 patterns** over **14 capture
+names** (`@variable` is captured twice, on a name and on `_`, and `@type` twice, on a declared type's
+name and on a type variable), and `CAPTURE_CLASSES` has **14 rows**, one per name, which project onto
+**7** distinct `TokenClass` values. Both directions are checked:
 every capture has a row, and every row is used.
 
-A program is top-level `let` items, with `;;` allowed between or after any of them. An item is
-`let x = e`, `let f p … = e`, or `let rec f p … = e and g p … = e …`, where `and` follows `rec` only
-and a recursive binding takes at least one parameter. A parameter is a name or `(x : t)`. Types are
-`nat`, `bool` and `_`, grouping, postfix `list`, and `->` to the right.
+A program is top-level `let` and `type` items, with `;;` allowed between or after any of them. A `let`
+item is `let x = e`, `let f p … = e`, or `let rec f p … = e and g p … = e …`, where `and` follows `rec`
+only and a recursive binding takes at least one parameter. A parameter is a name or `(x : t)`. Types
+are `nat`, `bool`, `_`, a declared type's name and a type variable `'a`, grouping, postfix `list` and
+declared types, `(t, u) name` for a type of several arguments, and `->` to the right.
 
-Expressions are, loosest first: `let … in`, `fun`, `if … then … else` and `match`, each reaching as
-far right as it can; `||` and `&&`, to the right; `= <> < <= > >=`, to the left; `::`, to the right;
-`+ -` and `*`, to the left; then application, an atom applied to atoms, left to right. `not`
-takes one atom, so `not (f x)` is written with the parentheses. Atoms are names, naturals, booleans,
-groups and `[a; b; …]` lists, a final `;` allowed. A `match` takes an optional leading `|`; an arm is a
-pattern of `|` alternatives over `::` chains of names, `_`, literals, lists and groups, with an
-optional `when` guard. A bare inner `match` takes every arm after it, and parentheses give them back to
-the outer one, as the parser reads it. A `::` tail can be a name, `_`, a list pattern or another
-`::` pattern; grouping does not make a literal or an alternative into a valid tail.
+A `type` item is `type ['a | ('a, 'b)] name = [|] C [of t * …] | …`, and more declarations may follow
+it joined by `and`. A constructor is a capitalized word, `@constructor`; a declared type's name and a
+type variable are `@type`. The grammar reads any type in a field and leaves to the front end which
+names are bound, which variables a declaration has, and that only one field may be an unparenthesized
+arrow. So `natlist` in a type is a declared type's name to the grammar, read whole, and an unbound one
+to the front end.
+
+Expressions are, loosest first: `let … in`, `fun`, `if … then … else` and `match`, each reaching as far
+right as it can; `||` and `&&`, to the right; `= <> < <= > >=`, to the left; `::`, to the right; `+ -`
+and `*`, to the left; then application, an atom applied to atoms, left to right. `not` takes one atom,
+so `not (f x)` is written with the parentheses. Atoms are names, naturals, booleans, groups,
+constructors and `[a; b; …]` lists, a final `;` allowed. A constructor applied to its payload, `Some x`
+or `Rect (w, h)`, binds tighter than any operator, so `Some x :: r` is `(Some x) :: r`; as an argument
+a constructor takes no payload, so `f Some x` passes `Some` and `x`, which the front end refuses. A
+constructor is never the function of an application. A `match` takes an optional leading `|`; an arm is
+a pattern of `|` alternatives over `::` chains of names, `_`, literals, lists, groups, constructors and
+constructors applied to a pattern or to `(p, q, …)`, with an optional `when` guard. A bare inner
+`match` takes every arm after it, and parentheses give them back to the outer one, as the parser reads
+it. A `::` tail can be a name, `_`, a list pattern or another `::` pattern; grouping does not make a
+literal or an alternative into a valid tail.
 
 **`nat`, `bool` and `list` are names, not keywords**, because the lexer reads them that way. They are
 `@type.builtin` in a type and names everywhere else, so `let list = 1` is a binding. `nat list` is
@@ -344,12 +357,13 @@ a type; `natlist` is a single name.
 `(*`, and this one token cannot see it, so `(* a (* b *) *)` reads as a comment followed by `*)`.
 A valid file has none.
 
-**Top-level recovery.** Unsupported OCaml keywords such as `type`, `while` and `function` are
-reserved everywhere. A stand-alone word at the start of a file or after `;;` is an
-`unsupported_keyword` node highlighted as a keyword. A newline alone is not a recovery boundary:
-`let main = f` followed by `type` would otherwise hide an invalid argument to `f`. The node does
-not stand for a declaration, expression or name. The front end also wants `let main = …` present
-and last, with no parameters, no annotation and no `rec`; the grammar leaves those checks to it.
+**Top-level recovery.** Unsupported OCaml keywords such as `module`, `while` and `function` are
+reserved everywhere, and so are `type` and `of`, which are keywords. A stand-alone word at the start of
+a file or after `;;` is an `unsupported_keyword` node highlighted as a keyword. A newline alone is not
+a recovery boundary: `let main = f` followed by `while` would otherwise hide an invalid argument to
+`f`. The node does not stand for a declaration, expression or name. The front end also wants `let main
+= …` present and last, with no parameters, no annotation and no `rec`; the grammar leaves those checks
+to it.
 
 `word` is the identifier, so a keyword-prefixed name such as `letter` or `infix` is one name.
 

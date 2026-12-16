@@ -1134,7 +1134,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1177,6 +1177,32 @@ fn reference_cranelift_llvm_agree_on_the_ml_currying_demos_in_both_modes() {
         }
         for stem in ML_EXAMPLES.iter().chain(ML_TM_CAPPED) {
             assert_cross_backend_agree_with(Language::Ml, options, &ml_example(stem));
+        }
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `ML_VARIANT_DEMOS`, kept equal by that file's
+/// `ml_variant_demos_stay_synced_with_every_copy`: programs over ML `type` declarations.
+const ML_VARIANT_DEMOS: &[&str] = &[
+    "type shape = Square of nat | Rect of nat * nat let main = [Square 3; Rect (2, 5)]",
+    "type 'a option = None | Some of 'a let get d o = match o with None -> d | Some x -> x \
+     let main = get 0 (Some 3) + get 4 None",
+    "type 'a option = None | Some of 'a let rec somes xs = match xs with [] -> [] \
+     | Some x :: r when x > 1 -> x :: somes r | _ :: r -> somes r let main = somes [Some 1; None; Some 3]",
+    "type tree = Leaf | Node of tree * nat * tree let rec sum t = match t with Leaf -> 0 \
+     | Node (l, v, r) -> sum l + v + sum r let main = sum (Node (Node (Leaf, 1, Leaf), 2, Node (Leaf, 3, Leaf)))",
+    "type 'a option = None | Some of 'a let f o = match o with Some (Some x) -> x | Some None -> 1 | None -> 0 \
+     let main = f (Some (Some 5)) + f (Some None) + f None",
+    "type tree = Leaf | Node of tree * nat * tree type 'a option = None | Some of 'a \
+     let main = [Some (Node (Leaf, 1, Leaf)); Some Leaf; None]",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_variant_demos_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_VARIANT_DEMOS {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
         }
     }
 }

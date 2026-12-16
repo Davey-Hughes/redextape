@@ -1,0 +1,324 @@
+================================================================================
+types: parameters, a leading bar, fields and an and group
+================================================================================
+
+type 'a option = None | Some of 'a
+type ('a, 'b) either =
+  | L of 'a
+  | R of 'b
+type tree = Leaf | Node of tree * nat * tree
+and forest = Trees of tree list
+type op = Apply of (nat -> nat) * nat | Lift of nat -> nat
+let main = 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable)
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (type_variable))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_identifier)
+        (primitive_type)
+        (type_identifier)))
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (list_type
+          (type_identifier)))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (parenthesized_type
+          (function_type
+            (primitive_type)
+            (primitive_type)))
+        (primitive_type))
+      (constructor_declaration
+        (constructor)
+        (function_type
+          (primitive_type)
+          (primitive_type)))))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
+
+================================================================================
+types: declared types and their arguments in annotations
+================================================================================
+
+type 'a option = None | Some of 'a
+type ('a, 'b) either = L of 'a | R of 'b
+let f (o : nat option list) (e : (nat, bool) either) : (nat -> nat) option = None
+let main = 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable)
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (type_variable))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (list_type
+            (constructed_type
+              (primitive_type)
+              (type_identifier))))
+        (parameter
+          (identifier)
+          (constructed_type
+            (primitive_type)
+            (primitive_type)
+            (type_identifier))))
+      (constructed_type
+        (parenthesized_type
+          (function_type
+            (primitive_type)
+            (primitive_type)))
+        (type_identifier))
+      (constructor)))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
+
+================================================================================
+constructors: payloads bind tighter than operators and arguments take none
+================================================================================
+
+type 'a option = None | Some of 'a
+type shape = Square of nat | Rect of nat * nat
+let f x = x
+let main = [
+  Some 1 :: [];
+  [Rect (2, 5 + 1)];
+  f None;
+  f None 3;
+  f (Some 3);
+  Some (Some (f 3))
+]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (primitive_type))
+      (constructor_declaration
+        (constructor)
+        (primitive_type)
+        (primitive_type))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (list
+        (cons_expression
+          (constructor_expression
+            (constructor)
+            (number))
+          (list))
+        (list
+          (constructor_expression
+            (constructor)
+            (constructor_arguments
+              (number)
+              (binary_expression
+                (number)
+                (number)))))
+        (application_expression
+          (identifier)
+          (constructor))
+        (application_expression
+          (identifier)
+          (constructor)
+          (number))
+        (application_expression
+          (identifier)
+          (parenthesized_expression
+            (constructor_expression
+              (constructor)
+              (number))))
+        (constructor_expression
+          (constructor)
+          (parenthesized_expression
+            (constructor_expression
+              (constructor)
+              (parenthesized_expression
+                (application_expression
+                  (identifier)
+                  (number))))))))))
+
+================================================================================
+constructor patterns: nested, fields, a wildcard for every field, and cons heads
+================================================================================
+
+type 'a option = None | Some of 'a
+type tree = Leaf | Node of tree * nat * tree
+let rec f xs = match xs with
+  | Some (Some x) :: r when x > 1 -> x
+  | Some None :: _ | [None] -> 1
+  | _ -> 0
+let rec sum t = match t with Leaf -> 0 | Node (l, v, Leaf) -> sum l + v | Node _ -> 1
+let main = 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_identifier)
+        (primitive_type)
+        (type_identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (cons_pattern
+            (constructor_pattern
+              (constructor)
+              (parenthesized_pattern
+                (constructor_pattern
+                  (constructor)
+                  (identifier))))
+            (identifier))
+          (binary_expression
+            (identifier)
+            (number))
+          (identifier))
+        (match_arm
+          (or_pattern
+            (cons_pattern
+              (constructor_pattern
+                (constructor)
+                (constructor))
+              (wildcard))
+            (list_pattern
+              (constructor)))
+          (number))
+        (match_arm
+          (wildcard)
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (constructor)
+          (number))
+        (match_arm
+          (constructor_pattern
+            (constructor)
+            (constructor_pattern_arguments
+              (identifier)
+              (identifier)
+              (constructor)))
+          (binary_expression
+            (application_expression
+              (identifier)
+              (identifier))
+            (identifier)))
+        (match_arm
+          (constructor_pattern
+            (constructor)
+            (wildcard))
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))

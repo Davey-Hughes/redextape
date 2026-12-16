@@ -309,11 +309,14 @@ pub(crate) struct Spelling {
     /// A record of a type without parameters as C initializes one, `{.x = 3, .y = 8}`, its fields in
     /// this spelling; otherwise `P { x: 3, y: 8 }`, its fields in redextape's.
     pub designated: bool,
+    /// A variant's fields as ML applies a constructor, `Square 3` and `Rect (2, 5)`, in this spelling;
+    /// otherwise `Square(3)`.
+    pub applied: bool,
 }
 
 impl Spelling {
     pub const REDEXTAPE: Spelling =
-        Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>", designated: false };
+        Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>", designated: false, applied: false };
     pub const C: Spelling = Spelling { list: ['{', '}'], designated: true, ..Self::REDEXTAPE };
 }
 
@@ -450,7 +453,9 @@ fn fmt_named(
     let skip = usize::from(record.is_none()); // a sum's tag cell, charged and not printed
     // C declares records without parameters; one with them came from another language and keeps its form.
     let designated = spelling.designated && record.is_some() && matches!(ty, Ty::Named(_, args) if args.is_empty());
-    let fields_spelling = if designated { spelling } else { &Spelling::REDEXTAPE };
+    let applied = spelling.applied && record.is_none();
+    let fields_spelling = if designated || applied { spelling } else { &Spelling::REDEXTAPE };
+    let single = applied && parts.len() == skip + 1;
     if !designated {
         out.push_str(label);
     }
@@ -469,6 +474,8 @@ fn fmt_named(
                 (Some(_), 0) if designated => out.push_str("{."),
                 (Some(_), _) if designated => out.push_str(", ."),
                 (Some(_), 0) => out.push_str(" { "),
+                (None, 0) if single => out.push(' '),
+                (None, 0) if applied => out.push_str(" ("),
                 (None, 0) => out.push('('),
                 _ => out.push_str(", "),
             }
@@ -476,8 +483,14 @@ fn fmt_named(
                 out.push_str(&names[field].0);
                 out.push_str(if designated { " = " } else { ": " });
             }
+            let start = out.len();
             if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, fields_spelling) {
                 return Some(false);
+            }
+            // A lone field that is itself an application keeps it whole: `Some (Some 3)`.
+            if single && out[start..].starts_with(|c: char| c.is_ascii_uppercase()) && out[start..].contains(' ') {
+                out.insert(start, '(');
+                out.push(')');
             }
         }
         i += 1;
@@ -488,7 +501,7 @@ fn fmt_named(
         Some(_) if designated => out.push_str("{}"),
         Some(_) if !parts.is_empty() => out.push_str(" }"),
         Some(_) => out.push_str(" {}"),
-        None if parts.len() > skip => out.push(')'),
+        None if parts.len() > skip && !single => out.push(')'),
         _ => {}
     }
     Some(true)

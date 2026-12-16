@@ -4,20 +4,41 @@
 
 use std::collections::HashMap;
 
+use crate::ast::{TypeExpr, TypeExprKind, TypeParam, Variant};
 use crate::pattern::{Ctor, Pat};
 use crate::ty::Ty;
 use crate::value::Spelling;
 
-/// Values as OCaml's toplevel prints them: `[1; 2]` and an opaque `<fun>`.
+/// Values as OCaml's toplevel prints them: `[1; 2]`, `Rect (2, 5)` and an opaque `<fun>`.
 pub(crate) const VALUES: Spelling =
-    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false };
+    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false, applied: true };
 
 /// Each of `tys`, with one naming of variables across all of them. A variable in `rigid` keeps its
 /// name; the others take `'a`, `'b`, … as they first appear.
 pub(crate) fn types_text(tys: &[&Ty], rigid: &HashMap<u32, String>) -> Vec<String> {
-    let mut names = rigid.clone();
+    let mut names: HashMap<u32, String> = rigid.iter().map(|(v, name)| (*v, quoted(name))).collect();
     let mut next = 0usize;
-    tys.iter().map(|ty| write_type(ty, &mut names, &mut next)).collect()
+    let mut texts: Vec<_> = tys.iter().map(|ty| write_type(ty, &mut names, &mut next)).collect();
+    // ML permits a declaration named `string` even though `string []` returns the built-in type.
+    if let ([a, b], [left, right]) = (tys, texts.as_mut_slice())
+        && left == right
+    {
+        match (crate::ty::peel(a).0, crate::ty::peel(b).0) {
+            (Ty::Named(..), Ty::String | Ty::Char | Ty::Unit) => right.insert_str(0, "built-in "),
+            (Ty::String | Ty::Char | Ty::Unit, Ty::Named(..)) => left.insert_str(0, "built-in "),
+            _ => {}
+        }
+    }
+    texts
+}
+
+/// A rigid variable's shared name as ML writes it: `A` is `'a`.
+fn quoted(name: &str) -> String {
+    if name.starts_with('\'') {
+        return name.to_string();
+    }
+    let mut chars = name.chars();
+    chars.next().map_or_default(|c| format!("'{}{}", c.to_ascii_lowercase(), chars.as_str()))
 }
 
 /// The `n`th generated variable name: `'a` to `'z`, then `'a1`, `'b1`, ….
@@ -49,6 +70,7 @@ fn level(ty: &Ty) -> Level {
 enum Part<'a> {
     Ty(&'a Ty, Level),
     Text(&'static str),
+    Name(&'a str),
 }
 
 fn write_type(ty: &Ty, names: &mut HashMap<u32, String>, next: &mut usize) -> String {
@@ -56,7 +78,7 @@ fn write_type(ty: &Ty, names: &mut HashMap<u32, String>, next: &mut usize) -> St
     let mut todo = vec![Part::Ty(ty, Level::Arrow)];
     while let Some(part) = todo.pop() {
         let (ty, at) = match part {
-            Part::Text(text) => {
+            Part::Text(text) | Part::Name(text) => {
                 out.push_str(text);
                 continue;
             }
@@ -68,19 +90,38 @@ fn write_type(ty: &Ty, names: &mut HashMap<u32, String>, next: &mut usize) -> St
         }
         match ty {
             Ty::WithDefs(_, root) => todo.push(Part::Ty(root, Level::Arrow)),
-            Ty::Named(..) => out.push_str(&crate::ty::show_named(ty, names)),
+            // `shape`, `nat option`, `(nat, bool) either`: arguments before the name, as OCaml writes them.
+            Ty::Named(name, args) => match args.as_slice() {
+                [] => out.push_str(name),
+                [arg] => todo.extend([Part::Name(name), Part::Text(" "), Part::Ty(arg, Level::Postfix)]),
+                args => {
+                    todo.extend([Part::Name(name), Part::Text(") ")]);
+                    for (i, arg) in args.iter().enumerate().rev() {
+                        todo.push(Part::Ty(arg, Level::Arrow));
+                        if i > 0 {
+                            todo.push(Part::Text(", "));
+                        }
+                    }
+                    out.push('(');
+                }
+            },
             Ty::Nat => out.push_str("nat"),
             Ty::Bool => out.push_str("bool"),
             Ty::Unit => out.push_str("unit"),
             Ty::Char => out.push_str("char"),
             Ty::String => out.push_str("string"),
             Ty::Var(v) => {
-                let name = names.entry(*v).or_insert_with(|| {
-                    let name = var_name(*next);
+                if !names.contains_key(v) {
+                    // A generated name skips any a rigid variable already has.
+                    let mut name = var_name(*next);
+                    while names.values().any(|n| *n == name) {
+                        *next += 1;
+                        name = var_name(*next);
+                    }
                     *next += 1;
-                    name
-                });
-                out.push_str(name);
+                    names.insert(*v, name);
+                }
+                out.push_str(&names[v]);
             }
             Ty::List(elem) => {
                 todo.extend([Part::Text(" list"), Part::Ty(elem, Level::Postfix)]);
@@ -143,8 +184,52 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
             }
             out.push(')');
         }
+        // `None`, `Some x`, `Rect (w, h)`: a single field that is itself an application, a `::` chain
+        // or alternatives takes parentheses, `Some (Some x)`.
+        Pat::Ctor(Ctor::Variant(sum, i), fields) => {
+            out.push_str(&sum.variants[*i].0);
+            match fields.as_slice() {
+                [] => {}
+                [field] => {
+                    out.push(' ');
+                    let wrap = match field {
+                        Pat::Ctor(Ctor::Variant(..), inner) => !inner.is_empty(),
+                        Pat::Ctor(Ctor::Cons, _) => !closed_list(field),
+                        Pat::Or(_) => true,
+                        _ => false,
+                    };
+                    if wrap {
+                        out.push('(');
+                    }
+                    write_pattern(out, field, false);
+                    if wrap {
+                        out.push(')');
+                    }
+                }
+                fields => {
+                    out.push_str(" (");
+                    for (i, f) in fields.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        write_pattern(out, f, false);
+                    }
+                    out.push(')');
+                }
+            }
+        }
         other @ Pat::Ctor(..) => out.push_str(&crate::pattern::show(other)),
     }
+}
+
+/// Whether a `::` chain ends in `[]`, and so prints as a bracketed list.
+fn closed_list(mut p: &Pat) -> bool {
+    while let Pat::Ctor(Ctor::Cons, fields) = p
+        && let [_, rest] = fields.as_slice()
+    {
+        p = rest;
+    }
+    matches!(p, Pat::Ctor(Ctor::Nil, _))
 }
 
 fn write_list(out: &mut String, p: &Pat, tight: bool) {
@@ -177,5 +262,92 @@ fn write_list(out: &mut String, p: &Pat, tight: bool) {
     write_pattern(out, end, true);
     if tight {
         out.push(')');
+    }
+}
+
+/// A declared type as ML writes it, `'a option` or `(nat, bool) either`: `params`' shared names are
+/// its type variables.
+pub(crate) fn type_head(name: &str, params: &[TypeParam]) -> String {
+    let quoted: Vec<String> = params.iter().map(|p| quoted(&p.name)).collect();
+    match quoted.as_slice() {
+        [] => name.to_string(),
+        [one] => format!("{one} {name}"),
+        many => format!("({}) {name}", many.join(", ")),
+    }
+}
+
+/// A constructor as its declaration writes it, `Square of nat` or `Rect of nat * nat`; a function field
+/// among several takes parentheses.
+pub(crate) fn constructor_text(v: &Variant, params: &[TypeParam]) -> String {
+    let mut out = v.name.clone();
+    for (i, f) in v.fields.iter().enumerate() {
+        out.push_str(if i == 0 { " of " } else { " * " });
+        let arrow = v.fields.len() > 1 && matches!(f.kind, TypeExprKind::Fun { .. });
+        if arrow {
+            out.push('(');
+        }
+        write_type_expr(&mut out, f, params, false);
+        if arrow {
+            out.push(')');
+        }
+    }
+    out
+}
+
+/// A written type in ML's spelling. `wrap_arrow` preserves grouping where a bare arrow would bind
+/// differently. A written type nests no deeper than the parser's limit.
+fn write_type_expr(out: &mut String, t: &TypeExpr, params: &[TypeParam], wrap_arrow: bool) {
+    match &t.kind {
+        TypeExprKind::Infer => out.push('_'),
+        TypeExprKind::Named { name, args, .. } => {
+            match args.as_slice() {
+                [] => {}
+                [arg] => {
+                    write_type_expr(out, arg, params, true);
+                    out.push(' ');
+                }
+                args => {
+                    out.push('(');
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        write_type_expr(out, a, params, false);
+                    }
+                    out.push_str(") ");
+                }
+            }
+            match name.as_str() {
+                _ if params.iter().any(|p| p.name == *name) => out.push_str(&quoted(name)),
+                "Nat" => out.push_str("nat"),
+                "Bool" => out.push_str("bool"),
+                "List" => out.push_str("list"),
+                other => out.push_str(other),
+            }
+        }
+        TypeExprKind::Tuple(parts) => {
+            for (i, p) in parts.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(" * ");
+                }
+                write_type_expr(out, p, params, true);
+            }
+        }
+        TypeExprKind::Fun { params: inputs, ret } => {
+            if wrap_arrow {
+                out.push('(');
+            }
+            for p in inputs {
+                write_type_expr(out, p, params, true);
+                out.push_str(" -> ");
+            }
+            // Only a parenthesized arrow starts before its first input.
+            let grouped = matches!(&ret.kind, TypeExprKind::Fun { params, .. }
+                if params.first().is_some_and(|p| ret.span.start < p.span.start));
+            write_type_expr(out, ret, params, grouped);
+            if wrap_arrow {
+                out.push(')');
+            }
+        }
     }
 }

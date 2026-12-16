@@ -637,4 +637,25 @@ mod tests {
             assert!(tree[0].range.start <= child.range.start && child.range.end <= tree[0].range.end, "{}", child.name);
         }
     }
+
+    /// An ML `type` is an `Enum` as a redextape `enum` is: its constructors nest under it as
+    /// `EnumMember`s, each selected by its name, and its extent runs to the last constructor's fields.
+    #[test]
+    fn an_ml_type_s_constructors_nest_under_it() {
+        let src = "type tree = Leaf | Node of tree * nat * tree\nlet size t = match t with Leaf -> 0 | Node (l, _, r) -> 1\nlet main = size Leaf";
+        let nav =
+            redextape_core::binder::nav(redextape_core::language::Language::Ml, src).expect("within the token cap");
+        let tree = outline(&nav, src);
+        assert_eq!(shape(&tree), "tree[Leaf Node] size");
+        assert_eq!(tree[0].kind, SymbolKind::Enum);
+        let kinds: Vec<SymbolKind> = tree[0].children.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [SymbolKind::EnumMember, SymbolKind::EnumMember]);
+        assert_eq!(&src[tree[0].range.start..tree[0].range.end], "type tree = Leaf | Node of tree * nat * tree");
+        let names: Vec<&str> =
+            tree[0].children.iter().map(|c| &src[c.selection_range.start..c.selection_range.end]).collect();
+        assert_eq!(names, ["Leaf", "Node"]);
+        for child in &tree[0].children {
+            assert!(tree[0].range.start <= child.range.start && child.range.end <= tree[0].range.end, "{}", child.name);
+        }
+    }
 }

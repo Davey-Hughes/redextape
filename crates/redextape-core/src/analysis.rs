@@ -194,7 +194,7 @@ fn classify_ml(src: &str) -> Classified {
     let (tokens, comments, _diagnostics) = lexer::lex(src);
     let class = |kind: Ml| match kind {
         Ml::Nat(_) => TokenClass::Nat,
-        Ml::Ident | Ml::Underscore => TokenClass::Ident,
+        Ml::Ident | Ml::Ctor | Ml::TyVar | Ml::Underscore => TokenClass::Ident,
         Ml::Keyword(Keyword::True | Keyword::False) => TokenClass::Bool,
         Ml::Keyword(_) | Ml::Unsupported => TokenClass::Keyword,
         Ml::Plus
