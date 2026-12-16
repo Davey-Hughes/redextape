@@ -1,4 +1,4 @@
-//! The C-like lexer. It reads what the front-end runs and also lexes the C it refuses (string and
+//! The rxC lexer. It reads what the front-end runs and also lexes the C it refuses (string and
 //! character literals, `#` lines, bitwise and member operators, reserved words), so the parser can name
 //! each refusal at its span rather than report an unknown character. `$` and anything outside C's
 //! character set is unlexable: `$` names are the ones desugar mints.

@@ -1,7 +1,8 @@
 # tree-sitter-redextape-ml
 
-A tree-sitter grammar for the redextape **ML-like language** — the OCaml-flavoured `.rxml` source form
-that `crates/redextape-core/src/frontend/ml` parses. Scope `source.rxml`, file extension `.rxml`.
+A tree-sitter grammar for **rxML**, redextape's small language in the style of OCaml. Its front end,
+`crates/redextape-core/src/frontend/ml`, does not compile OCaml files.
+Scope `source.rxml`, file extension `.rxml`.
 
 This is a sibling of `grammars/tree-sitter-redextape/`, which covers the `.rxt` mini-language.
 **Read that README too.** The toolchain pin, the regeneration rule and the clone problem are shared
@@ -289,8 +290,8 @@ A small extension repository, as the mini-language README lays out, with these n
 
 ```toml
 id = "redextape-ml"
-name = "redextape ML-like"
-description = "redextape ML-like language support."
+name = "redextape rxML"
+description = "redextape rxML language support."
 version = "0.1.0"
 schema_version = 1
 authors = ["davey"]
@@ -305,7 +306,7 @@ path = "grammars/tree-sitter-redextape-ml"
 `languages/redextape_ml/config.toml`, beside a copy of `highlights.scm`:
 
 ```toml
-name = "redextape ML-like"
+name = "redextape rxML"
 grammar = "redextape_ml"
 path_suffixes = ["rxml"]
 ```

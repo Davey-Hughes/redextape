@@ -1,5 +1,5 @@
 /**
- * The redextape ML-like language (`.rxml`, OCaml-flavoured), for editor highlighting ONLY.
+ * rxML (`.rxml`, OCaml-flavoured), for editor highlighting ONLY.
  *
  * THIS IS NOT AN AUTHORITATIVE GRAMMAR. `crates/redextape-core/src/frontend/ml/parser.rs` is the
  * semantic source of truth; this file may never be lowered into Core. Its agreement with the real front

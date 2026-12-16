@@ -14,7 +14,7 @@ const OPTION: &str = "type 'a option = None | Some of 'a\n";
 const SHAPE: &str = "type shape = Square of nat | Rect of nat * nat\n";
 const TREE: &str = "type tree = Leaf | Node of tree * nat * tree\n";
 
-/// The program's type and value as the ML-like front-end spells them, the same in both modes.
+/// The program's type and value as the rxML front-end spells them, the same in both modes.
 fn spelled(src: &str) -> (String, String) {
     let mut seen = Vec::new();
     for currying in Currying::ALL {
@@ -137,7 +137,7 @@ fn each_refused_constructor_or_declaration_names_what_is_wrong() {
         ("type nat = Z\nlet main = 0".to_string(), "`nat` is a built-in type and cannot be declared", "nat"),
         (
             "type p = P of (nat * nat)\nlet main = 0".to_string(),
-            "tuples are not in the ML-like front-end; `P of nat * nat` takes two arguments",
+            "tuples are not in rxML; `P of nat * nat` takes two arguments",
             "(nat * nat)",
         ),
         (

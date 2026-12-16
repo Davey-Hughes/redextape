@@ -57524,3 +57524,40 @@ three tabs passed all 266 files in 712 s with no retry.
 
 This does not touch the runs that end with "Browser connection was closed", seen only on the larger runner (six since
 #238), whose cause is not known.
+
+#### THE TWO OTHER SOURCE LANGUAGES ARE NAMED rxC AND rxML, WHERE THEY WERE C-LIKE AND ML-LIKE (2026-12-16 UTC, branch `rename-redextape-c-ml`, on `main` at `fb3f05d` (#307), rebased onto it from `172b94f` (#306))
+
+The `.rxc` and `.rxml` languages were called C-like and ML-like, which describes them and does not name them. They are
+now rxC and rxML in messages, help, docs, comments and test names: 231 lines in 76 files outside `docs/superpowers/`.
+No parser, lowering or printer changed, and both grammars regenerate with nothing different under `src/`.
+
+##### WHAT A PERSON SEES
+
+- `Language::label` gives `rxC` and `rxML`, so `fmt` reads "`m.rxc` is rxC source, which `fmt` does not format".
+- Messages about what a language lacks drop "front-end", which tells a reader of an error nothing: "`int` is not
+  supported in rxC: use `nat`", "names in rxML cannot contain `'`", "this character is not part of rxML" and "tuples
+  are not in rxML; …".
+- "an rxML program ends with `let main = …`, which it lacks", "`--ml-currying` applies to rxML source (`.rxml`) only"
+  and λ's "an rxC `for` initializer or step that may fault or diverge" change the name alone.
+- `README.md`, `docs/architecture.md` and the two grammar READMEs say that these are small languages in the style of C
+  and OCaml, and that redextape does not compile C or OCaml files, since the new names no longer say that they only
+  resemble them.
+
+##### DECISIONS
+
+- **The names are Davey's.** The first ruling was redextape C and redextape ML; the second, the same day, shortened them.
+- **Ids, extensions, flags and code names stay**: `redextape_c`, `redextape_ml`, `.rxc`, `.rxml`, `Language::C`,
+  `Language::Ml`, `--ml-currying`, `[ml] currying`, and the module and grammar directory names.
+- **The Zed extension names and the `tree-sitter.json` descriptions read `redextape rxC` and `redextape rxML`**, as the
+  rxm grammar's read `redextape rxm`: an editor's list shows them away from the rest of the project.
+- **Older entries keep the old names**, since they are dated records.
+
+##### THE SABOTAGE
+
+`Language::label` giving `ML-like` again, alone, failed `the_table_names_each_language_once` and `fmt`'s
+`rxc_and_rxml_source_is_refused_before_it_is_read`. It was restored from a saved copy and compared equal.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The example picker** (branch `language-picker`, not merged) shows its own copy of the two names, which must equal
+  `Language::label`.

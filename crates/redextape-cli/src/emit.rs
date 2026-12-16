@@ -118,7 +118,7 @@ pub struct Options<'a> {
     /// `[emit]` from `redextape.toml`, or `Defaults::default()` under `--no-config`.
     pub defaults: Defaults,
     /// How the source is parsed: `--ml-currying` over `[ml] currying`, resolved by `form::source_options`.
-    /// It changes only ML-like source.
+    /// It changes only rxML source.
     pub source: redextape_core::language::Options,
 }
 

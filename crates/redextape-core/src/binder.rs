@@ -89,7 +89,7 @@ struct Binder<'a> {
     types: NodeTypes,
     /// The event of each assignment's target, in walk order.
     assigned: Vec<usize>,
-    /// Each C-like enumerator's definition event, by name: a use names its value, through no scope.
+    /// Each rxC enumerator's definition event, by name: a use names its value, through no scope.
     nat_consts: HashMap<&'a str, usize>,
 }
 
@@ -269,7 +269,7 @@ impl<'a> Binder<'a> {
         cur
     }
 
-    /// A C-like `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
+    /// An rxC `enum`: its tag, if it has one and the tag namespace has no such name yet, then each
     /// enumerator, the first declaration of a name keeping it, as the parser keeps it.
     fn declare_nat_consts(
         &mut self,
@@ -297,7 +297,7 @@ impl<'a> Binder<'a> {
         cur
     }
 
-    /// A use of a C-like enumerator, at its name.
+    /// A use of an rxC enumerator, at its name.
     fn note_nat_const(&mut self, name: &'a str, span: Span) {
         let def = self.nat_consts.get(name).copied();
         self.events.push(Ev::Ref { name, span, def });
@@ -446,7 +446,7 @@ impl<'a> Binder<'a> {
             // through it. A shorthand label is its own value, so it is the variable it names and nothing
             // else: one span holds one occurrence.
             Expr::RecordLit { name, name_span, fields, base, .. } => {
-                // A zero-width name is the type a C-like initializer takes from its declaration, which
+                // A zero-width name is the type an rxC initializer takes from its declaration, which
                 // that declaration's own type already mentions.
                 if name_span.start < name_span.end
                     && let Some(&def) = self.records.get(name.as_str())

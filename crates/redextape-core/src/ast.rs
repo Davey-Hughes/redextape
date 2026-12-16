@@ -10,7 +10,7 @@ pub struct Program {
     pub block: Block,
     /// The language the program was written in, which is what its types and values print in.
     pub language: Language,
-    /// True only for an ML-like program parsed curried whose lowering split a function of several
+    /// True only for an rxML program parsed curried whose lowering split a function of several
     /// parameters or an application of several arguments into one per call. A front-end hint, not a
     /// meaning: nothing after the parse reads it but what says so to the user.
     pub curried: bool,
@@ -39,8 +39,8 @@ pub struct Param {
     pub ty: Option<TypeExpr>,
 }
 
-/// A written type, as an annotation spells it. Front-end neutral: a C-like `unsigned` and an ML-like
-/// `int list` map onto the same nodes, and `typeck::resolve_type` gives each its `Ty`. Holds no `Expr`
+/// A written type, as an annotation spells it. Front-end neutral: rxC's `list<nat>` and rxML's
+/// `nat list` map onto the same nodes, and `typeck::resolve_type` gives each its `Ty`. Holds no `Expr`
 /// or `Block`, and its nesting is bounded by the parser's `MAX_PARSE_DEPTH`, so the default recursive
 /// `Drop` is safe here.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,7 +129,7 @@ pub enum Stmt {
         /// The written result type, `-> R`, or `None`.
         ret: Option<TypeExpr>,
         /// True when this `fn` opens a new run even after another `fn`: an ML `let rec` head. False
-        /// for an ML `and` and for C-like and redextape functions, whose runs end at a non-`fn`.
+        /// for an ML `and` and for rxC and redextape functions, whose runs end at a non-`fn`.
         starts_run: bool,
     },
     Assign {
@@ -214,7 +214,7 @@ pub enum Stmt {
         fields: Vec<Param>,
         span: Span,
     },
-    /// A C-like `for (init; cond; step) body`. `init` scopes over the loop alone; an absent `cond`
+    /// An rxC `for (init; cond; step) body`. `init` scopes over the loop alone; an absent `cond`
     /// holds. `step` runs after each turn that the body finishes or continues, and not after a
     /// `break` or `return`; the body's own names do not reach it.
     StepLoop {
@@ -224,7 +224,7 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
-    /// A C-like `enum tag { A, B = 5, C };`: named natural constants, and with a tag, a type name that
+    /// An rxC `enum tag { A, B = 5, C };`: named natural constants, and with a tag, a type name that
     /// stands for `Nat`. A compile-time declaration of the top level: each use is its value, so the
     /// declaration itself lowers to nothing.
     NatConsts {
@@ -274,7 +274,7 @@ pub enum Expr {
         items: Vec<Expr>,
         span: Span,
     },
-    /// `head :: tail`: the list `tail` with `head` in front. Only the ML-like front-end writes it.
+    /// `head :: tail`: the list `tail` with `head` in front. Only the rxML front-end writes it.
     Cons {
         head: Box<Expr>,
         tail: Box<Expr>,
@@ -416,7 +416,7 @@ pub enum Expr {
         name_span: Span,
         span: Span,
     },
-    /// A use of a declared natural constant, a C-like enumerator: its name as written and its value.
+    /// A use of a declared natural constant, an rxC enumerator: its name as written and its value.
     NatConst {
         name: String,
         value: u64,
@@ -503,7 +503,7 @@ pub enum PatternKind {
         variant_span: Span,
         fields: Option<Vec<Pattern>>,
     },
-    /// A declared natural constant, a C-like `case` label naming an enumerator: matches its value.
+    /// A declared natural constant, an rxC `case` label naming an enumerator: matches its value.
     NatConst {
         name: String,
         value: u64,

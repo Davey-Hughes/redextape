@@ -20,13 +20,13 @@ type Compiled = { diagnostics: { message: string }[]; session: Session | null }
 
 describe('a source language named by its LSP id', () => {
   for (const [id, label, messages] of [
-    ['redextape_c', 'C-like', ['expected a function, found `1`', 'the program has no `main` function']],
+    ['redextape_c', 'rxC', ['expected a function, found `1`', 'the program has no `main` function']],
     [
       'redextape_ml',
-      'ML-like',
+      'rxML',
       [
         "a top-level item is a `let` or a `type`: write the program's value as `let main = …`",
-        'an ML-like program ends with `let main = …`, which it lacks',
+        'an rxML program ends with `let main = …`, which it lacks',
       ],
     ],
   ] as const) {
@@ -42,7 +42,7 @@ describe('a source language named by its LSP id', () => {
     })
   }
 
-  it('runs a C-like program and prints its list as C writes one', () => {
+  it('runs an rxC program and prints its list as C writes one', () => {
     const countdown = readFileSync(fileURLToPath(new URL('../../src/examples/countdown.rxc', import.meta.url)), 'utf8')
     const compiled = compile(countdown, 'unary', null, 'redextape_c') as Compiled
     expect(compiled.diagnostics).toEqual([])
@@ -95,11 +95,11 @@ describe('a source language named by its LSP id', () => {
 })
 
 /**
- * **THE CURRYING MODE CROSSES AFTER THE LANGUAGE, AND ONLY ML-LIKE SOURCE READS IT.** R1 passes `add` where a function
+ * **THE CURRYING MODE CROSSES AFTER THE LANGUAGE, AND ONLY rxML SOURCE READS IT.** R1 passes `add` where a function
  * of one argument is expected and calls it with two: clean curried, refused all at once. An export that dropped its
  * trailing mode would build R1 a session in every mode.
  */
-describe('an ML-like currying mode', () => {
+describe('an rxML currying mode', () => {
   const r1 = 'let apply1 g = g 1 let add a b = a + b let main = apply1 add 2'
   const arity = ['this function takes 1 argument(s) but 2 were supplied']
   const example = (file: string) =>

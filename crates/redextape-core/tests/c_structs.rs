@@ -1,4 +1,4 @@
-//! C-like structs, enumerators and `switch`: the tree each lowers to, the Core an enumerator lowers to, and
+//! rxC structs, enumerators and `switch`: the tree each lowers to, the Core an enumerator lowers to, and
 //! each refused program's message and place. The demos' values on every leg are `three_way_oracle.rs`'s
 //! `C_STRUCT_DEMOS`.
 

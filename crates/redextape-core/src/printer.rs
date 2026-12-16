@@ -301,7 +301,7 @@ impl<'a> Printer<'a> {
                 }
                 self.out.push('"');
             }
-            // Only the C-like front-end builds one, and C is not formatted: its name stands for it.
+            // Only the rxC front-end builds one, and C is not formatted: its name stands for it.
             Expr::Var { name, .. } | Expr::NatConst { name, .. } => self.out.push_str(name),
             Expr::Qualified { ty, variant, .. } => {
                 self.out.push_str(ty);
@@ -311,7 +311,7 @@ impl<'a> Printer<'a> {
             Expr::Binary { .. } => self.binary_chain(e),
             Expr::List { items, span } => self.list(items, *span),
             Expr::Tuple { items, span } => self.bracketed('(', ')', items, *span),
-            // Redextape has no `::`, so the ML-like front-end's cons prints as the prelude call it lowers to.
+            // redextape has no `::`, so the rxML front-end's cons prints as the prelude call it lowers to.
             Expr::Cons { head, tail, .. } => {
                 self.out.push_str("$cons(");
                 self.expr_prec(head, 0);
@@ -1386,7 +1386,7 @@ impl Printer<'_> {
                     self.out.push(';');
                 }
             }
-            // Only the C-like parser builds a `StepLoop`, and only redextape formats; its source text is
+            // Only the rxC parser builds a `StepLoop`, and only redextape formats; its source text is
             // the answer that keeps this total.
             Stmt::Error { span } | Stmt::StepLoop { span, .. } => {
                 let text = self.src.get(span.start..span.end).unwrap_or("");
@@ -1420,12 +1420,12 @@ impl Printer<'_> {
             Stmt::RecordType { name, type_params: params, fields, span, .. } => {
                 self.record_type(name, params, fields, *span);
             }
-            // Only the C-like front-end builds one, and C is not formatted: written as C declares it.
+            // Only the rxC front-end builds one, and C is not formatted: written as C declares it.
             Stmt::NatConsts { name, items, .. } => self.nat_consts(name.as_ref().map(|(n, _)| n.as_str()), items),
         }
     }
 
-    /// A C-like `enum` as C declares it, each enumerator with its value.
+    /// An rxC `enum` as C declares it, each enumerator with its value.
     fn nat_consts(&mut self, name: Option<&str>, items: &[NatConstItem]) {
         self.out.push_str("enum ");
         if let Some(name) = name {
@@ -1742,7 +1742,7 @@ mod tests {
     use super::*;
     use crate::parser::parse;
 
-    /// An ML-like `::` has no redextape spelling, so the tree prints the prelude call it lowers to.
+    /// An rxML `::` has no redextape spelling, so the tree prints the prelude call it lowers to.
     #[test]
     fn a_cons_prints_as_the_prelude_call() {
         let src = "let main = 1 :: 2 :: []";

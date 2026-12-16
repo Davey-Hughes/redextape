@@ -1,4 +1,4 @@
-//! The ML-like front-end, `.rxml`: OCaml's spelling of curried functions, lists and `match`.
+//! The rxML front-end, `.rxml`: OCaml's spelling of curried functions, lists and `match`.
 
 mod arity;
 pub(crate) mod display;

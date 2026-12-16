@@ -1,4 +1,4 @@
-//! The C-like front-end, `.rxc`: its lexer and parser, its token classes, and how it spells types,
+//! The rxC front-end, `.rxc`: its lexer and parser, its token classes, and how it spells types,
 //! values and function heads.
 //!
 //! Spelling follows C where C has a form: `nat`, `list<nat>`, `void`, a function as `nat(nat, bool)`, a

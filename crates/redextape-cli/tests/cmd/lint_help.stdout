@@ -20,7 +20,7 @@ Options:
           Report warnings without failing, overriding `lint.deny-warnings` in `redextape.toml`
 
       --ml-currying <MODE>
-          How ML-like (`.rxml`) inputs lower functions of several parameters, overriding `ml.currying` in `redextape.toml`. Applied to the `.rxml` inputs only; an error when none is one
+          How rxML (`.rxml`) inputs lower functions of several parameters, overriding `ml.currying` in `redextape.toml`. Applied to the `.rxml` inputs only; an error when none is one
 
           Possible values:
           - curried:     One argument per call, as OCaml reads an application. The default

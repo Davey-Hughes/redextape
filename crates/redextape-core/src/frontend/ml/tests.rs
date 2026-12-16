@@ -181,13 +181,13 @@ fn top_level_separators_and_a_trailing_semicolon_in_a_list_are_read() {
 fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
     for (src, message, at) in [
         ("let Foo = 1\nlet main = 0", "expected a name, found the constructor `Foo`", "Foo"),
-        ("let x' = 1\nlet main = 0", "`x'` has a prime: names in the ML-like front-end cannot contain `'`", "x'"),
+        ("let x' = 1\nlet main = 0", "`x'` has a prime: names in rxML cannot contain `'`", "x'"),
         ("let main = 1 == 1", "`==` is physical equality in ML: write `=`", "=="),
         ("let main = 1 != 1", "`!=` is physical inequality in ML: write `<>`", "!="),
-        ("let main = while", "`while` is not supported in the ML-like front-end", "while"),
+        ("let main = while", "`while` is not supported in rxML", "while"),
         ("(* a (* b *) let main = 0", "nested comments are not supported", "(*"),
         ("let main = 0 (* open", "this comment is never closed: add `*)`", "(*"),
-        ("let x = 1", "an ML-like program ends with `let main = …`, which it lacks", ""),
+        ("let x = 1", "an rxML program ends with `let main = …`, which it lacks", ""),
         ("let main = 1\nlet x = 2", "nothing may follow `let main = …`, the program's last item", "let"),
         ("let main x = x", "`main` takes no parameters or annotation: write `let main = …`", "x"),
         ("let rec main x = x", "`main` cannot be recursive: write `let main = …` last", "main"),

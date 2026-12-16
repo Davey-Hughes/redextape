@@ -1005,7 +1005,7 @@ fn reference_cranelift_llvm_agree_on_records() {
     }
 }
 
-/// Programs written in the C-like front-end. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// Programs written in the rxC front-end. Copies of `redextape-core`'s `three_way_oracle.rs`
 /// `C_DEMOS` and `C_LAMBDA_CAPPED_DEMOS`, kept equal to them by that file's
 /// `c_demos_stay_synced_with_every_copy`. This oracle has no λ leg, so the two run alike here.
 const C_DEMOS: &[&str] = &[
@@ -1050,7 +1050,7 @@ fn reference_cranelift_llvm_agree_on_the_c_demos() {
     }
 }
 
-/// A C-like fault: both codegens fault at every level, with the reference's words.
+/// An rxC fault: both codegens fault at every level, with the reference's words.
 #[test]
 fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
     for src in
@@ -1071,7 +1071,7 @@ fn cranelift_and_llvm_fault_on_a_c_fault_demo() {
     }
 }
 
-/// C-like structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// rxC structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
 /// `C_STRUCT_DEMOS`, kept equal to it by that file's `c_struct_demos_stay_synced_with_every_copy`.
 const C_STRUCT_DEMOS: &[&str] = &[
     "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
@@ -1102,7 +1102,7 @@ fn reference_cranelift_llvm_agree_on_the_c_shapes_example() {
     assert_cross_backend_agree_in(Language::C, src);
 }
 
-/// A C-like struct fault: both codegens fault at every level, with the reference's words.
+/// An rxC struct fault: both codegens fault at every level, with the reference's words.
 #[test]
 fn cranelift_and_llvm_fault_on_a_c_struct_fault_demo() {
     for src in C_STRUCT_FAULT_DEMOS {

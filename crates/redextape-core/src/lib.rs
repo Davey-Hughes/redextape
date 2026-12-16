@@ -161,7 +161,7 @@ pub fn format_with_width(src: &str, width: usize) -> Result<String, Vec<Diagnost
 
 /// `format_with_width` for `src` written in `language`, or `None` for a language with no printer.
 ///
-/// Formatting is redextape's alone: the C-like and ML-like front-ends parse and report, and print
+/// Formatting is redextape's alone: the rxC and rxML front-ends parse and report, and print
 /// nothing back. It keeps `parse_full` rather than the dispatcher because the printer needs trivia.
 #[must_use]
 pub fn format_in(language: language::Language, src: &str, width: usize) -> Option<Result<String, Vec<Diagnostic>>> {

@@ -21,10 +21,14 @@ const MAX_PARTIAL_APPLICATION_NODES: usize = crate::parser::MAX_TOKENS;
 
 /// Shapes applications by what their callees owe. On exhaustion the rest of the tree stays as parsed.
 pub(super) fn resolve(block: &mut Block) -> Result<(), Diagnostic> {
-    Resolver { scope: Vec::new(), next: 0, remaining: MAX_PARTIAL_APPLICATION_NODES }.block(block)
-        .map_err(|span| Diagnostic::error(span, format!(
-            "ML-like program exceeds the partial application expansion limit of {MAX_PARTIAL_APPLICATION_NODES} nodes"
-        )))
+    Resolver { scope: Vec::new(), next: 0, remaining: MAX_PARTIAL_APPLICATION_NODES }.block(block).map_err(|span| {
+        Diagnostic::error(
+            span,
+            format!(
+                "rxML program exceeds the partial application expansion limit of {MAX_PARTIAL_APPLICATION_NODES} nodes"
+            ),
+        )
+    })
 }
 
 struct Resolver {
@@ -167,7 +171,7 @@ impl Resolver {
                 }
                 None
             }
-            // The ML-like parser builds no other expression.
+            // The rxML parser builds no other expression.
             _ => None,
         })
     }

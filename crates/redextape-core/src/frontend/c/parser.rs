@@ -1,4 +1,4 @@
-//! The C-like parser: tokens to the shared surface AST.
+//! The rxC parser: tokens to the shared surface AST.
 //!
 //! A program is a run of functions; the parse appends a call of `main()` as the program's value, at
 //! the end of `main`'s written name with no width, so the binder can tell it from a written call.
@@ -160,7 +160,7 @@ struct Section {
 
 /// `{word}` refused by name.
 fn unsupported(span: Span, what: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{what} is not supported in the C-like front-end"))
+    Diagnostic::error(span, format!("{what} is not supported in rxC"))
 }
 
 impl Parser<'_> {
@@ -797,10 +797,7 @@ impl Parser<'_> {
                     span = span.merge(self.bump().span);
                 }
                 let hint = if NAT_WORDS.contains(&word.as_str()) { ": use `nat`" } else { "" };
-                self.record(Diagnostic::error(
-                    t.span,
-                    format!("`{word}` is not supported in the C-like front-end{hint}"),
-                ));
+                self.record(Diagnostic::error(t.span, format!("`{word}` is not supported in rxC{hint}")));
                 // A qualifier such as `static` or `const` before a written type leaves that type.
                 if matches!(self.peek().kind, Tok::NatTy | Tok::BoolTy | Tok::ListTy) {
                     return self.ty_inner();
@@ -1424,10 +1421,9 @@ impl Parser<'_> {
                 let span = t.span.merge(operand.span());
                 Ok(Expr::Not { operand: Box::new(operand), span })
             }
-            Tok::Minus => Err(Diagnostic::error(
-                t.span,
-                "unary `-` is not supported in the C-like front-end: a `nat` is never negative",
-            )),
+            Tok::Minus => {
+                Err(Diagnostic::error(t.span, "unary `-` is not supported in rxC: a `nat` is never negative"))
+            }
             Tok::Plus => Err(unsupported(t.span, "unary `+`")),
             Tok::Star => Err(unsupported(t.span, "a pointer")),
             Tok::Amp => Err(unsupported(t.span, "taking an address with `&`")),
@@ -1806,13 +1802,9 @@ mod tests {
 
     #[test]
     fn each_refusal_is_at_its_construct() {
-        let unsupported = |what: &str| format!("{what} is not supported in the C-like front-end");
+        let unsupported = |what: &str| format!("{what} is not supported in rxC");
         for (src, message, at) in [
-            (
-                "nat main() { int x = 1; return x; }",
-                "`int` is not supported in the C-like front-end: use `nat`".to_string(),
-                "int",
-            ),
+            ("nat main() { int x = 1; return x; }", "`int` is not supported in rxC: use `nat`".to_string(), "int"),
             ("void f() { } nat main() { return 1; }", unsupported("`void`"), "void"),
             ("nat main() { nat *p = 0; return 1; }", unsupported("a pointer"), "*"),
             ("nat main() { nat x = 1; return &x; }", unsupported("taking an address with `&`"), "&"),
@@ -1862,7 +1854,7 @@ mod tests {
             ("nat main() { return nat; }", "a type cannot stand in an expression: `nat`".to_string(), "nat"),
             (
                 "int f() { return 1; } nat main() { return f(); }",
-                "`int` is not supported in the C-like front-end: use `nat`".to_string(),
+                "`int` is not supported in rxC: use `nat`".to_string(),
                 "int",
             ),
             ("static nat f() { return 1; } nat main() { return f(); }", unsupported("`static`"), "static"),

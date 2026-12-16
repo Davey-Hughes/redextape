@@ -127,7 +127,7 @@ pub fn analyze(language: Language, options: Options, src: &str) -> Vec<Diagnosti
 pub struct Session {
     /// The language the program was written in, which every value this session prints is spelled in.
     pub(crate) language: Language,
-    /// `Program.curried`: an ML-like program parsed curried whose lowering split a function or a call.
+    /// `Program.curried`: an rxML program parsed curried whose lowering split a function or a call.
     pub(crate) lowered_curried: bool,
     /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end. A free `evaluate(src)`
     /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach
@@ -2280,10 +2280,10 @@ mod tests {
         assert_eq!(s.forget_lambda_before(1), Err(SessionError::LambdaAbsent));
     }
 
-    /// The countdown example compiles through the C-like front-end and prints as C writes a list. A C-like
+    /// The countdown example compiles through the rxC front-end and prints as C writes a list. An rxC
     /// refusal leaves no session, and `analyze` agrees with `compile` about it as it does for redextape below.
     #[test]
-    fn a_c_like_program_compiles_through_its_own_front_end() {
+    fn an_rxc_program_compiles_through_its_own_front_end() {
         let countdown = include_str!("../../../web/src/examples/countdown.rxc");
         for width in [None, Some(16)] {
             let c = Session::compile_at(Language::C, Options::default(), countdown, EncodingKind::Binary, width);
@@ -2305,10 +2305,10 @@ mod tests {
         );
     }
 
-    /// A C-like struct reads with C's designators on all four legs, since each prints by the program's
+    /// An rxC struct reads with C's designators on all four legs, since each prints by the program's
     /// language as well as its type.
     #[test]
-    fn a_c_like_struct_reads_with_designators_on_four_legs() {
+    fn an_rxc_struct_reads_with_designators_on_four_legs() {
         let src = "struct point { nat x; nat y; }; \
                    struct point mk(nat n) { return (struct point){.y = n + 1, .x = n}; } \
                    struct point main() { struct point p = mk(3); p.y *= 2; return p; }";

@@ -1,4 +1,4 @@
-//! The `.rxml` lexer: OCaml's spelling of the subset the ML-like front-end reads, with `(* *)` comments
+//! The `.rxml` lexer: OCaml's spelling of the subset the rxML front-end reads, with `(* *)` comments
 //! kept for classification. What OCaml spells and this subset lacks is lexed far enough to be named in
 //! a diagnostic rather than reported as stray characters.
 
@@ -219,7 +219,7 @@ fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usi
     let word = &src[start..primes];
     let span = Span::new(start, i);
     if i > primes {
-        let message = format!("`{}` has a prime: names in the ML-like front-end cannot contain `'`", &src[start..i]);
+        let message = format!("`{}` has a prime: names in rxML cannot contain `'`", &src[start..i]);
         diags.push(Diagnostic::error(span, message));
     }
     if bytes[start].is_ascii_uppercase() {
@@ -297,7 +297,7 @@ fn unexpected(ch: char) -> String {
         '/' => "division is not supported",
         '.' => "`.` is not supported: there are no modules, records or floats",
         '$' => "`$` cannot appear in a name",
-        _ => "this character is not part of the ML-like front-end",
+        _ => "this character is not part of rxML",
     };
     format!("unexpected `{ch}`: {what}")
 }

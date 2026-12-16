@@ -3069,7 +3069,7 @@ fn match_enum_demos_stay_synced_with_every_copy() {
 }
 
 /// **THE SAME TASK GIVES THE SAME VALUE IN EVERY LANGUAGE.** Each example under `web/src/examples` written
-/// in the C-like or ML-like front-end runs to the value its redextape twin, the `.rxt` of the same stem,
+/// in the rxC or rxML front-end runs to the value its redextape twin, the `.rxt` of the same stem,
 /// runs to. The pairs are read from the directory, so a new example is covered without being listed, and
 /// at least one is required, so a moved directory or a renamed extension cannot pass on nothing.
 #[test]
@@ -3087,7 +3087,7 @@ fn every_task_gives_the_same_value_in_each_language() {
         assert_eq!(got, want, "{} and {} give different values", path.display(), twin.display());
         pairs += 1;
     }
-    assert!(pairs > 0, "no C-like or ML-like example stands beside a redextape twin");
+    assert!(pairs > 0, "no rxC or rxML example stands beside a redextape twin");
 }
 
 /// Both native oracles copy these stems so the sync check catches a backend dropping a case.
@@ -3109,7 +3109,7 @@ fn example_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("EXAMPLE_DEMOS", EXAMPLE_DEMOS.len())]);
 }
 
-/// Programs written in the C-like front-end: a `for` that `continue`s, `k--` then `k++` across zero,
+/// Programs written in the rxC front-end: a `for` that `continue`s, `k--` then `k++` across zero,
 /// a `for (;;)` left by `break`, mutual recursion, and `&&`, `||`, `!`, `/` and `%` at their C
 /// precedences. Copied into `redextape-native`'s oracles and kept equal by
 /// `c_demos_stay_synced_with_every_copy`.
@@ -3123,7 +3123,7 @@ const C_DEMOS: &[&str] = &[
      if (b) return a / 5 * 10 + a % 5; return 0; }",
 ];
 
-/// A C-like program λ cannot finish under `MAX_REDUCTION_STEPS`: an inner loop that reads the outer
+/// An rxC program λ cannot finish under `MAX_REDUCTION_STEPS`: an inner loop that reads the outer
 /// loop's mutable counter and returns from inside both. The redextape `while` loops it lowers to cost λ
 /// the same, so it is the λ backend's limit and not the front-end's; the reference and both TM legs
 /// run it.
@@ -3131,7 +3131,7 @@ const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < 
      for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
      nat main() { return pair(3); }"];
 
-/// A C-like program that takes the head of an empty list: the reference faults, and λ and both TM legs
+/// An rxC program that takes the head of an empty list: the reference faults, and λ and both TM legs
 /// run to their caps.
 const C_FAULT_DEMOS: &[&str] = &["nat main() { list<nat> xs = {}; return head(xs); }"];
 
@@ -3153,7 +3153,7 @@ const C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS: &[&str] = &[
     "nat main() { nat x = 1; for (nat i = 0; i < 1; x = head({})) { i++; continue; } return 1; }",
 ];
 
-/// C-like structs, enumerators and `switch`: a struct copied on assignment and passed by value, a
+/// rxC structs, enumerators and `switch`: a struct copied on assignment and passed by value, a
 /// compound literal returned and printed with C's designators, a `switch` over enumerators whose
 /// `default` comes first and whose stacked labels share a section, and stacked numeric labels.
 /// Copied into `redextape-native`'s oracles and kept equal by `c_struct_demos_stay_synced_with_every_copy`.
@@ -3168,7 +3168,7 @@ const C_STRUCT_DEMOS: &[&str] = &[
     "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }",
 ];
 
-/// A C-like struct member that holds an empty list, whose head is taken: the reference faults, and λ
+/// An rxC struct member that holds an empty list, whose head is taken: the reference faults, and λ
 /// and both TM legs run to their caps. Copied as `C_STRUCT_DEMOS` is.
 const C_STRUCT_FAULT_DEMOS: &[&str] = &["struct bag { list<nat> xs; }; \
      nat main() { struct bag b = {.xs = {}}; return head(b.xs); }"];
@@ -3208,7 +3208,7 @@ fn assert_c_for_clause_faults(cases: impl IntoIterator<Item = (&'static str, &'s
         assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
         assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
         match run_lambda(&core, MAX_REDUCTION_STEPS) {
-            LambdaRun::LowerError(e) => assert!(e.to_string().contains("C-like `for`"), "{e}"),
+            LambdaRun::LowerError(e) => assert!(e.to_string().contains("rxC `for`"), "{e}"),
             LambdaRun::Reduced(term) => panic!("λ produced {:?} for {src}", decode(&term, &Value::Nat(1))),
             other => panic!("expected a λ refusal for {src}: {other:?}"),
         }
@@ -3323,7 +3323,7 @@ fn three_way_c_faults_diverge_on_all_backends() {
     }
 }
 
-/// Each C-like example under `web/src/examples` runs to its value on every leg, and each is pinned to it.
+/// Each rxC example under `web/src/examples` runs to its value on every leg, and each is pinned to it.
 #[test]
 fn three_way_oracle_on_the_c_examples() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/src/examples");
@@ -3433,7 +3433,7 @@ fn c_struct_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// ML-like programs that reach one value on every leg: a `let rec` head whose body is a call to
+/// rxML programs that reach one value on every leg: a `let rec` head whose body is a call to
 /// another, a `when` guard over cons patterns, `&&`, `||`, `not` and `<>`, annotated parameters and a
 /// written `fun`, an `and` group inside a `let ... in`, and a program that binds `cons` itself, which
 /// `::` must not reach. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list
@@ -3563,7 +3563,7 @@ fn ml_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// ML-like programs whose shape depends on the currying mode: a partial application of a `let rec`
+/// rxML programs whose shape depends on the currying mode: a partial application of a `let rec`
 /// head whose argument is bound first, a function returning one of two functions and called with both
 /// arguments at once, a parameter that shadows a top-level name and is called with fewer arguments than
 /// that name owes, a written `fun` of two parameters, a partial application of a partial application,
@@ -3661,7 +3661,7 @@ fn a_constructor_field_can_hold_a_partial_application() {
     }
 }
 
-/// Each variant demo's value and type, as the ML-like front-end spells them, in both modes.
+/// Each variant demo's value and type, as the rxML front-end spells them, in both modes.
 #[test]
 fn ml_variant_demos_print_their_values_in_ml_spelling() {
     let want = [

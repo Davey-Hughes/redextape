@@ -163,7 +163,7 @@ impl Parser<'_> {
         let t = self.peek();
         let message = match t.kind {
             TokenKind::Eof => format!("expected {what}, found the end of the file"),
-            TokenKind::Unsupported => format!("`{}` is not supported in the ML-like front-end", self.text(t.span)),
+            TokenKind::Unsupported => format!("`{}` is not supported in rxML", self.text(t.span)),
             TokenKind::Comma => "tuples are not supported: separate list items with `;`".to_string(),
             TokenKind::Semi => "sequencing with `;` is not supported".to_string(),
             TokenKind::Ctor => format!("expected {what}, found the constructor `{}`", self.text(t.span)),
@@ -209,7 +209,7 @@ impl Parser<'_> {
         let tail = match main {
             Main::Found(e) => Some(Box::new(e)),
             Main::NotYet => {
-                self.diags.push(Diagnostic::error(end, "an ML-like program ends with `let main = …`, which it lacks"));
+                self.diags.push(Diagnostic::error(end, "an rxML program ends with `let main = …`, which it lacks"));
                 None
             }
         };
@@ -575,7 +575,7 @@ impl Parser<'_> {
             }
             let result_args = d.params.len().checked_mul(d.variants.len());
             let Some(left) = result_args.and_then(|n| result_args_left.checked_sub(n)) else {
-                let message = format!("ML-like program exceeds the constructor result argument limit of {MAX_TOKENS}");
+                let message = format!("rxML program exceeds the constructor result argument limit of {MAX_TOKENS}");
                 return Err(Diagnostic::error(d.name_span, message));
             };
             result_args_left = left;
@@ -729,10 +729,7 @@ impl Parser<'_> {
         }
         let (open, close) = (self.tokens[self.pos].span, self.tokens[at].span);
         let inner = self.src[open.end..close.start].trim();
-        let message = format!(
-            "tuples are not in the ML-like front-end; `{ctor} of {inner}` takes {} arguments",
-            count_word(stars + 1)
-        );
+        let message = format!("tuples are not in rxML; `{ctor} of {inner}` takes {} arguments", count_word(stars + 1));
         Some(Diagnostic::error(open.merge(close), message))
     }
 
@@ -1101,8 +1098,7 @@ impl Parser<'_> {
                 return Err(too_many_fields(field.span));
             }
             self.wildcard_fields_left = self.wildcard_fields_left.checked_sub(ctor.arity - 1).ok_or_else(|| {
-                let message =
-                    format!("ML-like program exceeds the constructor wildcard expansion limit of {MAX_TOKENS}");
+                let message = format!("rxML program exceeds the constructor wildcard expansion limit of {MAX_TOKENS}");
                 Diagnostic::error(field.span, message)
             })?;
             fields.resize(ctor.arity, field.clone());

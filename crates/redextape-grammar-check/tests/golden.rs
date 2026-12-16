@@ -126,13 +126,13 @@ const RECORD_PROGRAM: &str =
 const RECORD_CLOSURE_HEAD: &str = "struct P { x: Nat }\nmatch || P { x: 1 } { _ => 0 }\n";
 const TM_RECORD_FILE: &str = "tapes 1\nstart s\nversion 1\nencoding unary\nwidth 4\nslots 1\nresult P<Nat>\nenum Option<T> { None, Some(T) }\nstruct P<T> { x: Option<T> }\n\nstate s: accept\n";
 
-/// The C-like fixture: `PROGRAM`'s comment, function, parameter, operator and call, as C writes them,
+/// The rxC fixture: `PROGRAM`'s comment, function, parameter, operator and call, as C writes them,
 /// plus the type words the C table alone calls `Keyword`.
 const C_PROGRAM: &str =
     "// doubles\nnat twice(nat n) {\n    return n * 2;\n}\n\nnat main() {\n    return twice(3);\n}\n";
 
-/// The ML-like fixture: the same program as ML writes it, its parameter annotated so the golden holds a
-/// `nat` that is an `Ident` here and a `Keyword` in the C-like fixture.
+/// The rxML fixture: the same program as ML writes it, its parameter annotated so the golden holds a
+/// `nat` that is an `Ident` here and a `Keyword` in the rxC fixture.
 const ML_PROGRAM: &str = "(* doubles *)\nlet twice (n : nat) = n * 2\n\nlet main = twice 3\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
@@ -629,10 +629,10 @@ fn every_fixture_agrees_with_its_own_authority() {
         panic!("the closure head fixture diverges from classify_source:\n{why}");
     }
     if let Err(why) = c::compare(C_PROGRAM) {
-        panic!("the C-like fixture diverges from the C classifier:\n{why}");
+        panic!("the rxC fixture diverges from the C classifier:\n{why}");
     }
     if let Err(why) = ml::compare(ML_PROGRAM) {
-        panic!("the ML-like fixture diverges from the ML classifier:\n{why}");
+        panic!("the rxML fixture diverges from the ML classifier:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

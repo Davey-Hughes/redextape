@@ -109,7 +109,7 @@ fn source_language(id: Option<&str>) -> Result<Language, JsValue> {
 }
 
 /// The parse options a currying mode names, absent being curried; an unknown mode is an error naming it. A
-/// mode changes only ML-like source, so it is accepted beside any language.
+/// mode changes only rxML source, so it is accepted beside any language.
 fn source_options(currying: Option<&str>) -> Result<Options, JsValue> {
     match currying {
         None => Ok(Options::default()),
@@ -315,7 +315,7 @@ fn tree_to_js(at: &session::TreeAt) -> Result<JsValue, JsValue> {
 
 #[wasm_bindgen]
 impl Session {
-    /// Whether this ML-like program was lowered curried and the lowering split a function of several
+    /// Whether this rxML program was lowered curried and the lowering split a function of several
     /// parameters or a call of several arguments: `false` all at once, and for every other language.
     #[wasm_bindgen(js_name = loweredCurried)]
     #[must_use]

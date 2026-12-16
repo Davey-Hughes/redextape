@@ -7,8 +7,8 @@
     redextape fmt -                  stdin to stdout
     redextape lint foo.rxt           parse, type and lint diagnostics
     redextape run foo.rxt            evaluate the program, print the value
-    redextape run foo.rxc            evaluate a C-like program
-    redextape run foo.rxml           evaluate an ML-like program
+    redextape run foo.rxc            evaluate an rxC program
+    redextape run foo.rxml           evaluate an rxML program
     redextape run foo.tm             simulate the machine, decode its tapes
     redextape run foo.rxm            execute the listing, decode its result
     redextape emit foo.rxt --lang tm compile to a backend text form
@@ -24,15 +24,15 @@ that same parse failure as a diagnostic and exits `1`. Diagnostics go to stderr,
 only when stderr is a terminal and `NO_COLOR` is not set.
 
 A file's kind comes from its extension, matched in any letter case, so `M.TM` is a machine and
-`P.RXC` is C-like source. `lint`, `emit` and `run` accept `.rxt`, `.rxc` and `.rxml` source; stdin and
-unknown file extensions use redextape syntax. Running C-like source prints values such as
-`{4, 3, 2, 1}` and running ML-like source prints `[4; 3; 2; 1]`. Running either emitted `.tm` or
+`P.RXC` is rxC source. `lint`, `emit` and `run` accept `.rxt`, `.rxc` and `.rxml` source; stdin and
+unknown file extensions use redextape syntax. Running rxC source prints values such as
+`{4, 3, 2, 1}` and running rxML source prints `[4; 3; 2; 1]`. Running either emitted `.tm` or
 `.rxm` prints `[4, 3, 2, 1]`. `fmt` accepts
 `.rxt`, `.tm` and `.rxm`, and `run` also accepts those two compiled forms. A `.rxlambda` file given
 to any of the four commands, or a `.tm` or `.rxm` file given to `lint` or `emit`, is refused by its
 extension before it is read, at exit `2`, unless `fmt`'s `--form` names a form for it.
 
-For C-like source, a `for` initializer runs even when the test is false. A step runs after the body
+For rxC source, a `for` initializer runs even when the test is false. A step runs after the body
 or `continue`; `break` and `return` skip it. The λ backend refuses a potentially reached initializer
 or step that calls a function or uses division or remainder with a possibly zero divisor, including
 in declarations and assignments. Normal-order reduction could otherwise skip the fault or
@@ -109,7 +109,7 @@ an absolute about config files as a whole: `field-width` pins a width, and a pin
 width can refuse a program auto-fitting accepts, so `field-width = 4` really can turn a working
 `emit --lang tm` into an exit `2` — the refusal names the key, so the cause is visible.
 
-**`--ml-currying MODE` on `run`, `emit` and `lint`, and `ml.currying`, choose how an ML-like (`.rxml`)
+**`--ml-currying MODE` on `run`, `emit` and `lint`, and `ml.currying`, choose how an rxML (`.rxml`)
 program lowers a function of several parameters.** `curried`, the default, reads `let add a b = a + b`
 the way OCaml does: one function per parameter, and `add 1 2` is two calls of one argument each.
 `all-at-once` makes `add` one function of two parameters and `add 1 2` one call. A bare name with a
@@ -122,15 +122,15 @@ typecheck; what differs is the machine. `web/src/examples/map-fold.rxml` gives `
 `all-at-once`, where curried its unary and binary TMs stop at `TM_DEFAULT_CAPS`. A source TM that stops at
 the cap for a program lowered curried adds one line naming the option: after `run --backend tm`'s error
 (exit `1`), `emit --lang tm`'s note (exit `0`), and `--reduce`'s refusal (exit `2`). A `.tm` or `.rxm`
-file, `--backend lambda`, any other failure, and an ML-like program with nothing to split get no such line.
+file, `--backend lambda`, any other failure, and an rxML program with nothing to split get no such line.
 
 All-at-once partial applications can generate up to 100,000 syntax nodes per file. If expanding one
 would exceed that total, the compiler reports an error at that application.
 
-The flag is refused with exit `2` — ``error: `--ml-currying` applies to ML-like source (`.rxml`) only`` —
-when no input is ML-like, standard input included, since standard input is read as redextape. `lint`
+The flag is refused with exit `2` — ``error: `--ml-currying` applies to rxML source (`.rxml`) only`` —
+when no input is rxML, standard input included, since standard input is read as redextape. `lint`
 given a mix of inputs takes the flag when one of them is `.rxml` and applies it to those alone. The config
-key never refuses anything: a non-ML input simply ignores it.
+key never refuses anything: an input that is not rxML simply ignores it.
 
 **Discovery walks up from the current directory, checking for the file before checking for `.git` in
 each directory, and stops at the first `.git` it crosses.** A repository root normally holds both, so

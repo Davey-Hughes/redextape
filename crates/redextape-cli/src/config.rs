@@ -98,7 +98,7 @@ pub struct Emit {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Ml {
-    /// How ML-like source lowers functions of several parameters. Read by `.rxml` inputs only and
+    /// How rxML source lowers functions of several parameters. Read by `.rxml` inputs only and
     /// ignored for every other, so setting it cannot make another input's command fail.
     pub currying: CurryingArg,
 }

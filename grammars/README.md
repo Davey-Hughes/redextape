@@ -6,8 +6,8 @@ editor with the first, and Neovim, Helix and Zed can use all six.
 | Grammar | Extension | What a file holds |
 |---|---|---|
 | [tree-sitter-redextape](tree-sitter-redextape/) | `.rxt` | a program in the source language |
-| [tree-sitter-redextape-c](tree-sitter-redextape-c/) | `.rxc` | a program in the C-like source language |
-| [tree-sitter-redextape-ml](tree-sitter-redextape-ml/) | `.rxml` | a program in the ML-like source language |
+| [tree-sitter-redextape-c](tree-sitter-redextape-c/) | `.rxc` | a program in rxC |
+| [tree-sitter-redextape-ml](tree-sitter-redextape-ml/) | `.rxml` | a program in rxML |
 | [tree-sitter-redextape-lambda](tree-sitter-redextape-lambda/) | `.rxlambda` | a λ-term in redextape's λ notation |
 | [tree-sitter-redextape-rxm](tree-sitter-redextape-rxm/) | `.rxm` | a program for rxm, the register machine `.rxt` compiles through |
 | [tree-sitter-redextape-tm](tree-sitter-redextape-tm/) | `.tm` | a Turing machine: its tapes, states and rules |
@@ -19,7 +19,7 @@ grammar leaves out, how it's checked and the full editor setup.
 ## Where they're used
 
 On the site, `web/src/colour.ts` loads `tree-sitter-redextape`'s committed `.wasm` and
-`queries/highlights.scm` through `web-tree-sitter`, and they colour the source editor. The C-like, ML-like,
+`queries/highlights.scm` through `web-tree-sitter`, and they colour the source editor. The rxC, rxML,
 λ, rxm and TM grammars colour external editors only.
 
 In other editors the grammars do all the colouring. The language server, `redextape-lsp`, sends no

@@ -38,7 +38,7 @@ Options:
           Write here instead of standard output
 
       --ml-currying <MODE>
-          How an ML-like (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. An error on any other input
+          How an rxML (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. An error on any other input
 
           Possible values:
           - curried:     One argument per call, as OCaml reads an application. The default

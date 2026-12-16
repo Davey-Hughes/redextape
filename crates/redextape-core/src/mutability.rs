@@ -1,6 +1,6 @@
 //! Which declarations a front-end with no `mut` makes mutable: exactly those an assignment reaches.
 //!
-//! The C-like front-end parses every declaration immutable and marks it here, once the whole tree
+//! The rxC front-end parses every declaration immutable and marks it here, once the whole tree
 //! exists, because an assignment can follow its declaration by any distance. Resolution is the
 //! binder's (`binder::assigned_bindings`), so an assignment reaches the binding `typeck` would check it
 //! against: an inner declaration that shadows an outer one is marked alone, and a declaration that

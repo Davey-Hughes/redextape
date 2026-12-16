@@ -1,5 +1,5 @@
 /**
- * The redextape C-like language (`.rxc`), for editor highlighting ONLY.
+ * rxC (`.rxc`), for editor highlighting ONLY.
  *
  * THIS IS NOT AN AUTHORITATIVE GRAMMAR. `crates/redextape-core/src/frontend/c/parser.rs` is the
  * semantic source of truth; this file may never be lowered into Core. Its agreement with the real front

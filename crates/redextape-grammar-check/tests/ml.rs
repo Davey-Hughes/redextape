@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::pedantic))]
 
-//! The ML-like grammar held to `analysis::classify(Language::Ml, _)` and to the ML front end's parser.
+//! The rxML grammar held to `analysis::classify(Language::Ml, _)` and to the ML front end's parser.
 //!
 //! The capture, corpus and differential checks `tests/{captures,corpus,differential}.rs` run for the
 //! mini-language, run here for ML, plus two this grammar needs and the mini-language's does not: every

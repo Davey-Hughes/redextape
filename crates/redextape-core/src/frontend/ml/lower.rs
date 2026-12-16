@@ -1,4 +1,4 @@
-//! What the ML-like spelling means in the shared AST. Currying lives in `Lowering` and, for an
+//! What the rxML spelling means in the shared AST. Currying lives in `Lowering` and, for an
 //! application all at once, in `arity`, which needs the whole tree to know what each name owes.
 
 use crate::ast::{Block, Expr, ListRest, Param, Pattern, PatternKind, RestBinding, Stmt, TypeExpr, TypeExprKind};

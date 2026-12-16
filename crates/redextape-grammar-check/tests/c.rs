@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::pedantic))]
 
-//! The C-like grammar held to `analysis::classify(Language::C, _)` and to the C front end's parser.
+//! The rxC grammar held to `analysis::classify(Language::C, _)` and to the C front end's parser.
 //!
 //! The capture, corpus and differential checks `tests/{captures,corpus,differential}.rs` run for the
 //! mini-language, run here for C, plus two this grammar needs and the mini-language's does not: every

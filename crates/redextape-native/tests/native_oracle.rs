@@ -1737,7 +1737,7 @@ fn native_matches_rxm_interp_on_records() {
     }
 }
 
-/// Programs written in the C-like front-end. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// Programs written in the rxC front-end. A copy of `redextape-core`'s `three_way_oracle.rs`
 /// `C_DEMOS`, kept equal to it by that file's `c_demos_stay_synced_with_every_copy`.
 const C_DEMOS: &[&str] = &[
     "nat main() { nat s = 0; for (nat i = 0; i < 6; i++) { if (i == 2) continue; s += i; } return s; }",
@@ -1749,7 +1749,7 @@ const C_DEMOS: &[&str] = &[
      if (b) return a / 5 * 10 + a % 5; return 0; }",
 ];
 
-/// The C-like program λ cannot finish, so it has no four-way row. A copy of `three_way_oracle.rs`'s
+/// The rxC program λ cannot finish, so it has no four-way row. A copy of `three_way_oracle.rs`'s
 /// `C_LAMBDA_CAPPED_DEMOS`, kept equal to it the same way.
 const C_LAMBDA_CAPPED_DEMOS: &[&str] = &["nat pair(nat n) { for (nat i = 0; i < n; i++) { \
      for (nat j = 0; j < n; j++) { if (i * j == 2) return i * 10 + j; } } return 0; } \
@@ -1792,7 +1792,7 @@ fn native_matches_rxm_interp_on_the_c_demos() {
     }
 }
 
-/// A C-like fault is native's fault, worded as the reference words it.
+/// An rxC fault is native's fault, worded as the reference words it.
 #[test]
 fn a_c_fault_diverges_on_native() {
     for src in
@@ -1807,7 +1807,7 @@ fn a_c_fault_diverges_on_native() {
     }
 }
 
-/// C-like structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
+/// rxC structs, enumerators and `switch`. A copy of `redextape-core`'s `three_way_oracle.rs`
 /// `C_STRUCT_DEMOS`, kept equal to it by that file's `c_struct_demos_stay_synced_with_every_copy`.
 const C_STRUCT_DEMOS: &[&str] = &[
     "struct point { nat x; nat y; }; nat bump(struct point p) { p.x += 8; return p.x + p.y; } \
@@ -1850,7 +1850,7 @@ fn native_matches_rxm_interp_on_the_c_shapes_example() {
     }
 }
 
-/// A C-like struct fault is native's fault, worded as the reference words it.
+/// An rxC struct fault is native's fault, worded as the reference words it.
 #[test]
 fn a_c_struct_fault_diverges_on_native() {
     for src in C_STRUCT_FAULT_DEMOS {

@@ -84,7 +84,7 @@ pub(crate) fn first_always_exiting_literal_branches(stmts: &[Stmt]) -> Option<us
     stmts.iter().position(|stmt| !Turn::stmt(stmt).falls_through)
 }
 
-/// The paths that stay in the function on one turn of a C-like loop. A nested loop owns its
+/// The paths that stay in the function on one turn of an rxC loop. A nested loop owns its
 /// own `break` and `continue`, and an unreachable suffix contributes no paths.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Turn {

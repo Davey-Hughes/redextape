@@ -47,15 +47,16 @@ Sixteen crates under `crates/`.
 -p redextape-core --edges normal` lists only itself; `serde` and `ts-rs` are optional dependencies,
 behind the `serde` and `ts` features), which is what keeps it WASM-clean:
 
-- **Front ends:** redextape (`.rxt`), C-like (`.rxc`) and ML-like (`.rxml`) source each have a lexer
-  and a hand-written Pratt parser. They share a surface AST, Hindley–Milner inference (Algorithm W), desugaring to the
-  **Core AST**, and a reference tree-walking interpreter. Desugar reads the operand
-  type of each `==` and `!=` from inference: a `Bool` operand becomes an `if` giving 1 or 0, a
-  `Char` is its code point already, and a comparison of lists, strings or tuples calls a helper at
-  the program's root, one per type, so every backend compares only numbers. `+` and `+=` on `String`s
-  call a root `$cat0`, which copies the left list in front of the right one in loops, and an ordering
-  of `String`s compares a root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1, so `Nat` and `Char`
-  operators keep their direct `BinOp`s. A `match` is checked
+- **Front ends:** redextape (`.rxt`), rxC (`.rxc`) and rxML (`.rxml`) source each have a lexer
+  and a hand-written Pratt parser. rxC and rxML are small languages in the style of C and OCaml;
+  neither front end compiles C or OCaml files. All three share a surface AST, Hindley–Milner inference
+  (Algorithm W), desugaring to the **Core AST**, and a reference tree-walking interpreter. Desugar
+  reads the operand type of each `==` and `!=` from inference: a `Bool` operand becomes an `if`
+  giving 1 or 0, a `Char` is its code point already, and a comparison of lists, strings or tuples
+  calls a helper at the program's root, one per type, so every backend compares only numbers. `+`
+  and `+=` on `String`s call a root `$cat0`, which copies the left list in front of the right one in
+  loops, and an ordering of `String`s compares a root `$cmp0`'s 0, 1 or 2 (less, equal, greater)
+  with 1, so `Nat` and `Char` operators keep their direct `BinOp`s. A `match` is checked
   for missing and unreachable arms (`pattern.rs`, usefulness with a witness) and lowers arm by arm
    to `let` and `if` over `$head`, `$tail` and `$is_empty`, so no backend sees it. Enum constructors
    lower to pairs of a zero-based tag and a list of fields. Structs lower to lists of fields in
@@ -108,7 +109,7 @@ apart, where either alone looks right.
 **`redextape-lsp`** is the eighth, and the count above already included it before this paragraph
 did — the same drift named just above, one crate later. It is a stdio language server — diagnostics
 and formatting for `.rxt`, `.rxlambda`, `.tm` and `.rxm`, with navigation and hover for `.tm`,
-`.rxm` and `.rxt`. C-like (`redextape_c`) and ML-like (`redextape_ml`) documents get diagnostics,
+`.rxm` and `.rxt`. rxC (`redextape_c`) and rxML (`redextape_ml`) documents get diagnostics,
 navigation and hover. The server calls the same `redextape-core` front ends as the CLI and web UI.
 `lsp-server` (the transport) is confined to its `main.rs`; every other file in the crate is a
 pure function of one client message to the messages that go back, which is what holds the crate to
@@ -233,14 +234,14 @@ Variant patterns can use up to 127 fields within the 256-node pattern budget. Wi
 can still be built and covered by a wildcard. The same node budget applies to the whole missing
 case, including surrounding patterns; if it exceeds the budget, the checker reports a coverage limit.
 
-For C-like `for` loops, an absent or literal-`true` test and a body that must leave the function on
+For rxC `for` loops, an absent or literal-`true` test and a body that must leave the function on
 the first turn are lowered as one scoped block. The proof follows the taken branch of a literal
 `if` and considers both branches of other tests. A reachable `break` or `continue` targeting that
 loop rules out the shortcut. A `for` initializer or potentially reached step that may fault or
 diverge carries a marker for λ lowering. The strict backends evaluate the clause normally; λ
 declines it because normal-order reduction could discard its result or store update.
 
-In C-like source, `struct` uses the shared record representation, with copies and arguments passed
+In rxC source, `struct` uses the shared record representation, with copies and arguments passed
 by value. Initializers evaluate in written order and results print in member declaration order.
 An `enum` tag names `nat`; its enumerators are compile-time constants. A `switch` on a `nat` lowers
 to a match with stacked `case` labels sharing an arm and `default` tried last. A section that is
@@ -259,8 +260,8 @@ A numeric or enumerator case that tests `head({})` makes λ hit its cap too.
 C allows `_` as a struct tag or member name. A result that needs such a declaration cannot be
 emitted to `.tm` or `.rxm`, whose type headers reserve `_`.
 
-By default, ML-like functions take one argument at a time. `let rec` starts a recursive group and
-`and` adds to it. `::` lowers to the shared list constructor. Under that default the ML-like map-fold
+By default, rxML functions take one argument at a time. `let rec` starts a recursive group and
+`and` adds to it. `::` lowers to the shared list constructor. Under that default the rxML map-fold
 example uses partial application and hits the fitted Turing machines' default step caps; the other
 backends return `9`. The all-at-once mode (`Currying::AllAtOnce`, `--ml-currying all-at-once`, the
 language server's and the web package's `ml.currying`) lowers a function of several parameters as one
@@ -269,13 +270,13 @@ that name owes: one call when the counts match, a call of the rest on the result
 arguments, and a closure over fresh `$` parameters when there are fewer. Under it map-fold returns `9`
 on every backend. A program lowered curried that stops at the caps says so in its CLI message.
 
-In the ML outline, a declaration's range includes parentheses around its body and the selection
+In the rxML outline, a declaration's range includes parentheses around its body and the selection
 range covers only the name. When an unfinished declaration reads the next `let` as a local binding,
 editor recovery can return to an aligned declaration that is still missing its `in`, even if
 another item follows it on the same line. A local binding that already has its `in` leaves the
 diagnostic at the failing expression.
 
-An ML-like `type` item, `type 'a option = None | Some of 'a`, with `and` for a recursive group, is a
+An rxML `type` item, `type 'a option = None | Some of 'a`, with `and` for a recursive group, is a
 `Stmt::SumType`, the enum redextape's `enum` declares. A parameter `'a` is stored as `A` and printed
 `'a`. A field list `of t1 * … * tk` gives k fields. The parser keeps a table from each constructor to
 its type and field count, so it resolves `Some 3` and `Rect (2, 5)` itself: one `Expr::Call` of an

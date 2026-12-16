@@ -67,7 +67,7 @@ struct Walked {
     records: Vec<(Span, String, Vec<String>)>,
     /// Every declared field, by the span of its name, with its line as written and any lines under it.
     fields: Vec<(Span, String, Vec<String>)>,
-    /// Each C-like `enum` tag, which a C type names as `enum kind` rather than `struct kind`.
+    /// Each rxC `enum` tag, which a C type names as `enum kind` rather than `struct kind`.
     enums: std::collections::HashSet<String>,
 }
 
@@ -85,7 +85,7 @@ fn record_struct(out: &mut Walked, name: &str, name_span: Span, type_params: &[T
     out.records.push((name_span, head, lines));
 }
 
-/// A C-like `struct` declaration: `struct shape` over a line per member as C declares it, `nat w;`, and
+/// An rxC `struct` declaration: `struct shape` over a line per member as C declares it, `nat w;`, and
 /// each member as `nat w` over the line naming its `struct`.
 fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Param]) {
     let head = format!("struct {name}");
@@ -98,7 +98,7 @@ fn record_c_struct(out: &mut Walked, name: &str, name_span: Span, fields: &[Para
     out.records.push((name_span, head, lines));
 }
 
-/// A C-like `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
+/// An rxC `enum`: its tag, if it has one, as `enum kind` over a line per enumerator, `SQUARE = 0`,
 /// and each enumerator as that line over the one naming its `enum`.
 fn record_nat_consts(out: &mut Walked, name: Option<&(String, Span)>, items: &[crate::ast::NatConstItem]) {
     let lines: Vec<String> = items.iter().map(|item| format!("{} = {}", item.name, item.value)).collect();
@@ -652,7 +652,7 @@ mod tests {
         std::iter::once(a.title.clone()).chain(a.lines.iter().cloned()).collect::<Vec<_>>().join("\n")
     }
 
-    /// `source` in the ML-like front-end at the `nth` occurrence of `needle`, with a fresh index.
+    /// `source` in the rxML front-end at the `nth` occurrence of `needle`, with a fresh index.
     fn ml_at(src: &str, needle: &str, nth: usize) -> Option<HoverAnswer> {
         let offset = src.match_indices(needle).nth(nth).expect("the needle").0;
         let nav = crate::binder::nav(Language::Ml, src);

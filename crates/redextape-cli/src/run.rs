@@ -764,8 +764,8 @@ fn run_tm_backend(
 
 /// The line `run --backend tm`, `emit --lang tm`'s fitting note and `--reduce`'s cap refusal add when a
 /// source machine stops at `TM_DEFAULT_CAPS`, for a program `Program.curried` says was lowered curried.
-/// Only there: an artifact, λ, any other failure and ML-like source that split nothing get none.
-pub(crate) const CURRIED_HINT: &str = "  this ML-like program was lowered curried, one argument per call; \
+/// Only there: an artifact, λ, any other failure and rxML source that split nothing get none.
+pub(crate) const CURRIED_HINT: &str = "  this rxML program was lowered curried, one argument per call; \
      `--ml-currying all-at-once` passes a function all its arguments in one call, which can cost a machine far \
      fewer steps";
 
@@ -962,7 +962,7 @@ mod tests {
     }
 
     /// `run_reference` prints its value at the type `reference_result_ty` reads, so it must read the program
-    /// in its own language: redextape cannot read a C-like program, and answers the type variable, which
+    /// in its own language: redextape cannot read an rxC program, and answers the type variable, which
     /// prints untyped.
     #[test]
     fn the_reference_result_type_is_read_in_the_programs_language() {

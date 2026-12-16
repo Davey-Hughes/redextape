@@ -11,10 +11,10 @@ Programs are written in `.rxt`, a small typed language. The compiler turns a pro
 step in the λ view is one β-reduction of the term, and a step in the Turing machine view is one move
 of the machine.
 
-The compiler also reads C-like `.rxc` and ML-like `.rxml` source. The ML-like syntax has `let rec`,
-`match`, curried functions and `type` declarations whose constructors build and match values. The
-command-line tool shows values and types in the source language's spelling, such as `[4; 3; 2; 1]`,
-`nat list` and `Rect (2, 5)` for `.rxml`.
+The compiler also reads rxC (`.rxc`) and rxML (`.rxml`), small languages in the style of C and OCaml;
+it does not compile C or OCaml files. rxML has `let rec`, `match`, curried functions and `type`
+declarations whose constructors build and match values. The command-line tool shows values and types in
+the source language's spelling, such as `[4; 3; 2; 1]`, `nat list` and `Rect (2, 5)` for `.rxml`.
 
 ## What it does
 

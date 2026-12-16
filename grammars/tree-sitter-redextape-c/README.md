@@ -1,7 +1,8 @@
 # tree-sitter-redextape-c
 
-A tree-sitter grammar for the redextape **C-like language** — the `.rxc` source form that
-`crates/redextape-core/src/frontend/c` parses. Scope `source.rxc`, file extension `.rxc`.
+A tree-sitter grammar for **rxC**, redextape's small language in the style of C. Its front end,
+`crates/redextape-core/src/frontend/c`, does not compile C files.
+Scope `source.rxc`, file extension `.rxc`.
 
 This is a sibling of `grammars/tree-sitter-redextape/`, which covers the `.rxt` mini-language.
 **Read that README too.** The toolchain pin, the regeneration rule and the clone problem are shared
@@ -284,8 +285,8 @@ A small extension repository, as the mini-language README lays out, with these n
 
 ```toml
 id = "redextape-c"
-name = "redextape C-like"
-description = "redextape C-like language support."
+name = "redextape rxC"
+description = "redextape rxC language support."
 version = "0.1.0"
 schema_version = 1
 authors = ["davey"]
@@ -300,7 +301,7 @@ path = "grammars/tree-sitter-redextape-c"
 `languages/redextape_c/config.toml`, beside a copy of `highlights.scm`:
 
 ```toml
-name = "redextape C-like"
+name = "redextape rxC"
 grammar = "redextape_c"
 path_suffixes = ["rxc"]
 line_comments = ["// "]

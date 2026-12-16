@@ -156,7 +156,7 @@ fn main() -> ExitCode {
 }
 
 /// `--ml-currying` over `ml.currying` over the curried default, or `None` after writing the refusal a
-/// typed flag gets when no input is ML-like: a mode that changes nothing is a mistake worth naming. The
+/// typed flag gets when no input is rxML: a mode that changes nothing is a mistake worth naming. The
 /// config key is never refused, so a `redextape.toml` cannot break a command that works without it.
 fn source_options(
     flag: Option<form::CurryingArg>,

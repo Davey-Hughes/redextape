@@ -51,7 +51,7 @@ pub enum Command {
         /// Report warnings without failing, overriding `lint.deny-warnings` in `redextape.toml`.
         #[arg(long, overrides_with = "deny_warnings")]
         no_deny_warnings: bool,
-        /// How ML-like (`.rxml`) inputs lower functions of several parameters, overriding `ml.currying` in
+        /// How rxML (`.rxml`) inputs lower functions of several parameters, overriding `ml.currying` in
         /// `redextape.toml`. Applied to the `.rxml` inputs only; an error when none is one.
         #[arg(long, value_enum, value_name = "MODE")]
         ml_currying: Option<crate::form::CurryingArg>,
@@ -70,7 +70,7 @@ pub enum Command {
         // indistinguishable from an omitted flag, and `run` could not refuse it on an artifact.
         #[arg(long, value_enum)]
         backend: Option<crate::run::Backend>,
-        /// How an ML-like (`.rxml`) program lowers functions of several parameters, overriding
+        /// How an rxML (`.rxml`) program lowers functions of several parameters, overriding
         /// `ml.currying` in `redextape.toml`. `curried` passes one argument per call; `all-at-once` passes
         /// a known function all its arguments in one call. An error on any other input.
         #[arg(long, value_enum, value_name = "MODE")]
@@ -107,7 +107,7 @@ pub enum Command {
         /// Write here instead of standard output.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,
-        /// How an ML-like (`.rxml`) program lowers functions of several parameters, overriding
+        /// How an rxML (`.rxml`) program lowers functions of several parameters, overriding
         /// `ml.currying` in `redextape.toml`. An error on any other input.
         #[arg(long, value_enum, value_name = "MODE")]
         ml_currying: Option<crate::form::CurryingArg>,

@@ -30,7 +30,7 @@ pub fn source_language(input: &Input) -> Language {
     }
 }
 
-/// `--ml-currying` and `[ml] currying`: how an ML-like program lowers a function of several parameters.
+/// `--ml-currying` and `[ml] currying`: how an rxML program lowers a function of several parameters.
 /// clap and serde both spell the two values `curried` and `all-at-once`, the names core gives them;
 /// `all_at_once` is refused by both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
@@ -54,7 +54,7 @@ impl From<CurryingArg> for redextape_core::language::Currying {
 }
 
 /// The parse options in effect: `--ml-currying` over `[ml] currying` over the default. A mode applies
-/// to ML-like source only, and every other language's parse reads no option, so the result is safe to
+/// to rxML source only, and every other language's parse reads no option, so the result is safe to
 /// pass for any input.
 #[must_use]
 pub fn source_options(flag: Option<CurryingArg>, configured: CurryingArg) -> redextape_core::language::Options {
@@ -62,11 +62,11 @@ pub fn source_options(flag: Option<CurryingArg>, configured: CurryingArg) -> red
 }
 
 /// The refusal for a typed `--ml-currying` that no input reads, or `None` when one of `inputs` is
-/// ML-like source. Only the flag is checked: `[ml] currying` in a config file never refuses an input.
+/// rxML source. Only the flag is checked: `[ml] currying` in a config file never refuses an input.
 #[must_use]
 pub fn currying_off_target(flag: Option<CurryingArg>, inputs: &[Input]) -> Option<&'static str> {
     let any_ml = inputs.iter().any(|i| source_language(i) == Language::Ml);
-    (flag.is_some() && !any_ml).then_some("error: `--ml-currying` applies to ML-like source (`.rxml`) only")
+    (flag.is_some() && !any_ml).then_some("error: `--ml-currying` applies to rxML source (`.rxml`) only")
 }
 
 /// One of the three text forms `redextape` reads from a file.

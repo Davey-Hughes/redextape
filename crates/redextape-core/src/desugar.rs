@@ -537,7 +537,7 @@ fn lower_items_at(
     acc
 }
 
-/// An internal binding on a C-like loop clause whose evaluation cannot be dropped by λ.
+/// An internal binding on an rxC loop clause whose evaluation cannot be dropped by λ.
 pub(crate) const STRICT_FOR_CLAUSE: &str = "$strictForClause";
 
 fn lower_for_clause_at(g: &mut Lower<'_>, stmt: &Stmt, rest: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
@@ -565,7 +565,7 @@ fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
         && !matches!(rhs, Expr::Nat { value, .. } | Expr::NatConst { value, .. } if *value > 0)
 }
 
-/// Calls can fault or diverge, even when their results are unused. The other C-like expressions are
+/// Calls can fault or diverge, even when their results are unused. The other rxC expressions are
 /// total apart from division or remainder by a possibly zero divisor: an enumerator is a number, and
 /// a struct's value and its members are read without a test.
 fn expr_may_fault(expr: &Expr) -> bool {
@@ -639,7 +639,7 @@ struct Cx {
     ret_tail: bool,
     /// Nothing of the loop's body runs after this item.
     loop_tail: bool,
-    /// In a C-like step loop or switch section, where exit analysis uses literal conditions.
+    /// In an rxC step loop or switch section, where exit analysis uses literal conditions.
     literal_exits: bool,
 }
 
@@ -4200,7 +4200,7 @@ mod tests {
         assert!(matches!(crate::interp::eval(&c), Ok(crate::value::Value::Bool(true))));
     }
 
-    /// The ML-like `::` is the prelude's own cons cell, `$cons`, never a user-nameable `cons`: a program
+    /// The rxML `::` is the prelude's own cons cell, `$cons`, never a user-nameable `cons`: a program
     /// may bind `cons` itself. Both the call and its callee take the `::`'s span.
     #[test]
     fn a_cons_expression_is_the_prelude_cons_at_its_span() {

@@ -188,7 +188,7 @@ pub fn classify(language: Language, src: &str) -> Classified {
     }
 }
 
-/// `classify_rxt` with the ML-like front-end's own lexer, comments included.
+/// `classify_rxt` with the rxML front-end's own lexer, comments included.
 fn classify_ml(src: &str) -> Classified {
     use crate::frontend::ml::lexer::{self, Keyword, TokenKind as Ml};
     let (tokens, comments, _diagnostics) = lexer::lex(src);
@@ -332,7 +332,7 @@ mod tests {
         );
     }
 
-    /// The C-like front-end's struct, enum and `switch` words are keywords, `.` and `:` are punctuation and a
+    /// The rxC front-end's struct, enum and `switch` words are keywords, `.` and `:` are punctuation and a
     /// label's number is a number.
     #[test]
     fn classify_reads_c_struct_enum_and_switch_words_as_keywords() {

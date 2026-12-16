@@ -370,7 +370,7 @@ fn the_curried_flag_says_whether_lowering_split_anything() {
     assert!(nav.expect("a recovered tree").curried);
 }
 
-/// The options change only the ML-like tree: the same source is refused, recovered and limited
+/// The options change only the rxML tree: the same source is refused, recovered and limited
 /// alike, and C and redextape read the same tree, diagnostics and value under both.
 #[test]
 fn the_mode_changes_no_refusal_and_no_other_language() {

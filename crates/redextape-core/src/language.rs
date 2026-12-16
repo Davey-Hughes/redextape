@@ -19,15 +19,15 @@ pub enum Language {
     /// redextape's own syntax, `.rxt`.
     #[cfg_attr(feature = "serde", serde(rename = "redextape"))]
     Redextape,
-    /// The C-like front-end, `.rxc`.
+    /// The rxC front-end, `.rxc`.
     #[cfg_attr(feature = "serde", serde(rename = "redextape_c"))]
     C,
-    /// The ML-like front-end, `.rxml`.
+    /// The rxML front-end, `.rxml`.
     #[cfg_attr(feature = "serde", serde(rename = "redextape_ml"))]
     Ml,
 }
 
-/// How the ML-like front-end lowers a function of several parameters and an application of several
+/// How the rxML front-end lowers a function of several parameters and an application of several
 /// arguments. Every other language reads no option, so a mode never changes its parse.
 ///
 /// Serialized by its name, which the CLI's flag and config key, the editor setting and the wasm
@@ -69,7 +69,7 @@ impl Currying {
 /// options existed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Options {
-    /// Read by the ML-like front-end only.
+    /// Read by the rxML front-end only.
     pub currying: Currying,
 }
 
@@ -125,8 +125,8 @@ impl Language {
     pub fn label(self) -> &'static str {
         match self {
             Language::Redextape => "redextape",
-            Language::C => "C-like",
-            Language::Ml => "ML-like",
+            Language::C => "rxC",
+            Language::Ml => "rxML",
         }
     }
 
@@ -216,8 +216,8 @@ mod tests {
     fn the_table_names_each_language_once() {
         let rows = [
             (Language::Redextape, "rxt", "redextape", "redextape"),
-            (Language::C, "rxc", "redextape_c", "C-like"),
-            (Language::Ml, "rxml", "redextape_ml", "ML-like"),
+            (Language::C, "rxc", "redextape_c", "rxC"),
+            (Language::Ml, "rxml", "redextape_ml", "rxML"),
         ];
         assert_eq!(rows.map(|r| r.0), Language::ALL);
         for (l, ext, id, label) in rows {
@@ -237,7 +237,7 @@ mod tests {
         }
     }
 
-    /// The fact program in the C-like front-end.
+    /// The fact program in the rxC front-end.
     const C_F: &str =
         "nat fact(nat n) { if (n == 0) return 1; return n * fact(n - 1); }\nnat main() { return fact(4); }\n";
 
@@ -256,12 +256,12 @@ mod tests {
         let (tree, diagnostics) = Language::C.parse(C_F, ParseFor::Run);
         assert_eq!(diagnostics, Vec::new());
         assert_eq!(tree.map(|p| p.language), Some(Language::C));
-        // The redextape program is not C: the C-like parse refuses it rather than reading it as redextape.
+        // The redextape program is not C: the rxC parse refuses it rather than reading it as redextape.
         assert_eq!(Language::C.parse(F, ParseFor::Run).0, None);
     }
 
     #[test]
-    fn the_ml_like_front_end_runs_only_a_whole_parse_and_navigates_a_recovered_one() {
+    fn the_rxml_front_end_runs_only_a_whole_parse_and_navigates_a_recovered_one() {
         let ml = "let rec fact n = if n = 0 then 1 else n * fact (n - 1)\nlet main = fact 4\n";
         let (tree, diagnostics) = Language::Ml.parse(ml, ParseFor::Run);
         assert_eq!(diagnostics, Vec::new());
@@ -337,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ml_like_display_arms_print_ml_spelling_within_the_same_budget() {
+    fn the_rxml_display_arms_print_ml_spelling_within_the_same_budget() {
         let list =
             Value::Cons(Rc::new(Value::Nat(1)), Rc::new(Value::Cons(Rc::new(Value::Nat(2)), Rc::new(Value::Nil))));
         let nats = Ty::List(Box::new(Ty::Nat));

@@ -1,4 +1,4 @@
-; Highlight captures for the redextape ML-like language.
+; Highlight captures for rxML.
 ;
 ; The broad `(identifier) @variable` pattern and the narrow ones below it deliberately overlap. An
 ; editor resolves that by override order; `crates/redextape-grammar-check` reads raw query matches and

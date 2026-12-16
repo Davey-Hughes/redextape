@@ -91,7 +91,7 @@ struct Decls {
     top: HashSet<Span>,
     /// The accepted `enum`s as coverage reads them: the same table lints and desugar build.
     sums: pattern::Sums,
-    /// Each C-like `enum` tag, a name for `Nat` wherever a type is written.
+    /// Each rxC `enum` tag, a name for `Nat` wherever a type is written.
     enums: HashSet<String>,
 }
 

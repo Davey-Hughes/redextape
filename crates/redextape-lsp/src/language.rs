@@ -64,7 +64,7 @@ impl Language {
         self.diagnostics_with(src, redextape_core::language::Options::default())
     }
 
-    /// `diagnostics`, with a source form parsed under `options`. Only the ML-like front end reads them.
+    /// `diagnostics`, with a source form parsed under `options`. Only the rxML front end reads them.
     #[must_use]
     pub fn diagnostics_with(self, src: &str, options: redextape_core::language::Options) -> Vec<Diagnostic> {
         match self {
@@ -354,14 +354,8 @@ f: ; the entry
         // `.rxlambda` waits on a term type that carries no source positions at all. `None` is the
         // answer and not an empty index: an empty index would claim the file has no names in it.
         assert!(Language::Lambda.nav("λx. x").is_none());
-        assert!(
-            Language::Source(Source::C).nav("nat main() { nat x = 1; return x; }").is_some(),
-            "the C-like front-end"
-        );
-        assert!(
-            Language::Source(Source::Ml).nav("let x = 1\nlet main = x\n").is_some(),
-            "the ML-like front-end indexes"
-        );
+        assert!(Language::Source(Source::C).nav("nat main() { nat x = 1; return x; }").is_some(), "the rxC front-end");
+        assert!(Language::Source(Source::Ml).nav("let x = 1\nlet main = x\n").is_some(), "the rxML front-end indexes");
     }
 
     #[test]

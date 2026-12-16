@@ -19,7 +19,7 @@ Options:
           Read settings from this file instead of searching for one. Naming a file that does not exist is an error, where finding no file during the search is not
 
       --ml-currying <MODE>
-          How an ML-like (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. `curried` passes one argument per call; `all-at-once` passes a known function all its arguments in one call. An error on any other input
+          How an rxML (`.rxml`) program lowers functions of several parameters, overriding `ml.currying` in `redextape.toml`. `curried` passes one argument per call; `all-at-once` passes a known function all its arguments in one call. An error on any other input
 
           Possible values:
           - curried:     One argument per call, as OCaml reads an application. The default

@@ -51,7 +51,7 @@ pub const REDEXTAPE: &[(&str, TokenClass)] = &[
     ("constructor", TokenClass::Ident),
 ];
 
-/// The C-like front-end. `@type.builtin` is a `Keyword` here and an `Ident` in the ML-like table, because
+/// The rxC front-end. `@type.builtin` is a `Keyword` here and an `Ident` in the rxML table, because
 /// the C lexer reserves `nat`, `bool` and `list` everywhere while the ML lexer leaves them names.
 ///
 /// **A TYPE'S `<` AND `>` ARE `@operator`.** The C lexer has one `<` token, and `list<nat>` classifies
@@ -71,7 +71,7 @@ pub const REDEXTAPE_C: &[(&str, TokenClass)] = &[
     ("variable.parameter", TokenClass::Ident),
 ];
 
-/// The ML-like front-end. `@type.builtin` is an `Ident` here: the ML lexer has no `nat`, `bool` or `list`
+/// The rxML front-end. `@type.builtin` is an `Ident` here: the ML lexer has no `nat`, `bool` or `list`
 /// keyword, so a type word is the same token as a name, and the query alone tells the two apart.
 ///
 /// `@variable` also covers `_`, which the ML classifier calls an identifier in patterns and types.

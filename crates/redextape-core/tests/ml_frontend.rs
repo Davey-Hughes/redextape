@@ -1,4 +1,4 @@
-//! The ML-like front-end end to end: what a `.rxml` program's values, types and missing patterns read
+//! The rxML front-end end to end: what a `.rxml` program's values, types and missing patterns read
 //! as, and each refused program's message and place. The oracles in `three_way_oracle.rs` hold the
 //! values to every backend; this file holds the spelling.
 
@@ -12,7 +12,7 @@ use redextape_core::typeck::result_type;
 use redextape_core::value::{MAX_PRINT_NODES, Value};
 use redextape_core::{RunError, Severity, analyze_in, run_in};
 
-/// The program's type and its value, both as the ML-like front-end spells them.
+/// The program's type and its value, both as the rxML front-end spells them.
 fn spelled(src: &str) -> (String, String) {
     let (program, diags) = Language::Ml.parse(src, ParseFor::Run);
     assert_eq!(diags, Vec::new(), "{src}");

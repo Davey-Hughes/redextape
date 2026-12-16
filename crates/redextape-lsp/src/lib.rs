@@ -74,7 +74,7 @@ pub struct Server {
     /// Settled by `initialize`. `Utf16` until then, which is the protocol's default and the right
     /// answer for the window in which no negotiation has happened.
     encoding: Encoding,
-    /// How an ML-like document's diagnostics lower a function of several parameters: `ml.currying` in
+    /// How an rxML document's diagnostics lower a function of several parameters: `ml.currying` in
     /// `initializationOptions`, then in each `workspace/didChangeConfiguration`'s `settings`. Curried
     /// when missing or unreadable. Hover, definitions, references and the outline keep the curried parse.
     currying: Currying,
@@ -230,7 +230,7 @@ impl Server {
         vec![self.publish(&uri)]
     }
 
-    /// A new `ml.currying` republishes every open document, since an ML-like one's diagnostics may
+    /// A new `ml.currying` republishes every open document, since an rxML one's diagnostics may
     /// change with it; the same mode again publishes nothing.
     fn did_change_configuration(&mut self, params: &serde_json::Value) -> Vec<Outgoing> {
         let currying = currying_in(params.get("settings"));
@@ -261,8 +261,8 @@ impl Server {
     /// Format a whole document.
     ///
     /// **THE ANSWER IS `null`, NOT AN ERROR, FOR EVERY CASE THIS SERVER CANNOT FORMAT** — an
-    /// unknown URI, a language it does not serve, a language it serves with no printer (C-like,
-    /// ML-like), a file that does not parse. `null` is what LSP
+    /// unknown URI, a language it does not serve, a language it serves with no printer (rxC,
+    /// rxML), a file that does not parse. `null` is what LSP
     /// says "no edits" is, and an error would surface in the editor as a failed command for the
     /// ordinary case of formatting a file that currently has a syntax error in it.
     fn formatting(&self, id: Id, params: serde_json::Value) -> Outgoing {
@@ -1000,7 +1000,7 @@ state q1: accept
         }
     }
 
-    /// A C-like program that `f`'s declared `x` is read and written in.
+    /// An rxC program that `f`'s declared `x` is read and written in.
     const NAV_RXC: &str =
         "nat f(nat n) {\n    nat x = n;\n    x += 1;\n    return x;\n}\nnat main() { return f(1); }\n";
 
@@ -1019,7 +1019,7 @@ state q1: accept
     }
 
     #[test]
-    fn a_c_like_document_is_answered_by_its_own_front_end() {
+    fn an_rxc_document_is_answered_by_its_own_front_end() {
         let mut server = Server::new();
         init_hierarchical(&mut server);
         let out = did_open(&mut server, "file:///a.rxc", "redextape_c", NAV_RXC);
@@ -1068,10 +1068,10 @@ state q1: accept
             "textDocument/formatting",
             &json!({ "textDocument": { "uri": "file:///a.rxc" }, "options": { "tabSize": 4, "insertSpaces": true } }),
         ));
-        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats C-like source");
+        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats rxC source");
     }
 
-    /// A C-like tagged struct, an `enum` and a `switch` over it.
+    /// An rxC tagged struct, an `enum` and a `switch` over it.
     const SHAPES_RXC: &str = "enum kind { SQUARE, RECT };\nstruct shape { enum kind kind; nat w; nat h; };\nnat area(struct shape s) { switch (s.kind) { case SQUARE: return s.w * s.w; default: return s.w * s.h; } }\nnat main() { return area((struct shape){.kind = RECT, .w = 2, .h = 5}); }\n";
 
     /// `(line, start, end)` of each location `v` lists, all on one line each.
@@ -1091,7 +1091,7 @@ state q1: accept
     }
 
     #[test]
-    fn c_like_structs_enumerators_and_switch_labels_navigate_and_hover() {
+    fn rxc_structs_enumerators_and_switch_labels_navigate_and_hover() {
         let uri = "file:///s.rxc";
         let mut server = Server::new();
         init_hierarchical(&mut server);
@@ -1164,7 +1164,7 @@ state q1: accept
     }
 
     #[test]
-    fn a_c_like_builtin_hovers_as_a_c_declaration() {
+    fn an_rxc_builtin_hovers_as_a_c_declaration() {
         let mut server = Server::new();
         init_hierarchical(&mut server);
         did_open(&mut server, "file:///b.rxc", "redextape_c", "list<nat> main() { return cons(1, {}); }");
@@ -1174,7 +1174,7 @@ state q1: accept
     }
 
     #[test]
-    fn a_c_like_outline_recovers_following_functions_and_locals() {
+    fn an_rxc_outline_recovers_following_functions_and_locals() {
         let uri = "file:///recovery.rxc";
         for (src, at) in [
             ("nat f(nat x\nnat main() { nat good = 2; return good; }", (1, 34, 1, 17)),
@@ -1208,7 +1208,7 @@ state q1: accept
     }
 
     #[test]
-    fn a_c_like_type_error_is_published_in_c_spelling() {
+    fn an_rxc_type_error_is_published_in_c_spelling() {
         let mut server = Server::new();
         init_hierarchical(&mut server);
         let out = did_open(&mut server, "file:///c.rxc", "redextape_c", "nat main() { return true; }");
@@ -1217,7 +1217,7 @@ state q1: accept
     }
 
     #[test]
-    fn c_like_recovery_does_not_restart_at_a_parameter_type() {
+    fn rxc_recovery_does_not_restart_at_a_parameter_type() {
         let uri = "file:///bad-parameters.rxc";
         for (bad, main, message) in [
             ("nat f(void) { return 1; }", "nat main() { return 2; }", "`void`"),
@@ -1876,13 +1876,13 @@ state q1: accept
         );
     }
 
-    /// The shadowed fixture in the ML-like spelling. Each `let` is its own binding, as in redextape,
+    /// The shadowed fixture in the rxML spelling. Each `let` is its own binding, as in redextape,
     /// and `main` is the program's value: an `.rxml` document served by redextape's parser would
-    /// refuse this text, so a clean publish and these answers come from the ML-like front-end.
+    /// refuse this text, so a clean publish and these answers come from the rxML front-end.
     const NAV_RXML_SHADOWED: &str = "let x = 1\nlet x = x + 1\nlet main = x\n";
 
     #[test]
-    fn an_ml_like_document_navigates_by_its_own_bindings() {
+    fn an_rxml_document_navigates_by_its_own_bindings() {
         let mut server = Server::new();
         init_hierarchical(&mut server);
         let out = did_open(&mut server, "file:///a.rxml", "redextape_ml", NAV_RXML_SHADOWED);
@@ -2065,7 +2065,7 @@ state q1: accept
             "textDocument/formatting",
             &json!({"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": true}}),
         ));
-        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats ML-like source");
+        assert_eq!(success_value(&out), serde_json::Value::Null, "nothing formats rxML source");
     }
 
     /// A `match` that misses a constructor is reported with the ML spelling of what it misses.
@@ -2965,8 +2965,8 @@ state q1: accept
         }
     }
 
-    /// All at once changes only an ML-like document's diagnostics: C-like and redextape documents publish
-    /// what they publish curried, and an ML-like one navigates and outlines by the curried parse.
+    /// All at once changes only an rxML document's diagnostics: rxC and redextape documents publish
+    /// what they publish curried, and an rxML one navigates and outlines by the curried parse.
     #[test]
     fn the_mode_leaves_other_forms_and_ml_navigation_as_they_were() {
         let servers = || {

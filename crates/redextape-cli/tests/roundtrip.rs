@@ -279,10 +279,10 @@ fn emit_then_run_rxm_reproduces_the_reference_answer() {
         .stdout("[1, 2, 3]\n");
 }
 
-/// The rxm round trip from a C-like program: the `.rxm` file prints as the register machine's own
+/// The rxm round trip from an rxC program: the `.rxm` file prints as the register machine's own
 /// listing language prints a list, `[4, 3, 2, 1]`, where `run` on the `.rxc` prints `{4, 3, 2, 1}`.
 #[test]
-fn emit_then_run_rxm_of_a_c_like_program_reproduces_the_reference_answer() {
+fn emit_then_run_rxm_of_an_rxc_program_reproduces_the_reference_answer() {
     let dir = redextape_test_support::ScratchDir::new("roundtrip-rxm-c").unwrap();
     let src = dir.join("countdown.rxc");
     let art = dir.join("countdown.rxm");
@@ -352,10 +352,10 @@ fn an_ml_variant_prints_in_ml_spelling_and_its_rxm_file_in_rxm_spelling() {
     assert!(out.lines().any(|l| l == "enum option<A> { None, Some(A) }"), "{out}");
 }
 
-/// A C-like struct prints with C's designators from every source backend, and the `.rxm` file it emits
+/// An rxC struct prints with C's designators from every source backend, and the `.rxm` file it emits
 /// prints it as the register machine's own listing language prints a record, `point { x: 3, y: 8 }`.
 #[test]
-fn a_c_like_struct_prints_with_designators_from_every_backend_and_in_rxm_spelling_from_its_file() {
+fn an_rxc_struct_prints_with_designators_from_every_backend_and_in_rxm_spelling_from_its_file() {
     let dir = redextape_test_support::ScratchDir::new("roundtrip-c-struct").unwrap();
     let src = dir.join("point.rxc");
     let art = dir.join("point.rxm");
