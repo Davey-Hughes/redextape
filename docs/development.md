@@ -81,7 +81,8 @@ tests for the workers and the app. `pnpm test:browser` runs the Chromium project
 `TIMING_FILES` one at a time. The asm oracle and clif app files keep their shared fixtures in
 `browser-timing`; the decided λ value rewind case runs there in its own file while `worker.test.ts`
 stays in `browser`. CI's `web` job runs all these projects with Node in one coverage gate
-(`pnpm run test:coverage`). Chromium tests get two retries in CI and zero locally.
+(`pnpm run test:coverage`), where each project gets one worker or tab fewer than the CPUs the
+container may use, and at most ten. Chromium tests get two retries in CI and zero locally.
 
 `pnpm test:firefox` runs the browser tier in Playwright's Firefox (install it once with
 `pnpm exec playwright install firefox`), where each Chromium-only test is skipped with its reason.

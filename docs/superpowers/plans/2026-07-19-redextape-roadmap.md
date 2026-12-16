@@ -57499,3 +57499,28 @@ byte; all ten copies compared equal.
   equality on variants** are still refused.
 - **The outline lists `area` beside `shape` but not `main`**, as it did before this branch for every ML program.
 - **The site's picker does not list `shapes.rxml`.**
+
+#### SIZE THE WEB JOB'S BROWSER TABS BY ITS CPU QUOTA (2026-12-16, lane `size-web-tabs-by-cpu`)
+
+Most of the `web` job's failures on runner `450440e2` since #238 came from its tab count. That runner starts each job
+container with `--cpus 4`. Vitest's own default there was three tabs, since Node's `availableParallelism` sees the quota. #238 set
+`VITEST_MAX_WORKERS` to 10 to hold the larger runner down, which raised the smaller one from three to ten.
+
+| `web` runs on `450440e2` since 2026-11-01 that reached the end of the suite | Passed | Failed | Median suite time |
+| --- | --- | --- | --- |
+| Vitest's default (three tabs) | 89 | 11 | 562 s |
+| ten tabs, before #297 | 0 | 67 | 661 s |
+| ten tabs, after #297 | 5 | 9 | 672 s |
+
+The step now gives each Vitest project one worker fewer than the CPUs the container may use, at most ten, and prints
+the count. Containers given 1, 4, 12 and 32 CPUs got 1, 3, 10 and 10. `browser` and `browser-scrollbars` each have a
+pool of their own, so their tabs add up while both run, as they did before. The grouping and retries from #238 and
+#297 stay. Of the eleven runs that failed at three tabs, the last five include four with Node cases at the 5 s limit,
+which #238 raised and moved ahead of the browser projects; the other seven failed on browser cases.
+
+Measured locally on `cbf78375`, `browser` and `browser-scrollbars` with CI's two retries, one run each with the count
+set by hand, under a 200% CPU quota to stand in for four slower cores: ten tabs failed 15 tests in 8 files in 851 s;
+three tabs passed all 266 files in 712 s with no retry.
+
+This does not touch the runs that end with "Browser connection was closed", seen only on the larger runner (six since
+#238), whose cause is not known.

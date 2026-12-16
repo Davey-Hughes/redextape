@@ -976,10 +976,15 @@ jobs:
       # check. A separate coverage job would re-install Rust, wasm-pack and Chromium for a signal this
       # job already carries, and would add a `require` line to `gate` that could be forgotten.
       - name: Unit tests + coverage gate
-        # Cap browser/node worker fan-out on the shared runner so parallel Rust jobs do not starve Chromium tabs.
-        env:
-          VITEST_MAX_WORKERS: "10"
-        run: pnpm run test:coverage
+        # EACH PROJECT'S TAB COUNT FOLLOWS THE CPUS THIS CONTAINER MAY USE: one fewer, at most ten. The runners give a
+        # job different CPU quotas, and a fixed count that suits the larger one starves every tab on the smaller
+        # until tests time out. `availableParallelism` sees the quota, where `nproc` reports the host's CPUs.
+        # The ten leaves the parallel Rust jobs room on a large runner.
+        run: |
+          VITEST_MAX_WORKERS="$(node -p 'Math.max(1, Math.min(10, os.availableParallelism() - 1))')"
+          export VITEST_MAX_WORKERS
+          echo "VITEST_MAX_WORKERS=$VITEST_MAX_WORKERS"
+          pnpm run test:coverage
       - name: Build the app
         run: pnpm run build:app
 
