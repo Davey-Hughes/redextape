@@ -1,15 +1,60 @@
 import type { EditorView } from '@codemirror/view'
 import { computeAccessibleName } from 'dom-accessibility-api'
 import { beforeAll, describe, expect, it } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
 import { LAYOUT_STORAGE_KEY } from '../../src/layout'
 import { parseWorkspace } from '../../src/workspace'
-import { mainLeafIds, SHELL, showFourViews, stateIdle, toggle, until } from './harness'
+import { buttonOf, mainLeafIds, SHELL, showFourViews, stateIdle, toggle, until } from './harness'
 
 beforeAll(async () => {
   document.body.innerHTML = SHELL
   const view: EditorView = await (await import('../../src/main')).ready
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'let x = 40; x + 2' } })
   await until(stateIdle, 'the first compile')
+})
+
+describe('header order with the menus closed', () => {
+  it.each([
+    [1280, true],
+    [641, true],
+    [640, false],
+    [390, false],
+  ])('at %i px, tabs between Examples and the preceding control in both directions', async (width, inline) => {
+    await page.viewport(width, 896)
+    const header = document.querySelector('header.bar')
+    const group = document.querySelector('#views-shown')
+    const workspace = buttonOf('workspace')
+    const examples = buttonOf('examples')
+    await until(
+      () => group?.parentElement === (inline ? header : document.querySelector('#workspace-menu')),
+      'the view toggles in their responsive position',
+    )
+
+    const lastToggle = group?.querySelector<HTMLButtonElement>('.view-toggle:last-child')
+    const preceding = inline ? lastToggle : workspace
+    if (!preceding) throw new Error('no control before Examples')
+    preceding.focus()
+    expect(document.activeElement, 'the preceding control starts focused').toBe(preceding)
+    await userEvent.tab()
+    expect(document.activeElement, 'Tab reaches Examples').toBe(examples)
+    await userEvent.tab({ shift: true })
+    expect(document.activeElement, 'Shift+Tab returns to the preceding control').toBe(preceding)
+
+    const controls = [...document.querySelectorAll('header.bar > button, header.bar > #views-shown')]
+    expect(controls.map((control) => control.id)).toEqual([
+      'workspace',
+      ...(inline ? ['views-shown'] : []),
+      'examples',
+      'share',
+      'appearance',
+      'about',
+      'settings',
+    ])
+  })
+
+  it('has no accessible Hidden views action', async () => {
+    await expect.element(page.getByRole('button', { name: 'Hidden views', exact: true })).not.toBeInTheDocument()
+  })
 })
 
 describe('the app header', () => {

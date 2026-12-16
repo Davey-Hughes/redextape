@@ -50,6 +50,7 @@ const places = (): Record<string, number | number[]> => ({
  */
 const markup = {
   narrow: { hidden: true, display: '' },
+  settingsClearance: Number.NEGATIVE_INFINITY,
   wide: new Map<StyleId, ReturnType<typeof places>>(),
   pressed: [...HEADER_ORDER] as string[],
   order: [] as (string | undefined)[],
@@ -76,6 +77,13 @@ beforeAll(async () => {
     hidden: queryEl('#views-shown').hasAttribute('hidden'),
     display: getComputedStyle(queryEl('#views-shown')).display,
   }
+  // The harness preloads STIX, so leave it out of the stack to measure before the caret face arrives.
+  await page.viewport(640, 844)
+  root.style.setProperty('--font-ui', '"Inter", ui-sans-serif, system-ui, sans-serif')
+  markup.settingsClearance =
+    queryEl('#settings').getBoundingClientRect().top - queryEl('#workspace').getBoundingClientRect().bottom
+  root.style.removeProperty('--font-ui')
+
   // 1280 px, THE MARKUP ALONE, IN EACH STYLE: `data-style` is what the pre-paint script sets from storage.
   await page.viewport(1280, 896)
   for (const style of STYLE_IDS) {
@@ -99,6 +107,10 @@ describe('the views toggles, in the page’s markup before the app is up', () =>
   it('are not drawn in a narrow window, by the stylesheet and with no attribute set', () => {
     expect(markup.narrow.hidden, 'precondition: nothing has set the attribute').toBe(false)
     expect(markup.narrow.display, 'the group is drawn in a narrow window').toBe('none')
+  })
+
+  it('keeps Settings below Workspace at 640 px before the caret font arrives', () => {
+    expect(markup.settingsClearance).toBeGreaterThan(0)
   })
 
   it('are one for each kind, none of them pressed', () => {

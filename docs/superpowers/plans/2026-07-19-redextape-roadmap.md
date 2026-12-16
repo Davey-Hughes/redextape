@@ -57395,3 +57395,27 @@ The expansion probe passed within the same budgets. `sum-to` still has the large
 countdown now has the largest term overall, 2,544,630 nodes (its old peak was 32,730; the old corpus peak was
 104,416). It exceeds the 20,000-node tree cap and did not render as a tree. The separate final-leg check still
 reached normal form. The grouped picker, C picker description and ML shapes twin remain for their own lanes.
+
+#### REMOVE THE HIDDEN VIEWS DROPDOWN FROM THE HEADER (2026-12-15)
+
+The read-only list added in #262 no longer takes up space in the header on desktop or behind a `◫` on phones.
+Examples follows the view toggles when they are in the header and follows the workspace button when the toggles
+are in its menu. The extra spacing rules for fitting the dropdown are gone; the common header gaps and the
+notice spacer still serve the remaining controls.
+
+At widths up to 40rem, the empty Appearance button reserves space until its label arrives so Settings stays on
+the second row while the caret font loads. The filled button sizes to its contents. At 640 px in Firefox, five
+fresh production loads collapsed from 91 to 46 px and back to 91 px; with the reservation injected, all seven
+stayed at 91 px, including two with STIX deliberately delayed. The first-paint test reproduces the pre-boot
+state with Inter loaded and STIX absent, and checks that Settings stays below Workspace.
+
+The workspace still retains panes hidden by a toggle, remembers arrangements, and keeps inactive Stage tabs
+available. Closing a view still differs from toggling it off. Saved layouts and share links keep their format.
+
+The keyboard regression first found the old button at all four widths (390, 640, 641 and 1280 px). The replacement
+checks Tab and Shift+Tab between Examples and its neighbour, the order of the remaining controls, and the absence
+of the old action by its accessible name.
+
+Typecheck, the Node suite, and the focused and full Chromium suites passed. The built page opened in Chromium with
+the source editor and Examples available. The focused Firefox run passed the new keyboard and order checks. Its one
+failure, the desktop workspace menu's preset row wrapping onto two lines, also reproduced on the unchanged base.
