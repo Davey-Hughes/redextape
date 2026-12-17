@@ -1,6 +1,8 @@
-import type { Example } from './examples'
+import type { EXAMPLE_GROUPS, Example } from './examples'
 import { HEADER_ORDER, KIND_WORD } from './layout'
+import { knownLanguage, LANGUAGE_NAME, type LanguageId } from './lsp-protocol'
 import type { PaneKind } from './panes'
+import { radioGroup } from './view-header'
 import { PRESETS, type Preset, presetOf, type Switches } from './workspace'
 
 /**
@@ -25,7 +27,8 @@ export function wireMenu(button: HTMLButtonElement, menu: HTMLElement, onOpen?: 
     button.setAttribute('aria-expanded', String(open))
     if (!open) return
     onOpen?.()
-    const first = menu.querySelector<HTMLElement>('a[href], button:not([disabled]), select')
+    // NOT AN UNCHECKED CHOICE OF A RADIO GROUP, which no Tab reaches (`view-header.ts`'s `radioGroup`).
+    const first = menu.querySelector<HTMLElement>('a[href], button:not([disabled]):not([tabindex="-1"]), select')
     if (first !== null) first.autofocus = true
   })
 }
@@ -37,16 +40,63 @@ export function presetName(p: Preset | null): string {
 }
 
 /**
- * Fill `examples ▾`'s menu: one item per example, in the manifest's order, each its title over its one-line description
- * (Plan 7 part 6a spec §4.2). Picking one closes the menu before `pick` runs, as every header menu's item does.
+ * Fill `examples ▾`'s menu: a choice of language over that language's list, one item per example in the manifest's
+ * order, each its title over its one-line description (Plan 7 part 6a spec §4.2). It opens on `now`, the program's
+ * language. Picking an example closes the menu before `pick` runs, as every header menu's item does.
+ *
+ * **EVERY LIST IS IN THE MENU AND ONE IS DRAWN**, the others `inert` and laid out at no height (`style.css`), so the
+ * menu is as wide as its widest list and choosing a language changes its height alone.
  *
  * **NAMED BY `aria-label`, AS THE VIEW MENU'S TWO-LINE ITEMS ARE** (`view-header.ts`'s `item`): built from the content,
  * the name would join the two spans with a space only while they are not `display: inline`, which is a rule about the
  * stylesheet rather than about the item.
  */
-export function exampleItems(menu: HTMLElement, examples: readonly Example[], pick: (e: Example) => void): void {
-  menu.replaceChildren(
-    ...examples.map((example) => {
+export function exampleItems(
+  menu: HTMLElement,
+  groups: typeof EXAMPLE_GROUPS,
+  now: LanguageId,
+  pick: (e: Example) => void,
+): void {
+  let shown = now
+  const lists = groups.map(({ language, about, examples }) => {
+    const list = document.createElement('div')
+    list.className = 'example-list'
+    list.dataset.language = language
+    list.setAttribute('role', 'group')
+    list.setAttribute('aria-label', `${LANGUAGE_NAME[language]} examples`)
+    const line = document.createElement('p')
+    line.className = 'example-about'
+    line.id = `example-about-${language}`
+    line.textContent = about
+    // SAID WITH THE GROUP: the first Tab past the choice of language lands on an example, which is after the line.
+    list.setAttribute('aria-describedby', line.id)
+    list.append(line, ...items(examples))
+    return list
+  })
+  const show = (): void => {
+    for (const list of lists) list.inert = list.dataset.language !== shown
+  }
+  const choice = radioGroup(
+    {
+      label: 'language',
+      choices: groups.map(({ language }) => ({ value: language, label: LANGUAGE_NAME[language] })),
+      current: () => shown,
+      pick: (value) => {
+        shown = knownLanguage(value) ?? shown
+        show()
+      },
+    },
+    'language-choice',
+  )
+  choice.el.classList.add('language-choices')
+  show()
+  const stack = document.createElement('div')
+  stack.className = 'example-lists'
+  stack.append(...lists)
+  menu.replaceChildren(choice.el, stack)
+
+  function items(examples: readonly Example[]): HTMLElement[] {
+    return examples.map((example) => {
       const b = document.createElement('button')
       b.type = 'button'
       b.className = 'example'
@@ -64,8 +114,8 @@ export function exampleItems(menu: HTMLElement, examples: readonly Example[], pi
         pick(example)
       })
       return b
-    }),
-  )
+    })
+  }
 }
 
 /** One switch in the workspace menu: what it is called, and the words its two values go by (spec §4). */

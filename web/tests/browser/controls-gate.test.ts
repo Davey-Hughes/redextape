@@ -2,7 +2,9 @@ import type { EditorView } from '@codemirror/view'
 import { computeAccessibleName } from 'dom-accessibility-api'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { page } from 'vitest/browser'
+import { EXAMPLE_GROUPS } from '../../src/examples'
 import { HEADER_ORDER, KIND_WORD } from '../../src/layout'
+import { LANGUAGE_IDS } from '../../src/lsp-protocol'
 import { DAY, EMBER, legacyLayout } from '../node/base16-fixtures'
 import { base16Dialog, SHELL, selectedTab, stageTab, stateIdle, tabLeaves, until, workspaceMenu } from './harness'
 
@@ -124,6 +126,8 @@ function controls(): HTMLElement[] {
   return [...scope.querySelectorAll<HTMLElement>('button, select, input, textarea, a[href]')].filter((el) => {
     if (el.matches('input[type="hidden"]')) return false
     if (el.closest('[hidden]') !== null) return false
+    // WHAT IS `inert` IS OUT OF REACH TOO: the examples menu's lists for the languages not chosen.
+    if (el.closest('[inert]') !== null) return false
     if (el.closest('dialog:not([open])') !== null) return false
     const popover = el.closest<HTMLElement>('[popover]')
     return popover === null || popover.matches(':popover-open')
@@ -259,6 +263,16 @@ describe.each(STATES)('every control in $name', ({ name, picks, tiled }) => {
       const read = check(`${name}: #${button.id}`)
       walked.push(...read.map((el) => el.id))
       if (button.id === 'workspace') inWorkspaceMenu = read
+      // EACH LANGUAGE'S LIST IN TURN, since the examples menu draws one and keeps the others `inert`.
+      if (button.id === 'examples')
+        for (const language of LANGUAGE_IDS) {
+          menu?.querySelector<HTMLButtonElement>(`[role="radio"][data-value="${language}"]`)?.click()
+          const items = check(`${name}: #examples on ${language}`).filter((el) => el.matches('.example'))
+          expect(
+            items.map((el) => el.dataset.example),
+            `${name}: ${language}'s examples walked`,
+          ).toEqual(EXAMPLE_GROUPS.find((g) => g.language === language)?.examples.map((e) => e.id))
+        }
       if (menu?.matches(':popover-open')) menu.hidePopover()
     }
     // THE `views` TOGGLES ARE WALKED IN THE WORKSPACE MENU, where this window's width puts them; they have no ids.

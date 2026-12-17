@@ -41,6 +41,8 @@ describe('a link whose reading throws', () => {
     expect(await decodeLink(LINK, ['unary', 'binary'], [4, 8])).toEqual({
       kind: 'program',
       program: 'let x = 40; x + 2',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       listing: 'as-built',

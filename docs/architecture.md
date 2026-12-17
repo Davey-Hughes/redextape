@@ -11,17 +11,17 @@ list, so it can only speak for machines this compiler produced. The module's `st
 `init`, runs when the module loads and is not among the eight. One of the eight,
 `compileWithCaps`, lowers the step caps for tests, and no product module calls it: the web app's
 browser-tier tests and `redextape-wasm`'s own browser tests do, to reach a cap stop in a few
-thousand steps. `web/` is a real app: a source pane with lint diagnostics and syntax highlighting
-driven by a committed tree-sitter grammar — it loads asynchronously, so only the first paint waits
-on it, and every reparse and rebuild after that runs inside the same `ViewUpdate` as the keystroke
-that triggered it — a λ pane that draws the term as a tree you can fold, an rxm pane, and a
-Turing-machine pane showing all five tapes, a status line, a state diagram and a virtualized
-δ-table: current state and the rule about to fire highlighted, following the machine by default and
-a control to reattach it after a manual scroll detaches it, toggleable, and tested rendering only a
-viewport's worth of rows. **All three legs — λ, Turing machine and rxm — are steppable forward and
-backward** through a recorded, byte-budgeted history that drops its oldest steps as a run goes on
-(◀ ▶ ⏭ ⏵ ↺), with a caps affordance (`[continue]`) for a run stopped at its step cap, which raises
-the cap and records on.
+thousand steps. `web/` is a real app: a source pane that takes redextape, rxC and rxML programs, with
+lint diagnostics and syntax highlighting driven by each language's committed tree-sitter grammar — a
+grammar loads asynchronously, so only the first paint in its language waits on it, and every reparse
+and rebuild after that runs inside the same `ViewUpdate` as the keystroke that triggered it — a λ
+pane that draws the term as a tree you can fold, an rxm pane, and a Turing-machine pane showing all
+five tapes, a status line, a state diagram and a virtualized δ-table: current state and the rule
+about to fire highlighted, following the machine by default and a control to reattach it after a
+manual scroll detaches it, toggleable, and tested rendering only a viewport's worth of rows. **All
+three legs — λ, Turing machine and rxm — are steppable forward and backward** through a recorded,
+byte-budgeted history that drops its oldest steps as a run goes on (◀ ▶ ⏭ ⏵ ↺), with a caps
+affordance (`[continue]`) for a run stopped at its step cap, which raises the cap and records on.
 Clicking a construct in one pane marks the same construct in the others, and a running step
 underlines the source construct it came from. A top-level **clif** view steps Cranelift IR via `pkg-clif/`
 (`ClifSession`), and a top-level **asm** view adds compiled machine code: under `clif` + `x86-64`, it steps
@@ -264,11 +264,13 @@ By default, rxML functions take one argument at a time. `let rec` starts a recur
 `and` adds to it. `::` lowers to the shared list constructor. Under that default the rxML map-fold
 example uses partial application and hits the fitted Turing machines' default step caps; the other
 backends return `9`. The all-at-once mode (`Currying::AllAtOnce`, `--ml-currying all-at-once`, the
-language server's and the web package's `ml.currying`) lowers a function of several parameters as one
-function and an application as one call. A pass after parsing gives each call of a known name what
-that name owes: one call when the counts match, a call of the rest on the result when there are more
-arguments, and a closure over fresh `$` parameters when there are fewer. Under it map-fold returns `9`
-on every backend. A program lowered curried that stops at the caps says so in its CLI message.
+language server's and the web package's `ml.currying`, *functions* in the app's source view menu)
+lowers a function of several parameters as one function and an application as one call. A pass after
+parsing gives each call of a known name what that name owes: one call when the counts match, a call
+of the rest on the result when there are more arguments, and a closure over fresh `$` parameters
+when there are fewer. Under it map-fold returns `9` on every backend. Where the Turing machine of a
+program lowered curried stops at the caps, the CLI's message names the other mode, and so does the
+app, in the inspector or at the end of the results line, which a narrow window cuts.
 
 In the rxML outline, a declaration's range includes parentheses around its body and the selection
 range covers only the name. When an unfinished declaration reads the next `let` as a local binding,

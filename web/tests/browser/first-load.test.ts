@@ -49,6 +49,8 @@ describe('a first visit', () => {
   it('stores it as its compile posts it', () => {
     expect(parseProgram(localStorage.getItem(PROGRAM_STORAGE_KEY), ['binary'], fieldWidths() as number[])).toEqual({
       text: FIRST_LOAD.text,
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       listing: 'as-built',

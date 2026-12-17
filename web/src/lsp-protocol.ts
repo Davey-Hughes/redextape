@@ -74,9 +74,45 @@ export type LspDocumentSymbol = {
  * returns empty and no diagnostic is ever published for that document. There is no error, no
  * console warning and no visible difference from a clean file.
  */
-export const LANGUAGE_IDS = ['redextape'] as const
+export const LANGUAGE_IDS = ['redextape', 'redextape_c', 'redextape_ml'] as const
 
 export type LanguageId = (typeof LANGUAGE_IDS)[number]
+
+/** `v` as a language of this build, or `null`: what a stored program or a link names. */
+export const knownLanguage = (v: unknown): LanguageId | null => LANGUAGE_IDS.find((id) => id === v) ?? null
+
+/**
+ * Each language's name on the page, as core's `Language::label` has it: the examples menu's lists, a pick's notice, and
+ * the source view's title and editor.
+ */
+export const LANGUAGE_NAME = {
+  redextape: 'redextape',
+  redextape_c: 'rxC',
+  redextape_ml: 'rxML',
+} as const satisfies Record<LanguageId, string>
+
+/**
+ * How an rxML function of several parameters is lowered, as core's `Currying::name` spells the modes: one call for each
+ * argument, or one call for them all. No other language's program reads it.
+ *
+ * **A MODE THE LANGUAGE SERVER DOES NOT KNOW READS AS CURRIED THERE, AND THE SERVER DOES NOT SAY SO.**
+ */
+export const CURRYING_MODES = ['curried', 'all-at-once'] as const
+
+export type Currying = (typeof CURRYING_MODES)[number]
+
+/**
+ * The setting's name and each mode's in the source view's `⋯`. **WHAT THE READOUT SAYS TO CHOOSE IS SPELT FROM THESE**,
+ * and `pages.test.ts` holds the help page to them, so neither can name a choice the menu does not have.
+ */
+export const CURRYING_SETTING = 'functions'
+export const CURRYING_NAME = {
+  curried: 'curried',
+  'all-at-once': 'all at once',
+} as const satisfies Record<Currying, string>
+
+/** `v` as a mode of this build, or `null`: what a stored program or a link names. */
+export const knownCurrying = (v: unknown): Currying | null => CURRYING_MODES.find((mode) => mode === v) ?? null
 
 /**
  * How each language reads in a sentence shown to a user — the colourer's failure notice, which
@@ -89,20 +125,24 @@ export type LanguageId = (typeof LANGUAGE_IDS)[number]
  */
 export const LANGUAGE_LABEL = {
   redextape: 'source',
+  redextape_c: 'source',
+  redextape_ml: 'source',
 } as const satisfies Record<LanguageId, string>
 
 /** The file extension each language's synthetic document URI carries. Never fetched, never parsed. */
 export const EXTENSION_OF_LANGUAGE = {
   redextape: 'rxt',
+  redextape_c: 'rxc',
+  redextape_ml: 'rxml',
 } as const satisfies Record<LanguageId, string>
 
 /**
- * A synthetic, per-view document URI.
+ * A synthetic document URI, naming a view and the language its text is in.
  *
- * **PER VIEW RATHER THAN PER LANGUAGE**: the server keys documents by this string, so a document is the
- * view's that holds it, whatever its language. It is never fetched and never parsed: `gen-lsp-types` is
- * taken with default features precisely so `Uri` stays a newtype over `String`, and nothing on either side
- * resolves it.
+ * **A VIEW HAS A DOCUMENT OF ITS OWN IN EACH LANGUAGE**: the server keys documents by this string and reads one in the
+ * language it was opened with, so a view whose language changes closes one document and opens another. The URI is never
+ * fetched and never parsed: `gen-lsp-types` is taken with default features precisely so `Uri` stays a newtype over
+ * `String`, and nothing on either side resolves it.
  */
 export function documentUri(viewId: string, language: LanguageId): string {
   return `redextape:///view/${viewId}.${EXTENSION_OF_LANGUAGE[language]}`

@@ -72,6 +72,23 @@ describe('ClifSync', () => {
     expect(posts).toEqual([null])
   })
 
+  /**
+   * **A PROGRAM PUT IN THE EDITOR BRINGS ITS LISTING WITH IT**, which no view's switch announces: the run that carries
+   * it is the first the sync hears of it.
+   */
+  it('keeps to the listing a run carried, whatever was wanted before it', () => {
+    const { s, posts } = sync()
+    s.ran('as-built')
+    s.settled()
+    s.want('optimised')
+    s.scheduled()
+    s.ran('as-built')
+    s.settled()
+    expect(posts, 'the listing wanted before the run was asked for again').toEqual(['optimised'])
+    s.retry()
+    expect(posts).toEqual(['optimised', 'as-built'])
+  })
+
   it('uses custom equality for AsmConfig instances with identical fields and posts when target or listing changes', () => {
     const posts: (AsmConfig | null)[] = []
     const s = new ClifSync<AsmConfig>((c) => posts.push(c), asmConfigEqual)

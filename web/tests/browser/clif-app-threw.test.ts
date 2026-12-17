@@ -106,7 +106,13 @@ it("runs a link's CLIF position no more once the stepper throws on the run to it
   const past = THROW_AT + 1000
   const mark = ear.heard.length
   const workspace = serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' })
-  location.hash = await encodeLink({ program: LOOP_SHORT, encoding: 'binary', workspace, positions: { clif: past } })
+  location.hash = await encodeLink({
+    program: LOOP_SHORT,
+    language: 'redextape',
+    encoding: 'binary',
+    workspace,
+    positions: { clif: past },
+  })
   await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'the open')
   const isRefusal = (h: (typeof ear.heard)[number]) =>
     'reply' in h && h.reply.kind === 'clif-listing' && h.reply.listing === null

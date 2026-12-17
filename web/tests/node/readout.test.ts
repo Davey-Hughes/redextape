@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ASM_ABSENT, CLIF_ABSENT } from '../../src/protocol'
-import { programRows, programSegments } from '../../src/readout'
+import { type ProgramResult, programRows, programSegments } from '../../src/readout'
 import { REMOVED_STEP_WORDS } from '../removed-wording'
 import { rxmSnapshot } from './rxm-fixtures'
 
@@ -25,12 +25,13 @@ const result = (gen = GEN, pinned = false) =>
     legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: CLIF_ABSENT, asm: ASM_ABSENT },
     pinned,
   }) as never
+const segmentsOf = (r: ProgramResult | null) => programSegments(r).map((s) => s.text)
 /** The strip for `result()`. */
 const PLAIN = ['λ 42 · 7 reductions', 'rxm 42 · 55 instructions', 'TM 42 · 2,870 transitions · width 8']
 
 describe('programSegments', () => {
   it('reads value and counts per leg, with no normal-form text', () => {
-    expect(programSegments(result())).toEqual(PLAIN)
+    expect(segmentsOf(result())).toEqual(PLAIN)
   })
 
   /**
@@ -39,14 +40,14 @@ describe('programSegments', () => {
    */
   it('marks a pinned TM width, and not auto’s', () => {
     const widthRow = (r: never) => programRows(r).find((row) => row.label === 'TM width')
-    expect(programSegments(result(GEN, true))[2]).toBe('TM 42 · 2,870 transitions · width 8 (pinned)')
+    expect(segmentsOf(result(GEN, true))[2]).toBe('TM 42 · 2,870 transitions · width 8 (pinned)')
     expect(widthRow(result(GEN, true))?.value).toBe('8 cells (pinned)')
-    expect(programSegments(result(GEN, false))[2]).toBe('TM 42 · 2,870 transitions · width 8')
+    expect(segmentsOf(result(GEN, false))[2]).toBe('TM 42 · 2,870 transitions · width 8')
     expect(widthRow(result(GEN, false))?.value).toBe('8 cells')
   })
 
   it('says a program that does not compile, and how many errors', () => {
-    const s = programSegments({
+    const s = segmentsOf({
       kind: 'no-session',
       diagnostics: [{ severity: 'Error' }, { severity: 'Warning' }],
     } as never)
@@ -64,7 +65,7 @@ describe('programSegments', () => {
       legs: { lambda: LAMBDA, rxm: RXM, tm: TM, clif: RXM, asm: RXM },
       pinned: false,
     }
-    expect(programSegments(r as never)).toEqual([...PLAIN, 'clif 42 · 55 instructions', 'asm 42 · 55 instructions'])
+    expect(segmentsOf(r as never)).toEqual([...PLAIN, 'clif 42 · 55 instructions', 'asm 42 · 55 instructions'])
   })
 
   it('says nothing for a leg that was declined but its reason', () => {
@@ -74,7 +75,7 @@ describe('programSegments', () => {
       gen: GEN,
       legs: { lambda: LAMBDA, rxm: RXM, tm: declined, clif: CLIF_ABSENT, asm: ASM_ABSENT },
     } as never
-    expect(programSegments(r)[2]).toBe('TM declined — no TM for this program')
+    expect(segmentsOf(r)[2]).toBe('TM declined — no TM for this program')
     expect(programRows(r).filter((row) => row.label.startsWith('TM'))).toEqual([
       { label: 'TM declined', value: 'no TM for this program' },
     ])
@@ -95,8 +96,79 @@ describe('programSegments', () => {
     }
     const rows = programRows({ kind: 'result', gen: GEN, legs, pinned: false } as never)
     expect(rows.filter((r) => r.label.endsWith('recording'))).toEqual([])
-    const read = [...rows.map((r) => r.value), ...programSegments({ kind: 'result', gen: GEN, legs } as never)]
+    const read = [...rows.map((r) => r.value), ...segmentsOf({ kind: 'result', gen: GEN, legs } as never)]
     expect(read.filter((text) => REMOVED_STEP_WORDS.some((w) => text.includes(w)))).toEqual([])
+  })
+})
+
+/**
+ * **WHAT TO DO WHEN A CURRIED PROGRAM'S TM STOPS AT A CAP**, at the end of the TM's segment in the strip and of the
+ * inspector's rows: for that program alone, for that leg alone, and only while its line says so.
+ */
+describe('the hint on a curried TM stopped at a cap', () => {
+  const HINT = 'curried — try “all at once”'
+  const WHOLE = `${HINT} in the source view’s ⋯`
+  const CAP = 5_000_000
+  const CAPPED_TM = { status: { ...TM.status, total_steps: CAP, run: 'Running' as const }, value: 'Unfinished' }
+  const CAPPED_RXM = {
+    status: { ...RXM.status, run: 'Capped' as const, cap: 'Steps' as const, total_steps: CAP },
+    value: 'Unfinished',
+  }
+  /** A program lowered curried, its TM stopped at compile's cap and its clif leg shown, but for `legs`. */
+  const curried = (legs: object = {}, flag = true) =>
+    ({
+      kind: 'result',
+      gen: GEN,
+      legs: { lambda: LAMBDA, rxm: RXM, tm: CAPPED_TM, clif: RXM, asm: ASM_ABSENT, ...legs },
+      pinned: false,
+      curried: flag,
+      rxmCompiled: null,
+    }) as never
+  /** Whether each readout has the hint, which is in both or in neither. */
+  const hinted = (r: never): boolean => {
+    const strip = programSegments(r).some((s) => s.text.includes('curried'))
+    expect(programSegments(r).some((s) => s.title.includes('curried'))).toBe(strip)
+    expect(programRows(r).some((row) => row.value.includes('curried'))).toBe(strip)
+    return strip
+  }
+
+  it('ends the TM’s segment, and is whole in its tooltip', () => {
+    const text = 'TM not finished · stopped after 5,000,000 transitions at a cap · width 8'
+    expect(programSegments(curried())).toEqual([
+      { text: 'λ 42 · 7 reductions', title: 'λ 42 · 7 reductions' },
+      { text: 'rxm 42 · 55 instructions', title: 'rxm 42 · 55 instructions' },
+      { text: `${text} · ${HINT}`, title: `${text} · ${WHOLE}` },
+      { text: 'clif 42 · 55 instructions', title: 'clif 42 · 55 instructions' },
+    ])
+  })
+
+  /** **A ROW NOT EVERY PROGRAM HAS MOVES NO OTHER**, so it is not beside the TM's, with the clif leg's under it. */
+  it('is whole in the inspector, under every other row', () => {
+    const without = programRows(curried({}, false))
+    expect(without.at(-1)?.label, 'precondition: the TM’s rows are not the last').toMatch(/^clif /)
+    expect(programRows(curried())).toEqual([...without, { label: 'TM functions', value: WHOLE }])
+  })
+
+  it('is not there for a program not lowered curried', () => {
+    expect(hinted(curried({}, false))).toBe(false)
+  })
+
+  it('is not there for a TM that finished, faulted or was declined, at whatever cap another leg stopped', () => {
+    const others = { rxm: CAPPED_RXM, clif: CAPPED_RXM, asm: CAPPED_RXM }
+    const fault = { Fault: { message: 'a number the machine stores outgrew the 4-cell tape field' } }
+    const declined = {
+      ...TM.status,
+      available: false,
+      reason: 'no TM for this program',
+      width: null,
+      total_steps: null,
+    }
+    for (const [tm, why] of [
+      [TM, 'finished'],
+      [{ ...TM, value: fault }, 'faulted'],
+      [{ status: declined, value: null }, 'declined'],
+    ] as const)
+      expect(hinted(curried({ ...others, tm })), why).toBe(false)
   })
 })
 
@@ -109,7 +181,7 @@ describe('programRows', () => {
     expect(rows.every((r) => r.value !== '')).toBe(true)
     // THE STRIP'S OWN BUILDER IS THE CONTRAST, asserted rather than assumed: a claim that the inspector
     // keeps what the strip drops is only worth making beside the thing that drops it.
-    expect(programSegments(result()).join(' ')).not.toContain('normal form')
+    expect(segmentsOf(result()).join(' ')).not.toContain('normal form')
   })
 
   /**

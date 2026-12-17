@@ -117,6 +117,7 @@ describe.each(['rxm', 'clif'] as const)("a link's %s step past a full cap", (leg
     async ({ caps, program, line, why, pc }) => {
       const fragment = await encodeLink({
         program,
+        language: 'redextape',
         encoding: 'binary',
         workspace: serializeWorkspace({
           ...defaultWorkspace('wide'),
@@ -150,6 +151,7 @@ describe('the llvm listing at a full cap', () => {
     async ({ caps, program, pc }) => {
       const fragment = await encodeLink({
         program,
+        language: 'redextape',
         encoding: 'binary',
         workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: RXM_AND_LLVM, focused: 'source' }),
         positions: POSITIONS.rxm,

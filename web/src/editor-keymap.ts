@@ -14,13 +14,12 @@ import { type KeymapMode, readKeymap, writeKeymap } from './editor-prefs'
  * SETTING needs: the user picks *vim* in the menu and the editor they are looking at answers to vim
  * from the next keystroke, keeping everything they have typed.
  *
- * **THE COLOURER IS NOT IN ONE, AND THAT IS A DECISION RATHER THAN AN OVERSIGHT.** `colour.ts`'s
- * `treeSitterColour` also changes what it does after the editor is built — it paints nothing until its
- * grammar `.wasm` has loaded, then repaints everything. But it changes its OWN state, from inside a
- * `ViewPlugin` that is installed once and never replaced; nothing outside the editor ever needs to
- * swap it for a different extension. A compartment there would add a reconfiguration path with no
- * reconfigurer, and would invite a later reader to conclude that "loads asynchronously" is what
- * compartments are for. It is not: "is replaced from outside" is.
+ * **THE COLOURER IS IN ONE FOR ITS LANGUAGE, NOT FOR ITS LOADING.** `colour.ts`'s `treeSitterColour` also
+ * changes what it does after the editor is built — it paints nothing until its grammar `.wasm` has loaded,
+ * then repaints everything. But it changes its OWN state there, from inside a `ViewPlugin`, and needs no
+ * compartment for it. It has one (`editor-language.ts`) because a change of the program's language replaces
+ * it with another language's: "is replaced from outside" is what compartments are for, and "loads
+ * asynchronously" is not.
  *
  * **ONE `Compartment` INSTANCE FOR THE MODULE, WHICH IS SAFE AND IS NOT A SHARED
  * SETTING.** A `Compartment` is an identity token, not a container: each `EditorState` keeps its own

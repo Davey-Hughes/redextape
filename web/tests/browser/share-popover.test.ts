@@ -180,6 +180,8 @@ describe('share', () => {
     expect(opened).toEqual({
       kind: 'whole',
       program: 'let x = 40; x + 2',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'unary',
       width: null,
       listing: 'as-built',

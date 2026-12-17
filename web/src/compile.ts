@@ -1,5 +1,6 @@
 import type { AsmConfig } from './asm-view'
 import type { ClifSync } from './clif-sync'
+import type { Currying, LanguageId } from './lsp-protocol'
 import type { Listing } from './protocol'
 import type { SessionClient } from './session-client'
 
@@ -14,13 +15,18 @@ export const DEBOUNCE_MS = 300
  * dependencies. A compile is a `supersede` and a `request` against the program's client, each told to the CLIF sync,
  * and nothing more.
  *
- * **THE ENCODING, THE WIDTH AND THE LISTING ARE THUNKS, READ AT EACH POST**: each is the program's, which `main.ts`
- * holds and a TM or CLIF view's gesture changes, and a choice made during the debounce must reach the post it delays.
- * The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this factory listens to nothing.
+ * **THE LANGUAGE, THE CURRYING, THE ENCODING, THE WIDTH AND THE LISTING ARE THUNKS, READ AT EACH POST**: each is the
+ * program's, which `main.ts` holds and a pick, a link or a view's gesture changes, and a change made during the
+ * debounce must reach the post it delays. The gesture itself calls `schedule` (`main.ts`'s `chooseEncoding`), so this
+ * factory listens to nothing.
  */
 export function createCompile(deps: {
   client: SessionClient
   results: HTMLElement
+  /** The language the source is written in, read at each post. */
+  language: () => LanguageId
+  /** How an rxML program's functions take their arguments, read at each post. */
+  currying: () => Currying
   /** The program's encoding, read at each post: what a TM view's `⋯` menu last chose (`main.ts`). */
   encoding: () => string
   /** The program's field width, read at each post: `null` for auto (`field-width.ts`). */
@@ -41,6 +47,8 @@ export function createCompile(deps: {
   const {
     client,
     results,
+    language: languageNow,
+    currying: curryingNow,
     encoding: encodingNow,
     width: widthNow,
     clif: clifNow,
@@ -82,7 +90,7 @@ export function createCompile(deps: {
       const width = widthNow()
       const clif = clifNow()
       const asm = asmNow?.() ?? null
-      client.request(gen, src, encoding, width, clif, asm)
+      client.request(gen, src, encoding, width, clif, asm, languageNow(), curryingNow())
       clifSync.ran(clif)
       asmSync?.ran(asm)
       // **THE PROGRAM IS STORED WHERE IT IS POSTED — Plan 7 part 6a spec §4.3.** A keystroke, an encoding or width change, a

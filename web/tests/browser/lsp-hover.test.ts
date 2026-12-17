@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { idle, SHELL, until } from './harness'
+import { idle, retryUntilTooltipOpens, SHELL, tooltipTextOf, until } from './harness'
 
 /**
  * **HOVER, THROUGH THE APP** — Plan 7 part 3c, design §8.6 and §11.2.
@@ -51,8 +51,6 @@ const RANGE_PROGRAM = 'let x = 42;\nx'
 /** Where the `4` of `42` sits in `RANGE_PROGRAM` — `NAT_OFFSET` above, one character wider. */
 const RANGE_NAT_START = 8
 
-const tooltipTextOf = (v: EditorView): string | null => v.dom.querySelector('.cm-hover-answer')?.textContent ?? null
-
 /**
  * Put the caret at `pos` on `v` and confirm it actually holds the focus — the precondition
  * `vim-keymap.test.ts`'s own `caretTo` states: every assertion below is about where a gesture landed,
@@ -98,31 +96,6 @@ async function hoverOver(v: EditorView, pos: number): Promise<void> {
   const content = v.dom.querySelector<HTMLElement>('.cm-content')
   if (content === null) throw new Error('no .cm-content to hover over')
   await userEvent.hover(content, { position: contentCoordsAt(v, pos) })
-}
-
-/**
- * Repeat `gesture` on `v` until `tooltipTextOf(v)` is non-null, or give up after roughly nine seconds
- * and let `until`'s own message describe the final attempt.
- *
- * **THIS RETRIES A CODEMIRROR RACE, UNRELATED TO THE F2 BINDING'S `until`.** `HoverPlugin.update`, in
- * vendored `@codemirror/view`, clears its own in-flight `activateHover` promise on ANY view update,
- * including a geometry-only one with zero transactions — this page's own reflow, landing inside the LSP
- * round trip. That race is identical for the pointer path and for the F2 path, and exists whichever way
- * `until` reads. Retrying is what a person hitting the same gap would also do, and does not touch what
- * this test asserts about what happens once a tooltip is actually open.
- */
-async function retryUntilTooltipOpens(v: EditorView, gesture: () => Promise<void>): Promise<void> {
-  const giveUpAt = performance.now() + 9000
-  while (performance.now() < giveUpAt) {
-    await gesture()
-    const attemptEndsAt = performance.now() + 600
-    while (performance.now() < attemptEndsAt) {
-      if (tooltipTextOf(v) !== null) return
-      await new Promise((r) => setTimeout(r, 25))
-    }
-  }
-  await gesture()
-  await until(() => tooltipTextOf(v) !== null, 'a tooltip to open')
 }
 
 describe('hover, through the app', () => {

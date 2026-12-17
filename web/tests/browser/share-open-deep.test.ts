@@ -55,7 +55,13 @@ beforeAll(async () => {
     focused: 'pane-1',
   })
   localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram(STORED))
-  const fragment = await encodeLink({ program: PROGRAM, encoding: 'unary', workspace, positions: {} })
+  const fragment = await encodeLink({
+    program: PROGRAM,
+    language: 'redextape',
+    encoding: 'unary',
+    workspace,
+    positions: {},
+  })
   history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready

@@ -22,6 +22,7 @@ let view: EditorView
 beforeAll(async () => {
   const fragment = await encodeLink({
     program: LINKED,
+    language: 'redextape',
     encoding: 'unary',
     workspace: serializeWorkspace(fourViewWorkspace()),
     positions: { lambda: 100 },

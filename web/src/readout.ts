@@ -1,6 +1,7 @@
 import { showWorkerError } from './banner'
 import { n } from './format'
 import { LEG_NAME, LEGS } from './legs'
+import { CURRYING_NAME, CURRYING_SETTING } from './lsp-protocol'
 import type { ResultLegs } from './protocol'
 import { noSessionRows, type Row, resultRows } from './results'
 import type { Diagnostic } from './types'
@@ -31,6 +32,8 @@ export type ProgramResult =
       readonly legs: Readonly<ResultLegs>
       /** The reply's own `pinned`: whether the TM leg's width is the user's choice, which its rows mark. */
       readonly pinned: boolean
+      /** The reply's own `curried`: whether the program was lowered curried, which a TM stopped at a cap is told of. */
+      readonly curried: boolean
       /** Where compile's rxm run stopped (`LegState.total`): the rxm row counts so far only past it. */
       readonly rxmCompiled: number | null
     }
@@ -44,30 +47,55 @@ export type ProgramResult =
  */
 const PINNED = '(pinned)'
 
+type Result = Extract<ProgramResult, { kind: 'result' }>
+
+/**
+ * What to do about a curried program's TM stopped at a cap, in the words of the source view's `functions` choice: as the
+ * strip's line ends, and whole, as the inspector and the strip's tooltip have room for it.
+ */
+const CURRIED = `${CURRYING_NAME.curried} — try “${CURRYING_NAME['all-at-once']}”`
+const CURRIED_WHOLE = `${CURRIED} in the source view’s ⋯`
+
+/**
+ * Whether the program was lowered curried and its TM's line says it stopped at a cap, as `results.ts` words the steps of
+ * an `Unfinished` TM. **THE STORED RESULT ALONE SAYS IT**, as it does that line: words that went as a `continue` took the
+ * run on would move what is after them while the rest of the line still said the same.
+ */
+const curriedAtCap = (r: Result): boolean => r.curried && r.legs.tm.value === 'Unfinished'
+
 /** `results.ts`'s rows for the program, a pinned TM width marked. */
-function programResultRows(r: Extract<ProgramResult, { kind: 'result' }>): Row[] {
+function programResultRows(r: Result): Row[] {
   return resultRows(r.legs, r.rxmCompiled).map((row) =>
-    r.pinned && row.leg === 'TM' && row.label === 'width' ? { ...row, value: `${row.value} ${PINNED}` } : row,
+    r.pinned && row.leg === LEG_NAME.tm && row.label === 'width' ? { ...row, value: `${row.value} ${PINNED}` } : row,
   )
 }
 
+/** One segment of the strip, and its tooltip: the whole of what the strip may cut or says shorter. */
+export type Segment = { readonly text: string; readonly title: string }
+
+const plain = (text: string): Segment => ({ text, title: text })
+
 /** One segment per leg: its value, its count and why it stopped, from `results.ts`'s own rows. */
-export function programSegments(r: ProgramResult | null): string[] {
+export function programSegments(r: ProgramResult | null): Segment[] {
   if (r === null) return []
   if (r.kind === 'error') return []
-  if (r.kind === 'no-session') return noSessionRows([...r.diagnostics]).map((row) => row.value)
+  if (r.kind === 'no-session') return noSessionRows([...r.diagnostics]).map((row) => plain(row.value))
   const rows = programResultRows(r)
-  const leg = (name: string): string => {
+  const leg = (name: string): Segment => {
     const own = rows.filter((row) => row.leg === name)
     const declined = own.find((row) => row.label === 'declined')
-    if (declined !== undefined) return `${name} declined — ${declined.value}`
+    if (declined !== undefined) return plain(`${name} declined — ${declined.value}`)
     const value = own.find((row) => row.label === 'value')?.value
     // THE WIDTH GOES LAST, AS `width N` (spec §9's `TM 42 · 18,574 transitions · width 8`): `results.ts`
     // lists it first, as `N cells`, for a table where each row has its label beside it.
     const rest = own.filter((row) => !['value', 'normal form', 'term so far', 'width'].includes(row.label))
     const tmWidth = r.legs.tm.status.width
     const width = name === 'TM' && tmWidth !== null ? [`width ${n(tmWidth)}${r.pinned ? ` ${PINNED}` : ''}`] : []
-    return [value === undefined ? name : `${name} ${value}`, ...rest.map((row) => row.value), ...width].join(' · ')
+    const text = [value === undefined ? name : `${name} ${value}`, ...rest.map((row) => row.value), ...width].join(
+      ' · ',
+    )
+    if (name !== LEG_NAME.tm || !curriedAtCap(r)) return plain(text)
+    return { text: `${text} · ${CURRIED}`, title: `${text} · ${CURRIED_WHOLE}` }
   }
   // ONE SEGMENT PER LEG, IN `LEGS`' ORDER — λ, rxm, TM, clif — named as `LEG_NAME` names them, which is what
   // `results.ts`'s rows are labelled with. **A LEG WITH NO ROWS HAS NO SEGMENT**: CLIF has none while no stepper is
@@ -103,12 +131,17 @@ export type InspectorRow = {
 /**
  * The program's rows for the inspector (spec §9) — `results.ts`'s own rows: the compression into segments is the
  * STRIP's special case rather than the other way round. The normal-form text the strip leaves out is here.
+ *
+ * **WHAT TO DO ABOUT A CURRIED TM AT A CAP IS THE LAST ROW, AWAY FROM THE TM'S OTHERS**: not every program has it, and a
+ * run taken on to its end loses it, so anywhere else it would move the rows under it.
  */
 export function programRows(r: ProgramResult | null): InspectorRow[] {
   if (r === null || r.kind === 'error') return []
   if (r.kind === 'no-session')
     return noSessionRows([...r.diagnostics]).map((row) => ({ label: row.label, value: row.value }))
-  return programResultRows(r).map((row) => ({
+  const rows = programResultRows(r)
+  if (curriedAtCap(r)) rows.push({ leg: LEG_NAME.tm, label: CURRYING_SETTING, value: CURRIED_WHOLE })
+  return rows.map((row) => ({
     label: `${row.leg} ${row.label}`,
     value: row.value,
     ...(row.note === undefined ? {} : { note: row.note }),
@@ -123,7 +156,7 @@ export function programRows(r: ProgramResult | null): InspectorRow[] {
  * frame, forever; a thunk pair costs two closures and the renderer calls exactly one of them.
  */
 export type Lines = {
-  segments(): readonly string[]
+  segments(): readonly Segment[]
   rows(): readonly InspectorRow[]
 }
 
@@ -171,9 +204,10 @@ export function createReadout(host: HTMLElement): {
       // shape rather than both; calling the chosen one again below to render it would pay for it twice on
       // every frame that changed.
       const rows = mode === 'inspector' ? lines.rows() : []
+      const segments = mode === 'strip' ? lines.segments() : []
       const key =
         mode === 'strip'
-          ? `s\x02${lines.segments().join('\x01')}`
+          ? `s\x02${segments.map((s) => s.title).join('\x01')}`
           : `i\x02${rows.map((r) => `${r.label}\x00${r.value}\x00${r.note ?? ''}`).join('\x01')}`
       if (key === rendered) return
       rendered = key
@@ -202,15 +236,15 @@ export function createReadout(host: HTMLElement): {
         return
       }
       host.replaceChildren(
-        ...lines.segments().map((s) => {
+        ...segments.map((s) => {
           const el = document.createElement('span')
           el.className = 'segment'
-          el.textContent = s
+          el.textContent = s.text
           // THE TOOLTIP IS ON THE SEGMENT, NOT ON THE STRIP. A `title` on `#results` — a `<section>` —
           // gives it an accessible name, which makes it a `region` landmark named after whatever the
           // program last computed, changing on every compile. On the segment it is what it was for:
           // the whole text of a line the stylesheet may have ellipsised.
-          el.title = s
+          el.title = s.title
           return el
         }),
       )

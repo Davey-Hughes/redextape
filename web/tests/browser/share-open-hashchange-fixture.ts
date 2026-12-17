@@ -24,6 +24,7 @@ export const OTHER = 'let z = 3; z + 4'
 /** The link: `ternary`, which this build lacks, and the Debugger preset's workspace, which the page is not in. */
 export const LINK: SharePayload = {
   program: LINKED,
+  language: 'redextape',
   encoding: 'ternary',
   workspace: serializeWorkspace({ ...defaultWorkspace('wide'), switches: PRESETS.debugger }),
   positions: {},

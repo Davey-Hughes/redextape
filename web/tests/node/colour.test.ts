@@ -892,7 +892,7 @@ describe('the grammar registry when something does not load', () => {
   const initRuntime = (): Promise<void> =>
     Parser.init({ locateFile: () => repoFile('../../node_modules/web-tree-sitter/web-tree-sitter.wasm') })
 
-  /** The four grammars the app's views load, each under its language id. */
+  /** Four of the repository's grammars, each under its language id. */
   const GRAMMARS = {
     redextape: 'tree-sitter-redextape',
     redextape_lambda: 'tree-sitter-redextape-lambda',

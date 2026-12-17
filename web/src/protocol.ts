@@ -1,6 +1,7 @@
 import type { AsmCompiled, AsmConfig, AsmState } from './asm-view'
 import { mapLegs } from './legs'
 import type { LinkIndexWire } from './link'
+import type { Currying, LanguageId } from './lsp-protocol'
 import type {
   ClifListing,
   ClifState,
@@ -490,6 +491,10 @@ export type RunRequest =
       gen: number
       src: string
       encoding: string
+      /** The language `src` is written in: absent for redextape. */
+      language?: LanguageId
+      /** How an rxML `src`'s functions take their arguments: absent for curried. */
+      currying?: Currying
       width?: number
       clif: Listing | null
       asm: AsmConfig | null
@@ -819,7 +824,17 @@ export type RunReply =
    * (the TM width design, decision 23). It is carried with the result, not read from the page's width, because a
    * result on screen can be the previous compile's while a newly chosen width compiles.
    */
-  | { kind: 'result'; gen: number; legs: ResultLegs; pinned: boolean }
+  | {
+      kind: 'result'
+      gen: number
+      legs: ResultLegs
+      pinned: boolean
+      /**
+       * Whether lowering split a function of several parameters, or a call of several arguments, into one for each
+       * (`loweredCurried`), without which another mode changes nothing about its TM. Carried for `pinned`'s reason.
+       */
+      curried: boolean
+    }
   /**
    * Where `pkg-clif`'s load stands, posted each time a load is asked for: `loading` as one that must fetch starts, so
    * the page says it is loading only while a load is under way, then `ready` or `failed`. **NO GENERATION**: the worker

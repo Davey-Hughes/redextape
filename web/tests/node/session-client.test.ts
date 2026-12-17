@@ -196,6 +196,33 @@ describe('SessionClient', () => {
     ])
   })
 
+  /** For the width's reason: the worker reads an absent language as redextape. */
+  it('posts the language of a program not in redextape, and no language key for one that is', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {}, noRepaint)
+    c.request(c.supersede(), 'a', 'binary', null, null, null, 'redextape_c')
+    c.request(c.supersede(), 'b', 'binary', null, null, null, 'redextape')
+    expect(sent).toStrictEqual([
+      { kind: 'compile', gen: 1, src: 'a', encoding: 'binary', language: 'redextape_c', clif: null, asm: null },
+      { kind: 'compile', gen: 2, src: 'b', encoding: 'binary', clif: null, asm: null },
+    ])
+  })
+
+  /** For the width's reason: the worker reads an absent mode as curried. */
+  it('posts all at once, and no currying key for curried', () => {
+    const { port, sent } = fakePort()
+    const c = new SessionClient(port, () => {}, noRepaint)
+    c.request(c.supersede(), 'a', 'binary', null, null, null, 'redextape_ml', 'all-at-once')
+    c.request(c.supersede(), 'b', 'binary', null, null, null, 'redextape_ml', 'curried')
+    c.request(c.supersede(), 'c', 'binary', null, null, null, 'redextape_ml')
+    const ml = { kind: 'compile', encoding: 'binary', language: 'redextape_ml', clif: null, asm: null }
+    expect(sent).toStrictEqual([
+      { ...ml, gen: 1, src: 'a', currying: 'all-at-once' },
+      { ...ml, gen: 2, src: 'b' },
+      { ...ml, gen: 3, src: 'c' },
+    ])
+  })
+
   it('delivers a reply whose generation is current', () => {
     const { port, deliver } = fakePort()
     const onReply = vi.fn()
@@ -341,6 +368,7 @@ describe('SessionClient streaming', () => {
         asm: { status: { available: false, reason: '', run: null, cap: null, total_steps: null }, value: null },
       },
       pinned: false,
+      curried: false,
     })
     expect(seen).toEqual(['compiled', 'frames', 'frames', 'result'])
   })

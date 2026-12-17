@@ -2,6 +2,7 @@ import { deflateRawSync } from 'node:zlib'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { defaultArrangement, type LayoutNode } from '../../src/layout'
 import { LEGS } from '../../src/legs'
+import { CURRYING_MODES, LANGUAGE_IDS } from '../../src/lsp-protocol'
 import {
   decodeLink,
   encodeLink,
@@ -10,6 +11,7 @@ import {
   LINK_VERSION,
   MAX_LINK_BYTES,
   type OpenedLink,
+  openedAlone,
   type Positions,
   type SharePayload,
 } from '../../src/share-link'
@@ -34,6 +36,15 @@ const WORKSPACE = serializeWorkspace(defaultWorkspace('wide'))
 /** A link carrying `text` as its payload's JSON, deflated by node's own encoder: any payload, valid or not. */
 const linkOf = (text: string | Uint8Array): string =>
   `${LINK_PREFIX}${deflateRawSync(typeof text === 'string' ? Buffer.from(text) : text).toString('base64url')}`
+
+/** A redextape program at the defaults, in a workspace no build takes: what a case about the JSON written starts from. */
+const FORTY_TWO: SharePayload = {
+  program: 'let x = 40; x + 2',
+  language: 'redextape',
+  encoding: 'binary',
+  workspace: '{}',
+  positions: {},
+}
 
 /** The JSON `fragment` carries, inflated: what `encodeLink` wrote before it compressed it. */
 const inflatedOf = (fragment: string): Promise<string> =>
@@ -77,7 +88,10 @@ describe('encodeLink and decodeLink', () => {
     }
     const width = pick([null, 4, 13, 64])
     const listing = next() < 0.5 ? { listing: 'optimised' as const } : {}
-    return { program, encoding: pick(ENCODINGS), width, ...listing, workspace, positions }
+    const encoding = pick(ENCODINGS)
+    const language = pick(LANGUAGE_IDS)
+    const currying = next() < 0.5 ? { currying: 'all-at-once' as const } : {}
+    return { program, language, ...currying, encoding, width, ...listing, workspace, positions }
   }
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8])('reads back whole what it wrote, generated from seed %i', async (seed) => {
@@ -86,6 +100,8 @@ describe('encodeLink and decodeLink', () => {
     expect(await decodeLink(fragment, ENCODINGS, WIDTHS)).toEqual({
       kind: 'whole',
       program: payload.program,
+      language: payload.language,
+      currying: payload.currying ?? 'curried',
       encoding: payload.encoding,
       width: payload.width,
       listing: payload.listing ?? 'as-built',
@@ -113,8 +129,8 @@ describe('encodeLink and decodeLink', () => {
     }
   })
 
-  it('writes version 1, the program, the encoding, a pinned width, the workspace and the positions', async () => {
-    const payload = { ...generated(10), width: 13 }
+  it('writes version 1, the program, its language, the encoding, a pinned width, the workspace and the positions', async () => {
+    const payload: SharePayload = { ...generated(10), language: 'redextape_c', width: 13 }
     expect(JSON.parse(await inflatedOf(await encodeLink(payload)))).toEqual({ version: 1, ...payload })
   })
 
@@ -124,7 +140,7 @@ describe('encodeLink and decodeLink', () => {
    * Pinned, the width sits beside the encoding.
    */
   it('writes auto with no width key, and a pinned width beside the encoding', async () => {
-    const payload = { program: 'let x = 40; x + 2', encoding: 'binary', workspace: '{}', positions: { tm: 3 } }
+    const payload: SharePayload = { ...FORTY_TWO, positions: { tm: 3 } }
     const auto = '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"tm":3}}'
     expect(await inflatedOf(await encodeLink({ ...payload, width: null }))).toBe(auto)
     expect(await inflatedOf(await encodeLink(payload))).toBe(auto)
@@ -134,12 +150,41 @@ describe('encodeLink and decodeLink', () => {
   })
 
   /**
+   * **A redextape LINK'S PAYLOAD HAS NO `language` KEY**, as an auto link has no `width`, so it is the version-1
+   * payload every build at this version reads alike. Another language sits after the program.
+   */
+  it('writes redextape with no language key, and another language after the program', async () => {
+    const payload: SharePayload = { ...FORTY_TWO, program: 'fact', positions: { tm: 3 } }
+    const written = '{"version":1,"program":"fact","encoding":"binary","workspace":"{}","positions":{"tm":3}}'
+    expect(await inflatedOf(await encodeLink(payload))).toBe(written)
+    expect(await inflatedOf(await encodeLink({ ...payload, language: 'redextape_c' }))).toBe(
+      '{"version":1,"program":"fact","language":"redextape_c","encoding":"binary","workspace":"{}",' +
+        '"positions":{"tm":3}}',
+    )
+  })
+
+  /**
+   * **A CURRIED LINK'S PAYLOAD HAS NO `currying` KEY**, as an auto link has no `width`, so it is the version-1 payload
+   * every build at this version reads alike. All at once sits after the language.
+   */
+  it('writes curried with no currying key, and all at once after the language', async () => {
+    const payload: SharePayload = { ...FORTY_TWO, program: 'f', language: 'redextape_ml', positions: { tm: 3 } }
+    expect(await inflatedOf(await encodeLink(payload))).toBe(
+      '{"version":1,"program":"f","language":"redextape_ml","encoding":"binary","workspace":"{}","positions":{"tm":3}}',
+    )
+    expect(await inflatedOf(await encodeLink({ ...payload, currying: 'all-at-once' }))).toBe(
+      '{"version":1,"program":"f","language":"redextape_ml","currying":"all-at-once","encoding":"binary",' +
+        '"workspace":"{}","positions":{"tm":3}}',
+    )
+  })
+
+  /**
    * **A LINK AS BUILT HAS NO `listing` KEY**, as an auto link has no `width`, so it is the version-1 payload every
    * build at this version reads alike, and `LINK_VERSION` stays 1. Optimised sits after the width.
    */
   it('writes as built with no listing key, and optimised after the width', async () => {
     expect(LINK_VERSION).toBe(1)
-    const payload = { program: 'let x = 40; x + 2', encoding: 'binary', workspace: '{}', positions: { clif: 3 } }
+    const payload: SharePayload = { ...FORTY_TWO, positions: { clif: 3 } }
     expect(await inflatedOf(await encodeLink(payload))).toBe(
       '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"clif":3}}',
     )
@@ -154,7 +199,7 @@ describe('encodeLink and decodeLink', () => {
   })
 
   it('writes default asmTarget and asmListing with no keys, and encodes arm64 and optimised when set', async () => {
-    const payload = { program: 'let x = 40; x + 2', encoding: 'binary', workspace: '{}', positions: { asm: 5 } }
+    const payload: SharePayload = { ...FORTY_TWO, positions: { asm: 5 } }
     expect(await inflatedOf(await encodeLink(payload))).toBe(
       '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"asm":5}}',
     )
@@ -183,6 +228,8 @@ describe('the frozen format of a version 1 link', () => {
       kind: 'whole',
       program:
         'fn sum_to(n) {\n    let mut acc = 0;\n    while n > 0 {\n        acc = acc + n;\n        n = n - 1;\n    }\n    acc\n}\nsum_to(5)\n',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       // WRITTEN BEFORE A LINK COULD CARRY A LISTING, SO IT CARRIES NONE, AND OPENS AS BUILT.
@@ -331,6 +378,8 @@ describe("a link with bytes after its stream's end", () => {
       expect(opened).toEqual({
         kind: 'program',
         program: 'let x = 40; x + 2',
+        language: 'redextape',
+        currying: 'curried',
         encoding: null,
         width: null,
         listing: 'as-built',
@@ -355,6 +404,8 @@ describe('a link that opens the program alone', () => {
   const alone = (encoding: string | null) => ({
     kind: 'program',
     program: 'let x = 40; x + 2',
+    language: 'redextape',
+    currying: 'curried',
     encoding,
     width: null,
     listing: 'as-built',
@@ -451,12 +502,128 @@ describe('a link carrying a width', () => {
     expect(await decodeLink(payloadLink({ version: 2, width: '8' }), ENCODINGS, WIDTHS)).toEqual({
       kind: 'program',
       program: 'let x = 40; x + 2',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       listing: 'as-built',
       asmTarget: 'x86-64',
       asmListing: 'as-built',
     })
+  })
+})
+
+/**
+ * **A LANGUAGE THE BUILD DOES NOT KNOW OPENS THE PROGRAM ALONE, AND IS SAID TO BE UNKNOWN**, where an unlisted width
+ * keeps the link less one position: the language decides every leg's run, so no position the link carries is a step
+ * this build can show.
+ */
+describe('a link carrying a language', () => {
+  const positions = { lambda: 7, rxm: 3, tm: 12, clif: 9, asm: 4 }
+  const opened = (fields: Record<string, unknown>) =>
+    decodeLink(payloadLink({ positions, ...fields }), ENCODINGS, WIDTHS)
+
+  it('opens whole in each language this build has, and as redextape with none, with every position', async () => {
+    for (const language of LANGUAGE_IDS)
+      expect(await opened({ language }), language).toMatchObject({ kind: 'whole', language, positions })
+    expect(await opened({})).toMatchObject({ kind: 'whole', language: 'redextape', positions })
+  })
+
+  it('reads back whole an rxC link it wrote', async () => {
+    const payload: SharePayload = {
+      program: 'nat main() { return 1; }',
+      language: 'redextape_c',
+      encoding: 'binary',
+      workspace: WORKSPACE,
+      positions,
+    }
+    expect(await decodeLink(await encodeLink(payload), ENCODINGS, WIDTHS)).toMatchObject({
+      kind: 'whole',
+      ...payload,
+      workspace: parseWorkspace(WORKSPACE),
+    })
+  })
+
+  it.each(['redextape_hs', 'rxC', '', null, true, 1, ['redextape_c']])(
+    'opens the program alone, its language unknown, for a language of %j',
+    async (language) => {
+      expect(await opened({ language, width: 8 })).toEqual({
+        kind: 'program',
+        program: 'let x = 40; x + 2',
+        language: null,
+        currying: 'curried',
+        encoding: 'binary',
+        width: 8,
+        listing: 'as-built',
+        asmTarget: 'x86-64',
+        asmListing: 'as-built',
+      })
+    },
+  )
+
+  it('opens the program alone in its language, where another field is refused', async () => {
+    expect(await opened({ language: 'redextape_ml', version: 2 })).toMatchObject({
+      kind: 'program',
+      language: 'redextape_ml',
+    })
+  })
+})
+
+/** What the page says of a program opened alone (`openedAlone`), by what of the link this build could not take. */
+it.each([
+  [{ version: 2 }, "opened a shared link's program — its workspace and step positions were left out"],
+  [
+    { encoding: 'ternary' },
+    "opened a shared link's program — its encoding, workspace and step positions were left out",
+  ],
+  [
+    { language: 'redextape_hs' },
+    "opened a shared link's program as redextape — its language is not one this build knows, and its workspace and step positions were left out",
+  ],
+  [
+    { language: 'redextape_hs', encoding: 'ternary' },
+    "opened a shared link's program as redextape — its language is not one this build knows, and its encoding, workspace and step positions were left out",
+  ],
+])('says what a link with %j left out', async (fields, said) => {
+  const opened = await decodeLink(payloadLink(fields), ENCODINGS, WIDTHS)
+  if (opened.kind !== 'program') throw new Error(`the link opened as ${opened.kind}`)
+  expect(openedAlone(opened)).toBe(said)
+})
+
+/**
+ * **A MODE THE BUILD DOES NOT KNOW READS AS CURRIED, AND THE LINK STAYS WHOLE, LESS EVERY POSITION**: an unlisted width
+ * keeps the link less its TM position, and the mode is how the whole program is lowered, so each leg's position is a
+ * step of a run this build cannot make. `toEqual` on the positions, for the width's reason.
+ */
+describe('a link carrying a currying', () => {
+  const whole = { kind: 'whole', program: 'let x = 40; x + 2', language: 'redextape_ml', encoding: 'binary' }
+  const positions = { lambda: 7, rxm: 3, tm: 12, clif: 9, asm: 4 }
+  const opened = (fields: Record<string, unknown>) =>
+    decodeLink(payloadLink({ language: 'redextape_ml', positions, ...fields }), ENCODINGS, WIDTHS)
+  const positionsOf = (link: OpenedLink) => (link.kind === 'whole' ? link.positions : null)
+
+  it('opens whole in each mode, and curried with none, with every position', async () => {
+    for (const currying of CURRYING_MODES)
+      expect(await opened({ currying }), currying).toMatchObject({ ...whole, currying, positions })
+    expect(await opened({})).toMatchObject({ ...whole, currying: 'curried', positions })
+  })
+
+  it.each(['sideways', 'all at once', 'Curried', '', null, true, 1, ['all-at-once']])(
+    'opens whole and curried for a mode of %j, with its workspace and its width, and no position',
+    async (currying) => {
+      const link = await opened({ currying, width: 8 })
+      expect(link).toMatchObject({ ...whole, currying: 'curried', width: 8 })
+      expect(link.kind === 'whole' && link.workspace).toEqual(parseWorkspace(WORKSPACE))
+      expect(positionsOf(link)).toEqual({})
+    },
+  )
+
+  it('opens the program alone in its mode, or curried for one it does not know', async () => {
+    expect(await opened({ version: 2, currying: 'all-at-once' })).toMatchObject({
+      kind: 'program',
+      currying: 'all-at-once',
+    })
+    expect(await opened({ version: 2, currying: 'sideways' })).toMatchObject({ kind: 'program', currying: 'curried' })
   })
 })
 
@@ -506,6 +673,8 @@ describe('a link carrying a listing', () => {
     const alone = {
       kind: 'program',
       program: 'let x = 40; x + 2',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       asmTarget: 'x86-64',
@@ -569,6 +738,7 @@ describe('a link that shows an llvm view', () => {
   it('opens whole with the view, at the rxm position', async () => {
     const payload: SharePayload = {
       program: 'let x = 40; x + 2',
+      language: 'redextape',
       encoding: 'binary',
       width: null,
       workspace,
@@ -636,6 +806,8 @@ describe("a link whose workspace's tree is past the bound", () => {
   const alone = {
     kind: 'program',
     program: 'let x = 40; x + 2',
+    language: 'redextape',
+    currying: 'curried',
     encoding: 'binary',
     width: null,
     listing: 'as-built',

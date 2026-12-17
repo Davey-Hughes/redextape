@@ -241,6 +241,7 @@ describe('the step cap, on the capped worker', () => {
     const wanted = 3 * CAP
     location.hash = await encodeLink({
       program: EXAMPLE,
+      language: 'redextape',
       encoding: 'binary',
       workspace: serializeWorkspace(fourViewWorkspace()),
       positions: { tm: wanted },

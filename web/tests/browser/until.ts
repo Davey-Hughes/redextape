@@ -30,8 +30,8 @@ const sourceOf = (predicate: () => boolean): string => {
  * so one wait can reach this ceiling and still print its own name while two in the same test cannot.
  *
  * **DO NOT PASS `timeoutMs` FROM A CALL SITE.** `tests/node/browser-timeout-invariants.test.ts` fails if a call
- * site under `tests/browser/` or `tests/firefox/` passes a numeric timeout. A wait that genuinely needs longer is a
- * reason to change this default and say why in the commit, not to add a number nothing re-checks.
+ * site under `tests/browser/` or `tests/firefox/` passes a numeric timeout. The one exception is a named constant that
+ * says why (`CAPPED_MS`), in a test whose own bound is longer; otherwise change this default, not one call.
  *
  * **THE REAL CEILING IS `timeoutMs + pollMs`, NOT `timeoutMs` ALONE**, because the throw only fires once
  * a sleep returns and finds the predicate still false. At the defaults that is 10,000 + 20 = 10,020 ms,

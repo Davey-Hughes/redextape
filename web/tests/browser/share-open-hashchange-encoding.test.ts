@@ -169,6 +169,8 @@ describe('a link pasted into a page that started on unary, whose encoding this b
     expect(encodingShown(), 'precondition: the page is on binary').toBe('binary')
     expect(stored(), 'precondition: the last program stored is under binary').toEqual({
       text: LINKED,
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'binary',
       width: null,
       listing: 'as-built',
@@ -189,6 +191,8 @@ describe('a link pasted into a page that started on unary, whose encoding this b
       expect(refused, 'precondition: the write of that compile is refused').toBe(1)
       expect(stored(), 'precondition: the last program stored is still under binary').toEqual({
         text: LINKED,
+        language: 'redextape',
+        currying: 'curried',
         encoding: 'binary',
         width: null,
         listing: 'as-built',

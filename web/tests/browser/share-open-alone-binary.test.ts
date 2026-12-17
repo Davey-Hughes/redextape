@@ -25,7 +25,13 @@ let view: EditorView
 
 beforeAll(async () => {
   localStorage.setItem(PROGRAM_STORAGE_KEY, serializeProgram({ text: 'let x = 40; x + 2', encoding: 'binary' }))
-  const fragment = await encodeLink({ program: LINKED, encoding: 'ternary', workspace: '{}', positions: {} })
+  const fragment = await encodeLink({
+    program: LINKED,
+    language: 'redextape',
+    encoding: 'ternary',
+    workspace: '{}',
+    positions: {},
+  })
   history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`)
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready

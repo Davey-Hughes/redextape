@@ -118,6 +118,7 @@ async function open(program: string, positions: Positions, encoding = 'binary'):
   }
   const fragment = await encodeLink({
     program,
+    language: 'redextape',
     encoding,
     workspace: serializeWorkspace(fourViewWorkspace()),
     positions,

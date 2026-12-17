@@ -34,10 +34,14 @@ export class ClifSync<T = Listing> {
     this.#awaiting = true
   }
 
-  /** A run carrying `wanted` was posted: nothing is posted until its reply. */
+  /**
+   * A run carrying `wanted` was posted: nothing is posted until its reply. **WHAT IT CARRIES IS WHAT THE PAGE SHOWS**,
+   * read as it is posted: a program put in the editor brings its listing with it, and a pick calls no `want` for it.
+   */
   ran(wanted: T | null): void {
     this.#awaiting = true
     this.#sent = wanted
+    this.#wanted = wanted
   }
 
   /** The run's `compiled` or `no-session` came: posts what is wanted if the run carried something else. */

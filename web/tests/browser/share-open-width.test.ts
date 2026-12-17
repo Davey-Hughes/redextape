@@ -32,6 +32,7 @@ import {
 const LINKED = 'let y = 20; y + 5'
 const LINK: SharePayload = {
   program: LINKED,
+  language: 'redextape',
   encoding: 'binary',
   width: 4,
   workspace: serializeWorkspace({ ...fourViewWorkspace(), switches: PRESETS.debugger }),

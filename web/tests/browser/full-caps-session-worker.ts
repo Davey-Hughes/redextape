@@ -9,6 +9,6 @@ export type FullCaps = { readonly stack?: number; readonly heap?: number; readon
 // THE PAGE NAMES THE CAPS IN THE WORKER'S `name`, which is set before the module runs, so this setter still comes before
 // the first compile, as in `capped-session-worker.ts`. The clif stepper takes the rxm caps, so both legs stop at them.
 const { stack, heap, mem } = JSON.parse(self.name) as FullCaps
-useCompile((src, encoding, width, language) =>
-  compileWithCaps(src, encoding, width, STEP_CAP, stack, heap, mem, language),
+useCompile((src, encoding, width, language, currying) =>
+  compileWithCaps(src, encoding, width, STEP_CAP, stack, heap, mem, language, currying),
 )

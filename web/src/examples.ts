@@ -1,12 +1,25 @@
 import arithmetic from './examples/arithmetic.rxt?raw'
 import closure from './examples/closure.rxt?raw'
+import countdownC from './examples/countdown.rxc?raw'
+import countdownMl from './examples/countdown.rxml?raw'
 import countdown from './examples/countdown.rxt?raw'
+import factC from './examples/fact.rxc?raw'
+import factMl from './examples/fact.rxml?raw'
 import fact from './examples/fact.rxt?raw'
 import fact12 from './examples/fact-12.rxt?raw'
+import isEvenC from './examples/is-even.rxc?raw'
+import isEvenMl from './examples/is-even.rxml?raw'
 import isEven from './examples/is-even.rxt?raw'
+import mapFoldC from './examples/map-fold.rxc?raw'
+import mapFoldMl from './examples/map-fold.rxml?raw'
 import mapFold from './examples/map-fold.rxt?raw'
+import shapesC from './examples/shapes.rxc?raw'
+import shapesMl from './examples/shapes.rxml?raw'
 import shapes from './examples/shapes.rxt?raw'
+import sumToC from './examples/sum-to.rxc?raw'
+import sumToMl from './examples/sum-to.rxml?raw'
 import sumTo from './examples/sum-to.rxt?raw'
+import type { LanguageId } from './lsp-protocol'
 import type { StoredProgram } from './program-store'
 import type { Leg } from './protocol'
 
@@ -15,7 +28,7 @@ import type { Leg } from './protocol'
  * do when it is picked.
  *
  * **EACH TEXT IS A FILE, IMPORTED WITH `?raw` AS `colour.ts` IMPORTS ITS QUERIES**, so a missing file fails the build
- * rather than the menu. Each is written as `redextape fmt` leaves it.
+ * rather than the menu. Each `.rxt` is written as `redextape fmt` leaves it.
  *
  * **A PICK KEEPS THE PROGRAM'S ENCODING, SO THE OUTCOMES ARE DECLARED UNDER EVERY ENCODING** (spec §4.5's note of
  * 2026-11-30), and each description is one line true under all of them. Only the TM leg takes an encoding, so only its
@@ -24,9 +37,10 @@ import type { Leg } from './protocol'
 
 /**
  * How a leg's run, taken on by `⏭`, comes out: at its end; still going, for a λ run that has not reached its normal
- * form by `examples.test.ts`'s step; or not at all, because the leg declined the program.
+ * form by `examples.test.ts`'s step; stopped at a cap, which offers `continue`; or not at all, because the leg
+ * declined the program.
  */
-export type Outcome = 'ended' | 'unfinished' | 'declined'
+export type Outcome = 'ended' | 'unfinished' | 'capped' | 'declined'
 
 /** What `encodings()` lists, held equal by the browser `examples.test.ts`; written out so node tests need no wasm. */
 export const EXAMPLE_ENCODINGS = ['unary', 'binary'] as const
@@ -36,8 +50,12 @@ export type ExampleEncoding = (typeof EXAMPLE_ENCODINGS)[number]
 export type Outcomes = Readonly<Record<Leg, Outcome>>
 
 export type Example = {
-  /** The file's name without `.rxt`, and the menu item's `data-example`. */
+  /**
+   * The file's name without its extension, and the menu item's `data-example`: the task, so the same one in each
+   * language that has it.
+   */
   readonly id: string
+  readonly language: LanguageId
   readonly title: string
   /** One line under the title: what it shows and how its legs end or which runs on, true under every encoding. */
   readonly description: string
@@ -64,6 +82,7 @@ const underEveryEncoding = (outcomes: Outcomes): Readonly<Record<ExampleEncoding
 
 const SUM_TO: Example = {
   id: 'sum-to',
+  language: 'redextape',
   title: 'sum_to(5)',
   description: 'a while loop adding 5 down to 1; every leg ends at 15',
   text: sumTo,
@@ -74,6 +93,7 @@ const SUM_TO: Example = {
 export const EXAMPLES: readonly Example[] = [
   {
     id: 'arithmetic',
+    language: 'redextape',
     title: 'let x = 40; x + 2',
     description: 'a binding and a sum; every leg ends at 42',
     text: arithmetic,
@@ -82,6 +102,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'closure',
+    language: 'redextape',
     title: 'a closure',
     description: 'a function that captures n; every leg ends at 42',
     text: closure,
@@ -90,6 +111,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'is-even',
+    language: 'redextape',
     title: 'is_even(6)',
     description: 'two functions calling each other; every leg ends at true',
     text: isEven,
@@ -98,6 +120,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'fact',
+    language: 'redextape',
     title: 'fact(4)',
     description: 'recursion; every leg ends at 24',
     text: fact,
@@ -106,6 +129,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'fact-12',
+    language: 'redextape',
     title: 'fact(12)',
     description: 'a value too wide for unary: rxm, clif and asm end, the TM under binary only, λ keeps reducing',
     text: fact12,
@@ -117,6 +141,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'map-fold',
+    language: 'redextape',
     title: 'map and fold',
     description: 'library methods chained over a list, each given a function; every leg ends at 9',
     text: mapFold,
@@ -125,6 +150,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'shapes',
+    language: 'redextape',
     title: 'match on an enum',
     description: 'matches on an enum and sums the areas; every leg ends at 19',
     text: shapes,
@@ -133,6 +159,7 @@ export const EXAMPLES: readonly Example[] = [
   },
   {
     id: 'countdown',
+    language: 'redextape',
     title: 'countdown(4)',
     description: 'a for loop that builds a list; every leg ends, and the λ, TM, rxm, clif and asm views mark the list',
     text: countdown,
@@ -142,17 +169,109 @@ export const EXAMPLES: readonly Example[] = [
   SUM_TO,
 ]
 
-/** The example a first visit opens on (spec row 3): every one of its legs ends, under every encoding. */
+/**
+ * The example a first visit opens on (spec row 3): every one of its legs ends, under every encoding. **IT STAYS THE
+ * DECLARATION AFTER `EXAMPLES`**: core's `web_examples` test reads this file as text, and takes that list to end here.
+ */
 export const FIRST_LOAD: Example = SUM_TO
 
+/** An rxC or rxML example of the task `id`. */
+const inLanguage =
+  (language: LanguageId) =>
+  (
+    id: string,
+    title: string,
+    description: string,
+    text: string,
+    value: string,
+    outcomes: Outcomes = EVERY_LEG_ENDS,
+  ): Example => ({ id, language, title, description, text, value, outcomes: underEveryEncoding(outcomes) })
+
+const c = inLanguage('redextape_c')
+/** The rxC examples: tasks redextape has too, in its order. */
+export const C_EXAMPLES: readonly Example[] = [
+  c('is-even', 'is_even(6)', 'a while loop with an early return; every leg ends at true', isEvenC, 'true'),
+  c('fact', 'fact(4)', 'a for loop multiplying a running product; every leg ends at 24', factC, '24'),
+  c('map-fold', 'map and fold', 'one loop that does the work of both; every leg ends at 9', mapFoldC, '9'),
+  c(
+    'shapes',
+    'switch on an enum',
+    'sums the areas of a square and a rectangle, each a struct; every leg ends at 19',
+    shapesC,
+    '19',
+  ),
+  c(
+    'countdown',
+    'countdown(4)',
+    'a for loop that builds a list; every leg ends at {4, 3, 2, 1}',
+    countdownC,
+    '{4, 3, 2, 1}',
+  ),
+  c('sum-to', 'sum_to(5)', 'a for loop adding 1 up to 5; every leg ends at 15', sumToC, '15'),
+]
+
+const ml = inLanguage('redextape_ml')
+/** The rxML examples, as `C_EXAMPLES`. */
+export const ML_EXAMPLES: readonly Example[] = [
+  ml(
+    'is-even',
+    'is_even 6',
+    'two functions calling each other, by pattern matching; every leg ends at true',
+    isEvenMl,
+    'true',
+  ),
+  ml('fact', 'fact 4', 'recursion; every leg ends at 24', factMl, '24'),
+  ml(
+    'map-fold',
+    'map and fold',
+    'functions passed to functions, one argument at a time; the TM stops at a cap, every other leg ends at 9',
+    mapFoldMl,
+    '9',
+    { ...EVERY_LEG_ENDS, tm: 'capped' },
+  ),
+  ml(
+    'shapes',
+    'match on a type',
+    'a type with two constructors, told apart by match; every leg ends at 19',
+    shapesMl,
+    '19',
+  ),
+  ml(
+    'countdown',
+    'countdown 4',
+    'recursion that builds a list; every leg ends at [4; 3; 2; 1]',
+    countdownMl,
+    '[4; 3; 2; 1]',
+  ),
+  ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
+]
+
+/** `examples ▾`'s lists, one a language, in `LANGUAGE_IDS`' order, each with a line on how its examples are written. */
+export const EXAMPLE_GROUPS: readonly {
+  readonly language: LanguageId
+  readonly about: string
+  readonly examples: readonly Example[]
+}[] = [
+  { language: 'redextape', about: 'this project’s own language: closures, methods and enums', examples: EXAMPLES },
+  { language: 'redextape_c', about: 'in the style of C: loops, and variables that change', examples: C_EXAMPLES },
+  {
+    language: 'redextape_ml',
+    about: 'in the style of OCaml: recursion, pattern matching, and functions as values',
+    examples: ML_EXAMPLES,
+  },
+]
+
 /**
- * The program a pick of `example` puts in place of `now` (spec §4.5 and its note of 2026-11-30): the example's text
- * **UNDER `now`'S ENCODING**, the user's choice, which a pick has no reason to change; at auto, since a width pinned
- * for one program can overflow another's TM and the outcomes hold at auto (the TM width design, decision 7); and as
- * built for x86-64, the clif listing and the asm view's target and listing the outcomes were measured on.
+ * The program a pick of `example` puts in place of `now` (spec §4.5 and its note of 2026-11-30): the example's text, in
+ * its language, **UNDER `now`'S ENCODING**, the user's choice, which a pick has no reason to change; curried, the mode
+ * the outcomes hold in; at auto, since a width pinned for one program can overflow another's TM and the outcomes hold
+ * at auto (the TM width design, decision 7); and as built for x86-64, the clif listing and the asm view's target and
+ * listing the outcomes were measured on.
  */
 export const pickedProgram = (example: Example, now: StoredProgram): StoredProgram => ({
   text: example.text,
+  language: example.language,
+  currying: 'curried',
   encoding: now.encoding,
   width: null,
   listing: 'as-built',

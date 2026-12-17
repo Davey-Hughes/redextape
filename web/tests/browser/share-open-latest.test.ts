@@ -28,6 +28,7 @@ const BEFORE = 'let x = 40; x + 2'
 /** Link B, the later: `sum_to(5)` in the Debugger preset. */
 const LINK_B = {
   program: SUM_TO,
+  language: 'redextape' as const,
   encoding: 'binary',
   workspace: serializeWorkspace({ ...defaultWorkspace('wide'), switches: PRESETS.debugger }),
   positions: {},
@@ -48,6 +49,7 @@ const KINDS = [
     () =>
       encodeLink({
         program: FACT,
+        language: 'redextape',
         encoding: 'binary',
         workspace: serializeWorkspace({ ...defaultWorkspace('wide'), switches: PRESETS.stage }),
         positions: {},
@@ -55,7 +57,14 @@ const KINDS = [
   ],
   [
     'as its program alone',
-    () => encodeLink({ program: FACT, encoding: 'binary', workspace: 'not a workspace', positions: {} }),
+    () =>
+      encodeLink({
+        program: FACT,
+        language: 'redextape',
+        encoding: 'binary',
+        workspace: 'not a workspace',
+        positions: {},
+      }),
   ],
   ['as nothing, unreadable', () => linkOf('not a payload')],
 ] as const

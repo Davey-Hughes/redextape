@@ -45,7 +45,13 @@ const LINKED = 'let y = 10; y + 5'
  * default workspace, the source beside the TM view, has none for the λ and rxm legs these cases clamp.
  */
 const link = (positions: Positions, program = LINKED): Promise<string> =>
-  encodeLink({ program, encoding: 'unary', workspace: serializeWorkspace(fourViewWorkspace()), positions })
+  encodeLink({
+    program,
+    language: 'redextape',
+    encoding: 'unary',
+    workspace: serializeWorkspace(fourViewWorkspace()),
+    positions,
+  })
 
 const mouse = (type: 'mouseMoved' | 'mousePressed' | 'mouseReleased', at: { x: number; y: number }) =>
   cdp().send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 })

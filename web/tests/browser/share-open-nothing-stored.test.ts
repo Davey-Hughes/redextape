@@ -40,6 +40,7 @@ beforeAll(async () => {
   await page.viewport(414, 896)
   const fragment = await encodeLink({
     program: LINKED,
+    language: 'redextape',
     encoding: 'unary',
     workspace: serializeWorkspace(fourViewWorkspace()),
     positions: {},

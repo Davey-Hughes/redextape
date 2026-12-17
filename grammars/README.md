@@ -1,7 +1,7 @@
 # Grammars
 
 Tree-sitter grammars for redextape's text formats, one per format. The site colours its source
-editor with the first, and Neovim, Helix and Zed can use all six.
+editor with the first three, and Neovim, Helix and Zed can use all six.
 
 | Grammar | Extension | What a file holds |
 |---|---|---|
@@ -18,9 +18,9 @@ grammar leaves out, how it's checked and the full editor setup.
 
 ## Where they're used
 
-On the site, `web/src/colour.ts` loads `tree-sitter-redextape`'s committed `.wasm` and
-`queries/highlights.scm` through `web-tree-sitter`, and they colour the source editor. The rxC, rxML,
-λ, rxm and TM grammars colour external editors only.
+On the site, `web/src/colour.ts` loads the committed `.wasm` and `queries/highlights.scm` of the
+program's language, redextape, rxC or rxML, through `web-tree-sitter`, and they colour the source
+editor. The λ, rxm and TM grammars colour external editors only.
 
 In other editors the grammars do all the colouring. The language server, `redextape-lsp`, sends no
 semantic tokens, so where it runs as well the two don't compete. Of the setups below, only the

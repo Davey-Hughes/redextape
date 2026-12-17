@@ -57561,3 +57561,211 @@ No parser, lowering or printer changed, and both grammars regenerate with nothin
 
 - **The example picker** (branch `language-picker`, not merged) shows its own copy of the two names, which must equal
   `Language::label`.
+
+#### rxC AND rxML EXAMPLES IN THE APP: ONE LIST AT A TIME, THE LANGUAGE CHOSEN IN THE MENU AND CARRIED WITH THE PROGRAM, AND rxML FUNCTIONS CURRIED OR ALL AT ONCE (2026-12-17 UTC, branch `language-picker`, on `main` at `6ca9c24` (#308))
+
+The compiler, the language server and the grammars took rxC and rxML, and the app opened redextape alone. `examples ▾`
+now offers six rxC and six rxML examples beside redextape's nine, and a program's language goes with its text: through
+the compile, the editor's colours, the language server, storage, share links and undo. An rxML program can also be
+lowered all at once. No Rust, grammar or example source changed, and a redextape program with default settings writes
+the same bytes to storage and to a link as before, so both formats stay at version 1.
+
+##### WHAT A PERSON SEES
+
+- `examples ▾` opens on the program's own language: a choice of redextape, rxC and rxML, over that language's list. A
+  pick puts the editor in the language, and its notice names it: "opened the rxC example fact(4)". redextape's notice is
+  as it was.
+- The source view's title names an rxC or rxML program's language, `source · rxC`, and the editor's accessible name ends
+  with it. Both are as they were for redextape, and the view is still `source` in the header's toggles, the Stage's tabs
+  and the notices.
+- An rxC or rxML program has its own grammar's colours, and diagnostics, hover, definitions and an outline. `format`, in
+  the source view's ⋯ and on leaving the editor, is for redextape alone.
+- For an rxML program the source view's ⋯ also has `functions`: `curried` or `all at once`. A choice recompiles, is
+  stored and shared with the program, withdraws a pick's or a link's `undo`, and reaches the language server, whose
+  diagnostics differ between the two.
+- A curried program whose Turing machine stops at a cap says what to do: the strip's TM segment ends "curried — try “all
+  at once”", and its tooltip and the inspector's last row add "in the source view’s ⋯". rxML `map and fold` is the one
+  example that shows it.
+- A link in a language this build does not know opens its program as redextape and says so. A link in a mode it does not
+  know opens whole and curried, without its step positions.
+- The help and about pages, `README.md`, `docs/architecture.md` and three grammar READMEs say the app takes three
+  languages. The help page gives `<fun>` for an rxML function's value, and says the results line names the other mode
+  where it has room: below about 620 px the line is cut before it.
+
+##### DECISIONS
+
+Davey's:
+
+- **The names are rxC and rxML.** `LANGUAGE_NAME` in `web/src/lsp-protocol.ts` is held equal to `Language::label` by a
+  node test that reads `language.rs`, which closes what the entry above left open.
+- **One list at a time, with the language chosen in the menu**, and not one long list.
+- **No switch outside the menu**, where the approved design had one in the header (its decisions 8 and 12).
+- **rxML opens curried**, and a pick always does.
+- **The source view's title names the language** (2026-12-17). Once a pick's notice had gone, nothing on the page said
+  which language the editor read, and text typed in another got errors that did not say why. It is a label: the language
+  is still chosen in the menu alone.
+
+The branch's, each with its reason:
+
+- **The language and the functions mode travel in the editor's undo history** (`web/src/editor-language.ts`), with every
+  program put in whole. The editor's own undo would otherwise put back redextape text to be read, compiled and stored as
+  rxC, or a program that passes a function part of its arguments in the mode that refuses it. Choosing all at once on
+  `map and fold`, as the readout says to, and then Mod-z did the second. The encoding, the width and the listings do not
+  travel, since none decides whether the text compiles. A mode chosen by hand is no step of its own, and a step over a
+  program brings back the mode it last had.
+- **A program that is not rxML compiles, stores and links as curried**, whatever mode a link or a stored program names.
+- **The language's name gives way to the header's controls.** It adds nothing to the width the header breaks its line
+  on, so it is cut where there is no room: at 1280, 1024 and 360 px, in the view as laid out and at 160 px wide, the
+  header is 27 px high and its controls are where redextape's are, in Chromium and Firefox.
+- **A program put in whole is an undo step of its own**, a redextape pick over a redextape program included. A pick soon
+  after typing used to join it, and one Mod-z took back both.
+- **The hint stays while a continued run goes on.** Its line still says "at a cap" until the run's next result, and a
+  hint that went and came back moved what is after it each time.
+- **The strip has the short hint, the tooltip and the inspector the whole sentence.** The whole sentence took the strip
+  to another row in windows from 992 to 1431 px wide, 1280 px among them. The short one is the end of the TM's own line:
+  with the λ, rxm and TM segments, `map and fold` has one row from 1248 px in Chromium and 1224 px in Firefox.
+- **`FIRST_LOAD` stays the declaration after `EXAMPLES` in `web/src/examples.ts`**, ahead of the rxC and rxML lists:
+  core's `web_examples` test reads the file as text and takes the redextape list to end there. With a list between the
+  two it fails on "unsupported example manifest syntax".
+
+##### FIXED ON THE WAY
+
+- **A listing or target chosen in a clif or asm view was still recorded after a pick**, on `main` too, with one language
+  or two: the header said "as built" while the worker was asked for `optimised` again. In `web/src/clif-sync.ts`, what a
+  run carries is now what is wanted.
+- **Diagnostics are dropped when their version is not the open text's.** A change of mode has the server check the old
+  text once more before the new text reaches it, and that answer could be drawn on the new text. A document opened again
+  at an address goes on counting its versions, so a late answer about the one closed there matches none.
+- **Closing a document rejects the requests pending about it**, so a late hover or outline answer about one language's
+  text does not land on another's.
+- **An empty program put in place of an empty one is compiled.** The editor calls it no edit, so a link or an undo that
+  changed only its settings was neither compiled nor stored; on `main` too, as its code reads.
+- **The privacy page lists everything the stored program holds.** On `main` too it left out the clif listing and the asm
+  target and listing. A node test holds its row to the stored fields.
+
+##### MEASUREMENTS
+
+Outcomes, from the app's own worker in Chromium, for 21 examples under both encodings on λ, rxm, TM, clif and x86-64
+asm. Of 210 outcomes 205 are "ends", with the example's value; the other five:
+
+| Example | Encoding | Leg | Outcome | Newest step |
+| --- | --- | --- | --- | --- |
+| redextape `fact(12)` | unary | λ | still reducing | 10,000 |
+| redextape `fact(12)` | unary | TM | declined | none |
+| redextape `fact(12)` | binary | λ | still reducing | 10,155 |
+| rxML `map and fold` | unary | TM | stopped at a cap | 5,000,000 |
+| rxML `map and fold` | binary | TM | stopped at a cap | 5,000,000 |
+
+rxML `map and fold` in each mode, binary:
+
+| Mode | λ | rxm | TM |
+| --- | --- | --- | --- |
+| curried | 9, 595 reductions | 9, 842 instructions | stopped at 5,000,000 transitions, width 8 |
+| all at once | 9, 598 reductions | 9, 352 instructions | 9, 148,273 transitions, width 4 |
+
+The two `map and fold` cases of rxML run to the TM's cap, so `examples.test.ts` gives them a bound of 150 s. Each case
+in a run of its own, one run each, with `VITEST_MAX_WORKERS=3`, where `CPUQuota` stands in for CI's slower runner:
+
+| Encoding | No quota | 200% | 100% |
+| --- | --- | --- | --- |
+| unary | 19.4 s | 17.6 s | 28.4 s |
+| binary | 17.4 s | 16.5 s | 32.8 s |
+
+Other work loaded the machine (load average 22 to 34 on 32 cores). None passes half the bound, so it stays. In the whole
+web suite with coverage, in CI mode with three tabs under a 200% quota, the two cases took 81 s together and
+`examples.test.ts` 151 s.
+
+The image built at `8df1e15` with `docker build` serves `tree-sitter-redextape-c` (38,407 bytes) and
+`tree-sitter-redextape-ml` (37,126 bytes) as `application/wasm`. In Chromium each is fetched at the first pick in its
+language, not at load; rxC `fact(4)` and rxML `map and fold` run and are coloured there with no page or console error.
+
+##### WHAT WAS RUN
+
+On `8df1e15`: `scripts/check-all.sh` whole (base, LLVM and browser) and `scripts/check-slow.sh` (37 tests) passed, and
+so did the web suite with coverage as above, 382 files and 4,800 cases with 2 expected to fail, with every coverage
+floor held. Firefox ran 11 suites as the branch was built, and not its whole project: `currying`, the three
+`example-language*`, `examples`, `examples-menu`, `share-open-hashchange`, `strip`, `strip-pinned-width`, `inspector`
+and `asm-app`.
+
+On `892ee4a`, after the branch's review: `scripts/check-all.sh --no-llvm --no-browser`, the web typecheck and the
+`node` project (2,406 cases) passed. The `browser` and `browser-scrollbars` projects (2,391 passed, 2 expected to fail)
+and, in Firefox, `currying`, the three `example-language*`, `examples-menu` and `source-title` passed on the same
+source, with one case of `currying` added since and run in both engines. The LLVM tier, `scripts/check-slow.sh` and the
+coverage run were not repeated: no Rust changed.
+
+##### THE SABOTAGES
+
+Each was made alone from a saved copy, which was put back and compared equal with `cmp`. The suites are in
+`web/tests/node` and `web/tests/browser`; a number is how many cases failed when it was made. One did not fire at first,
+the mode set after the text, and the case it names was written for it. One never did: the editor's accessible name read
+from what the update listener sets. It is late by one update, and the listener's own next dispatch puts it right.
+
+| Broken | Failed |
+| --- | --- |
+| rxML's `is-even` left out of its list; rxC's `sum-to` spelt `sumto` | node `examples`, which compares each list with its files |
+| `ml` for `redextape_ml` in `LANGUAGE_IDS` | node `lsp-protocol`, against core's ids, extensions and names |
+| the menu built from `EXAMPLES` alone | `examples-menu` (11) |
+| the menu always opening on redextape; the focus on its first choice | `examples-menu`, "the focus on the language chosen, and not on the first" for the second |
+| lists not chosen left reachable (no `inert`) | `examples-menu` (18), three lists reached |
+| lists not chosen given `display: none` | `examples-menu`, the menu's width at 1280 px; not at 360 px, where its least width decides |
+| the line over each list set against the menu's edge | `examples-menu`, at both widths |
+| the notice without the language | `examples-menu`, "opened the example fact(4)" |
+| the worker compiling everything as redextape | `examples`, "fact: no-session"; `examples-menu`, *runs an rxC example as rxC* |
+| a pick keeping the language before it | node `examples` |
+| `language` dropped in `SessionClient.request` | node `session-client` |
+| every compile in the start-up language | `example-language` (2) |
+| storage always writing `language`; a link always writing it | node `program-store` (5); node `share-link` (4) |
+| a stored language taken unchecked | node `program-store` (9) |
+| a link in an unknown language read whole; read as redextape with nothing said | node `share-link` (7; 9), and `share-open-hashchange` for the second |
+| the language dropped from a pick's undo, a reload, a link at start-up, a share payload | `example-language-views`, each alone |
+| no inverse in the history | node `editor-language` (10 of 11); `example-language-undo` (4 of 4) |
+| the inverse with the language alone | node `editor-language` (3); `currying` (4) |
+| a program put in the same language carrying no mode | node `editor-language` (4); `currying` (9) |
+| a mode chosen by hand made an undo step; not told to the editor | node `editor-language` (2) and `currying` (2); `currying` (4) |
+| the editor's undo leaving the mode in force | `currying` (3), an rxML program of one's own that no longer compiles among them |
+| the replacement joined to the typing before it | node `editor-language` (6); `example-language-undo` |
+| the colours left out of the change | node `editor-language` (10), `example-language-undo` and `example-language` |
+| a step or a choice that changes no text leaving the notice's `undo` | `example-language-undo`; `currying` (4) |
+| an undo to redextape leaving the old document open; a pick leaving it open | `example-language-undo`; `example-language` |
+| an update that changes no text not heard, as an empty program over an empty one is | `share-open-hashchange` (3) |
+| a closed document's requests left pending; every document's rejected | node `lsp-client`, one case for both |
+| `format` built for every language; asked for on leaving the editor in every language | `example-language`, one case for both |
+| `clif-sync.ts` without its fix | node `clif-sync`; `example-language-views` (2) |
+| an answer about an earlier version drawn; one with no version dropped | node `lsp-client` (1; 3) |
+| the versions of a document opened again starting at 1 | node `lsp-client`, "of a text closed" drawn |
+| the outline, hover and F12 each asking about redextape's document | `example-language`, one case each |
+| a pick keeping the mode | node `examples`; `currying` (5) |
+| the mode dropped in `SessionClient.request`; ignored by the worker | node `session-client` and `currying` (5); `currying` (4) |
+| no `didChangeConfiguration`; no `initializationOptions` on a restart | node `lsp-client` (2; 1); `currying` (6; 1) |
+| the server not told the mode at load; on a change | `currying` (2; 6) |
+| an unknown mode keeping its positions | node `share-link` (8) |
+| `functions` shown for every language; a mode taken with a program in another | `currying` (2; 1) |
+| the stored mode not written | node `program-store` (2); `currying` (7) |
+| the mode dropped from a share payload, a link at start-up, one pasted whole, one opened alone | `currying`, each alone |
+| a choice of the mode in force recompiling | `currying` |
+| a refused write saying nothing of the mode | `currying`, *is reported as not saved while storage refuses it* |
+| the mode sent to the server after the text | `currying` (2), *never refuse a curried R1 that a link puts in place* among them |
+| `curried` dropped by `replies.ts`; always false from the worker | node `replies`; `currying` (3) |
+| the hint for any curried program; for any program; for an rxm cap | node `readout`; the first in `currying` too |
+| the hint hidden while a continued run goes on; gone at `compiled`, before the result | `currying`, one case each |
+| the strip's text without the hint; with the whole sentence; the tooltip with the short one | node `readout` and `currying`, each |
+| the inspector's row among the TM's | node `readout` |
+| the title set at load alone; the editor's name; redextape named too | `source-title` (2; 1; 2) |
+| the language's name counted in the width the header breaks on; in its heading's case | `source-title` (4; 1) |
+| a list's line not tied to its group; one that takes two rows at 1280 px | `examples-menu` (2; 1) |
+| `all at once` renamed in the menu | node `pages`, against the help page, and `readout` |
+| the language left out of the privacy page's row | node `pages` |
+| the strip's line 0.3 px a character wider | `currying`, a strip of 69.25 px where one row is 28.5 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The strip changes height while a run plays with a construct pinned**, by 17 px, as "is here right now" comes and
+  goes. It does so for any line long enough not to share a row with that sentence: seen at 1280 px in both engines and
+  at 1440 px in Chromium, on rxML `map and fold`. A redextape line about as long does it too, and the strip's rules are
+  `main`'s. The hint is what makes this example's line that long.
+- **All at once, the app's tests hold three examples**: `map and fold`'s TM at 9, and the rxm values of `fact` and
+  `sum-to`. The Rust oracles hold all six.
+- **The menu's choices move by a few pixels** where scroll bars take width, when one language's list scrolls and
+  another's does not. The menu's own width stays.
+- **core's `web_examples` test reads the redextape list alone.** The values the menu declares for rxC and rxML are held
+  by the browser `examples` suite.

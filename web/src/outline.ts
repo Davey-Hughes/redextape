@@ -5,7 +5,8 @@ import { createPanel, type Panel } from './panel'
  * The outline's rows, rendered into a panel body — Plan 7 part 3 spec §5.3, and a consumer of the panel
  * primitive in `panel.ts` rather than a mechanism of its own.
  *
- * **WHAT IT LISTS:** a `redextape` program's `fn` definitions (kind 12) AND its `let` bindings (kind 13).
+ * **WHAT IT LISTS:** the definitions the server finds in the program, whatever its language: its functions (kind 12),
+ * its `let` bindings (kind 13), and its types with their variants or fields.
  *
  * The server answers the hierarchical `DocumentSymbol` shape — that is what `initialize` negotiates,
  * and an entry carries `selectionRange` rather than `location` — and this renders its `children`.

@@ -3,8 +3,10 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { DEFAULT_ENCODING } from '../../src/examples'
 import { splitLeaf } from '../../src/layout'
+import type { LanguageId } from '../../src/lsp-protocol'
 import { encodeLink, type SharePayload } from '../../src/share-link'
 import { PRESETS, serializeWorkspace } from '../../src/workspace'
+import { hearSessionWorkers, requestsOf } from './clif-fixture'
 import {
   chooseEncoding,
   encodingShown,
@@ -19,7 +21,7 @@ import {
   undoButton,
   until,
 } from './harness'
-import { workspaceName } from './share-open-hashchange-fixture'
+import { stored, workspaceName } from './share-open-hashchange-fixture'
 import { userSplit } from './user-event-fixture'
 
 /**
@@ -44,6 +46,7 @@ const OTHER = 'let z = 3; z + 4'
  */
 const LINK: SharePayload = {
   program: LINKED,
+  language: 'redextape',
   encoding: 'binary',
   workspace: serializeWorkspace({
     ...fourViewWorkspace(),
@@ -61,6 +64,12 @@ const leaves = () => [...document.querySelectorAll<HTMLElement>('.pane[data-leaf
 const panelOpen = (where: string) => document.querySelector<HTMLElement>(`${where} .panel`)?.dataset.open
 
 let view: EditorView
+let ear: ReturnType<typeof hearSessionWorkers>
+/** The newest compile the page posted: its text, its encoding, and its language, which a redextape one leaves out. */
+const posted = () => {
+  const request = requestsOf(ear.heard, 'compile').at(-1)
+  return request && { src: request.src, encoding: request.encoding, language: request.language ?? 'redextape' }
+}
 /** The leaf of the λ view the split added, which the link's tree lacks. */
 let added = ''
 
@@ -76,6 +85,7 @@ beforeAll(async () => {
   // some room over that floor, so a page that gives the views a little less room still admits the split. The runner's
   // default 896 px height is kept.
   await page.viewport(1700, 896)
+  ear = hearSessionWorkers()
   document.body.innerHTML = SHELL
   view = await (await import('../../src/main')).ready
   await until(() => stateIdle() && readout() === 3, 'the first compile')
@@ -189,6 +199,32 @@ describe('a whole link pasted into an open page', () => {
   })
 })
 
+/**
+ * **AN EMPTY PROGRAM OVER AN EMPTY ONE IS NO EDIT**, and in the same language nothing the editor hears at all, but the
+ * link's language and encoding are the program's all the same: a compile is posted in them, and stored, and after the
+ * undo one in the page's own.
+ */
+it.each(['redextape', 'redextape_c'] as const)(
+  'compiles a link’s empty %s program over an empty one as the link says, and its undo as the page was',
+  async (language) => {
+    await chooseEncoding('binary')
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length } })
+    await until(() => stored()?.text === '', 'the empty program’s compile')
+    expect(stored(), 'precondition').toMatchObject({ language: 'redextape', encoding: 'binary' })
+    const link: SharePayload = { ...LINK, program: '', language, encoding: 'unary' }
+    await paste(await encodeLink(link), () => noticeText() === 'opened a shared link', 'the open')
+    await until(() => stored()?.encoding === 'unary', 'the link’s compile')
+    expect(stored()).toMatchObject({ text: '', language })
+    expect(posted()).toEqual({ src: '', encoding: 'unary', language })
+    await userEvent.click(undoButton() as HTMLButtonElement)
+    await until(() => stored()?.encoding === 'binary', 'the undo’s compile')
+    expect(stored()).toMatchObject({ text: '', language: 'redextape' })
+    expect(posted()).toEqual({ src: '', encoding: 'binary', language: 'redextape' })
+    // A PROGRAM THAT RUNS, which the cases below wait on.
+    view.dispatch({ changes: { from: 0, insert: LINKED } })
+  },
+)
+
 describe('any other link pasted into an open page', () => {
   it('opens the program alone when the workspace cannot be read, and undo puts back the program alone', async () => {
     await until(() => stateIdle() && readout() > 0, 'the compile')
@@ -209,6 +245,27 @@ describe('any other link pasted into an open page', () => {
     await userEvent.click(undoButton() as HTMLButtonElement)
     expect(view.state.doc.toString()).toBe(before)
     expect(encodingShown()).toBe('binary')
+    expect(noticeText()).toBe('put back the program')
+  })
+
+  /** A link from a later build: whole but for a language this one lacks, so nothing is left out for another reason. */
+  it('opens the program alone as redextape for a language this build does not know, and says so', async () => {
+    const before = view.state.doc.toString()
+    const workspace = workspaceName()
+    await paste(
+      await encodeLink({ ...LINK, program: OTHER, language: 'redextape_hs' as LanguageId }),
+      () => noticeText().startsWith("opened a shared link's program"),
+      'the open',
+    )
+    expect(noticeText()).toBe(
+      "opened a shared link's program as redextape — its language is not one this build knows, and its workspace and step positions were left out",
+    )
+    expect(view.state.doc.toString()).toBe(OTHER)
+    expect(workspaceName()).toBe(workspace)
+    await until(() => stored()?.text === OTHER, 'the link’s compile')
+    expect(posted()).toEqual({ src: OTHER, encoding: 'binary', language: 'redextape' })
+    await userEvent.click(undoButton() as HTMLButtonElement)
+    expect(view.state.doc.toString()).toBe(before)
     expect(noticeText()).toBe('put back the program')
   })
 

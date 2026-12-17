@@ -52,7 +52,13 @@ const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 
 /** A link to `program` under `encoding`, in the four-view workspace, with `positions`. */
 const link = (program: string, positions: Positions, encoding = 'unary'): Promise<string> =>
-  encodeLink({ program, encoding, workspace: serializeWorkspace(fourViewWorkspace()), positions })
+  encodeLink({
+    program,
+    language: 'redextape',
+    encoding,
+    workspace: serializeWorkspace(fourViewWorkspace()),
+    positions,
+  })
 
 /** Open `share` with a click, and answer once its link is made. */
 async function openShare(): Promise<void> {
@@ -98,6 +104,7 @@ describe("share's popover through an open", () => {
     await openShare()
     location.hash = await encodeLink({
       program: 'let z = 3; z + 4',
+      language: 'redextape',
       encoding: 'unary',
       workspace: 'not a workspace',
       positions: {},

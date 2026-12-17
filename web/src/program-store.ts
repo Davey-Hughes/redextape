@@ -1,6 +1,7 @@
 /**
- * THE PROGRAM, KEPT ACROSS RELOADS — Plan 7 part 6a spec §4.3: the source editor's text, the encoding and width it
- * compiles under, and the listing its CLIF views show, stored as the workspace is, under a key of its own.
+ * THE PROGRAM, KEPT ACROSS RELOADS — Plan 7 part 6a spec §4.3: the source editor's text, its language, the currying,
+ * encoding and width it compiles under, and the listing its CLIF views show, stored as the workspace is, under a key of
+ * its own.
  *
  * **VERSIONED AND VALIDATED AS THE OTHER STORES ARE, AND A REFUSAL IS SILENT.** `parseProgram` answers `null` for
  * anything it will not take, and `null` reads exactly as a first visit does: the app opens on the first-load example.
@@ -12,6 +13,7 @@
  */
 
 import { listedWidth } from './field-width'
+import { type Currying, knownCurrying, knownLanguage, type LanguageId } from './lsp-protocol'
 import { knownListing, knownTarget, type Listing, type McTarget } from './protocol'
 
 /** The `localStorage` key, namespaced for the reason `appearance.ts`'s `STORAGE_KEY` gives. */
@@ -22,17 +24,21 @@ export const PROGRAM_STORAGE_KEY = 'redextape.program'
  *
  * **`width` NEEDS NO BUMP** (the TM width design, decision 14): it is written only when pinned, and a payload without
  * it means auto, so an auto program's payload has no `width` and every version-1 payload reads as the program it
- * stored. A bump would send every version-1 program back to the first-load example. **NOR DOES `listing`**, for the
- * same reason: it is written only when optimised, and a payload without it is as built.
+ * stored. A bump would send every version-1 program back to the first-load example. **NOR DO `listing`, `language` AND
+ * `currying`**, for the same reason: each is written only when it is not the default, and a payload without them is as
+ * built, redextape, and curried.
  */
 export const PROGRAM_VERSION = 1
 
 /**
- * What survives a reload of the program: its text, the encoding it compiles under, its width, `null` for auto, and
- * the listing its CLIF views show.
+ * What survives a reload of the program: its text and language, how its functions take their arguments, which only
+ * rxML's can do all at once, the encoding it compiles under, its width, `null` for auto, and the listing its CLIF views
+ * show.
  */
 export type StoredProgram = {
   readonly text: string
+  readonly language: LanguageId
+  readonly currying: Currying
   readonly encoding: string
   readonly width: number | null
   readonly listing: Listing
@@ -41,22 +47,27 @@ export type StoredProgram = {
 }
 
 /**
- * `program` as stored. Default `width` (`null`), `listing` (`'as-built'`), `asmTarget` (`'x86-64'`) and
- * `asmListing` (`'as-built'`) are left out so payloads written before these fields existed stay unchanged.
+ * `program` as stored. Default `language` (`'redextape'`), `currying` (`'curried'`), `width` (`null`), `listing`
+ * (`'as-built'`), `asmTarget` (`'x86-64'`) and `asmListing` (`'as-built'`) are left out so payloads written before
+ * these fields existed stay unchanged.
  */
 export function serializeProgram(
-  program: Omit<StoredProgram, 'width' | 'listing' | 'asmTarget' | 'asmListing'> & {
+  program: Omit<StoredProgram, 'language' | 'currying' | 'width' | 'listing' | 'asmTarget' | 'asmListing'> & {
+    readonly language?: LanguageId | undefined
+    readonly currying?: Currying | undefined
     readonly width?: number | null | undefined
     readonly listing?: Listing | undefined
     readonly asmTarget?: McTarget | undefined
     readonly asmListing?: Listing | undefined
   },
 ): string {
-  const { text, encoding, width, listing, asmTarget, asmListing } = program
+  const { text, language, currying, encoding, width, listing, asmTarget, asmListing } = program
   return JSON.stringify({
     version: PROGRAM_VERSION,
     text,
     encoding,
+    ...(language === undefined || language === 'redextape' ? {} : { language }),
+    ...(currying === 'all-at-once' ? { currying } : {}),
     ...(typeof width === 'number' ? { width } : {}),
     ...(listing === 'optimised' ? { listing } : {}),
     ...(asmTarget === 'arm64' ? { asmTarget } : {}),
@@ -71,7 +82,9 @@ export function serializeProgram(
  * **A `width` THAT IS NOT ONE OF `widths` READS AS AUTO, AND REFUSES NOTHING** (decision 15): refusing the program
  * would lose its text over a field that only says how its TM runs. **A `listing` IT DOES NOT KNOW READS AS BUILT**, for
  * the same reason: it only says which listing the program's CLIF views show. Unrecognized `asmTarget`/`asmListing`
- * values fall back to `'x86-64'`/`'as-built'` for the same reason.
+ * values fall back to `'x86-64'`/`'as-built'` for the same reason. **A `language` IT DOES NOT KNOW READS AS
+ * redextape**: the text may not compile as that, but it is kept. **A `currying` IT DOES NOT KNOW READS AS CURRIED**,
+ * for the width's reason.
  */
 export function parseProgram(
   raw: string | null,
@@ -92,6 +105,8 @@ export function parseProgram(
   if (typeof stored.encoding !== 'string' || !encodings.includes(stored.encoding)) return null
   return {
     text: stored.text,
+    language: knownLanguage(stored.language) ?? 'redextape',
+    currying: knownCurrying(stored.currying) ?? 'curried',
     encoding: stored.encoding,
     width: listedWidth(stored.width, widths),
     listing: knownListing(stored.listing) ?? 'as-built',

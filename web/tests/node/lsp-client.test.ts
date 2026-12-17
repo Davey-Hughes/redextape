@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { LspUnavailable } from '../../src/lsp-client'
+import { LspDocumentClosed, LspUnavailable } from '../../src/lsp-client'
 import type { LspDiagnostic } from '../../src/lsp-protocol'
-import { harness, OUT } from './lsp-fake-port'
+import { type FakePort, harness, OUT } from './lsp-fake-port'
 
 describe('starting up', () => {
   it('declares hierarchicalDocumentSymbolSupport, which the outline tree depends on', () => {
@@ -191,6 +191,205 @@ describe('documents', () => {
     h.port().reply({ kind: 'ready' })
     h.client.changeDocument('redextape:///view/ghost.rxt', 'x')
     expect(h.port().methods()).not.toContain('textDocument/didChange')
+  })
+})
+
+/**
+ * **AN ANSWER NAMES THE VERSION IT IS ABOUT**, and one about a text the editor has since replaced would flag the new text
+ * for what is no error in it.
+ */
+describe('diagnostics of a text that was replaced', () => {
+  const RXML = 'redextape:///view/source.rxml'
+  const about = (version: number | undefined, message: string) =>
+    OUT([
+      {
+        jsonrpc: '2.0',
+        method: 'textDocument/publishDiagnostics',
+        params: {
+          uri: RXML,
+          ...(version === undefined ? {} : { version }),
+          diagnostics: [
+            { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, severity: 1, message },
+          ],
+        },
+      },
+    ])
+  const changed = () => {
+    const h = harness()
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    h.open(RXML, 'redextape_ml', 'let main = 1')
+    h.client.changeDocument(RXML, 'let main = 2')
+    return { ...h, drawn: () => h.diagnostics.map(([, ds]) => ds.map((d) => d.message)) }
+  }
+
+  it('are dropped, and those of the text that replaced it are not', () => {
+    const h = changed()
+    h.port().reply(about(1, 'of the first text'))
+    expect(h.drawn()).toEqual([])
+    h.port().reply(about(2, 'of the second text'))
+    expect(h.drawn()).toEqual([['of the second text']])
+  })
+
+  it('are dropped where its document was closed and one opened at its address since', () => {
+    const h = changed()
+    h.client.closeDocument(RXML)
+    h.open(RXML, 'redextape_ml', 'let main = 3')
+    const opened = h
+      .port()
+      .parsed()
+      .findLast((m) => m.method === 'textDocument/didOpen')
+    const version = (opened?.params.textDocument as { version: number } | undefined)?.version
+    for (const earlier of [1, 2]) h.port().reply(about(earlier, 'of a text closed'))
+    expect(h.drawn()).toEqual([])
+    h.port().reply(about(version, 'of the text open'))
+    expect(h.drawn()).toEqual([['of the text open']])
+  })
+
+  it('are kept where the answer names no version', () => {
+    const h = changed()
+    h.port().reply(about(undefined, 'of some text'))
+    expect(h.drawn()).toEqual([['of some text']])
+  })
+})
+
+describe('closing a document', () => {
+  const RXT = 'redextape:///view/source.rxt'
+  const RXC = 'redextape:///view/source.rxc'
+  const ready = () => {
+    const h = harness()
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    h.open(RXT, 'redextape', 'let x = 1;')
+    return h
+  }
+
+  it('tells the server, and sends it no change of the document afterwards', () => {
+    const h = ready()
+    h.client.closeDocument(RXT)
+    h.client.changeDocument(RXT, 'x')
+    expect(h.port().sentMessage('textDocument/didClose').params).toEqual({ textDocument: { uri: RXT } })
+    expect(h.port().methods()).not.toContain('textDocument/didChange')
+  })
+
+  it('tells the server nothing of a document that is not open', () => {
+    const h = ready()
+    h.client.closeDocument(RXC)
+    expect(h.port().methods()).not.toContain('textDocument/didClose')
+  })
+
+  it('drops diagnostics that arrive for it afterwards', () => {
+    const h = ready()
+    h.client.closeDocument(RXT)
+    h.port().reply(
+      OUT([{ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: RXT, diagnostics: [] } }]),
+    )
+    expect(h.diagnostics).toEqual([])
+  })
+
+  it('does not open it again in a restarted worker', () => {
+    const h = ready()
+    h.client.closeDocument(RXT)
+    h.open(RXC, 'redextape_c', 'nat main() { return 1; }')
+    h.port().crash()
+    h.port().reply({ kind: 'ready' })
+    const opens = h
+      .port()
+      .parsed()
+      .filter((m) => m.method === 'textDocument/didOpen')
+    expect(opens.map((o) => (o.params.textDocument as { uri: string }).uri)).toEqual([RXC])
+  })
+
+  /**
+   * **EVERY KIND OF REQUEST, AND BY THE DOCUMENT IT ASKS ABOUT**: an answer about the closed one would be put on the
+   * document the editor holds next, and one about another document is still wanted.
+   */
+  it('rejects each request pending about it, and drops their answers, and keeps another document’s', async () => {
+    const h = ready()
+    h.open(RXC, 'redextape_c', 'nat main() { return 1; }')
+    const at = { line: 0, character: 0 }
+    const about = [
+      h.client.format(RXT),
+      h.client.documentSymbols(RXT),
+      h.client.hover(RXT, at),
+      h.client.definition(RXT, at),
+      h.client.references(RXT, at),
+    ].map((asked) =>
+      asked.then(
+        () => 'answered',
+        (e: unknown) => e,
+      ),
+    )
+    const kept = h.client.documentSymbols(RXC)
+    h.client.closeDocument(RXT)
+    for (const m of h.port().parsed())
+      if (m.id !== undefined) h.port().reply(OUT([{ jsonrpc: '2.0', id: m.id, result: null }]))
+    for (const outcome of await Promise.all(about)) expect(outcome).toBeInstanceOf(LspDocumentClosed)
+    await expect(kept).resolves.toEqual([])
+  })
+})
+
+/**
+ * **THE SERVER READS THE MODE FROM TWO PLACES AND KEEPS IT IN NEITHER FOR THE NEXT SERVER**: its `initialize`, and each
+ * change of settings since.
+ */
+describe('the mode rxML documents are read in', () => {
+  const ml = (currying: string) => ({ ml: { currying } })
+  const CHANGE = 'workspace/didChangeConfiguration'
+  /** The settings of each change of them `port` was told, in order. */
+  const changes = (port: FakePort) => port.parsed().filter((m) => m.method === CHANGE)
+
+  it('is curried in the first initialize', () => {
+    const h = harness()
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    expect(h.port().at(0).params.initializationOptions).toEqual(ml('curried'))
+    expect(changes(h.port())).toEqual([])
+  })
+
+  it('reaches a running server as a change of settings, once for each change', () => {
+    const h = harness()
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    h.client.setCurrying('curried')
+    h.client.setCurrying('all-at-once')
+    h.client.setCurrying('all-at-once')
+    h.client.setCurrying('curried')
+    expect(changes(h.port()).map((m) => m.params)).toEqual([
+      { settings: ml('all-at-once') },
+      { settings: ml('curried') },
+    ])
+  })
+
+  it('set before the worker is ready, reaches it after initialize and before a document opened since', () => {
+    const h = harness()
+    h.client.start()
+    h.client.setCurrying('all-at-once')
+    h.open('redextape:///view/v1.rxml', 'redextape_ml', 'let main = 1')
+    h.port().reply({ kind: 'ready' })
+    expect(h.port().methods()).toEqual(['initialize', 'initialized', CHANGE, 'textDocument/didOpen'])
+  })
+
+  it('set before start, is in the first initialize', () => {
+    const h = harness()
+    h.client.setCurrying('all-at-once')
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    expect(h.port().methods()).toEqual(['initialize', 'initialized'])
+    expect(h.port().at(0).params.initializationOptions).toEqual(ml('all-at-once'))
+  })
+
+  it('is in a restarted server’s initialize, before its documents open again', () => {
+    const h = harness()
+    h.client.start()
+    h.port().reply({ kind: 'ready' })
+    h.open('redextape:///view/v1.rxml', 'redextape_ml', 'let main = 1')
+    h.client.setCurrying('all-at-once')
+    h.port().crash()
+    h.port().reply({ kind: 'ready' })
+    expect(h.ports, 'precondition: a second worker').toHaveLength(2)
+    expect(h.port().methods()).toEqual(['initialize', 'initialized', 'textDocument/didOpen'])
+    expect(h.port().at(0).params.initializationOptions).toEqual(ml('all-at-once'))
   })
 })
 

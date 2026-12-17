@@ -31,6 +31,7 @@ const runOver = (value: number): boolean =>
 const link = (program: string, tree: LayoutNode, positions: Positions): Promise<string> =>
   encodeLink({
     program,
+    language: 'redextape',
     encoding: 'unary',
     workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree, focused: 'source' }),
     positions,

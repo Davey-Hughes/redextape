@@ -54,9 +54,10 @@ import { watchCutText } from './cut-text'
 import { lspLintRanges } from './diagnostics'
 import { createDraw } from './draw'
 import { KeymapSetting, keymapSlot } from './editor-keymap'
+import { curryingChoice, programReplacement, readingOf, readingSetBy, readingSlot } from './editor-language'
 import { KEYMAP_LABEL, KEYMAP_MODES, parseKeymapMode, readFormatOnBlur, writeFormatOnBlur } from './editor-prefs'
 import { editorTab } from './editor-tab'
-import { DEFAULT_ENCODING, EXAMPLES, type Example, FIRST_LOAD, pickedProgram } from './examples'
+import { DEFAULT_ENCODING, EXAMPLE_GROUPS, type Example, FIRST_LOAD, pickedProgram } from './examples'
 import { focusHolder, handOff } from './focus-handoff'
 import { createHeadReporter, headsOf } from './head-report'
 import { declineMark, focusMark, linkMark } from './highlight'
@@ -80,8 +81,17 @@ import { LlvmIr } from './llvm-ir'
 import { LspClient } from './lsp-client'
 import { lspHover } from './lsp-hover'
 import { navKeymap } from './lsp-nav'
-import type { LanguageId } from './lsp-protocol'
-import { documentUri, LANGUAGE_IDS, LANGUAGE_LABEL } from './lsp-protocol'
+import type { Currying, LanguageId } from './lsp-protocol'
+import {
+  CURRYING_MODES,
+  CURRYING_NAME,
+  CURRYING_SETTING,
+  documentUri,
+  knownCurrying,
+  LANGUAGE_IDS,
+  LANGUAGE_LABEL,
+  LANGUAGE_NAME,
+} from './lsp-protocol'
 import { applyEdits, revealRange } from './lsp-text'
 import { createNotices, floatInRun, type Notice, type NoticeAction } from './notice'
 import { createOutlinePanel } from './outline'
@@ -107,7 +117,7 @@ import {
   type Session,
   startRun,
 } from './sessions'
-import { decodeLink, isLink, type OpenedLink, type SharePayload } from './share-link'
+import { decodeLink, isLink, type OpenedLink, openedAlone, type SharePayload } from './share-link'
 import { createShare } from './share-popover'
 import { LinkPositions, shortNotice, viewedShorts } from './share-positions'
 import {
@@ -674,6 +684,8 @@ async function main(): Promise<EditorView> {
    */
   const storedProgram: StoredProgram = parseProgram(readProgramStorage(), encodingNames, widths) ?? {
     text: FIRST_LOAD.text,
+    language: FIRST_LOAD.language,
+    currying: 'curried',
     encoding: DEFAULT_ENCODING,
     width: null,
     listing: 'as-built',
@@ -689,7 +701,7 @@ async function main(): Promise<EditorView> {
    * THE PROGRAM THE PAGE OPENS ON: a link's, whole or alone, under its own encoding or, where the link's is not one this
    * build has, the one storage opens on (spec §5.3); otherwise `storedProgram`. **A LINK'S WIDTH IS ALWAYS ITS OWN**,
    * never storage's: a link without one is an auto run, whose positions are that run's steps (the TM width design,
-   * decision 16). **AND SO IS ITS LISTING**: a link without one is as built, and its CLIF position a step of that run.
+   * decision 16). **AND SO ARE ITS LISTING AND CURRYING**: a link without them opens as built and curried, as it ran.
    *
    * **CHOSEN HERE, AFTER `init()`, BECAUSE AN ENCODING IS VALID ONLY IF `encodings()` LISTS IT**, and before anything
    * reads it: the editor's document, the language server's first text and the start-up compile are its three uses.
@@ -701,6 +713,8 @@ async function main(): Promise<EditorView> {
       ? storedProgram
       : {
           text: startLink.program,
+          language: startLink.language ?? 'redextape',
+          currying: startLink.currying,
           encoding: startLink.encoding ?? storedProgram.encoding,
           width: startLink.width,
           listing: startLink.listing,
@@ -712,6 +726,25 @@ async function main(): Promise<EditorView> {
    * it with their program's, and a compile reads it as it posts. **A PICK KEEPS IT** (`openExample`).
    */
   let programEncoding: string = loaded.encoding
+  /**
+   * THE LANGUAGE THE PROGRAM IS WRITTEN IN: what a compile, the source editor's colours and the language server read it
+   * as. **SET BY THE EDITOR'S UPDATE LISTENER ALONE** (`takeLanguage`), from the transaction that changed it: a pick's or
+   * a link's, or the editor's own undo or redo stepping over one.
+   */
+  let programLanguage: LanguageId = loaded.language
+  /**
+   * HOW AN rxML PROGRAM'S FUNCTIONS TAKE THEIR ARGUMENTS: the source view's `⋯` chooses it, a pick, a link or an undo
+   * replaces it with the program they put in, and a compile reads it as it posts. **SET BY THE EDITOR'S UPDATE LISTENER
+   * ALONE** (`takeCurrying`), as the language is, so that the compiles, the language server, the menu and the editor's
+   * history have the same one.
+   */
+  let programCurrying: Currying = loaded.currying
+  /**
+   * The currying the program in the editor has, which is what is compiled, stored and shared: `programCurrying` for an
+   * rxML program, and curried for any other. **A LINK OR A STORED PROGRAM CAN NAME A MODE IN ANOTHER LANGUAGE**, whose
+   * view has no group to show it or change it.
+   */
+  const curryingNow = (): Currying => (programLanguage === 'redextape_ml' ? programCurrying : 'curried')
   /**
    * THE PROGRAM'S FIELD WIDTH (`field-width.ts`): `null` for auto. A TM view's width box sets it, a pick, a link or
    * an undo replaces it with the program they put in, and a compile reads it when it posts, as it reads the encoding.
@@ -779,8 +812,8 @@ async function main(): Promise<EditorView> {
   }
 
   let view: EditorView
-  /** The source editor's document. Per view, never fetched, never parsed — see `documentUri`. */
-  const SOURCE_URI = documentUri(SOURCE_LEAF, 'redextape')
+  /** The source editor's document, under its language's extension. Never fetched, never parsed — see `documentUri`. */
+  const sourceUri = (): string => documentUri(SOURCE_LEAF, programLanguage)
 
   /**
    * BOTH `let`, NOT `const` — DECLARED HERE SO `transport` BELOW CAN CLOSE OVER THEM THROUGH THUNKS BEFORE EITHER IS
@@ -979,6 +1012,7 @@ async function main(): Promise<EditorView> {
   sourceHost.dataset.leaf = SOURCE_LEAF
   sourceHost.dataset.kind = 'source'
   const sourceHeader = sourceViewHeader()
+  sourceHeader.setLanguage(programLanguage)
   /**
    * THE SOURCE VIEW'S OWN `✕` — `splitLeaf`'s doc records why source is refused a SPLIT
    * and not a close: there is one editor, so there is nothing to duplicate into, but closing the source
@@ -1048,14 +1082,18 @@ async function main(): Promise<EditorView> {
     const remedy = r.why === 'short' ? 'make the window taller' : 'widen the window'
     notices.notify(`no room to split ${title} — close a view or ${remedy}`)
   }
+  /** Whether the program's language has a formatter: redextape alone does (core's `format_in`). */
+  const sourceFormats = (): boolean => programLanguage === 'redextape'
   const sourceMenu = viewMenu(sourceHeader.actions, {
+    formats: sourceFormats,
     format: () => {
       const asked = view.state.doc
       lspClient
-        .format(SOURCE_URI)
+        .format(sourceUri())
         .then((edits) => applyEdits(view, edits, asked))
         .catch(() => {
-          // The client has already said the server is gone; this is one gesture, not a second report.
+          // The client has already said the server is gone, or the document closed before its answer, which has
+          // nothing to format; this is one gesture, not a second report.
         })
     },
     close: () => {
@@ -1073,6 +1111,18 @@ async function main(): Promise<EditorView> {
       refusal: (direction) => paneHost.moveOf(SOURCE_LEAF).refusal(direction),
     },
   })
+  // ONLY rxML READS IT, so only an rxML program's view offers it. `pick` IS A THUNK over `chooseCurrying`, declared
+  // below with the notices it ends.
+  const sourceCurrying = sourceMenu.addGroup(
+    {
+      label: CURRYING_SETTING,
+      description: 'how the program’s functions take their arguments; a choice recompiles the program',
+      choices: CURRYING_MODES.map((mode) => ({ value: mode, label: CURRYING_NAME[mode] })),
+      current: () => programCurrying,
+      pick: (mode) => chooseCurrying(knownCurrying(mode) ?? programCurrying),
+    },
+    () => programLanguage === 'redextape_ml',
+  )
   const sourceLayout = { update: (canClose: boolean, tiled: boolean) => sourceMenu.setLayout(canClose, tiled) }
   sourceHost.append(sourceHeader.el, editorHost)
   // THE SOURCE VIEW CAN HOLD THE FOCUS TOO (spec §3: `focused` is any leaf): the Stage shows the focused view, and
@@ -1138,6 +1188,8 @@ async function main(): Promise<EditorView> {
     } catch (thrown) {
       const differs =
         program.text !== restorable.text ||
+        program.language !== restorable.language ||
+        program.currying !== restorable.currying ||
         program.encoding !== restorable.encoding ||
         program.width !== restorable.width ||
         program.listing !== restorable.listing ||
@@ -1631,7 +1683,8 @@ async function main(): Promise<EditorView> {
    */
   const viewTitle = (id: LeafId): string => {
     const entry = panes.get(id)
-    // THE SOURCE VIEW HAS NO PANE ENTRY (spec §7): its title is `source`, always.
+    // THE SOURCE VIEW HAS NO PANE ENTRY (spec §7): its title is `source`, always. The language its header adds is the
+    // program's, and no part of the view's name.
     return entry === undefined ? 'source' : VIEW_NAME[entry.kind]
   }
 
@@ -1742,7 +1795,11 @@ async function main(): Promise<EditorView> {
    * into `clifListing`, and its text in one dispatch, whose update listener clears the link state and schedules the
    * compile as it does for any edit. The compile reads the encoding, the width and the listing when it posts,
    * `DEBOUNCE_MS` later, so it posts them together, and the `supersede` that schedule claims draws every view, which
-   * brings each TM view's encoding choice and width box and each listing switch to the program's.
+   * brings each TM view's encoding choice and width box and each listing switch to the program's. Its language and its
+   * currying go in the same dispatch, and the listener takes them from there (`takeLanguage`, `takeCurrying`).
+   *
+   * **AN EMPTY PROGRAM OVER AN EMPTY ONE CHANGES NO TEXT, AND THE LISTENER STILL HEARS IT**, by the language and
+   * mode the dispatch carries: unheard, the program's settings would be neither run nor stored.
    */
   const replaceProgram = (program: StoredProgram): void => {
     programEncoding = program.encoding
@@ -1750,21 +1807,62 @@ async function main(): Promise<EditorView> {
     clifListing = program.listing
     asmConfig = { emitter: 'clif', target: program.asmTarget, listing: program.asmListing }
     syncOpenAsmPanes()
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: program.text } })
+    view.dispatch(programReplacement(view.state, program))
   }
 
   /**
    * The last pick's notice, offering its `undo`. The source editor's update listener ends it at every edit that changes
-   * the program, and `chooseEncoding` at every encoding chosen, which does nothing once it is off the line.
+   * the program and at every currying chosen, and `chooseEncoding` at every encoding, which does nothing once it is off
+   * the line.
    */
   let pick: Notice | null = null
+
+  /**
+   * Open the source editor's text in the language server, under the program's language. **ONLY ONCE `view` IS BUILT**,
+   * which the diagnostics sink dispatches to.
+   *
+   * **THE SINK IS PART OF OPENING THE DOCUMENT**, so there is no router to keep in step and no way
+   * for this editor to receive another document's diagnostics.
+   */
+  const openSource = (): void =>
+    lspClient.openDocument(sourceUri(), programLanguage, view.state.doc.toString(), {
+      diagnostics: (ds) => {
+        view.dispatch(setCmDiagnostics(view.state, lspLintRanges(ds, view.state.doc)))
+        // NO ANSWER THAT NAMES AN EARLIER VERSION COMES HERE (`LspClient` drops it) — so this is the cheapest signal
+        // that the server has caught up with the document, and the outline asks only while it is open.
+        sourceOutline.refresh()
+      },
+    })
+
+  /**
+   * Read the source editor's text as `language` from here on: the program's language, the language server's document, the
+   * source view's title and its menu, whose `format` not every language has. The colours and the editor's name changed
+   * with the text (`editor-language.ts`), and the compile follows as it does an edit.
+   *
+   * **THE OLD DOCUMENT CLOSES BEFORE THE NEW ONE OPENS**, and the text it changed with is never sent under its name: a
+   * server would read one language's text as another's, and answer about it.
+   */
+  const takeLanguage = (language: LanguageId): void => {
+    lspClient.closeDocument(sourceUri())
+    programLanguage = language
+    openSource()
+    sourceHeader.setLanguage(language)
+    sourceMenu.sync()
+  }
+
+  /** Have the program's rxML functions take their arguments as `currying` says, from the next compile on. */
+  const takeCurrying = (currying: Currying): void => {
+    programCurrying = currying
+    lspClient.setCurrying(currying)
+    sourceCurrying.sync()
+  }
 
   /**
    * THE LAST LINK'S OPEN, WHILE ITS `undo` IS OFFERED — Plan 7 part 6a spec §5.5: the action, and the notice carrying it
    * now. **HELD APART FROM THE NOTICE, WHICH GOES IN `NOTICE_MS`**, because a later notice about the same open — a
    * clamp, the tenth continue — offers the same `undo` again, however long after the open it comes. It is withdrawn as
-   * a pick's is, at the next edit that changes the program and at the next encoding chosen, since it puts back the
-   * whole document; and it ends when it is used, or when another link opens.
+   * a pick's is, at the next edit that changes the program and at the next encoding or currying chosen, since it puts
+   * back the whole document; and it ends when it is used, or when another link opens.
    */
   let offer: { readonly undo: NoticeAction; notice: Notice } | null = null
   const withdrawOffer = (): void => {
@@ -1816,6 +1914,13 @@ async function main(): Promise<EditorView> {
     compile.schedule(view.state.doc.toString())
   }
   /**
+   * A CURRYING CHOSEN IN THE SOURCE VIEW'S `⋯` IS THE PROGRAM'S, as an encoding is. **IT GOES THROUGH THE EDITOR**, whose
+   * history records it at the next program put in, and whose listener takes it as it takes a program's.
+   */
+  const chooseCurrying = (currying: Currying): void => {
+    if (currying !== programCurrying) view.dispatch(curryingChoice(view.state, currying))
+  }
+  /**
    * A WIDTH CHOSEN IN A TM VIEW IS THE PROGRAM'S, so it recompiles the program, once, and the `supersede` that compile
    * claims draws every view, which brings each view's width box to it. It ends a pick's and a link's notice as an
    * encoding chosen does: their undo restores the program as it ran when they were offered, and a width chosen since
@@ -1842,6 +1947,8 @@ async function main(): Promise<EditorView> {
     withdrawOffer()
     writeProgramStorage({
       text: view.state.doc.toString(),
+      language: programLanguage,
+      currying: curryingNow(),
       encoding: programEncoding,
       width: fieldWidth,
       listing,
@@ -1876,6 +1983,8 @@ async function main(): Promise<EditorView> {
     withdrawOffer()
     writeProgramStorage({
       text: view.state.doc.toString(),
+      language: programLanguage,
+      currying: curryingNow(),
       encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
@@ -1893,20 +2002,20 @@ async function main(): Promise<EditorView> {
 
   /**
    * PICK AN EXAMPLE — Plan 7 part 6a spec §4.5. It replaces the program at once with `pickedProgram`'s: the example
-   * under the encoding in force, at auto and as built (spec §4.5's note of 2026-11-30). The workspace is untouched.
+   * under the encoding in force, curried, at auto and as built (spec §4.5's note of 2026-11-30). The workspace stays.
    * The notice's `undo` puts back the program it replaced, and so recompiles.
    *
    * **THE UNDO IS WITHDRAWN AT THE NEXT EDIT THAT CHANGES THE PROGRAM**, typed or otherwise, and by the next pick,
    * whose own replacement is such an edit. It puts back the whole document the pick replaced, so offered past an edit
    * it would throw that edit away with the example. An edit that leaves the document as it was — a format pass on text
-   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT ENCODING OR WIDTH
-   * CHOSEN IN A TM VIEW**, which the undo would take back with the program the pick replaced.
+   * already formatted — has nothing to lose, and leaves the undo where it is. **AND AT THE NEXT ENCODING, WIDTH
+   * OR CURRYING CHOSEN**, which the undo would take back with the program the pick replaced.
    *
-   * **THE EDITOR'S OWN UNDO STEPS BACK THROUGH A PICK TOO, AND PUTS BACK THE TEXT ALONE**, leaving the width at auto
-   * and the listing as built, as the pick set them. That is left as it is: the editor's history holds the text, and no
-   * encoding or width chosen by hand has ever been in it — undoing in the editor after choosing another width by hand
-   * does not put the earlier one back either — so a pick's width and listing are the notice's `undo` to put back, and
-   * otherwise the width boxes' and the listing switches' to change.
+   * **THE EDITOR'S OWN UNDO STEPS BACK THROUGH A PICK TOO, AND PUTS BACK THE TEXT, ITS LANGUAGE AND ITS CURRYING ALONE**
+   * (`editor-language.ts`), which decide whether the program compiles. It leaves the width at auto and the listing as
+   * built, as the pick set them: the editor's history holds no encoding, width or listing — undoing in the editor after
+   * choosing another width by hand does not put the earlier one back either — so a pick's width and listing are the
+   * notice's `undo` to put back, and otherwise the width boxes' and the listing switches' to change.
    *
    * **UNDO REMOVES THE CONTROL IT WAS ACTIVATED FROM, SO IT OWES THE FOCUS SOMEWHERE**, as an open's undo does: the
    * source editor, where the program came back — or, where no view shows the source and the editor is off the page,
@@ -1922,6 +2031,8 @@ async function main(): Promise<EditorView> {
   const openExample = (example: Example): void => {
     const before: StoredProgram = {
       text: view.state.doc.toString(),
+      language: programLanguage,
+      currying: curryingNow(),
       encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
@@ -1929,7 +2040,8 @@ async function main(): Promise<EditorView> {
       asmListing: asmConfig.listing,
     }
     replaceProgram(pickedProgram(example, before))
-    pick = notices.notify(`opened the example ${example.title}`, {
+    const named = example.language === 'redextape' ? '' : `${LANGUAGE_NAME[example.language]} `
+    pick = notices.notify(`opened the ${named}example ${example.title}`, {
       action: {
         label: 'undo',
         fallback: () => examplesButton,
@@ -1944,11 +2056,11 @@ async function main(): Promise<EditorView> {
   }
 
   // `examples ▾` — spec §4.2: built on each open, from the manifest.
-  wireMenu(examplesButton, examplesMenu, () => exampleItems(examplesMenu, EXAMPLES, openExample))
+  wireMenu(examplesButton, examplesMenu, () => exampleItems(examplesMenu, EXAMPLE_GROUPS, programLanguage, openExample))
 
   /**
-   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the program's encoding, the
-   * program's width and listing, the workspace as `serializeWorkspace` writes it, and each program leg's step.
+   * WHAT A LINK CARRIES — Plan 7 part 6a spec §5.1: the source editor's text, the program's currying, encoding,
+   * width and listing, the workspace as `serializeWorkspace` writes it, and each program leg's step.
    *
    * **A POSITION IS TAKEN ONLY WHILE THE PROGRAM SESSION IS NOT AWAITING A RUN** (`SessionClient.awaitingRun`).
    * Positions describe the frames on screen, and while the editor's text is compiling those are the last program's, so
@@ -1972,6 +2084,8 @@ async function main(): Promise<EditorView> {
     }
     return {
       program: view.state.doc.toString(),
+      language: programLanguage,
+      ...(curryingNow() === 'all-at-once' ? { currying: 'all-at-once' } : {}),
       encoding: programEncoding,
       width: fieldWidth,
       ...(clifListing === 'optimised' ? { listing: clifListing } : {}),
@@ -2070,10 +2184,7 @@ async function main(): Promise<EditorView> {
     if (opened.kind === 'whole') positions.hold(session.client.gen, opened.positions)
     // ANY EARLIER OPEN'S OFFER GOES WITH IT: this notice replaces its notice, and this offer takes its place.
     const undo: NoticeAction = { label: 'undo', fallback: () => shareButton, run: () => undoOpen(before) }
-    const text =
-      opened.kind === 'whole'
-        ? 'opened a shared link'
-        : `opened a shared link's program — its ${opened.encoding === null ? 'encoding, ' : ''}workspace and step positions were left out`
+    const text = opened.kind === 'whole' ? 'opened a shared link' : openedAlone(opened)
     offer = { undo, notice: notices.notify(text, { action: undo }) }
   }
 
@@ -2104,6 +2215,8 @@ async function main(): Promise<EditorView> {
     if (opened.kind !== 'unreadable') shareMenu.hidePopover()
     const program: StoredProgram = {
       text: view.state.doc.toString(),
+      language: programLanguage,
+      currying: curryingNow(),
       encoding: programEncoding,
       width: fieldWidth,
       listing: clifListing,
@@ -2114,6 +2227,8 @@ async function main(): Promise<EditorView> {
       const before: Replaced = { program, workspace: { tree, ...ws } }
       replaceProgram({
         text: opened.program,
+        language: opened.language,
+        currying: opened.currying,
         encoding: opened.encoding,
         width: opened.width,
         listing: opened.listing,
@@ -2126,6 +2241,8 @@ async function main(): Promise<EditorView> {
       if (opened.kind === 'program')
         replaceProgram({
           text: opened.program,
+          language: opened.language ?? 'redextape',
+          currying: opened.currying,
           encoding: opened.encoding ?? programEncoding,
           width: opened.width,
           listing: opened.listing,
@@ -2215,6 +2332,8 @@ async function main(): Promise<EditorView> {
   const compile = createCompile({
     client: session.client,
     results,
+    language: () => programLanguage,
+    currying: curryingNow,
     encoding: () => programEncoding,
     width: () => fieldWidth,
     clif: clifWanted,
@@ -2224,6 +2343,8 @@ async function main(): Promise<EditorView> {
     persist: (text, encoding, width) =>
       writeProgramStorage({
         text,
+        language: programLanguage,
+        currying: curryingNow(),
         encoding,
         width,
         listing: clifListing,
@@ -2290,7 +2411,7 @@ async function main(): Promise<EditorView> {
         keymapSlot(keymapSetting.mode),
         keymap.of(
           navKeymap({
-            uri: () => SOURCE_URI,
+            uri: sourceUri,
             client: () => lspClient,
             reveal: (range) => revealRange(view, range),
             notify: (text) => notices.notify(text),
@@ -2301,8 +2422,8 @@ async function main(): Promise<EditorView> {
         editorTab({ say: (text) => notices.announce(text) }),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         // `colourFor`, NOT A SECOND `treeSitterColour` CALL SPELLING THE SAME FIELDS OUT: see `colourFor`'s doc.
-        colourFor('redextape'),
-        lspHover({ uri: () => SOURCE_URI, client: () => lspClient }),
+        readingSlot({ language: programLanguage, currying: programCurrying }, colourFor),
+        lspHover({ uri: sourceUri, client: () => lspClient }),
         declineMark,
         linkMark,
         focusMark,
@@ -2314,10 +2435,10 @@ async function main(): Promise<EditorView> {
           // NO FLUSH HERE. This editor posts `changeDocument` on every keystroke rather than on a debounce, so the
           // server's copy is never behind what is on screen.
           blur: () => {
-            if (!formatOnBlur || focusKept) return false
+            if (!formatOnBlur || focusKept || !sourceFormats()) return false
             const asked = view.state.doc
             lspClient
-              .format(SOURCE_URI)
+              .format(sourceUri())
               .then((edits) => applyEdits(view, edits, asked))
               .catch(() => {
                 // The client reports the server; a blur is not the place to repeat it.
@@ -2351,34 +2472,43 @@ async function main(): Promise<EditorView> {
         // the surface.
         lintGutter(),
         // DEFERRED-ACCESSIBILITY ITEM 16. CodeMirror gives its content a `textbox` role and no
-        // name, so without this it would be announced as a text box with nothing said of what it holds.
-        EditorView.contentAttributes.of({ 'aria-label': 'source program editor' }),
+        // name, so without this it would be announced as a text box with nothing said of what it holds. **THE LANGUAGE IS
+        // READ FROM THE STATE**: CodeMirror asks for this before the listener below has set `programLanguage`, and the
+        // name would be the last program's until the next update.
+        EditorView.contentAttributes.of(({ state }) => {
+          const { language } = readingOf(state)
+          const named = language === 'redextape' ? '' : `, ${LANGUAGE_NAME[language]}`
+          return { 'aria-label': `source program editor${named}` }
+        }),
         EditorView.updateListener.of((u) => {
-          if (!u.docChanged) return
-          // A PICK'S UNDO WOULD THROW THIS EDIT AWAY, so it goes now — `openExample`'s own doc, and `offer`'s. **UNLESS THE EDIT LEFT
-          // THE DOCUMENT AS IT WAS**: the language server answers a format of text already formatted with one edit
-          // replacing the whole document by the same text, so with *format on blur* on, leaving the editor for the
-          // undo would otherwise end it on the way there, and nothing that edit did could be lost.
-          if (!u.startState.doc.eq(u.state.doc)) {
+          const reading = readingSetBy(u)
+          if (!u.docChanged && reading === null) return
+          // A PICK'S UNDO WOULD THROW THIS EDIT AWAY, so it goes now — `openExample`'s own doc, and `offer`'s. **UNLESS THE
+          // EDIT LEFT THE DOCUMENT AND HOW IT IS READ AS THEY WERE**: the language server answers a format of text already
+          // formatted with one edit replacing the whole document by the same text, so with *format on blur* on, leaving
+          // the editor for the undo would otherwise end it on the way there, and nothing that edit did could be lost.
+          if (reading !== null || !u.startState.doc.eq(u.state.doc)) {
             pick?.dismiss()
             // A LINK'S UNDO PUTS BACK THE WHOLE DOCUMENT TOO (spec §5.5), so it goes on the same terms.
             withdrawOffer()
           }
           const src = u.state.doc.toString()
+          // BEFORE THE TEXT, so that the language server never checks an rxML program in the mode of the one it replaces.
+          if (reading !== null) takeCurrying(reading.currying)
           // NO HIGHLIGHTING DISPATCH HERE. The colourer above is a `ViewPlugin` that reparses from this
           // same update without being told, so there is nothing for this listener to push. See
           // `colour.ts`'s two-clocks paragraph.
           //
           // NOT DEBOUNCED, unlike `compile.schedule` below: the server costs 0.15 ms on a source document
           // of this size, and it is on another thread.
-          lspClient.changeDocument(SOURCE_URI, src)
+          if (reading !== null && reading.language !== programLanguage) takeLanguage(reading.language)
+          else if (u.docChanged) lspClient.changeDocument(sourceUri(), src)
           // STALE FROM THIS KEYSTROKE UNTIL THE NEXT COMPILE. `linkMark` clears its own decoration on
           // `docChanged`; this clears the state behind it and, with the `draw()` it causes, the status line
           // AND EVERY VIEW'S PIN — design §6 case 4 requires every pane cleared, not only the source
           // echo. Without it, the λ window and the δ-table's `.is-linked` rows would stay painted from the
-          // PREVIOUS index until the next `compiled` reply landed — up to `DEBOUNCE_MS` plus a compile,
-          // seconds on a larger program — while the status line already said "linking resumes when this
-          // compiles".
+          // PREVIOUS index until the next `compiled` reply landed, while the status line already said "linking
+          // resumes when this compiles". A MODE CHOSEN ALONE leaves the text a link stands on, and so the link.
           //
           // **`draw()` RUNS ON THIS KEYSTROKE, AND IT CLEARS MOST OF IT.** `compile.schedule` below claims its
           // generation synchronously, and the session's client repaints through `draw()` before
@@ -2388,7 +2518,7 @@ async function main(): Promise<EditorView> {
           // page an empty running focus before it renders it; a TM view off the page gets its focus from the
           // `draw()` that shows it. `focusMark` (the CodeMirror decoration) clears itself on `docChanged`,
           // as `linkMark` does.
-          linkWiring.clearLink()
+          if (u.docChanged) linkWiring.clearLink()
           compile.schedule(src)
         }),
       ],
@@ -2404,7 +2534,7 @@ async function main(): Promise<EditorView> {
    *
    * **CLOSED UNLESS THE WORKSPACE SAYS OTHERWISE**, unlike the TM rules panel which defaults open.
    * A rules table is what a TM view is for; an outline is a way of navigating a file, and a list
-   * of every `fn` taking room above the editor on a first visit is a cost paid by everyone for
+   * of every definition taking room above the editor on a first visit is a cost paid by everyone for
    * something few will have asked for yet.
    */
   const sourceOutline = createOutlinePanel({
@@ -2413,7 +2543,7 @@ async function main(): Promise<EditorView> {
       ws = { ...ws, panels: withPanel(ws.panels, SOURCE_LEAF, 'outline', open) }
       persistWorkspace()
     },
-    symbols: () => lspClient.documentSymbols(SOURCE_URI),
+    symbols: () => lspClient.documentSymbols(sourceUri()),
     reveal: (range) => revealRange(view, range),
   })
   // INSERTED RATHER THAN APPENDED: the panel sits between the view's header and its editor, and
@@ -2447,17 +2577,8 @@ async function main(): Promise<EditorView> {
     sourceRegions.setSizes({})
   }
 
-  // **OPENED AFTER `view`**, which the diagnostics sink below dispatches to.
-  // **THE SINK IS PART OF OPENING THE DOCUMENT**, so there is no router to keep in step and no way
-  // for this editor to receive another document's diagnostics.
-  lspClient.openDocument(SOURCE_URI, 'redextape', loaded.text, {
-    diagnostics: (ds) => {
-      view.dispatch(setCmDiagnostics(view.state, lspLintRanges(ds, view.state.doc)))
-      // ONE SETTLED EDIT, ONE PUBLISH — so this is the cheapest signal that the server has caught
-      // up with the document, and the outline asks only while it is open.
-      sourceOutline.refresh()
-    },
-  })
+  lspClient.setCurrying(programCurrying)
+  openSource()
 
   compile.schedule(loaded.text)
 

@@ -210,6 +210,7 @@ const TREE: LayoutNode = {
 /** A link to `program` in `TREE`, with `positions`, run in `listing`. */
 const linkTo = (program: string, positions: Positions, listing: Listing = 'as-built'): SharePayload => ({
   program,
+  language: 'redextape',
   encoding: 'binary',
   workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' }),
   positions,

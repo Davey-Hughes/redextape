@@ -329,6 +329,44 @@ select option {
     display: none;
   }
 }
+/* A CHOICE OF LANGUAGE, at the head of the examples menu. **JOINED, WHERE THE `views` TOGGLES STAND
+   APART**: one of these is always chosen, and any of those can be on. The chosen one wears a pressed toggle's edge and
+   underline, over its neighbours' shared edges. */
+.language-choice {
+  font: inherit;
+  padding: var(--control-pad-block) 0.5em;
+  border: var(--control-border) solid var(--rule);
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.language-choice + .language-choice {
+  margin-inline-start: calc(-1 * var(--control-border));
+}
+.language-choice:first-child {
+  border-start-start-radius: var(--radius);
+  border-end-start-radius: var(--radius);
+}
+.language-choice:last-child {
+  border-start-end-radius: var(--radius);
+  border-end-end-radius: var(--radius);
+}
+.language-choice[aria-checked="true"] {
+  position: relative;
+  border-color: var(--accent);
+  color: var(--fg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.language-choice:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+@media (forced-colors: active) {
+  .language-choice[aria-checked="true"] {
+    border-color: Highlight;
+  }
+}
 /* Keep Settings from jumping to the first row while the caret font and Appearance label are pending. */
 @media (max-width: 40rem) {
   #appearance:empty {
@@ -362,6 +400,7 @@ select option {
   }
 }
 .header-menu > button,
+.header-menu .example,
 .header-menu > a {
   display: block;
   width: 100%;
@@ -558,6 +597,34 @@ select option {
     margin-inline: var(--space-2);
   }
 }
+/* **ONE LANGUAGE'S LIST IS DRAWN, AND EVERY LIST GIVES THE MENU ITS WIDTH**: the lists share one grid cell, and one not
+   chosen (`inert`) is laid out at no height, so choosing a language changes the menu's height and not its width. */
+#examples-menu .language-choices {
+  display: flex;
+  margin: var(--space-1) 0.6em var(--space-2);
+}
+#examples-menu .language-choice {
+  flex: 1 1 0;
+}
+.example-lists {
+  display: grid;
+}
+.example-list {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.example-list[inert] {
+  visibility: hidden;
+  height: 0;
+  overflow: hidden;
+}
+.example-about {
+  margin: 0;
+  /* An item's own inset, its border counted, in the item's font size and not this smaller one. */
+  padding: 0 calc(0.6rem + 1px) var(--space-1);
+  color: var(--fg-dim);
+  font-size: var(--step--2);
+}
 #examples-menu .example-title,
 #examples-menu .example-description {
   display: block;
@@ -723,7 +790,7 @@ select option {
   color: var(--tok-punct);
 }
 
-/* Seven classes. `.tok-comment` paints `//` comments in the source. Only the TM and rxm grammars reach the
+/* Seven classes. `.tok-comment` paints comments in the source. Only the TM and rxm grammars reach the
  * other SIX, and the app loads neither; they keep a rule because every variant gets one (`theme.ts`). */
 .tok-comment,
 .tok-mnemonic,
@@ -919,6 +986,24 @@ select option {
 span.view-title,
 .view-title-text {
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* THE PROGRAM'S LANGUAGE AFTER THE SOURCE VIEW'S TITLE, in the heading's own dim colour (`view-header.ts`'s
+   `sourceViewHeader`), and in its own case, for `.view-title`'s reason. **ITS COLUMN MAY BE AS NARROW AS NOTHING**, so it
+   adds nothing to the min-content width the header breaks its line on: naming a language moves no control to another
+   row, and the name is cut where the row has no room for it. It brings its own space, as a gap would count there. */
+.view-header .view-title-heading:has(.view-title-language) {
+  gap: 0;
+}
+.view-title-language {
+  display: grid;
+  grid-template-columns: minmax(0, max-content);
+  min-width: 0;
+  text-transform: none;
+}
+.view-title-language > span {
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }

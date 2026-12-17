@@ -1,5 +1,6 @@
 import type { AsmConfig } from './asm-view'
 import type { HeadOf } from './head-report'
+import type { Currying, LanguageId } from './lsp-protocol'
 import type { Leg, Listing, McTarget, RunReply, RunRequest } from './protocol'
 
 /**
@@ -111,15 +112,24 @@ export class SessionClient {
     width: number | null = null,
     clif: Listing | null = null,
     asm: AsmConfig | null = null,
+    language: LanguageId = 'redextape',
+    currying: Currying = 'curried',
   ): void {
     if (gen !== this.#gen) return
     this.#encodings.set(gen, encoding)
     // A `null` WIDTH IS AUTO, POSTED AS NO `width` KEY, NOT `width: undefined`: an auto request carries none.
-    this.#port.postMessage(
-      width === null
-        ? { kind: 'compile', gen, src, encoding, clif, asm }
-        : { kind: 'compile', gen, src, encoding, width, clif, asm },
-    )
+    // **NOR A `language` FOR redextape, NOR A `currying` WHEN CURRIED**, for the same reason.
+    this.#port.postMessage({
+      kind: 'compile',
+      gen,
+      src,
+      encoding,
+      ...(width === null ? {} : { width }),
+      ...(language === 'redextape' ? {} : { language }),
+      ...(currying === 'curried' ? {} : { currying }),
+      clif,
+      asm,
+    })
   }
 
   /**

@@ -27,6 +27,7 @@ const resultOf = (value: Decoded | null, gen = GEN): ProgramResult => ({
     asm: ASM_ABSENT,
   } as never,
   pinned: false,
+  curried: false,
   rxmCompiled: null,
 })
 
@@ -112,6 +113,7 @@ describe('the result mark', () => {
         asm: ASM_ABSENT,
       } as never,
       pinned: false,
+      curried: false,
       rxmCompiled: null,
     }
     expect(resultMarked(overflowed, 'rxm', AT_END, true), 'the control: the rxm leg, which ended with 18').toBe(true)

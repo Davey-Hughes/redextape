@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { CURRYING_MODES, LANGUAGE_IDS } from '../../src/lsp-protocol'
 import {
   forgetCopies,
   PROGRAM_VERSION,
@@ -16,6 +17,8 @@ const WIDTHS = Array.from({ length: 64 }, (_, i) => i + 1)
 
 const PROGRAM: StoredProgram = {
   text: 'let x = 40;\nx + 2\n',
+  language: 'redextape',
+  currying: 'curried',
   encoding: 'binary',
   width: null,
   listing: 'as-built',
@@ -32,6 +35,8 @@ describe('parseProgram', () => {
     expect(parseProgram(serializeProgram(PROGRAM), ENCODINGS, WIDTHS)).toEqual(PROGRAM)
     const odd: StoredProgram = {
       text: '',
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'unary',
       width: null,
       listing: 'as-built',
@@ -135,6 +140,67 @@ describe('parseProgram', () => {
     for (const bad of [{ asmTarget: 'riscv64' }, { asmTarget: 42 }, { asmListing: 'sideways' }, { asmListing: null }]) {
       expect(parseProgram(raw(bad), ENCODINGS, WIDTHS), JSON.stringify(bad)).toStrictEqual(PROGRAM)
     }
+  })
+
+  /**
+   * **A redextape PROGRAM IS STORED WITH NO `language` KEY**, as auto is stored with no `width`, so it is the version-1
+   * payload every build at this version reads as this program. Another language sits after the encoding.
+   */
+  it('stores redextape with no language key, and another language after the encoding', () => {
+    const written = '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}'
+    const { language: _, ...unsaid } = PROGRAM
+    expect(serializeProgram(unsaid)).toBe(written)
+    expect(serializeProgram(PROGRAM)).toBe(written)
+    expect(serializeProgram({ ...PROGRAM, language: 'redextape_c', width: 8 })).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","language":"redextape_c","width":8}',
+    )
+  })
+
+  it('round-trips a program in each language', () => {
+    for (const language of LANGUAGE_IDS) {
+      const program: StoredProgram = { ...PROGRAM, language }
+      expect(parseProgram(serializeProgram(program), ENCODINGS, WIDTHS), language).toStrictEqual(program)
+    }
+  })
+
+  /**
+   * **A LANGUAGE IT DOES NOT KNOW READS AS redextape, AND THE PROGRAM IS KEPT**: refusing it would lose the text, which
+   * is the user's, over a name another build wrote.
+   */
+  it('reads a language it does not know, or none, as redextape, and keeps the text and the encoding', () => {
+    for (const language of [undefined, 'redextape_hs', 'rxC', 'c', '', null, true, 1, ['redextape_c']]) {
+      expect(parseProgram(raw({ language }), ENCODINGS, WIDTHS), JSON.stringify(language)).toStrictEqual(PROGRAM)
+    }
+  })
+
+  /**
+   * **A CURRIED PROGRAM IS STORED WITH NO `currying` KEY**, as auto is stored with no `width`, so it is the version-1
+   * payload every build at this version reads as this program. All at once sits after the language.
+   */
+  it('stores curried with no currying key, and all at once after the language', () => {
+    const { currying: _, ...unsaid } = PROGRAM
+    for (const program of [PROGRAM, unsaid])
+      expect(serializeProgram(program)).toBe('{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}')
+    expect(serializeProgram({ ...PROGRAM, language: 'redextape_ml', currying: 'all-at-once', width: 8 })).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","language":"redextape_ml",' +
+        '"currying":"all-at-once","width":8}',
+    )
+  })
+
+  it('round-trips an rxML program in each mode', () => {
+    for (const currying of CURRYING_MODES) {
+      const program: StoredProgram = { ...PROGRAM, language: 'redextape_ml', currying }
+      expect(parseProgram(serializeProgram(program), ENCODINGS, WIDTHS), currying).toStrictEqual(program)
+    }
+  })
+
+  /** For the width's reason: refusing the program would lose its text over a field that only says how it is lowered. */
+  it('reads a mode it does not know, or none, as curried, and keeps the text, the language and the encoding', () => {
+    for (const currying of [undefined, 'sideways', 'all at once', 'Curried', '', null, true, 1, ['all-at-once']])
+      expect(
+        parseProgram(raw({ language: 'redextape_ml', currying }), ENCODINGS, WIDTHS),
+        JSON.stringify(currying),
+      ).toStrictEqual({ ...PROGRAM, language: 'redextape_ml' })
   })
 
   /**

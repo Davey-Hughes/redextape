@@ -563,6 +563,20 @@ describe('a CLIF leg held for a listing chosen', () => {
   })
 })
 
+it("a `result` is stored with the reply's own word on a pinned width and a curried lowering", () => {
+  for (const said of [
+    { pinned: true, curried: false },
+    { pinned: false, curried: true },
+  ]) {
+    const stored: ProgramResult[] = []
+    const { replies } = driver(freshSession(), {
+      results: { results: { dataset: {} } as HTMLElement, setProgram: (r) => stored.push(r) },
+    })
+    replies.onReply({ kind: 'result', gen: 1, legs: {}, ...said } as never)
+    expect(stored).toEqual([expect.objectContaining(said)])
+  }
+})
+
 /**
  * **A `result`'S RXM COUNT IS WHERE COMPILE'S RUN STOPPED UNTIL THE RECORDING RUNS PAST IT** (`LegState.total`), so the
  * rxm steps row says `so far` only past it: below it the count is an end at a cap, the step cap or a full one.

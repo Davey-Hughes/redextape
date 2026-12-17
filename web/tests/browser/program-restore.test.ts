@@ -51,6 +51,8 @@ describe('a stored program', () => {
     await until(() => stored()?.encoding === 'unary', 'the new encoding, stored')
     expect(stored()).toEqual({
       text: STORED.text,
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'unary',
       width: null,
       listing: 'as-built',
@@ -65,6 +67,8 @@ describe('a stored program', () => {
     await until(() => stored()?.text === edited, 'the edit, stored')
     expect(stored()).toEqual({
       text: edited,
+      language: 'redextape',
+      currying: 'curried',
       encoding: 'unary',
       width: null,
       listing: 'as-built',

@@ -2,13 +2,15 @@ import type { EditorView } from '@codemirror/view'
 import { computeAccessibleName } from 'dom-accessibility-api'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
-import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
-import { example } from './examples-fixture'
+import { DEFAULT_ENCODING, EXAMPLE_GROUPS } from '../../src/examples'
+import { LANGUAGE_IDS, type LanguageId } from '../../src/lsp-protocol'
+import { example, exampleList, exampleItem as item } from './examples-fixture'
 import {
   chooseEncoding,
   encodingShown,
   enterWidth,
   examplesButton,
+  frames,
   noticeText,
   SHELL,
   segments,
@@ -22,16 +24,50 @@ import {
 /**
  * **`examples ▾`: THE MENU, A PICK AND ITS UNDO** — Plan 7 part 6a spec §4.2, §4.5 and §6. Driven by real pointer
  * clicks and by keys, because a synthetic `.click()` is not the gesture. The page opens on the program `setup.ts`
- * stores, `let x = 40; x + 2` under `unary`. ONE MOUNT FOR THE FILE, for the reason `app.test.ts` gives.
+ * stores, `let x = 40; x + 2` under `unary`, which is redextape. ONE MOUNT FOR THE FILE, for the reason `app.test.ts`
+ * gives.
  */
 
 const menu = () => document.querySelector<HTMLElement>('#examples-menu') as HTMLElement
 const open = () => menu().matches(':popover-open')
-const items = () => [...menu().querySelectorAll<HTMLButtonElement>('button.example')]
-const item = (id: string) =>
-  menu().querySelector<HTMLButtonElement>(`button[data-example="${id}"]`) as HTMLButtonElement
+/** The items of `language`'s list. */
+const items = (language: LanguageId = 'redextape') => [
+  ...exampleList(language).querySelectorAll<HTMLButtonElement>('button.example'),
+]
+/** The menu's lists, in the order it holds them. */
+const lists = () => [...menu().querySelectorAll<HTMLElement>('.example-list')]
+/** The languages whose lists can be reached: not `inert`. */
+const reachable = () => lists().flatMap((l) => (l.inert ? [] : [l.dataset.language]))
+/** The choice of language at the menu's head. */
+const choices = () => [...menu().querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')]
+const choice = (language: LanguageId) => choices().find((b) => b.dataset.value === language) as HTMLButtonElement
+/** The languages the choice says are chosen. */
+const chosen = () => choices().flatMap((b) => (b.getAttribute('aria-checked') === 'true' ? [b.dataset.value] : []))
 /** The TM leg's segment of the results strip. */
 const tmSegment = () => segments()[2] ?? ''
+
+/** How close text may come to an edge before it reads as clipped, as `edge-spacing.test.ts` holds it. */
+const CLEAR_PX = 4
+
+/** Each text run drawn in `el` within `CLEAR_PX` of the inside of its border, left or right, as `text · side · gap`. */
+function textNearEdge(el: HTMLElement): string[] {
+  const left = el.getBoundingClientRect().left + el.clientLeft
+  const right = left + el.clientWidth
+  const out: string[] = []
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+    if (n.parentElement?.checkVisibility({ visibilityProperty: true }) !== true) continue
+    const range = document.createRange()
+    range.selectNodeContents(n)
+    const rects = [...range.getClientRects()]
+    const gaps = {
+      left: Math.min(...rects.map((r) => r.left)) - left,
+      right: right - Math.max(...rects.map((r) => r.right)),
+    }
+    for (const [side, gap] of Object.entries(gaps)) if (gap < CLEAR_PX) out.push(`${n.nodeValue} · ${side} · ${gap}`)
+  }
+  return out
+}
 
 let view: EditorView
 
@@ -61,24 +97,141 @@ describe('examples ▾', () => {
       expect(y?.[property], property).toBe(x?.[property])
   })
 
-  it('opens on a click, with every example in the manifest’s order and the focus on the first', async () => {
+  it('opens on a click, with every language’s examples in the manifest’s order', async () => {
     expect(computeAccessibleName(examplesButton())).toBe('examples')
     expect(examplesButton().getAttribute('aria-expanded')).toBe('false')
     await userEvent.click(examplesButton())
     expect(open()).toBe(true)
     expect(examplesButton().getAttribute('aria-expanded')).toBe('true')
-    expect(items().map((b) => b.dataset.example)).toEqual(EXAMPLES.map((e) => e.id))
-    expect(items().map((b) => b.querySelector('.example-description')?.textContent)).toEqual(
-      EXAMPLES.map((e) => e.description),
-    )
-    // NAMED BY `aria-label`, SO THE NAME DOES NOT HANG ON THE TWO SPANS' `display` (spec §4.2).
-    const names = EXAMPLES.map((e) => `${e.title} ${e.description}`)
-    expect(items().map((b) => b.getAttribute('aria-label'))).toEqual(names)
-    expect(items().map((b) => computeAccessibleName(b))).toEqual(names)
-    expect(document.activeElement).toBe(items()[0])
+    expect(lists().map((l) => l.dataset.language)).toEqual([...LANGUAGE_IDS])
+    expect(lists().map((l) => l.getAttribute('aria-label'))).toEqual([
+      'redextape examples',
+      'rxC examples',
+      'rxML examples',
+    ])
+    for (const { language, about, examples } of EXAMPLE_GROUPS) {
+      expect(exampleList(language).querySelector('.example-about')?.textContent, language).toBe(about)
+      expect(
+        items(language).map((b) => b.dataset.example),
+        language,
+      ).toEqual(examples.map((e) => e.id))
+      expect(
+        items(language).map((b) => b.querySelector('.example-description')?.textContent),
+        language,
+      ).toEqual(examples.map((e) => e.description))
+      // NAMED BY `aria-label`, SO THE NAME DOES NOT HANG ON THE TWO SPANS' `display` (spec §4.2).
+      const names = examples.map((e) => `${e.title} ${e.description}`)
+      expect(
+        items(language).map((b) => b.getAttribute('aria-label')),
+        language,
+      ).toEqual(names)
+      await userEvent.click(choice(language))
+      expect(
+        items(language).map((b) => computeAccessibleName(b)),
+        language,
+      ).toEqual(names)
+      // SAID WITH THE GROUP, as no Tab stops on the line.
+      expect(exampleList(language)).toHaveAccessibleDescription(about)
+    }
+    menu().hidePopover()
   })
 
-  it('draws each example as its title over a smaller, dimmer description', () => {
+  it('opens on the program’s language, with the focus on the choice of it', async () => {
+    await userEvent.click(examplesButton())
+    expect(computeAccessibleName(menu().querySelector('[role="radiogroup"]') as Element)).toBe('language')
+    expect(choices().map((b) => computeAccessibleName(b))).toEqual(['redextape', 'rxC', 'rxML'])
+    expect(chosen()).toEqual(['redextape'])
+    expect(reachable()).toEqual(['redextape'])
+    expect(document.activeElement).toBe(choice('redextape'))
+  })
+
+  /**
+   * **THE LISTS NOT CHOSEN ARE OUT OF REACH AND OUT OF SIGHT**, though each is in the menu: walked with real Tabs,
+   * since what `inert` and the choice's one Tab stop promise together is the order a keyboard meets.
+   */
+  it.each(EXAMPLE_GROUPS)(
+    'shows the $language list alone, and Tab reaches no other',
+    async ({ language, examples }) => {
+      if (!open()) await userEvent.click(examplesButton())
+      const program = view.state.doc.toString()
+      await userEvent.click(choice(language))
+      expect(open(), 'a choice of language leaves the menu open').toBe(true)
+      expect(view.state.doc.toString(), 'and the program as it was').toBe(program)
+      expect(chosen()).toEqual([language])
+      expect(reachable()).toEqual([language])
+      for (const list of lists()) {
+        const drawn = list.dataset.language === language
+        expect(list.checkVisibility({ visibilityProperty: true }), `${list.dataset.language} drawn`).toBe(drawn)
+        if (!drawn) expect(list.getBoundingClientRect().height, `${list.dataset.language} takes no room`).toBe(0)
+      }
+      expect(document.activeElement).toBe(choice(language))
+      const met: (string | undefined)[] = []
+      for (let i = 0; i < examples.length; i += 1) {
+        await userEvent.tab()
+        const on = document.activeElement as HTMLElement
+        met.push(`${on.closest<HTMLElement>('.example-list')?.dataset.language} ${on.dataset.example}`)
+      }
+      expect(met).toEqual(examples.map((e) => `${language} ${e.id}`))
+      await userEvent.tab()
+      expect(menu().contains(document.activeElement), 'one Tab more leaves the menu').toBe(false)
+    },
+  )
+
+  it('changes the language by the arrow keys on the choice, round from the last to the first', async () => {
+    if (open()) menu().hidePopover()
+    examplesButton().focus()
+    await userEvent.keyboard('{Enter}')
+    const met: (string | undefined)[][] = []
+    for (const key of ['{ArrowRight}', '{ArrowDown}', '{ArrowRight}', '{ArrowLeft}', '{ArrowUp}']) {
+      await userEvent.keyboard(key)
+      expect(document.activeElement, key).toBe(choice(chosen()[0] as LanguageId))
+      expect(reachable(), key).toEqual(chosen())
+      met.push(chosen())
+    }
+    expect(met).toEqual([['redextape_c'], ['redextape_ml'], ['redextape'], ['redextape_ml'], ['redextape_c']])
+    // LEFT ON rxC AND CLOSED WITHOUT A PICK, so the next open says whether it goes by the program or by this choice.
+    await userEvent.keyboard('{Escape}')
+    await userEvent.keyboard('{Enter}')
+    expect(chosen()).toEqual(['redextape'])
+    expect(reachable()).toEqual(['redextape'])
+    menu().hidePopover()
+  })
+
+  /**
+   * **A LANGUAGE CHOSEN CHANGES THE MENU'S HEIGHT AND NOT ITS WIDTH**, so no choice moves under the pointer that made
+   * it, and no text meets the menu's edge, or its own control's. By the glyphs' own boxes, since a block's box runs to
+   * its container's edges whatever its text does. At a desktop's width, and at a phone's, where descriptions wrap.
+   */
+  it.each([
+    [1280, 800],
+    [360, 640],
+  ])('keeps its width in every language, and its text off its edges, at %i × %i', async (width, height) => {
+    if (open()) menu().hidePopover()
+    await page.viewport(width, height)
+    try {
+      await userEvent.click(examplesButton())
+      const placed: string[] = []
+      for (const language of LANGUAGE_IDS) {
+        await userEvent.click(choice(language))
+        await frames()
+        const at = menu().getBoundingClientRect()
+        placed.push(`${at.left} to ${at.right}, ${choices().map((b) => b.getBoundingClientRect().left)}`)
+        expect(menu().scrollWidth, `${language}: nothing runs past the menu’s sides`).toBe(menu().clientWidth)
+        expect(textNearEdge(menu()), language).toEqual([])
+        for (const control of [...choices(), ...items(language)]) expect(textNearEdge(control), language).toEqual([])
+        const about = document.createRange()
+        about.selectNodeContents(exampleList(language).querySelector('.example-about') as HTMLElement)
+        if (width === 1280) expect(about.getClientRects(), `${language}’s line, on one row`).toHaveLength(1)
+      }
+      expect(placed, 'the menu’s sides, and where each choice starts').toEqual(LANGUAGE_IDS.map(() => placed[0]))
+    } finally {
+      menu().hidePopover()
+      await page.viewport(1280, 800)
+    }
+  })
+
+  it('draws each example as its title over a smaller, dimmer description', async () => {
+    await userEvent.click(examplesButton())
     const b = item('sum-to')
     const title = b.querySelector<HTMLElement>('.example-title') as HTMLElement
     const description = b.querySelector<HTMLElement>('.example-description') as HTMLElement
@@ -197,10 +350,50 @@ describe('examples ▾', () => {
     expect(tmSegment()).toMatch(/· width 4 \(pinned\)$/)
   })
 
+  /**
+   * **A PICK IN ANOTHER LANGUAGE NAMES IT**, and the menu opens next on the program's language, which is the pick's
+   * until its undo puts back the program it replaced.
+   */
+  it.each([
+    ['redextape_c', 'opened the rxC example fact(4)'],
+    ['redextape_ml', 'opened the rxML example fact 4'],
+  ] as const)('opens the %s example of a task, says its language, and opens on it next', async (language, said) => {
+    const before = view.state.doc.toString()
+    await userEvent.click(examplesButton())
+    await userEvent.click(choice(language))
+    await userEvent.click(item('fact', language))
+    expect(open()).toBe(false)
+    expect(view.state.doc.toString()).toBe(example('fact', language).text)
+    expect(noticeText()).toBe(said)
+
+    await userEvent.click(examplesButton())
+    expect(chosen()).toEqual([language])
+    expect(reachable()).toEqual([language])
+    expect(document.activeElement, 'the focus on the language chosen, and not on the first').toBe(choice(language))
+    menu().hidePopover()
+
+    await userEvent.click(undoButton() as HTMLButtonElement)
+    expect(view.state.doc.toString()).toBe(before)
+    await userEvent.click(examplesButton())
+    expect(chosen()).toEqual(['redextape'])
+    menu().hidePopover()
+  })
+
+  it('runs an rxC example as rxC', async () => {
+    await userEvent.click(examplesButton())
+    await userEvent.click(choice('redextape_c'))
+    await userEvent.click(item('fact', 'redextape_c'))
+    await until(() => stateIdle() && (segments()[1] ?? '').startsWith('rxm 24'), 'the example’s compile')
+    await userEvent.click(undoButton() as HTMLButtonElement)
+    await until(() => stateIdle() && (segments()[0] ?? '').startsWith('λ 42'), 'the program’s compile')
+  })
+
   it('opens and picks by keys: Enter opens it, Tab moves on, Enter picks', async () => {
     examplesButton().focus()
     await userEvent.keyboard('{Enter}')
     expect(open()).toBe(true)
+    expect(document.activeElement).toBe(choice('redextape'))
+    await userEvent.tab()
     expect(document.activeElement).toBe(items()[0])
     await userEvent.tab()
     expect(document.activeElement).toBe(items()[1])

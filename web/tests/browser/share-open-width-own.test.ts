@@ -29,7 +29,13 @@ import {
 
 const WORKSPACE = serializeWorkspace({ ...fourViewWorkspace(), switches: PRESETS.debugger })
 /** A whole link with no width, opened at start-up over the stored program pinned at 16. */
-const AT_START: SharePayload = { program: 'let x = 2; x + 3', encoding: 'binary', workspace: WORKSPACE, positions: {} }
+const AT_START: SharePayload = {
+  program: 'let x = 2; x + 3',
+  language: 'redextape',
+  encoding: 'binary',
+  workspace: WORKSPACE,
+  positions: {},
+}
 /** A whole link with no width, pasted while the page is pinned at 16. */
 const PASTED_AUTO: SharePayload = { ...AT_START, program: 'let y = 20; y + 5' }
 /** A whole link whose undo a width chosen withdraws. */

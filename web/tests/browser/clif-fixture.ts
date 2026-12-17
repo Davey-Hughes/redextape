@@ -1,5 +1,6 @@
 import { commands } from 'vitest/browser'
 import type { ClifHandle } from '../../src/clif-loader'
+import type { LanguageId } from '../../src/lsp-protocol'
 import type { FramesReply, Listing, RunReply, RunRequest } from '../../src/protocol'
 import CAPPED_WORKER from './capped-session-worker.ts?worker&url'
 import { chargedOf, fillEndIn, host } from './harness'
@@ -240,6 +241,10 @@ export const requestsOf = <K extends RunRequest['kind']>(
   heard.flatMap((h) =>
     'request' in h && h.request.kind === kind ? [h.request as Extract<RunRequest, { kind: K }>] : [],
   )
+
+/** The language of the newest compile in `heard`: none is written for redextape. */
+export const compiledAs = (heard: readonly Heard[]): LanguageId =>
+  requestsOf(heard, 'compile').at(-1)?.language ?? 'redextape'
 
 /** The replies of `kind` in `heard`, in order. */
 export const repliesOf = <K extends RunReply['kind']>(

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import init, { encodings } from '../../../pkg/redextape_wasm.js'
 import { DEFAULT_ASM_CONFIG } from '../../src/asm-view'
-import { EXAMPLE_ENCODINGS, EXAMPLES, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
+import { EXAMPLE_ENCODINGS, EXAMPLE_GROUPS, type Example, type ExampleEncoding, type Outcome } from '../../src/examples'
 import { EAGER_LEGS, LEGS } from '../../src/legs'
 import type { FramesReply, Leg, RecordEnd, RunReply } from '../../src/protocol'
 import { filled, paceRuns } from './harness'
@@ -14,9 +14,9 @@ import { filled, paceRuns } from './harness'
  * that no longer said what its outcomes are would pass. It is kept in step with them by hand.
  *
  * **THE REAL WORKER, ONE `compile` PER EXAMPLE AND ENCODING**, as `worker.test.ts` asks it: a new `session-worker.ts`,
- * the example's text under each encoding with a CLIF view shown, every reply until the CLIF pass's own `result`, then
- * each leg not ended taken on by a `run`, as `⏭` takes it, λ's no further than `LAMBDA_STEPS`. A declined leg is one
- * `compiled` calls unavailable; another leg's outcome is its last `done`, or a λ run at that step with none.
+ * the example's text and language under each encoding, a CLIF view shown, every reply until the CLIF pass's own
+ * `result`, then each leg not ended taken on by a `run`, as `⏭` takes it, λ's no further than `LAMBDA_STEPS`. A leg
+ * `compiled` calls unavailable is declined; another's outcome is its last `done`, or a λ run at that step with none.
  *
  * **A FAILURE HERE CAN BE A TRUE ONE**: a change in how many steps a leg takes can carry it past a step cap, or a λ leg
  * past `LAMBDA_STEPS`. A leg that flips has its outcome in the manifest changed, and the example's description with
@@ -41,12 +41,18 @@ type Heard = {
 const RUN_MS = 20_000
 
 /**
+ * The same bound for an example with a leg the manifest calls `capped`, whose hook is given longer too: the run records
+ * every step up to the cap, far past where the others end.
+ */
+const CAPPED_RUN_MS = 150_000
+
+/**
  * How far a λ run is taken: a λ leg the manifest calls `ended` must reach its normal form by this step, and one it
  * calls `unfinished` must not, so the bound holds the manifest both ways rather than waiting on a run that may not end.
  */
 const LAMBDA_STEPS = 10_000
 
-function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Heard> {
+function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number): Promise<Heard> {
   const worker = new Worker(new URL('../../src/session-worker.ts', import.meta.url), { type: 'module' })
   paceRuns(worker)
   const done: Record<Leg, RecordEnd | null> = { lambda: null, rxm: null, tm: null, clif: null, asm: null }
@@ -67,8 +73,8 @@ function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Hea
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       worker.terminate()
-      reject(new Error(`${example.id}: no result after ${RUN_MS} ms`))
-    }, RUN_MS)
+      reject(new Error(`${example.id}: no result after ${ms} ms`))
+    }, ms)
     const end = (settle: () => void): void => {
       clearTimeout(timer)
       worker.terminate()
@@ -129,6 +135,7 @@ function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Hea
       kind: 'compile',
       gen: 1,
       src: example.text,
+      language: example.language,
       encoding,
       clif: 'as-built',
       asm: DEFAULT_ASM_CONFIG,
@@ -140,7 +147,7 @@ function compileAndRun(example: Example, encoding: ExampleEncoding): Promise<Hea
 function stopOf(heard: Heard, leg: Leg): Outcome | string {
   if (!heard.compiled.statuses[leg].available) return 'declined'
   const done = heard.done[leg]
-  if (done === 'ended') return 'ended'
+  if (done === 'ended' || done === 'capped') return done
   if (done === null && leg === 'lambda' && heard.newest.lambda >= LAMBDA_STEPS) return 'unfinished'
   return `stopped on ${done} at step ${heard.newest[leg]}`
 }
@@ -155,31 +162,33 @@ it('declares outcomes under every encoding the build offers, in its order', asyn
   expect(encodings()).toEqual([...EXAMPLE_ENCODINGS])
 })
 
-describe.each(EXAMPLES.flatMap((example) => EXAMPLE_ENCODINGS.map((encoding) => ({ ...example, encoding }))))(
-  '$title under $encoding',
-  ({ encoding, ...example }) => {
-    let heard: Heard
-    const outcomes = example.outcomes[encoding]
+describe.each(
+  EXAMPLE_GROUPS.flatMap(({ examples }) =>
+    examples.flatMap((example) => EXAMPLE_ENCODINGS.map((encoding) => ({ ...example, encoding }))),
+  ),
+)('$language $title under $encoding', ({ encoding, ...example }) => {
+  let heard: Heard
+  const outcomes = example.outcomes[encoding]
+  const ms = LEGS.some((leg) => outcomes[leg] === 'capped') ? CAPPED_RUN_MS : RUN_MS
 
-    beforeAll(async () => {
-      heard = await compileAndRun(example, encoding)
-    })
+  beforeAll(async () => {
+    heard = await compileAndRun(example, encoding, ms)
+  }, ms + 10_000)
 
-    it('ends each leg as the manifest says', () => {
-      expect(Object.fromEntries(LEGS.map((leg) => [leg, stopOf(heard, leg)]))).toEqual(
-        Object.fromEntries(LEGS.map((leg) => [leg, outcomes[leg]])),
-      )
-    })
+  it('ends each leg as the manifest says', () => {
+    expect(Object.fromEntries(LEGS.map((leg) => [leg, stopOf(heard, leg)]))).toEqual(
+      Object.fromEntries(LEGS.map((leg) => [leg, outcomes[leg]])),
+    )
+  })
 
-    it("carries the manifest's value on every leg with a value to carry", () => {
-      for (const leg of LEGS) {
-        const value = heard.result.legs[leg].value
-        if (outcomes[leg] === 'declined') expect(value, leg).toBeNull()
-        // AN UNFINISHED λ LEG HAS NOTHING TO HOLD: it has not reached its normal form.
-        else if (outcomes[leg] === 'unfinished') expect(value, leg).toBe('Unfinished')
-        // THE LEGS THAT END AGREE ON THE RUN'S VALUE.
-        else expect(value, leg).toEqual({ Value: { text: example.value } })
-      }
-    })
-  },
-)
+  it("carries the manifest's value on every leg with a value to carry", () => {
+    for (const leg of LEGS) {
+      const value = heard.result.legs[leg].value
+      if (outcomes[leg] === 'declined') expect(value, leg).toBeNull()
+      // A λ LEG STILL GOING AND A LEG STOPPED AT A CAP HAVE NOTHING TO HOLD: neither has reached its end.
+      else if (outcomes[leg] === 'unfinished' || outcomes[leg] === 'capped') expect(value, leg).toBe('Unfinished')
+      // THE LEGS THAT END AGREE ON THE RUN'S VALUE.
+      else expect(value, leg).toEqual({ Value: { text: example.value } })
+    }
+  })
+})

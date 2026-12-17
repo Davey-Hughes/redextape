@@ -301,6 +301,7 @@ describe('a view’s scroll position, across a rebuild made by another view', ()
       await armSource()
       location.hash = await encodeLink({
         program: LINKED,
+        language: 'redextape',
         encoding: 'unary',
         workspace: serializeWorkspace(defaultWorkspace('wide')),
         positions: {},

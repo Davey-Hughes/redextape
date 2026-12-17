@@ -7,12 +7,16 @@ import { Edit, Language, Parser, Query } from 'web-tree-sitter'
 import runtimeWasmUrl from 'web-tree-sitter/web-tree-sitter.wasm?url'
 import redextapeHighlights from '../../grammars/tree-sitter-redextape/queries/highlights.scm?raw'
 import redextapeWasmUrl from '../../grammars/tree-sitter-redextape/tree-sitter-redextape.wasm?url'
+import redextapeCHighlights from '../../grammars/tree-sitter-redextape-c/queries/highlights.scm?raw'
+import redextapeCWasmUrl from '../../grammars/tree-sitter-redextape-c/tree-sitter-redextape-c.wasm?url'
+import redextapeMlHighlights from '../../grammars/tree-sitter-redextape-ml/queries/highlights.scm?raw'
+import redextapeMlWasmUrl from '../../grammars/tree-sitter-redextape-ml/tree-sitter-redextape-ml.wasm?url'
 import type { LanguageId } from './lsp-protocol'
 import { tokenClassName } from './theme'
 import type { TokenClass } from './types'
 
 /**
- * The colourer, over `web-tree-sitter` and the committed `redextape` grammar's `.wasm`.
+ * The colourer, over `web-tree-sitter` and each source language's committed grammar `.wasm`.
  *
  * **INDICES HERE ARE UTF-16 CODE UNITS, NOT BYTES.** CodeMirror positions are UTF-16 code units too, so
  * a tree-sitter offset goes straight into a `Decoration` range. **`spans.ts`'s `byteToIndex` must not be
@@ -71,6 +75,8 @@ type GrammarSource = { readonly wasmUrl: string; readonly highlights: string }
 
 const SOURCES: Record<LanguageId, GrammarSource> = {
   redextape: { wasmUrl: redextapeWasmUrl, highlights: redextapeHighlights },
+  redextape_c: { wasmUrl: redextapeCWasmUrl, highlights: redextapeCHighlights },
+  redextape_ml: { wasmUrl: redextapeMlWasmUrl, highlights: redextapeMlHighlights },
 }
 
 export type LoadedGrammar = { readonly language: TsLanguage; readonly query: TsQuery }
@@ -581,7 +587,7 @@ export function colourPluginClass<K extends string = LanguageId>(
   }
 }
 
-/** The colourer for one editor, whose language never changes. */
+/** The colourer for one language: an editor whose language changes is given another (`editor-language.ts`). */
 export function treeSitterColour<K extends string = LanguageId>(opts: ColourOptions<K>): Extension {
   return ViewPlugin.fromClass(colourPluginClass(opts), { decorations: (v) => v.decorations })
 }

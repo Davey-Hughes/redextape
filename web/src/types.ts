@@ -139,8 +139,8 @@ export function ownerNode(o: Owner): number | null {
 /**
  * A decoded answer as one line of display text.
  *
- * `Undecodable` AND `Fault` ARE ANSWERS, not empty states: a result with no value of its type (every leg reads a
- * function as `<fn>`, a value) is a fact about this program and backend, and a blank field would hide it.
+ * `Undecodable` AND `Fault` ARE ANSWERS, not empty states: a result with no value of its type (a function has one,
+ * `<fn>`, or `<fun>` in rxML) is a fact about this program and backend, and a blank field would hide it.
  *
  * `TooLargeToPrint` IS A THIRD ANSWER, AND IT IS NOT `Undecodable`. The decode SUCCEEDED; what failed
  * is rendering it. A decoded value is an `Rc` DAG whose PRINTED size is its LOGICAL size, so an

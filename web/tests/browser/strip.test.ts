@@ -35,7 +35,10 @@ beforeAll(async () => {
 // **`show` TAKES A THUNK PAIR** (`readout.ts`'s `Lines`): the strip and the inspector draw different shapes
 // from the same frame, and handing over both eagerly would pay for the unused one on every playback frame.
 // These cases are about the strip, so `rows` is never called.
-const strip = (segments: readonly string[]) => ({ segments: () => segments, rows: () => [] })
+const strip = (texts: readonly string[]) => ({
+  segments: () => texts.map((text) => ({ text, title: text })),
+  rows: () => [],
+})
 
 describe('the strip', () => {
   it("reads the program's value and counts in one line, without the normal form", () => {

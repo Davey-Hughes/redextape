@@ -538,7 +538,10 @@ describe('a header menu taller than its room', () => {
         'precondition: the menu’s content is taller than the room below its button',
       ).toBeGreaterThan(innerHeight - rect(buttonOf('examples')).bottom)
       expect(menu.scrollHeight, 'the menu scrolls what does not fit').toBeGreaterThan(menu.clientHeight)
-      const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button')]
+      // WHAT A TAB REACHES: not the languages not chosen, nor their lists.
+      const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button:not([tabindex="-1"])')].filter(
+        (b) => b.closest('[inert]') === null,
+      )
       const last = buttons[buttons.length - 1] as HTMLButtonElement
       expect(rect(last).bottom, 'the last item starts out of sight, at least in part').toBeGreaterThan(
         clientEdges(menu).bottom + 0.5,

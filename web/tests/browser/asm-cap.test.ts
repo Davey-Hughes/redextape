@@ -185,6 +185,7 @@ describe('asm step cap and terminal stack/heap caps', () => {
       await commands.stubRequest(MC_X86_WATCH, TERMINAL_CAPS_STUB)
       const fragment = await encodeLink({
         program: DEEP_RECURSION,
+        language: 'redextape',
         encoding: 'binary',
         workspace: serializeWorkspace({
           ...defaultWorkspace('wide'),

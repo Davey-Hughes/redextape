@@ -85,8 +85,8 @@ describe('source diagnostics, served by the LSP worker', () => {
 })
 
 /**
- * **EVERY DOCUMENT THE APP OPENS IS IN `redextape`**, the one language whose grammar the page loads. The other views
- * show what the program records and hold no editor, so showing each of them opens nothing in another language.
+ * **EVERY DOCUMENT THE APP OPENS IS IN THE PROGRAM'S LANGUAGE**, redextape here. The other views show what the program
+ * records and hold no editor, so showing each of them opens nothing in another language.
  */
 describe('the LSP documents the app opens', () => {
   it('are in redextape alone, with the λ, TM, rxm and clif views each shown on the compiled program', async () => {

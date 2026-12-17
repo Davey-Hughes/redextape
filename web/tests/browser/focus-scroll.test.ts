@@ -293,6 +293,7 @@ describe('the scroll of the view a gesture gives the focus to', () => {
       await resetToFirstLoad()
       location.hash = await encodeLink({
         program: LINKED,
+        language: 'redextape',
         encoding: 'unary',
         workspace: serializeWorkspace(defaultWorkspace('wide')),
         positions: {},

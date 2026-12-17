@@ -31,6 +31,7 @@ const TITLED: Record<string, string> = {
   '.results .segment': "its segment's title, `readout.ts`",
   'span.view-title': "the view title's, `view-header.ts`",
   '.view-title-text': "the view title's, `view-header.ts`",
+  '.view-title-language > span': "the source view's language's, `view-header.ts`",
   '.tm-line > .tm-state': "the state's, `tm-pane.ts`",
   '.tm-line > .tm-alone > .tm-shown': "the step readout's while it is alone on the line, `tm-pane.ts`",
   '.program-count-word': 'only the unit word is cut, by design',

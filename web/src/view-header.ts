@@ -1,6 +1,7 @@
 import { handOff, nearest } from './focus-handoff'
 import { type IconName, icon } from './icons'
 import { type Dir, MOVE_DIRECTIONS, type MoveDirection } from './layout'
+import { LANGUAGE_NAME, type LanguageId } from './lsp-protocol'
 import type { PaneChoice, SplitChoices } from './pane-chrome'
 import { splitKinds, titleChoices, VIEW_NAME, type ViewKind } from './panes'
 
@@ -141,15 +142,47 @@ export function viewHeader(kind: ViewKind, onPick: (kind: ViewKind) => void): Vi
   }
 }
 
-/** The source view's header: its title, `source`, as plain text — there is one editor and nothing to pick. */
-export function sourceViewHeader(): { readonly el: HTMLElement; readonly actions: HTMLElement } {
+export type SourceViewHeader = {
+  readonly el: HTMLElement
+  readonly actions: HTMLElement
+  /**
+   * Say after the title that the program is in `language`, as `source · rxC`. **redextape IS NOT SAID**: the app is its
+   * own, and a program in it has the title the views' toggles and the notices call the view by.
+   */
+  setLanguage(language: LanguageId): void
+}
+
+/**
+ * The source view's header: its title, `source`, as plain text — there is one editor and nothing to pick.
+ *
+ * **THE LANGUAGE IS BESIDE THE TITLE AND NOT IN IT**: a label, chosen in `examples ▾`, and the first thing to give way
+ * where the header has no room (`style.css`'s `.view-title-language`).
+ */
+export function sourceViewHeader(): SourceViewHeader {
   const { el, heading, steps, actions } = frame()
   steps.remove()
   const title = document.createElement('span')
   title.className = 'view-title'
   title.textContent = 'source'
   heading.append(title)
-  return { el, actions }
+  const language = document.createElement('span')
+  language.className = 'view-title-language'
+  const name = document.createElement('span')
+  language.append(name)
+  return {
+    el,
+    actions,
+    setLanguage(now: LanguageId): void {
+      if (now === 'redextape') {
+        language.remove()
+        return
+      }
+      name.textContent = ` · ${LANGUAGE_NAME[now]}`
+      // WHOLE IN A TOOLTIP, for the pointer user whose narrow view cuts it.
+      name.title = `source · ${LANGUAGE_NAME[now]}`
+      heading.append(language)
+    },
+  }
 }
 
 export type ViewMenu = {
@@ -158,6 +191,8 @@ export type ViewMenu = {
    * apply only there, the split items on a view that has them (not the source view).
    */
   setLayout(canClose: boolean, tiled: boolean): void
+  /** Bring the items up to date with what the view holds: `format` goes with the document's language. */
+  sync(): void
   /**
    * Add a display setting that is on or off at the menu's end, built as "expand all" is, and mount `⋯` if it was not.
    * For a setting the view can read only once its own constructor has run: a `MachineViewChrome` view's, whose menu
@@ -313,6 +348,8 @@ export type ViewMenuOptions = SplitOptions & {
    * half-typed buffer does nothing visible. That is what makes *format on blur* safe to leave on.
    */
   readonly format?: () => void
+  /** Whether the document's language has a formatter, read each time the menu is brought up to date; absent, it has. */
+  readonly formats?: () => boolean
   /** A λ view's display settings — present only on a λ view. */
   readonly display?: DisplayMenu
   /** Moving this view a step in its layout — the view layouts spec §9. */
@@ -587,7 +624,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   const sync = (): void => {
     const layout: HTMLElement[] = tiled ? [...splitItems, ...moveItems] : []
     const other: HTMLElement[] = []
-    if (fmt !== null) other.push(fmt)
+    if (fmt !== null && (opts.formats?.() ?? true)) other.push(fmt)
     for (const d of displayItems) {
       if (d.visible === undefined || d.visible()) other.push(d.el)
     }
@@ -639,6 +676,7 @@ export function viewMenu(actions: HTMLElement, opts: ViewMenuOptions): ViewMenu 
   if (fmt !== null || displayItems.length > 0) sync()
 
   return {
+    sync,
     setLayout(nextClose: boolean, nextTiled: boolean): void {
       if (nextClose === canClose && nextTiled === tiled) return
       canClose = nextClose

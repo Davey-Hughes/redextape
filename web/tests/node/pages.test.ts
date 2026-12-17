@@ -9,6 +9,8 @@ import { EXAMPLE_ENCODINGS } from '../../src/examples'
 import { HEADER_ORDER, KIND_WORD, MOVE_DIRECTIONS } from '../../src/layout'
 import { LINK_KEY } from '../../src/link-wiring'
 import { navKeymap } from '../../src/lsp-nav'
+import { CURRYING_MODES, CURRYING_NAME, CURRYING_SETTING } from '../../src/lsp-protocol'
+import { PROGRAM_STORAGE_KEY, type StoredProgram, serializeProgram } from '../../src/program-store'
 import { HINT_ROWS, PREFIX, PREFIX_LABEL, VIEW_KEYS } from '../../src/view-keys'
 import { REMOVED_HELP_WORDS } from '../removed-wording'
 import { readRelative } from './read-fixture'
@@ -169,6 +171,19 @@ describe('the help page', () => {
   })
 
   /**
+   * **THE WORDS THE PAGE SETS IN BOLD ARE THE SOURCE VIEW'S MENU'S**: the setting, its choices in the menu's order, and
+   * last the one the readout says to try, which `readout.ts` spells from the same names.
+   */
+  it('names the functions setting and its choices as the source view’s menu does', () => {
+    const item = /<li id="functions">([\s\S]*?)<\/li>/.exec(html('help'))?.[1] ?? ''
+    expect([...item.matchAll(/<strong>([^<]+)<\/strong>/g)].map((m) => m[1])).toEqual([
+      CURRYING_SETTING,
+      ...CURRYING_MODES.map((mode) => CURRYING_NAME[mode]),
+      CURRYING_NAME['all-at-once'],
+    ])
+  })
+
+  /**
    * **A LIST OF VIEWS NAMES THEM IN THE HEADER'S ORDER**: every run of the kinds' words, tags gone, joined by commas
    * and a last "and" or "or", reads them in `HEADER_ORDER`'s order, whichever kinds it leaves out. **THE COUNT IS HELD
    * TOO**, so a list reworded out of the pattern is noticed and not passed over unread.
@@ -318,6 +333,37 @@ describe('the privacy page', () => {
     ]
     expect(keys.length).toBeGreaterThan(0)
     expect(tableKeys('privacy', 'storage-keys').sort()).toEqual(keys.sort())
+  })
+
+  /** **EVERY FIELD OF THE STORED PROGRAM**, by the words its row has for it: a field added to it has to be said too. */
+  it('says everything the stored program holds', () => {
+    const WORDS: Readonly<Record<keyof StoredProgram, string>> = {
+      text: "the program's text",
+      language: 'language',
+      currying: 'how its functions take their arguments',
+      encoding: 'encoding',
+      width: 'width',
+      listing: "the clif view's listing",
+      asmTarget: "the asm view's target",
+      asmListing: 'target and listing',
+    }
+    // NO FIELD AT ITS DEFAULT, which the payload leaves out.
+    const { version, ...stored } = JSON.parse(
+      serializeProgram({
+        text: 'let main = 1',
+        language: 'redextape_ml',
+        currying: 'all-at-once',
+        encoding: 'unary',
+        width: 8,
+        listing: 'optimised',
+        asmTarget: 'arm64',
+        asmListing: 'optimised',
+      }),
+    ) as Record<string, unknown>
+    expect(version, 'the payload’s own, and no part of the program').toBeTypeOf('number')
+    expect(Object.keys(stored).sort()).toEqual(Object.keys(WORDS).sort())
+    const row = new RegExp(`<tr data-key="${PROGRAM_STORAGE_KEY}">(.*)</tr>`).exec(html('privacy'))?.[1]
+    for (const words of Object.values(WORDS)) expect(row).toContain(words)
   })
 
   it('names no other store the app could keep things in', () => {

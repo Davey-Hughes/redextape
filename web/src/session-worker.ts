@@ -125,6 +125,7 @@ type Session = {
   raiseRxmCap(extraSteps: number): void
   rewindRxm(): void
   rxmValue(): Decoded
+  loweredCurried(): boolean
   sourceSpan(node: number): Span | null
   linkIndex(byteBudget: number): LinkIndexWire
   /**
@@ -586,7 +587,8 @@ function rxmLeg(session: Session): RxmLeg {
  * Post the live session's `result`, through `keepInFlight` so that a leg a rewind is recording again is not read
  * mid-fill, and `keepDecided` so that a value decided before a rewind is not taken away by the rewound cursor's
  * `Unfinished`, and keep what it posted as `posted`. The stream engine posts here (`StreamHost.result`), after a
- * build's or a CLIF pass's first fills and at a leg's end, `pinned` as the session's `compile` request carried a width.
+ * build's or a CLIF pass's first fills and at a leg's end, `pinned` as the session's `compile` request carried a width
+ * and `curried` as the session was lowered.
  */
 function postResult(gen: number, held: Live): void {
   const read: ResultLegs = {
@@ -599,7 +601,7 @@ function postResult(gen: number, held: Live): void {
   }
   posted = keepDecided(posted, keepInFlight(posted ?? rewoundFrom, read, streams.filling()))
   asmSent = posted.asm.status.available
-  ctx.postMessage({ kind: 'result', gen, legs: posted, pinned: held.pinned })
+  ctx.postMessage({ kind: 'result', gen, legs: posted, pinned: held.pinned, curried: held.session.loweredCurried() })
 }
 
 async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise<void> {
@@ -613,7 +615,8 @@ async function onCompile(req: Extract<RunRequest, { kind: 'compile' }>): Promise
     req.src,
     req.encoding,
     req.width ?? null,
-    'redextape',
+    req.language ?? 'redextape',
+    req.currying ?? 'curried',
   ) as CompileResult
   if (session === null) {
     ctx.postMessage({ kind: 'no-session', gen: req.gen, diagnostics })

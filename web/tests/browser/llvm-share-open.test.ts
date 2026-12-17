@@ -22,6 +22,7 @@ let ear: ReturnType<typeof hearSessionWorkers>
 beforeAll(async () => {
   const fragment = await encodeLink({
     program: FACT,
+    language: 'redextape',
     encoding: 'unary',
     workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: SOURCE_AND_LLVM, focused: 'llvm-0' }),
     positions: { rxm: AT },

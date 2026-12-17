@@ -490,7 +490,8 @@ export function createReplies(deps: {
           ...(asmPartHold !== undefined && asmPartHold.gen === reply.gen ? { asm: asmPartHold.asm } : {}),
         }
         const rxmCompiled = legs.rxm.total
-        setProgram({ kind: 'result', gen: reply.gen, legs: kept, pinned: reply.pinned, rxmCompiled })
+        const { gen, pinned, curried } = reply
+        setProgram({ kind: 'result', gen, legs: kept, pinned, curried, rxmCompiled })
         draw()
         return
       }

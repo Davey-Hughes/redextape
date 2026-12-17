@@ -13,8 +13,9 @@ of the machine.
 
 The compiler also reads rxC (`.rxc`) and rxML (`.rxml`), small languages in the style of C and OCaml;
 it does not compile C or OCaml files. rxML has `let rec`, `match`, curried functions and `type`
-declarations whose constructors build and match values. The command-line tool shows values and types in
-the source language's spelling, such as `[4; 3; 2; 1]`, `nat list` and `Rect (2, 5)` for `.rxml`.
+declarations whose constructors build and match values. The site and the command-line tool take all three
+languages, and show values and types in each one's own spelling, such as `[4; 3; 2; 1]`, `nat list` and
+`Rect (2, 5)` for `.rxml`.
 
 ## What it does
 
@@ -52,7 +53,7 @@ the source language's spelling, such as `[4; 3; 2; 1]`, `nat list` and `Rect (2,
   `let mut`; function and closure parameters are writable as they are for plain assignment. Call a
   function stored in a field with `(p.f)(1)`; `p.f(1)` is a method call. Struct patterns and equality
   are not supported yet.
-  The site has a few example programs to start from.
+  The site has a few example programs to start from, in `.rxt`, `.rxc` and `.rxml`.
 - A program can be opened as source, as a λ-term drawn as a tree you can fold, as an rxm program, and
   as a Turing machine with its tapes, rules and state diagram. Clicking part of one view marks the
   matching parts of the others.
@@ -66,7 +67,7 @@ the source language's spelling, such as `[4; 3; 2; 1]`, `nat list` and `Rect (2,
 - `redextape-lsp` is a language server for `.rxt`, `.rxc`, `.rxml` and the λ, rxm and Turing machine
   text formats. There are tree-sitter grammars for `.rxt`, `.rxc`, `.rxml` and the three backend text
   formats and a Neovim plugin that sets them up. The site's editor uses the same server and the
-  `.rxt` grammar.
+  `.rxt`, `.rxc` and `.rxml` grammars.
 - `redextape` is the command-line tool. It formats, lints and runs programs, and writes out a
   program's λ-term, rxm program or Turing machine.
 

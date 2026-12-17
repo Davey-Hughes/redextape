@@ -36,6 +36,7 @@ beforeAll(async () => {
 it('says the rxm leg’s clamp on a page of the source and llvm views, at the step the llvm view shows', async () => {
   location.hash = await encodeLink({
     program: OPENER,
+    language: 'redextape',
     encoding: 'unary',
     workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: SOURCE_AND_LLVM, focused: 'source' }),
     positions: { lambda: 100, rxm: 100 },

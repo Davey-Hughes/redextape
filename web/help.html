@@ -27,7 +27,11 @@
       <ol>
         <li>
           Type a program in the source view, or open one from <strong>examples ▾</strong>. It compiles as you type,
-          and an error is marked where it is.
+          and an error is marked where it is. The examples are in three languages: redextape, rxC and rxML. rxC and rxML
+          are small languages in the style of C and OCaml; they do not compile C or OCaml files. Opening an example puts
+          the editor in its language, and what you type from there is read in it; the source view's title names the
+          language when it is rxC or rxML. Formatting, by <strong>format</strong> in the source view's ⋯ menu or on
+          leaving the editor, is for redextape programs alone.
         </li>
         <li id="step-controls">
           Step it with the step controls: <strong>▶</strong> one step forward, <strong>◀</strong> one step back,
@@ -49,11 +53,20 @@
           as a number is, and a string as the list of its characters is. The results line at the foot of the page writes
           them as 'a' and "hi", while the registers, heaps, tapes and the λ-term still show their code points. The
           results line gives a function's value as &lt;fn&gt;, or [&lt;fn&gt;, &lt;fn&gt;] for a list of two, for every
-          leg. At the end of such a run each view marks it as it marks a number, the term, the first field of the REG
-          tape, rr, the value main returns and rax, and tints none of the heap cells it reaches, as &lt;fn&gt; shows
-          nothing of them. A run that ends with () or with a value too large to print has no mark. A TM view's ⋯ menu
-          chooses the encoding, unary or binary, for the whole program. Under the binary encoding the TM view's status
-          line adds little-endian when it has room: a field's leftmost cell is its least significant digit.
+          leg; in an rxML program it is &lt;fun&gt;. At the end of such a run each view marks it as it marks a number, the
+          term, the first field of the REG tape, rr, the value main returns and rax, and tints none of the heap cells it
+          reaches, as &lt;fn&gt; shows nothing of them. A run that ends with () or with a value too large to print has
+          no mark. A TM view's ⋯ menu chooses the encoding, unary or binary, for the whole program. Under the binary
+          encoding the TM view's status line adds little-endian when it has room: a field's leftmost cell is its least
+          significant digit.
+        </li>
+        <li id="functions">
+          For an rxML program, the source view's ⋯ menu also has <strong>functions</strong>. Under
+          <strong>curried</strong>, which every example opens in, a function takes its arguments one at a time, so a call
+          with two arguments is two calls. Under <strong>all at once</strong> it is one call. Two calls take the Turing
+          machine more steps than one, and a curried program can need so many that its TM stops at a cap before it
+          reaches the answer. The results line, where it has room, or the inspector then suggests
+          <strong>all at once</strong>.
         </li>
         <li>
           Click a token in the source, a λ token, an rxm or clif instruction, an llvm line, an asm instruction or a

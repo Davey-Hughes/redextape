@@ -57,9 +57,10 @@ describe('lspLintRanges', () => {
   /**
    * **THE SERVER CAN BE AHEAD OF THE DOCUMENT, AND `doc.line` THROWS RATHER THAN CLAMPING.**
    * `didChange` goes out from the update listener and `publishDiagnostics` comes back
-   * asynchronously, so a fast typist can delete the line a diagnostic in flight refers to. An
-   * unclamped conversion would throw out of `LspClient`'s listener for the worker's messages partway
-   * through a reply, and the rest of that reply would be dropped.
+   * asynchronously, so a fast typist can delete the line a diagnostic in flight refers to, and
+   * `LspClient` drops it only where it names a version. An unclamped conversion would throw out of
+   * `LspClient`'s listener for the worker's messages partway through a reply, and the rest of that
+   * reply would be dropped.
    */
   it('clamps a diagnostic that names a line past the end of the document', () => {
     const doc = Text.of(['one line'])

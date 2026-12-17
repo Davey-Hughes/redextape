@@ -1,4 +1,5 @@
 import type {
+  Currying,
   LanguageId,
   LspDiagnostic,
   LspDocumentSymbol,
@@ -73,6 +74,16 @@ export class LspUnavailable extends Error {
 }
 
 /**
+ * The reason a pending request was abandoned when its document closed. Not an `LspUnavailable`: the server runs on.
+ */
+export class LspDocumentClosed extends Error {
+  constructor(uri: string) {
+    super(`the document was closed: ${uri}`)
+    this.name = 'LspDocumentClosed'
+  }
+}
+
+/**
  * The main-thread half of the language server, and where every decision lives.
  *
  * **IT OWNS THE WORKER'S LIFECYCLE, UNLIKE `SessionClient`, AND THE ASYMMETRY IS DELIBERATE.** That class holds a
@@ -92,8 +103,13 @@ export class LspClient {
   /** Requests posted before `ready`, replayed in order once the module has instantiated. */
   #queued: LspRequestMessage[] = []
   #nextId: RequestId = 1
-  #pending = new Map<RequestId, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+  /** Each request not answered yet, with the document it asks about: `null` for `initialize`, which names none. */
+  #pending = new Map<RequestId, { uri: string | null; resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   #documents = new Map<string, OpenDocument>()
+  /** The last version given at each address, a closed document's included: `#nextVersion`. */
+  #versions = new Map<string, number>()
+  /** The mode the server reads rxML documents in: `setCurrying`. */
+  #currying: Currying = 'curried'
   #notify: NoticeSink
   /**
    * How many times the worker has been restarted. **The policy is restart once, then stay off** —
@@ -167,6 +183,7 @@ export class LspClient {
           hover: { contentFormat: ['plaintext'] },
         },
       },
+      initializationOptions: this.#settings(),
     }).catch(() => {
       // **SWALLOWED, AND NOT BECAUSE THE FAILURE DOES NOT MATTER.** This is the client's own
       // request rather than a caller's, so nothing is waiting on it: `#died` and `#receive` both
@@ -228,7 +245,12 @@ export class LspClient {
       if (params === undefined || !Array.isArray(params.diagnostics)) return
       // A document closed while its diagnostics were in flight has no sink, which is an ordinary
       // race rather than an error: the editor they were for is gone.
-      this.#documents.get(params.uri)?.handlers.diagnostics(params.diagnostics)
+      const doc = this.#documents.get(params.uri)
+      if (doc === undefined) return
+      // **AN ANSWER ABOUT REPLACED TEXT IS NOT DRAWN ON THE NEW ONE**, whose own is on its way: a change of mode has the
+      // server check the text it holds at once, ahead of the text that comes with the mode.
+      if (typeof params.version === 'number' && params.version !== doc.version) return
+      doc.handlers.diagnostics(params.diagnostics)
     }
   }
 
@@ -276,7 +298,12 @@ export class LspClient {
     this.#send(JSON.stringify({ jsonrpc: '2.0', method, params }))
   }
 
-  #request(method: string, params: unknown): Promise<unknown> {
+  /** Ask about one document. */
+  #ask(method: string, uri: string, params: object = {}): Promise<unknown> {
+    return this.#request(method, { textDocument: { uri }, ...params }, uri)
+  }
+
+  #request(method: string, params: unknown, uri: string | null = null): Promise<unknown> {
     if (this.#off) return Promise.reject(new LspUnavailable('it stopped'))
     // See `#started`. Queuing here would leave a promise nothing can ever settle, and no
     // listener exists yet to reject it — a never-settling cause the "no timeout" argument
@@ -285,22 +312,67 @@ export class LspClient {
     const id = this.#nextId
     this.#nextId += 1
     return new Promise<unknown>((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject })
+      this.#pending.set(id, { uri, resolve, reject })
       this.#send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
     })
+  }
+
+  /** The settings the server reads, in the one shape `initializationOptions` and a change of them share. */
+  #settings(): object {
+    return { ml: { currying: this.#currying } }
+  }
+
+  /**
+   * Have the server read rxML documents in `currying` from here on, the ones open included.
+   *
+   * **HELD HERE AS THE OPEN DOCUMENTS ARE, FOR A RESTART**: a new server has heard no change of settings, and takes the
+   * mode from its `initialize`.
+   */
+  setCurrying(currying: Currying): void {
+    if (currying === this.#currying) return
+    this.#currying = currying
+    if (this.#started) this.#notifyServer('workspace/didChangeConfiguration', { settings: this.#settings() })
   }
 
   /**
    * Open one editor's document, and say where its diagnostics go.
    *
-   * **A URI OPENED AGAIN REPLACES WHAT WAS OPEN AT IT**, its sink included, and the version
-   * restarts at 1 because the server replaces its copy outright.
+   * **A URI OPENED AGAIN REPLACES WHAT WAS OPEN AT IT**, its sink included, and its versions go on from there.
    */
   openDocument(uri: string, languageId: LanguageId, text: string, handlers: DocumentHandlers): void {
-    this.#documents.set(uri, { uri, languageId, text, version: 1, handlers })
+    const version = this.#nextVersion(uri)
+    this.#documents.set(uri, { uri, languageId, text, version, handlers })
     this.#notifyServer('textDocument/didOpen', {
-      textDocument: { uri, languageId, version: 1, text },
+      textDocument: { uri, languageId, version, text },
     })
+  }
+
+  /**
+   * The version of the next text at `uri`. **NEVER ONE THAT ADDRESS HAS HAD, ACROSS A CLOSE TOO**: an answer names its
+   * text by address and version alone, so a late one about a closed document would be drawn on the text opened there
+   * since, if the two shared a version.
+   */
+  #nextVersion(uri: string): number {
+    const version = (this.#versions.get(uri) ?? 0) + 1
+    this.#versions.set(uri, version)
+    return version
+  }
+
+  /**
+   * Close one editor's document: its diagnostics have nowhere to go from here, and a restart does not open it again.
+   *
+   * **ITS PENDING REQUESTS ARE REJECTED, SO NO ANSWER ABOUT IT REACHES THE DOCUMENT THE EDITOR HOLDS NEXT.** A caller
+   * cannot tell by the text: the next document can be the same text in another language, and one language's formatted
+   * text, symbols or positions would be put on the other's.
+   */
+  closeDocument(uri: string): void {
+    if (!this.#documents.delete(uri)) return
+    for (const [id, waiting] of this.#pending) {
+      if (waiting.uri !== uri) continue
+      this.#pending.delete(id)
+      waiting.reject(new LspDocumentClosed(uri))
+    }
+    this.#notifyServer('textDocument/didClose', { textDocument: { uri } })
   }
 
   /**
@@ -315,7 +387,7 @@ export class LspClient {
     const doc = this.#documents.get(uri)
     if (doc === undefined) return
     doc.text = text
-    doc.version += 1
+    doc.version = this.#nextVersion(uri)
     this.#notifyServer('textDocument/didChange', {
       textDocument: { uri, version: doc.version },
       contentChanges: [{ text }],
@@ -331,16 +403,13 @@ export class LspClient {
    * result would throw on the single most likely buffer — one being typed into.
    */
   async format(uri: string): Promise<LspTextEdit[]> {
-    const result = await this.#request('textDocument/formatting', {
-      textDocument: { uri },
-      options: { tabSize: 4, insertSpaces: true },
-    })
+    const result = await this.#ask('textDocument/formatting', uri, { options: { tabSize: 4, insertSpaces: true } })
     return (result ?? []) as LspTextEdit[]
   }
 
   /** The document's outline. `[]` for a document with nothing to list. */
   async documentSymbols(uri: string): Promise<LspDocumentSymbol[]> {
-    const result = await this.#request('textDocument/documentSymbol', { textDocument: { uri } })
+    const result = await this.#ask('textDocument/documentSymbol', uri)
     return (result ?? []) as LspDocumentSymbol[]
   }
 
@@ -350,7 +419,7 @@ export class LspClient {
    * `null` is the ordinary answer for a cursor on whitespace or a keyword.
    */
   async hover(uri: string, position: LspPosition): Promise<LspHover | null> {
-    const result = await this.#request('textDocument/hover', { textDocument: { uri }, position })
+    const result = await this.#ask('textDocument/hover', uri, { position })
     return (result ?? null) as LspHover | null
   }
 
@@ -361,17 +430,13 @@ export class LspClient {
    * distinct from the `LspUnavailable` rejection a dead server produces.
    */
   async definition(uri: string, position: LspPosition): Promise<LspLocation | null> {
-    const result = await this.#request('textDocument/definition', { textDocument: { uri }, position })
+    const result = await this.#ask('textDocument/definition', uri, { position })
     return (result ?? null) as LspLocation | null
   }
 
   /** Every reference to the name under `position`, including its declaration. */
   async references(uri: string, position: LspPosition): Promise<LspLocation[]> {
-    const result = await this.#request('textDocument/references', {
-      textDocument: { uri },
-      position,
-      context: { includeDeclaration: true },
-    })
+    const result = await this.#ask('textDocument/references', uri, { position, context: { includeDeclaration: true } })
     return (result ?? []) as LspLocation[]
   }
 }

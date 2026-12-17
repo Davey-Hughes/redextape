@@ -1,18 +1,19 @@
 import { listedWidth } from './field-width'
 import { LEGS } from './legs'
+import { type Currying, knownCurrying, knownLanguage, type LanguageId } from './lsp-protocol'
 import { knownListing, knownTarget, type Leg, type Listing, type McTarget } from './protocol'
 import { parseWorkspace, serializeWorkspace, type Workspace } from './workspace'
 
 /**
- * SHARE LINKS — Plan 7 part 6a spec §5.1 and §5.3: the program, its encoding, width and listing, the workspace and
- * where each leg stands, carried in the page's fragment, so a link is never sent to a server. Section citations here
- * are the Plan 7 part 6a spec's unless they name another.
+ * SHARE LINKS — Plan 7 part 6a spec §5.1 and §5.3: the program, its language, currying, encoding, width and listing,
+ * the workspace and where each leg stands, carried in the page's fragment, so a link is never sent to a server. Section
+ * citations here are the Plan 7 part 6a spec's unless they name another.
  *
- *     #s= base64url, unpadded (deflate-raw (UTF-8 (JSON { version: 1, program, encoding, width?, listing?, workspace, positions })))
+ *     #s= base64url, unpadded (deflate-raw (UTF-8 (JSON
+ *       { version: 1, program, language?, currying?, encoding, width?, listing?, workspace, positions })))
  *
  * **`workspace` IS `serializeWorkspace`'s STRING, NOT ITS OBJECT**, so a link's workspace reaches `parseWorkspace`
- * exactly as a stored one does, and is held to the same checks. The object would save 26 to 30 characters a link and
- * give the reader a second path (spec §5.1).
+ * exactly as a stored one does, and is held to the same checks; the object would be a second path (spec §5.1).
  *
  * **NO TEST MAY PIN AN ENCODER'S BYTES.** `CompressionStream` takes no level, and node's encoders and Chrome's write
  * different bytes for one payload, so what is pinned is the decoding of a link Chrome wrote (spec §5.1, §8).
@@ -24,7 +25,8 @@ export const LINK_PREFIX = '#s='
 /**
  * The payload's version. A link of any other opens the program alone (spec §5.3). **`width` NEEDS NO BUMP**, for
  * `PROGRAM_VERSION`'s reason: an auto link carries no `width`, and a bump would open every version-1 link as its
- * program alone. **NOR DOES `listing`**: a link as built carries none.
+ * program alone. **NOR DO `listing`, `language` AND `currying`**: a link as built carries no listing, a redextape
+ * program's no language, and a curried program's no currying.
  */
 export const LINK_VERSION = 1
 
@@ -52,12 +54,16 @@ const INFLATE_PIECE = 1024
 export type Positions = { readonly [L in Leg]?: number }
 
 /**
- * What `encodeLink` writes: the program, its encoding, width and listing, the workspace as `serializeWorkspace` wrote
- * it, and positions. A `width` left out is auto, as `null` is, and neither writes one. **A `listing` IS GIVEN ONLY
- * WHEN OPTIMISED**: left out, it is as built.
+ * What `encodeLink` writes: the program, its language, currying, encoding, width and listing, the workspace as
+ * `serializeWorkspace` wrote it, and positions. A `width` left out is auto, as `null` is, and neither writes one. **A
+ * `listing` IS GIVEN ONLY WHEN OPTIMISED**: left out, it is as built. **THE `language` IS ALWAYS GIVEN**, though
+ * `'redextape'` writes none: one left out would open another language's program as redextape. **A `currying` IS GIVEN
+ * ONLY WHEN ALL AT ONCE**: left out, it is curried.
  */
 export type SharePayload = {
   readonly program: string
+  readonly language: LanguageId
+  readonly currying?: 'all-at-once'
   readonly encoding: string
   readonly width?: number | null | undefined
   readonly listing?: 'optimised'
@@ -68,14 +74,16 @@ export type SharePayload = {
 }
 
 /**
- * What a link opens (spec §5.3): the whole of it; the program alone, under its encoding where that is one of this
- * build's (`null` where it is not); or nothing, where no program can be read from it. Either of the first two carries
- * its width, `null` for auto, its listing, and its asm target/listing.
+ * What a link opens (spec §5.3): the whole of it; the program alone, in its language and under its encoding where each
+ * is one of this build's (`null` where it is not); or nothing, where no program can be read from it. Either of the first
+ * two carries its currying, its width, `null` for auto, its listing, and its asm target/listing.
  */
 export type OpenedLink =
   | {
       readonly kind: 'whole'
       readonly program: string
+      readonly language: LanguageId
+      readonly currying: Currying
       readonly encoding: string
       readonly width: number | null
       readonly listing: Listing
@@ -87,6 +95,8 @@ export type OpenedLink =
   | {
       readonly kind: 'program'
       readonly program: string
+      readonly language: LanguageId | null
+      readonly currying: Currying
       readonly encoding: string | null
       readonly width: number | null
       readonly listing: Listing
@@ -94,6 +104,17 @@ export type OpenedLink =
       readonly asmListing: Listing
     }
   | { readonly kind: 'unreadable' }
+
+/**
+ * What the page says of a link that opened its program alone: what of it was left out, and where its language is none of
+ * this build's, that the program is read as redextape for want of it.
+ */
+export function openedAlone(opened: Extract<OpenedLink, { kind: 'program' }>): string {
+  const leftOut = `its ${opened.encoding === null ? 'encoding, ' : ''}workspace and step positions were left out`
+  return opened.language === null
+    ? `opened a shared link's program as redextape — its language is not one this build knows, and ${leftOut}`
+    : `opened a shared link's program — ${leftOut}`
+}
 
 /** Whether `fragment` — `location.hash` — is a share link rather than any other fragment. */
 export const isLink = (fragment: string): boolean => fragment.startsWith(LINK_PREFIX)
@@ -169,12 +190,16 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array | null> {
  * The fragment carrying `payload`: `#s=` and the payload, deflated and in base64url. **A `width` ONLY WHEN PINNED**
  * (the TM width design, decisions 14 and 16): a link without one means auto, so an auto link has no `width` and reads
  * the same to every build at this version. It is carried because a TM position is a step of one run, and the program at another width is another run.
- * **A `listing` ONLY WHEN OPTIMISED**, for the same reasons: a CLIF position is a step of the run of one listing.
+ * **A `listing` ONLY WHEN OPTIMISED**, for the same reasons: a CLIF position is a step of the run of one listing. **A
+ * `language` ONLY WHEN IT IS NOT redextape**, so a redextape link reads the same to every build at this version. **A
+ * `currying` ONLY WHEN ALL AT ONCE**, for the width's reasons: every leg's position is a step of the run of one mode.
  */
 export async function encodeLink(payload: SharePayload): Promise<string> {
   const json = JSON.stringify({
     version: LINK_VERSION,
     program: payload.program,
+    ...(payload.language === 'redextape' ? {} : { language: payload.language }),
+    ...(payload.currying === undefined ? {} : { currying: payload.currying }),
     encoding: payload.encoding,
     ...(typeof payload.width === 'number' ? { width: payload.width } : {}),
     ...(payload.listing === undefined ? {} : { listing: payload.listing }),
@@ -201,11 +226,11 @@ function parsePositions(v: unknown): Positions | null {
 /**
  * What the link `fragment` opens, given this build's `encodings` and `widths` (spec §5.3).
  *
- * **WHOLE ONLY WHEN EVERY FIELD HOLDS**: version 1, a string program, an encoding this build has, a workspace
- * `parseWorkspace` takes, and positions whose keys are legs and whose values are safe integers of 0 or more. With
- * anything else and a string program, the program opens alone, under its encoding if this build has it. Without a
- * string program — base64url that is not, a stream that does not inflate or inflates past `MAX_LINK_BYTES`, bytes that
- * are not UTF-8 JSON, JSON that is not an object — nothing opens.
+ * **WHOLE ONLY WHEN EVERY FIELD HOLDS**: version 1, a string program, a language and an encoding this build has, a
+ * workspace `parseWorkspace` takes, and positions whose keys are legs and whose values are safe integers of 0 or more.
+ * With anything else, a string program opens alone, in its language and under its encoding where this build has them.
+ * Without a string program — base64url that is not, a stream that does not inflate or inflates past `MAX_LINK_BYTES`,
+ * bytes that are not UTF-8 JSON, JSON that is not an object — nothing opens.
  *
  * **IT CANNOT THROW, AND WHAT IT RETURNS CANNOT REJECT** (spec §5.3, amended 2026-10-01): a throw while the workspace is
  * read refuses the workspace, so the program opens alone, and any other throw makes the link unreadable. So `main.ts`
@@ -265,7 +290,13 @@ async function readLink(
   if (typeof parsed !== 'object' || parsed === null) return unreadable
   const e = parsed as Record<string, unknown>
   if (typeof e.program !== 'string') return unreadable
+  // A LANGUAGE IT DOES NOT KNOW OPENS THE PROGRAM ALONE: every position is a step of a run this build cannot make.
+  const language = e.language === undefined ? 'redextape' : knownLanguage(e.language)
   const encoding = typeof e.encoding === 'string' && encodings.includes(e.encoding) ? e.encoding : null
+  // A MODE IT DOES NOT KNOW READS AS CURRIED, AND DEMOTES NOTHING, for the width's reason below. EVERY POSITION IS
+  // DROPPED: the mode is how the whole program is lowered, so each leg's is a step of a run this build cannot make.
+  const knownMode = knownCurrying(e.currying)
+  const currying = knownMode ?? 'curried'
   // A WIDTH IT DOES NOT LIST READS AS AUTO, AND DEMOTES NOTHING (the TM width design, decision 15): a link demoted over
   // it would drop its workspace for a field that only says how its TM runs. ITS TM POSITION IS DROPPED: it is a step
   // of the run at the width the link names, and the auto run here is another run.
@@ -280,9 +311,16 @@ async function readLink(
   const asmListing: Listing = knownAsmListing ?? 'as-built'
   const workspace = typeof e.workspace === 'string' ? readWorkspace(e.workspace) : null
   const positions = parsePositions(e.positions)
-  if (e.version !== LINK_VERSION || encoding === null || workspace === null || positions === null) {
-    return { kind: 'program', program: e.program, encoding, width, listing, asmTarget, asmListing }
+  if (
+    e.version !== LINK_VERSION ||
+    language === null ||
+    encoding === null ||
+    workspace === null ||
+    positions === null
+  ) {
+    return { kind: 'program', program: e.program, language, currying, encoding, width, listing, asmTarget, asmListing }
   }
+  const ranInAnotherMode = e.currying !== undefined && knownMode === null
   const ranAtAnotherWidth = e.width !== undefined && width === null
   const ranInAnotherListing = e.listing !== undefined && known === null
   // Unrecognized asm settings fall back cleanly; non-executable arm64 has no step position either.
@@ -290,10 +328,12 @@ async function readLink(
     (e.asmTarget !== undefined && knownAsmTarget === null) ||
     (e.asmListing !== undefined && knownAsmListing === null) ||
     asmTarget === 'arm64'
-  const { tm, clif, asm, ...rest } = positions
+  const { tm, clif, asm, ...rest }: Positions = ranInAnotherMode ? {} : positions
   return {
     kind: 'whole',
     program: e.program,
+    language,
+    currying,
     encoding,
     width,
     listing,

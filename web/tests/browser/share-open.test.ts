@@ -56,6 +56,7 @@ beforeAll(async () => {
   localStorage.setItem(LAYOUT_STORAGE_KEY, serializeWorkspace(fourViewWorkspace()))
   const fragment = await encodeLink({
     program: LINKED,
+    language: 'redextape',
     encoding: 'binary',
     workspace: serializeWorkspace(LINK_WORKSPACE),
     positions: {},

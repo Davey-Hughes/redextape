@@ -12,10 +12,9 @@ the C front end's own lexer.
 
 ## What this is for
 
-**External editors.** `plugin/redextape.lua` installs this grammar for Neovim and starts its
-highlighter on `.rxc` buffers. The web app's source editor does not load it: `web/src/colour.ts` still
-colours with the `.rxt` grammar alone, and a production picker for the other source languages is
-separate work.
+**The web app's source editor, and external editors.** `web/src/colour.ts` loads this grammar's
+committed `.wasm` and `queries/highlights.scm` for an rxC program. `plugin/redextape.lua` installs the
+grammar for Neovim and starts its highlighter on `.rxc` buffers.
 
 `redextape-lsp` already serves `.rxc` files with diagnostics, hover, definitions, references and an
 outline, and advertises no semantic tokens, for the reason the mini-language grammar's README gives.
