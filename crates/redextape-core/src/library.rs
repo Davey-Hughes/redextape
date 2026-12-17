@@ -1,10 +1,12 @@
-//! The standard library: functions written in a front-end's own language, in `library/*.rxt` and
-//! `library/*.rxml`, that a program reaches without defining them. redextape's files are each a type's
-//! methods (`library/list.rxt`, called as `xs.map(f)`; `library/string.rxt` and `library/nat.rxt`
-//! likewise) or functions only `desugar` calls (`library/range.rxt`, which `a..b` and `a..=b` lower to).
-//! Two types' files may spell a method alike (`List::len`, `String::len`): typeck picks one by the
-//! receiver's type, and `desugar` reads its pick. rxML's one file is a module (`library/list.rxml`,
-//! called as `List.map f xs`), built once per currying mode, as its functions' shapes follow the mode.
+//! The standard library: functions written in a front-end's own language, in `library/*.rxt`,
+//! `library/*.rxc` and `library/*.rxml`, that a program reaches without defining them. redextape's files
+//! are each a type's methods (`library/list.rxt`, called as `xs.map(f)`; `library/string.rxt` and
+//! `library/nat.rxt` likewise) or functions only `desugar` calls (`library/range.rxt`, which `a..b` and
+//! `a..=b` lower to). Two types' files may spell a method alike (`List::len`, `String::len`): typeck
+//! picks one by the receiver's type, and `desugar` reads its pick. rxC's one file (`library/list.rxc`)
+//! holds plain functions a free name calls: `length(xs)`. rxML's one file is a module
+//! (`library/list.rxml`, called as `List.map f xs`), built once per currying mode, as its functions'
+//! shapes follow the mode.
 //!
 //! A file may also declare a type, as `library/option.rxt` declares `Option`: `types` reads it apart
 //! from the functions, and typeck and coverage add it to a program that does not declare that name at
@@ -18,9 +20,11 @@
 //! span, as `defunc`'s minted ones do not.
 //!
 //! **TYPE BEFORE NAME.** A method is reached only by `recv.m(args)` when no `m` is in scope
-//! (`typeck`'s `Expr::Method` arm), so a user `fn len` always wins over `List::len`, and a library
-//! name is never callable bare: `map([1], |x| x)` stays "unbound variable `map`". A module's function
-//! is reached by its module and name, `List.map`, which no binding can spell (`Library::named`).
+//! (`typeck`'s `Expr::Method` arm), so a user `fn len` always wins over `List::len`, and a method is
+//! never callable bare: `map([1], |x| x)` stays "unbound variable `map`". A module's function is
+//! reached by its module and name, `List.map`, which no binding can spell (`Library::named`). An rxC
+//! plain function (`Kind::Functions`) is reached by its bare name, and only when no binding of that name
+//! is in scope (`typeck`'s `Expr::Var` arm), so a program's own `length`, or a local `sum`, wins.
 //!
 //! `Library::build` refuses a file it cannot honour all of that for, and `std_library` answers an
 //! empty library rather than panic when the shipped files are refused; the tests pin that they are
@@ -49,6 +53,8 @@ const NAT_SRC: &str = include_str!("library/nat.rxt");
 const OPTION_SRC: &str = include_str!("library/option.rxt");
 /// rxML's `List` module: `List.map f xs` and the rest.
 const ML_LIST_SRC: &str = include_str!("library/list.rxml");
+/// rxC's list functions: `length(xs)`, `strlen(s)` and the rest.
+const C_LIST_SRC: &str = include_str!("library/list.rxc");
 
 /// The texts of the shipped library files, in the order `std_library` loads them.
 #[must_use]
@@ -131,8 +137,14 @@ pub fn sources_of(language: Language) -> Vec<&'static str> {
     match language {
         Language::Redextape => sources().to_vec(),
         Language::Ml => vec![ML_LIST_SRC],
-        Language::C => Vec::new(),
+        Language::C => c_sources().to_vec(),
     }
+}
+
+/// The texts of rxC's library files, in the order `of(Language::C)` loads them.
+#[must_use]
+pub fn c_sources() -> [&'static str; 1] {
+    [C_LIST_SRC]
 }
 
 /// A built-in type a library file gives methods to.
@@ -189,6 +201,8 @@ pub enum Kind {
     /// The functions of the module it names, each reached as `Module.name` (`Library::named`), with no
     /// rule on its parameters.
     Module(&'static str),
+    /// rxC functions a free name in source calls, with no rule on their parameters.
+    Functions,
 }
 
 impl Kind {
@@ -206,6 +220,7 @@ impl Kind {
             Kind::DesugarOnly if matches!(name, "range" | "range_inclusive") => format!("${name}"),
             Kind::DesugarOnly => format!("$stdlib_{name}"),
             Kind::Module(module) => format!("${}_{name}", module.to_ascii_lowercase()),
+            Kind::Functions => format!("$c_{name}"),
         }
     }
 
@@ -213,6 +228,7 @@ impl Kind {
     fn source_name(self, name: &str) -> Option<String> {
         match self {
             Kind::Module(module) => Some(format!("{module}.{name}")),
+            Kind::Functions => Some(name.to_string()),
             Kind::Methods(_) | Kind::DesugarOnly => None,
         }
     }
@@ -282,7 +298,7 @@ impl File {
     }
 
     /// Parse `src` as a library file of `kind` written in `language`, read with `options`. A redextape
-    /// file is read as `read` reads it. An rxML file holds `let rec`s with no `let main`, each with its
+    /// file is read as `read` reads it, and an rxC file as `read_c` does. An rxML file holds `let rec`s with no `let main`, each with its
     /// doc line in the last own-line `(* … *)` comment between it and the statement before it, its
     /// delimiters and surrounding blanks dropped; it may not name a library function itself (`List.rev`),
     /// which is refused before the parse, as its own parse would otherwise ask the library being read.
@@ -294,7 +310,7 @@ impl File {
         match language {
             Language::Redextape => File::read(src, kind),
             Language::Ml => File::read_ml(src, options.currying, kind),
-            Language::C => Err(format!("{} has no library files", language.label())),
+            Language::C => File::read_c(src, kind),
         }
     }
 
@@ -324,6 +340,32 @@ impl File {
                 .rfind(|c| own_line(**c) && c.start >= after && c.end <= span.start)
                 .and_then(|c| src.get(c.start..c.end))
                 .map(|text| text.trim_start_matches("(*").trim_end_matches("*)").trim().to_string());
+            docs.push(doc);
+            after = span.end;
+        }
+        Ok(File { program, docs, kind })
+    }
+
+    /// An rxC library file: read by its library entry (no `main`, and `T` a type), its doc lines as
+    /// `read` takes them.
+    fn read_c(src: &str, kind: Kind) -> Result<File, String> {
+        let (program, diags, comments) = crate::frontend::c::parse_library(src);
+        let Some(program) = program else {
+            return Err(diags.first().map_or_else(|| "the file does not parse".to_string(), |d| d.message.clone()));
+        };
+        let own_line = |at: usize| {
+            src.get(..at).is_some_and(|before| before.rsplit('\n').next().is_some_and(|line| line.trim().is_empty()))
+        };
+        let mut docs = Vec::with_capacity(program.block.stmts.len());
+        let mut after = 0;
+        for stmt in &program.block.stmts {
+            let span = stmt.span();
+            let doc = comments
+                .iter()
+                .rfind(|c| own_line(c.start) && c.start >= after && c.end <= span.start)
+                .and_then(|c| src.get(c.start..c.end))
+                .filter(|text| text.starts_with("//"))
+                .map(|text| text.trim_start_matches('/').trim().to_string());
             docs.push(doc);
             after = span.end;
         }
@@ -382,7 +424,7 @@ impl Function {
     pub fn receiver(&self) -> Option<Receiver> {
         match self.kind {
             Kind::Methods(receiver) => Some(receiver),
-            Kind::DesugarOnly | Kind::Module(_) => None,
+            Kind::DesugarOnly | Kind::Module(_) | Kind::Functions => None,
         }
     }
 }
@@ -576,9 +618,9 @@ impl Library {
         self.methods(name).find(|f| f.receiver() == Some(receiver))
     }
 
-    /// The function a free name in source means: `List.map` for rxML's `List` module. A method is
-    /// reached only as a method, so for redextape's library this answers nothing, and a bare `map`
-    /// stays unbound.
+    /// The function a free name in source means: `List.map` for rxML's `List` module, `length` for one
+    /// of rxC's plain functions. A method is reached only as a method, so for redextape's library this
+    /// answers nothing, and a bare `map` stays unbound.
     #[must_use]
     pub fn named(&self, name: &str) -> Option<&Function> {
         self.by_source.get(name).and_then(|&i| self.functions.get(i))
@@ -596,7 +638,7 @@ impl Library {
             .iter()
             .filter_map(|f| match f.kind {
                 Kind::Module(m) => Some(m),
-                Kind::Methods(_) | Kind::DesugarOnly => None,
+                Kind::Methods(_) | Kind::DesugarOnly | Kind::Functions => None,
             })
             .collect();
         if modules.contains(module) {
@@ -677,6 +719,18 @@ pub fn std_library() -> &'static Library {
     })
 }
 
+/// The shipped rxC library, loaded once. Empty when a shipped file is refused, as `std_library` is;
+/// `c_library_builds_clean` pins that none is.
+pub fn c_library() -> &'static Library {
+    static LIBRARY: OnceLock<Library> = OnceLock::new();
+    LIBRARY.get_or_init(|| {
+        File::read_in(C_LIST_SRC, Language::C, Options::default(), Kind::Functions)
+            .ok()
+            .and_then(|file| Library::build(vec![file]).ok())
+            .unwrap_or_default()
+    })
+}
+
 /// rxML's library built in `currying`'s mode, as `std_library` builds redextape's: empty when its file
 /// is refused, which `ml_library_builds_clean_in_both_modes` pins it is not.
 fn ml_library(currying: Currying) -> Library {
@@ -688,17 +742,16 @@ fn ml_library(currying: Currying) -> Library {
 /// ships its own. rxML's follows the program's currying mode, so `List.map` takes its arguments as the
 /// program's own functions do: one per call curried, all at once otherwise. A program naming a library
 /// function has `curried` set exactly when it was parsed curried; for any other program the pick is
-/// never read. rxC has none, so a method call there stays the "unbound variable" it was.
+/// never read. rxC's is its plain functions (`c_library`).
 #[must_use]
 pub fn of(language: Language, curried: bool) -> &'static Library {
-    static NONE: OnceLock<Library> = OnceLock::new();
     static ML_CURRIED: OnceLock<Library> = OnceLock::new();
     static ML_ALL_AT_ONCE: OnceLock<Library> = OnceLock::new();
     match language {
         Language::Redextape => std_library(),
         Language::Ml if curried => ML_CURRIED.get_or_init(|| ml_library(Currying::Curried)),
         Language::Ml => ML_ALL_AT_ONCE.get_or_init(|| ml_library(Currying::AllAtOnce)),
-        Language::C => NONE.get_or_init(Library::default),
+        Language::C => c_library(),
     }
 }
 
@@ -1021,8 +1074,9 @@ fn check_body<'a>(
                         Stmt::SumType { .. } => b.refuse("an enum declaration"),
                         Stmt::RecordType { .. } => b.refuse("a struct declaration"),
                         Stmt::NatConsts { .. } => b.refuse("an rxC `enum` declaration"),
-                        // A library is redextape source, which never parses to one.
-                        Stmt::StepLoop { .. } => b.refuse("an rxC `for` loop"),
+                        // Library code loops with `while`, the one loop these checks were written for.
+                        Stmt::StepLoop { body_first: false, .. } => b.refuse("an rxC `for` loop"),
+                        Stmt::StepLoop { body_first: true, .. } => b.refuse("an rxC `do` loop"),
                     }
                     i += 1;
                 }

@@ -577,7 +577,7 @@ describe('the tokens of every example', () => {
     listings().flatMap(({ name, listing }) => listing.rows.map((row) => ({ name, row })))
 
   it('has each example as built and optimised, and loses nothing of any row', () => {
-    expect(listings().length, 'precondition: every example, both listings').toBe(22)
+    expect(listings().length, 'precondition: every example, both listings').toBe(24)
     for (const { name, listing } of listings())
       expect(listing.rows.length, `precondition: ${name} has rows`).toBeGreaterThan(0)
     for (const { name, row } of rows()) {

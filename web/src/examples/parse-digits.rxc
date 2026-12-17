@@ -1,0 +1,13 @@
+// Read a string of digits as a number.
+nat parse(list<char> s) {
+    nat n = 0;
+    do {
+        n = n * 10 + (head(s) - '0');
+        s = tail(s);
+    } while (!is_empty(s));
+    return n;
+}
+
+bool main() {
+    return parse("42") == 42;
+}

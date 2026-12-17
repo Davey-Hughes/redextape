@@ -4,7 +4,9 @@
 //! the end of `main`'s written name with no width, so the binder can tell it from a written call.
 //! Each statement maps onto a redextape one: a declaration is an immutable `let` that
 //! `mutability::mark_assigned_mutable` later marks when an assignment reaches it, `if` and a block are
-//! expression statements whose blocks have no tail, and `for (init; cond; step)` is `StepLoop`.
+//! expression statements whose blocks have no tail, `for (init; cond; step)` is `StepLoop`, and so is
+//! `do body while (cond);`, marked to run its body first. `c ? a : b` is an `if` whose blocks hold only a
+//! tail. A character literal is its code, a `nat`, and a string literal the list of its codes.
 //!
 //! `struct` and `enum` declarations stand at the top level, before the functions in the program, so
 //! they never split the functions' run. They are read first, so a tag or an enumerator can be used
@@ -17,7 +19,7 @@
 use super::lexer::{Tok, Token, lex};
 use crate::ast::{
     BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, NatConstItem, Param, Pattern, PatternKind, Program, Stmt,
-    TypeExpr, TypeExprKind,
+    TypeExpr, TypeExprKind, TypeParam,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -43,14 +45,24 @@ const MAX_EXPANDED_DEPTH: u32 = 24;
 
 /// Reserved words that stand where a type does, refused as that type.
 const TYPE_WORDS: &[&str] = &[
-    "auto", "char", "const", "double", "extern", "float", "inline", "int", "long", "register", "restrict", "short",
-    "signed", "static", "unsigned", "volatile",
+    "auto", "const", "double", "extern", "float", "inline", "int", "long", "register", "restrict", "short", "signed",
+    "static", "unsigned", "volatile",
 ];
 
 /// The type words a `nat` replaces, which the refusal suggests.
 const NAT_WORDS: &[&str] = &["int", "long", "short", "signed", "unsigned"];
 
 pub(crate) fn parse(src: &str) -> Parsed {
+    parse_as(src, false)
+}
+
+/// `src` as a library file: no `main`, and `T` names the item type of a function generic in it. Each
+/// function whose signature or body writes `T` takes it as its one type parameter.
+pub(crate) fn parse_library(src: &str) -> Parsed {
+    parse_as(src, true)
+}
+
+fn parse_as(src: &str, library: bool) -> Parsed {
     let (tokens, _comments, lex_diags) = lex(src);
     if tokens.len() > MAX_TOKENS {
         let mut diags = lex_diags;
@@ -72,6 +84,8 @@ pub(crate) fn parse(src: &str) -> Parsed {
         members: HashMap::new(),
         consts: HashMap::new(),
         declared: HashMap::new(),
+        library,
+        wrote_type_param: None,
     };
     p.declarations();
     let program = p.program();
@@ -102,7 +116,14 @@ struct Parser<'a> {
     /// Each declaration `declarations` read, by the index of its first token, with the index after its
     /// last: `program` takes it there rather than read it again.
     declared: HashMap<usize, (Stmt, usize)>,
+    /// Reading a library file: `main` is not required and `T` is a type.
+    library: bool,
+    /// Where the function being read first wrote `T`, which makes it its type parameter.
+    wrote_type_param: Option<Span>,
 }
+
+/// The type parameter a library file writes.
+const LIBRARY_TYPE_PARAM: &str = "T";
 
 /// What declares a tag. C keeps one namespace for both kinds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +181,24 @@ struct Section {
 
 /// `{word}` refused by name.
 fn unsupported(span: Span, what: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("{what} is not supported in rxC"))
+    Diagnostic::error(span, unsupported_text(what))
+}
+
+fn unsupported_text(what: &str) -> String {
+    format!("{what} is not supported in rxC")
+}
+
+/// `unsupported`, then `hint`, which names what to write instead.
+fn unsupported_hint(span: Span, what: &str, hint: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("{}{hint}", unsupported_text(what)))
+}
+
+/// The hint a pointer or an array of `char` adds, naming the type a string has: C spells a string that way.
+fn string_hint(ty: &TypeExpr) -> &'static str {
+    match &ty.kind {
+        TypeExprKind::Named { name, args, .. } if name == "char" && args.is_empty() => ": a string is a `list<char>`",
+        _ => "",
+    }
 }
 
 impl Parser<'_> {
@@ -314,6 +352,7 @@ impl Parser<'_> {
                 Some(Box::new(Expr::Call { callee: Box::new(callee), args: Vec::new(), span: at }))
             }
             Some((_, false)) => None,
+            None if self.library => None,
             None => {
                 self.record(Diagnostic::error(Span::new(end, end), "the program has no `main` function"));
                 None
@@ -428,8 +467,9 @@ impl Parser<'_> {
         Span::new(start, self.prev_end().max(start))
     }
 
-    /// `enum tag { A, B = 5, C };`, the tag optional. Each enumerator is a decimal natural, written or
-    /// one past the one before; the source's digits are checked, as the lexer saturates.
+    /// `enum tag { A, B = 5, C = '+' };`, the tag optional. Each enumerator is a decimal natural or a
+    /// character's code, written, or one past the one before; the source's digits are checked, as the lexer
+    /// saturates.
     fn enum_decl(&mut self) -> PResult<Stmt> {
         let kw = self.bump();
         let tag = self.eat(Tok::Ident);
@@ -448,21 +488,26 @@ impl Parser<'_> {
             let (value, span) = if self.eat(Tok::Assign).is_some() {
                 let n = self.peek();
                 let after = self.peek_at(1).kind;
-                if !matches!(n.kind, Tok::Nat(_)) || !matches!(after, Tok::Comma | Tok::RBrace) {
+                if !matches!(n.kind, Tok::Nat(_) | Tok::Char) || !matches!(after, Tok::Comma | Tok::RBrace) {
                     let mut end = n.span;
                     while !matches!(self.peek().kind, Tok::Comma | Tok::RBrace | Tok::Semi | Tok::Eof) {
                         end = self.bump().span;
                     }
                     return Err(Diagnostic::error(
                         n.span.merge(end),
-                        "an enumerator's value is a decimal number: `A = 3`",
+                        "an enumerator's value is a decimal number or a character: `A = 3`",
                     ));
                 }
                 self.bump();
-                let value = self.checked_decimal(n).unwrap_or_else(|d| {
-                    self.record(d);
-                    u64::MAX
-                });
+                let value = if n.kind == Tok::Char {
+                    // A refused character was reported by the lexer; its enumerator still counts on.
+                    self.literal(n).and_then(|chars| chars.first().map(|(c, _)| u64::from(u32::from(*c)))).unwrap_or(0)
+                } else {
+                    self.checked_decimal(n).unwrap_or_else(|d| {
+                        self.record(d);
+                        u64::MAX
+                    })
+                };
                 (value, id.span.merge(n.span))
             } else {
                 let value = next.unwrap_or_else(|| {
@@ -564,7 +609,7 @@ impl Parser<'_> {
             }
             Tok::Comma => return Err(unsupported(t.span, "declaring more than one member at once")),
             Tok::Colon => return Err(unsupported(t.span, "a bit-field")),
-            Tok::LBracket => return Err(unsupported(t.span, "an array")),
+            Tok::LBracket => return Err(unsupported_hint(t.span, "an array", string_hint(&ty))),
             _ => {
                 self.expect(Tok::Semi, "`;`")?;
             }
@@ -584,6 +629,7 @@ impl Parser<'_> {
     /// `T name(params) { body }`. Anything else at the top level is refused by what it is; a whole
     /// prototype is refused as `Stmt::Error`, as there is nothing after it to skip.
     fn item(&mut self) -> PResult<Stmt> {
+        self.wrote_type_param = None;
         let start = self.peek().span.start;
         let t = self.peek();
         if t.kind == Tok::Reserved && !TYPE_WORDS.contains(&self.text(t.span)) {
@@ -615,7 +661,7 @@ impl Parser<'_> {
             return Err(if matches!(t.kind, Tok::Assign | Tok::Semi | Tok::Comma) {
                 unsupported(name.span, "a global variable")
             } else if t.kind == Tok::LBracket {
-                unsupported(t.span, "an array")
+                unsupported_hint(t.span, "an array", string_hint(&ret))
             } else {
                 Diagnostic::error(t.span, format!("expected `(`, found `{}`", self.text(t.span)))
             });
@@ -634,6 +680,8 @@ impl Parser<'_> {
         }
         let body = self.block()?;
         let span = Span::new(start, body.span.end);
+        let type_params =
+            self.wrote_type_param.take().map(|span| TypeParam { name: LIBRARY_TYPE_PARAM.to_string(), span });
         Ok(Stmt::Fn {
             starts_run: false,
             name: name_text,
@@ -641,7 +689,7 @@ impl Parser<'_> {
             body,
             name_span: name.span,
             span,
-            type_params: Vec::new(),
+            type_params: type_params.into_iter().collect(),
             ret: Some(ret),
         })
     }
@@ -656,7 +704,7 @@ impl Parser<'_> {
             let name = self.expect(Tok::Ident, "a parameter name")?;
             self.not_an_enumerator(name);
             if let Some(b) = self.eat(Tok::LBracket) {
-                return Err(unsupported(b.span, "an array"));
+                return Err(unsupported_hint(b.span, "an array", string_hint(&ty)));
             }
             params.push(Param { name: self.text(name.span).to_string(), span: name.span, ty: Some(ty) });
             if self.eat(Tok::Comma).is_none() {
@@ -671,10 +719,15 @@ impl Parser<'_> {
     fn at_type(&self) -> bool {
         let t = self.peek();
         match t.kind {
-            Tok::NatTy | Tok::BoolTy | Tok::ListTy | Tok::Void | Tok::Struct | Tok::Enum => true,
+            Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void | Tok::Struct | Tok::Enum => true,
             Tok::Reserved => {
                 let w = self.text(t.span);
                 TYPE_WORDS.contains(&w) || w == "union"
+            }
+            // `string s`, refused as a type by `ty_inner`, so the declaration it starts still binds `s`.
+            Tok::Ident => {
+                let word = self.text(t.span);
+                (word == "string" || (self.library && word == LIBRARY_TYPE_PARAM)) && self.peek_at(1).kind == Tok::Ident
             }
             _ => false,
         }
@@ -698,7 +751,7 @@ impl Parser<'_> {
             lists += 1;
             next += 2;
         }
-        if matches!(self.peek_at(next).kind, Tok::NatTy | Tok::BoolTy | Tok::Void) {
+        if matches!(self.peek_at(next).kind, Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::Void) {
             next += 1;
         } else if matches!(self.peek_at(next).kind, Tok::Struct | Tok::Enum)
             && self.peek_at(next + 1).kind == Tok::Ident
@@ -719,15 +772,15 @@ impl Parser<'_> {
         self.peek_at(next).kind == Tok::Ident && self.peek_at(next + 1).kind == Tok::LParen
     }
 
-    /// `nat`, `bool` or `list<T>`. A reserved type word is refused and read as a type left to inference,
-    /// so the declaration it starts still binds its name for navigation.
+    /// `nat`, `char`, `bool` or `list<T>`. A reserved type word, or `string`, is refused and read as a type
+    /// left to inference, so the declaration it starts still binds its name for navigation.
     fn ty(&mut self) -> PResult<TypeExpr> {
         self.depth += 1;
         let r = self.ty_inner();
         self.depth -= 1;
         let ty = r?;
         if let Some(star) = self.eat(Tok::Star) {
-            return Err(unsupported(star.span, "a pointer"));
+            return Err(Diagnostic::error(star.span, format!("{}{}", unsupported_text("a pointer"), string_hint(&ty))));
         }
         Ok(ty)
     }
@@ -742,6 +795,21 @@ impl Parser<'_> {
             Tok::NatTy => {
                 self.bump();
                 Ok(TypeExpr { kind: named("Nat", Vec::new()), span: t.span })
+            }
+            // The tree keeps the written word, which typeck reads as `Nat` and hover writes back.
+            Tok::CharTy => {
+                self.bump();
+                Ok(TypeExpr { kind: named("char", Vec::new()), span: t.span })
+            }
+            Tok::Ident if self.library && self.text(t.span) == LIBRARY_TYPE_PARAM => {
+                self.bump();
+                self.wrote_type_param.get_or_insert(t.span);
+                Ok(TypeExpr { kind: named(LIBRARY_TYPE_PARAM, Vec::new()), span: t.span })
+            }
+            Tok::Ident if self.text(t.span) == "string" => {
+                self.bump();
+                self.record(unsupported_hint(t.span, "`string`", ": use `list<char>`"));
+                Ok(TypeExpr { kind: TypeExprKind::Infer, span: t.span })
             }
             Tok::BoolTy => {
                 self.bump();
@@ -799,7 +867,7 @@ impl Parser<'_> {
                 let hint = if NAT_WORDS.contains(&word.as_str()) { ": use `nat`" } else { "" };
                 self.record(Diagnostic::error(t.span, format!("`{word}` is not supported in rxC{hint}")));
                 // A qualifier such as `static` or `const` before a written type leaves that type.
-                if matches!(self.peek().kind, Tok::NatTy | Tok::BoolTy | Tok::ListTy) {
+                if matches!(self.peek().kind, Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy) {
                     return self.ty_inner();
                 }
                 Ok(TypeExpr { kind: TypeExprKind::Infer, span })
@@ -895,6 +963,7 @@ impl Parser<'_> {
                 Stmt::While { cond, span: t.span.merge(body.span), body }
             }
             Tok::For => self.for_stmt()?,
+            Tok::Do => self.do_stmt()?,
             Tok::Switch => self.switch_stmt()?,
             Tok::Case | Tok::Default => {
                 return Err(Diagnostic::error(t.span, format!("`{}` outside a `switch`", self.text(t.span))));
@@ -962,7 +1031,26 @@ impl Parser<'_> {
         };
         self.expect(Tok::RParen, "`)`")?;
         let body = self.body()?;
-        Ok(Stmt::StepLoop { init, cond, step, span: kw.span.merge(body.span), body })
+        Ok(Stmt::StepLoop { init, cond, step, span: kw.span.merge(body.span), body, body_first: false })
+    }
+
+    /// `do body while (cond);`: a `StepLoop` whose body runs before the first test.
+    fn do_stmt(&mut self) -> PResult<Stmt> {
+        let kw = self.bump();
+        let body = self.body()?;
+        self.expect(Tok::While, "`while` after the body of `do`")?;
+        self.expect(Tok::LParen, "`(` after `while`")?;
+        let cond = self.expr_without_comma()?;
+        self.expect(Tok::RParen, "`)`")?;
+        let semi = self.expect(Tok::Semi, "`;`")?;
+        Ok(Stmt::StepLoop {
+            init: None,
+            cond: Some(cond),
+            step: None,
+            body,
+            span: kw.span.merge(semi.span),
+            body_first: true,
+        })
     }
 
     /// `T name = value`, without its `;`.
@@ -976,7 +1064,7 @@ impl Parser<'_> {
             Tok::Assign => {
                 self.bump();
             }
-            Tok::LBracket => return Err(unsupported(t.span, "an array")),
+            Tok::LBracket => return Err(unsupported_hint(t.span, "an array", string_hint(&ty))),
             Tok::LParen => return Err(Diagnostic::error(name.span, "a function is declared at the top level only")),
             Tok::Comma => return Err(unsupported(t.span, "declaring more than one variable at once")),
             Tok::Semi => {
@@ -1265,12 +1353,16 @@ impl Parser<'_> {
         arms
     }
 
-    /// The value after `case`: a decimal number or an enumerator, each once in a `switch`. `None` once
-    /// refused, the refusal recorded.
+    /// The value after `case`: a decimal number, a character or an enumerator, each once in a `switch`.
+    /// `None` once refused, the refusal recorded.
     fn case_label(&mut self, seen: &mut HashSet<u64>) -> Option<Pattern> {
         let first = self.peek();
         let end = self.pos + 1;
         let label = match self.expr() {
+            // A character's value is its code, which its token does not spell in digits.
+            Ok(Expr::Nat { value, span }) if self.pos == end && first.kind == Tok::Char => {
+                Pattern { kind: PatternKind::Nat(value), span }
+            }
             Ok(Expr::Nat { span, .. }) if self.pos == end => match self.checked_decimal(first) {
                 Ok(value) => Pattern { kind: PatternKind::Nat(value), span },
                 Err(d) => {
@@ -1278,12 +1370,14 @@ impl Parser<'_> {
                     return None;
                 }
             },
+            // A refused character, reported by the lexer.
+            Ok(Expr::Error { .. }) if self.pos == end => return None,
             Ok(Expr::NatConst { ref name, value, span }) if self.pos == end => {
                 Pattern { kind: PatternKind::NatConst { name: name.clone(), value }, span }
             }
             Ok(_) => {
                 let span = Span::new(first.span.start, self.prev_end());
-                self.record(Diagnostic::error(span, "a `case` label is a number or an enumerator"));
+                self.record(Diagnostic::error(span, "a `case` label is a number, a character or an enumerator"));
                 return None;
             }
             Err(d) => {
@@ -1326,23 +1420,46 @@ impl Parser<'_> {
         Ok(expr)
     }
 
-    // Expressions, loosest first: `||`, `&&`, `== !=`, `< <= > >=`, `+ -`, `* / %`, then prefix `!`.
+    // Expressions, loosest first: `?:`, `||`, `&&`, `== !=`, `< <= > >=`, `+ -`, `* / %`, then prefix `!`.
 
     fn expr(&mut self) -> PResult<Expr> {
         self.depth += 1;
         let r = if self.depth > self.depth_limit {
             Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
         } else {
-            self.binary(0)
+            self.binary(0).and_then(|e| if self.at(Tok::Question) { self.conditional(e) } else { Ok(e) })
         };
         self.depth -= 1;
         let e = r?;
         let t = self.peek();
         match t.kind {
             Tok::Assign | Tok::OpAssign(_) | Tok::PlusPlus | Tok::MinusMinus => Err(self.statement_only(t)),
-            Tok::Question => Err(unsupported(t.span, "the conditional operator `?:`")),
             _ => Ok(e),
         }
+    }
+
+    /// `cond ? a : b`, its `?` at the cursor: an `if` whose blocks hold only a tail, so only the chosen
+    /// value runs. It counts two levels against the nesting cap, as an `if` and its block do, and its
+    /// second value is read by `expr`, so a chain groups to the right.
+    fn conditional(&mut self, cond: Expr) -> PResult<Expr> {
+        self.bump();
+        self.depth += 1;
+        let r = if self.depth > self.depth_limit {
+            Err(Diagnostic::error(self.peek().span, "expression nested too deeply"))
+        } else {
+            self.expr().and_then(|first| {
+                self.expect(Tok::Colon, "`:` after the first value of `?:`")?;
+                Ok((first, self.expr()?))
+            })
+        };
+        self.depth -= 1;
+        let (first, second) = r?;
+        let tail = |e: Expr| {
+            let span = e.span();
+            Block { stmts: Vec::new(), tail: Some(Box::new(e)), span }
+        };
+        let span = cond.span().merge(second.span());
+        Ok(Expr::If { cond: Box::new(cond), then_blk: tail(first), else_blk: Some(tail(second)), else_if: false, span })
     }
 
     /// The operator at the cursor, its level (0 loosest) and the tokens it takes.
@@ -1600,6 +1717,42 @@ impl Parser<'_> {
         Diagnostic::error(span, format!("name each member: `{{{}}}`", names.join(", ")))
     }
 
+    /// The characters of the literal `t`, each with its span, or `None` when the lexer refused it.
+    fn literal(&self, t: Token) -> Option<Vec<(char, Span)>> {
+        let scanned = crate::escape::scan_in(self.src, t.span.start, Language::C);
+        let one = t.kind != Tok::Char || scanned.chars.len() == 1;
+        (scanned.diags.is_empty() && one).then_some(scanned.chars)
+    }
+
+    /// Each character as its code, at its own span.
+    fn codes(chars: &[(char, Span)]) -> Vec<Expr> {
+        chars.iter().map(|(c, span)| Expr::Nat { value: u64::from(u32::from(*c)), span: *span }).collect()
+    }
+
+    /// The character or string literal `t`, already taken. A character is its code, as in C. A string is
+    /// the list of its characters' codes, with no terminating zero, each item at the source that spells
+    /// it, and the string literals right after it join it, as C joins them. A refused literal, reported
+    /// by the lexer, stands as an error with no value.
+    fn literal_expr(&mut self, t: Token) -> Expr {
+        if t.kind == Tok::Char {
+            return match self.literal(t).as_deref() {
+                Some([(c, _)]) => Expr::Nat { value: u64::from(u32::from(*c)), span: t.span },
+                _ => Expr::Error { span: t.span },
+            };
+        }
+        let mut span = t.span;
+        let mut items = self.literal(t).map(|chars| Self::codes(&chars));
+        while let Some(next) = self.eat(Tok::Str) {
+            span = span.merge(next.span);
+            let more = self.literal(next).map(|chars| Self::codes(&chars));
+            items = items.zip(more).map(|(mut items, more)| {
+                items.extend(more);
+                items
+            });
+        }
+        items.map_or(Expr::Error { span }, |items| Expr::List { items, span })
+    }
+
     fn primary(&mut self) -> PResult<Expr> {
         let t = self.peek();
         // Leave closing delimiters for the enclosing statement's recovery.
@@ -1682,9 +1835,8 @@ impl Parser<'_> {
                 let close = self.expect(Tok::RBrace, "`}` or `,`")?;
                 Ok(Expr::List { items, span: t.span.merge(close.span) })
             }
-            Tok::Str => Err(unsupported(t.span, "a string literal")),
-            Tok::Char => Err(unsupported(t.span, "a character literal")),
-            Tok::NatTy | Tok::BoolTy | Tok::ListTy | Tok::Void => {
+            Tok::Char | Tok::Str => Ok(self.literal_expr(t)),
+            Tok::NatTy | Tok::CharTy | Tok::BoolTy | Tok::ListTy | Tok::Void => {
                 Err(Diagnostic::error(t.span, format!("a type cannot stand in an expression: `{}`", self.text(t.span))))
             }
             Tok::Reserved => Err(unsupported(t.span, &format!("`{}`", self.text(t.span)))),
@@ -1811,13 +1963,54 @@ mod tests {
             ("nat main() { nat a[3] = 0; return 1; }", unsupported("an array"), "["),
             ("union u { nat x; }; nat main() { return 1; }", unsupported("`union`"), "union"),
             ("typedef nat n; nat main() { return 1; }", unsupported("`typedef`"), "typedef"),
-            ("nat main() { do { } while (true); return 1; }", unsupported("`do`"), "do"),
             ("nat main() { goto l; return 1; }", unsupported("`goto`"), "goto"),
             ("nat main() { return sizeof(nat); }", unsupported("`sizeof`"), "sizeof"),
             ("#include <x>\nnat main() { return 1; }", unsupported("a `#` line"), "#include <x>"),
-            ("nat main() { return \"s\"; }", unsupported("a string literal"), "\"s\""),
-            ("nat main() { return 'c'; }", unsupported("a character literal"), "'c'"),
-            ("nat main() { return true ? 1 : 2; }", unsupported("the conditional operator `?:`"), "?"),
+            (
+                "nat main() { return '\\0'; }",
+                "`\\0` is not supported in rxC: a string has no terminating zero".to_string(),
+                "\\0",
+            ),
+            (
+                "nat main() { return '\\101'; }",
+                "octal, hex and unicode escapes are not supported in rxC".to_string(),
+                "\\101",
+            ),
+            (
+                "nat main() { return '\\x41'; }",
+                "octal, hex and unicode escapes are not supported in rxC".to_string(),
+                "\\x41",
+            ),
+            (
+                "nat main() { return '\\u0041'; }",
+                "octal, hex and unicode escapes are not supported in rxC".to_string(),
+                "\\u0041",
+            ),
+            (
+                "nat main() { return 'é'; }",
+                "`é` is not an ASCII character, so its value in C depends on the compiler".to_string(),
+                "é",
+            ),
+            ("nat main() { return '\\q'; }", "unknown character escape `\\q`".to_string(), "\\q"),
+            ("nat main() { return ''; }", "empty character literal".to_string(), "''"),
+            (
+                "nat main() { return 'ab'; }",
+                "a character literal holds one character; use `\"…\"` for a string".to_string(),
+                "'ab'",
+            ),
+            ("nat main() { char *s = 0; return 1; }", unsupported("a pointer") + ": a string is a `list<char>`", "*"),
+            ("nat main() { char s[3] = 0; return 1; }", unsupported("an array") + ": a string is a `list<char>`", "["),
+            ("nat main() { string s = {}; return 1; }", unsupported("`string`") + ": use `list<char>`", "string"),
+            (
+                "nat main() { return true ? 1 2; }",
+                "expected `:` after the first value of `?:`, found `2`".to_string(),
+                "2",
+            ),
+            (
+                "nat main() { do { } true; return 1; }",
+                "expected `while` after the body of `do`, found `true`".to_string(),
+                "true",
+            ),
             ("nat main() { nat x = 1; x = 1, 2; return x; }", unsupported("the comma operator"), ","),
             ("nat main() { return -1; }", unsupported("unary `-`") + ": a `nat` is never negative", "-"),
             ("nat main() { return +1; }", unsupported("unary `+`"), "+"),

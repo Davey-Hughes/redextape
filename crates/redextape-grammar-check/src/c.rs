@@ -15,8 +15,9 @@ unsafe extern "C" {
 /// It opens with the smallest program, then the five `C_DEMOS` of
 /// `crates/redextape-core/tests/three_way_oracle.rs` as written there, the golden fixture, and the cases
 /// that reach what those leave out: both comment forms, a nested list type and list, an empty `for`,
-/// every assignment operator, `else if`, a bare `return`, the empty statement and the four
-/// `C_STRUCT_DEMOS`. Between them they fire every pattern in `queries/highlights.scm`.
+/// every assignment operator, `else if`, a bare `return`, the empty statement, the four
+/// `C_STRUCT_DEMOS`, and characters, strings, `?:` and `do`. Between them they fire every pattern in
+/// `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "nat main() { return 1; }"),
     (
@@ -71,6 +72,17 @@ pub const CORPUS: &[(&str, &str)] = &[
          return n; }",
     ),
     ("stacked numeric labels", "nat main() { switch (2) { case 1: case 2: return 4; default: return 0; } return 0; }"),
+    (
+        "characters as a type, a case label and an enumerator, and adjacent strings with escapes",
+        "enum sign { PLUS = '+' }; nat kind(char c) { switch (c) { case '-': return 1; case '0': return 2; \
+         default: return 3; } } bool main() { list<char> s = \"1\" \"\\\"\\n\"; \
+         return kind('\\'') + PLUS == 46 && s == {'1', '\"', 10}; }",
+    ),
+    (
+        "a do loop, chained conditionals and a library call",
+        "nat main() { nat n = 0; do { n++; if (n < 2) continue; } while (n < 3); \
+         return n > 2 ? strlen(\"ab\") : n == 0 ? 2 : 3; }",
+    ),
 ];
 
 /// rxC's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -86,6 +98,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/statements.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/expressions.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/structs.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-c/test/corpus/everyday.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

@@ -58251,3 +58251,45 @@ Each was a single edit run alone, then restored from a saved copy and compared b
 ##### WHAT THIS DID NOT CLOSE
 
 - **No other module, no `open`, and no module of a program's own.**
+
+#### rxC GETS CHARACTERS, STRINGS, `?:`, `do … while` AND A SMALL LIBRARY (2026-12-17 UTC, lane `rxc-everyday`, on `main` at `3fb80877` (#318))
+
+Before this lane each of `'a'`, `"hi"`, `char`, `c ? a : b` and `do` said "… is not supported in rxC", and
+`length(xs)` said "unbound variable `length`". None of the five needs a new Core form or a new backend rule:
+a character is an `Expr::Nat`, a string an `Expr::List` of them, `?:` an `Expr::If` whose blocks hold only a tail,
+and `do` a `Stmt::StepLoop` with `body_first: true`, lowered as `let mut $more{n} = true; while $more{n} { body;
+$more{n} = c }` with the recheck handed to `loop_at` as the step. The library is `library/list.rxc`, read through
+a library mode of the rxC parser that accepts a missing `main` and reads `T` as a type parameter.
+
+##### WHAT A PERSON SEES
+
+- `nat main() { char c = '7'; return c - '0'; }` runs to `7`; `list<char> main() { return "1" "2"; }` prints
+  `{49, 50}`; `'\n'` is 10. `'\0'`, `'\101'`, `'\x41'`, `'é'`, `char *s`, `char s[3]` and `string s` are refused
+  with a message that names what rxC takes instead.
+- `switch` takes `case 'a':` and an enumerator may be `PLUS = '+'`.
+- `n < 3 ? 1 : n < 6 ? 2 : 3` groups to the right below `||` and runs only the arm it picks; 149 chained
+  `?:` are read and 150 are "expression nested too deeply".
+- `do { … } while (c);` runs its body once before the test; `continue` goes to the test, `break` and `return`
+  skip it, and a name declared in the body is unbound in the test.
+- `length`, `reverse`, `append`, `sum` and `strlen` are there without a declaration. A program's own function or
+  local of the same name wins. Hover on one shows `nat length(list<t0>)`, its doc line and "standard library".
+- The tree-sitter grammar highlights `char`, `do`, `?`, strings and characters; rxC's capture table has 14 rows.
+- The web picker gains `parse("42") == 42`, the `.rxt` twin of `web/src/examples/parse-digits.rxc`.
+
+##### DECISIONS
+
+- **`char` is `nat`, and does not wrap**: `char c = 300;` holds 300. Messages say `nat`; hover keeps the word
+  written.
+- **A string has no terminating zero**, so `\0` is refused rather than read as an item that ends nothing.
+- **Escapes past C's simple ones are refused**, since their value in C depends on the compiler or the source
+  character set.
+- **The library loops with `while`**: `Library::build` still refuses a `for` or a `do`, which its checks were not
+  written for.
+
+##### THE SABOTAGES
+
+Fourteen, each failing a test, then restored from a saved copy and compared equal.
+
+##### WHAT THIS DID NOT CLOSE
+
+- Pointers, arrays, casts, the comma operator, several declarators in one declaration and function pointers.

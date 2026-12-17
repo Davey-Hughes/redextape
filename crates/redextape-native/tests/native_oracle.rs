@@ -426,7 +426,7 @@ fn assert_native_matches_rxm(src: &str) {
     assert_native_matches_rxm_in(Language::Redextape, src);
 }
 
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
 
 #[test]
 fn native_oracle_on_the_rewritten_examples() {
@@ -1863,6 +1863,74 @@ fn a_c_struct_fault_diverges_on_native() {
     }
 }
 
+/// rxC's everyday pieces: `do … while`, `?:`, characters, strings and the list library. A copy of
+/// `redextape-core`'s `three_way_oracle.rs` `C_EVERYDAY_DEMOS`, kept equal to it by that file's
+/// `c_everyday_demos_stay_synced_with_every_copy`.
+const C_EVERYDAY_DEMOS: &[&str] = &[
+    "nat main() { nat n = 5; do { n++; } while (n < 3); return n; }",
+    "nat main() { nat n = 0; do { n++; if (n < 9) continue; n = 50; } while (false); return n; }",
+    "nat main() { nat n = 1; do { if (n == 1) break; } while (head({}) == 0); return n; }",
+    "bool small(nat n) { return n < 3; } nat main() { nat n = 0; do n++; while (small(n)); return n; }",
+    "nat main() { nat s = 0; nat i = 0; do { nat j = 0; do { s++; j++; } while (j < 3); i++; } while (i < 3); \
+     return s; }",
+    "nat find(list<nat> xs, nat x) { nat i = 0; do { if (head(xs) == x) return i; xs = tail(xs); i++; } \
+     while (!is_empty(xs)); return 9; } nat main() { return find({4, 5, 6}, 6); }",
+    "nat main() { nat n = 5; return n < 3 ? 1 : n < 6 ? 2 : 3; }",
+    "nat main() { nat d = 0; return d == 0 ? 9 : 1 / d; }",
+    "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
+    "bool main() { char c = '7'; return c - '0' == 7; }",
+    "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
+    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     nat main() { return kind('-') * 10 + kind('9'); }",
+    "nat main() { return length({{1}, {}}); }",
+    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
+];
+
+/// rxC strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
+/// `C_LETTER_DEMOS`, kept equal to it the same way.
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+
+/// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
+/// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
+const C_LAMBDA_REFUSED_DEMOS: &[&str] =
+    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+
+/// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
+const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
+    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+     return n; } bool main() { return parse(\"\") == 42; }",
+];
+
+#[test]
+fn four_way_oracle_on_the_c_everyday_demos() {
+    for (_, kind) in encodings() {
+        for src in C_EVERYDAY_DEMOS {
+            assert_four_way_in(Language::C, src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_the_c_everyday_demos() {
+    for src in C_EVERYDAY_DEMOS.iter().chain(C_LETTER_DEMOS).chain(C_LAMBDA_REFUSED_DEMOS) {
+        assert_native_matches_rxm_in(Language::C, src);
+    }
+}
+
+/// An rxC `do` or library fault is native's fault, worded as the reference words it.
+#[test]
+fn a_c_everyday_fault_diverges_on_native() {
+    for src in C_EVERYDAY_FAULT_DEMOS {
+        match (run_in(Language::C, src), run_native(&core_of_in(Language::C, src), DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), NativeRun::Fault(words)) => assert_eq!(words, e.message, "{src}"),
+            (r, n) => panic!("expected reference Runtime + native Fault for {src}:\n  reference={r:?}\n  native={n:?}"),
+        }
+    }
+}
+
 #[test]
 fn native_matches_rxm_interp_on_the_ml_demos() {
     for src in ML_DEMOS {
@@ -2311,6 +2379,10 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
     ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
+    ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
+    ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
+    ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
+    ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text

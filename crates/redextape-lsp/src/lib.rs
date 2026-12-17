@@ -1173,6 +1173,65 @@ state q1: accept
         assert!(text.contains("list<t0> cons(t0, list<t0>)"), "{text}");
     }
 
+    /// rxC's characters, `char` and library names in the editor: a function hovers with `char` as written,
+    /// a character as the `nat` it is, a refused literal with nothing, and a library name as a C
+    /// declaration with its doc line; it has no definition, its references group by spelling, and it adds
+    /// no outline row.
+    #[test]
+    fn rxc_chars_and_library_names_hover_and_navigate() {
+        let uri = "file:///c.rxc";
+        let src = "nat f(char c) { return c; }\n\
+                   nat main() { nat n = length({1}) + strlen(\"ab\"); return f('7') + n + length({2}); }";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_c", src);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"].as_str().map(str::to_owned)
+        };
+        let line1 = src.lines().nth(1).expect("two lines");
+        let col = |needle: &str| u64::try_from(line1.find(needle).expect("in the line")).expect("fits");
+        assert_eq!(hover(&mut server, 0, 4).as_deref(), Some("nat f(char c)\n1 parameter"));
+        assert_eq!(hover(&mut server, 1, col("'7'") + 1).as_deref(), Some("nat\n55  ·  0x37  ·  0b110111"));
+        assert_eq!(
+            hover(&mut server, 1, col("length") + 1).as_deref(),
+            Some("nat length(list<t0>)\nThe number of items in `xs`.\nstandard library")
+        );
+        assert_eq!(
+            hover(&mut server, 1, col("strlen") + 1).as_deref(),
+            Some(
+                "nat strlen(list<nat>)\nThe number of characters in the string `s`, which has no terminating zero.\n\
+                 standard library"
+            )
+        );
+        let definition = ask_at(&mut server, "textDocument/definition", uri, 1, col("length") + 1);
+        assert_eq!(definition, serde_json::Value::Null, "a library name has no definition in the document");
+        let out = server.handle(request(
+            5,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 1, "character": col("length") + 1},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        let second = u64::try_from(line1.rfind("length").expect("twice")).expect("fits");
+        assert_eq!(ranges(&success_value(&out)), [(1, col("length"), col("length") + 6), (1, second, second + 6)]);
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let names: Vec<String> = success_value(&out)
+            .as_array()
+            .expect("an array")
+            .iter()
+            .map(|s| s["name"].as_str().expect("a name").to_owned())
+            .collect();
+        assert_eq!(names, ["f", "main"]);
+
+        let refused = "file:///r.rxc";
+        did_open(&mut server, refused, "redextape_c", "nat main() { return '\\q'; }");
+        let value = ask_at(&mut server, "textDocument/hover", refused, 0, 21);
+        assert_eq!(value, serde_json::Value::Null, "a refused literal hovers with nothing");
+    }
+
     #[test]
     fn an_rxc_outline_recovers_following_functions_and_locals() {
         let uri = "file:///recovery.rxc";

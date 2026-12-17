@@ -1,0 +1,47 @@
+// rxC's list functions, called by name: `length(xs)`. A program's own function or local of the same
+// name wins. `T` is the item type of a function that works on any list; a program cannot write it.
+
+// The number of items in `xs`.
+nat length(list<T> xs) {
+    nat n = 0;
+    while (!is_empty(xs)) {
+        n++;
+        xs = tail(xs);
+    }
+    return n;
+}
+
+// `xs` with its items in the opposite order.
+list<T> reverse(list<T> xs) {
+    list<T> out = {};
+    while (!is_empty(xs)) {
+        out = cons(head(xs), out);
+        xs = tail(xs);
+    }
+    return out;
+}
+
+// The items of `xs`, then those of `ys`.
+list<T> append(list<T> xs, list<T> ys) {
+    list<T> back = reverse(xs);
+    while (!is_empty(back)) {
+        ys = cons(head(back), ys);
+        back = tail(back);
+    }
+    return ys;
+}
+
+// The total of the numbers in `xs`.
+nat sum(list<nat> xs) {
+    nat total = 0;
+    while (!is_empty(xs)) {
+        total += head(xs);
+        xs = tail(xs);
+    }
+    return total;
+}
+
+// The number of characters in the string `s`, which has no terminating zero.
+nat strlen(list<char> s) {
+    return length(s);
+}

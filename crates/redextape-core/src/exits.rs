@@ -53,20 +53,25 @@ pub fn block_always_exits(b: &Block, sums: &Sums) -> bool {
 pub fn first_always_exiting(stmts: &[Stmt], sums: &Sums) -> Option<usize> {
     stmts.iter().position(|s| match s {
         Stmt::Expr(e) | Stmt::Assert { cond: e, .. } => always_exits(e, sums),
-        Stmt::StepLoop { cond, body, .. } => step_loop_exits_on_first_turn(cond.as_ref(), body),
+        Stmt::StepLoop { cond, body, body_first, .. } => {
+            step_loop_exits_on_first_turn(cond.as_ref(), body, *body_first)
+        }
         _ => false,
     })
 }
 
 /// A guaranteed first turn can't fall through if every path exits and none can break or continue
-/// this loop. Nested loops' own exits don't count.
-pub(crate) fn step_loop_exits_on_first_turn(cond: Option<&Expr>, body: &Block) -> bool {
-    (cond.is_none() || matches!(cond, Some(Expr::Bool { value: true, .. }))) && Turn::block(body) == Turn::LEAVES_FN
+/// this loop. Nested loops' own exits don't count. A body that runs first has its first turn whatever
+/// the condition.
+pub(crate) fn step_loop_exits_on_first_turn(cond: Option<&Expr>, body: &Block, body_first: bool) -> bool {
+    (body_first || cond.is_none() || matches!(cond, Some(Expr::Bool { value: true, .. })))
+        && Turn::block(body) == Turn::LEAVES_FN
 }
 
-/// Only a continue can reach the step after exiting the body.
-pub(crate) fn step_loop_skips_step(cond: Option<&Expr>, body: &Block) -> bool {
-    if matches!(cond, Some(Expr::Bool { value: false, .. })) {
+/// Only a continue can reach the step after exiting the body. A `for` whose condition is a literal
+/// `false` never turns; a body that runs first does, and its step is the test that ends the loop.
+pub(crate) fn step_loop_skips_step(cond: Option<&Expr>, body: &Block, body_first: bool) -> bool {
+    if !body_first && matches!(cond, Some(Expr::Bool { value: false, .. })) {
         return true;
     }
     let turn = Turn::block(body);
@@ -130,7 +135,11 @@ impl Turn {
     fn stmt(stmt: &Stmt) -> Self {
         match stmt {
             Stmt::Expr(expr) => Self::expr(expr),
-            Stmt::StepLoop { cond, body, .. } if step_loop_exits_on_first_turn(cond.as_ref(), body) => Self::LEAVES_FN,
+            Stmt::StepLoop { cond, body, body_first, .. }
+                if step_loop_exits_on_first_turn(cond.as_ref(), body, *body_first) =>
+            {
+                Self::LEAVES_FN
+            }
             _ => Self::FALLS_THROUGH,
         }
     }

@@ -103,7 +103,11 @@ Desugaring leaves the backends little to know about:
   the arity pass and desugar ask `Library::named` for it only when no binding answers the name, so a
   user's own `map` and the constructor `List` stay as they were. The library is built once per
   currying mode and a program takes the one in its own mode, so `List.fold_left f acc xs` is three
-  calls curried and one call all at once; desugar binds it under `$list_fold_left`.
+  calls curried and one call all at once; desugar binds it under `$list_fold_left`. rxC's library is
+  `src/library/list.rxc`, parsed in a library mode that needs no `main` and reads `T` as a function's
+  type parameter (a user program cannot write `T`). Its functions are plain (`Kind::Functions`, Core
+  names `$c_length` and the rest): `typeck` and desugar ask `Library::named` only when no local or
+  program function answers, so a program's own function or local of the same name wins.
 
 ### λ backend
 
@@ -213,6 +217,21 @@ The strict backends evaluate a `switch` scrutinee once, including for empty and 
 λ can discard the scrutinee in those two forms: `switch (head({})) { default: return 19; }` returns
 `19` on λ and faults on the strict evaluators (the Turing machines loop to their cap). A numeric or
 enumerator case that tests `head({})` makes λ hit its cap too.
+
+**Characters and strings.** A character literal lowers to its ASCII code (`Expr::Nat` at its source
+span) and a string literal to an `Expr::List` of codes, with adjacent literals joined into one list
+and no terminating zero. Only C's simple escapes are read (`escape::scan_in` with `Language::C`);
+`\0`, octal, hex and universal escapes, and characters past ASCII are refused. `char` names `nat`
+wherever a type stands (values and diagnostics say `nat`; hover keeps the written word), and a
+`case` label or enumerator value may be a character.
+
+**`?:` and `do` loops.** `c ? a : b` lowers to an `Expr::If` whose blocks hold only a tail, so only
+the chosen arm runs, the condition must be `bool`, and it counts two levels against the parser's
+depth cap. `do body while (c);` is a body-first `StepLoop` that lowers to
+`let mut $more{n} = true; while $more{n} { body; $more{n} = c }`, handing the recheck to `loop_at`
+as a guarded step at the test's span so `continue` reaches it and `break` and `return` skip it; the
+test doesn't see the body's names, and exit checking ignores it when the body leaves on the first
+turn.
 
 **Depth limits.** Switches and contextual struct initializers use a lower parser depth limit because
 they add parser frames and AST levels. Member reads and assignment targets count each member against

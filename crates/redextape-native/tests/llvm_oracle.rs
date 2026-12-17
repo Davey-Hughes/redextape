@@ -72,7 +72,7 @@ fn assert_cross_backend_agree(src: &str) {
     assert_cross_backend_agree_in(Language::Redextape, src);
 }
 
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
 
 #[test]
 fn llvm_oracle_on_the_rewritten_examples() {
@@ -1121,6 +1121,71 @@ fn cranelift_and_llvm_fault_on_a_c_struct_fault_demo() {
     }
 }
 
+/// rxC's everyday pieces: `do … while`, `?:`, characters, strings and the list library. A copy of
+/// `redextape-core`'s `three_way_oracle.rs` `C_EVERYDAY_DEMOS`, kept equal to it by that file's
+/// `c_everyday_demos_stay_synced_with_every_copy`.
+const C_EVERYDAY_DEMOS: &[&str] = &[
+    "nat main() { nat n = 5; do { n++; } while (n < 3); return n; }",
+    "nat main() { nat n = 0; do { n++; if (n < 9) continue; n = 50; } while (false); return n; }",
+    "nat main() { nat n = 1; do { if (n == 1) break; } while (head({}) == 0); return n; }",
+    "bool small(nat n) { return n < 3; } nat main() { nat n = 0; do n++; while (small(n)); return n; }",
+    "nat main() { nat s = 0; nat i = 0; do { nat j = 0; do { s++; j++; } while (j < 3); i++; } while (i < 3); \
+     return s; }",
+    "nat find(list<nat> xs, nat x) { nat i = 0; do { if (head(xs) == x) return i; xs = tail(xs); i++; } \
+     while (!is_empty(xs)); return 9; } nat main() { return find({4, 5, 6}, 6); }",
+    "nat main() { nat n = 5; return n < 3 ? 1 : n < 6 ? 2 : 3; }",
+    "nat main() { nat d = 0; return d == 0 ? 9 : 1 / d; }",
+    "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
+    "bool main() { char c = '7'; return c - '0' == 7; }",
+    "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
+    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     nat main() { return kind('-') * 10 + kind('9'); }",
+    "nat main() { return length({{1}, {}}); }",
+    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
+];
+
+/// rxC strings whose codes pass 63, which unary cannot hold. A copy of `three_way_oracle.rs`'s
+/// `C_LETTER_DEMOS`, kept equal to it the same way.
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+
+/// A library call in a `for` initializer, which λ refuses. A copy of `three_way_oracle.rs`'s
+/// `C_LAMBDA_REFUSED_DEMOS`, kept equal to it the same way.
+const C_LAMBDA_REFUSED_DEMOS: &[&str] =
+    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+
+/// A copy of `three_way_oracle.rs`'s `C_EVERYDAY_FAULT_DEMOS`, kept equal to it the same way.
+const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
+    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+     return n; } bool main() { return parse(\"\") == 42; }",
+];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_c_everyday_demos() {
+    for src in C_EVERYDAY_DEMOS.iter().chain(C_LETTER_DEMOS).chain(C_LAMBDA_REFUSED_DEMOS) {
+        assert_cross_backend_agree_in(Language::C, src);
+    }
+}
+
+/// An rxC `do` or library fault: both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_a_c_everyday_fault_demo() {
+    for src in C_EVERYDAY_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run_in(Language::C, src) else {
+            panic!("the reference must fault on `{src}`")
+        };
+        let core = core_of_in(Language::C, src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
 /// A copy of `three_way_oracle.rs`'s `ML_DEMOS`, kept equal by that file's
 /// `ml_demos_stay_synced_with_every_copy`.
 const ML_DEMOS: &[&str] = &[
@@ -1520,6 +1585,10 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
     ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
+    ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
+    ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
+    ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
+    ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text

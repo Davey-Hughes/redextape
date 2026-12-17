@@ -6,9 +6,9 @@
  * end is enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify(Language::C, …)` span for span.
  *
- * It covers what the front-end runs and nothing it refuses: no `void`, strings, pointers, arrays,
- * casts, `->`, nested designators, the comma or conditional operator, or an increment inside an
- * expression. See "What the grammar covers" in the README.
+ * It covers what the front-end runs and nothing it refuses: no `void`, pointers, arrays, casts, `->`,
+ * nested designators, the comma operator, an increment inside an expression, or an escape C reads but
+ * the front-end refuses. See "What the grammar covers" in the README.
  */
 
 function commaSeparated(rule) {
@@ -27,24 +27,36 @@ const LEVELS = [
 
 // `Void` and `RESERVED` in the C lexer.
 const UNSUPPORTED = [
-  'void', 'auto', 'char', 'const', 'do', 'double', 'extern', 'float', 'goto', 'inline', 'int', 'long',
-  'register', 'restrict', 'short', 'signed', 'sizeof', 'static', 'typedef', 'union', 'unsigned', 'volatile',
+  'void', 'auto', 'const', 'double', 'extern', 'float', 'goto', 'inline', 'int', 'long', 'register',
+  'restrict', 'short', 'signed', 'sizeof', 'static', 'typedef', 'union', 'unsigned', 'volatile',
 ]
 
 // `{` at a statement's start opens a block, so an expression statement cannot START with a list
 // literal (`parse_stmt` reads `{` as a block before it reads an expression). `lead` builds the variant
-// whose leftmost operand excludes one; every other operand is a whole expression as usual.
+// whose leftmost operand excludes one. An operand is never a `?:`, which sits below `||`, so a binary
+// operand is `_binary_operand` and not a whole expression.
 function binaryRules(lead) {
-  const left = $ => lead ? $._lead_expression : $._expression
+  const left = $ => lead ? $._lead_expression : $._binary_operand
   return {
     [lead ? '_lead_binary_expression' : 'binary_expression']: $ => choice(
       ...LEVELS.map((ops, i) => prec.left(i + 1, seq(
         field('left', left($)),
         field('operator', ops.length === 1 ? ops[0] : choice(...ops)),
-        field('right', $._expression),
+        field('right', $._binary_operand),
       ))),
     ),
   }
+}
+
+// `c ? a : b`, grouping to the right: the condition is a binary operand, each value a whole expression.
+function conditionalRule(condition) {
+  return $ => prec.right(seq(
+    field('condition', condition($)),
+    '?',
+    field('consequence', $._expression),
+    ':',
+    field('alternative', $._expression),
+  ))
 }
 
 module.exports = grammar({
@@ -56,7 +68,7 @@ module.exports = grammar({
   reserved: {
     global: _ => [
       'if', 'else', 'while', 'for', 'return', 'break', 'continue', 'switch', 'case', 'default', 'struct', 'enum',
-      'true', 'false', 'nat', 'bool', 'list',
+      'true', 'false', 'nat', 'bool', 'list', 'char', 'do',
       ...UNSUPPORTED,
     ],
   },
@@ -77,7 +89,7 @@ module.exports = grammar({
     unsupported_keyword: _ => choice(...UNSUPPORTED),
 
     // `enum tag { A, B = 5, C };`, the tag optional and a trailing comma allowed, as `enum_decl` reads it.
-    // A value is a decimal natural, never an expression.
+    // A value is a decimal natural or a character, never an expression.
     enum_declaration: $ => seq(
       'enum',
       optional(field('name', $.identifier)),
@@ -88,7 +100,7 @@ module.exports = grammar({
       ';',
     ),
 
-    enumerator: $ => seq(field('name', $.identifier), optional(seq('=', field('value', $.number)))),
+    enumerator: $ => seq(field('name', $.identifier), optional(seq('=', field('value', choice($.number, $.char))))),
 
     // `struct tag { T member; … };`: a tag, and one member to a declaration.
     struct_declaration: $ => seq('struct', field('name', $.identifier), '{', repeat1($.member_declaration), '}', ';'),
@@ -109,7 +121,7 @@ module.exports = grammar({
 
     parameter: $ => seq(field('type', $._type), field('name', $.identifier)),
 
-    // `nat`, `bool`, `list<T>`, `struct tag` and `enum tag`. `>>` lexes as two `>`, so `list<list<nat>>`
+    // `nat`, `char`, `bool`, `list<T>`, `struct tag` and `enum tag`. `>>` lexes as two `>`, so `list<list<nat>>`
     // closes twice: this grammar has no `>>` token at all.
     _type: $ => choice($.primitive_type, $.list_type, $.struct_type, $.enum_type),
 
@@ -117,7 +129,7 @@ module.exports = grammar({
 
     enum_type: $ => seq('enum', field('name', $.identifier)),
 
-    primitive_type: _ => choice('nat', 'bool'),
+    primitive_type: _ => choice('nat', 'char', 'bool'),
 
     list_type: $ => seq('list', '<', field('item', $._type), '>'),
 
@@ -128,6 +140,7 @@ module.exports = grammar({
       $.empty_statement,
       $.if_statement,
       $.while_statement,
+      $.do_statement,
       $.for_statement,
       $.switch_statement,
       $.return_statement,
@@ -152,6 +165,17 @@ module.exports = grammar({
     )),
 
     while_statement: $ => seq('while', '(', field('condition', $._expression), ')', field('body', $._statement)),
+
+    // `do body while (test);`: the body runs before the first test.
+    do_statement: $ => seq(
+      'do',
+      field('body', $._statement),
+      'while',
+      '(',
+      field('condition', $._expression),
+      ')',
+      ';',
+    ),
 
     // Every clause is optional; only the first may declare.
     for_statement: $ => seq(
@@ -184,8 +208,8 @@ module.exports = grammar({
       repeat($._statement),
     )),
 
-    // A label is a decimal number or an enumerator, never an expression.
-    case_label: $ => seq('case', field('value', choice($.number, $.identifier)), ':'),
+    // A label is a decimal number, a character or an enumerator, never an expression.
+    case_label: $ => seq('case', field('value', choice($.number, $.char, $.identifier)), ':'),
 
     default_label: _ => seq('default', ':'),
 
@@ -224,15 +248,25 @@ module.exports = grammar({
       field('field', $.identifier),
     ),
 
-    expression_statement: $ => seq($._lead_expression, ';'),
+    expression_statement: $ => seq(
+      choice($._lead_expression, alias($._lead_conditional_expression, $.conditional_expression)),
+      ';',
+    ),
 
-    _expression: $ => choice($.binary_expression, $.list, $._operand),
+    _expression: $ => choice($.conditional_expression, $._binary_operand),
 
-    // An expression that does not start with `{`.
+    // What a binary operator takes on either side: anything but a `?:`.
+    _binary_operand: $ => choice($.binary_expression, $.list, $._operand),
+
+    // A binary operand that does not start with `{`.
     _lead_expression: $ => choice(alias($._lead_binary_expression, $.binary_expression), $._operand),
 
     ...binaryRules(false),
     ...binaryRules(true),
+
+    conditional_expression: conditionalRule($ => $._binary_operand),
+
+    _lead_conditional_expression: conditionalRule($ => $._lead_expression),
 
     // What a binary operand can start with besides a list: prefix `!` stacks, and binds tighter than
     // every infix operator; a member read binds tighter still.
@@ -241,8 +275,13 @@ module.exports = grammar({
       $.member_expression,
       $._primary,
       $.number,
+      $.char,
+      $._strings,
       $.boolean,
     ),
+
+    // Adjacent string literals, which join into one list. Each is its own token, as the lexer reads it.
+    _strings: $ => repeat1($.string),
 
     // What a member may be read from: `postfix` takes one after any primary, but a number or a boolean
     // has no member to read, so the grammar leaves those out.
@@ -284,6 +323,12 @@ module.exports = grammar({
     number: _ => /0|[1-9][0-9]*/,
 
     boolean: _ => choice('true', 'false'),
+
+    // A string or character literal: printable ASCII and tab, and C's simple escapes. Past ASCII, `\0`,
+    // octal, hex and unicode escapes are refused by the front-end, so they are left out here too.
+    string: _ => token(seq('"', repeat(choice(/[\t !#-\[\]-~]/, /\\[ntrabfv\\'"?]/)), '"')),
+
+    char: _ => token(seq("'", choice(/[\t -&(-\[\]-~]/, /\\[ntrabfv\\'"?]/), "'")),
 
     // `//` to the line's end, or `/* … */` closed by the first `*/`: comments do not nest.
     // Spell NUL runs separately so the generated lexer distinguishes a NUL byte from EOF.

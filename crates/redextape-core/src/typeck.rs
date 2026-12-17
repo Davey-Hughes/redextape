@@ -1585,7 +1585,7 @@ impl<'a> Infer<'a> {
     }
 
     /// The `Ty` a written type stands for. A name is a type parameter in `scope`, innermost first, then
-    /// a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
+    /// rxC's `char`, which is `Nat`, then a built-in from `prelude::BUILTIN_TYPES`, then a declared type; `_` is a fresh flexible variable. A part that names no
     /// type, or gives a name the wrong number of arguments, is reported at the name and becomes a fresh
     /// variable, so one bad name adds no mismatch of its own. Recursive, bounded by the parser's
     /// `MAX_PARSE_DEPTH`, which every written type passed through.
@@ -1605,6 +1605,10 @@ impl<'a> Infer<'a> {
                     }
                     self.error(*name_span, format!("type parameter `{name}` takes no type arguments"));
                     return self.fresh();
+                }
+                // rxC's `char` is a number, as C's is: its written word names `Nat`.
+                if self.language == Language::C && name == "char" && args.is_empty() {
+                    return Ty::Nat;
                 }
                 let found = arg_tys.len();
                 let arity = if let Some(&(_, arity)) = BUILTIN_TYPES.iter().find(|(n, _)| n == name) {
@@ -2263,6 +2267,10 @@ impl<'a> Infer<'a> {
                     let message = library.unbound_member(self.language, name);
                     self.error(*span, message.unwrap_or_else(|| format!("unbound variable `{name}`")));
                     self.fresh()
+                } else if let Some(f) = library::of(self.language, self.curried).named(name) {
+                    // Asked only on a miss: the library's own bodies name nothing free (`Library::build`
+                    // refuses it), so checking them never re-enters the library being built.
+                    self.instantiate_library(&f.scheme)
                 } else if self.language == Language::Ml
                     && let Some(first) = pair_part(name)
                 {

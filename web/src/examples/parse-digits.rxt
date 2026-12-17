@@ -1,0 +1,10 @@
+// Read a string of digits as a number.
+fn parse(s) {
+    let mut n = 0;
+    for c in chars(s) {
+        n = n * 10 + (code(c) - code('0'));
+    }
+    n
+}
+
+parse("42") == 42

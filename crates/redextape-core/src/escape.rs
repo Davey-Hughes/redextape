@@ -2,7 +2,7 @@
 //! holds it.
 //!
 //! **ONE READER AND ONE WRITER.** The lexer and the parser both read a literal through `scan`, or
-//! `scan_in` for rxML: the lexer for where it ends and what is wrong with it, the parser for each
+//! `scan_in` for rxML and rxC: the lexer for where it ends and what is wrong with it, the parser for each
 //! character and its span. The source printer and the value printer both write through `write_code`, so
 //! `fmt`'s output and a printed result spell a character the same way.
 //!
@@ -11,6 +11,10 @@
 //! `"\065"` cannot read as three characters there. Either quote may stand bare in either literal. A raw
 //! newline or carriage return ends a literal as unterminated, so an unclosed quote stops at the end of
 //! its line rather than swallowing the rest of the file.
+//!
+//! `scan_in` reads a literal with another language's escapes. rxC's are C's `\n \t \r \a \b \f \v \\ \'
+//! \" \?`; its literals hold ASCII only, as a character past it has no value C fixes, and C's `\0`,
+//! octal, hex and unicode escapes are refused by name.
 
 use crate::diagnostic::Diagnostic;
 use crate::language::Language;
@@ -34,7 +38,7 @@ fn kind_name(quote: u8) -> &'static str {
     if quote == b'\'' { "character literal" } else { "string literal" }
 }
 
-/// Read the literal whose opening quote (`'` or `"`) is at byte `start` of `src`.
+/// Read the literal whose opening quote (`'` or `"`) is at byte `start` of `src`, with redextape's escapes.
 pub(crate) fn scan(src: &str, start: usize) -> Scanned {
     scan_in(src, start, Language::Redextape)
 }
@@ -54,13 +58,23 @@ pub(crate) fn scan_in(src: &str, start: usize, language: Language) -> Scanned {
             break;
         }
         if b == b'\\' {
-            i = escape(src, i, language, &mut chars, &mut diags);
+            i = match language {
+                Language::C => c_escape(src, i, &mut chars, &mut diags),
+                Language::Redextape | Language::Ml => escape(src, i, language, &mut chars, &mut diags),
+            };
             continue;
         }
         // `i` is always on a character boundary: every step above and in `escape` advances by whole
         // characters or by ASCII bytes.
         let Some(c) = src[i..].chars().next() else { break };
-        chars.push((c, Span::new(i, i + c.len_utf8())));
+        let span = Span::new(i, i + c.len_utf8());
+        if language == Language::C && !c.is_ascii() {
+            let shown = if hides_or_reorders(c) { code_point(c) } else { format!("`{c}`") };
+            let message = format!("{shown} is not an ASCII character, so its value in C depends on the compiler");
+            diags.push(Diagnostic::error(span, message));
+        } else {
+            chars.push((c, span));
+        }
         i += c.len_utf8();
     }
     diags.push(Diagnostic::error(Span::new(start, i), format!("unterminated {}", kind_name(quote))));
@@ -93,23 +107,74 @@ fn escape(
         Some(b'\'') => Some('\''),
         Some(b'0') => Some('\0'),
         Some(b'u') => None,
-        Some(_) => {
-            let Some(c) = src[at + 1..].chars().next() else { return at + 1 };
-            let end = at + 1 + c.len_utf8();
-            let message = if hides_or_reorders(c) {
-                format!("unknown character escape: `\\` before {}", code_point(c))
-            } else {
-                format!("unknown character escape `\\{c}`")
-            };
-            diags.push(Diagnostic::error(Span::new(at, end), message));
-            return end;
-        }
+        Some(_) => return unknown_escape(src, at, diags),
     };
     if let Some(c) = simple {
         chars.push((c, Span::new(at, at + 2)));
         return at + 2;
     }
     unicode_escape(src, at, chars, diags)
+}
+
+/// Refuse the escape whose backslash is at byte `at` as unknown, answering the offset just past the
+/// character after it.
+fn unknown_escape(src: &str, at: usize, diags: &mut Vec<Diagnostic>) -> usize {
+    let Some(c) = src[at + 1..].chars().next() else { return at + 1 };
+    let end = at + 1 + c.len_utf8();
+    let message = if hides_or_reorders(c) {
+        format!("unknown character escape: `\\` before {}", code_point(c))
+    } else {
+        format!("unknown character escape `\\{c}`")
+    };
+    diags.push(Diagnostic::error(Span::new(at, end), message));
+    end
+}
+
+/// Read the C escape whose backslash is at byte `at`, answering the offset just past it: one of C's simple
+/// escapes, or a refusal. A `\0` refused alone says why a string needs none; one before an octal digit
+/// is an octal escape, refused with `\x`, `\u` and `\U` over all the digits each would read.
+fn c_escape(src: &str, at: usize, chars: &mut Vec<(char, Span)>, diags: &mut Vec<Diagnostic>) -> usize {
+    let bytes = src.as_bytes();
+    let simple = match bytes.get(at + 1) {
+        None | Some(b'\n' | b'\r') => return at + 1,
+        Some(b'n') => '\n',
+        Some(b't') => '\t',
+        Some(b'r') => '\r',
+        Some(b'a') => '\u{7}',
+        Some(b'b') => '\u{8}',
+        Some(b'f') => '\u{c}',
+        Some(b'v') => '\u{b}',
+        Some(b'\\') => '\\',
+        Some(b'\'') => '\'',
+        Some(b'"') => '"',
+        Some(b'?') => '?',
+        Some(b'0') if !bytes.get(at + 2).is_some_and(|b| (b'0'..=b'7').contains(b)) => {
+            diags.push(Diagnostic::error(
+                Span::new(at, at + 2),
+                "`\\0` is not supported in rxC: a string has no terminating zero",
+            ));
+            return at + 2;
+        }
+        Some(&b @ (b'0'..=b'7' | b'x' | b'u' | b'U')) => {
+            let (digits, most): (fn(&u8) -> bool, usize) = match b {
+                b'x' => (u8::is_ascii_hexdigit, usize::MAX),
+                b'u' => (u8::is_ascii_hexdigit, 4),
+                b'U' => (u8::is_ascii_hexdigit, 8),
+                // The first octal digit is the escape's own letter.
+                _ => (|d: &u8| (b'0'..=b'7').contains(d), 2),
+            };
+            let mut end = at + 2;
+            while end - (at + 2) < most && bytes.get(end).is_some_and(digits) {
+                end += 1;
+            }
+            diags
+                .push(Diagnostic::error(Span::new(at, end), "octal, hex and unicode escapes are not supported in rxC"));
+            return end;
+        }
+        Some(_) => return unknown_escape(src, at, diags),
+    };
+    chars.push((simple, Span::new(at, at + 2)));
+    at + 2
 }
 
 /// Read a `\u{…}` escape whose backslash is at byte `at`, answering the offset just past it.
@@ -286,6 +351,45 @@ mod tests {
         for (src, want) in cases {
             assert_eq!(read(src).1, [want], "{src}");
         }
+    }
+
+    fn read_c(src: &str) -> (Vec<u32>, Vec<(String, &str)>) {
+        let s = scan_in(src, 0, Language::C);
+        let diags = s.diags.into_iter().map(|d| (d.message, &src[d.span.start..d.span.end])).collect();
+        (s.chars.iter().map(|(c, _)| *c as u32).collect(), diags)
+    }
+
+    #[test]
+    fn c_reads_its_simple_escapes() {
+        let (codes, diags) = read_c(r#""\n\t\r\a\b\f\v\\\'\"\?""#);
+        assert_eq!(diags, []);
+        assert_eq!(codes, [10, 9, 13, 7, 8, 12, 11, 92, 39, 34, 63]);
+    }
+
+    #[test]
+    fn c_refuses_what_its_compilers_read_otherwise() {
+        let zero = "`\\0` is not supported in rxC: a string has no terminating zero";
+        let octal = "octal, hex and unicode escapes are not supported in rxC";
+        for (src, message, at) in [
+            (r#""\0""#, zero, r"\0"),
+            (r#""\09""#, zero, r"\0"),
+            (r#""\0123""#, octal, r"\012"),
+            (r#""\7""#, octal, r"\7"),
+            (r#""\x4142g""#, octal, r"\x4142"),
+            (r#""\u00e9x""#, octal, r"\u00e9"),
+            (r#""\U0001F600x""#, octal, r"\U0001F600"),
+            (r#""\q""#, "unknown character escape `\\q`", r"\q"),
+            ("\"\u{e9}\"", "`\u{e9}` is not an ASCII character, so its value in C depends on the compiler", "\u{e9}"),
+            ("\"\u{202e}\"", "U+202E is not an ASCII character, so its value in C depends on the compiler", "\u{202e}"),
+        ] {
+            assert_eq!(read_c(src).1, [(message.to_string(), at)], "{src}");
+        }
+    }
+
+    #[test]
+    fn redextape_keeps_its_own_escapes() {
+        assert_eq!(scan_in(r#""\0\u{21}""#, 0, Language::Redextape).chars.len(), 2);
+        assert_eq!(read(r#""\a""#).1, ["unknown character escape `\\a`"]);
     }
 
     #[test]

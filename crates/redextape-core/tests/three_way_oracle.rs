@@ -123,7 +123,9 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
 /// `language`'s library spells that is neither a builtin nor a library function. Desugar mints only `$`
 /// names, so a bare library call or a `$list_map` bound as `list_map` is caught here before any leg
 /// runs. A name written after a `.` is a module's function (`List.map`), not an identifier a program
-/// binds, so it is left out: a `map` bound bare would otherwise pass as `src`'s own.
+/// binds, so it is left out: a `map` bound bare would otherwise pass as `src`'s own. A library
+/// function's name that `src` spells but does not bind is not allowed either, as rxC calls one bare:
+/// `length({1})` must reach Core as `$c_length`.
 fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
     // Each language's names come from its own classifier, as the redextape lexer reads another
     // language's words differently.
@@ -146,7 +148,11 @@ fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
     };
     // A library's function names are the same in both currying modes.
     let lib = library::of(language, true);
-    let mut allowed: Vec<String> = idents(src);
+    let bound: Vec<String> = redextape_core::binder::nav(language, src)
+        .map(|index| index.definitions().map(|d| d.name.clone()).collect())
+        .unwrap_or_default();
+    let mut allowed: Vec<String> =
+        idents(src).into_iter().filter(|name| lib.named(name).is_none() || bound.contains(name)).collect();
     for text in library::sources_of(language) {
         allowed.extend(
             idents(text).into_iter().filter(|name| {
@@ -746,10 +752,16 @@ fn letters_run_on_lambda_and_binary_while_unary_overflows() {
 /// Reference == λ == binary-TM on `src`, each machine read by both decoders, and unary's `Overflow` as the
 /// control `letters_run_on_lambda_and_binary_while_unary_overflows` describes.
 fn assert_letters_run_on_lambda_and_binary(src: &str) {
+    assert_letters_run_on_lambda_and_binary_in(Language::Redextape, src);
+}
+
+/// `assert_letters_run_on_lambda_and_binary` over `src` written in `language`.
+fn assert_letters_run_on_lambda_and_binary_in(language: Language, src: &str) {
     {
-        let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
+        let reference = run_in(language, src);
+        let prog = parsed(language, src, &reference);
+        let reference = reference.unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
         let want = reference.observable();
-        let prog = parse(src).0.unwrap();
         let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
         let core = desugar(&prog);
         let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not reduce {src}") };
@@ -3120,7 +3132,7 @@ fn every_task_gives_the_same_value_in_each_language() {
 
 /// Both native oracles copy these stems so the sync check catches a backend dropping a case.
 /// Each oracle reads the web file so an edit to an example reaches every backend.
-const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes"];
+const EXAMPLE_DEMOS: &[&str] = &["map-fold", "countdown", "shapes", "parse-digits"];
 
 #[test]
 fn three_way_oracle_on_the_rewritten_examples() {
@@ -3360,6 +3372,7 @@ fn three_way_oracle_on_the_c_examples() {
         ("fact", "24"),
         ("is-even", "true"),
         ("map-fold", "9"),
+        ("parse-digits", "true"),
         ("shapes", "19"),
         ("sum-to", "15"),
     ];
@@ -3458,6 +3471,111 @@ fn c_struct_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
         ("C_STRUCT_DEMOS", C_STRUCT_DEMOS.len()),
         ("C_STRUCT_FAULT_DEMOS", C_STRUCT_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// rxC's everyday pieces on every leg: a `do … while` that runs its body before the first test, whose
+/// `continue` goes to the test, whose `break` skips a test that would fault, whose test calls, nested,
+/// and left by `return`; `?:` chained, guarding a division and in a `for` initializer; characters and
+/// strings, compared rather than returned (λ prints a number slowly); a `switch` over characters; and the
+/// list library, which a program's own `length` and a local `sum` shadow. Every code is below 64, which
+/// the unary machine holds. Copied into `redextape-native`'s oracles and kept equal by
+/// `c_everyday_demos_stay_synced_with_every_copy`.
+const C_EVERYDAY_DEMOS: &[&str] = &[
+    "nat main() { nat n = 5; do { n++; } while (n < 3); return n; }",
+    "nat main() { nat n = 0; do { n++; if (n < 9) continue; n = 50; } while (false); return n; }",
+    "nat main() { nat n = 1; do { if (n == 1) break; } while (head({}) == 0); return n; }",
+    "bool small(nat n) { return n < 3; } nat main() { nat n = 0; do n++; while (small(n)); return n; }",
+    "nat main() { nat s = 0; nat i = 0; do { nat j = 0; do { s++; j++; } while (j < 3); i++; } while (i < 3); \
+     return s; }",
+    "nat find(list<nat> xs, nat x) { nat i = 0; do { if (head(xs) == x) return i; xs = tail(xs); i++; } \
+     while (!is_empty(xs)); return 9; } nat main() { return find({4, 5, 6}, 6); }",
+    "nat main() { nat n = 5; return n < 3 ? 1 : n < 6 ? 2 : 3; }",
+    "nat main() { nat d = 0; return d == 0 ? 9 : 1 / d; }",
+    "nat main() { nat s = 0; for (nat i = 3 > 2 ? 3 : 2; i > 0; i--) s += i; return s; }",
+    "bool main() { char c = '7'; return c - '0' == 7; }",
+    "bool main() { return \"12\" \"3\" == {'1', 50, '3'}; }",
+    "nat kind(char c) { switch (c) { case '+': case '-': return 1; case '0': return 2; default: return 3; } } \
+     nat main() { return kind('-') * 10 + kind('9'); }",
+    "nat main() { return length({{1}, {}}); }",
+    "list<nat> main() { return append(reverse({1, 2}), {length({4, 5, 6}), sum({3, 4}), strlen(\"12\")}); }",
+    "nat length(list<nat> xs) { return 7; } nat main() { return strlen(\"12\") * 10 + length({1}); }",
+    "nat main() { nat sum = 0; for (nat i = 0; i < 4; i++) sum += i; return sum; }",
+];
+
+/// rxC strings whose codes pass 63: unary reports `Overflow`, and every other leg runs them. Copied as
+/// `C_EVERYDAY_DEMOS` is.
+const C_LETTER_DEMOS: &[&str] = &["list<char> main() { return \"hi\"; }", "nat main() { return strlen(\"abc\"); }"];
+
+/// A library call in a `for` initializer, which λ refuses as it refuses any call there; the reference and
+/// both TM legs run it. Copied as `C_EVERYDAY_DEMOS` is.
+const C_LAMBDA_REFUSED_DEMOS: &[&str] =
+    &["nat main() { nat s = 0; for (nat i = length({1, 2}); i > 0; i--) s += i; return s; }"];
+
+/// A `do` test that divides by zero, and the `parse` of the `parse-digits` example given an empty
+/// string: the reference faults, and λ and both TM legs run to their caps. Copied as
+/// `C_EVERYDAY_DEMOS` is.
+const C_EVERYDAY_FAULT_DEMOS: &[&str] = &[
+    "nat main() { nat n = 0; do { n = 0; } while (1 / n > 0); return n; }",
+    "nat parse(list<char> s) { nat n = 0; do { n = n * 10 + (head(s) - '0'); s = tail(s); } while (!is_empty(s)); \
+     return n; } bool main() { return parse(\"\") == 42; }",
+];
+
+#[test]
+fn the_c_everyday_demos_run_to_their_values() {
+    let want = ["6", "1", "1", "3", "9", "2", "2", "9", "6", "true", "true", "13", "2", "{2, 1, 3, 7, 2}", "27", "6"];
+    assert_eq!(C_EVERYDAY_DEMOS.len(), want.len());
+    let lists =
+        [(C_EVERYDAY_DEMOS, &want[..]), (C_LETTER_DEMOS, &["{104, 105}", "3"]), (C_LAMBDA_REFUSED_DEMOS, &["3"])];
+    for (demos, want) in lists {
+        for (src, want) in demos.iter().zip(want) {
+            let value = run_in(Language::C, src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            let (prog, _) = Language::C.parse(src, ParseFor::Run);
+            let ty = result_type(&prog.unwrap()).unwrap();
+            assert_eq!(Language::C.value_text(&value, &ty, 100).as_deref(), Some(*want), "{src}");
+        }
+    }
+}
+
+#[test]
+fn three_way_oracle_on_the_c_everyday_demos() {
+    for src in C_EVERYDAY_DEMOS {
+        assert_three_way_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_letters_run_on_lambda_and_binary_while_unary_overflows() {
+    for src in C_LETTER_DEMOS {
+        assert_letters_run_on_lambda_and_binary_in(Language::C, src);
+    }
+}
+
+#[test]
+fn lambda_refuses_a_c_library_call_in_a_for_initializer_while_the_tm_agrees() {
+    for src in C_LAMBDA_REFUSED_DEMOS {
+        assert_tm_only_in(Language::C, src);
+    }
+}
+
+#[test]
+fn three_way_c_everyday_faults_diverge_on_all_backends() {
+    let messages = ["division by zero", "head of empty list"];
+    assert_eq!(C_EVERYDAY_FAULT_DEMOS.len(), messages.len());
+    for (src, message) in C_EVERYDAY_FAULT_DEMOS.iter().zip(messages) {
+        let reference = run_in(Language::C, src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
+        assert_three_way_diverges_in(Language::C, src);
+    }
+}
+
+#[test]
+fn c_everyday_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS.len()),
+        ("C_LETTER_DEMOS", C_LETTER_DEMOS.len()),
+        ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS.len()),
+        ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -4242,6 +4360,10 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
     ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
+    ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
+    ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
+    ("C_LAMBDA_REFUSED_DEMOS", C_LAMBDA_REFUSED_DEMOS, Read::C),
+    ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
 ];
 
 /// One program a swept list holds: its language, its options and its text.

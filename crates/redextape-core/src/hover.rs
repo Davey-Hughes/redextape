@@ -503,12 +503,15 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
     source(Language::Redextape, src, offset, nav)
 }
 
-/// A library function source names, `List.map`. Hover reads the default mode, as it parses, so the
+/// A library function source names, `List.map` or rxC's `length`, the latter in its C head. Hover reads the default mode, as it parses, so the
 /// type is the curried one.
 fn library_function(language: Language, program: &Program, name: &str, span: Span) -> Option<HoverAnswer> {
     let function = crate::library::of(language, program.curried).named(name)?;
     Some(HoverAnswer {
-        title: format!("{name} : {}", language.type_text(&function.scheme.ty)),
+        title: match language {
+            Language::C => crate::frontend::c::builtin_head(name, &function.scheme.ty),
+            Language::Redextape | Language::Ml => format!("{name} : {}", language.type_text(&function.scheme.ty)),
+        },
         lines: vec![function.doc.clone(), "standard library".to_string()],
         span,
     })
@@ -628,7 +631,9 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
         return Some(answer);
     }
 
-    // A library function, `List.map`, which no binding can answer since no name holds a `.`.
+    // A library function: `List.map`, which no binding can answer since no name holds a `.`, or a free
+    // rxC name nothing in the document binds, as `typeck` decides: a program's own `length`, or a local
+    // `sum`, is a definition and answers below instead.
     if nav.definition_of(i).is_none()
         && let Some(answer) = library_function(language, &program, &name, span)
     {

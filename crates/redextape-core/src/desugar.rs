@@ -479,8 +479,8 @@ fn lower_items_at(
             }
             // The only turn leaves the function, so its result or return flag belongs to this
             // block's continuation. Neither the test nor the step needs to run.
-            Stmt::StepLoop { init, cond, body, .. }
-                if crate::exits::step_loop_exits_on_first_turn(cond.as_ref(), body) =>
+            Stmt::StepLoop { init, cond, body, body_first, .. }
+                if crate::exits::step_loop_exits_on_first_turn(cond.as_ref(), body, *body_first) =>
             {
                 let result = lower_ctl_block_at(g, body, item_cx.with_literal_exits(), &mut flags, spans);
                 match init.as_deref() {
@@ -491,7 +491,38 @@ fn lower_items_at(
             // `init; while cond { body; step }`, `init`'s `let` scoping over the loop alone; an absent
             // condition holds. The step runs only after a turn that neither breaks nor returns. Ids as
             // `While`'s: the loop's first, then the test's, the body's and the step's.
-            Stmt::StepLoop { init, cond, step, body, span } => {
+            // `let mut $more{n} = true; while $more{n} { body; $more{n} = cond }`: the body runs before the
+            // first test, and the test is the step, so a `continue` still reaches it and a `break` or
+            // `return` skips it. Not a `for` clause: the test's value is demanded by the next turn, so
+            // λ need not refuse a call or a division in it. Ids as a `for`'s, `$more{n}`'s `let` and
+            // the outer `Seq` last.
+            Stmt::StepLoop { cond, body, span, body_first: true, .. } => {
+                let while_id = mint(g, *span, spans);
+                let more = format!("$more{while_id}");
+                let test = var_at(g, &more, *span, spans);
+                let mut inner = Flags::new();
+                let turn =
+                    lower_ctl_block_at(g, body, item_cx.loop_body(while_id).with_literal_exits(), &mut inner, spans);
+                let step =
+                    cond.as_ref().filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body, true)).map(|c| {
+                        let at = c.span();
+                        let recheck =
+                            Core::Assign(mint(g, at, spans), more.clone(), Box::new(lower_expr_at(g, c, spans)));
+                        (recheck, at)
+                    });
+                let parts = LoopParts { id: while_id, span: *span, test, body: turn, step, guard_step: true };
+                let loop_ = loop_at(g, parts, |_, _, iter| iter, inner, &mut flags, spans);
+                let first = bool_at(g, true, *span, spans);
+                let with_more = Core::Let {
+                    id: mint(g, *span, spans),
+                    name: more,
+                    mutable: true,
+                    value: Box::new(first),
+                    body: Box::new(loop_),
+                };
+                Core::Seq(mint(g, *span, spans), Box::new(with_more), Box::new(acc))
+            }
+            Stmt::StepLoop { init, cond, step, body, span, body_first: false } => {
                 let while_id = mint(g, *span, spans);
                 let test = match cond {
                     Some(c) => lower_expr_at(g, c, spans),
@@ -500,8 +531,10 @@ fn lower_items_at(
                 let mut inner = Flags::new();
                 let turn =
                     lower_ctl_block_at(g, body, item_cx.loop_body(while_id).with_literal_exits(), &mut inner, spans);
-                let step =
-                    step.as_deref().filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body)).map(|s| {
+                let step = step
+                    .as_deref()
+                    .filter(|_| !crate::exits::step_loop_skips_step(cond.as_ref(), body, false))
+                    .map(|s| {
                         let at = s.span();
                         let done = Core::Unit(mint(g, at, spans));
                         (lower_for_clause_at(g, s, done, spans), at)
@@ -570,14 +603,22 @@ fn division_may_fault(op: crate::ast::BinOp, rhs: &Expr) -> bool {
 }
 
 /// Calls can fault or diverge, even when their results are unused. The other rxC expressions are
-/// total apart from division or remainder by a possibly zero divisor: an enumerator is a number, and
-/// a struct's value and its members are read without a test.
+/// total apart from division or remainder by a possibly zero divisor: an enumerator is a number, a
+/// struct's value and its members are read without a test, and `?:` reads its condition and one of
+/// its two values.
 fn expr_may_fault(expr: &Expr) -> bool {
     let mut work = vec![expr];
     while let Some(expr) = work.pop() {
         match expr {
             Expr::Nat { .. } | Expr::NatConst { .. } | Expr::Bool { .. } | Expr::Var { .. } => {}
             Expr::List { items, .. } => work.extend(items),
+            Expr::If { cond, then_blk, else_blk: Some(else_blk), .. }
+                if then_blk.stmts.is_empty() && else_blk.stmts.is_empty() =>
+            {
+                work.push(cond);
+                work.extend(then_blk.tail.as_deref());
+                work.extend(else_blk.tail.as_deref());
+            }
             Expr::Field { recv, .. } => work.push(recv),
             Expr::RecordLit { fields, base, .. } => {
                 work.extend(fields.iter().map(|f| &f.value));
@@ -2288,7 +2329,7 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
 }
 
 /// Rename each method call no enclosing binder answers that names a library method, and each
-/// library function's name (`List.map`), to its `$` name, and answer the index of every library
+/// library function's name (`List.map`, rxC's `length`), to its `$` name, and answer the index of every library
 /// function `core` names. ITERATIVE, with a scope chain as `free_member_refs` keeps one.
 ///
 /// A method call is an `Apply` whose callee is a bare `Var` with the call's own span: the

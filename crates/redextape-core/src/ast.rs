@@ -216,15 +216,18 @@ pub enum Stmt {
         fields: Vec<Param>,
         span: Span,
     },
-    /// An rxC `for (init; cond; step) body`. `init` scopes over the loop alone; an absent `cond`
-    /// holds. `step` runs after each turn that the body finishes or continues, and not after a
-    /// `break` or `return`; the body's own names do not reach it.
+    /// An rxC `for (init; cond; step) body`, or with `body_first` a `do body while (cond);`, which has
+    /// neither `init` nor `step`. `init` scopes over the loop alone; an absent `cond` holds. `step` runs
+    /// after each turn that the body finishes or continues, and not after a `break` or `return`; the
+    /// body's own names reach neither it nor `cond`. With `body_first` the body runs once before `cond`
+    /// is first tested, and after it `cond` is tested where a `for` would step.
     StepLoop {
         init: Option<Box<Stmt>>,
         cond: Option<Expr>,
         step: Option<Box<Stmt>>,
         body: Block,
         span: Span,
+        body_first: bool,
     },
     /// An rxC `enum tag { A, B = 5, C };`: named natural constants, and with a tag, a type name that
     /// stands for `Nat`. A compile-time declaration of the top level: each use is its value, so the

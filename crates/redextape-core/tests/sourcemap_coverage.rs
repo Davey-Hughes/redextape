@@ -1126,3 +1126,32 @@ fn rxml_library_nodes_have_no_span_but_keep_their_rxm_links() {
         assert_eq!(spans, [(at, at + "List.map".len())], "{currying:?}");
     }
 }
+
+/// `library_nodes_have_no_span_but_keep_their_rxm_links` for rxC, whose library a bare name reaches.
+#[test]
+fn c_library_nodes_have_no_span_but_keep_their_rxm_links() {
+    let src = "nat twice(nat n) { return n * 2; } nat main() { return twice(strlen(\"ab\")); }";
+    let (program, diags) = redextape_core::language::Language::C.parse(src, redextape_core::language::ParseFor::Run);
+    let program = program.unwrap_or_else(|| panic!("{diags:?}"));
+    let enc = redextape_core::tm::encoding::Unary::at(64);
+    let prepared = redextape_core::sourcemap::Prepared::new(&program);
+    let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
+    let core = prepared.into_parts().0;
+    let mut library = Vec::new();
+    for alias in ["$c_strlen", "$c_length"] {
+        let Some(Core::LetRec { id, value, .. }) =
+            find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == alias))
+        else {
+            panic!("no `{alias}` in {src}")
+        };
+        library.extend(all_ids(value));
+        library.push(*id);
+    }
+    for id in &library {
+        assert_eq!(map.source_span(*id), None, "library node {id} has a span");
+        assert!(!map.node_to_source.contains_key(id), "library node {id} is in the source leg");
+    }
+    assert!(library.iter().any(|id| map.node_to_rxm.contains_key(id)), "no library node owns an rxm instruction");
+    let twice = find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "twice")).unwrap();
+    assert!(map.source_span(twice.id()).is_some(), "the program's own `twice` keeps its span");
+}

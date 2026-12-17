@@ -3,8 +3,9 @@
 //!
 //! Spelling follows C where C has a form: `nat`, `list<nat>`, `void`, a function as `nat(nat, bool)`, a
 //! list as `{4, 3, 2, 1}`, a struct type as `struct point` and its value as `{.x = 3, .y = 8}`. Where C
-//! has none (a character, a string, a function that returns a function) the redextape spelling stands
-//! in. An `enum` tag names `nat`, so no value or inferred type spells one; only a written type does.
+//! has none (a function that returns a function) the redextape spelling stands in. A `char` and an
+//! `enum` tag name `nat`, and a string literal is a `list<char>`, so no value or inferred type spells
+//! one; only a written type does.
 
 mod lexer;
 mod parser;
@@ -33,8 +34,23 @@ pub(crate) fn parse(src: &str, purpose: ParseFor) -> (Option<Program>, Vec<Diagn
     }
 }
 
+/// `src` as an rxC library file (`parser::parse_library`), with every comment's span for its doc lines:
+/// a tree only when all of `src` parsed.
+pub(crate) fn parse_library(src: &str) -> (Option<Program>, Vec<Diagnostic>, Vec<crate::span::Span>) {
+    let parsed = parser::parse_library(src);
+    if !parsed.diags.is_empty() {
+        return (None, parsed.diags, Vec::new());
+    }
+    let mut program = parsed.program;
+    if let Some(p) = program.as_mut() {
+        crate::mutability::mark_assigned_mutable(p);
+    }
+    let (_tokens, comments, _diags) = lexer::lex(src);
+    (program, parsed.diags, comments)
+}
+
 /// Every token and comment of `src`, classed. What the lexer could not read is left out, as are the
-/// string and character literals and `#` lines the parser refuses.
+/// `#` lines the parser refuses.
 pub(crate) fn classify(src: &str) -> Classified {
     let (tokens, comments, _diags) = lexer::lex(src);
     let mut out: Classified = tokens.iter().filter_map(|t| class_of(t.kind).map(|c| (t.span, c))).collect();
@@ -58,9 +74,11 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Switch
         | Tok::Case
         | Tok::Default
+        | Tok::Do
         | Tok::Struct
         | Tok::Enum
         | Tok::NatTy
+        | Tok::CharTy
         | Tok::BoolTy
         | Tok::ListTy
         | Tok::Void
@@ -97,7 +115,8 @@ fn class_of(kind: Tok) -> Option<TokenClass> {
         | Tok::Semi
         | Tok::Dot
         | Tok::Colon => TokenClass::Punct,
-        Tok::Str | Tok::Char | Tok::Directive | Tok::Eof => return None,
+        Tok::Str | Tok::Char => TokenClass::Str,
+        Tok::Directive | Tok::Eof => return None,
     })
 }
 
@@ -181,6 +200,7 @@ fn type_expr(out: &mut String, ty: &TypeExpr, enums: &HashSet<String>) {
     match &ty.kind {
         TypeExprKind::Named { name, args, .. } => match (name.as_str(), args.as_slice()) {
             ("Nat", []) => out.push_str("nat"),
+            ("char", []) => out.push_str("char"),
             ("Bool", []) => out.push_str("bool"),
             ("List", [item]) => {
                 out.push_str("list<");

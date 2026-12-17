@@ -293,13 +293,13 @@ fn each_refusal_is_worded_and_placed() {
         ),
         (
             "nat main() { nat n = 0; switch (n) { case n: break; } return 0; }",
-            "a `case` label is a number or an enumerator",
+            "a `case` label is a number, a character or an enumerator",
             "case n",
             "n",
         ),
         (
             "nat main() { switch (0) { case (0): break; } return 0; }",
-            "a `case` label is a number or an enumerator",
+            "a `case` label is a number, a character or an enumerator",
             "case (0)",
             "(0)",
         ),

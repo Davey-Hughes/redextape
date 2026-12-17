@@ -15,6 +15,8 @@ import isEven from './examples/is-even.rxt?raw'
 import mapFoldC from './examples/map-fold.rxc?raw'
 import mapFoldMl from './examples/map-fold.rxml?raw'
 import mapFold from './examples/map-fold.rxt?raw'
+import parseDigitsC from './examples/parse-digits.rxc?raw'
+import parseDigits from './examples/parse-digits.rxt?raw'
 import runLengthsMl from './examples/run-lengths.rxml?raw'
 import runLengths from './examples/run-lengths.rxt?raw'
 import shapesC from './examples/shapes.rxc?raw'
@@ -188,6 +190,15 @@ export const EXAMPLES: readonly Example[] = [
     value: '2',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
+  {
+    id: 'parse-digits',
+    language: 'redextape',
+    title: 'parse("42") == 42',
+    description: 'a string of digits read as a number: rxm, the TM, clif and asm end at true, λ keeps reducing',
+    text: parseDigits,
+    value: 'true',
+    outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
+  },
   SUM_TO,
 ]
 
@@ -228,6 +239,14 @@ export const C_EXAMPLES: readonly Example[] = [
     'a for loop that builds a list; every leg ends at {4, 3, 2, 1}',
     countdownC,
     '{4, 3, 2, 1}',
+  ),
+  c(
+    'parse-digits',
+    'parse("42") == 42',
+    'a do loop reads a string of digits as a number: rxm, the TM, clif and asm end at true, λ keeps reducing',
+    parseDigitsC,
+    'true',
+    { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
   ),
   c('sum-to', 'sum_to(5)', 'a for loop adding 1 up to 5; every leg ends at 15', sumToC, '15'),
 ]

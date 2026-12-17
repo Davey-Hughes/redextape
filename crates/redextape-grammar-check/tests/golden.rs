@@ -291,6 +291,12 @@ fn fixtures() -> Vec<Fixture> {
             src: include_str!("../../../web/src/examples/shapes.rxc").to_string(),
         },
         Fixture {
+            language_id: "redextape_c",
+            name: "a string of digits read by a do loop",
+            grammar: &C,
+            src: include_str!("../../../web/src/examples/parse-digits.rxc").to_string(),
+        },
+        Fixture {
             language_id: "redextape_ml",
             name: "a commented function and its call",
             grammar: &ML,

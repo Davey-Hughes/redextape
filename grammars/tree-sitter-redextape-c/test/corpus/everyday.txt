@@ -1,0 +1,156 @@
+================================================================================
+a conditional sits below or and groups to the right
+================================================================================
+
+nat main() { return a || b ? 1 : c ? 2 : 3; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (conditional_expression
+          (binary_expression
+            (identifier)
+            (identifier))
+          (number)
+          (conditional_expression
+            (identifier)
+            (number)
+            (number)))))))
+
+================================================================================
+a conditional operand of a binary operator is parenthesized
+================================================================================
+
+nat main() { return 1 + (a ? 2 : 3); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (binary_expression
+          (number)
+          (parenthesized_expression
+            (conditional_expression
+              (identifier)
+              (number)
+              (number))))))))
+
+================================================================================
+a conditional expression statement
+================================================================================
+
+nat main() { a ? f() : g(); return 0; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (expression_statement
+        (conditional_expression
+          (identifier)
+          (call_expression
+            (identifier))
+          (call_expression
+            (identifier))))
+      (return_statement
+        (number)))))
+
+================================================================================
+a do loop
+================================================================================
+
+nat main() { nat n = 0; do n++; while (n < 3); return n; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (declaration
+        (primitive_type)
+        (identifier)
+        (number))
+      (do_statement
+        (update
+          (identifier))
+        (binary_expression
+          (identifier)
+          (number)))
+      (return_statement
+        (identifier)))))
+
+================================================================================
+adjacent strings are one value, each its own token
+================================================================================
+
+list<char> main() { return "a\n" "b"; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (list_type
+      (primitive_type))
+    (identifier)
+    (block
+      (return_statement
+        (string)
+        (string)))))
+
+================================================================================
+characters as an enumerator, a case label and a type
+================================================================================
+
+enum { PLUS = '+' };
+nat f(char c) { switch (c) { case '-': return 1; default: return 0; } }
+nat main() { return f(PLUS); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (enumerator
+      (identifier)
+      (char)))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (primitive_type)
+        (identifier)))
+    (block
+      (switch_statement
+        (identifier)
+        (switch_section
+          (case_label
+            (char))
+          (return_statement
+            (number)))
+        (switch_section
+          (default_label)
+          (return_statement
+            (number))))))
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (block
+      (return_statement
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)))))))

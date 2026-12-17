@@ -267,7 +267,7 @@ let b = Option::Some(Point { x: 1, y: 3 });
 
 ## rxC
 
-rxC has the types `nat`, `bool`, `list<T>`, `struct` and `enum`. The answer is what `main` returns.
+rxC has the types `nat`, `char`, `bool`, `list<T>`, `struct` and `enum`. The answer is what `main` returns.
 
 ```c
 enum kind { SQUARE, RECT };
@@ -296,13 +296,21 @@ nat main() {
 // => 19
 ```
 
-It has `if`, `while`, `for`, `switch`, `break`, `continue`, `return`, compound assignment, `++` and
-`--`. Lists use `cons`, `head`, `tail`, `is_empty` and `nil`.
+It has `if`, `while`, `do { ... } while (...);`, `for`, `switch`, `?:`, `break`, `continue`,
+`return`, compound assignment, `++` and `--`. Lists use `cons`, `head`, `tail`, `is_empty` and
+`nil`. `do` runs its body once before the first test (`continue` goes to the test; `break` and
+`return` skip it), and `c ? a : b` evaluates only the chosen arm. Character literals (`'a'`, `'\n'`)
+and string literals (`"hi"`, with adjacent literals joined) work in expressions, and characters can
+also be `case` labels or enumerator values.
 
 Where it differs from C:
 
-- There are no pointers, arrays, `int`, `char`, strings, `void`, `do` loops, `?:`, global variables,
-  prototypes or `#include`. A function can call one written below it.
+- There are no pointers, arrays, `int`, `void`, global variables, prototypes or `#include`. A
+  function can call one written below it.
+- `char` is another name for `nat` and doesn't wrap (`'a'` is `97`, `c - '0'` needs no cast, and
+  `char c = 300;` holds `300`). A string literal has type `list<char>` with no terminating zero, so
+  `"hi"` prints as `{104, 105}`; only ASCII characters and C's simple escapes are supported (no
+  `\0`, octal, hex or Unicode escapes).
 - A variable needs a value when it's declared, and a struct initializer names every member:
   `{.x = 1, .y = 2}`.
 - Structs are copied when you assign or pass them, and can't be compared with `==` or `!=`.
@@ -310,6 +318,37 @@ Where it differs from C:
 - `case` labels can share a section, but a section can't fall through into the next. End it with
   `break;` or `return`.
 - An `enum` is a set of named `nat` constants.
+
+### Standard library
+
+rxC provides these library functions by name; a program's own function or local variable of the same
+name wins:
+
+| Function | What it gives |
+|---|---|
+| `length(xs)` | the number of items in `xs` |
+| `reverse(xs)` | the items of `xs` in the opposite order |
+| `append(xs, ys)` | the items of `xs`, then those of `ys` |
+| `sum(xs)` | the total of the numbers in `xs` |
+| `strlen(s)` | the number of characters in the string `s` (`list<char>`) |
+
+```c
+nat digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' : 0;
+}
+
+list<nat> main() {
+    list<char> s = "4" "2";
+    nat n = 0;
+    list<char> cur = s;
+    do {
+        n = n * 10 + digit(head(cur));
+        cur = tail(cur);
+    } while (!is_empty(cur));
+    return append(reverse({1, 2}), {strlen(s), sum({n, 8})});
+}
+// => {2, 1, 2, 50}
+```
 
 ## rxML
 

@@ -69,6 +69,8 @@ pub const REDEXTAPE_C: &[(&str, TokenClass)] = &[
     ("function.call", TokenClass::Ident),
     ("variable", TokenClass::Ident),
     ("variable.parameter", TokenClass::Ident),
+    ("string", TokenClass::Str),
+    ("character", TokenClass::Str),
 ];
 
 /// The rxML front-end. `@type.builtin` is an `Ident` here: the ML lexer has no `nat`, `bool` or `list`
@@ -239,8 +241,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fifteen_twelve_seventeen_five_thirteen_and_thirteen() {
+    fn the_row_counts_are_fifteen_fourteen_seventeen_five_thirteen_and_thirteen() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [15, 12, 17, 5, 13, 13]);
+        assert_eq!(counts, [15, 14, 17, 5, 13, 13]);
     }
 }

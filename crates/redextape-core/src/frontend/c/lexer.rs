@@ -1,7 +1,9 @@
-//! The rxC lexer. It reads what the front-end runs and also lexes the C it refuses (string and
-//! character literals, `#` lines, bitwise and member operators, reserved words), so the parser can name
-//! each refusal at its span rather than report an unknown character. `$` and anything outside C's
-//! character set is unlexable: `$` names are the ones desugar mints.
+//! The rxC lexer. It reads what the front-end runs and also lexes the C it refuses (`#` lines, bitwise
+//! and member operators, reserved words), so the parser can name each refusal at its span rather than
+//! report an unknown character. `$` and anything outside C's character set is unlexable: `$` names are
+//! the ones desugar mints. A character or string literal is read through `escape::scan_in` with C's
+//! escapes, and what is wrong with one is reported here; its token is still emitted, so the parser
+//! reads on.
 
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
@@ -23,8 +25,11 @@ pub(crate) enum Tok {
     Switch,
     Case,
     Default,
+    Do,
     // The written types.
     NatTy,
+    /// `char`, which names `nat`.
+    CharTy,
     BoolTy,
     ListTy,
     Void,
@@ -60,13 +65,14 @@ pub(crate) enum Tok {
     Amp,
     /// `| ^ ~ <<` and every compound assignment that stores one of them, or `>>`'s.
     Bitwise,
+    /// `?`, opening the conditional operator's first value.
     Question,
     /// `->`, a member reached through a pointer.
     Arrow,
     // Delimiters.
     /// `.`, a member of a struct, or a designator in an initializer.
     Dot,
-    /// After a `case` or `default` label, and in the refused `?:`.
+    /// After a `case` or `default` label, and before the second value of `?:`.
     Colon,
     LParen,
     RParen,
@@ -76,8 +82,10 @@ pub(crate) enum Tok {
     RBracket,
     Comma,
     Semi,
-    // Refused literals and lines.
+    // Literals and refused lines.
+    /// A string literal, `"…"`.
     Str,
+    /// A character literal, `'…'`.
     Char,
     /// A `#` line, to its end.
     Directive,
@@ -103,11 +111,13 @@ fn word(text: &str) -> Tok {
         "switch" => Tok::Switch,
         "case" => Tok::Case,
         "default" => Tok::Default,
+        "do" => Tok::Do,
         "struct" => Tok::Struct,
         "enum" => Tok::Enum,
         "true" => Tok::True,
         "false" => Tok::False,
         "nat" => Tok::NatTy,
+        "char" => Tok::CharTy,
         "bool" => Tok::BoolTy,
         "list" => Tok::ListTy,
         "void" => Tok::Void,
@@ -119,8 +129,8 @@ fn word(text: &str) -> Tok {
 /// C's keywords that this front-end has no construct for. Reserved, so none of them can name a variable
 /// and each refusal can name it.
 pub(crate) const RESERVED: &[&str] = &[
-    "auto", "char", "const", "do", "double", "extern", "float", "goto", "inline", "int", "long", "register",
-    "restrict", "short", "signed", "sizeof", "static", "typedef", "union", "unsigned", "volatile",
+    "auto", "const", "double", "extern", "float", "goto", "inline", "int", "long", "register", "restrict", "short",
+    "signed", "sizeof", "static", "typedef", "union", "unsigned", "volatile",
 ];
 
 /// `src` as tokens ending in `Eof`, the comment spans in source order, and what could not be lexed.
@@ -180,21 +190,18 @@ pub(crate) fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             }
             word(&src[start..i])
         } else if c == b'"' || c == b'\'' {
-            // To the closing quote, past escapes, or to the end of the line.
-            i += 1;
-            while let Some(&b) = bytes.get(i) {
-                i += 1;
-                if b == c {
-                    break;
-                }
-                if b == b'\n' {
-                    i -= 1;
-                    break;
-                }
-                if b == b'\\' && bytes.get(i).is_some_and(|n| *n != b'\n') {
-                    i += 1;
-                }
+            let scanned = crate::escape::scan_in(src, i, crate::language::Language::C);
+            i = scanned.end;
+            if c == b'\'' && scanned.diags.is_empty() && scanned.chars.len() != 1 {
+                // redextape's words for the same two faults.
+                let message = if scanned.chars.is_empty() {
+                    "empty character literal"
+                } else {
+                    "a character literal holds one character; use `\"…\"` for a string"
+                };
+                diags.push(Diagnostic::error(Span::new(start, i), message));
             }
+            diags.extend(scanned.diags);
             if c == b'"' { Tok::Str } else { Tok::Char }
         } else if c == b'#' {
             while i < bytes.len() && bytes[i] != b'\n' {
