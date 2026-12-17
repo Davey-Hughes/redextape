@@ -33,7 +33,7 @@ use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
-use redextape_native::{Codegen, NativeRun, OptLevel, run_native_with};
+use redextape_native::{Codegen, NativeRun, OptLevel, llvm, run_native_with};
 use redextape_test_support::arb_expr_below;
 
 mod common;
@@ -1318,6 +1318,25 @@ fn reference_cranelift_llvm_agree_on_lifted_functions() {
     for currying in Currying::ALL {
         for src in LIFT_ML_DEMOS {
             assert_cross_backend_agree_with(Language::Ml, Options { currying }, src);
+        }
+    }
+}
+
+/// LLVM agrees with `run_rxm` at every level when an instruction's destination repeats an operand
+/// (`common::repeated_register_programs`): the result word, the heap and a fault's text, as
+/// `native_oracle.rs`'s test of the same name holds Cranelift to it.
+#[test]
+fn repeated_registers_match_rxm() {
+    for (label, prog) in common::repeated_register_programs() {
+        let want = run_rxm(&prog, DEFAULT_CAPS);
+        for opt in OPT_LEVELS {
+            let got = match llvm::compile_and_run(&prog, DEFAULT_CAPS, opt) {
+                NativeRun::Ran(out) => RxmRun::Ran(out),
+                NativeRun::Fault(why) => RxmRun::Fault(why),
+                NativeRun::HitCap => RxmRun::HitCap,
+                NativeRun::LowerError(e) => panic!("{label} at {opt:?}: {e:?}"),
+            };
+            assert_eq!(got, want, "{label} at {opt:?}");
         }
     }
 }

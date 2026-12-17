@@ -57841,3 +57841,72 @@ Each alone, then restored and compared equal. All in `strip`, 29 cases, but the 
 - **The examples menu under classic scroll bars was not seen in Firefox**, whose headless build draws none that take room.
 - **Two Firefox cases of `inspector-phone` fail**, *open at 320×568 px* in Debugger and in Stage, as they do on `main`
   at `f2b857b`: the inspector's rows do not reach their end under the wheel.
+
+#### THE TAPE MACHINES AGREE WITH `run_rxm` WHEN A DESTINATION REPEATS AN OPERAND (2026-12-17 UTC, branch `rxm-repeated-registers`, on `main` at `6ca9c24` (#308))
+
+In `op rd, ra, rb`, some tape gadgets wrote `rd` before they had finished reading `ra` and `rb`, so when `rd` was one
+of them the unary or binary machine gave a wrong answer or never halted. `run_rxm`, Cranelift and LLVM were right.
+
+##### WHO MET THIS
+
+Nobody yet. `lower_rxm` gives every operand a fresh register, and a written `.rxm` cannot reach a machine (`run`
+interprets it; `run --backend tm` and `emit` refuse it). Only Rust code that hands its own `Program` to `lower_tm*` or
+`run_tm_described_program*` could. It matters because an optimiser writes such instructions (`acc = acc * n` is
+`mul r0, r0, r1`).
+
+##### WHAT WAS WRONG
+
+| instruction | unary | binary |
+|---|---|---|
+| `mul` | `rd = ra` | right |
+| `cmpeq`, `cmpne` | `rd` is one operand | same |
+| `div` | `rd = rb`: never halts | `rd = ra` or `rb` |
+| `mod` | `rd = rb`: never halts | right |
+| `box` | `rd = rv` | same |
+| `box_get` | `rd = rb`: the value is right, but the BOX head stops away from its origin and the next box operation goes wrong | same |
+
+All three the same was wrong too for `mul` and `mod` in unary and `div` in both. `add`, `sub`, the four order
+comparisons, `mov`, `cons`, `head`, `tail`, `is_empty` and `box_set` write `rd` last or not at all.
+
+##### THE FIX
+
+- **One spare field, and one `mov`.** `lower_tm::writes_through_spare` names the shapes: `div`, `cmpeq`, `cmpne` with
+  `rd` either operand; `mod` with `rd = rb`; `mul` with all three the same; `box` and `box_get` with `rd` the operand.
+  It is the union of what both encodings need, since `n_slots_of` takes no encoding. Such an instruction runs its
+  gadget, unchanged, into a spare REG field and copies it to `rd` with `Encoding::mov`.
+- **The field comes after the `Arg` bank, and only when some instruction needs it**, so every other program builds the
+  same machine and `.tm` text byte for byte, and a `Call` frame neither saves it nor moves the `Arg` fields.
+  `SlotMap::n_slots` counts it, so `init_reg`, `sized`, `attribute` and the header all see it.
+- **The copy is built inside the instruction's iteration**, so its states are billed to that instruction.
+- **`mul` with `rd = ra` needs no field**: `Unary::arith` swaps the operands, so `ra`, already in place, is the
+  counter and `rb` is added. `mul r0, r0, r1` of 6 and 5 then takes 3,878 unary steps at width 64, against 5,440
+  with a fresh destination.
+- `Encoding`'s preconditions now say which methods need a fresh `rd` (and that `lower_tm` supplies it) and which are
+  promised to work without one.
+
+Cost of the copy at width 64, against the same gadget writing a fresh register in the same field (programs
+`li r0, #x; li r1, #y; op r0, r0, r1` against `op r2, r0, r1`): unary 26 to 28 more states and 668 to 854 more steps
+(`div` of 30 by 4: 19,134 → 19,858), binary 147 to 149 and 915 to 1,045 (62,722 → 63,637).
+
+##### NOT CHOSEN
+
+Reordering each gadget (each would be a second copy, in both encodings, of a gadget whose as-built steps may not
+move); a copy through WORK (the gadgets already use it, and binary's has one field); copying the operand aside (two
+copies when both operands repeat); refusing the shape (`Program::validate` would reject programs every other backend
+runs correctly).
+
+##### TESTS
+
+`crates/redextape-core/tests/tm_repeated_registers.rs`: one test per operator, `mov`, lists and boxes, over all
+register choices from `rr`, `r0`, `r1`, `a0`, five value pairs, both encodings, at the fitted width and 16 (and 4 and
+64 for one pair), comparing all four registers, the heap and every box read back afterwards with `run_rxm`; a program
+with calls (23 on both machines, 13 in unary before); `only_the_listed_shapes_add_a_field`;
+`the_copy_belongs_to_its_instruction`; and a proptest of random straight-line programs. `native_oracle.rs` and
+`llvm_oracle.rs` each gain `repeated_registers_match_rxm` (Cranelift at `O0` and `O3`, LLVM at every level), which
+needed no change to the backends. `tm_exhaustive_bank_safety.rs` stays as it is.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No optimiser writes these instructions yet**; rxm-cleanup keeps its rule that a destination stays apart from its
+  operands.
+- `.rxm` input to the machines, and faster gadgets for fresh destinations.

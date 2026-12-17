@@ -90,17 +90,38 @@ pub(crate) fn div_count_unrepresentable(prog: &Program) -> bool {
 }
 
 /// Maps the rxm register file onto REG-tape fields. Layout: slot 0 = `Rr` (the result), then the
-/// `Loc` bank, then the `Arg` bank. Distinct registers -> distinct slots, so `lower_rxm`'s
-/// "`ra`/`rb` fresh, `!= dst`" invariant carries to the `rd != ra, rb` slot precondition for free.
+/// `Loc` bank, then the `Arg` bank, then — only when some instruction `writes_through_spare` — one
+/// spare field. Distinct registers -> distinct slots. A gadget that writes its destination before it
+/// has finished reading its operands is given a fresh destination: either the instruction's own `rd`,
+/// distinct from those operands, or the spare field, which `lower_tm_all` then copies into `rd`. No
+/// gadget is ever handed a destination that repeats one of its operands in a shape it cannot take.
 pub(crate) struct SlotMap {
     n_loc: u32,
     n_arg: u32,
+    spare: bool,
+}
+
+/// True when `instr`'s gadget would write its destination before it has finished reading an operand
+/// that is that destination, under either encoding (`n_slots_of` takes none, so the field count is the
+/// same in both): `div`, `cmpeq` and `cmpne` with `rd` either operand, `mod` with `rd = rb`, `mul` with
+/// all three the same, `box` and `box_get` with `rd` the operand. `lower_tm_all` runs such an
+/// instruction into the spare field and copies it to `rd`. `Encoding::arith`, `compare`, `box_op` and
+/// `box_get_op` say why each gadget needs it; every other instruction writes `rd` last or not at all.
+pub(crate) fn writes_through_spare(instr: &Instr) -> bool {
+    match instr {
+        Instr::Bin(BinOp::Div | BinOp::Eq | BinOp::Ne, rd, ra, rb) => rd == ra || rd == rb,
+        Instr::Bin(BinOp::Mod, rd, _, rb) => rd == rb,
+        Instr::Bin(BinOp::Mul, rd, ra, rb) => rd == ra && rd == rb,
+        Instr::Box(rd, rs) | Instr::BoxGet(rd, rs) => rd == rs,
+        _ => false,
+    }
 }
 
 impl SlotMap {
     pub(crate) fn of(prog: &Program) -> SlotMap {
         let mut n_loc = 0;
         let mut n_arg = 0;
+        let mut spare = false;
         for instr in &prog.code {
             for r in instr_regs(instr) {
                 match r {
@@ -109,8 +130,9 @@ impl SlotMap {
                     Reg::Rr => {}
                 }
             }
+            spare |= writes_through_spare(instr);
         }
-        SlotMap { n_loc, n_arg }
+        SlotMap { n_loc, n_arg, spare }
     }
 
     pub(crate) fn slot(&self, r: Reg) -> Slot {
@@ -121,9 +143,18 @@ impl SlotMap {
         }
     }
 
-    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank. Sizes `run_tm_fitted`'s initial REG tape.
+    /// The spare field, after the `Arg` bank, when some instruction `writes_through_spare`. Outside the
+    /// `Loc` bank, so a `Call` frame neither saves it nor moves the `Arg` fields; it is live only
+    /// between one gadget's exit and the copy that follows it.
+    pub(crate) fn spare(&self) -> Option<Slot> {
+        self.spare.then(|| 1u32.saturating_add(self.n_loc).saturating_add(self.n_arg))
+    }
+
+    /// Total REG-tape slots: `Rr` + the `Loc` bank + the `Arg` bank + the spare field, if any. Sizes
+    /// every initial REG tape (`init_reg`) and the header's `slots`, so the spare must be counted here
+    /// and nowhere else: a bank one field short of it lets the gadget walk off the end of the tape.
     pub(crate) fn n_slots(&self) -> u32 {
-        1u32.saturating_add(self.n_loc).saturating_add(self.n_arg)
+        1u32.saturating_add(self.n_loc).saturating_add(self.n_arg).saturating_add(u32::from(self.spare))
     }
 
     /// The `Loc` bank size — the fields a `Call` frame saves/restores (slots `1..=n_loc`).
@@ -146,6 +177,15 @@ fn instr_regs(i: &Instr) -> Vec<Reg> {
         | Instr::BoxSet(a, b) => vec![*a, *b],
         Instr::Bin(_, a, b, c) | Instr::Cons(a, b, c) => vec![*a, *b, *c],
         Instr::Jmp(_) | Instr::Call(_) | Instr::Ret | Instr::Halt | Instr::Fail(_) => vec![],
+    }
+}
+
+/// The destination register of an instruction `writes_through_spare` can name: `Bin`'s `rd`, `Box`'s
+/// and `BoxGet`'s. `None` for every other instruction, which never writes through the spare.
+fn instr_dst(i: &Instr) -> Option<Reg> {
+    match i {
+        Instr::Bin(_, rd, _, _) | Instr::Box(rd, _) | Instr::BoxGet(rd, _) => Some(*rd),
+        _ => None,
     }
 }
 
@@ -306,15 +346,27 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
         // States are appended as gadgets are emitted, so the states created while lowering
         // instruction `i` are exactly those appended during this iteration.
         let before = b.state_count();
-        let fall = succ(i + 1);
+        // An instruction that `writes_through_spare` runs its gadget, unchanged, into the spare field
+        // and exits to `copy`, which moves the result into its own `rd` before falling through. Built
+        // inside this iteration so the copy's states are billed to instruction `i`.
+        let (fall, dst) = match (writes_through_spare(instr), sm.spare(), instr_dst(instr)) {
+            (true, Some(spare), Some(rd)) => {
+                let copy = b.state(format!("pc{i}.spare"));
+                enc.mov(&mut b, copy, succ(i + 1), spare, sm.slot(rd));
+                (copy, Some(spare))
+            }
+            _ => (succ(i + 1), None),
+        };
+        // The destination field a gadget writes: the spare when the instruction needs it, else `rd`.
+        let dst_of = |rd: Reg| dst.unwrap_or_else(|| sm.slot(rd));
         match instr {
             Instr::Li(rd, v) => enc.write_literal(&mut b, pc[i], fall, *v, sm.slot(*rd)),
             Instr::Mov(rd, rs) => enc.mov(&mut b, pc[i], fall, sm.slot(*rs), sm.slot(*rd)),
             Instr::Bin(op, rd, ra, rb) if is_arith(*op) => {
-                enc.arith(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), sm.slot(*rd));
+                enc.arith(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), dst_of(*rd));
             }
             Instr::Bin(op, rd, ra, rb) => {
-                enc.compare(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), sm.slot(*rd));
+                enc.compare(&mut b, pc[i], fall, *op, sm.slot(*ra), sm.slot(*rb), dst_of(*rd));
             }
             Instr::Halt => b.add_rule(pc[i], RuleSpec::new(), halt),
             Instr::Jmp(l) => {
@@ -342,8 +394,8 @@ fn lower_tm_all(prog: &Program, enc: &dyn Encoding) -> (Machine, Vec<Option<usiz
             Instr::IsEmpty(rd, rl) => enc.is_empty_op(&mut b, pc[i], fall, sm.slot(*rl), sm.slot(*rd)),
             Instr::Head(rd, rl) => enc.head_op(&mut b, pc[i], fall, sm.slot(*rl), sm.slot(*rd)),
             Instr::Tail(rd, rl) => enc.tail_op(&mut b, pc[i], fall, sm.slot(*rl), sm.slot(*rd)),
-            Instr::Box(rd, rv) => enc.box_op(&mut b, pc[i], fall, sm.slot(*rv), sm.slot(*rd)),
-            Instr::BoxGet(rd, rb) => enc.box_get_op(&mut b, pc[i], fall, sm.slot(*rb), sm.slot(*rd)),
+            Instr::Box(rd, rv) => enc.box_op(&mut b, pc[i], fall, sm.slot(*rv), dst_of(*rd)),
+            Instr::BoxGet(rd, rb) => enc.box_get_op(&mut b, pc[i], fall, sm.slot(*rb), dst_of(*rd)),
             Instr::BoxSet(rb, rv) => enc.box_set_op(&mut b, pc[i], fall, sm.slot(*rb), sm.slot(*rv)),
             // A fault has no value on a TM: spin in an always-matching self-loop until the step cap, as
             // `head_op`'s nil fault does. Built here, beside `Halt`'s rule, rather than in each encoding:

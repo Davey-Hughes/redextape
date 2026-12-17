@@ -84,7 +84,7 @@ use redextape_core::ty::Ty;
 use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
-use redextape_native::{NativeRun, run_native};
+use redextape_native::{NativeRun, OptLevel, jit, run_native};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
@@ -2093,6 +2093,26 @@ fn native_matches_rxm_interp_on_lifted_functions() {
     for currying in Currying::ALL {
         for src in LIFT_ML_DEMOS {
             assert_native_matches_rxm_with(Language::Ml, Options { currying }, src);
+        }
+    }
+}
+
+/// Cranelift agrees with `run_rxm` when an instruction's destination repeats an operand
+/// (`common::repeated_register_programs`): the result word, the heap and a fault's text. The shared
+/// walk in `lower.rs` reads every operand before it writes `rd`; this holds it to that. At `O0` and
+/// `O3`, the two ends of Cranelift's own levels.
+#[test]
+fn repeated_registers_match_rxm() {
+    for (label, prog) in common::repeated_register_programs() {
+        let want = run_rxm(&prog, DEFAULT_CAPS);
+        for opt in [OptLevel::O0, OptLevel::O3] {
+            let got = match jit::compile_and_run(&prog, DEFAULT_CAPS, opt) {
+                NativeRun::Ran(out) => RxmRun::Ran(out),
+                NativeRun::Fault(why) => RxmRun::Fault(why),
+                NativeRun::HitCap => RxmRun::HitCap,
+                NativeRun::LowerError(e) => panic!("{label} at {opt:?}: {e:?}"),
+            };
+            assert_eq!(got, want, "{label} at {opt:?}");
         }
     }
 }

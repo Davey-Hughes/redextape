@@ -31,14 +31,17 @@ pub trait Encoding {
     fn write_literal(&self, b: &mut Builder, entry: StateId, exit: StateId, n: u64, rd: Slot);
     /// `slot rd <- (ra `op` rb)` for an arithmetic `BinOp` (Add/Sub/Mul/Div/Mod); comparisons go to
     /// `compare`. A zero divisor spins in a fault state, as a nil `head_op` does, with `rd` unwritten.
-    /// PRECONDITION: `rd` must be a fresh temporary, distinct from `ra` and `rb`, for every
-    /// implementation (`Unary::arith`'s `Mul` uses `rd` as a loop counter and its `Div`/`Mod` as the
-    /// running remainder while `ra`/`rb` are still being read, and `Binary::arith`'s `Div` zeroes `rd`
-    /// first; the precondition is trait-wide and callers must not assume any implementation is exempt).
+    /// PRECONDITION: `rd` distinct from both operands for `Div`, from `rb` for `Mod`, and from at least
+    /// one for `Mul` (`Unary` keeps a running remainder or a counter in `rd` while it still reads them,
+    /// `Binary`'s `Div` zeroes `rd` first). `lower_tm` supplies a fresh `rd` where these fail
+    /// (`writes_through_spare`). Every other shape is promised to work, `rd` equal to either or both
+    /// operands included; `tests/tm_repeated_registers.rs` holds both encodings to it.
     fn arith(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot);
     /// `slot rd <- (ra `op` rb) as 0/1` for a comparison `BinOp` (Eq/Ne/Lt/Le/Gt/Ge).
-    /// PRECONDITION: `rd` must be a fresh temporary, distinct from `ra` and `rb` (`Eq`/`Ne` park an
-    /// intermediate boolean in `rd` while `ra`/`rb` are still being read).
+    /// PRECONDITION: for `Eq`/`Ne`, `rd` distinct from `ra` and `rb` (both encodings park an
+    /// intermediate boolean in `rd` while `ra`/`rb` are still being read); `lower_tm` supplies a fresh
+    /// destination there. `Lt`/`Le`/`Gt`/`Ge` write `rd` last and are promised to work with `rd` equal to
+    /// either or both operands.
     fn compare(&self, b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot);
     /// Decode field `slot` of a materialized `reg` tape to the number it holds — the reading is the
     /// encoding's own (`Unary` counts marks, `Binary` folds digits). `None` if the field is absent or
@@ -131,8 +134,8 @@ pub trait Encoding {
     fn dispatch_tag(&self, b: &mut Builder, entry: StateId, exits: &[StateId]);
     /// Append a cons cell (head = field `rh`'s value, tail = field `rt`'s value) at the HEAP top, and
     /// write the new cell's 1-based pointer (= the cell count) into field `rd`. Flows `entry -> exit`,
-    /// all heads home/top. PRECONDITION: `rd` distinct from `rh` and `rt` (`rd` is written last from the
-    /// count while `rh`/`rt` were already read — but keep them distinct; `lower_rxm` emits fresh operands).
+    /// all heads home/top. `rd` is written last, from the cell count, after `rh` and `rt` were read, so
+    /// `rd` may be either or both of them.
     fn cons(&self, b: &mut Builder, entry: StateId, exit: StateId, rh: Slot, rt: Slot, rd: Slot);
     /// `slot rd <- (field rl == 0) as 0/1`. Safe when `rl == rd` — `rl` is fully copied to WORK before
     /// `rd` is written.
@@ -142,20 +145,23 @@ pub trait Encoding {
     /// a dangling pointer has no value and SPINS to a cap (`HitCap`), matching λ (Ω) and the reference
     /// (Runtime); `rd` is not written. BOTH the head-word and the structural navigation follow the
     /// encoding: `Unary` walks the cell chain by counting marks, `Binary` skips whole fixed-width
-    /// cells with a counted chain driven by a binary counter. PRECONDITION: `rd` distinct from `rl`
-    /// (`rd` is written last, after `rl` is fully read — but keep them distinct; `lower_rxm` emits
-    /// fresh operands).
+    /// cells with a counted chain driven by a binary counter. `rd` is written last, after `rl` is fully
+    /// read, so `rd` may be `rl`.
     fn head_op(&self, b: &mut Builder, entry: StateId, exit: StateId, rl: Slot, rd: Slot);
     /// As `head_op`, but writes the tail-word into `rd`.
     fn tail_op(&self, b: &mut Builder, entry: StateId, exit: StateId, rl: Slot, rd: Slot);
     /// `rd <- box(rv)`: allocate a fresh BOX field holding `rv`'s value and write the new field's
     /// 1-based pointer (= the field count) into `rd`. Flows `entry -> exit`; the BOX head rests on the
-    /// leading `#` (origin) on entry and exit. PRECONDITION: `rd` distinct from `rv`.
+    /// leading `#` (origin) on entry and exit. PRECONDITION: `rd` distinct from `rv` (the pointer is
+    /// written before the value is read); `lower_tm` supplies a fresh destination when they are the same.
     fn box_op(&self, b: &mut Builder, entry: StateId, exit: StateId, rv: Slot, rd: Slot);
     /// `rd <- box_get(rb)`: read the value of the BOX field the pointer `rb` addresses into `rd`. A nil
     /// pointer (`rb == 0`) or a dangling pointer has no value and SPINS to a cap (`HitCap`), matching λ (Ω)
     /// and the reference (Runtime); `rd` is not written. BOX head home (origin) on the value exit.
-    /// PRECONDITION: `rd` distinct from `rb`.
+    /// PRECONDITION: `rd` distinct from `rb`. The value read is right either way, but the pointer is
+    /// read again, to bring the BOX head home, after `rd` is written, so a repeated register leaves the
+    /// head away from the origin and the NEXT box operation goes wrong. `lower_tm` supplies a fresh
+    /// destination when they are the same.
     fn box_get_op(&self, b: &mut Builder, entry: StateId, exit: StateId, rb: Slot, rd: Slot);
     /// `*rb <- rv`: overwrite the BOX field the pointer `rb` addresses with `rv`'s value, in place (the
     /// `#` delimiters never move). Evaluates to unit (no destination). A nil/dangling `rb` SPINS to a cap

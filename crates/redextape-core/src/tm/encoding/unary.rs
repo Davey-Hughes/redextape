@@ -752,10 +752,11 @@ fn inc_work(b: &mut Builder, from: StateId, label: &str) -> StateId {
 
 /// `rd <- ra / rb` or `rd <- ra % rb` by repeated subtraction. `entry`/`exit`: both heads home. A zero
 /// `rb` has no value: it spins in `{l}.fault`, as `head_op` does on nil, never reaching the overflow
-/// guard (the program is fine; no wider bank would help). The running remainder lives in `rd`, which
-/// is fresh, so `ra` and `rb` are only read; `Div` counts the quotient in a field pushed on the STACK
-/// and popped before the exit, so the stack is as it was. Neither result exceeds `ra`, so the stores
-/// below never reach their overflow guard.
+/// guard (the program is fine; no wider bank would help). The running remainder lives in `rd`: `rb`
+/// must differ from `rd` (only read, every iteration), `Mod` allows `rd == ra` because `ra` is copied
+/// into `WORK` before `rd` is written, and `Div` requires a fresh `rd`. `Div` counts the quotient in a
+/// field pushed on the STACK and popped before the exit, so the stack is as it was. Neither result
+/// exceeds `ra`, so the stores below never reach their overflow guard.
 #[allow(clippy::too_many_arguments)] // the trait's three-address shape, plus which of the two to keep.
 fn div_mod(b: &mut Builder, entry: StateId, exit: StateId, op: BinOp, ra: Slot, rb: Slot, rd: Slot) {
     let div = op == BinOp::Div;
@@ -877,10 +878,23 @@ impl Encoding for Unary {
                 let after_wr = append_work_to_field(b, after_er, rd, &format!("sub{entry}.d"));
                 b.add_rule(after_wr, RuleSpec::new(), exit);
             }
+            BinOp::Mul if rd == ra && rd != rb => {
+                // `rd = ra`: `ra` is already in place to be the consumable loop counter, so the
+                // operands swap roles and `rb` is what is added. WORK <- 0 (the accumulator); append rb
+                // once per counter mark (draining rd); rd <- WORK. Skips the counter copy below, so
+                // `mul r, r, s` costs less than a fresh destination.
+                let l = format!("mul{entry}");
+                let after_clear = clear_work(b, entry, &format!("{l}.cl")); // WORK <- 0
+                let after_loop = append_field_per_counter(b, after_clear, rb, rd, &format!("{l}.lp")); // WORK <- rb*ra
+                let after_wr = append_work_to_field(b, after_loop, rd, &format!("{l}.wr")); // rd <- WORK
+                b.add_rule(after_wr, RuleSpec::new(), exit);
+            }
             BinOp::Mul => {
                 // Repeated addition: rd <- ra * rb. rd doubles as a consumable loop counter (a copy of
                 // rb), so `rb` itself is only read. WORK <- rb; rd <- WORK (the counter); WORK <- 0 (the
-                // accumulator); append ra once per counter mark (draining rd); rd <- WORK.
+                // accumulator); append ra once per counter mark (draining rd); rd <- WORK. Needs `rd`
+                // distinct from `ra`, which drains while it is still being added; `rd = rb` only makes
+                // the counter copy an identity.
                 let l = format!("mul{entry}");
                 let after_cnt = copy_field_to_work(b, entry, rb, &format!("{l}.cb")); // WORK <- rb
                 let after_setd = append_work_to_field(b, after_cnt, rd, &format!("{l}.sd")); // rd <- rb
