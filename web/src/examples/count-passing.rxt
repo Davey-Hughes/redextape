@@ -1,0 +1,2 @@
+let passes = |score| score >= 5;
+[3, 7, 5, 2].filter(passes).len()

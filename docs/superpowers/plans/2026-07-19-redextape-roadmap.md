@@ -58190,3 +58190,64 @@ fourteen copies compared equal.
 ##### WHAT THIS DID NOT CLOSE
 
 - **Records, `as`, type abbreviations, unit and unary minus** are still refused.
+
+#### rxML GETS A `List` MODULE WRITTEN IN rxML (2026-12-17 UTC, branch `rxml-library`, on `main` at `e061e9c5`)
+
+An rxML program can name `List.length`, `rev`, `rev_append`, `append`, `concat`, `map`, `filter`, `fold_left`,
+`fold_right`, `exists`, `for_all`, `hd`, `tl` and `nth`. The module is one file written in rxML,
+`crates/redextape-core/src/library/list.rxml`, read by `File::read_in` and built by `Library::build` once per currying
+mode; `library::of(language, curried)` hands a program the one in its own mode, so `List.fold_left f acc xs` is three
+calls curried and one call all at once. The lexer reads `.` only right after a constructor, the parser reads
+`List.map` as the variable `List.map`, and the checker, the arity pass and desugar ask `Library::named` for a dotted
+name only when no binding answers it. Desugar binds what a program reaches under `$list_map`-style names and drops the
+library's spans, as it does for redextape's library, so a program that names no library function keeps its Core.
+
+##### WHAT A PERSON SEES
+
+- `let main = List.fold_left (fun acc x -> acc + x) 0 (List.map (fun n -> n + 1) [3; 1; 2])` gives `9`;
+  `List.hd []` and a `List.nth` past the end fault with `head of empty list`, `List.tl []` with `tail of empty list`.
+- ``unbound variable `List.mem`: rxML's `List` has append, concat, exists, filter, fold_left, fold_right, for_all, hd,
+  length, map, nth, rev, rev_append, tl``, ``unbound module `Foo`: rxML has one library module, `List` ``,
+  ``expected a function name after `List.`, found …`` and, for `1.5` or `xs.map`, ``unexpected `.`: `.` only joins a
+  library module and its function, as in `List.map`; there are no records or floats``.
+- A user's own `map`, the constructor `List` of `type box = List of nat | Empty`, and `type list`'s refusal are as
+  they were.
+- Hover on either half of `List.map` shows `List.map : ('a -> 'b) -> 'a list -> 'b list`, its doc line and
+  `standard library`; it has no definition, its references stay apart from a user's `map`, and the outline lists none
+  of the library.
+- The rxML grammar reads `List.map` as a `library_name`: `@module`, a new `Ident` row (16 to 17 rows), the member as
+  a name and the `.` as `@punctuation.delimiter`.
+- `web/src/examples/count-passing.rxt` (in the menu, above `sum_to(5)`) and its twin `count-passing.rxml` give `2` on
+  every leg, in both modes for rxML.
+
+##### DECISIONS
+
+- **The library follows the program's mode**, and a program that names a library function counts as lowered
+  curried (`Program.curried`), so the CLI's caps hint covers `List.rev [1; 2]` too.
+- **The library is asked only on a miss, and only for a dotted name.** `fn_schemes` runs inside the library's own
+  `OnceLock` initializer; asking on every name would re-enter it.
+- **`init` is left out**: written with an inner loop the machines refuse it curried, and written with `append` it is
+  quadratic and caps the curried unary TM at three items. So are `mem` and `assoc` (equality on any type), `iter`
+  (unit), `combine`, `split` and `partition`, and `find_opt` (an option type).
+- **Library code may not name a library function**, as `List.rev` does; each function calls its own file's names.
+- **Hover reads the default, curried, mode** as the rest of hover parses, whatever `ml.currying` says.
+
+##### THE SABOTAGES
+
+Each was a single edit run alone, then restored from a saved copy and compared byte for byte; all nine compared equal.
+
+| Broken | Failed |
+| --- | --- |
+| every `.` lexed as a token | the `1.5` row of `each_construct_outside_the_subset_is_refused_where_it_is_written` |
+| the parser leaves `split` alone on a library name | curried `(List.map List.rev) [[1; 2]; [3]]`: "this function takes 2 argument(s) but 1 were supplied" |
+| the arity pass skips the library | all at once, `let s = List.fold_left add 0 in s [1; 2; 3]`: "takes 3 argument(s) but 2 were supplied" |
+| only callees renamed | `let g = List.length in …` binds no `$list_length` |
+| aliases are the bare names | `assert_mints_no_bindable_name` panics: "desugar minted `map`" for `List.map (add 1) [3; 1; 2]` |
+| `fold_left` from the right | `11` becomes `13` |
+| the spans `include_file` throws away kept | `rxml_library_nodes_have_no_span_but_keep_their_rxm_links` and redextape's twin |
+| the `module` row dropped | `the_capture_map_is_total_over_the_queries` and six more grammar tests |
+| the node named `map` | LSP references list the user's `map` with `List.map` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No other module, no `open`, and no module of a program's own.**

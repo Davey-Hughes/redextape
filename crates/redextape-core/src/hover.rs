@@ -481,7 +481,7 @@ fn library_methods(
     name: &str,
     call: Span,
 ) -> Vec<&'static crate::library::Function> {
-    let all: Vec<_> = crate::library::of(language).methods(name).collect();
+    let all: Vec<_> = crate::library::of(language, program.curried).methods(name).collect();
     if all.len() < 2 {
         return all;
     }
@@ -501,6 +501,17 @@ fn library_methods(
 #[must_use]
 pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
     source(Language::Redextape, src, offset, nav)
+}
+
+/// A library function source names, `List.map`. Hover reads the default mode, as it parses, so the
+/// type is the curried one.
+fn library_function(language: Language, program: &Program, name: &str, span: Span) -> Option<HoverAnswer> {
+    let function = crate::library::of(language, program.curried).named(name)?;
+    Some(HoverAnswer {
+        title: format!("{name} : {}", language.type_text(&function.scheme.ty)),
+        lines: vec![function.doc.clone(), "standard library".to_string()],
+        span,
+    })
 }
 
 /// `fst` or `snd` at `span`, typed as `typeck` types it where nothing binds the name.
@@ -613,6 +624,13 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
     // program declares neither, so neither has a definition to read.
     if nav.definition_of(i).is_none()
         && let Some(answer) = library_type(&program, &walked, &name, span)
+    {
+        return Some(answer);
+    }
+
+    // A library function, `List.map`, which no binding can answer since no name holds a `.`.
+    if nav.definition_of(i).is_none()
+        && let Some(answer) = library_function(language, &program, &name, span)
     {
         return Some(answer);
     }

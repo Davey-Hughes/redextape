@@ -348,7 +348,7 @@ fn a_received_function_given_more_arguments_than_it_takes_is_an_arity_error() {
 }
 
 #[test]
-fn the_curried_flag_says_whether_lowering_split_anything() {
+fn the_curried_flag_says_whether_lowering_split_anything_or_read_a_library_name() {
     let read = |stem: &str| {
         let path = format!("{}/../../web/src/examples/{stem}.rxml", env!("CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -362,6 +362,9 @@ fn the_curried_flag_says_whether_lowering_split_anything() {
         ("let main = head [1]".to_string(), false),
         ("let f (g : nat -> nat -> nat) = 1 let main = f".to_string(), false),
         ("let main = 1 + head []".to_string(), false),
+        // A library name fixes the mode, so its library is the one built in it, though nothing splits.
+        ("let main = List.length [1]".to_string(), true),
+        ("let main = (List.rev) [1]".to_string(), true),
     ] {
         assert_eq!(program_with(Currying::Curried, &src).curried, curried, "{src}");
         assert!(!all(&src).curried, "all at once never sets it: {src}");

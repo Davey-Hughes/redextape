@@ -237,6 +237,9 @@ fn top_level_separators_and_a_trailing_semicolon_in_a_list_are_read() {
     assert_eq!(shape(&main_of("let x = 1;;\nlet main = [x; 2;];;")), "[x 2]");
 }
 
+/// The refusal of a `.` that does not follow a module's name.
+const DOT: &str = "unexpected `.`: `.` only joins a library module and its function, as in `List.map`; there are no records or floats";
+
 /// Each refusal, with the text it is reported at.
 #[test]
 fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
@@ -272,6 +275,11 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
             ":",
         ),
         ("let main = 5 % 2", "unexpected `%`: write `mod` for the remainder", "%"),
+        ("let main = 1.5", DOT, "."),
+        ("let main = xs.map", DOT, "."),
+        ("let main = list.map", DOT, "."),
+        ("let main = List.", "expected a function name after `List.`, found the end of the file", ""),
+        ("let main = List.Map", "expected a function name after `List.`, found the constructor `Map`", "Map"),
         ("let main = match x with a :: (b + 1) -> 0", "expected `)`, found `+`", "+"),
         ("main", "a top-level item is a `let` or a `type`: write the program's value as `let main = …`", "main"),
     ] {

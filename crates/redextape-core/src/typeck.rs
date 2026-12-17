@@ -131,13 +131,13 @@ fn taken_type_name(decls: &Decls, name: &str) -> Option<String> {
 fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     let library = library::types_for(program).map(|t| (&t.stmt, false));
     let own = program.block.stmts.iter().map(|stmt| (stmt, true));
-    let (mut decls, diags) = declare_stmts(program.language, library.chain(own));
+    let (mut decls, diags) = declare_stmts(program.language, program.curried, library.chain(own));
     for t in library::types(program.language) {
         let name = t.name();
         if !library::declares_at_top(program, name) {
             continue;
         }
-        let (shipped, _) = declare_stmts(program.language, std::iter::once((&t.stmt, false)));
+        let (shipped, _) = declare_stmts(program.language, program.curried, std::iter::once((&t.stmt, false)));
         let same = |a: &TyDef, b: &TyDef| a.params.len() == b.params.len() && a.kind == b.kind;
         if !decls.defs.get(name).zip(shipped.defs.get(name)).is_some_and(|(a, b)| same(a, b)) {
             decls.mismatched.insert(name.to_string());
@@ -155,7 +155,11 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
 /// against those names. A refused declaration is reported here and declares nothing, so a later use of
 /// it reads as unknown. Only a program's own declaration is in `top`: a library type's span is in
 /// another file, and a nested declaration at the same offsets must still be refused.
-fn declare_stmts<'s>(language: Language, stmts: impl Iterator<Item = (&'s Stmt, bool)>) -> (Decls, Vec<Diagnostic>) {
+fn declare_stmts<'s>(
+    language: Language,
+    curried: bool,
+    stmts: impl Iterator<Item = (&'s Stmt, bool)>,
+) -> (Decls, Vec<Diagnostic>) {
     let mut decls = Decls::default();
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
@@ -213,7 +217,7 @@ fn declare_stmts<'s>(language: Language, stmts: impl Iterator<Item = (&'s Stmt, 
     }
     // Fields are read as annotations are, with a definition's parameters as positional variables. Those
     // variables, and any a bad field leaves behind, are numbered far above anything a run makes.
-    let mut inf = Infer::new(language, HashSet::new());
+    let mut inf = Infer::new(language, curried, HashSet::new());
     inf.next = u32::MAX / 2;
     inf.decls = Rc::new(Decls { defs: decls.defs.clone(), enums: decls.enums.clone(), ..Decls::default() });
     let mut built: Vec<Declared> = Vec::new();
@@ -261,7 +265,7 @@ fn infer_program(program: &Program) -> Inferred {
     let (decls, mut decl_diags) = declare(program);
     let decls = Rc::new(decls);
     let (ty, mut inf) = infer_with_replay(|shared| {
-        let mut inf = Infer::new(program.language, shared);
+        let mut inf = Infer::new(program.language, program.curried, shared);
         inf.decls = Rc::clone(&decls);
         inf.current_span = program.block.span;
         let mut env = TyEnv::new();
@@ -327,7 +331,7 @@ pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagn
     let (decls, mut decl_diags) = declare(program);
     let decls = Rc::new(decls);
     let ((env, mark), mut inf) = infer_with_replay(|shared| {
-        let mut inf = Infer::new(program.language, shared);
+        let mut inf = Infer::new(program.language, program.curried, shared);
         inf.current_span = program.block.span;
         inf.decls = Rc::clone(&decls);
         let mut env = TyEnv::new();
@@ -536,6 +540,8 @@ struct Infer<'a> {
     ordinary_instances: HashMap<u32, OrdinaryInstances>,
     /// What a message spells a type in: every type in a message goes through `type_text`.
     language: Language,
+    /// The program's `Program.curried`, which picks the library a free name reaches (`library::of`).
+    curried: bool,
     /// Rigid parameters cannot become concrete types. A flexible variable can bind to one.
     rigid: HashMap<u32, String>,
     /// Equivalence classes of rigid parameters in recursive groups still being checked.
@@ -646,7 +652,7 @@ fn later_variant(later: &[MatchArm], pattern: &Pattern, target: Span, sums: &pat
 }
 
 impl<'a> Infer<'a> {
-    fn new(language: Language, shared_functions: HashSet<Span>) -> Self {
+    fn new(language: Language, curried: bool, shared_functions: HashSet<Span>) -> Self {
         // Prelude schemes quantify over var 0, so start fresh ids above it.
         Infer {
             subst: HashMap::new(),
@@ -664,6 +670,7 @@ impl<'a> Infer<'a> {
             tuple_sources: HashSet::new(),
             ordinary_instances: HashMap::new(),
             language,
+            curried,
             rigid: HashMap::new(),
             recursive_params: HashMap::new(),
             live_rigid: Vec::new(),
@@ -700,7 +707,7 @@ impl<'a> Infer<'a> {
             // Check against the completed live environment, but keep each discarded region's
             // substitutions and deferred constraints local to it.
             let (_, mut check) = infer_with_replay(|shared| {
-                let mut check = Self::new(self.language, shared);
+                let mut check = Self::new(self.language, self.curried, shared);
                 check.decls = Rc::clone(&self.decls);
                 check.current_span = self.current_span;
                 check.next = next;
@@ -1953,7 +1960,7 @@ impl<'a> Infer<'a> {
         name: &str,
         span: Span,
     ) -> Option<&'static library::Function> {
-        let library = library::of(self.language);
+        let library = library::of(self.language, self.curried);
         let mut methods = library.methods(name);
         let first = methods.next();
         if first.is_some() && methods.next().is_none() {
@@ -2246,6 +2253,16 @@ impl<'a> Infer<'a> {
             Expr::Var { name, span } => {
                 if let Some(b) = env.lookup(name) {
                     self.instantiate(&b.scheme)
+                } else if name.contains('.') {
+                    // Only `List.map` asks: `fn_schemes` checks a library inside its own initialiser,
+                    // whose files name none, and asking there would wait on that initialiser forever.
+                    let library = library::of(self.language, self.curried);
+                    if let Some(f) = library.named(name) {
+                        return self.instantiate_library(&f.scheme);
+                    }
+                    let message = library.unbound_member(self.language, name);
+                    self.error(*span, message.unwrap_or_else(|| format!("unbound variable `{name}`")));
+                    self.fresh()
                 } else if self.language == Language::Ml
                     && let Some(first) = pair_part(name)
                 {
@@ -2539,7 +2556,7 @@ impl<'a> Infer<'a> {
                 continue;
             }
             let trial = trials.entry(instances.group).or_insert_with(|| {
-                let mut trial = Self::new(self.language, HashSet::new());
+                let mut trial = Self::new(self.language, self.curried, HashSet::new());
                 trial.decls = Rc::clone(&self.decls);
                 trial.rigid.clone_from(&self.rigid);
                 trial
@@ -3366,7 +3383,7 @@ mod tests {
         let (prog, errors) = parse(src);
         assert!(errors.is_empty(), "{errors:?}");
         let prog = prog.unwrap();
-        let mut inf = Infer::new(prog.language, HashSet::new());
+        let mut inf = Infer::new(prog.language, prog.curried, HashSet::new());
         let ty = inf.infer_block(&TyEnv::new(), &prog.block);
         assert_eq!(inf.dead_code.len(), 1);
         let captures = &inf.dead_code[0].env;

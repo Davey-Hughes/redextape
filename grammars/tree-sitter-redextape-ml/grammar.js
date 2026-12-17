@@ -7,9 +7,10 @@
  * `analysis::classify(Language::Ml, …)` span for span.
  *
  * It covers what the front-end runs and nothing it refuses: no unit, sequencing with `;`, unary minus
- * or modules. Variant types and their constructors are in: `type`, `of`, `Some x`, `Rect (w, h)` and the
- * patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`, `mod` and
- * `function`. See "What the grammar covers" in the README.
+ * or modules of a program's own. Variant types and their constructors are in: `type`, `of`, `Some x`,
+ * `Rect (w, h)` and the patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`,
+ * `mod` and `function`, and a library function named through its module, `List.map`. See "What the
+ * grammar covers" in the README.
  */
 
 // Binding powers, loosest first, as `binding_power` orders them. `let`, `fun`, `if` and `match` sit
@@ -263,7 +264,7 @@ module.exports = grammar({
     // A function and its arguments, all atoms, read left to right. A constructor is never the function:
     // `Some x` is a constructor applied to its payload, and an argument constructor takes none.
     application_expression: $ => prec.left(PREC.apply, seq(
-      field('function', choice($.identifier, $.number, $.boolean, $.string, $.character, $.parenthesized_expression, $.tuple, $.list)),
+      field('function', choice($.identifier, $.library_name, $.number, $.boolean, $.string, $.character, $.parenthesized_expression, $.tuple, $.list)),
       repeat1(field('argument', $._atom)),
     )),
 
@@ -281,6 +282,7 @@ module.exports = grammar({
 
     _atom: $ => choice(
       $.identifier,
+      $.library_name,
       $.constructor,
       $.number,
       $.boolean,
@@ -290,6 +292,10 @@ module.exports = grammar({
       $.tuple,
       $.list,
     ),
+
+    // `List.map`: a library module and one of its functions, a value as a name is. The lexer reads `.`
+    // only after a constructor, so `.` appears nowhere else.
+    library_name: $ => seq(field('module', $.constructor), '.', field('member', $.identifier)),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
 
@@ -352,7 +358,7 @@ module.exports = grammar({
     // Extract `_` from a whole word, like the type words, so `_list` cannot split in a type.
     identifier: _ => /[a-z_][A-Za-z0-9_]*/,
 
-    // A capitalized word is a constructor: the ML lexer has no modules.
+    // A capitalized word is a constructor, or a library module before `.`: the lexer reads both as one.
     constructor: _ => /[A-Z][A-Za-z0-9_]*/,
 
     number: _ => /[0-9]+/,

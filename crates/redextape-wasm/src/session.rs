@@ -127,7 +127,8 @@ pub fn analyze(language: Language, options: Options, src: &str) -> Vec<Diagnosti
 pub struct Session {
     /// The language the program was written in, which every value this session prints is spelled in.
     pub(crate) language: Language,
-    /// `Program.curried`: an rxML program parsed curried whose lowering split a function or a call.
+    /// `Program.curried`: an rxML program parsed curried whose lowering split a function or a call, or
+    /// that names a library function such as `List.map`.
     pub(crate) lowered_curried: bool,
     /// KEPT RATHER THAN DROPPED, so `evaluate` needs no second front end. A free `evaluate(src)`
     /// would re-run parse, typecheck and desugar — work `compile` has already done — purely to reach

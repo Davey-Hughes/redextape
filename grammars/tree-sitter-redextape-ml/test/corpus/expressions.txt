@@ -290,3 +290,77 @@ let main = let a = 1 in let b : nat = a in let f (x : nat) y = x + y in f a b
               (identifier)
               (identifier)
               (identifier))))))))
+
+================================================================================
+a library function is a function or an argument
+================================================================================
+
+let main = List.fold_left f 0 (List.map g [1; 2]) + List.length xs
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (application_expression
+          (library_name
+            (constructor)
+            (identifier))
+          (identifier)
+          (number)
+          (parenthesized_expression
+            (application_expression
+              (library_name
+                (constructor)
+                (identifier))
+              (identifier)
+              (list
+                (number)
+                (number)))))
+        (application_expression
+          (library_name
+            (constructor)
+            (identifier))
+          (identifier))))))
+
+================================================================================
+a library function is a value: a payload, an item, an argument, spaced
+================================================================================
+
+type f = S of (nat list -> nat)
+let main = S List.hd :: [List . rev] :: f List.tl
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (parenthesized_type
+          (function_type
+            (list_type
+              (primitive_type))
+            (primitive_type))))))
+  (let_definition
+    (binding
+      (identifier)
+      (cons_expression
+        (constructor_expression
+          (constructor)
+          (library_name
+            (constructor)
+            (identifier)))
+        (cons_expression
+          (list
+            (library_name
+              (constructor)
+              (identifier)))
+          (application_expression
+            (identifier)
+            (library_name
+              (constructor)
+              (identifier))))))))

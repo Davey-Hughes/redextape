@@ -3,7 +3,8 @@
 //! a `let rec … and …` member calls a later one.
 //!
 //! A name owes the arity of the function it binds: a `let rec` or `and` member, or a `let`
-//! of a `fun`, of a name that owes, or of a partial application, which owes what it left. In
+//! of a `fun`, of a name that owes, or of a partial application, which owes what it left. A library
+//! function, `List.map`, owes its parameter count, as no binding can shadow it. In
 //! `h a1 … an` with a bare `h` owing k, n = k is one call, n > k calls the first k and then calls the
 //! result with the rest, and 0 < n < k is one lambda for the owed suffix that calls `h` with all k.
 //! Every other callee, a parameter, a call's result or a name written in parentheses, takes all its
@@ -15,6 +16,7 @@
 
 use crate::ast::{Block, Expr, Param, Stmt};
 use crate::diagnostic::Diagnostic;
+use crate::language::Language;
 use crate::span::Span;
 
 /// Limit the generated AST separately from the parsed tokens: one short call can fill many slots.
@@ -40,10 +42,20 @@ struct Resolver {
 }
 
 impl Resolver {
+    /// What `name` owes: its binding's in scope, or else, for a library function (`List.map`), its
+    /// parameter count in the all-at-once library, and for an unbound `fst` or `snd`, one. Only a
+    /// name with a `.` asks the library: the library's own parse runs this pass while the library is
+    /// being built, and its reader refuses every such name first, so that parse never asks.
     fn lookup(&self, name: &str) -> Option<usize> {
-        match self.scope.iter().rev().find(|(n, _)| n == name) {
-            Some((_, owed)) => *owed,
-            None => matches!(name, "fst" | "snd").then_some(1),
+        if let Some((_, owed)) = self.scope.iter().rev().find(|(n, _)| n == name) {
+            return *owed;
+        }
+        if !name.contains('.') {
+            return matches!(name, "fst" | "snd").then_some(1);
+        }
+        match &crate::library::of(Language::Ml, false).named(name)?.stmt {
+            Stmt::Fn { params, .. } => Some(params.len()),
+            _ => None,
         }
     }
 

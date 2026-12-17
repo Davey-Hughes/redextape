@@ -34,6 +34,8 @@ pub enum TokenKind {
     Colon,
     Arrow,
     Bar,
+    /// `.` after a constructor: `List.map`, a library module's function. Anywhere else it is refused.
+    Dot,
     Plus,
     Minus,
     Star,
@@ -199,6 +201,11 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             i = end;
             continue;
         }
+        if c == b'.' && toks.last().is_some_and(|t: &Token| t.kind == TokenKind::Ctor) {
+            toks.push(Token { kind: TokenKind::Dot, span: Span::new(i, i + 1) });
+            i += 1;
+            continue;
+        }
         let Some((kind, len)) = punctuation(c, bytes.get(i + 1).copied()) else {
             let ch = src[i..].chars().next().unwrap_or('\u{fffd}');
             diags.push(Diagnostic::error(Span::new(i, i + ch.len_utf8()), unexpected(ch)));
@@ -340,7 +347,7 @@ fn unexpected(ch: char) -> String {
     let what = match ch {
         '\'' => "a type variable is a quote and a lowercase name, `'a`, and a character is quoted, `'a'`",
         '%' => "write `mod` for the remainder",
-        '.' => "`.` is not supported: there are no modules, records or floats",
+        '.' => "`.` only joins a library module and its function, as in `List.map`; there are no records or floats",
         '$' => "`$` cannot appear in a name",
         _ => "this character is not part of rxML",
     };

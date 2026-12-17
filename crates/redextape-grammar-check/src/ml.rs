@@ -14,8 +14,9 @@ unsafe extern "C" {
 ///
 /// The smallest program, then `three_way_oracle.rs`'s six `ML_DEMOS`, the golden fixture, cases for
 /// what those leave out (`;;`, comments, `_`, or-patterns, a leading `|`, every comparison), the six
-/// `ML_VARIANT_DEMOS` with their declarations, and the eleven `ML_EVERYDAY_DEMOS`, all as written
-/// there. Between them they fire every pattern in `queries/highlights.scm`.
+/// `ML_VARIANT_DEMOS` with their declarations, the eleven `ML_EVERYDAY_DEMOS`, all as written there,
+/// and a program naming the `List` module. Between them they fire every pattern in
+/// `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
     (
@@ -125,6 +126,13 @@ pub const CORPUS: &[(&str, &str)] = &[
         "let swap ((a, b) : nat * string) (_ : char) : string * nat = (b ^ \"\\n\", a)\n\
          let (x, (y, _)) = (1, (\"\\u{e9}t\\u{e9}\", 'é'))\n\
          let main = swap (x, y) '\\t'\n",
+    ),
+    (
+        "the List module named as a function, a value and an argument",
+        "let add a b = a + b
+let g = List.rev
+         let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2]) + List.length (g [List . hd [4]])
+",
     ),
 ];
 

@@ -1,0 +1,41 @@
+(* The number of items in the list. *)
+let rec length xs = match xs with [] -> 0 | _ :: rest -> 1 + length rest
+
+(* The items of the first list in the opposite order, then the items of the second. *)
+let rec rev_append xs acc = match xs with [] -> acc | x :: rest -> rev_append rest (x :: acc)
+
+(* The list's items in the opposite order. *)
+let rec rev xs = rev_append xs []
+
+(* The items of the first list, then the items of the second. *)
+let rec append xs ys = match xs with [] -> ys | x :: rest -> x :: append rest ys
+
+(* The items of each list in turn, in order. *)
+let rec concat xss = match xss with [] -> [] | xs :: rest -> append xs (concat rest)
+
+(* The list of the function applied to each item. *)
+let rec map f xs = match xs with [] -> [] | x :: rest -> f x :: map f rest
+
+(* The items for which the test is true, in order. *)
+let rec filter p xs = match xs with [] -> [] | x :: rest -> if p x then x :: filter p rest else filter p rest
+
+(* The function applied to the start value and each item in turn, left to right. *)
+let rec fold_left f acc xs = match xs with [] -> acc | x :: rest -> fold_left f (f acc x) rest
+
+(* The function applied to each item and what the items after it fold to, right to left. *)
+let rec fold_right f xs acc = match xs with [] -> acc | x :: rest -> f x (fold_right f rest acc)
+
+(* Whether the test is true of some item. *)
+let rec exists p xs = match xs with [] -> false | x :: rest -> p x || exists p rest
+
+(* Whether the test is true of every item. *)
+let rec for_all p xs = match xs with [] -> true | x :: rest -> p x && for_all p rest
+
+(* The first item. Faults on an empty list. *)
+let rec hd xs = head xs
+
+(* Every item after the first. Faults on an empty list. *)
+let rec tl xs = tail xs
+
+(* The item at the index, counted from 0. Faults when the list is not longer than the index. *)
+let rec nth xs n = match xs with [] -> head xs | x :: rest -> (match n with 0 -> x | _ -> nth rest (n - 1))

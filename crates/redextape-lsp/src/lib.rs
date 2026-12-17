@@ -2556,6 +2556,86 @@ state q1: accept
         assert_eq!(names, vec![json!("a")]);
     }
 
+    /// An rxML program naming `List.map` and `List.length` beside a user function `map`.
+    const ML_LIBRARY: &str = "let map f x = f (f x)\n\
+        let main = map (fun n -> n + 1) 0 + List.length (List.map (fun n -> n) [1; 2]) + List.length [3]\n";
+
+    /// The server's answer to `method` at `needle`'s `nth` occurrence, plus `skip` bytes, in `ML_LIBRARY`.
+    fn ask_ml_library(method: &str, needle: &str, nth: usize, skip: usize) -> serde_json::Value {
+        let (line, text) = ML_LIBRARY.lines().enumerate().find(|(_, l)| l.contains(needle)).expect("fixture");
+        let character = text.match_indices(needle).nth(nth).expect("fixture").0 + skip;
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///l.rxml", "redextape_ml", ML_LIBRARY);
+        let out = server.handle(request(
+            4,
+            method,
+            &json!({
+                "textDocument": {"uri": "file:///l.rxml"},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        success_value(&out)
+    }
+
+    #[test]
+    fn an_rxml_program_naming_the_library_has_no_diagnostics() {
+        let mut server = Server::new();
+        let out = did_open(&mut server, "file:///l.rxml", "redextape_ml", ML_LIBRARY);
+        assert_eq!(published(&out).diagnostics, vec![]);
+    }
+
+    #[test]
+    fn either_half_of_a_library_name_hovers_as_the_library_function() {
+        for skip in [0, "List.".len()] {
+            let value = ask_ml_library("textDocument/hover", "List.map", 0, skip);
+            let text = value["contents"]["value"].as_str().unwrap_or_default();
+            assert!(text.contains("List.map : ('a -> 'b) -> 'a list -> 'b list"), "{value}");
+            assert!(text.contains("The list of the function applied to each item."), "{value}");
+            assert!(text.contains("standard library"), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_library_function_has_no_definition() {
+        assert_eq!(ask_ml_library("textDocument/definition", "List.map", 0, 5), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn references_keep_a_library_function_apart_from_a_users_name() {
+        let starts = |value: serde_json::Value| -> Vec<serde_json::Value> {
+            value.as_array().expect("an array").iter().map(|l| l["range"]["start"].clone()).collect()
+        };
+        let line1 = ML_LIBRARY.lines().nth(1).expect("fixture");
+        let at = |needle: &str, nth: usize| json!({"line": 1, "character": line1.match_indices(needle).nth(nth).expect("fixture").0});
+        assert_eq!(starts(ask_ml_library("textDocument/references", "List.map", 0, 5)), vec![at("List.map", 0)]);
+        assert_eq!(
+            starts(ask_ml_library("textDocument/references", "List.length", 1, 0)),
+            vec![at("List.length", 0), at("List.length", 1)]
+        );
+        assert_eq!(
+            starts(ask_ml_library("textDocument/references", "map (", 0, 0)),
+            vec![json!({"line": 0, "character": 4}), at("map (", 0)]
+        );
+    }
+
+    #[test]
+    fn the_rxml_outline_holds_no_library_function() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///l.rxml", "redextape_ml", ML_LIBRARY);
+        let out = server.handle(request(
+            5,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///l.rxml"}}),
+        ));
+        let value = success_value(&out);
+        let names: Vec<_> = value.as_array().expect("an array").iter().map(|s| s["name"].clone()).collect();
+        // `let main = …` is the program's value, which the outline never lists.
+        assert_eq!(names, vec![json!("map")], "{value}");
+    }
+
     #[test]
     fn formatting_keeps_a_ranges_parentheses() {
         let mut server = Server::new();

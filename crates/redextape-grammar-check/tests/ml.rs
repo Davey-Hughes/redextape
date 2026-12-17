@@ -343,7 +343,7 @@ fn every_tree_sitter_corpus_input_is_an_ml_program_the_grammar_classifies_as_the
         }
     }
     assert_eq!(nested, 1, "`{NESTED_OPENER_CASE}` is no longer in the corpus");
-    assert_eq!(cases, 33, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 35, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not ML, so the grammar produces an `ERROR` node and the comparison

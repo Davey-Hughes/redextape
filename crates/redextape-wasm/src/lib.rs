@@ -316,7 +316,8 @@ fn tree_to_js(at: &session::TreeAt) -> Result<JsValue, JsValue> {
 #[wasm_bindgen]
 impl Session {
     /// Whether this rxML program was lowered curried and the lowering split a function of several
-    /// parameters or a call of several arguments: `false` all at once, and for every other language.
+    /// parameters or a call of several arguments, or the program names a library function such as
+    /// `List.map`, whose library is built curried: `false` all at once, and for every other language.
     #[wasm_bindgen(js_name = loweredCurried)]
     #[must_use]
     pub fn lowered_curried(&self) -> bool {
@@ -777,7 +778,7 @@ mod tests {
             vec![
                 ("redextape", 15),
                 ("redextape_c", 12),
-                ("redextape_ml", 16),
+                ("redextape_ml", 17),
                 ("redextape_lambda", 5),
                 ("redextape_tm", 13),
                 ("redextape_rxm", 13)

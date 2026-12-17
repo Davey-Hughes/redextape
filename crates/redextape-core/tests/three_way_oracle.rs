@@ -119,30 +119,35 @@ fn assert_three_way_with(language: Language, options: Options, src: &str) {
 }
 
 /// Panics if `core` names anything a program could bind: every `Var`, `Assign` target and binder
-/// name must start with `$` or be an identifier `src` spells in `language`, or one the library's own
-/// text spells that is neither a builtin nor a library function. Desugar mints only `$` names, so a
-/// bare library call or a `$list_map` bound as `list_map` is caught here before any leg runs.
+/// name must start with `$` or be an identifier `src` spells in `language`, or one the text of
+/// `language`'s library spells that is neither a builtin nor a library function. Desugar mints only `$`
+/// names, so a bare library call or a `$list_map` bound as `list_map` is caught here before any leg
+/// runs. A name written after a `.` is a module's function (`List.map`), not an identifier a program
+/// binds, so it is left out: a `map` bound bare would otherwise pass as `src`'s own.
 fn assert_mints_no_bindable_name(language: Language, src: &str, core: &Core) {
+    // Each language's names come from its own classifier, as the redextape lexer reads another
+    // language's words differently.
     let idents = |text: &str| -> Vec<String> {
-        let (tokens, _, _) = lex(text);
-        tokens
-            .iter()
-            .filter(|t| t.kind == TokenKind::Ident)
-            .map(|t| text[t.span.start..t.span.end].to_string())
-            .collect()
+        match language {
+            Language::Redextape => {
+                let (tokens, _, _) = lex(text);
+                tokens
+                    .iter()
+                    .filter(|t| t.kind == TokenKind::Ident)
+                    .map(|t| text[t.span.start..t.span.end].to_string())
+                    .collect()
+            }
+            _ => classify(language, text)
+                .into_iter()
+                .filter(|(span, class)| *class == TokenClass::Ident && !text[..span.start].trim_end().ends_with('.'))
+                .map(|(span, _)| text[span.start..span.end].to_string())
+                .collect(),
+        }
     };
-    let lib = library::std_library();
-    // The library is redextape whatever `src` is written in; `src`'s own names come from its
-    // language's classifier, as the redextape lexer reads another language's words differently.
-    let mut allowed: Vec<String> = match language {
-        Language::Redextape => idents(src),
-        _ => classify(language, src)
-            .into_iter()
-            .filter(|(_, class)| *class == TokenClass::Ident)
-            .map(|(span, _)| src[span.start..span.end].to_string())
-            .collect(),
-    };
-    for text in library::sources() {
+    // A library's function names are the same in both currying modes.
+    let lib = library::of(language, true);
+    let mut allowed: Vec<String> = idents(src);
+    for text in library::sources_of(language) {
         allowed.extend(
             idents(text).into_iter().filter(|name| {
                 !BUILTIN_NAMES.contains(&name.as_str()) && lib.functions().iter().all(|f| f.name != *name)
@@ -2074,8 +2079,13 @@ fn assert_tm_legs_refuse(src: &str) {
 
 /// `assert_tm_legs_refuse` over `src` written in `language`.
 fn assert_tm_legs_refuse_in(language: Language, src: &str) {
-    let reference = run_in(language, src);
-    let core = desugar(&parsed(language, src, &reference));
+    assert_tm_legs_refuse_with(language, Options::default(), src);
+}
+
+/// `assert_tm_legs_refuse_in` with `src` parsed under `options`, on every leg including the reference.
+fn assert_tm_legs_refuse_with(language: Language, options: Options, src: &str) {
+    let reference = run_with(language, options, src);
+    let core = desugar(&parsed_with(language, options, src, &reference));
     let reference = reference.unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
     if let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS)
         && let Some(value) = decode(&nf, &reference)
@@ -3469,7 +3479,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
 
 /// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
 const ML_TM_CAPPED: &[&str] = &["map-fold"];
@@ -4226,6 +4236,12 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// One program a swept list holds: its language, its options and its text.
@@ -5090,5 +5106,163 @@ fn option_demos_stay_synced_with_every_copy() {
         ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS.len()),
         ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS.len()),
         ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// rxML's `List` module, every leg in both modes: each function but the folds, a library function bound
+/// to a name and passed as a value, a constructor named `List` beside the module, and a user `map` whose
+/// cons arm calls `List.map`, which gives `[3; 5; 7]` if either captured the other. The native and LLVM
+/// oracles copy this list and the five below; see `ml_library_demos_stay_synced_with_every_copy`.
+const ML_LIBRARY_DEMOS: &[&str] = &[
+    "let main = List.length [1; 2; 3]",
+    "let main = List.rev [1; 2; 3]",
+    "let main = List.append [1; 2] [3]",
+    "let add a b = a + b let main = List.map (add 1) [3; 1; 2]",
+    "let main = List.filter (fun n -> n > 1) [3; 1; 2]",
+    "let main = List.exists (fun n -> n > 2) [1; 3]",
+    "let main = List.for_all (fun n -> n > 0) [1; 0]",
+    "let main = List.concat [[1]; []; [2; 3]]",
+    "let main = List.nth [5; 6; 7] 1",
+    "let main = List.hd (List.tl [1; 2])",
+    "let main = let g = List.length in g [1; 2] + g []",
+    "let main = List.map List.length [[1]; []; [2; 3]]",
+    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+     let main = get (List 4) + List.length [1; 2]",
+    "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
+     let main = map (fun n -> n * 2) [1; 2; 3]",
+    "let main = List.map fst [(1, true); (2, false)]",
+];
+
+/// The folds: curried, the unary TM stops at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers. The `11` and `1` folds give `13` and `4` run from the wrong end.
+const ML_LIBRARY_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "let add a b = a + b let main = List.fold_left add 0 [1; 2; 3]",
+    "let main = List.fold_left (fun acc x -> acc * 2 + x) 0 [1; 0; 1; 1]",
+    "let main = List.fold_right (fun x acc -> acc * 2 + x) [1; 0; 0] 0",
+    "let add a b = a + b let main = let g = List.fold_left in let s = g add 0 in s [1; 2; 3]",
+];
+
+/// A fold over a map: curried, both TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers.
+const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
+    &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
+
+/// A library function partially applied to a closure and called later, and one mapped over a list:
+/// curried, every leg answers; all at once, every rxm backend refuses with `defunc`'s cyclic
+/// higher-order call graph, as redextape's `ys.map(…)` inside a closure is refused, while the reference
+/// and λ answer.
+const ML_LIBRARY_CURRIED_ONLY_DEMOS: &[&str] = &[
+    "let main = let g = List.map (fun n -> n + 1) in g [1; 2]",
+    "let main = List.map (List.map (fun n -> n + 1)) [[1]; [2]]",
+];
+
+/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes every rxm
+/// backend refuses with the cyclic higher-order call graph, while the reference and λ answer.
+const ML_LIBRARY_REFUSED_DEMOS: &[&str] =
+    &["let rec tri n = List.fold_left (fun acc k -> acc + tri k) n (if n = 0 then [] else [n - 1]) let main = tri 3"];
+
+/// The library's faults, which are its builtins': `head of empty list` and `tail of empty list`.
+const ML_LIBRARY_FAULT_DEMOS: &[&str] =
+    &["let main = List.hd []", "let main = List.tl []", "let main = List.nth [1] 3"];
+
+const CURRIED: Options = Options { currying: Currying::Curried };
+const ALL_AT_ONCE: Options = Options { currying: Currying::AllAtOnce };
+
+#[test]
+fn ml_library_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_LIBRARY_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_library_folds_cap_only_the_unary_leg_curried_and_run_everywhere_all_at_once() {
+    for src in ML_LIBRARY_UNARY_CAPPED_DEMOS {
+        assert_unary_stops_with(Language::Ml, CURRIED, src, |t| matches!(t, TmRun::HitCap), "HitCap");
+        assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
+    }
+}
+
+#[test]
+fn ml_library_fold_over_a_map_caps_both_tms_curried_and_runs_everywhere_all_at_once() {
+    for src in ML_LIBRARY_TM_CAPPED_DEMOS {
+        assert_tm_capped_with(Language::Ml, CURRIED, src);
+        assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
+    }
+}
+
+/// The rxm lowering of `src` under `options` is refused for a cyclic higher-order call graph, both TM
+/// legs refuse it, and λ reduces it to the reference's value.
+fn assert_refused_as_a_cyclic_graph(options: Options, src: &str) {
+    let reference = run_with(Language::Ml, options, src);
+    let prog = parsed_with(Language::Ml, options, src, &reference);
+    let want = reference.unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}")).observable();
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    assert_mints_no_bindable_name(Language::Ml, src, &core);
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
+    assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want), "reference vs λ disagree for: {src}");
+    match lower_program(&core) {
+        Err(redextape_core::tm::LowerError::Unsupported { what, .. })
+            if what.starts_with("cyclic higher-order call graph") => {}
+        other => panic!("{src} ({options:?}): expected the cyclic higher-order call graph refusal, got {other:?}"),
+    }
+    assert_tm_legs_refuse_with(Language::Ml, options, src);
+}
+
+#[test]
+fn ml_library_closures_over_a_partial_library_call_run_curried_and_are_refused_all_at_once() {
+    for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
+        assert_three_way_with(Language::Ml, CURRIED, src);
+        assert_refused_as_a_cyclic_graph(ALL_AT_ONCE, src);
+        assert_eq!(reference_value(CURRIED, src), reference_value(ALL_AT_ONCE, src), "{src}");
+    }
+}
+
+#[test]
+fn ml_library_recursion_through_a_fold_closure_is_refused_in_both_modes() {
+    for src in ML_LIBRARY_REFUSED_DEMOS {
+        for options in both_modes() {
+            assert_refused_as_a_cyclic_graph(options, src);
+            assert_eq!(reference_value(options, src), Value::Nat(6), "{src}");
+        }
+    }
+}
+
+#[test]
+fn ml_library_faults_diverge_on_all_backends_in_both_modes() {
+    for src in ML_LIBRARY_FAULT_DEMOS {
+        for options in both_modes() {
+            assert_three_way_diverges_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// The values the folds and the user `map` must give, which a fold run from the wrong end or a capture
+/// between the two `map`s changes.
+#[test]
+fn ml_library_folds_and_a_users_map_give_their_values() {
+    for (src, want) in [
+        (ML_LIBRARY_UNARY_CAPPED_DEMOS[1], Value::Nat(11)),
+        (ML_LIBRARY_UNARY_CAPPED_DEMOS[2], Value::Nat(1)),
+        (ML_LIBRARY_DEMOS[13], Value::list_of_nats(&[3, 4, 6])),
+        (ML_LIBRARY_DEMOS[14], Value::list_of_nats(&[1, 2])),
+    ] {
+        for options in both_modes() {
+            assert_eq!(reference_value(options, src), want, "{src} ({options:?})");
+        }
+    }
+}
+
+/// The native oracles copy the six rxML library lists.
+#[test]
+fn ml_library_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS.len()),
+        ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS.len()),
+        ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS.len()),
+        ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS.len()),
+        ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS.len()),
+        ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS.len()),
     ]);
 }

@@ -1136,7 +1136,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1514,6 +1514,12 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -1804,6 +1810,120 @@ fn cranelift_and_llvm_fault_on_an_option_fault_demo() {
             assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` rxML library lists, kept equal to them by that
+/// file's `ml_library_demos_stay_synced_with_every_copy`. That file says what each list does on each leg.
+/// Every leg in both modes.
+const ML_LIBRARY_DEMOS: &[&str] = &[
+    "let main = List.length [1; 2; 3]",
+    "let main = List.rev [1; 2; 3]",
+    "let main = List.append [1; 2] [3]",
+    "let add a b = a + b let main = List.map (add 1) [3; 1; 2]",
+    "let main = List.filter (fun n -> n > 1) [3; 1; 2]",
+    "let main = List.exists (fun n -> n > 2) [1; 3]",
+    "let main = List.for_all (fun n -> n > 0) [1; 0]",
+    "let main = List.concat [[1]; []; [2; 3]]",
+    "let main = List.nth [5; 6; 7] 1",
+    "let main = List.hd (List.tl [1; 2])",
+    "let main = let g = List.length in g [1; 2] + g []",
+    "let main = List.map List.length [[1]; []; [2; 3]]",
+    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+     let main = get (List 4) + List.length [1; 2]",
+    "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
+     let main = map (fun n -> n * 2) [1; 2; 3]",
+    "let main = List.map fst [(1, true); (2, false)]",
+];
+
+/// The folds: curried, the unary TM stops at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers. The `11` and `1` folds give `13` and `4` run from the wrong end.
+const ML_LIBRARY_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "let add a b = a + b let main = List.fold_left add 0 [1; 2; 3]",
+    "let main = List.fold_left (fun acc x -> acc * 2 + x) 0 [1; 0; 1; 1]",
+    "let main = List.fold_right (fun x acc -> acc * 2 + x) [1; 0; 0] 0",
+    "let add a b = a + b let main = let g = List.fold_left in let s = g add 0 in s [1; 2; 3]",
+];
+
+/// A fold over a map: curried, both TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers.
+const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
+    &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
+
+/// A library function partially applied to a closure and called later, and one mapped over a list:
+/// curried, every leg answers; all at once, every rxm backend refuses with `defunc`'s cyclic
+/// higher-order call graph, as redextape's `ys.map(…)` inside a closure is refused, while the reference
+/// and λ answer.
+const ML_LIBRARY_CURRIED_ONLY_DEMOS: &[&str] = &[
+    "let main = let g = List.map (fun n -> n + 1) in g [1; 2]",
+    "let main = List.map (List.map (fun n -> n + 1)) [[1]; [2]]",
+];
+
+/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes every rxm
+/// backend refuses with the cyclic higher-order call graph, while the reference and λ answer.
+const ML_LIBRARY_REFUSED_DEMOS: &[&str] =
+    &["let rec tri n = List.fold_left (fun acc k -> acc + tri k) n (if n = 0 then [] else [n - 1]) let main = tri 3"];
+
+/// The library's faults, which are its builtins': `head of empty list` and `tail of empty list`.
+const ML_LIBRARY_FAULT_DEMOS: &[&str] =
+    &["let main = List.hd []", "let main = List.tl []", "let main = List.nth [1] 3"];
+
+/// Every rxML library list that lowers agrees on the reference and both codegens at every level, in
+/// each mode it lowers in.
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_library_demos() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_LIBRARY_DEMOS.iter().chain(ML_LIBRARY_UNARY_CAPPED_DEMOS).chain(ML_LIBRARY_TM_CAPPED_DEMOS) {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+    }
+    for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
+        assert_cross_backend_agree_with(Language::Ml, Options { currying: Currying::Curried }, src);
+    }
+}
+
+/// Both codegens refuse a cyclic higher-order call graph at every level, as the rxm lowering does: the
+/// closures over a partial library call all at once, and recursion through a fold's closure in both
+/// modes.
+#[test]
+fn cranelift_and_llvm_refuse_the_ml_library_cyclic_call_graphs() {
+    let all_at_once = Options { currying: Currying::AllAtOnce };
+    let refused = ML_LIBRARY_CURRIED_ONLY_DEMOS.iter().map(|src| (all_at_once, *src)).chain(
+        ML_LIBRARY_REFUSED_DEMOS.iter().flat_map(|src| Currying::ALL.map(|currying| (Options { currying }, *src))),
+    );
+    for (options, src) in refused {
+        let reference = run_with(Language::Ml, options, src);
+        let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+        let cyclic = |run: &NativeRun| {
+            matches!(run, NativeRun::LowerError(redextape_core::tm::LowerError::Unsupported { what, .. })
+                if what.starts_with("cyclic higher-order call graph"))
+        };
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(cyclic(&cl), "cranelift {opt:?} `{src}` ({options:?}): {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(cyclic(&llvm), "llvm {opt:?} `{src}` ({options:?}): {llvm:?}");
+        }
+    }
+}
+
+/// The library's faults: both codegens fault at every level, with the reference's words, in each mode.
+#[test]
+fn cranelift_and_llvm_fault_on_the_ml_library_fault_demos() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_LIBRARY_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
+            for opt in OPT_LEVELS {
+                let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+                assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+                let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+                assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+            }
         }
     }
 }

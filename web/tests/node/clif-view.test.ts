@@ -577,7 +577,7 @@ describe('the tokens of every example', () => {
     listings().flatMap(({ name, listing }) => listing.rows.map((row) => ({ name, row })))
 
   it('has each example as built and optimised, and loses nothing of any row', () => {
-    expect(listings().length, 'precondition: every example, both listings').toBe(20)
+    expect(listings().length, 'precondition: every example, both listings').toBe(22)
     for (const { name, listing } of listings())
       expect(listing.rows.length, `precondition: ${name} has rows`).toBeGreaterThan(0)
     for (const { name, row } of rows()) {
@@ -618,7 +618,7 @@ describe('the tokens of every example', () => {
       'umin.i64',
       'umul_overflow.i64',
     ])
-    expect([...conditions].sort()).toEqual(['eq', 'ne', 'ugt', 'ule', 'ult'])
+    expect([...conditions].sort()).toEqual(['eq', 'ne', 'uge', 'ugt', 'ule', 'ult'])
   })
 
   it('reads every value, every name and every integer by its spelling, and nothing else as one', () => {

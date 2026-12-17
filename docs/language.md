@@ -355,15 +355,45 @@ let main =
 (* => ([3; 2], "hi!", ['a'; 'b'], 65) *)
 ```
 
-It has no `()`, records, `ref`, `as` patterns, type abbreviations, unary minus or modules.
+It has no `()`, records, `ref`, `as` patterns, type abbreviations, unary minus, `open` or
+user-defined modules.
+
+### The `List` module
+
+The standard library provides a `List` module:
+
+| Function | What it gives |
+|---|---|
+| `List.length xs` | the number of items |
+| `List.rev xs` | the items in the opposite order |
+| `List.rev_append xs ys` | `xs` reversed, then `ys` |
+| `List.append xs ys` | the items of `xs`, then those of `ys` |
+| `List.concat xss` | the items of each list in turn |
+| `List.map f xs` | `f` applied to each item |
+| `List.filter p xs` | the items `p` is true for |
+| `List.fold_left f acc xs` | `f acc x` applied to each item in turn, left to right |
+| `List.fold_right f xs acc` | `f x acc` applied to each item in turn, right to left |
+| `List.exists p xs` | whether `p` is true for some item |
+| `List.for_all p xs` | whether `p` is true for every item |
+| `List.hd xs`, `List.tl xs` | the first item, and the rest; an empty list stops the program |
+| `List.nth xs n` | the item at index `n` (from `0`); an index past the end stops the program |
+
+```ocaml
+let main =
+  let scores = [3; 7; 4; 9] in
+  let passing = List.filter (fun s -> s >= 5) scores in
+  let doubled = List.map (fun s -> s * 2) passing in
+  (List.length passing, List.fold_left (fun acc n -> acc + n) 0 doubled, List.rev passing)
+(* => (2, 32, [9; 7]) *)
+```
 
 ### Currying
 
-Functions take one argument at a time, as in OCaml, so `add 1` is a function. Each extra argument is
-another call, which costs the Turing machine many steps. The all-at-once setting passes a known
-function all its arguments in one call, and `add 1` still works. It's *functions* in the site's source
-view menu, and [`--ml-currying all-at-once`](../crates/redextape-cli/README.md#currying) on the
-command line.
+Functions take one argument at a time, as in OCaml, so `add 1` is a function; the `List` module's
+functions follow the same mode. Each extra argument is another call, which costs the Turing machine
+many steps. The all-at-once setting passes a known function all its arguments in one call, and
+`add 1` still works. It's *functions* in the site's source view menu, and
+[`--ml-currying all-at-once`](../crates/redextape-cli/README.md#currying) on the command line.
 
 ## What each backend can run
 

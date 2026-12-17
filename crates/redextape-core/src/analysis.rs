@@ -222,6 +222,7 @@ fn classify_ml(src: &str) -> Classified {
         | Ml::Colon
         | Ml::Arrow
         | Ml::Bar
+        | Ml::Dot
         | Ml::Eof => TokenClass::Punct,
     };
     let mut out: Classified = tokens.iter().filter(|t| t.kind != Ml::Eof).map(|t| (t.span, class(t.kind))).collect();

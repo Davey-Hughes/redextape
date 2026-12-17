@@ -44,10 +44,10 @@ cargo nextest run -p redextape-grammar-check
 
 | layer | what it does |
 |---|---|
-| `tree-sitter test` | `test/corpus/` holds **33** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons to the left, `^` to the right, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, and how a tuple and a tuple type group |
-| `ml::CORPUS` in `src/ml.rs` | twenty-nine programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS`, one with a two-parameter type, an `and` group and an arrow field, the eleven `ML_EVERYDAY_DEMOS` and one with annotated tuple and text types and escapes, compared span for span; every one must also parse under `Language::Ml.parse` |
+| `tree-sitter test` | `test/corpus/` holds **35** `tree-sitter test` cases, pinning tree shapes the differential cannot see: `::` to the right, comparisons to the left, `^` to the right, application over atoms, `not` taking one atom, how far `let`, `fun`, `function`, `if` and `match` reach, where a comment ends, how a constructor takes its payload, how a tuple and a tuple type group, and where `List.map` stands |
+| `ml::CORPUS` in `src/ml.rs` | thirty programs: the smallest, the six `ML_DEMOS` of `three_way_oracle.rs`, the golden fixture, two more, the six `ML_VARIANT_DEMOS`, one with a two-parameter type, an `and` group and an arrow field, the eleven `ML_EVERYDAY_DEMOS`, one with annotated tuple and text types and escapes, and one naming the `List` module, compared span for span; every one must also parse under `Language::Ml.parse` |
 | `tests/ml.rs` | every `.rxml` file in `web/src/examples`, chosen by `Language::from_extension`, and every input the `tree-sitter test` corpus holds but one, each held to the front end's parser and to the classifier |
-| `tests/golden.rs` | the fixtures *a commented function and its call*, *tuples, strings and characters* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
+| `tests/golden.rs` | the fixtures *a commented function and its call*, *tuples, strings and characters*, *a library function and its arguments* and `shapes.rxml`, written to `grammars/capture-golden.json` and compared there with the committed `.wasm` by `web/tests/browser/grammar-differential.test.ts` |
 
 The one corpus input `tests/ml.rs` leaves out is *a comment is one token up to the first closer*,
 which the front end refuses; the test asserts that it does, so the case cannot quietly become valid.
@@ -62,7 +62,7 @@ spans agree whichever way the grammar goes; `tests/ml.rs` asks the parser first 
 to its answer.
 
 **One gap, stated rather than left to be discovered.** `@function`, `@function.call`, `@variable`,
-`@variable.parameter`, `@type.builtin`, `@type` and `@constructor` all project to `Ident`, so the differential asserts *that* a
+`@variable.parameter`, `@type.builtin`, `@type`, `@constructor` and `@module` all project to `Ident`, so the differential asserts *that* a
 span is a name and never *which role* it has. The roles rest on `tree-sitter test` and on review.
 `@type.builtin` is `Ident` here and `Keyword` in the C table because the two lexers disagree: the ML
 lexer reads `nat`, `bool`, `char`, `string` and `list` as names, and they are names everywhere but a type.
@@ -316,9 +316,9 @@ and drift from this file, and Zed's capture vocabulary may need the copy adapted
 
 ## What the grammar covers
 
-`grammar.js` is **375 lines**. `queries/highlights.scm` holds **18 patterns** over **16 capture
+`grammar.js` is **381 lines**. `queries/highlights.scm` holds **20 patterns** over **17 capture
 names** (`@variable` is captured twice, on a name and on `_`, and `@type` twice, on a declared type's
-name and on a type variable), and `CAPTURE_CLASSES` has **16 rows**, one per name, which project onto
+name and on a type variable), and `CAPTURE_CLASSES` has **17 rows**, one per name, which project onto
 **8** distinct `TokenClass` values. Both directions are checked:
 every capture has a row, and every row is used.
 
@@ -343,8 +343,12 @@ Expressions are, loosest first: `let … in`, `fun`, `function`, `if … then �
 reaching as far right as it can; `||` and `&&`, to the right; `= <> < <= > >=`, to the left; `^`, to
 the right; `::`, to the right; `+ -` and `* / mod`, to the left; then application, an atom applied to
 atoms, left to right. `not` takes one atom, so `not (f x)` is written with the parentheses. Atoms are
-names, naturals, booleans, strings `"…"`, characters `'a'`, groups, tuples `(a, b, …)`, constructors
-and `[a; b; …]` lists, a final `;` allowed. A `function` takes its arms as a `match` does. A
+names, naturals, booleans, strings `"…"`, characters `'a'`, groups, tuples `(a, b, …)`, constructors,
+library functions and `[a; b; …]` lists, a final `;` allowed. A library function is a module, a
+function name and the `.` between, `List.map`: `@module`, a name, and `@punctuation.delimiter`; it is a
+value like a name, so it may be an application's function, an argument or a payload. The lexer reads
+`.` only after a constructor, so `x.map` and `1.5` are refused by both. A `function` takes its arms as
+a `match` does. A
 constructor's parenthesized fields are spelled as a tuple is and the grammar reads them as fields,
 `constructor_arguments`; whether `P (1, 2)` passes one tuple or two fields, the declaration alone
 decides, and both colour the same. A constructor applied to its payload, `Some x`

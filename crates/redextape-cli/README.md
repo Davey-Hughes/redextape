@@ -163,6 +163,10 @@ passes several arguments.
 - `all-at-once` makes it one call, which can cost a Turing machine far fewer steps. `add 1` still
   returns a function.
 
+The `List` module's functions follow the same mode: `List.fold_left` takes three arguments one at a
+time in `curried` and all three in one call in `all-at-once`, and a program that names a library
+function counts as lowered curried for the Turing machine cap hint.
+
 Both give the same answer wherever both typecheck. In all-at-once mode, only a function called by its
 name can take fewer arguments than it has: `(add) 1`, or passing `add` where a one-argument function is
 expected, is a type error. Partial applications can generate up to 100,000 syntax nodes per file, and

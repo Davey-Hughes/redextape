@@ -97,7 +97,13 @@ Desugaring leaves the backends little to know about:
   `Option` of another shape shadows it and refuses library methods whose type mentions `Option`. A
   method call that nothing in scope answers goes to the library, and desugar picks between methods
   of one name by the receiver's type. Only the functions a program uses are bound around it, under
-  `$` names no user name can capture.
+  `$` names no user name can capture, and library nodes carry no span. rxML's library is one module,
+  `List`, written in rxML (`src/library/list.rxml`) and named as `List.map`: the lexer reads `.`
+  only after a constructor, the parser reads `List.map` as the variable `List.map`, and the checker,
+  the arity pass and desugar ask `Library::named` for it only when no binding answers the name, so a
+  user's own `map` and the constructor `List` stay as they were. The library is built once per
+  currying mode and a program takes the one in its own mode, so `List.fold_left f acc xs` is three
+  calls curried and one call all at once; desugar binds it under `$list_fold_left`.
 
 ### λ backend
 

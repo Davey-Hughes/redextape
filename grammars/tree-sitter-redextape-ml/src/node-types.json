@@ -24,6 +24,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -59,6 +63,10 @@
           },
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -139,6 +147,10 @@
           },
           {
             "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -286,6 +298,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -371,6 +387,10 @@
           },
           {
             "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -539,6 +559,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -618,6 +642,10 @@
           },
           {
             "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -849,6 +877,10 @@
           "named": true
         },
         {
+          "type": "library_name",
+          "named": true
+        },
+        {
           "type": "list",
           "named": true
         },
@@ -969,6 +1001,10 @@
           },
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -1181,6 +1217,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -1380,6 +1420,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -1462,6 +1506,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -1541,6 +1589,10 @@
           },
           {
             "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -1647,6 +1699,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -1686,6 +1742,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "library_name",
+    "named": true,
+    "fields": {
+      "member": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "module": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "constructor",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1742,6 +1824,10 @@
         },
         {
           "type": "let_expression",
+          "named": true
+        },
+        {
+          "type": "library_name",
           "named": true
         },
         {
@@ -1935,6 +2021,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -2014,6 +2104,10 @@
           },
           {
             "type": "let_expression",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -2163,6 +2257,10 @@
             "named": true
           },
           {
+            "type": "library_name",
+            "named": true
+          },
+          {
             "type": "list",
             "named": true
           },
@@ -2226,6 +2324,10 @@
           },
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "library_name",
             "named": true
           },
           {
@@ -2455,6 +2557,10 @@
           "named": true
         },
         {
+          "type": "library_name",
+          "named": true
+        },
+        {
           "type": "list",
           "named": true
         },
@@ -2678,6 +2784,10 @@
         },
         {
           "type": "let_expression",
+          "named": true
+        },
+        {
+          "type": "library_name",
           "named": true
         },
         {
@@ -2915,6 +3025,10 @@
   },
   {
     "type": "->",
+    "named": false
+  },
+  {
+    "type": ".",
     "named": false
   },
   {

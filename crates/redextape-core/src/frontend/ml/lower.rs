@@ -76,7 +76,8 @@ pub(super) fn patterned(params: Vec<Written>, body: Expr, body_span: Span, hidde
 }
 
 /// How the parser lowers functions and applications: the mode it was asked for, and whether a curried
-/// lowering has yet split anything of several parameters or arguments, which `Program.curried` reports.
+/// lowering has yet split anything of several parameters or arguments or read a library name, which
+/// `Program.curried` reports.
 pub(super) struct Lowering {
     pub currying: Currying,
     pub split: bool,

@@ -1,5 +1,7 @@
 import arithmetic from './examples/arithmetic.rxt?raw'
 import closure from './examples/closure.rxt?raw'
+import countPassingMl from './examples/count-passing.rxml?raw'
+import countPassing from './examples/count-passing.rxt?raw'
 import countdownC from './examples/countdown.rxc?raw'
 import countdownMl from './examples/countdown.rxml?raw'
 import countdown from './examples/countdown.rxt?raw'
@@ -177,6 +179,15 @@ export const EXAMPLES: readonly Example[] = [
     value: '[(7, 3), (2, 1), (5, 2)]',
     outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
   },
+  {
+    id: 'count-passing',
+    language: 'redextape',
+    title: 'filter and count',
+    description: 'library methods given a named closure, keeping the scores of 5 or more; every leg ends at 2',
+    text: countPassing,
+    value: '2',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
   SUM_TO,
 ]
 
@@ -261,6 +272,13 @@ export const ML_EXAMPLES: readonly Example[] = [
     runLengthsMl,
     '[(7, 3); (2, 1); (5, 2)]',
     { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
+  ),
+  ml(
+    'count-passing',
+    'filter and count',
+    'List functions given a named function, keeping the scores of 5 or more; every leg ends at 2',
+    countPassingMl,
+    '2',
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

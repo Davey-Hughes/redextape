@@ -1,0 +1,3 @@
+let passes score = score >= 5
+
+let main = List.length (List.filter passes [3; 7; 5; 2])

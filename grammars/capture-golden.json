@@ -810,6 +810,37 @@
         [92, 93, "Punct"]
       ]
     },
+    "a library function and its arguments": {
+      "src": "let main = List.length (List.filter (fun n -> n > 1) [1; 2; 3])\n",
+      "spans": [
+        [0, 3, "Keyword"],
+        [4, 8, "Ident"],
+        [9, 10, "Operator"],
+        [11, 15, "Ident"],
+        [15, 16, "Punct"],
+        [16, 22, "Ident"],
+        [23, 24, "Punct"],
+        [24, 28, "Ident"],
+        [28, 29, "Punct"],
+        [29, 35, "Ident"],
+        [36, 37, "Punct"],
+        [37, 40, "Keyword"],
+        [41, 42, "Ident"],
+        [43, 45, "Punct"],
+        [46, 47, "Ident"],
+        [48, 49, "Operator"],
+        [50, 51, "Nat"],
+        [51, 52, "Punct"],
+        [53, 54, "Punct"],
+        [54, 55, "Nat"],
+        [55, 56, "Punct"],
+        [57, 58, "Nat"],
+        [58, 59, "Punct"],
+        [60, 61, "Nat"],
+        [61, 62, "Punct"],
+        [62, 63, "Punct"]
+      ]
+    },
     "shapes with a variant type": {
       "src": "type shape =\n  | Square of nat\n  | Rect of nat * nat\n\nlet area s =\n  match s with\n  | Square n -> n * n\n  | Rect (w, h) -> w * h\n\nlet rec total shapes =\n  match shapes with\n  | [] -> 0\n  | s :: rest -> area s + total rest\n\nlet main = total [Square 3; Rect (2, 5)]\n",
       "spans": [

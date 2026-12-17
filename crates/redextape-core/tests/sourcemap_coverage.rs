@@ -1085,3 +1085,44 @@ fn library_nodes_have_no_span_but_keep_their_rxm_links() {
     let add1 = find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "add1")).unwrap();
     assert!(map.source_span(add1.id()).is_some(), "the program's own `fn add1` keeps its span");
 }
+
+/// rxML's twin: `List.map`'s nodes, in either mode's library, have no span and keep their rxm links,
+/// and the name `List.map` keeps the span it is written at.
+#[test]
+fn rxml_library_nodes_have_no_span_but_keep_their_rxm_links() {
+    use redextape_core::language::{Currying, Language, Options, ParseFor};
+    let src = "let add1 x = x + 1\nlet main = List.map add1 [3; 1; 2]";
+    for currying in Currying::ALL {
+        let program = Language::Ml.parse_with(src, ParseFor::Run, Options { currying }).0.expect("parses");
+        let enc = redextape_core::tm::encoding::Unary::at(64);
+        let prepared = redextape_core::sourcemap::Prepared::new(&program);
+        let map = redextape_core::sourcemap::SourceMap::build_prepared(&prepared, &enc);
+        let core = prepared.into_parts().0;
+        let Some(Core::LetRec { id, value, .. }) =
+            find_first(&core, &|n| matches!(n, Core::LetRec { name, .. } if name == "$list_map"))
+        else {
+            panic!("no `$list_map` in {src} ({currying:?})")
+        };
+        let mut library = all_ids(value);
+        library.push(*id);
+        for id in &library {
+            assert_eq!(map.source_span(*id), None, "library node {id} has a span ({currying:?})");
+            assert!(!map.node_to_source.contains_key(id), "library node {id} is in the source leg ({currying:?})");
+        }
+        assert!(library.iter().any(|id| map.node_to_rxm.contains_key(id)), "no library node owns an rxm instruction");
+        // The library's own recursive call has no span; the program's one reference keeps its own.
+        let mut spans = Vec::new();
+        let mut stack = vec![&core];
+        while let Some(n) = stack.pop() {
+            if let Core::Var(id, name) = n
+                && name == "$list_map"
+                && let Some(span) = map.source_span(*id)
+            {
+                spans.push((span.start, span.end));
+            }
+            n.for_each_child(&mut |c| stack.push(c));
+        }
+        let at = src.find("List.map").unwrap();
+        assert_eq!(spans, [(at, at + "List.map".len())], "{currying:?}");
+    }
+}

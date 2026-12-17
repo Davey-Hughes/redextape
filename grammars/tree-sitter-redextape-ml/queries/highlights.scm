@@ -30,8 +30,9 @@
 
 ; `->` and `:` are punctuation to the classifier, in a type, an arm or a `fun` alike. A `,` separates
 ; a tuple's parts, a constructor's fields, its pattern's fields or a type's arguments; a `*` between a
-; constructor's fields or a tuple type's parts is the lexer's `Star`, an operator, above.
-[";" ";;" "|" "->" ":" ","] @punctuation.delimiter
+; constructor's fields or a tuple type's parts is the lexer's `Star`, an operator, above. A `.` joins a
+; library module and its function.
+[";" ";;" "|" "->" ":" "," "."] @punctuation.delimiter
 
 ; Every name, and `_` in a pattern or a type, which the classifier calls an identifier too.
 (identifier) @variable
@@ -44,7 +45,9 @@
 (type_variable) @type
 
 ; Roles, refining the above for an editor. All project to `Ident`, so the differential cannot tell
-; them apart.
+; them apart. `@module` is the `List` of `List.map`.
 (binding name: (identifier) @function parameters: (parameters))
 (application_expression function: (identifier) @function.call)
 (parameter name: (identifier) @variable.parameter)
+(library_name module: (constructor) @module)
+(application_expression function: (library_name member: (identifier) @function.call))

@@ -1560,7 +1560,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. These stop at the TM's caps, which this file's
 /// four-way needs, so they take only the native-against-rxm check.
@@ -2305,6 +2305,12 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
+    ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -2635,6 +2641,138 @@ fn option_faults_diverge_on_native() {
                 assert_eq!(native, e.message, "native fault for {src}");
             }
             (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+        }
+    }
+}
+
+/// Copies of `redextape-core`'s `three_way_oracle.rs` rxML library lists, kept equal to them by that
+/// file's `ml_library_demos_stay_synced_with_every_copy`. That file says what each list does on each leg.
+/// Every leg in both modes.
+const ML_LIBRARY_DEMOS: &[&str] = &[
+    "let main = List.length [1; 2; 3]",
+    "let main = List.rev [1; 2; 3]",
+    "let main = List.append [1; 2] [3]",
+    "let add a b = a + b let main = List.map (add 1) [3; 1; 2]",
+    "let main = List.filter (fun n -> n > 1) [3; 1; 2]",
+    "let main = List.exists (fun n -> n > 2) [1; 3]",
+    "let main = List.for_all (fun n -> n > 0) [1; 0]",
+    "let main = List.concat [[1]; []; [2; 3]]",
+    "let main = List.nth [5; 6; 7] 1",
+    "let main = List.hd (List.tl [1; 2])",
+    "let main = let g = List.length in g [1; 2] + g []",
+    "let main = List.map List.length [[1]; []; [2; 3]]",
+    "type box = List of nat | Empty let get b = match b with List n -> n | Empty -> 0 \
+     let main = get (List 4) + List.length [1; 2]",
+    "let rec map f xs = match xs with [] -> [] | x :: rest -> f x + 1 :: List.map f rest \
+     let main = map (fun n -> n * 2) [1; 2; 3]",
+    "let main = List.map fst [(1, true); (2, false)]",
+];
+
+/// The folds: curried, the unary TM stops at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers. The `11` and `1` folds give `13` and `4` run from the wrong end.
+const ML_LIBRARY_UNARY_CAPPED_DEMOS: &[&str] = &[
+    "let add a b = a + b let main = List.fold_left add 0 [1; 2; 3]",
+    "let main = List.fold_left (fun acc x -> acc * 2 + x) 0 [1; 0; 1; 1]",
+    "let main = List.fold_right (fun x acc -> acc * 2 + x) [1; 0; 0] 0",
+    "let add a b = a + b let main = let g = List.fold_left in let s = g add 0 in s [1; 2; 3]",
+];
+
+/// A fold over a map: curried, both TMs stop at `TM_DEFAULT_CAPS` while every other leg answers; all at
+/// once, every leg answers.
+const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
+    &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
+
+/// A library function partially applied to a closure and called later, and one mapped over a list:
+/// curried, every leg answers; all at once, every rxm backend refuses with `defunc`'s cyclic
+/// higher-order call graph, as redextape's `ys.map(…)` inside a closure is refused, while the reference
+/// and λ answer.
+const ML_LIBRARY_CURRIED_ONLY_DEMOS: &[&str] = &[
+    "let main = let g = List.map (fun n -> n + 1) in g [1; 2]",
+    "let main = List.map (List.map (fun n -> n + 1)) [[1]; [2]]",
+];
+
+/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes every rxm
+/// backend refuses with the cyclic higher-order call graph, while the reference and λ answer.
+const ML_LIBRARY_REFUSED_DEMOS: &[&str] =
+    &["let rec tri n = List.fold_left (fun acc k -> acc + tri k) n (if n = 0 then [] else [n - 1]) let main = tri 3"];
+
+/// The library's faults, which are its builtins': `head of empty list` and `tail of empty list`.
+const ML_LIBRARY_FAULT_DEMOS: &[&str] =
+    &["let main = List.hd []", "let main = List.tl []", "let main = List.nth [1] 3"];
+
+const CURRIED: Options = Options { currying: Currying::Curried };
+const ALL_AT_ONCE: Options = Options { currying: Currying::AllAtOnce };
+
+/// The library demos on all four legs in each mode, the folds with only the binary TM curried, where
+/// the unary one caps, and the fold over a map without a TM curried, where both cap.
+#[test]
+fn four_way_oracle_on_the_ml_library_demos_in_both_modes() {
+    for (_, kind) in encodings() {
+        for options in both_modes() {
+            for src in ML_LIBRARY_DEMOS {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+        }
+        for src in ML_LIBRARY_UNARY_CAPPED_DEMOS.iter().chain(ML_LIBRARY_TM_CAPPED_DEMOS) {
+            assert_four_way_with(Language::Ml, ALL_AT_ONCE, src, kind);
+        }
+        for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
+            assert_four_way_with(Language::Ml, CURRIED, src, kind);
+        }
+    }
+    for src in ML_LIBRARY_UNARY_CAPPED_DEMOS {
+        assert_four_way_with(Language::Ml, CURRIED, src, EncodingKind::Binary);
+    }
+}
+
+/// Native against the rxm interpreter on every library demo it lowers, in each mode.
+#[test]
+fn native_matches_rxm_interp_on_the_ml_library_demos_in_both_modes() {
+    for options in both_modes() {
+        for src in ML_LIBRARY_DEMOS.iter().chain(ML_LIBRARY_UNARY_CAPPED_DEMOS).chain(ML_LIBRARY_TM_CAPPED_DEMOS) {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+    for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
+        assert_native_matches_rxm_with(Language::Ml, CURRIED, src);
+    }
+}
+
+/// Native refuses, as the rxm lowering does, for a cyclic higher-order call graph: the closures over a
+/// partial library call all at once, and recursion through a fold's closure in both modes.
+#[test]
+fn native_refuses_the_ml_library_cyclic_call_graphs() {
+    let refused = ML_LIBRARY_CURRIED_ONLY_DEMOS
+        .iter()
+        .map(|src| (ALL_AT_ONCE, *src))
+        .chain(ML_LIBRARY_REFUSED_DEMOS.iter().flat_map(|src| both_modes().map(|options| (options, *src))));
+    for (options, src) in refused {
+        let reference = run_with(Language::Ml, options, src);
+        let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+        assert!(reference.is_ok(), "the reference runs {src}: {reference:?}");
+        match run_native(&core, DEFAULT_CAPS) {
+            NativeRun::LowerError(redextape_core::tm::LowerError::Unsupported { what, .. })
+                if what.starts_with("cyclic higher-order call graph") => {}
+            other => panic!("{src} ({options:?}): expected the cyclic higher-order call graph refusal, got {other:?}"),
+        }
+    }
+}
+
+/// The library's faults are native's and the rxm interpreter's, worded as the reference words them.
+#[test]
+fn ml_library_faults_diverge_on_native_in_both_modes() {
+    for src in ML_LIBRARY_FAULT_DEMOS {
+        for options in both_modes() {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+            match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+                (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                    assert_eq!(rxm, e.message, "rxm fault for {src}");
+                    assert_eq!(native, e.message, "native fault for {src}");
+                }
+                (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+            }
         }
     }
 }

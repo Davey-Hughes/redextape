@@ -103,7 +103,7 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let mut g = Lower::new(program, &types, &defs);
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
-    let core = include_library(&mut g, core, &spans, library::of(program.language));
+    let core = include_library(&mut g, core, &spans, library::of(program.language, program.curried));
     if types.iter().all(|((_, site), ty)| *site != TypedSite::Operands || *ty == Ty::Nat) {
         return (core, spans);
     }
@@ -2287,9 +2287,9 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
     included
 }
 
-/// Rename each method call no enclosing binder answers, and that names a library method, to the
-/// method's `$` name, and answer the index of every library function `core` names. ITERATIVE, with a
-/// scope chain as `free_member_refs` keeps one.
+/// Rename each method call no enclosing binder answers that names a library method, and each
+/// library function's name (`List.map`), to its `$` name, and answer the index of every library
+/// function `core` names. ITERATIVE, with a scope chain as `free_member_refs` keeps one.
 ///
 /// A method call is an `Apply` whose callee is a bare `Var` with the call's own span: the
 /// `Expr::Method` arm gives its callee the whole call's span, while a `Call`'s callee is an expression
@@ -2297,7 +2297,7 @@ fn include_file(g: &mut Lower<'_>, run: &[Stmt], renames: &HashMap<&str, &str>, 
 /// several types' methods share is the method of the receiver type typeck recorded at that span; with
 /// none recorded (an ill-typed call), the name is left bare, as an unbound one is.
 fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTypes, library: &Library) -> Vec<usize> {
-    /// Push `body` with `names` bound, those among library methods only, as nothing else is looked up.
+    /// Push `body` with `names` bound, those among library names only, as nothing else is looked up.
     fn bind<'n>(
         chain: &mut Vec<(String, usize)>,
         mut scope: usize,
@@ -2305,7 +2305,7 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTyp
         library: &Library,
     ) -> usize {
         for name in names {
-            if library.methods(name).next().is_some() {
+            if library.methods(name).next().is_some() || library.named(name).is_some() {
                 chain.push((name.clone(), scope));
                 scope = chain.len() - 1;
             }
@@ -2316,22 +2316,28 @@ fn name_library_calls(core: &mut Core, spans: &[(NodeId, Span)], types: &NodeTyp
     let mut chain: Vec<(String, usize)> = Vec::new();
     let mut roots: Vec<usize> = Vec::new();
     let mut work: Vec<(&mut Core, usize)> = vec![(core, NO_SHADOW)];
+    let bound = |chain: &[(String, usize)], mut at: usize, name: &str| {
+        while let Some((b, parent)) = chain.get(at) {
+            if b == name {
+                return true;
+            }
+            at = *parent;
+        }
+        false
+    };
     while let Some((node, scope)) = work.pop() {
+        if let Core::Var(_, name) = &mut *node
+            && let Some(f) = library.named(name)
+            && !bound(&chain, scope, name)
+        {
+            *name = f.alias.clone();
+        }
         if let Core::Apply(call, callee, _) = &mut *node
             && let Core::Var(id, name) = &mut **callee
             && library.methods(name).next().is_some()
         {
-            let mut at = scope;
-            let mut bound = false;
-            while let Some((b, parent)) = chain.get(at) {
-                if b == name {
-                    bound = true;
-                    break;
-                }
-                at = *parent;
-            }
             let span_of = span_of.get_or_insert_with(|| spans.iter().copied().collect());
-            if !bound
+            if !bound(&chain, scope, name)
                 && let Some(span) = span_of.get(id).filter(|s| span_of.get(call) == Some(*s))
                 && let Some(method) = pick_method(library, name, types.get(&(*span, TypedSite::Receiver)))
             {

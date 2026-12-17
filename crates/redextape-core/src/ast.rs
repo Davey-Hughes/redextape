@@ -11,8 +11,10 @@ pub struct Program {
     /// The language the program was written in, which is what its types and values print in.
     pub language: Language,
     /// True only for an rxML program parsed curried whose lowering split a function of several
-    /// parameters or an application of several arguments into one per call. A front-end hint, not a
-    /// meaning: nothing after the parse reads it but what says so to the user.
+    /// parameters or an application of several arguments into one per call, or that names a library
+    /// function, `List.map`. So for a program that names one it is the mode it was parsed in, and the
+    /// library it reaches (`library::of`) is the one built in that mode; otherwise it is a front-end
+    /// hint that nothing after the parse reads but what says so to the user.
     pub curried: bool,
 }
 

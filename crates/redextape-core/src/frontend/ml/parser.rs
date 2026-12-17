@@ -28,6 +28,22 @@ type PResult<T> = Result<T, Diagnostic>;
 /// A parse of `src` lowered as `currying` says, and its diagnostics. `None` for `ParseFor::Run` unless
 /// all of `src` lexed, parsed and lowered cleanly, and for `ParseFor::Nav` only past `MAX_TOKENS`.
 pub(crate) fn parse(src: &str, purpose: ParseFor, currying: Currying) -> (Option<Program>, Vec<Diagnostic>) {
+    parse_items(src, purpose, currying, true)
+}
+
+/// A library file's text, read as `parse` reads a program for `ParseFor::Run` but with no `let main`
+/// required: a library holds only functions, which `library::Library::build` checks.
+pub(crate) fn parse_library(src: &str, currying: Currying) -> (Option<Program>, Vec<Diagnostic>) {
+    parse_items(src, ParseFor::Run, currying, false)
+}
+
+/// `parse`, with `needs_main` false for a library file.
+fn parse_items(
+    src: &str,
+    purpose: ParseFor,
+    currying: Currying,
+    needs_main: bool,
+) -> (Option<Program>, Vec<Diagnostic>) {
     let (tokens, _comments, mut diags) = lex(src);
     let clean_lex = diags.is_empty();
     if tokens.len() > MAX_TOKENS {
@@ -52,6 +68,7 @@ pub(crate) fn parse(src: &str, purpose: ParseFor, currying: Currying) -> (Option
         ctor_result_args_left: MAX_TOKENS,
         wildcard_fields_left: MAX_TOKENS,
         hidden: 0,
+        needs_main,
     };
     let mut program = p.program();
     program.curried = currying == Currying::Curried && p.lowering.split;
@@ -91,6 +108,8 @@ struct Parser<'a> {
     /// How many hidden parameters, `$arg{n}`, have been named: one for each patterned or `_`
     /// parameter and each `function`.
     hidden: usize,
+    /// Whether a missing `let main` is an error: false only for a library file.
+    needs_main: bool,
 }
 
 /// What a constructor name stands for.
@@ -215,7 +234,9 @@ impl Parser<'_> {
         let tail = match main {
             Main::Found(e) => Some(Box::new(e)),
             Main::NotYet => {
-                self.diags.push(Diagnostic::error(end, "an rxML program ends with `let main = …`, which it lacks"));
+                if self.needs_main {
+                    self.diags.push(Diagnostic::error(end, "an rxML program ends with `let main = …`, which it lacks"));
+                }
                 None
             }
         };
@@ -989,18 +1010,28 @@ impl Parser<'_> {
             return self.construct();
         }
         let callee = self.atom()?;
+        self.applied(t, callee)
+    }
+
+    /// `callee`, which starts at `start`, applied to the atoms after it.
+    fn applied(&mut self, start: Token, callee: Expr) -> PResult<Expr> {
         let mut args = Vec::new();
         while self.starts_atom() {
             args.push(self.atom()?);
         }
-        let span = t.span.merge(self.tokens[self.pos - 1].span);
+        let span = start.span.merge(self.tokens[self.pos - 1].span);
         Ok(self.lowering.apply(callee, args, span))
     }
 
     /// A constructor and its payload, `Some x` or `Rect (w, h)`: one call of every field, whatever the
-    /// currying mode, or a nullary constructor alone.
+    /// currying mode, or a nullary constructor alone. A `.` after it makes it a library module instead,
+    /// whose function is applied as any callee is.
     fn construct(&mut self) -> PResult<Expr> {
         let tok = self.bump();
+        if self.is(TokenKind::Dot) {
+            let callee = self.library_name(tok)?;
+            return self.applied(tok, callee);
+        }
         let (name, ctor) = self.constructor(tok)?;
         if !self.starts_atom() {
             return Ok(self.constructor_atom(tok, &name, &ctor));
@@ -1049,6 +1080,21 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::RParen, "`,` or `)`")?;
         Ok(fields)
+    }
+
+    /// `Module.name`, the `.` next after the module at `module`: an `Expr::Var` named as written, spanning
+    /// both halves. No binding's name holds a `.`, so only the library answers it. Reading one fixes
+    /// `Program.curried` to the mode, as the library a program reaches is the one built in its mode.
+    fn library_name(&mut self, module: Token) -> PResult<Expr> {
+        self.bump();
+        let module_name = self.text(module.span).to_string();
+        if !self.is(TokenKind::Ident) {
+            return Err(self.unexpected(&format!("a function name after `{module_name}.`")));
+        }
+        let member = self.bump();
+        self.lowering.split = true;
+        let name = format!("{module_name}.{}", self.text(member.span));
+        Ok(Expr::Var { name, span: module.span.merge(member.span) })
     }
 
     /// The type and arity of the constructor `tok` names, which an earlier declaration declares.
@@ -1108,6 +1154,9 @@ impl Parser<'_> {
             // A constructor as an argument takes no payload: `f Some x` passes `Some` to `f`.
             TokenKind::Ctor => {
                 self.bump();
+                if self.is(TokenKind::Dot) {
+                    return self.library_name(t);
+                }
                 let (name, ctor) = self.constructor(t)?;
                 Ok(self.constructor_atom(t, &name, &ctor))
             }

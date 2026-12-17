@@ -76,7 +76,8 @@ pub const REDEXTAPE_C: &[(&str, TokenClass)] = &[
 ///
 /// `@variable` also covers `_`, which the ML classifier calls an identifier in patterns and types.
 /// `@type` is a declared type's name or a type variable, `'a`, and `@constructor` a constructor: the
-/// lexer reads each as one word, so each is an `Ident`, as a name is.
+/// lexer reads each as one word, so each is an `Ident`, as a name is. `@module` is the `List` of
+/// `List.map`, a constructor's word to the lexer and so an `Ident` too.
 pub const REDEXTAPE_ML: &[(&str, TokenClass)] = &[
     ("keyword", TokenClass::Keyword),
     ("type.builtin", TokenClass::Ident),
@@ -94,6 +95,7 @@ pub const REDEXTAPE_ML: &[(&str, TokenClass)] = &[
     ("variable.parameter", TokenClass::Ident),
     ("type", TokenClass::Ident),
     ("constructor", TokenClass::Ident),
+    ("module", TokenClass::Ident),
 ];
 
 /// λ. `@variable.parameter` is a `Binder` here and an `Ident` in the mini-language, because
@@ -237,8 +239,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fifteen_twelve_sixteen_five_thirteen_and_thirteen() {
+    fn the_row_counts_are_fifteen_twelve_seventeen_five_thirteen_and_thirteen() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [15, 12, 16, 5, 13, 13]);
+        assert_eq!(counts, [15, 12, 17, 5, 13, 13]);
     }
 }
