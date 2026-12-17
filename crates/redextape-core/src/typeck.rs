@@ -46,8 +46,8 @@ pub fn result_type(program: &Program) -> Result<Ty, Vec<Diagnostic>> {
 pub enum TypedSite {
     /// The operand type of an `==`, `!=`, `+` or ordering, at the operator's own span (no two `Binary`
     /// nodes share one), or of a compound `+=` at its statement's span. `desugar` reads it to lower a
-    /// comparison of `Bool`s, strings, lists or tuples, which the backends cannot compare as `Nat`s, and
-    /// a `+` or ordering of `String`s.
+    /// comparison of `Bool`s, strings, lists, tuples or declared types, which the backends cannot compare
+    /// as `Nat`s, and a `+` or ordering of `String`s.
     Operands,
     /// The record type a field is read from or stored into: at a `p.x` access's own span, or at a field's
     /// name span in the path of `p.x = e`. `desugar` reads it to find the field's place among the cells.
@@ -65,6 +65,14 @@ pub type NodeTypes = HashMap<(Span, TypedSite), Ty>;
 #[must_use]
 pub fn node_types(program: &Program) -> NodeTypes {
     infer_program(program).node_types
+}
+
+/// `node_types`, with the types the program declares from the same inference run: what `desugar` reads to
+/// lower a comparison of declared types field by field.
+#[must_use]
+pub(crate) fn node_types_and_defs(program: &Program) -> (NodeTypes, TyDefs) {
+    let inferred = infer_program(program);
+    (inferred.node_types, inferred.defs)
 }
 
 /// What one inference run over a whole program found. `typecheck`, `result_type` and `node_types` each
@@ -1072,27 +1080,48 @@ impl<'a> Infer<'a> {
     fn settle_operand_site(&mut self, site: &OperandSite) {
         let ty = self.resolve(&site.ty);
         let refusal = match site.op {
-            BinOp::Eq | BinOp::Ne if !comparable(&ty, &self.rigid) => {
+            BinOp::Eq | BinOp::Ne => {
                 let op = match (self.language, site.op == BinOp::Ne) {
                     (Language::Ml, false) => "=",
                     (Language::Ml, true) => "<>",
                     (_, false) => "==",
                     (_, true) => "!=",
                 };
-                Some(("compare", op))
+                match comparable(&ty, &self.rigid, &self.decls.defs, self.language) {
+                    Ok(()) => None,
+                    Err(why) => Some(("compare", op, self.incomparable_ending(&ty, why, op))),
+                }
             }
-            BinOp::Add if !addable(&ty) => Some(("add", if site.compound { "+=" } else { "+" })),
+            BinOp::Add if !addable(&ty) => Some(("add", if site.compound { "+=" } else { "+" }, None)),
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if !orderable(&ty) => {
-                Some(("order", crate::printer::op_text(site.op)))
+                Some(("order", crate::printer::op_text(site.op), None))
             }
             _ => None,
         };
         if site.check
-            && let Some((verb, op)) = refusal
+            && let Some((verb, op, ending)) = refusal
         {
-            self.error(site.span, format!("cannot {verb} values of type `{}` with `{op}`", self.type_text(&ty)));
+            let ending = ending.unwrap_or_default();
+            self.error(
+                site.span,
+                format!("cannot {verb} values of type `{}` with `{op}`{ending}", self.type_text(&ty)),
+            );
         }
         self.node_types.insert((site.span, TypedSite::Operands), ty);
+    }
+
+    /// What a refused comparison's message says after the operand type, `op` being its operator: nothing for a
+    /// part outside every declared type's fields, which the operand type already shows.
+    fn incomparable_ending(&self, ty: &Ty, why: Incomparable, op: &str) -> Option<String> {
+        match why {
+            Incomparable::Bare => None,
+            Incomparable::Holds(part) => {
+                let (_, part) = self.type_pair(ty, &part);
+                Some(format!(": it holds a value of type `{part}`"))
+            }
+            Incomparable::Limit => Some(": its fields exceed the type expansion limit".to_string()),
+            Incomparable::Struct => Some(format!(": C has no `{op}` on a struct, so compare the members")),
+        }
     }
 
     /// Wait for, or settle, an operator site whose operands have just been unified.
@@ -2799,27 +2828,71 @@ fn orderable(ty: &Ty) -> bool {
     }
 }
 
-/// Can `==` and `!=` compare values of `ty`? `Nat`, `Bool`, `Char`, `String`, a list of a comparable type
-/// and a tuple whose parts are all comparable; a named type is not. Every arm is written out, with no `_`, so a new type has
-/// to answer here.
+/// Why `==` and `!=` cannot compare values of a type.
+#[derive(Debug, PartialEq)]
+enum Incomparable {
+    /// A function, a `Unit` or a declared type parameter outside every declared type's fields: the operand
+    /// type, which the message shows, already holds it in plain sight.
+    Bare,
+    /// A part of this type inside a declared type's fields, the first breadth first in declaration order.
+    Holds(Ty),
+    /// The declared types' fields, instantiated at their arguments, ran past `MAX_INSTANTIATION_WORK` or
+    /// `MAX_TY_DEPTH`: a generic type whose fields keep growing its arguments has no end to expand.
+    Limit,
+    /// A C `struct`, which C compares by no operator.
+    Struct,
+}
+
+/// Can `==` and `!=` compare values of `ty`? `Nat`, `Bool`, `Char`, `String`, and lists, tuples and declared
+/// types built of only those, a declared type's fields read at its arguments in every variant. Every arm is
+/// written out, with no `_`, so a new type has to answer here.
 ///
-/// A worklist, not recursion: nothing bounds how deep an inferred type nests.
+/// A queue, not recursion, since nothing bounds how deep an inferred type nests. A declared type is expanded
+/// once per name and arguments (by name alone, `Nest<A>` holding a `Nest<(A, A)>` would pass unexamined), each
+/// field charged with `reserve_type` against one `MAX_INSTANTIATION_WORK` per comparison before it is built.
 ///
 /// A declared type parameter, a variable in `rigid`, is not comparable: `T` may be a function type.
-fn comparable(ty: &Ty, rigid: &HashMap<u32, String>) -> bool {
-    let mut work = vec![ty];
-    while let Some(ty) = work.pop() {
-        match ty {
-            Ty::Var(v) if rigid.contains_key(v) => return false,
-            // `settle_operand_sites` binds every flexible variable left in a site, so one is never met here.
+/// `settle_operand_sites` binds every flexible variable left in a site, so one is never met here.
+fn comparable(ty: &Ty, rigid: &HashMap<u32, String>, defs: &TyDefs, language: Language) -> Result<(), Incomparable> {
+    use std::borrow::Cow;
+    use std::collections::VecDeque;
+    let refuse = |ty: &Ty, inside: bool| -> Result<(), Incomparable> {
+        Err(if inside { Incomparable::Holds(ty.clone()) } else { Incomparable::Bare })
+    };
+    // Each entry is a type to check and whether it was found inside a declared type's fields. The operand
+    // type is borrowed; an instantiated field type, and every part of one, is owned.
+    let mut work: VecDeque<(Cow<'_, Ty>, bool)> = VecDeque::from([(Cow::Borrowed(ty), false)]);
+    let mut expanded: HashSet<Ty> = HashSet::new();
+    let mut left = MAX_INSTANTIATION_WORK;
+    while let Some((ty, inside)) = work.pop_front() {
+        match ty.as_ref() {
+            Ty::Var(v) if rigid.contains_key(v) => return refuse(&ty, inside),
             Ty::Nat | Ty::Bool | Ty::Char | Ty::String | Ty::Var(_) => {}
-            Ty::List(elem) => work.push(elem),
-            Ty::Tuple(parts) => work.extend(parts),
-            // A declared type is compared by no helper yet: named-type equality is a later change.
-            Ty::Fun(..) | Ty::Unit | Ty::Named(..) | Ty::WithDefs(..) => return false,
+            Ty::Fun(..) | Ty::Unit | Ty::WithDefs(..) => return refuse(&ty, inside),
+            Ty::Named(..) if language == Language::C => return Err(Incomparable::Struct),
+            Ty::Named(name, args) => {
+                // An unknown name or a wrong argument count was refused where the type was written.
+                let Some(def) = defs.get(name).filter(|def| def.params.len() == args.len()) else { continue };
+                if !expanded.insert(ty.as_ref().clone()) {
+                    continue;
+                }
+                for field in def.field_types() {
+                    if reserve_type(field, TypeVars::Params(args), MAX_TY_DEPTH, &mut left).is_err() {
+                        return Err(Incomparable::Limit);
+                    }
+                    work.push_back((Cow::Owned(subst_params(field, args)), true));
+                }
+            }
+            Ty::List(_) | Ty::Tuple(_) => match ty {
+                Cow::Borrowed(Ty::List(elem)) => work.push_back((Cow::Borrowed(elem), inside)),
+                Cow::Borrowed(Ty::Tuple(parts)) => work.extend(parts.iter().map(|p| (Cow::Borrowed(p), inside))),
+                Cow::Owned(Ty::List(elem)) => work.push_back((Cow::Owned(*elem), inside)),
+                Cow::Owned(Ty::Tuple(parts)) => work.extend(parts.into_iter().map(|p| (Cow::Owned(p), inside))),
+                Cow::Borrowed(_) | Cow::Owned(_) => {}
+            },
         }
     }
-    true
+    Ok(())
 }
 
 fn reserve_field_work(ty: &Ty, vars: TypeVars<'_, '_>, left: &mut usize) -> bool {
@@ -3954,8 +4027,98 @@ mod enum_tests {
         );
         let arity = only(&format!("{OPTION}Option::Some(1, 2)"));
         assert!(arity.0.contains("argument"), "{arity:?}");
-        // A declared type is no comparable value.
-        assert!(only(&format!("{OPTION}Option::Some(1) == Option::Some(1)")).0.contains("Option<Nat>"));
+        // A declared type compares when what its fields hold does.
+        assert_eq!(errors(&format!("{OPTION}Option::Some(1) == Option::Some(1)")), vec![]);
+    }
+
+    /// A comparison of declared types is refused for the first part no `==` compares, breadth first in
+    /// declaration order, at the operator, and the part is named after a colon only when a declared type's
+    /// fields hold it. Type checking alone: with declared types remembered by name, not arguments, `Nest`
+    /// would pass the check and reach the lowering.
+    #[test]
+    fn a_declared_type_is_compared_by_what_its_fields_hold() {
+        let option = |rest: &str| format!("{OPTION}{rest}");
+        let refused = [
+            (
+                "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Const(1) == Op::Const(1)".to_string(),
+                "cannot compare values of type `Op` with `==`: it holds a value of type `(Nat) -> Nat`",
+                "Op::Const(1) == Op::Const(1)",
+            ),
+            (
+                "enum Op { Inc(fn(Nat) -> Nat) } Op::Inc(|x| x) != Op::Inc(|x| x)".to_string(),
+                "cannot compare values of type `Op` with `!=`: it holds a value of type `(Nat) -> Nat`",
+                "Op::Inc(|x| x) != Op::Inc(|x| x)",
+            ),
+            (
+                option("Option::Some({ let x = 1; }) == Option::None"),
+                "cannot compare values of type `Option<Unit>` with `==`: it holds a value of type `Unit`",
+                "Option::Some({ let x = 1; }) == Option::None",
+            ),
+            (
+                option("fn f<T>(a: Option<T>, b: Option<T>) -> Bool { a == b } 0"),
+                "cannot compare values of type `Option<T>` with `==`: it holds a value of type `T`",
+                "a == b",
+            ),
+            // Breadth first: `Out`'s own function field before the one inside its `In`.
+            (
+                "struct In { f: fn(Nat) -> Nat } struct Out { i: In, g: fn(Bool) -> Bool } \
+                 let o = Out { i: In { f: |x| x }, g: |b| b }; o == o"
+                    .to_string(),
+                "cannot compare values of type `Out` with `==`: it holds a value of type `(Bool) -> Bool`",
+                "o == o",
+            ),
+            (
+                "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } [[Op::Const(1)]] == []".to_string(),
+                "cannot compare values of type `List<List<Op>>` with `==`: it holds a value of type `(Nat) -> Nat`",
+                "[[Op::Const(1)]] == []",
+            ),
+            // Its arguments keep growing, so its fields never end.
+            (
+                "enum Nest<A> { End, More(A, Nest<(A, A)>) } Nest::More(1, Nest::End) == Nest::End".to_string(),
+                "cannot compare values of type `Nest<Nat>` with `==`: its fields exceed the type expansion limit",
+                "Nest::More(1, Nest::End) == Nest::End",
+            ),
+            // Outside a declared type's fields the message stays as it was.
+            (
+                "fn f<T>(a: T, b: T) -> Bool { a == b } 0".to_string(),
+                "cannot compare values of type `T` with `==`",
+                "a == b",
+            ),
+            (
+                "[|x: Nat| x] == []".to_string(),
+                "cannot compare values of type `List<(Nat) -> Nat>` with `==`",
+                "[|x: Nat| x] == []",
+            ),
+            // An operand type still open is a `Nat`.
+            (
+                "enum E { A } fn same(a, b) { a == b } same(E::A, E::A)".to_string(),
+                "type mismatch: expected `Nat`, found `E`",
+                "same(E::A, E::A)",
+            ),
+            // Ordering and joining stay refused.
+            ("enum E { A } E::A < E::A".to_string(), "expected `Nat`, found `E`", "E::A"),
+            ("enum E { A } E::A + E::A".to_string(), "expected `Nat`, found `E`", "E::A"),
+            (
+                "enum E { A } (|a, b| a < b)(E::A, E::A)".to_string(),
+                "cannot order values of type `E` with `<`",
+                "a < b",
+            ),
+        ];
+        for (src, message, at) in &refused {
+            assert_eq!(errors(src).first(), Some(&pair(message, at)), "{src}");
+        }
+        for src in [
+            // No field holds a `T`, so a function type for it is no matter.
+            "enum Tagged<T> { A, B(Nat) } let a: Tagged<fn(Nat) -> Nat> = Tagged::A; a == Tagged::B(1)".to_string(),
+            "enum Tagged<T> { A, B(Nat) } fn same<T>(a: Tagged<T>, b: Tagged<T>) { a == b } same(Tagged::B(1), Tagged::B(2))"
+                .to_string(),
+            option("let o = Option::Some(Option::Some([1])); o == o"),
+            "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [] }; t != t".to_string(),
+            "enum Even { Z, S(Odd) } enum Odd { S(Even) } Even::Z == Even::Z".to_string(),
+            option("match Option::Some(2) { o if o == Option::Some(2) => 1, _ => 0 }"),
+        ] {
+            assert_eq!(errors(&src), vec![], "{src}");
+        }
     }
 
     // --- `String` joining and ordering, and methods shared by name ---

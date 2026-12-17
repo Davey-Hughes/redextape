@@ -58035,3 +58035,50 @@ Each was a hand edit of `known_closures.rs`, restored from a saved copy and comp
 - **The web app has no optimised switch.** `--optimise` (from #313) now runs `known_closures` before `defunc`
   followed by `cleanup` from the CLI, leaving only the web switch unbuilt.
 - **A nested `fn` that reads a mutable stays where it stands**, for #302's lifting.
+
+#### ENUMS AND STRUCTS COMPARE WITH `==` AND `!=` (2026-12-17 UTC, branch `named-type-equality`, on `main` at `6ca9c24`)
+
+`==` and `!=` refused every declared type. They now compare two values of one enum or struct by structure: the tags,
+then the fields in order, stopping at the first difference. rxML's `=` and `<>` do the same for variant types. No Core
+node, opcode, grammar or wire format changed: each compared type gets one `$eq{n}` helper, built from `$head`, `$tail`
+and the helpers it already had for lists and tuples.
+
+##### WHAT A PERSON SEES
+
+- `Option::Some(1) == Option::Some(2)` is `false`, `[t == t, t == u]` on a recursive `struct T { v: Nat, kids:
+  List<T> }` is `[true, false]`, and `Tagged<fn(Nat) -> Nat>` compares when no field holds the `T`.
+- A type whose fields could hold a function or a `Unit` is refused, naming the first such part breadth first:
+  "cannot compare values of type `Op` with `==`: it holds a value of type `(Nat) -> Nat`", and "…: it holds a value of
+  type `T`" for `Option<T>` at a declared `T`. `Nest<A> { End, More(A, Nest<(A, A)>) }` is refused with "…: its fields
+  exceed the type expansion limit". A bare function, a `T`, or a list or tuple of them keeps its old message.
+- In rxML: "cannot compare values of type `op` with `=`: it holds a value of type `nat -> nat`". `==` and `!=` keep their
+  "physical equality" messages.
+- In rxC a struct is refused with "…: C has no `==` on a struct, so compare the members", and `list<struct p>` alike.
+- `<`, `<=`, `>`, `>=` and `+` on a declared type keep their messages, as does `fn same(a, b) { a == b }` called on
+  enums, which infers `Nat` from the operator.
+
+##### DECISIONS
+
+- **The checker walks a queue, not the type.** Each declared type is expanded once per name and arguments, so `Even` and
+  `Odd` end, while `Nest<A>`, whose arguments grow, is charged against the instantiation budget and refused when it runs
+  out. Type checking and lowering of a 1000-type chain use no stack per type.
+- **`Ty`, `TyDef` and `TyDefKind` derive `Hash`**, so the visited set and the helper key are the type itself.
+- **Helpers stay recursive** (one call per layer), as lists already are. A Peano chain compares at N=30 on every backend
+  but unary TM (step cap), and at N=1000 only rxm and Cranelift answer; reference, λ and binary TM stop at their depth
+  limits, as for a list of the same depth.
+- **Helpers that call each other share one `LetRecGroup`**, found by Tarjan's components; every other helper keeps its
+  own `LetRec`, with a callee bound outside its caller.
+- **A helper takes the span of the earliest comparison that reaches it**, through any helper that calls it.
+
+##### THE SABOTAGES
+
+Each was made alone, its first failure saved under the lane's `logs/sabotage/`, and the file restored from a saved copy
+and compared equal: skipping a variant's last field turned `Some(1) == Some(2)` and `V::One(1, true) ==
+V::One(1, false)` true; comparing tags alone turned `Some(1) == Some(2)` true; binding a group as single `LetRec`s left
+`$eq0` unbound in the `T` demo; a visited set keyed by name alone let `Nest` through; `head` for `$head` failed the
+`$`-names test; and dropping the site pass left `A`'s helper at `b == b`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- Ordering, struct patterns, comparing at a declared `T` and `==` on `Unit` are out of scope.
+- The `Option`-library pair test and the rxML pair test are added at intake, after the lanes they pair with land.

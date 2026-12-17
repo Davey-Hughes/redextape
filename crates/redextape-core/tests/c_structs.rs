@@ -323,6 +323,24 @@ fn each_refusal_is_worded_and_placed() {
         ),
         ("nat main() { switch (true) { default: break; } return 0; }", "expected `nat`, found `bool`", "true", "true"),
         (
+            "struct p { nat x; }; bool main() { struct p a = {.x = 1}; return a == a; }",
+            "cannot compare values of type `struct p` with `==`: C has no `==` on a struct, so compare the members",
+            "a == a",
+            "a == a",
+        ),
+        (
+            "struct p { nat x; }; bool main() { struct p a = {.x = 1}; return a != a; }",
+            "cannot compare values of type `struct p` with `!=`: C has no `!=` on a struct, so compare the members",
+            "a != a",
+            "a != a",
+        ),
+        (
+            "struct p { nat x; }; bool main() { list<struct p> a = {}; return a == a; }",
+            "cannot compare values of type `list<struct p>` with `==`: C has no `==` on a struct, so compare the members",
+            "a == a",
+            "a == a",
+        ),
+        (
             "struct point { nat x; }; nat main() { struct point p = {.x = 1}; return p; }",
             "type mismatch: expected `nat`, found `struct point`",
             "return p",

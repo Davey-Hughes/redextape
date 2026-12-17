@@ -77,8 +77,12 @@ Malformed input gives `Diagnostic`s with spans, never a panic: the workspace lin
 Desugaring leaves the backends little to know about:
 
 - **Equality.** Desugar reads the operand type of each `==` and `!=` from inference. A `Bool` operand
-  becomes an `if` giving 1 or 0, a `Char` is its code point already, and a comparison of lists, strings
-  or tuples calls a helper at the program's root, one per type. Every backend compares only numbers.
+  becomes an `if` giving 1 or 0, a `Char` is its code point already, and a comparison of lists, strings,
+  tuples, enums or structs calls a helper at the program's root, one per type, so every backend compares
+  only numbers. An enum's helper compares the tags, then the fields of the shared variant; helpers that
+  call each other, as a struct holding a list of itself needs, share one root group. The checker follows
+  a declared type's fields at its arguments and refuses one that could hold a function or `Unit`, or
+  whose fields grow past the [named result limits](#named-result-limits).
 - **Strings.** `+` and `+=` on `String`s call a root `$cat0`, and an ordering of `String`s compares a
   root `$cmp0`'s 0, 1 or 2 (less, equal, greater) with 1.
 - **`match`.** Arms are checked for missing and unreachable cases (`pattern.rs`), then lowered to `let`

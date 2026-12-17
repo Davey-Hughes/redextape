@@ -66,8 +66,9 @@ let first = |p: (Nat, Nat)| p.0;
 - Arithmetic is `+`, `-`, `*`, `/` and `%`. There are no negative numbers: `3 - 5` is `0`. Dividing by
   zero stops the program.
 - `&&`, `||` and `!` work on booleans.
-- `==` and `!=` compare numbers, booleans, characters, strings, lists and tuples. They don't work on
-  functions, structs or enums.
+- `==` and `!=` compare numbers, booleans, characters, strings, lists, tuples, enums and structs by
+  structure. They refuse functions, `Unit`, and any enum or struct whose fields could hold a function
+  or `Unit`.
 - `<`, `<=`, `>` and `>=` order two numbers, two characters by code point, or two strings character by
   character. A string that starts another comes before it.
 - `+` also joins two strings.
@@ -226,6 +227,19 @@ supported yet.
 
 `p.f(1)` is a method call, so to call a function kept in a field, write `(p.f)(1)`.
 
+Enums and structs compare by structure with `==` and `!=`, unless a type's fields could hold a
+function or `Unit`:
+
+```rust
+enum Option<T> { None, Some(T) }
+struct Point { x: Nat, y: Nat }
+
+let a = Option::Some(Point { x: 1, y: 2 });
+let b = Option::Some(Point { x: 1, y: 3 });
+(a == Option::Some(Point { x: 1, y: 2 }), a != b, a == Option::None)
+// => (true, true, false)
+```
+
 ### Stopping with an error
 
 `panic("message")` stops the program with a message. `assert(condition)` and
@@ -271,7 +285,7 @@ Where it differs from C:
   prototypes or `#include`. A function can call one written below it.
 - A variable needs a value when it's declared, and a struct initializer names every member:
   `{.x = 1, .y = 2}`.
-- Structs are copied when you assign or pass them.
+- Structs are copied when you assign or pass them, and can't be compared with `==` or `!=`.
 - A condition has to be a `bool`, so write `n != 0` and not `n`.
 - `case` labels can share a section, but a section can't fall through into the next. End it with
   `break;` or `return`.
@@ -302,7 +316,8 @@ let main = total [Square 3; Rect (2, 5)]
 
 It has `let`, `let rec` with `and`, `fun`, `if`, `match` with guards and `|` patterns, lists with
 `::`, and `type` declarations that can take parameters (`'a`) and refer to each other with `and`.
-Numbers are `nat`, with `+`, `-` and `*`. Equality is `=` and `<>`.
+Numbers are `nat`, with `+`, `-` and `*`. Equality is `=` and `<>`, including on variant types whose
+fields hold no functions.
 
 It has no division, strings, characters, tuples, `()`, records, `ref`, `function` or modules.
 

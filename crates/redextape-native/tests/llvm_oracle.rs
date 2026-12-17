@@ -1446,6 +1446,11 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
+    ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS, Read::Ml),
+    ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -1601,6 +1606,71 @@ fn reference_cranelift_llvm_agree_on_known_closures() {
             assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
+/// `==` and `!=` on enums and structs. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `NAMED_EQUALITY_DEMOS`, `ML_NAMED_EQUALITY_DEMOS`, `NAMED_EQUALITY_TM_ONLY_DEMOS`,
+/// `NAMED_EQUALITY_FAULT_DEMOS` and `NAMED_EQUALITY_SKIPPED_FAULTS`, kept equal to them by that file's
+/// `named_equality_demos_stay_synced_with_every_copy`. That file says which legs each list leaves out
+/// and why.
+const NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "enum E { A, B } [E::A == E::A, E::A == E::B, E::A != E::B]",
+    "struct P { x: Nat, y: Bool } [P { x: 1, y: true } == P { y: true, x: 1 }, P { x: 1, y: true } == P { x: 1, y: false }]",
+    "enum Option<T> { None, Some(T) } [Option::Some(1) == Option::Some(2), Option::Some(1) == Option::None, Option::None == Option::None]",
+    "enum Option<T> { None, Some(T) } (Option::Some(true) == Option::Some(false), Option::Some(Option::Some(1)) == Option::Some(Option::Some(1)))",
+    "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; let u = T { v: 1, kids: [T { v: 3, kids: [] }] }; [t == t, t == u, t != u]",
+    "enum Even { Z, S(Odd) } enum Odd { S(Even) } let two = Even::S(Odd::S(Even::Z)); [two == two, two == Even::Z]",
+    "enum Shape { Circle(Nat), Rect(Nat, Nat), Dot } let s = [Shape::Circle(1), Shape::Rect(1, 2), Shape::Dot]; s == [Shape::Circle(1), Shape::Rect(1, 3), Shape::Dot]",
+    "enum V { One(Nat, Bool) } struct U {} [V::One(1, true) == V::One(1, false), U {} == U {}]",
+    "enum Tagged<T> { A, B(Nat) } fn same<T>(a: Tagged<T>, b: Tagged<T>) { a == b } same(Tagged::B(1), Tagged::B(2))",
+    "enum Option<T> { None, Some(T) } fn ap(g, x) { g(x) } ap(|o| o == Option::Some(1), Option::Some(1))",
+    "enum Option<T> { None, Some(T) } match Option::Some(2) { o if o == Option::Some(2) => 1, _ => 0 }",
+];
+
+/// rxML's `=` and `<>` on a variant type, run in both currying modes.
+const ML_NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree let t = Node (Leaf, 1, Leaf) let main = [t = t; t <> t; t = Leaf]",
+];
+
+/// λ refuses the nested-block mutation; both codegens run it.
+const NAMED_EQUALITY_TM_ONLY_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } let mut n = 1; let b = { n = n * 2; Option::Some(n) } == { n = n + 1; Option::Some(2) }; (n, b)",
+];
+
+/// `llvm_and_cranelift_fault_alike_on_named_equality` compares their text.
+const NAMED_EQUALITY_FAULT_DEMOS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::Some(1)"];
+
+/// λ alone skips the fault; both codegens fault as the reference does.
+const NAMED_EQUALITY_SKIPPED_FAULTS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::None"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_named_equality() {
+    for src in NAMED_EQUALITY_DEMOS.iter().chain(NAMED_EQUALITY_TM_ONLY_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+    for currying in Currying::ALL {
+        for src in ML_NAMED_EQUALITY_DEMOS {
+            assert_cross_backend_agree_with(Language::Ml, Options { currying }, src);
+        }
+    }
+}
+
+/// Each codegen at each level faults with Cranelift's text, as `llvm_faults_and_caps_match` checks the others.
+#[test]
+fn llvm_and_cranelift_fault_alike_on_named_equality() {
+    for src in NAMED_EQUALITY_FAULT_DEMOS.iter().chain(NAMED_EQUALITY_SKIPPED_FAULTS) {
+        let core = core_of(src);
+        assert!(matches!(run(src), Err(RunError::Runtime(_))), "the reference must fault on `{src}`");
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            let NativeRun::Fault(cl_msg) = &cl else { panic!("cranelift {opt:?} `{src}`: {cl:?}") };
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            let NativeRun::Fault(llvm_msg) = &llvm else { panic!("llvm {opt:?} `{src}`: {llvm:?}") };
+            assert_eq!(llvm_msg, cl_msg, "llvm {opt:?} vs cranelift {opt:?} fault message for `{src}`");
         }
     }
 }

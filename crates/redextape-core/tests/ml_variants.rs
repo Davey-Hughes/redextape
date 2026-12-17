@@ -159,6 +159,49 @@ fn each_refused_constructor_or_declaration_names_what_is_wrong() {
     }
 }
 
+/// `=` and `<>` compare two values of a declared type by variant and fields, in both modes. A type whose
+/// fields can hold a function is refused at the operator, both types spelled in ML (OCaml raises only on
+/// reaching one), and `==` and `!=` keep their own messages.
+#[test]
+fn equality_on_a_declared_type_compares_its_fields() {
+    let tree = "type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree\nlet t = Node (Leaf, 1, Leaf)\n";
+    let src = format!("{tree}let main = [t = t; t <> t; t = Leaf]");
+    assert_eq!(spelled(&src), ("bool list".to_string(), "[true; false; false]".to_string()));
+    let op = "type op = Inc of (nat -> nat) | Const of nat\n";
+    for (src, message, at) in [
+        (
+            format!("{op}let main = Const 1 = Const 1"),
+            "cannot compare values of type `op` with `=`: it holds a value of type `nat -> nat`",
+            "Const 1 = Const 1",
+        ),
+        (
+            format!("{op}let main = Const 1 <> Const 1"),
+            "cannot compare values of type `op` with `<>`: it holds a value of type `nat -> nat`",
+            "Const 1 <> Const 1",
+        ),
+        (
+            format!("{OPTION}let main = Some (fun x -> x) = None"),
+            "cannot compare values of type `(nat -> nat) option` with `=`: it holds a value of type `nat -> nat`",
+            "Some (fun x -> x) = None",
+        ),
+        (
+            "let main = (fun x -> x) = (fun x -> x)".to_string(),
+            "cannot compare values of type `nat -> nat` with `=`",
+            // A parenthesised rxML operand's span starts and ends inside its parentheses.
+            "fun x -> x) = (fun x -> x",
+        ),
+        (format!("{TREE}let main = Leaf == Leaf"), "`==` is physical equality in ML: write `=`", "=="),
+        (format!("{TREE}let main = Leaf != Leaf"), "`!=` is physical inequality in ML: write `<>`", "!="),
+    ] {
+        for currying in Currying::ALL {
+            let analysis = analyze_with(Language::Ml, Options { currying }, &src);
+            let all: Vec<_> = analysis.diagnostics.iter().filter(|d| d.severity == Severity::Error).collect();
+            let first = all.first().unwrap_or_else(|| panic!("no error for {src}"));
+            assert_eq!((first.message.as_str(), &src[first.span.start..first.span.end]), (message, at), "{src}");
+        }
+    }
+}
+
 /// `f Some x` hands `f` the bare constructor, which is refused for its missing payload, while
 /// `f (Some x)` hands it one constructed value.
 #[test]

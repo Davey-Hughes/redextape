@@ -444,9 +444,9 @@ const ERROR_DEMOS: &[(&str, &str, &str)] = &[
         "p.f(1)",
     ),
     (
-        "struct P { x: Nat } P { x: 1 } == P { x: 1 }",
-        "cannot compare values of type `P` with `==`",
-        "P { x: 1 } == P { x: 1 }",
+        "struct P { f: fn(Nat) -> Nat } let p = P { f: |x| x }; p == p",
+        "cannot compare values of type `P` with `==`: it holds a value of type `(Nat) -> Nat`",
+        "p == p",
     ),
     // Fields resolve from what is known when they are read: a closure's parameter is not yet a `P`.
     (
@@ -484,6 +484,7 @@ fn what_the_refusals_leave_working_runs_without_a_diagnostic() {
         ("struct P { x: Nat } if (P { x: 1 }).x == 1 { 1 } else { 0 }", "1"),
         ("struct P { x: Nat } let f = |p: P| p.x; f(P { x: 4 })", "4"),
         ("struct P { x: Nat } let mut p = P { x: 1 }; p.x = 2; 0", "0"),
+        ("struct P { x: Nat } P { x: 1 } == P { x: 1 }", "true"),
     ] {
         assert_eq!(analyze(src).diagnostics, vec![], "{src}");
         assert_eq!(printed(src), want, "{src}");

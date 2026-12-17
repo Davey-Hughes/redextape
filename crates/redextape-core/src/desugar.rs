@@ -67,10 +67,10 @@ use crate::core::{BinOp, Core, NodeGen, NodeId};
 use crate::library::{self, Library};
 use crate::pattern::Sums;
 use crate::span::Span;
-use crate::ty::Ty;
-use crate::typeck::{NodeTypes, TypedSite, node_types};
+use crate::ty::{MAX_INSTANTIATION_WORK, MAX_TY_DEPTH, Ty, TyDefKind, TyDefs, TypeVars, reserve_type, subst_params};
+use crate::typeck::{NodeTypes, TypedSite, node_types_and_defs};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
 /// The text a bare `assert(c)` faults with. It does not quote `c`: the backends carry a message, not
@@ -99,8 +99,8 @@ pub const ASSERTION_FAILED: &str = "assertion failed";
 #[must_use]
 pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     let _sums = SumsInScope::enter(Sums::of(program));
-    let types = node_types(program);
-    let mut g = Lower::new(program, &types);
+    let (types, defs) = node_types_and_defs(program);
+    let mut g = Lower::new(program, &types, &defs);
     let mut spans = Vec::new();
     let core = lower_block_at(&mut g, &program.block, &mut spans);
     let core = include_library(&mut g, core, &spans, library::of(program.language));
@@ -111,24 +111,27 @@ pub fn desugar_mapped(program: &Program) -> (Core, Vec<(NodeId, Span)>) {
     (core, spans)
 }
 
-/// What lowering carries down: the source of ids, the type the checker resolved at each typed site, and each
-/// declared record's field names in declaration order.
+/// What lowering carries down: the source of ids, the type the checker resolved at each typed site, the
+/// types the program declares, and each declared record's field names in declaration order.
 struct Lower<'t> {
     g: NodeGen,
     types: &'t NodeTypes,
+    /// From the same inference run as `types`, so a comparison reads the fields of the very types the
+    /// checker accepted it at.
+    defs: &'t TyDefs,
     records: HashMap<String, Vec<String>>,
 }
 
 impl<'t> Lower<'t> {
     /// Remember each record's field order for lowering to cons cells.
-    fn new(program: &Program, types: &'t NodeTypes) -> Self {
+    fn new(program: &Program, types: &'t NodeTypes, defs: &'t TyDefs) -> Self {
         let mut records = HashMap::new();
         for stmt in &program.block.stmts {
             if let Stmt::RecordType { name, fields, .. } = stmt {
                 records.entry(name.clone()).or_insert_with(|| fields.iter().map(|f| f.name.clone()).collect());
             }
         }
-        Lower { g: NodeGen::default(), types, records }
+        Lower { g: NodeGen::default(), types, defs, records }
     }
 
     fn fresh(&mut self) -> NodeId {
@@ -2391,8 +2394,17 @@ fn pick_method<'l>(library: &'l Library, name: &str, receiver: Option<&Ty>) -> O
 /// ITERATIVE: an explicit worklist, as `Core::for_each_child` requires.
 fn lower_typed_eq(g: &mut Lower<'_>, mut core: Core, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
-    let types = g.types;
-    let mut eqs = EqLowering { g: &mut g.g, spans, span: Span::new(0, 0), helpers: Vec::new(), by_key: HashMap::new() };
+    let (types, defs) = (g.types, g.defs);
+    let mut eqs = EqLowering {
+        g: &mut g.g,
+        spans,
+        span: Span::new(0, 0),
+        helpers: Vec::new(),
+        by_key: HashMap::new(),
+        defs,
+        left: MAX_INSTANTIATION_WORK,
+        pending: VecDeque::new(),
+    };
     {
         let mut work: Vec<&mut Core> = vec![&mut core];
         while let Some(node) = work.pop() {
@@ -2468,6 +2480,16 @@ struct EqLowering<'a> {
     helpers: Vec<Helper>,
     /// The index in `helpers` of each type's helper, so a type has one however many comparisons use it.
     by_key: HashMap<HelperKey, usize>,
+    /// The program's declared types, whose fields a declared type's helper compares.
+    defs: &'a TyDefs,
+    /// What is left of the comparison's `MAX_INSTANTIATION_WORK`, spent on a declared type's field types as
+    /// `typeck::comparable` spends it, so a type the checker refused for growing without end mints a bounded
+    /// set of helpers here too. Afresh per comparison, as the checker's: a budget shared by all of them could
+    /// run out on a program the checker accepted.
+    left: usize,
+    /// The declared types whose helpers are reserved, by index, with bodies still to build: built from this
+    /// queue rather than by recursing through fields, so no number of declared types deepens the stack.
+    pending: VecDeque<(usize, Ty)>,
 }
 
 /// A `$eq{n}`, `$cat0` or `$cmp0` helper, built and not yet bound.
@@ -2506,6 +2528,9 @@ enum HelperKey {
     Concat,
     /// `String`s, ordered (`$cmp0`).
     Order,
+    /// A declared type, by its name and arguments, the `Ty::Named` itself: keys built from its fields' would
+    /// hold its own for a recursive type, and never end.
+    Named(Ty),
 }
 
 impl EqLowering<'_> {
@@ -2535,22 +2560,26 @@ impl EqLowering<'_> {
     /// Lower `l op r`, `op` being `Eq` or `Ne`, for operands of type `ty`. The node that replaces the
     /// comparison keeps its `id`.
     fn compare(&mut self, ty: &Ty, op: BinOp, id: NodeId, l: Core, r: Core) -> Core {
+        self.left = MAX_INSTANTIATION_WORK;
         let how = self.how_to_compare(ty);
+        self.build_pending();
         self.compare_as(how, op, id, l, r)
     }
 
     /// How two values of `ty` are compared, minting the helpers that takes. Every type is written out,
     /// with no `_`, so a new comparable type has to answer here. `Fun`, `Unit` and `Var` cannot reach
-    /// this after typeck and take the `Nat` arm.
+    /// this after typeck and take the `Nat` arm. A declared type's helper is only reserved here, its body
+    /// left to `build_pending`.
     ///
     /// Recursive into a tuple's parts: that costs a frame per tuple layer of `ty`, as typeck's `resolve`
     /// spent recursing through this same type before desugar ran. A list's layers cost none
-    /// (`list_helpers`), so a list type nested as deep as typeck allows cannot exhaust the stack here.
+    /// (`list_helpers`), so a list type nested as deep as typeck allows cannot exhaust the stack here, and
+    /// a declared type's fields none, as they wait in `pending`.
     fn how_to_compare(&mut self, ty: &Ty) -> Compare {
         match ty {
             // A `Char` is its code point at run time.
-            // A named type is not comparable (`typeck::comparable`), so it cannot reach here either.
-            Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) | Ty::Named(..) | Ty::WithDefs(..) => Compare::Nat,
+            Ty::Nat | Ty::Char | Ty::Fun(..) | Ty::Unit | Ty::Var(_) | Ty::WithDefs(..) => Compare::Nat,
+            Ty::Named(..) => self.named_helper(ty),
             Ty::Bool => Compare::Bool,
             // A `String` is the list of its `Char`s at run time, so it shares `List<Char>`'s helper.
             Ty::String => self.helper(HelperKey::List(Compare::Nat)),
@@ -2613,16 +2642,167 @@ impl EqLowering<'_> {
                 HelperKey::Tuple(parts) => self.mint_tuple_helper(parts),
                 HelperKey::Concat => self.mint_concat_helper(),
                 HelperKey::Order => self.mint_order_helper(),
+                HelperKey::Named(ty) => return self.named_helper(ty),
             };
             self.by_key.insert(key, index);
             index
         };
+        self.keep_earlier_site(index);
+        Compare::Helper(index)
+    }
+
+    /// Keep the earlier of the helper at `index`'s `site` and this comparison's span as its `site`.
+    fn keep_earlier_site(&mut self, index: usize) {
         let span = self.span;
         let helper = &mut self.helpers[index];
         if (span.start, span.end) < (helper.site.start, helper.site.end) {
             helper.site = span;
         }
+    }
+
+    /// The helper comparing two values of the declared type `ty`, `Name<args>`, reserved the first time a
+    /// comparison needs it: its index and name are taken before its fields are looked at, so a field of the
+    /// same type, or of one that leads back to it, finds it. Its body waits in `pending`.
+    ///
+    /// Reserving charges the type's field types to `left` as `typeck::comparable` does; past the limit the
+    /// checker refused the program, and `Compare::Nat` ends the walk.
+    fn named_helper(&mut self, ty: &Ty) -> Compare {
+        let key = HelperKey::Named(ty.clone());
+        if let Some(&index) = self.by_key.get(&key) {
+            self.keep_earlier_site(index);
+            return Compare::Helper(index);
+        }
+        let defs = self.defs;
+        let Ty::Named(name, args) = ty else { return Compare::Nat };
+        let Some(def) = defs.get(name).filter(|def| def.params.len() == args.len()) else { return Compare::Nat };
+        for field in def.field_types() {
+            if reserve_type(field, TypeVars::Params(args), MAX_TY_DEPTH, &mut self.left).is_err() {
+                return Compare::Nat;
+            }
+        }
+        let index = self.helpers.len();
+        let name = self.helper_name("$eq");
+        // The body replaces this placeholder in `build_pending`, before anything binds it.
+        self.helpers.push(Helper { name, lambda: Core::Unit(0), site: self.span, spans: 0..0 });
+        self.by_key.insert(key, index);
+        self.pending.push_back((index, ty.clone()));
         Compare::Helper(index)
+    }
+
+    /// Build the body of each reserved declared type's helper, in the order they were reserved. Every field
+    /// comparison of one body is settled, minting what helpers it needs, before the body's first node, so
+    /// each helper's nodes are one unbroken range of `spans`.
+    fn build_pending(&mut self) {
+        let defs = self.defs;
+        while let Some((index, ty)) = self.pending.pop_front() {
+            let Ty::Named(name, args) = &ty else { continue };
+            let Some(def) = defs.get(name) else { continue };
+            let mut how = |fields: &mut dyn Iterator<Item = &Ty>| -> Vec<Compare> {
+                fields.map(|field| self.how_to_compare(&subst_params(field, args))).collect()
+            };
+            match &def.kind {
+                TyDefKind::Record(fields) => {
+                    let parts = how(&mut fields.iter().map(|(_, ty)| ty));
+                    self.mint_record_body(index, &parts);
+                }
+                TyDefKind::Sum(variants) => {
+                    let variants: Vec<Vec<Compare>> =
+                        variants.iter().map(|(_, fields)| how(&mut fields.iter())).collect();
+                    self.mint_sum_body(index, &variants);
+                }
+            }
+        }
+    }
+
+    /// Put the helper at `index`'s body in place, its nodes those minted since `first`.
+    fn fill_helper(&mut self, index: usize, first: usize, lam_id: NodeId, body: Core) {
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        let end = self.spans.len();
+        let helper = &mut self.helpers[index];
+        helper.lambda = lambda;
+        helper.spans = first..end;
+    }
+
+    /// A record's helper: the record is the cons list of its fields, compared as a tuple of them is. Two
+    /// records of no fields are equal.
+    fn mint_record_body(&mut self, index: usize, fields: &[Compare]) {
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let body = match self.cells_equal(fields, false) {
+            Some(body) => body,
+            None => Core::Bool(self.fresh(), true),
+        };
+        self.fill_helper(index, first, lam_id, body);
+    }
+
+    /// A sum's helper. A value is `$cons(tag, fields)`, so the tags are compared first, then the fields of
+    /// the variant both share, picked by tag, which start after one `$tail`:
+    ///
+    /// ```text
+    /// |$xs, $ys| if $head($xs) == $head($ys) {
+    ///                if $head($xs) == k { let $xs = $tail($xs); let $ys = $tail($ys); <fields of k> }
+    ///                else ... else { true }
+    ///            } else { false }
+    /// ```
+    ///
+    /// A variant of no fields has no branch: equal tags settle it, the last `else`. When every variant has
+    /// fields the last is not tested, and when none has the tags alone decide. One variant's tag is always
+    /// 0, so its helper tests no tag, but still steps past the tag's cell to the fields.
+    fn mint_sum_body(&mut self, index: usize, variants: &[Vec<Compare>]) {
+        let first = self.spans.len();
+        // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
+        let lam_id = self.fresh();
+        let body = if let [only] = variants {
+            match self.cells_equal(only, true) {
+                Some(body) => body,
+                None => Core::Bool(self.fresh(), true),
+            }
+        } else {
+            let xs = self.var("$xs");
+            let x_tag = self.call("$head", vec![xs]);
+            let ys = self.var("$ys");
+            let y_tag = self.call("$head", vec![ys]);
+            let same_tag = Core::BinOp(self.fresh(), BinOp::Eq, Box::new(x_tag), Box::new(y_tag));
+            let with_fields = variants.iter().filter(|fields| !fields.is_empty()).count();
+            if with_fields == 0 {
+                same_tag
+            } else {
+                let every = with_fields == variants.len();
+                let mut branches = Vec::with_capacity(with_fields);
+                for (tag, fields) in variants.iter().enumerate().filter(|(_, fields)| !fields.is_empty()) {
+                    let test = if every && branches.len() + 1 == with_fields {
+                        None
+                    } else {
+                        let xs = self.var("$xs");
+                        let x_tag = self.call("$head", vec![xs]);
+                        let tag = Core::Nat(self.fresh(), tag as u64);
+                        Some(Core::BinOp(self.fresh(), BinOp::Eq, Box::new(x_tag), Box::new(tag)))
+                    };
+                    if let Some(same) = self.cells_equal(fields, true) {
+                        branches.push((test, same));
+                    }
+                }
+                let mut picked = if every { None } else { Some(Core::Bool(self.fresh(), true)) };
+                for (test, same) in branches.into_iter().rev() {
+                    picked = Some(match (test, picked) {
+                        (Some(test), Some(rest)) => {
+                            Core::If(self.fresh(), Box::new(test), Box::new(same), Box::new(rest))
+                        }
+                        // The last variant when every one has fields: equal tags leave no other.
+                        (None, _) | (Some(_), None) => same,
+                    });
+                }
+                match picked {
+                    Some(picked) => {
+                        let differ = Core::Bool(self.fresh(), false);
+                        Core::If(self.fresh(), Box::new(same_tag), Box::new(picked), Box::new(differ))
+                    }
+                    None => same_tag,
+                }
+            }
+        };
+        self.fill_helper(index, first, lam_id, body);
     }
 
     /// Mint `$eq{n}`, `n` counting the `$eq` helpers before it, and answer the index it is recorded at:
@@ -2685,9 +2865,24 @@ impl EqLowering<'_> {
         let first = self.spans.len();
         // The `Lambda`'s id is read before its body is built, as `lower_expr_at` does.
         let lam_id = self.fresh();
+        // `None` only for a tuple of no parts, which the parser never builds; two of those are equal.
+        let body = match self.cells_equal(parts, false) {
+            Some(body) => body,
+            None => Core::Bool(self.fresh(), true),
+        };
+        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
+        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
+        index
+    }
+
+    /// Whether the cells of the cons lists `$xs` and `$ys` are equal, the `i`th compared as `parts[i]` says,
+    /// each after the one before and only while those were equal; `None` for no parts. Each cell after the
+    /// first rebinds `$xs` and `$ys` to their tails, and with `skip_first` the first does too, stepping past
+    /// a cell that is not compared here.
+    fn cells_equal(&mut self, parts: &[Compare], skip_first: bool) -> Option<Core> {
         let mut steps = Vec::with_capacity(parts.len());
         for (i, &how) in parts.iter().enumerate() {
-            let tails = if i == 0 {
+            let tails = if i == 0 && !skip_first {
                 None
             } else {
                 let xs = self.var("$xs");
@@ -2728,14 +2923,7 @@ impl EqLowering<'_> {
             }
             body = Some(here);
         }
-        // `None` only for a tuple of no parts, which the parser never builds; two of those are equal.
-        let body = match body {
-            Some(body) => body,
-            None => Core::Bool(self.fresh(), true),
-        };
-        let lambda = Core::Lambda(lam_id, vec!["$xs".to_string(), "$ys".to_string()], Box::new(body));
-        self.helpers.push(Helper { name, lambda, site: self.span, spans: first..self.spans.len() });
-        index
+        body
     }
 
     /// `prefix` and how many helpers already carry it: `$eq0`, `$eq1`, …; `$cat0`; `$cmp0`.
@@ -2902,24 +3090,76 @@ impl EqLowering<'_> {
         index
     }
 
-    /// Bind each helper around `core` in a root `LetRec` of its own, the first minted outermost, as a helper
-    /// calls only the helpers of the types inside its own, all minted before it. Each binder nests the whole
-    /// program a level deeper, which every backend's depth limit counts, so there is one per type, not one
-    /// per comparison. Not one `LetRecGroup`: the λ lowering repeats a group's whole tuple in each member's
-    /// projection, so its λ text grows faster than the group does, and a list type mints a helper per
-    /// layer, however deep it nests. Each helper's nodes and its `LetRec` take its `site`.
+    /// Bind the helpers around `core` at the root, one binder per strongly connected component of their
+    /// calls, callees outermost: a `LetRec` for one helper, a `LetRecGroup` for helpers that call each other,
+    /// as `struct T { v: Nat, kids: List<T> }`'s and `List<T>`'s do. Not one group for all: the λ lowering
+    /// repeats a group's whole tuple in each member's projection. Index order is no binding order, since a
+    /// declared type's helper is reserved before its fields'.
+    ///
+    /// A helper's `site` becomes the earliest of its own and those of every helper that calls it, directly
+    /// or not; its nodes and binder take it, and a group's members share one.
     fn bind_helpers(self, mut core: Core) -> Core {
         let EqLowering { g, spans, helpers, .. } = self;
-        for helper in helpers.into_iter().rev() {
-            for (_, span) in &mut spans[helper.spans.clone()] {
-                *span = helper.site;
+        let calls = helper_calls(&helpers);
+        let components = strongly_connected(&calls);
+        let earlier = |a: Span, b: Span| (a.start, a.end) < (b.start, b.end);
+        let mut sites: Vec<Span> = helpers.iter().map(|helper| helper.site).collect();
+        // Callers first, so a component's site is final before it is passed to what it calls.
+        for component in components.iter().rev() {
+            let site = component.iter().map(|&i| sites[i]).reduce(|a, b| if earlier(b, a) { b } else { a });
+            let Some(site) = site else { continue };
+            for &i in component {
+                sites[i] = site;
             }
+            for &callee in component.iter().flat_map(|&i| &calls[i]) {
+                if earlier(site, sites[callee]) {
+                    sites[callee] = site;
+                }
+            }
+        }
+        for (helper, site) in helpers.iter().zip(&sites) {
+            for (_, span) in &mut spans[helper.spans.clone()] {
+                *span = *site;
+            }
+        }
+        let mut slots: Vec<Option<Helper>> = helpers.into_iter().map(Some).collect();
+        for mut component in components.into_iter().rev() {
+            component.sort_unstable();
             let id = g.fresh();
-            spans.push((id, helper.site));
-            core = Core::LetRec { id, name: helper.name, value: Box::new(helper.lambda), body: Box::new(core) };
+            spans.push((id, sites[component[0]]));
+            let mut members: Vec<Helper> = component.iter().filter_map(|&i| slots[i].take()).collect();
+            core = if members.len() == 1 {
+                let helper = members.remove(0);
+                Core::LetRec { id, name: helper.name, value: Box::new(helper.lambda), body: Box::new(core) }
+            } else {
+                let bindings = members.into_iter().map(|helper| (helper.name, helper.lambda)).collect();
+                Core::LetRecGroup(id, bindings, Box::new(core))
+            };
         }
         core
     }
+}
+
+/// For each helper, the indices of the helpers its body calls, itself included when it recurses.
+fn helper_calls(helpers: &[Helper]) -> Vec<Vec<usize>> {
+    let index_of: HashMap<&str, usize> =
+        helpers.iter().enumerate().map(|(i, helper)| (helper.name.as_str(), i)).collect();
+    helpers
+        .iter()
+        .map(|helper| {
+            let mut called = BTreeSet::new();
+            let mut work = vec![&helper.lambda];
+            while let Some(node) = work.pop() {
+                if let Core::Var(_, name) = node
+                    && let Some(&i) = index_of.get(name.as_str())
+                {
+                    called.insert(i);
+                }
+                node.for_each_child(&mut |child| work.push(child));
+            }
+            called.into_iter().collect()
+        })
+        .collect()
 }
 
 /// `match e { … }` as `let $match{n} = e;` then `if T1 { B1 } else if T2 { B2 } … else { Bk }`, `n` the
@@ -3578,8 +3818,8 @@ mod tests {
         .unwrap();
         let library = Library::build(vec![file]).unwrap();
         let program = crate::parser::parse("(0..1) == [0]").0.unwrap();
-        let types = node_types(&program);
-        let mut g = Lower::new(&program, &types);
+        let (types, defs) = node_types_and_defs(&program);
+        let mut g = Lower::new(&program, &types, &defs);
         let mut spans = Vec::new();
         let core = lower_block_at(&mut g, &program.block, &mut spans);
         let core = include_library(&mut g, core, &spans, &library);
@@ -3681,6 +3921,8 @@ mod tests {
             "[[1], [], [2, 3]] == [[1], [], [2, 3]]",
             "\"a\" + \"b\" < \"c\" + \"d\" && \"e\" >= \"f\"",
             "struct S { t: String } let mut s = S { t: \"\" }; s.t += \"x\"; let mut u = \"\"; u += s.t; u.len()",
+            "struct T { v: Nat, kids: List<T> } enum Shape { Circle(Nat), Rect(Nat, Nat), Dot } \
+             let t = T { v: 1, kids: [] }; [t == t, [Shape::Dot] != [Shape::Rect(1, 2)]]",
         ] {
             let c = core_of(src);
             let mut ids = Vec::new();
@@ -4222,8 +4464,8 @@ mod tests {
         let src = "let a = [[1]]; a == [[1]]";
         let program = crate::parser::parse(src).0.unwrap();
         // The ids the plain lowering mints; the rewrite mints every id after them.
-        let types = NodeTypes::new();
-        let mut g = Lower::new(&program, &types);
+        let (types, defs) = (NodeTypes::new(), crate::ty::TyDefs::new());
+        let mut g = Lower::new(&program, &types, &defs);
         lower_block_at(&mut g, &program.block, &mut Vec::new());
         let first_minted = g.fresh();
         let (core, spans) = desugar_mapped(&program);
@@ -4355,17 +4597,154 @@ mod tests {
         assert_eq!(crate::run(src).unwrap(), crate::value::Value::Nat(6));
     }
 
-    /// The names of the `LetRec`s at the root that bind `$eq{n}` helpers, outermost first.
+    /// The names of the `$eq{n}` helpers the root binds, outermost first, a `LetRecGroup`'s in its order.
     fn root_helpers(core: &Core) -> Vec<&str> {
         let mut names = Vec::new();
         let mut node = core;
-        while let Core::LetRec { name, body, .. } = node
+        loop {
+            match node {
+                Core::LetRec { name, body, .. } if name.starts_with("$eq") => {
+                    names.push(name.as_str());
+                    node = body;
+                }
+                Core::LetRecGroup(_, bindings, body) if bindings.iter().all(|(name, _)| name.starts_with("$eq")) => {
+                    names.extend(bindings.iter().map(|(name, _)| name.as_str()));
+                    node = body;
+                }
+                _ => return names,
+            }
+        }
+    }
+
+    /// Every helper the root binds, by name, with its `Lambda`.
+    fn root_helper_bodies(core: &Core) -> Vec<(&str, &Core)> {
+        let mut helpers = Vec::new();
+        let mut node = core;
+        loop {
+            match node {
+                Core::LetRec { name, value, body, .. } if name.starts_with('$') => {
+                    helpers.push((name.as_str(), value.as_ref()));
+                    node = body;
+                }
+                Core::LetRecGroup(_, bindings, body) if bindings.iter().all(|(name, _)| name.starts_with('$')) => {
+                    helpers.extend(bindings.iter().map(|(name, value)| (name.as_str(), value)));
+                    node = body;
+                }
+                _ => return helpers,
+            }
+        }
+    }
+
+    /// One helper per instantiated declared type, however many comparisons use it: `Option<Nat>`'s, used
+    /// three times, once directly and twice through `List<Option<Nat>>`'s, `Option<Bool>`'s, and the list's.
+    /// Each sits in a `LetRec` of its own, as none calls itself back through another.
+    #[test]
+    fn a_declared_type_has_one_helper_however_many_comparisons_use_it() {
+        let src = "enum Option<T> { None, Some(T) } let a = Option::Some(1) == Option::None; \
+                   let b = Option::Some(2) != Option::Some(2); let c = Option::Some(true) == Option::None; \
+                   let d = [Option::Some(1)] == []; let e = [Option::None] != [Option::Some(3)]; [a, b, c, d, e]";
+        let core = core_of(src);
+        assert_eq!(root_helpers(&core), ["$eq0", "$eq1", "$eq2"], "one helper per instantiated type");
+        assert!(!contains_group(&core), "no helper here calls another that calls it back: {core:?}");
+        let helpers = count(&core, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq")));
+        assert_eq!(helpers, 3, "every helper is bound at the root");
+        assert_eq!(crate::run(src).unwrap(), crate::run("[false, false, false, false, true]").unwrap());
+    }
+
+    /// `T`'s helper calls `List<T>`'s, which calls `T`'s back: the two share one root `LetRecGroup`, however
+    /// many comparisons use them. Bound as single `LetRec`s, the outer one would call a name bound only
+    /// inside it.
+    #[test]
+    fn helpers_that_call_each_other_share_one_group() {
+        let src = "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; \
+                   let u = T { v: 1, kids: [] }; [t == t, t != u]";
+        let core = core_of(src);
+        let Core::LetRecGroup(_, bindings, body) = &core else { panic!("expected a group at the root, got {core:?}") };
+        let names: Vec<&str> = bindings.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["$eq0", "$eq1"], "`T`'s and `List<T>`'s");
+        assert!(!contains_group(body), "one group: {body:?}");
+        assert_eq!(count(body, &|n| matches!(n, Core::LetRec { name, .. } if name.starts_with("$eq"))), 0);
+        assert_eq!(crate::run(src).unwrap(), crate::run("[true, true]").unwrap());
+    }
+
+    /// `struct B { a: A }` reserves `B`'s helper before `A`'s, so `B`'s calls a later one: bound callees
+    /// outermost, `A`'s is outside `B`'s. A program comparing lists alone keeps the first minted outermost.
+    #[test]
+    fn a_callee_is_bound_outside_its_caller_whatever_its_index() {
+        let core = core_of("struct A { x: Nat } struct B { a: A } let b = B { a: A { x: 1 } }; b == b");
+        assert_eq!(root_helpers(&core), ["$eq1", "$eq0"], "`A`'s outside `B`'s");
+        assert_eq!(root_helpers(&core_of("[[1]] == [[1]]")), ["$eq0", "$eq1"], "the list helpers as minted");
+    }
+
+    /// A declared type's helper calls only `$` names, as the list helpers do: through defunc, a user's
+    /// `fn head` would otherwise answer for the builtin. Counted, as for a list, in the helpers of every
+    /// shape of body: a struct, a struct of none, one variant, variants of no fields, a mix, and a recursive
+    /// pair.
+    #[test]
+    fn a_declared_type_helper_calls_only_dollar_names() {
+        for src in [
+            "struct P { x: Nat, y: Bool } let p = P { x: 1, y: true }; p == p",
+            "struct U {} U {} == U {}",
+            "enum V { One(Nat, Bool) } V::One(1, true) != V::One(1, false)",
+            "enum E { A, B } E::A == E::B",
+            "enum Shape { Circle(Nat), Rect(Nat, Nat), Dot } Shape::Dot == Shape::Rect(1, 2)",
+            "enum Even { Z, S(Odd) } enum Odd { S(Even) } Even::Z == Even::S(Odd::S(Even::Z))",
+            "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [] }; t == t",
+        ] {
+            let core = core_of(src);
+            let helpers = root_helper_bodies(&core);
+            assert!(!helpers.is_empty(), "{src} binds a helper");
+            for (name, helper) in helpers {
+                let bare = count(helper, &|n| matches!(n, Core::Var(_, v) if !v.starts_with('$')));
+                assert_eq!(bare, 0, "{name} of {src} must call only `$` names: {helper:?}");
+                // Two values of a struct of no fields are equal unread.
+                let ops = count(helper, &|n| matches!(n, Core::Var(_, v) if matches!(v.as_str(), "$head" | "$tail")));
+                assert_eq!(ops > 0, !src.starts_with("struct U {}"), "{name} of {src} reads cells: {helper:?}");
+            }
+        }
+    }
+
+    /// A chain of declared types, each holding the one before, is checked and lowered without recursing
+    /// through their fields: the checker walks a queue and the lowering builds bodies from one, so a
+    /// thousand types cost no stack, one helper each.
+    #[test]
+    fn a_long_chain_of_declared_types_mints_one_helper_each_without_recursing() {
+        let n = 1000;
+        let decls: String = (1..n).map(|k| format!("struct S{k} {{ s: S{} }} ", k - 1)).collect();
+        let src = format!("struct S0 {{ n: Nat }} {decls}fn f(a: S{0}, b: S{0}) -> Bool {{ a == b }} 0", n - 1);
+        let program = crate::parser::parse(&src).0.unwrap();
+        assert_eq!(crate::typeck::typecheck(&program), vec![]);
+        let core = desugar(&program);
+        assert_eq!(root_helpers(&core).len(), n, "one helper per type");
+    }
+
+    /// A helper's nodes and binder take the span of the earliest comparison that uses it, directly or through
+    /// other helpers. `c == c` reaches `B`'s and `A`'s through `C`'s, so all three take its span, though
+    /// `b == b` later finds `B`'s already in the table and walks none of the helpers below it again.
+    #[test]
+    fn a_helper_takes_the_span_of_the_earliest_comparison_that_reaches_it() {
+        let src = "struct A { x: Nat } struct B { a: A } struct C { b: B } let b = B { a: A { x: 1 } }; \
+                   let c = C { b: b }; let t = c == c; let u = b == b; t == u";
+        let program = crate::parser::parse(src).0.unwrap();
+        let (core, spans) = desugar_mapped(&program);
+        let span_of: HashMap<NodeId, Span> = spans.iter().copied().collect();
+        let start = src.find("c == c").unwrap();
+        let site = Span::new(start, start + "c == c".len());
+        let mut node = &core;
+        let mut bound = 0;
+        while let Core::LetRec { id, name, value, body } = node
             && name.starts_with("$eq")
         {
-            names.push(name.as_str());
+            assert_eq!(span_of[id], site, "the LetRec of {name}");
+            let mut ids = Vec::new();
+            collect_ids(value, &mut ids);
+            for id in ids {
+                assert_eq!(span_of[&id], site, "node {id} of {name}");
+            }
+            bound += 1;
             node = body;
         }
-        names
+        assert_eq!(bound, 3, "`A`'s, `B`'s and `C`'s: {core:?}");
     }
 
     #[test]

@@ -4099,6 +4099,11 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
+    ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS, Read::Ml),
+    ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
 ];
 
 /// One program a swept list holds: its language, its options and its text.
@@ -4743,4 +4748,113 @@ fn arb_known_closure_program_is_non_vacuous() {
         }
     }
     assert!(rewritten > 16, "only {rewritten} of 32 generated programs were rewritten");
+}
+
+/// `==` and `!=` on enums and structs, which desugar lowers through one root `$eq{n}` helper per
+/// instantiated declared type: two fieldless variants, a struct written in another field order, a generic
+/// enum at `Nat` and at `Bool` and nested in itself, a struct holding a list of itself (its helper and its
+/// list's share a `LetRecGroup`), two enums that name each other, a list of an enum with variants of
+/// zero, one and two fields, a one-variant enum and a fieldless struct, a generic enum compared at a
+/// type parameter no field holds, and comparisons in a closure defunc lifts and in a `match` guard.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and the four below; see
+/// `named_equality_demos_stay_synced_with_every_copy`. `tests/named_equality.rs` pins the values.
+const NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "enum E { A, B } [E::A == E::A, E::A == E::B, E::A != E::B]",
+    "struct P { x: Nat, y: Bool } [P { x: 1, y: true } == P { y: true, x: 1 }, P { x: 1, y: true } == P { x: 1, y: false }]",
+    "enum Option<T> { None, Some(T) } [Option::Some(1) == Option::Some(2), Option::Some(1) == Option::None, Option::None == Option::None]",
+    "enum Option<T> { None, Some(T) } (Option::Some(true) == Option::Some(false), Option::Some(Option::Some(1)) == Option::Some(Option::Some(1)))",
+    "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; let u = T { v: 1, kids: [T { v: 3, kids: [] }] }; [t == t, t == u, t != u]",
+    "enum Even { Z, S(Odd) } enum Odd { S(Even) } let two = Even::S(Odd::S(Even::Z)); [two == two, two == Even::Z]",
+    "enum Shape { Circle(Nat), Rect(Nat, Nat), Dot } let s = [Shape::Circle(1), Shape::Rect(1, 2), Shape::Dot]; s == [Shape::Circle(1), Shape::Rect(1, 3), Shape::Dot]",
+    "enum V { One(Nat, Bool) } struct U {} [V::One(1, true) == V::One(1, false), U {} == U {}]",
+    "enum Tagged<T> { A, B(Nat) } fn same<T>(a: Tagged<T>, b: Tagged<T>) { a == b } same(Tagged::B(1), Tagged::B(2))",
+    "enum Option<T> { None, Some(T) } fn ap(g, x) { g(x) } ap(|o| o == Option::Some(1), Option::Some(1))",
+    "enum Option<T> { None, Some(T) } match Option::Some(2) { o if o == Option::Some(2) => 1, _ => 0 }",
+];
+
+/// rxML's `=` and `<>` on a generic recursive variant type, in both currying modes. Copied with
+/// `NAMED_EQUALITY_DEMOS`.
+const ML_NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree let t = Node (Leaf, 1, Leaf) let main = [t = t; t <> t; t = Leaf]",
+];
+
+/// Each operand is evaluated once, left first, before any tag is compared: the left block doubles `n` to 2
+/// and the right one makes it 3, so the left value is `Some(2)`. Right first would give `(4, false)`. λ
+/// refuses the mutation in a nested block, as it does `MUTABLE_TM_ONLY_DEMOS`. Copied with
+/// `NAMED_EQUALITY_DEMOS`.
+const NAMED_EQUALITY_TM_ONLY_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } let mut n = 1; let b = { n = n * 2; Option::Some(n) } == { n = n + 1; Option::Some(2) }; (n, b)",
+];
+
+/// A field that faults as its value is built: every strict leg faults before the comparison, and λ, which
+/// demands the field to compare it with `1`, has no normal form. Copied with `NAMED_EQUALITY_DEMOS`.
+const NAMED_EQUALITY_FAULT_DEMOS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::Some(1)"];
+
+/// The same field against `None`: the strict legs still fault building it, while λ, whose tags differ
+/// first, never demands it and answers `false`, as it does for `[1, panic("x")] == [2, 3]`. Kept apart
+/// as `MATCH_SKIPPED_FAULTS` is. Copied with `NAMED_EQUALITY_DEMOS`.
+const NAMED_EQUALITY_SKIPPED_FAULTS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::None"];
+
+#[test]
+fn three_way_oracle_on_named_equality() {
+    for src in NAMED_EQUALITY_DEMOS {
+        assert_three_way(src);
+    }
+    for src in ML_NAMED_EQUALITY_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn named_equality_demos_read_back_from_their_files() {
+    read_back_from_files(NAMED_EQUALITY_DEMOS);
+}
+
+#[test]
+fn named_equality_evaluates_each_operand_once_left_first_while_lambda_refuses() {
+    for src in NAMED_EQUALITY_TM_ONLY_DEMOS {
+        assert_eq!(run(src).unwrap(), run("(3, true)").unwrap(), "{src}");
+        assert_tm_only(src);
+    }
+}
+
+#[test]
+fn three_way_named_equality_faults_diverge_on_all_backends() {
+    for src in NAMED_EQUALITY_FAULT_DEMOS {
+        assert_three_way_diverges(src);
+    }
+}
+
+#[test]
+fn lambda_can_skip_a_field_named_equality_never_demands() {
+    for src in NAMED_EQUALITY_SKIPPED_FAULTS {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message.contains("head")), "{src}: {reference:?}");
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        let rxm = run_rxm(&lower_program(&core).expect("lowers to RXM"), RXM_CAPS);
+        assert!(matches!(rxm, RxmRun::Fault(_)), "{src}: expected RXM fault, got {rxm:?}");
+        let lambda = run_lambda(&core, 20_000);
+        let LambdaRun::Reduced(nf) = lambda else { panic!("{src}: λ did not answer: {lambda:?}") };
+        assert_eq!(decode(&nf, &Value::Bool(false)), Some(Value::Bool(false)), "{src}: λ result");
+        for enc in [&Unary::default() as &dyn Encoding, &Binary::default()] {
+            let result = run_tm_fitted(&core, enc, TmCaps { steps: 20_000, cells: 20_000 }).0;
+            assert!(matches!(result, TmRun::HitCap), "{src}: expected TM fault loop, got {result:?}");
+        }
+    }
+}
+
+/// The native oracles copy the named-equality lists, for the reason
+/// `first_order_demos_stay_synced_across_every_copy` gives. `git grep -l 'const NAMED_EQUALITY_DEMOS' --
+/// crates` finds every copy, and the count is asserted for the reason that test gives.
+#[test]
+fn named_equality_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS.len()),
+        ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS.len()),
+        ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS.len()),
+        ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS.len()),
+        ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS.len()),
+    ]);
 }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::analysis::{Classified, TokenClass, push_span};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ty {
     Nat,
@@ -42,7 +42,7 @@ pub type TyDefs = BTreeMap<String, TyDef>;
 
 /// One declared type: its parameter names, in order, and its body. Parameter `i` is `Ty::Var(i)` in
 /// the body's field types, and no other variable appears there.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TyDef {
     pub params: Vec<String>,
@@ -50,7 +50,7 @@ pub struct TyDef {
 }
 
 /// A declared type's body, in declaration order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TyDefKind {
     /// An `enum`: each variant's name and field types. Variant `k` is tagged `k`.

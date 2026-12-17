@@ -2228,6 +2228,11 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
+    ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS, Read::Ml),
+    ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
+    ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -2379,5 +2384,108 @@ fn native_matches_rxm_interp_on_known_closures() {
             }
             (x, n) => panic!("expected faults for {src}:\n  rxm={x:?}\n  native={n:?}"),
         }
+    }
+}
+
+/// `==` and `!=` on enums and structs. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `NAMED_EQUALITY_DEMOS`, `ML_NAMED_EQUALITY_DEMOS`, `NAMED_EQUALITY_TM_ONLY_DEMOS`,
+/// `NAMED_EQUALITY_FAULT_DEMOS` and `NAMED_EQUALITY_SKIPPED_FAULTS`, kept equal to them by that file's
+/// `named_equality_demos_stay_synced_with_every_copy`; here and not in `common/corpus.rs` for the reason
+/// `FUNCTION_RESULT_DEMOS` gives. That file says which legs each list leaves out
+/// and why.
+const NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "enum E { A, B } [E::A == E::A, E::A == E::B, E::A != E::B]",
+    "struct P { x: Nat, y: Bool } [P { x: 1, y: true } == P { y: true, x: 1 }, P { x: 1, y: true } == P { x: 1, y: false }]",
+    "enum Option<T> { None, Some(T) } [Option::Some(1) == Option::Some(2), Option::Some(1) == Option::None, Option::None == Option::None]",
+    "enum Option<T> { None, Some(T) } (Option::Some(true) == Option::Some(false), Option::Some(Option::Some(1)) == Option::Some(Option::Some(1)))",
+    "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; let u = T { v: 1, kids: [T { v: 3, kids: [] }] }; [t == t, t == u, t != u]",
+    "enum Even { Z, S(Odd) } enum Odd { S(Even) } let two = Even::S(Odd::S(Even::Z)); [two == two, two == Even::Z]",
+    "enum Shape { Circle(Nat), Rect(Nat, Nat), Dot } let s = [Shape::Circle(1), Shape::Rect(1, 2), Shape::Dot]; s == [Shape::Circle(1), Shape::Rect(1, 3), Shape::Dot]",
+    "enum V { One(Nat, Bool) } struct U {} [V::One(1, true) == V::One(1, false), U {} == U {}]",
+    "enum Tagged<T> { A, B(Nat) } fn same<T>(a: Tagged<T>, b: Tagged<T>) { a == b } same(Tagged::B(1), Tagged::B(2))",
+    "enum Option<T> { None, Some(T) } fn ap(g, x) { g(x) } ap(|o| o == Option::Some(1), Option::Some(1))",
+    "enum Option<T> { None, Some(T) } match Option::Some(2) { o if o == Option::Some(2) => 1, _ => 0 }",
+];
+
+/// rxML's `=` and `<>` on a variant type, run in both currying modes.
+const ML_NAMED_EQUALITY_DEMOS: &[&str] = &[
+    "type 'a tree = Leaf | Node of 'a tree * 'a * 'a tree let t = Node (Leaf, 1, Leaf) let main = [t = t; t <> t; t = Leaf]",
+];
+
+/// λ refuses the nested-block mutation; native and the rxm interpreter run it.
+const NAMED_EQUALITY_TM_ONLY_DEMOS: &[&str] = &[
+    "enum Option<T> { None, Some(T) } let mut n = 1; let b = { n = n * 2; Option::Some(n) } == { n = n + 1; Option::Some(2) }; (n, b)",
+];
+
+/// `named_equality_faults_diverge_on_native` compares their text.
+const NAMED_EQUALITY_FAULT_DEMOS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::Some(1)"];
+
+/// λ alone skips the fault; native and the rxm interpreter fault as the reference does.
+const NAMED_EQUALITY_SKIPPED_FAULTS: &[&str] =
+    &["enum Option<T> { None, Some(T) } Option::Some(head([])) == Option::None"];
+
+/// Both encodings in one test, as the enums run, and the rxML demos in each mode.
+#[test]
+fn four_way_oracle_on_named_equality() {
+    for (_, kind) in encodings() {
+        for src in NAMED_EQUALITY_DEMOS {
+            assert_four_way(src, kind);
+        }
+        for options in both_modes() {
+            for src in ML_NAMED_EQUALITY_DEMOS {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_named_equality() {
+    for src in NAMED_EQUALITY_DEMOS.iter().chain(NAMED_EQUALITY_TM_ONLY_DEMOS) {
+        assert_native_matches_rxm(src);
+    }
+    for options in both_modes() {
+        for src in ML_NAMED_EQUALITY_DEMOS {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// Compared with the reference's own fault text, as `faults_diverge_on_native` compares the others'.
+#[test]
+fn named_equality_faults_diverge_on_native() {
+    for src in NAMED_EQUALITY_FAULT_DEMOS.iter().chain(NAMED_EQUALITY_SKIPPED_FAULTS) {
+        let reference = run(src);
+        let core = core_of(src);
+        let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                assert_eq!(rxm, e.message, "rxm fault for {src}");
+                assert_eq!(native, e.message, "native fault for {src}");
+            }
+            (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+        }
+    }
+}
+
+/// The depth table's Cranelift leg; `redextape-core`'s `tests/named_equality.rs` pins the others. The helper
+/// calls itself once per level of `Peano::S`, and at 1000 levels, past the reference's depth limit, native
+/// still answers `true`, word for word as the rxm interpreter does.
+#[test]
+fn native_compares_a_recursive_value_past_the_reference_depth_limit() {
+    for n in [30, 1000] {
+        let src = format!(
+            "enum Peano {{ Z, S(Peano) }} let mut a = Peano::Z; for _i in 0..{n} {{ a = Peano::S(a); }} a == a"
+        );
+        let core = core_of(&src);
+        let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        let (RxmRun::Ran(rxm), NativeRun::Ran(native)) =
+            (run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS))
+        else {
+            panic!("{src} must halt on both");
+        };
+        assert_eq!(decode_rxm_reason(&native, &Value::Bool(true)).ok(), Some(Value::Bool(true)), "native at {n}");
+        assert_eq!(native, rxm, "native and rxm at {n}");
     }
 }

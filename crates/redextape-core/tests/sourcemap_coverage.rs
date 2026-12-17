@@ -78,6 +78,9 @@ const BOTH_BACKENDS: &[&str] = &[
      f(Option::None, Option::Some(2)) + s",
     // `String` joins and orderings, whose root helpers desugar makes up and points at the operator.
     "let mut s = \"1\" + \"2\"; s += \"3\"; s < \"2\" && \"0\" <= s",
+    // `==` on a struct holding a list of itself: its helper and its list's call each other, so they share
+    // one root `LetRecGroup`, and every node of both points at the comparison.
+    "struct T { v: Nat, kids: List<T> } let t = T { v: 1, kids: [T { v: 2, kids: [] }] }; t == T { v: 1, kids: [] }",
 ];
 
 /// Higher-order demos, from `examples/tm_demo.rs`'s `higher_order` array. EVERY ONE of these is
