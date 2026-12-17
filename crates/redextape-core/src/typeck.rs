@@ -55,6 +55,9 @@ pub enum TypedSite {
     /// The receiver type of a method call the standard library answers, at the whole call's span.
     /// `desugar` reads it to pick which type's method a name several types share (`len`) means.
     Receiver,
+    /// The type of an rxML `fst` or `snd` that no binding answers, at the name's span. `desugar` reads
+    /// it to lower the name to a one-parameter function that takes its part of a pair.
+    PairPart,
 }
 
 /// The resolved type at each typed site of a program, for `desugar` to read what lowering a node needs.
@@ -2058,6 +2061,7 @@ impl<'a> Infer<'a> {
                     match pattern::check_let(parts, &self.decls.sums) {
                         Ok(None) => {}
                         Ok(Some(witness)) => {
+                            let witness = self.language.pattern_text(&witness);
                             self.error(at, format!("refutable pattern in `let`: `{witness}` is not covered"));
                         }
                         Err(limit) => self.error(at, limit.message()),
@@ -2165,6 +2169,24 @@ impl<'a> Infer<'a> {
         site: Span,
         compound: bool,
     ) -> Ty {
+        if op == BinOp::Concat {
+            self.expect(lt, &Ty::String, lhs);
+            self.expect(rt, &Ty::String, rhs);
+            self.node_types.insert((site, TypedSite::Operands), Ty::String);
+            return Ty::String;
+        }
+        // rxML's `+` adds numbers only, so its operands settle at `Nat` here rather than wait to join.
+        if op == BinOp::Add && self.language == Language::Ml {
+            let string = [(lt, lhs), (rt, rhs)].into_iter().find(|(ty, _)| self.resolve(ty) == Ty::String);
+            if let Some((_, at)) = string {
+                self.error(at, "`+` adds numbers: join strings with `^`");
+            } else {
+                self.expect(lt, &Ty::Nat, lhs);
+                self.expect(rt, &Ty::Nat, rhs);
+            }
+            self.node_types.insert((site, TypedSite::Operands), Ty::Nat);
+            return Ty::Nat;
+        }
         let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
         if op == BinOp::Add || ordering {
             let (l, r) = (self.resolve(lt), self.resolve(rt));
@@ -2224,6 +2246,14 @@ impl<'a> Infer<'a> {
             Expr::Var { name, span } => {
                 if let Some(b) = env.lookup(name) {
                     self.instantiate(&b.scheme)
+                } else if self.language == Language::Ml
+                    && let Some(first) = pair_part(name)
+                {
+                    let (a, b) = (self.fresh(), self.fresh());
+                    let part = if first { a.clone() } else { b.clone() };
+                    let ty = Ty::Fun(vec![Ty::Tuple(vec![a, b])], Box::new(part));
+                    self.node_types.insert((*span, TypedSite::PairPart), ty.clone());
+                    ty
                 } else {
                     self.error(*span, format!("unbound variable `{name}`"));
                     self.fresh()
@@ -2868,6 +2898,16 @@ impl BinOp {
 
     fn is_logical(self) -> bool {
         matches!(self, BinOp::And | BinOp::Or)
+    }
+}
+
+/// rxML's `fst` and `snd`, which no binding needs to answer: `Some(true)` for the first part of a pair.
+#[must_use]
+pub fn pair_part(name: &str) -> Option<bool> {
+    match name {
+        "fst" => Some(true),
+        "snd" => Some(false),
+        _ => None,
     }
 }
 

@@ -13,6 +13,8 @@ import isEven from './examples/is-even.rxt?raw'
 import mapFoldC from './examples/map-fold.rxc?raw'
 import mapFoldMl from './examples/map-fold.rxml?raw'
 import mapFold from './examples/map-fold.rxt?raw'
+import runLengthsMl from './examples/run-lengths.rxml?raw'
+import runLengths from './examples/run-lengths.rxt?raw'
 import shapesC from './examples/shapes.rxc?raw'
 import shapesMl from './examples/shapes.rxml?raw'
 import shapes from './examples/shapes.rxt?raw'
@@ -166,6 +168,15 @@ export const EXAMPLES: readonly Example[] = [
     value: '[4, 3, 2, 1]',
     outcomes: underEveryEncoding(EVERY_LEG_ENDS),
   },
+  {
+    id: 'run-lengths',
+    language: 'redextape',
+    title: 'run lengths',
+    description: 'a match on the recursive result counts each run: rxm, the TM, clif and asm end, λ keeps reducing',
+    text: runLengths,
+    value: '[(7, 3), (2, 1), (5, 2)]',
+    outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
+  },
   SUM_TO,
 ]
 
@@ -242,6 +253,14 @@ export const ML_EXAMPLES: readonly Example[] = [
     'recursion that builds a list; every leg ends at [4; 3; 2; 1]',
     countdownMl,
     '[4; 3; 2; 1]',
+  ),
+  ml(
+    'run-lengths',
+    'run lengths',
+    'a match on the recursive result counts each run: rxm, the TM, clif and asm end, λ keeps reducing',
+    runLengthsMl,
+    '[(7, 3); (2, 1); (5, 2)]',
+    { ...EVERY_LEG_ENDS, lambda: 'unfinished' },
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

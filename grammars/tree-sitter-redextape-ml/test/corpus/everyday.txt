@@ -1,0 +1,276 @@
+================================================================================
+tuples: parts, nesting, types and a tuple let
+================================================================================
+
+let swap (p : nat * bool) : bool * nat = let (a, b) = p in (b, a)
+let (x, (y, _)) = (1, (true, 2))
+let main = (swap (x, y), fst (1, 2), snd (3, false))
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)
+          (tuple_type
+            (primitive_type)
+            (primitive_type))))
+      (tuple_type
+        (primitive_type)
+        (primitive_type))
+      (let_expression
+        (let_definition
+          (binding
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (identifier)))
+        (tuple
+          (identifier)
+          (identifier)))))
+  (let_definition
+    (binding
+      (tuple_pattern
+        (identifier)
+        (tuple_pattern
+          (identifier)
+          (wildcard)))
+      (tuple
+        (number)
+        (tuple
+          (boolean)
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (tuple
+        (application_expression
+          (identifier)
+          (tuple
+            (identifier)
+            (identifier)))
+        (application_expression
+          (identifier)
+          (tuple
+            (number)
+            (number)))
+        (application_expression
+          (identifier)
+          (tuple
+            (number)
+            (boolean)))))))
+
+================================================================================
+strings, characters, a join, division and a remainder
+================================================================================
+
+let f s = match s with "0" -> 'z' | _ -> '\u{e9}'
+let main = ("a\n" ^ "b" ^ "c", f "0", 'é', 17 / 5 mod 3)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (string)
+          (character))
+        (match_arm
+          (wildcard)
+          (character)))))
+  (let_definition
+    (binding
+      (identifier)
+      (tuple
+        (binary_expression
+          (string)
+          (binary_expression
+            (string)
+            (string)))
+        (application_expression
+          (identifier)
+          (string))
+        (character)
+        (binary_expression
+          (binary_expression
+            (number)
+            (number))
+          (number))))))
+
+================================================================================
+function and parameters written as patterns
+================================================================================
+
+let rec len = function [] -> 0 | _ :: r -> 1 + len r
+let add (a, b) _ ((c, d) : nat * nat) (e) = a + b + c + d + e
+let main = len [1; 2] + add (1, 2) true (3, 4) 5 + (function | (0, _) -> 0 | (a, b) -> a * b) (3, 4)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (let_definition
+    (binding
+      (identifier)
+      (function_expression
+        (match_arm
+          (list_pattern)
+          (number))
+        (match_arm
+          (cons_pattern
+            (wildcard)
+            (identifier))
+          (binary_expression
+            (number)
+            (application_expression
+              (identifier)
+              (identifier)))))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (tuple_pattern
+            (identifier)
+            (identifier)))
+        (parameter
+          (wildcard))
+        (parameter
+          (tuple_pattern
+            (identifier)
+            (identifier))
+          (tuple_type
+            (primitive_type)
+            (primitive_type)))
+        (parameter
+          (identifier)))
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (binary_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (identifier))
+        (identifier))))
+  (let_definition
+    (binding
+      (identifier)
+      (binary_expression
+        (binary_expression
+          (application_expression
+            (identifier)
+            (list
+              (number)
+              (number)))
+          (application_expression
+            (identifier)
+            (tuple
+              (number)
+              (number))
+            (boolean)
+            (tuple
+              (number)
+              (number))
+            (number)))
+        (application_expression
+          (parenthesized_expression
+            (function_expression
+              (match_arm
+                (tuple_pattern
+                  (number)
+                  (wildcard))
+                (number))
+              (match_arm
+                (tuple_pattern
+                  (identifier)
+                  (identifier))
+                (binary_expression
+                  (identifier)
+                  (identifier)))))
+          (tuple
+            (number)
+            (number)))))))
+
+================================================================================
+constructors: one tuple field and two fields
+================================================================================
+
+type t = P of (nat * nat) | Q of nat * nat
+let g t = match t with P (a, b) -> a + b | Q (a, b) -> a * b
+let main = (P (1, 2), g (Q (3, 4)), [(1, 'a'); (2, 'b')])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor)
+        (parenthesized_type
+          (tuple_type
+            (primitive_type)
+            (primitive_type))))
+      (constructor_declaration
+        (constructor)
+        (primitive_type)
+        (primitive_type))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (match_expression
+        (identifier)
+        (match_arm
+          (constructor_pattern
+            (constructor)
+            (constructor_pattern_arguments
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (identifier)))
+        (match_arm
+          (constructor_pattern
+            (constructor)
+            (constructor_pattern_arguments
+              (identifier)
+              (identifier)))
+          (binary_expression
+            (identifier)
+            (identifier))))))
+  (let_definition
+    (binding
+      (identifier)
+      (tuple
+        (constructor_expression
+          (constructor)
+          (constructor_arguments
+            (number)
+            (number)))
+        (application_expression
+          (identifier)
+          (parenthesized_expression
+            (constructor_expression
+              (constructor)
+              (constructor_arguments
+                (number)
+                (number)))))
+        (list
+          (tuple
+            (number)
+            (character))
+          (tuple
+            (number)
+            (character)))))))

@@ -198,7 +198,11 @@ impl<'a> Binder<'a> {
         let mut inner = scope;
         for p in params {
             self.types(scope, p.ty.as_ref());
-            inner = self.bind(inner, p.name.as_str(), p.span, DefKind::Param, None);
+            // A `$` name is one a front-end minted for a parameter written as a pattern or `_`; the
+            // names the pattern binds are the definitions, and no source spells this one.
+            if !p.name.starts_with('$') {
+                inner = self.bind(inner, p.name.as_str(), p.span, DefKind::Param, None);
+            }
         }
         inner
     }
@@ -431,6 +435,8 @@ impl<'a> Binder<'a> {
             | Expr::Fail { .. } => {}
             // A zero-width name is the call a front-end appends, `main()`, which no source spells.
             Expr::Var { span, .. } if span.start == span.end => {}
+            // A minted `$` name stands where its pattern is written, over the names the pattern binds.
+            Expr::Var { name, .. } if name.starts_with('$') => {}
             Expr::Var { name, span } => self.note(scope, name.as_str(), *span),
             Expr::NatConst { name, span, .. } => self.note_nat_const(name, *span),
             Expr::Qualified { ty, ty_span, variant, variant_span, .. } => {

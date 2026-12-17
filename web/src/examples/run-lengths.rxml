@@ -1,0 +1,8 @@
+let rec encode = function
+  | [] -> []
+  | n :: rest ->
+    match encode rest with
+    | (m, k) :: runs when n = m -> (m, k + 1) :: runs
+    | runs -> (n, 1) :: runs
+
+let main = encode [7; 7; 7; 2; 5; 5]

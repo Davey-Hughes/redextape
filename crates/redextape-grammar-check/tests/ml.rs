@@ -207,6 +207,43 @@ fn a_malformed_type_declaration_is_refused_by_both() {
     }
 }
 
+/// What the front end refuses among the everyday forms, the grammar refuses too: a bare comma, a list
+/// separated by commas, a parameter or a `let` that is no name or tuple, an annotated tuple `let`,
+/// `()`, `%` and a quoted word.
+#[test]
+fn an_everyday_refusal_is_refused_by_both() {
+    for src in [
+        "let main = 1, 2",
+        "let main = [1, 2]",
+        "let main = match [(1, 2)] with [a, b] -> 1 | _ -> 0",
+        "let f (x :: r) = x let main = 1",
+        "let f (Some x) = x let main = 1",
+        "let (x) = 1 let main = x",
+        "let (a, b) : nat * nat = (1, 2) let main = a",
+        "let main = (fun () -> 1)",
+        "let main = 5 % 2",
+        "let main = 'ab'",
+        "let main = (1 : nat, 2)",
+    ] {
+        assert!(!Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "the front end accepts {src}");
+        let tree = ML.parse(src).expect("the grammar must return a tree");
+        assert!(!ML.error_nodes(&tree).is_empty(), "grammar accepted {src}");
+    }
+}
+
+/// A quote is a character where one character and a quote, or an escape, follow it, and a type
+/// variable otherwise, in the grammar as in the lexer.
+#[test]
+fn a_quote_is_a_character_or_a_type_variable_by_what_follows() {
+    let src = "type 'a t = A of 'a | B of 'a * char\nlet main = [A 'a'; B ('\\'', 'b'); A '\\u{e9}'; A 'é']";
+    assert!(Language::Ml.parse(src, ParseFor::Run).1.is_empty(), "{src}");
+    compare(src).unwrap_or_else(|why| panic!("{src}: {why}"));
+    let got = ML.captures(src).expect("the shipped query must run");
+    let strs: Vec<&str> =
+        got.iter().filter(|(_, c)| *c == TokenClass::Str).map(|(s, _)| &src[s.start..s.end]).collect();
+    assert_eq!(strs, ["'a'", "'\\''", "'b'", "'\\u{e9}'", "'é'"]);
+}
+
 #[test]
 fn the_capture_map_is_total_over_the_queries() {
     if let Err(why) = ML.capture_map_is_total() {
@@ -306,7 +343,7 @@ fn every_tree_sitter_corpus_input_is_an_ml_program_the_grammar_classifies_as_the
         }
     }
     assert_eq!(nested, 1, "`{NESTED_OPENER_CASE}` is no longer in the corpus");
-    assert_eq!(cases, 29, "the corpus files changed size; update this count with them");
+    assert_eq!(cases, 33, "the corpus files changed size; update this count with them");
 }
 
 /// The ERROR-node guard: `$` is not ML, so the grammar produces an `ERROR` node and the comparison

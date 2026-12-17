@@ -5,27 +5,32 @@
 ; requires overlapping captures to project to the same TokenClass, which they do: every identifier
 ; role is `Ident`.
 
-; Keywords, `not` included. `true`/`false` are NOT here: the ML classifier makes them `Bool`.
-["let" "rec" "and" "in" "fun" "if" "then" "else" "match" "with" "when" "not" "type" "of" (unsupported_keyword)] @keyword
+; Keywords, `not` and `mod` included. `true`/`false` are NOT here: the ML classifier makes them `Bool`.
+["let" "rec" "and" "in" "fun" "function" "if" "then" "else" "match" "with" "when" "not" "type" "of" "mod"
+ (unsupported_keyword)] @keyword
 
 ; The written types. The ML lexer reads `nat`, `bool` and `list` as names, so they are `Ident` to the
 ; classifier and these tokens exist only inside a type; outside one the same words are identifiers.
-["nat" "bool" "list"] @type.builtin
+["nat" "bool" "char" "string" "list"] @type.builtin
 
 (boolean) @boolean
 
 (number) @number
 
+(string) @string
+
+(character) @character
+
 (comment) @comment
 
 ; A binding's `=` is the lexer's `Eq` and a pattern's `::` its `ColonColon`, so both are operators.
-["+" "-" "*" "=" "<>" "<" ">" "<=" ">=" "&&" "||" "::"] @operator
+["+" "-" "*" "/" "^" "=" "<>" "<" ">" "<=" ">=" "&&" "||" "::"] @operator
 
 ["(" ")" "[" "]"] @punctuation.bracket
 
 ; `->` and `:` are punctuation to the classifier, in a type, an arm or a `fun` alike. A `,` separates
-; a constructor's fields, its pattern's fields or a type's arguments; a `*` between a constructor's
-; fields is the lexer's `Star`, an operator, above.
+; a tuple's parts, a constructor's fields, its pattern's fields or a type's arguments; a `*` between a
+; constructor's fields or a tuple type's parts is the lexer's `Star`, an operator, above.
 [";" ";;" "|" "->" ":" ","] @punctuation.delimiter
 
 ; Every name, and `_` in a pattern or a type, which the classifier calls an identifier too.

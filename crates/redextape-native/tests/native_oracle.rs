@@ -1560,7 +1560,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. These stop at the TM's caps, which this file's
 /// four-way needs, so they take only the native-against-rxm check.
@@ -1952,6 +1952,71 @@ fn four_way_oracle_on_the_ml_variant_demos_in_both_modes() {
     }
 }
 
+/// Copies of `three_way_oracle.rs`'s `ML_EVERYDAY_DEMOS`, `ML_EVERYDAY_UNARY_STOPS` and
+/// `ML_EVERYDAY_FAULT_DEMOS`, kept equal by that file's `ml_everyday_demos_stay_synced_with_every_copy`:
+/// rxML's tuples, strings, characters, `^`, `/`, `mod` and `function`.
+const ML_EVERYDAY_DEMOS: &[&str] = &[
+    "let main = (fun (a, b) a -> a + b) (1, 2) 5",
+    "let rec add a b = a + b let main = let (f, g) = (add 1, add 2) in f 10 + g 20",
+    "let rec f a b = a + b let main = let (f, _) = ((fun x -> x), 1) in f 3",
+    "let inc x = x + 1 let main = (fst (1, true), snd (1, true), fst (inc, 0) 3)",
+    "let rec map f = function [] -> [] | x :: r -> f x :: map f r \
+     let main = (map fst [(1, true)], map snd [(1, true)])",
+    "let a = fst (1, 2) let rec fst x = x + 10 let main = fst a",
+    "type t = P of (nat * nat) | Q of nat * nat let f t = match t with P (a, b) -> a + b | Q (a, b) -> a * b \
+     let main = (P (1, 2), f (P (1, 2)), f (Q (3, 4)))",
+    "let rec len = function [] -> 0 | _ :: r -> 1 + len r \
+     let main = len [4; 5; 6] + (function (0, _) | (_, 0) -> 0 | (a, b) -> a * b) (3, 4)",
+    "let main = (17 / 5, 17 mod 5, 2 * 7 / 4 mod 3, 10 - 7 mod 4)",
+    "let main = [\"12\" < \"2\"; '1' < '2'; \"1\" ^ \"2\" = \"12\"; (1, '2') = (1, '2')]",
+    "let f s = match s with \"0\" -> 0 | \"12\" -> 1 | _ -> 2 let main = (f \"12\", f \"1\", '3')",
+    "type 'a option = None | Some of 'a let main = (1, Some 2) = (1, None)",
+];
+
+/// The join's letters are past the unary leg's ceiling, so it runs on the binary leg and natively.
+const ML_EVERYDAY_UNARY_STOPS: &[&str] = &["let main = \"ab\" ^ \"c\""];
+
+/// A zero divisor and a zero modulus.
+const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (a, b) = (1, 0) in a mod b"];
+
+/// The everyday demos on all four legs and the join on the binary one, and each against the rxm
+/// interpreter, in each mode.
+#[test]
+fn four_way_oracle_on_the_ml_everyday_demos_in_both_modes() {
+    for options in both_modes() {
+        for (_, kind) in encodings() {
+            for src in ML_EVERYDAY_DEMOS {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+        }
+        for src in ML_EVERYDAY_UNARY_STOPS {
+            assert_four_way_with(Language::Ml, options, src, EncodingKind::Binary);
+        }
+        for src in ML_EVERYDAY_DEMOS.iter().chain(ML_EVERYDAY_UNARY_STOPS) {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// A zero divisor ends native and the rxm interpreter on the reference's own text, in each mode.
+#[test]
+fn an_ml_everyday_fault_diverges_on_native_in_both_modes() {
+    for options in both_modes() {
+        for src in ML_EVERYDAY_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+            match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+                (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                    assert_eq!(rxm, e.message, "rxm fault for {src}");
+                    assert_eq!(native, e.message, "native fault for {src}");
+                }
+                (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+            }
+        }
+    }
+}
+
 /// Copies of `redextape-core`'s `three_way_oracle.rs` `STRING_OP_DEMOS`, `STRING_OP_STRICT_DEMOS`,
 /// `STRING_OP_LAMBDA_REFUSED_DEMOS`, `STRING_OP_FAULT_DEMOS` and `STRING_OP_WIDE_DEMOS`, kept equal to them
 /// by that file's `string_op_demos_stay_synced_with_every_copy`: `String` joins and orderings and the
@@ -2237,6 +2302,9 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
+    ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
+    ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
+    ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text

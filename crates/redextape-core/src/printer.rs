@@ -1093,7 +1093,7 @@ fn bp_of(e: &Expr) -> u8 {
 fn bp_of_op(op: BinOp) -> u8 {
     match op {
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => 3,
-        BinOp::Add | BinOp::Sub => 4,
+        BinOp::Add | BinOp::Sub | BinOp::Concat => 4,
         BinOp::Mul | BinOp::Div | BinOp::Mod => 5,
         BinOp::Or => 1,
         BinOp::And => 2,
@@ -1113,6 +1113,7 @@ pub(crate) fn op_text(op: BinOp) -> &'static str {
         BinOp::Ge => ">=",
         BinOp::Div => "/",
         BinOp::Mod => "%",
+        BinOp::Concat => "^",
         BinOp::And => "&&",
         BinOp::Or => "||",
     }

@@ -334,12 +334,28 @@ let main = total [Square 3; Rect (2, 5)]
 (* => 19 *)
 ```
 
-It has `let`, `let rec` with `and`, `fun`, `if`, `match` with guards and `|` patterns, lists with
-`::`, and `type` declarations that can take parameters (`'a`) and refer to each other with `and`.
-Numbers are `nat`, with `+`, `-` and `*`. Equality is `=` and `<>`, including on variant types whose
-fields hold no functions.
+It has `let` (including `let (a, b) = ...`), `let rec` with `and`, `fun`, `function`, `if`, `match`
+with guards and `|` patterns, lists with `::`, tuples written in parentheses (type `nat * bool`, with
+`fst` and `snd`), strings (`"hi"`, joined with `^`, converted with `chars` and `string`), characters
+(`'a'`, converted with `code` and `char`; write `\u{0}` for NUL), and `type` declarations that can
+take parameters (`'a`) and refer to each other with `and`. Numbers are `nat`, with `+`, `-`, `*`, `/`
+and `mod`. Equality is `=` and `<>`, including on tuples and variant types whose fields hold no
+functions; `<`, `<=`, `>`, `>=` order numbers, characters and strings.
 
-It has no division, strings, characters, tuples, `()`, records, `ref`, `function` or modules.
+```ocaml
+let rec split_pairs = function
+  | [] -> ([], [])
+  | (a, b) :: rest ->
+      let (xs, ys) = split_pairs rest in
+      (a :: xs, b :: ys)
+
+let main =
+  let pair = split_pairs [(17 / 5, 'h'); (17 mod 5, 'i')] in
+  (fst pair, string (snd pair) ^ "!", chars "ab", code (char 65))
+(* => ([3; 2], "hi!", ['a'; 'b'], 65) *)
+```
+
+It has no `()`, records, `ref`, `as` patterns, type abbreviations, unary minus or modules.
 
 ### Currying
 

@@ -771,6 +771,45 @@
         [60, 61, "Nat"]
       ]
     },
+    "tuples, strings and characters": {
+      "src": "let f = function (\"é\\n\", c) -> c | _ -> '\\u{e9}'\nlet main = (f (\"a\" ^ \"b\", 'é'), 7 / 2 mod 2)\n",
+      "spans": [
+        [0, 3, "Keyword"],
+        [4, 5, "Ident"],
+        [6, 7, "Operator"],
+        [8, 16, "Keyword"],
+        [17, 18, "Punct"],
+        [18, 23, "Str"],
+        [23, 24, "Punct"],
+        [25, 26, "Ident"],
+        [26, 27, "Punct"],
+        [28, 30, "Punct"],
+        [31, 32, "Ident"],
+        [33, 34, "Punct"],
+        [35, 36, "Ident"],
+        [37, 39, "Punct"],
+        [40, 48, "Str"],
+        [49, 52, "Keyword"],
+        [53, 57, "Ident"],
+        [58, 59, "Operator"],
+        [60, 61, "Punct"],
+        [61, 62, "Ident"],
+        [63, 64, "Punct"],
+        [64, 67, "Str"],
+        [68, 69, "Operator"],
+        [70, 73, "Str"],
+        [73, 74, "Punct"],
+        [75, 78, "Str"],
+        [78, 79, "Punct"],
+        [79, 80, "Punct"],
+        [81, 82, "Nat"],
+        [83, 84, "Operator"],
+        [85, 86, "Nat"],
+        [87, 90, "Keyword"],
+        [91, 92, "Nat"],
+        [92, 93, "Punct"]
+      ]
+    },
     "shapes with a variant type": {
       "src": "type shape =\n  | Square of nat\n  | Rect of nat * nat\n\nlet area s =\n  match s with\n  | Square n -> n * n\n  | Rect (w, h) -> w * h\n\nlet rec total shapes =\n  match shapes with\n  | [] -> 0\n  | s :: rest -> area s + total rest\n\nlet main = total [Square 3; Rect (2, 5)]\n",
       "spans": [

@@ -115,7 +115,7 @@ fn a_bare_list_annotation_names_the_written_type() {
 
 #[test]
 fn a_refused_program_never_runs() {
-    for src in ["let main = 1 == 1", "let x = 1", "let Main = 1\nlet main = 0", "let main = (1, 2)"] {
+    for src in ["let main = 1 == 1", "let x = 1", "let Main = 1\nlet main = 0", "let main = [1, 2]"] {
         let Err(RunError::Static(diags)) = run_in(Language::Ml, src) else { panic!("{src} ran") };
         assert!(!diags.is_empty(), "{src}");
     }

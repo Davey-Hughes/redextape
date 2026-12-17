@@ -1,9 +1,10 @@
 //! The `.rxml` parser: tokens to the shared surface AST, through `lower`. A top-level item that fails is
 //! recorded and skipped to the next item, so navigation still sees the rest of a broken file.
 //!
-//! Precedence, loosest first: `let`, `fun`, `if` and `match`, which reach as far right as they can and
-//! may stand as an operator's right operand; `||`, `&&` (both right); comparisons (left); `::` (right);
-//! `+ -`; `*`; application (left) and a constructor with its payload; `not`, which takes one argument.
+//! Precedence, loosest first: `let`, `fun`, `function`, `if` and `match`, which reach as far right as
+//! they can and may stand as an operator's right operand; `||`, `&&` (both right); comparisons (left);
+//! `^` (right); `::` (right); `+ -`; `* / mod`; application (left) and a constructor with its payload;
+//! `not`, which takes one argument. A tuple is always written in parentheses, `(a, b)`.
 //!
 //! A `type` item declares a sum type, `Stmt::SumType`, which the rest of the program sees from there on:
 //! the parser keeps the declared type names and a table from each constructor to its type and arity,
@@ -12,14 +13,14 @@
 use std::collections::{HashMap, HashSet};
 
 use super::lexer::{Keyword, Token, TokenKind, lex};
-use super::lower::{Binding, Lowering, builtin_type_name, cons_pattern, type_param_name};
+use super::lower::{Binding, Lowering, Written, builtin_type_name, cons_pattern, patterned, type_param_name};
 use crate::ast::{
     BinOp, Block, Expr, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
     TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::{Currying, Language, ParseFor};
-use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS};
+use crate::parser::{MAX_PARSE_DEPTH, MAX_TOKENS, MAX_TUPLE_PARTS};
 use crate::span::Span;
 
 type PResult<T> = Result<T, Diagnostic>;
@@ -50,6 +51,7 @@ pub(crate) fn parse(src: &str, purpose: ParseFor, currying: Currying) -> (Option
         decl: None,
         ctor_result_args_left: MAX_TOKENS,
         wildcard_fields_left: MAX_TOKENS,
+        hidden: 0,
     };
     let mut program = p.program();
     program.curried = currying == Currying::Curried && p.lowering.split;
@@ -86,6 +88,9 @@ struct Parser<'a> {
     ctor_result_args_left: usize,
     /// The remaining fields a shorthand like `Rect _` can add to parsed patterns.
     wildcard_fields_left: usize,
+    /// How many hidden parameters, `$arg{n}`, have been named: one for each patterned or `_`
+    /// parameter and each `function`.
+    hidden: usize,
 }
 
 /// What a constructor name stands for.
@@ -95,12 +100,13 @@ struct Ctor {
     arity: usize,
 }
 
-/// The parameters of the declaration whose fields are being read, as written (`'a`), the depth a
-/// field's own `*` is read at, and each declared type name the fields use, which is checked once the
-/// whole group's names are known.
+/// The parameters of the declaration whose fields are being read, as written (`'a`), whether the type
+/// being read stands outside every parenthesis of its field, where a `*` separates fields rather than
+/// building a tuple, and each declared type name the fields use, which is checked once the whole
+/// group's names are known.
 struct DeclScope {
     params: Vec<String>,
-    field_depth: u32,
+    bare: bool,
     names: Vec<(String, Span)>,
 }
 
@@ -164,7 +170,7 @@ impl Parser<'_> {
         let message = match t.kind {
             TokenKind::Eof => format!("expected {what}, found the end of the file"),
             TokenKind::Unsupported => format!("`{}` is not supported in rxML", self.text(t.span)),
-            TokenKind::Comma => "tuples are not supported: separate list items with `;`".to_string(),
+            TokenKind::Comma => "a tuple is written in parentheses, `(a, b)`".to_string(),
             TokenKind::Semi => "sequencing with `;` is not supported".to_string(),
             TokenKind::Ctor => format!("expected {what}, found the constructor `{}`", self.text(t.span)),
             _ => format!("expected {what}, found `{}`", self.text(t.span)),
@@ -331,6 +337,8 @@ impl Parser<'_> {
         let rec = self.is_kw(Keyword::Rec);
         if rec {
             self.bump();
+        } else if self.is(TokenKind::LParen) {
+            return Ok(vec![self.let_tuple(kw.span)?]);
         }
         let mut stmts = vec![self.binding(kw.span, rec, true)?];
         while self.is_kw(Keyword::And) {
@@ -357,6 +365,21 @@ impl Parser<'_> {
             input_depth = input_depth.max(depth + (params.len() + 1).saturating_sub(usize::from(rec)));
             params.push(param);
         }
+        // `let rec f = function …` takes `function`'s parameter as its own; annotated, or with a
+        // `fun`, it keeps the refusal below.
+        if rec
+            && params.is_empty()
+            && self.is(TokenKind::Eq)
+            && self.peek_at(1).kind == TokenKind::Keyword(Keyword::Function)
+        {
+            self.bump();
+            let (param, body, body_span) = self.function_parts()?;
+            let span = kw.merge(body_span);
+            let name = self.text(name_tok.span).to_string();
+            let params = vec![param];
+            let b = Binding { name, name_span: name_tok.span, params, ret: None, body, body_span, span };
+            return Ok(self.lowering.binding(b, Some(first)));
+        }
         let ret = if self.is(TokenKind::Colon) {
             self.bump();
             let (ret, depth) = self.ty()?;
@@ -375,28 +398,73 @@ impl Parser<'_> {
         }
         let span = kw.merge(body_span);
         let name = self.text(name_tok.span).to_string();
+        let (params, body) = patterned(params, body, body_span, &mut self.hidden);
         let b = Binding { name, name_span: name_tok.span, params, ret, body, body_span, span };
         Ok(self.lowering.binding(b, rec.then_some(first)))
     }
 
-    /// `x` or `(x : t)`, with the depth of its type after a missing annotation becomes `_`.
-    fn param(&mut self) -> PResult<(Param, usize)> {
-        match self.peek().kind {
+    /// `let (p, …) = e` after its `let` at `kw`: a tuple pattern whose parts may be any pattern, and no
+    /// annotation.
+    fn let_tuple(&mut self, kw: Span) -> PResult<Stmt> {
+        let pattern = self.atom_pattern()?;
+        let PatternKind::Tuple(parts) = pattern.kind else {
+            return Err(Diagnostic::error(pattern.span, "only a name or a tuple pattern can stand here"));
+        };
+        if self.is(TokenKind::Colon) {
+            return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
+        }
+        self.expect(TokenKind::Eq, "`=`")?;
+        let (value, value_span) = self.spanned_expr()?;
+        Ok(Stmt::LetTuple { parts, value, span: kw.merge(value_span) })
+    }
+
+    /// A fresh hidden parameter at `span`, `$arg{n}`, which no source can name.
+    fn hidden_param(&mut self, span: Span, ty: Option<TypeExpr>) -> Param {
+        let name = format!("$arg{}", self.hidden);
+        self.hidden += 1;
+        Param { name, span, ty }
+    }
+
+    /// `x`, `_`, `(x)`, `(x : t)`, a tuple of patterns `(a, b)` or `((a, b) : t)`, with the depth of its
+    /// type after a missing annotation becomes `_`.
+    fn param(&mut self) -> PResult<(Written, usize)> {
+        let t = self.peek();
+        match t.kind {
             TokenKind::Ident => {
-                let t = self.bump();
-                Ok((Param { name: self.text(t.span).to_string(), span: t.span, ty: None }, 1))
-            }
-            TokenKind::LParen
-                if self.peek_at(1).kind == TokenKind::Ident && self.peek_at(2).kind == TokenKind::Colon =>
-            {
                 self.bump();
-                let t = self.bump();
-                self.bump();
-                let (ty, depth) = self.ty()?;
-                self.expect(TokenKind::RParen, "`)`")?;
-                Ok((Param { name: self.text(t.span).to_string(), span: t.span, ty: Some(ty) }, depth))
+                Ok((Written::Name(Param { name: self.text(t.span).to_string(), span: t.span, ty: None }), 1))
             }
-            _ => Err(self.unexpected("a parameter name or `(name : type)`")),
+            TokenKind::Underscore => {
+                self.bump();
+                Ok((Written::Name(self.hidden_param(t.span, None)), 1))
+            }
+            TokenKind::LParen => {
+                self.bump();
+                if self.is(TokenKind::RParen) {
+                    return Err(Diagnostic::error(t.span.merge(self.peek().span), "`()` is not supported"));
+                }
+                let first = self.pattern()?;
+                let (pattern, ty, depth) = if self.is(TokenKind::Comma) {
+                    (self.tuple_pattern(t.span, first)?, None, 1)
+                } else if self.is(TokenKind::Colon) {
+                    self.bump();
+                    let (ty, depth) = self.ty()?;
+                    self.expect(TokenKind::RParen, "`)`")?;
+                    (first, Some(ty), depth)
+                } else {
+                    self.expect(TokenKind::RParen, "`)`")?;
+                    (first, None, 1)
+                };
+                let written = match pattern.kind {
+                    PatternKind::Binding(name) => Written::Name(Param { name, span: pattern.span, ty }),
+                    PatternKind::Wildcard => Written::Name(self.hidden_param(pattern.span, ty)),
+                    PatternKind::Tuple(_) => Written::Pattern { param: self.hidden_param(pattern.span, ty), pattern },
+                    _ => return Err(not_a_parameter(pattern.span)),
+                };
+                Ok((written, depth))
+            }
+            _ if self.starts_atom_pattern() => Err(not_a_parameter(t.span)),
+            _ => Err(self.unexpected("a parameter")),
         }
     }
 
@@ -415,7 +483,7 @@ impl Parser<'_> {
     }
 
     fn ty_arrow(&mut self) -> PResult<(TypeExpr, usize, bool)> {
-        let (input, depth) = self.ty_postfix()?;
+        let (input, depth) = self.ty_tuple()?;
         if !self.is(TokenKind::Arrow) {
             return Ok((input, depth, false));
         }
@@ -428,9 +496,34 @@ impl Parser<'_> {
         Ok((self.lowering.arrow(input, ret, ret_chain), depth, true))
     }
 
+    /// `t * u * …`, a tuple type of two or more parts, or one part alone. Outside every parenthesis of a
+    /// declaration's field, a `*` separates fields instead, so the field ends before it.
+    fn ty_tuple(&mut self) -> PResult<(TypeExpr, usize)> {
+        let (first, mut depth) = self.ty_postfix()?;
+        if !self.is(TokenKind::Star) || self.decl.as_ref().is_some_and(|d| d.bare) {
+            return Ok((first, depth));
+        }
+        let mut parts = vec![first];
+        while self.is(TokenKind::Star) {
+            let star = self.bump();
+            if parts.len() == MAX_TUPLE_PARTS {
+                let message = format!("a tuple type has at most {MAX_TUPLE_PARTS} parts");
+                return Err(Diagnostic::error(star.span, message));
+            }
+            let (part, part_depth) = self.ty_postfix()?;
+            depth = depth.max(part_depth);
+            parts.push(part);
+        }
+        depth += 1;
+        let span = parts[0].span.merge(parts[parts.len() - 1].span);
+        if depth > MAX_PARSE_DEPTH as usize {
+            return Err(type_too_deep(span));
+        }
+        Ok((TypeExpr { kind: TypeExprKind::Tuple(parts), span }, depth))
+    }
+
     /// An atom and the type constructors written after it: `nat`, `'a`, `_`, `t list`, `nat option`,
-    /// `(nat, bool) either` or a parenthesized type. A `*` is a tuple, which only separates a
-    /// declaration's fields.
+    /// `(nat, bool) either` or a parenthesized type.
     fn ty_postfix(&mut self) -> PResult<(TypeExpr, usize)> {
         let t = self.peek();
         let (mut ty, mut depth) = match t.kind {
@@ -448,41 +541,12 @@ impl Parser<'_> {
             }
             TokenKind::LParen => {
                 self.bump();
-                let (mut first, mut depth) = self.ty()?;
-                if self.is(TokenKind::Star) {
-                    return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
+                let bare = self.decl.as_mut().map(|d| std::mem::replace(&mut d.bare, false));
+                let inner = self.ty_group(t);
+                if let (Some(scope), Some(bare)) = (&mut self.decl, bare) {
+                    scope.bare = bare;
                 }
-                if self.is(TokenKind::Comma) {
-                    let mut args = vec![first];
-                    while self.is(TokenKind::Comma) {
-                        self.bump();
-                        let (arg, arg_depth) = self.ty()?;
-                        depth = depth.max(arg_depth);
-                        args.push(arg);
-                    }
-                    if self.is(TokenKind::Star) {
-                        return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
-                    }
-                    let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
-                    if !self.is(TokenKind::Ident) {
-                        let message = "a list of types in parentheses, `(t, u)`, is followed by the type it applies to";
-                        return Err(Diagnostic::error(t.span.merge(close.span), message));
-                    }
-                    let word = self.bump();
-                    depth += 1;
-                    if depth > MAX_PARSE_DEPTH as usize {
-                        return Err(type_too_deep(word.span));
-                    }
-                    (self.named_type(word.span, args, t.span.merge(word.span))?, depth)
-                } else {
-                    let close = self.expect(TokenKind::RParen, "`)`")?;
-                    // The curried navigation tree nests both `a -> b -> c` and `a -> (b -> c)`.
-                    // Keep a grouped field arrow's extent so hover can preserve that distinction.
-                    if self.decl.is_some() && matches!(first.kind, TypeExprKind::Fun { .. }) {
-                        first.span = t.span.merge(close.span);
-                    }
-                    (first, depth)
-                }
+                inner?
             }
             _ => return Err(self.unexpected("a type")),
         };
@@ -495,10 +559,39 @@ impl Parser<'_> {
             let span = ty.span.merge(word.span);
             ty = self.named_type(word.span, vec![ty], span)?;
         }
-        if self.is(TokenKind::Star) && self.decl.as_ref().is_none_or(|d| d.field_depth != self.depth) {
-            return Err(Diagnostic::error(self.peek().span, "tuple types are not supported"));
-        }
         Ok((ty, depth))
+    }
+
+    /// What follows the `(` token `t` in a type: a grouped type, or `(t, u) name`'s arguments and name.
+    fn ty_group(&mut self, t: Token) -> PResult<(TypeExpr, usize)> {
+        let (mut first, mut depth) = self.ty()?;
+        if !self.is(TokenKind::Comma) {
+            let close = self.expect(TokenKind::RParen, "`)`")?;
+            // The curried navigation tree nests both `a -> b -> c` and `a -> (b -> c)`.
+            // Keep a grouped field arrow's extent so hover can preserve that distinction.
+            if self.decl.is_some() && matches!(first.kind, TypeExprKind::Fun { .. }) {
+                first.span = t.span.merge(close.span);
+            }
+            return Ok((first, depth));
+        }
+        let mut args = vec![first];
+        while self.is(TokenKind::Comma) {
+            self.bump();
+            let (arg, arg_depth) = self.ty()?;
+            depth = depth.max(arg_depth);
+            args.push(arg);
+        }
+        let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+        if !self.is(TokenKind::Ident) {
+            let message = "a list of types in parentheses, `(t, u)`, is followed by the type it applies to";
+            return Err(Diagnostic::error(t.span.merge(close.span), message));
+        }
+        let word = self.bump();
+        depth += 1;
+        if depth > MAX_PARSE_DEPTH as usize {
+            return Err(type_too_deep(word.span));
+        }
+        Ok((self.named_type(word.span, args, t.span.merge(word.span))?, depth))
     }
 
     /// The type the name at `name_span` builds from `args`: a built-in, or a declared type this point
@@ -628,7 +721,7 @@ impl Parser<'_> {
         if self.is(TokenKind::Bar) {
             self.bump();
         }
-        self.decl = Some(DeclScope { params: written, field_depth: 0, names: Vec::new() });
+        self.decl = Some(DeclScope { params: written, bare: true, names: Vec::new() });
         let result = self.variants();
         let scope = self.decl.take();
         let (variants, end) = result?;
@@ -665,9 +758,6 @@ impl Parser<'_> {
             if self.is_kw(Keyword::Of) {
                 self.bump();
                 loop {
-                    if let Some(refusal) = self.tuple_field(&name) {
-                        return Err(refusal);
-                    }
                     let (field, chain) = self.field()?;
                     fields.push(field);
                     if chain && (fields.len() > 1 || self.is(TokenKind::Star)) {
@@ -691,46 +781,12 @@ impl Parser<'_> {
     }
 
     /// One field's type, and whether it is an arrow written without parentheses. A `*` after it is
-    /// the next field's separator, not a tuple.
+    /// the next field's separator, not a tuple: `P of (t * u)` has one field, a tuple.
     fn field(&mut self) -> PResult<(TypeExpr, bool)> {
         if let Some(scope) = &mut self.decl {
-            scope.field_depth = self.depth + 1;
+            scope.bare = true;
         }
         self.ty_chain().map(|(ty, _, chain)| (ty, chain))
-    }
-
-    /// The refusal for a field that is a parenthesized tuple, `C of (t * u)`, which in OCaml is one
-    /// field and here would be read as two: the parentheses and nothing after them.
-    fn tuple_field(&self, ctor: &str) -> Option<Diagnostic> {
-        if !self.is(TokenKind::LParen) {
-            return None;
-        }
-        let mut depth = 0usize;
-        let mut stars = 0usize;
-        let mut at = self.pos;
-        loop {
-            match self.tokens[at].kind {
-                TokenKind::LParen => depth += 1,
-                TokenKind::RParen => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                TokenKind::Star if depth == 1 => stars += 1,
-                TokenKind::Eof => return None,
-                _ => {}
-            }
-            at += 1;
-        }
-        let after = self.tokens.get(at + 1).map(|t| t.kind);
-        if stars == 0 || matches!(after, Some(TokenKind::Ident | TokenKind::Arrow)) {
-            return None;
-        }
-        let (open, close) = (self.tokens[self.pos].span, self.tokens[at].span);
-        let inner = self.src[open.end..close.start].trim();
-        let message = format!("tuples are not in rxML; `{ctor} of {inner}` takes {} arguments", count_word(stars + 1));
-        Some(Diagnostic::error(open.merge(close), message))
     }
 
     /// A whole expression.
@@ -752,6 +808,7 @@ impl Parser<'_> {
         match self.peek().kind {
             TokenKind::Keyword(Keyword::Let) => self.let_in(),
             TokenKind::Keyword(Keyword::Fun) => self.fun(),
+            TokenKind::Keyword(Keyword::Function) => self.function(),
             TokenKind::Keyword(Keyword::If) => self.if_expr(),
             TokenKind::Keyword(Keyword::Match) => self.match_expr(),
             _ => self.infix(0),
@@ -788,11 +845,36 @@ impl Parser<'_> {
         self.bump();
         let (body, body_span) = self.spanned_expr()?;
         let span = kw.span.merge(body_span);
+        let (params, body) = patterned(params, body, body_span, &mut self.hidden);
         let mut lambda = self.lowering.params(params, body, body_span);
         if let Expr::Lambda { span: s, .. } = &mut lambda {
             *s = span;
         }
         Ok(lambda)
+    }
+
+    /// `function [|] p -> e | …`: one parameter and a match on it, as a written `fun`.
+    fn function(&mut self) -> PResult<Expr> {
+        let (param, body, body_span) = self.function_parts()?;
+        let mut lambda = self.lowering.params(vec![param], body, body_span);
+        if let Expr::Lambda { span, .. } = &mut lambda {
+            *span = body_span;
+        }
+        Ok(lambda)
+    }
+
+    /// `function`'s hidden parameter and the match on it, which a missed case is reported at the
+    /// keyword of, and the span from the keyword to the last arm. The parameter's own span is empty
+    /// past the keyword, so the lambda, which starts at the keyword, reads as written rather than
+    /// as `let f x = …` sugar.
+    fn function_parts(&mut self) -> PResult<(Param, Expr, Span)> {
+        let kw = self.bump();
+        let param = self.hidden_param(Span::new(kw.span.end, kw.span.end), None);
+        let scrutinee = Expr::Var { name: param.name.clone(), span: kw.span };
+        let arms = self.arms()?;
+        let span = kw.span.merge(arms.last().map_or(kw.span, |a| a.span));
+        let body = Expr::Match { scrutinee: Box::new(scrutinee), arms, form: MatchForm::Match, span };
+        Ok((param, body, span))
     }
 
     fn if_expr(&mut self) -> PResult<Expr> {
@@ -819,6 +901,13 @@ impl Parser<'_> {
         let kw = self.bump();
         let scrutinee = self.expr()?;
         self.expect_kw(Keyword::With, "`with`")?;
+        let arms = self.arms()?;
+        let span = kw.span.merge(arms.last().map_or(kw.span, |a| a.span));
+        Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, form: MatchForm::Match, span })
+    }
+
+    /// `[|] p -> e | …`: the arms of a `match` or a `function`.
+    fn arms(&mut self) -> PResult<Vec<MatchArm>> {
         if self.is(TokenKind::Bar) {
             self.bump();
         }
@@ -827,8 +916,7 @@ impl Parser<'_> {
             self.bump();
             arms.push(self.arm()?);
         }
-        let span = kw.span.merge(arms.last().map_or(kw.span, |a| a.span));
-        Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms, form: MatchForm::Match, span })
+        Ok(arms)
     }
 
     fn arm(&mut self) -> PResult<MatchArm> {
@@ -849,7 +937,9 @@ impl Parser<'_> {
     /// The loosest operand forms: an operator's right operand may be `let`, `fun`, `if` or `match`.
     fn operand(&mut self, min_bp: u8) -> PResult<Expr> {
         match self.peek().kind {
-            TokenKind::Keyword(Keyword::Let | Keyword::Fun | Keyword::If | Keyword::Match) => self.expr(),
+            TokenKind::Keyword(Keyword::Let | Keyword::Fun | Keyword::Function | Keyword::If | Keyword::Match) => {
+                self.expr()
+            }
             _ => self.infix(min_bp),
         }
     }
@@ -916,9 +1006,11 @@ impl Parser<'_> {
             return Ok(self.constructor_atom(tok, &name, &ctor));
         }
         let callee = qualified(&ctor.owner, tok, &name);
+        // Only a constructor of several fields reads `(a, b)` as its fields; one field takes an atom,
+        // which may be a tuple.
         let mut args = match self.peek().kind {
             _ if ctor.arity == 0 => Vec::new(),
-            TokenKind::LParen => self.payload()?,
+            TokenKind::LParen if ctor.arity > 1 => self.payload()?,
             _ => vec![self.atom()?],
         };
         // Retain the constructor and all its arguments for navigation even when a run is refused.
@@ -980,6 +1072,8 @@ impl Parser<'_> {
         matches!(
             self.peek().kind,
             TokenKind::Nat(_)
+                | TokenKind::Char(_)
+                | TokenKind::Str
                 | TokenKind::Ident
                 | TokenKind::Ctor
                 | TokenKind::LParen
@@ -998,6 +1092,14 @@ impl Parser<'_> {
             TokenKind::Keyword(kw @ (Keyword::True | Keyword::False)) => {
                 self.bump();
                 Ok(Expr::Bool { value: kw == Keyword::True, span: t.span })
+            }
+            TokenKind::Char(value) => {
+                self.bump();
+                Ok(Expr::Char { value, span: t.span })
+            }
+            TokenKind::Str => {
+                self.bump();
+                Ok(Expr::Str { chars: self.string_chars(t.span), span: t.span })
             }
             TokenKind::Ident => {
                 self.bump();
@@ -1020,7 +1122,7 @@ impl Parser<'_> {
                         self.peek().span,
                         "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
                     )),
-                    TokenKind::Comma => Err(Diagnostic::error(self.peek().span, "tuples are not supported")),
+                    TokenKind::Comma => self.tuple(t.span, inner),
                     _ => {
                         self.expect(TokenKind::RParen, "`)`")?;
                         Ok(inner)
@@ -1035,7 +1137,7 @@ impl Parser<'_> {
                     if self.is(TokenKind::Semi) {
                         self.bump();
                     } else if !self.is(TokenKind::RBracket) {
-                        return Err(self.unexpected("`;` or `]`"));
+                        return Err(self.list_separator());
                     }
                 }
                 let close = self.bump();
@@ -1043,6 +1145,41 @@ impl Parser<'_> {
             }
             _ => Err(self.unexpected("an expression")),
         }
+    }
+
+    /// `(e1, e2, …)` from its first part `first`, after the `(` at `open`, with the parser at the first
+    /// comma.
+    fn tuple(&mut self, open: Span, first: Expr) -> PResult<Expr> {
+        let mut items = vec![first];
+        while self.is(TokenKind::Comma) {
+            let comma = self.bump();
+            if items.len() == MAX_TUPLE_PARTS {
+                return Err(Diagnostic::error(comma.span, format!("a tuple has at most {MAX_TUPLE_PARTS} parts")));
+            }
+            items.push(self.expr()?);
+        }
+        if self.is(TokenKind::Colon) {
+            return Err(Diagnostic::error(
+                self.peek().span,
+                "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
+            ));
+        }
+        let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+        Ok(Expr::Tuple { items, span: open.merge(close.span) })
+    }
+
+    /// The characters of the string literal at `span`, each with the span that spells it.
+    fn string_chars(&self, span: Span) -> Vec<(char, Span)> {
+        crate::escape::scan_in(self.src, span.start, Language::Ml).chars
+    }
+
+    /// The refusal for what ends a list item but `;` or `]`: OCaml reads `[1, 2]` as a list of one pair.
+    fn list_separator(&self) -> Diagnostic {
+        if self.is(TokenKind::Comma) {
+            let message = "separate list items with `;`, or write a tuple in parentheses, `[(a, b)]`";
+            return Diagnostic::error(self.peek().span, message);
+        }
+        self.unexpected("`;` or `]`")
     }
 
     /// A pattern: alternatives `p | q`, each a `::` chain (right) of atoms.
@@ -1087,7 +1224,7 @@ impl Parser<'_> {
         let given = payload && self.starts_atom_pattern();
         let mut fields = match self.peek().kind {
             _ if !given => Vec::new(),
-            TokenKind::LParen => self.pattern_payload()?,
+            TokenKind::LParen if ctor.arity > 1 => self.pattern_payload()?,
             _ => vec![self.atom_pattern()?],
         };
         if let [field] = fields.as_slice()
@@ -1139,6 +1276,8 @@ impl Parser<'_> {
                 | TokenKind::Ident
                 | TokenKind::Ctor
                 | TokenKind::Nat(_)
+                | TokenKind::Char(_)
+                | TokenKind::Str
                 | TokenKind::LParen
                 | TokenKind::LBracket
                 | TokenKind::Keyword(Keyword::True | Keyword::False)
@@ -1152,14 +1291,14 @@ impl Parser<'_> {
             TokenKind::Underscore => PatternKind::Wildcard,
             TokenKind::Ident => PatternKind::Binding(self.text(t.span).to_string()),
             TokenKind::Nat(n) => PatternKind::Nat(n),
+            TokenKind::Char(c) => PatternKind::Char(c),
+            TokenKind::Str => PatternKind::Str(self.string_chars(t.span)),
             TokenKind::Keyword(kw @ (Keyword::True | Keyword::False)) => PatternKind::Bool(kw == Keyword::True),
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.pattern()?;
                 match self.peek().kind {
-                    TokenKind::Comma => {
-                        return Err(Diagnostic::error(self.peek().span, "tuple patterns are not supported"));
-                    }
+                    TokenKind::Comma => return self.tuple_pattern(t.span, inner),
                     TokenKind::Colon => {
                         return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
                     }
@@ -1179,7 +1318,7 @@ impl Parser<'_> {
                     if self.is(TokenKind::Semi) {
                         self.bump();
                     } else if !self.is(TokenKind::RBracket) {
-                        return Err(self.unexpected("`;` or `]`"));
+                        return Err(self.list_separator());
                     }
                 }
                 let close = self.bump();
@@ -1190,6 +1329,30 @@ impl Parser<'_> {
         self.bump();
         Ok(Pattern { kind, span: t.span })
     }
+
+    /// `(p1, p2, …)` from its first part `first`, after the `(` at `open`, with the parser at the first
+    /// comma.
+    fn tuple_pattern(&mut self, open: Span, first: Pattern) -> PResult<Pattern> {
+        let mut parts = vec![first];
+        while self.is(TokenKind::Comma) {
+            let comma = self.bump();
+            if parts.len() == MAX_TUPLE_PARTS {
+                let message = format!("a tuple pattern has at most {MAX_TUPLE_PARTS} parts");
+                return Err(Diagnostic::error(comma.span, message));
+            }
+            parts.push(self.pattern()?);
+        }
+        if self.is(TokenKind::Colon) {
+            return Err(Diagnostic::error(self.peek().span, "a pattern cannot be annotated"));
+        }
+        let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
+        Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.merge(close.span) })
+    }
+}
+
+/// The refusal for a parameter written as a pattern no parameter takes, `0` or `(x :: r)`.
+fn not_a_parameter(span: Span) -> Diagnostic {
+    Diagnostic::error(span, "a parameter is a name, `_` or a tuple of patterns")
 }
 
 fn type_too_deep(span: Span) -> Diagnostic {
@@ -1203,12 +1366,6 @@ fn too_many_fields(span: Span) -> Diagnostic {
 
 fn unbound_type(name: &str, span: Span) -> Diagnostic {
     Diagnostic::error(span, format!("unbound type constructor `{name}`"))
-}
-
-/// `n` as a word, for the small counts a message names.
-fn count_word(n: usize) -> String {
-    const WORDS: [&str; 9] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
-    n.checked_sub(2).and_then(|i| WORDS.get(i)).map_or_else(|| n.to_string(), |w| (*w).to_string())
 }
 
 /// "takes 2 arguments" or "takes 1 argument".
@@ -1267,10 +1424,13 @@ fn binding_power(kind: TokenKind) -> Option<(Infix, u8, u8)> {
         TokenKind::Gt => bin(BinOp::Gt, 6, 7),
         TokenKind::Le => bin(BinOp::Le, 6, 7),
         TokenKind::Ge => bin(BinOp::Ge, 6, 7),
-        TokenKind::ColonColon => Some((Infix::Cons, 8, 8)),
-        TokenKind::Plus => bin(BinOp::Add, 10, 11),
-        TokenKind::Minus => bin(BinOp::Sub, 10, 11),
-        TokenKind::Star => bin(BinOp::Mul, 12, 13),
+        TokenKind::Caret => bin(BinOp::Concat, 8, 8),
+        TokenKind::ColonColon => Some((Infix::Cons, 10, 10)),
+        TokenKind::Plus => bin(BinOp::Add, 12, 13),
+        TokenKind::Minus => bin(BinOp::Sub, 12, 13),
+        TokenKind::Star => bin(BinOp::Mul, 14, 15),
+        TokenKind::Slash => bin(BinOp::Div, 14, 15),
+        TokenKind::Keyword(Keyword::Mod) => bin(BinOp::Mod, 14, 15),
         _ => None,
     }
 }

@@ -578,6 +578,8 @@ pub enum BinOp {
     Ge,
     Div,
     Mod,
+    /// rxML's `^`, which joins two strings: `+` there adds numbers only.
+    Concat,
     /// `&&` and `||`: `Binary` like the rest, so a long chain reuses the iterative spine walks.
     And,
     Or,

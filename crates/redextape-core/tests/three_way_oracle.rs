@@ -186,8 +186,13 @@ fn assert_three_way_diverges(src: &str) {
 
 /// `assert_three_way_diverges` over `src` written in `language`.
 fn assert_three_way_diverges_in(language: Language, src: &str) {
-    let reference = run_in(language, src);
-    let core = desugar(&parsed(language, src, &reference));
+    assert_three_way_diverges_with(language, Options::default(), src);
+}
+
+/// `assert_three_way_diverges_in` with `src` parsed under `options`.
+fn assert_three_way_diverges_with(language: Language, options: Options, src: &str) {
+    let reference = run_with(language, options, src);
+    let core = desugar(&parsed_with(language, options, src, &reference));
     assert_mints_no_bindable_name(language, src, &core);
     let lambda = run_lambda(&core, 20_000);
     let tm = run_tm_fitted(&core, &Unary::default(), TmCaps { steps: 20_000, cells: 20_000 }).0;
@@ -3023,12 +3028,18 @@ fn match_enum_demos_read_back_from_their_files() {
 /// `TM_DEFAULT_CAPS`. Without the unary half, a demo that slipped under the ceiling would pass here
 /// while proving nothing about it.
 fn assert_unary_stops(src: &str, unary: fn(&TmRun) -> bool, why: &str) {
-    let reference = run(src).unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
+    assert_unary_stops_with(Language::Redextape, Options::default(), src, unary, why);
+}
+
+/// `assert_unary_stops` over `src` written in `language` and parsed under `options`.
+fn assert_unary_stops_with(language: Language, options: Options, src: &str, unary: fn(&TmRun) -> bool, why: &str) {
+    let reference = run_with(language, options, src);
+    let prog = parsed_with(language, options, src, &reference);
+    let reference = reference.unwrap_or_else(|e| panic!("reference run failed for {src}: {e:?}"));
     let want = reference.observable();
-    let prog = parse(src).0.unwrap();
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
-    assert_mints_no_bindable_name(Language::Redextape, src, &core);
+    assert_mints_no_bindable_name(language, src, &core);
     let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not reduce {src}") };
     assert_eq!(decode(&nf, &reference), Some(want.clone()), "reference vs λ disagree for: {src}");
     assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want.clone()), "λ's type decode for: {src}");
@@ -3458,7 +3469,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
 
 /// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
 const ML_TM_CAPPED: &[&str] = &["map-fold"];
@@ -3705,6 +3716,110 @@ fn shapes_gives_nineteen_in_both_modes() {
 #[test]
 fn ml_variant_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[("ML_VARIANT_DEMOS", ML_VARIANT_DEMOS.len())]);
+}
+
+/// rxML's tuples, strings, characters, `^`, `/`, `mod` and `function`: a `fun` of a pair whose later
+/// parameter hides a name the pair binds, a tuple `let` of partial applications, a tuple `let` that
+/// hides a top-level function, `fst` and `snd` called and passed as values, a user `fst` after the
+/// built-in one, one tuple field beside two fields, a recursive `function` and a `function` of tuples,
+/// division and remainder beside `*` and `-`, orderings and equality on strings, characters and
+/// tuples, and string patterns. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy
+/// this list and the two below; see `ml_everyday_demos_stay_synced_with_every_copy`.
+const ML_EVERYDAY_DEMOS: &[&str] = &[
+    "let main = (fun (a, b) a -> a + b) (1, 2) 5",
+    "let rec add a b = a + b let main = let (f, g) = (add 1, add 2) in f 10 + g 20",
+    "let rec f a b = a + b let main = let (f, _) = ((fun x -> x), 1) in f 3",
+    "let inc x = x + 1 let main = (fst (1, true), snd (1, true), fst (inc, 0) 3)",
+    "let rec map f = function [] -> [] | x :: r -> f x :: map f r \
+     let main = (map fst [(1, true)], map snd [(1, true)])",
+    "let a = fst (1, 2) let rec fst x = x + 10 let main = fst a",
+    "type t = P of (nat * nat) | Q of nat * nat let f t = match t with P (a, b) -> a + b | Q (a, b) -> a * b \
+     let main = (P (1, 2), f (P (1, 2)), f (Q (3, 4)))",
+    "let rec len = function [] -> 0 | _ :: r -> 1 + len r \
+     let main = len [4; 5; 6] + (function (0, _) | (_, 0) -> 0 | (a, b) -> a * b) (3, 4)",
+    "let main = (17 / 5, 17 mod 5, 2 * 7 / 4 mod 3, 10 - 7 mod 4)",
+    "let main = [\"12\" < \"2\"; '1' < '2'; \"1\" ^ \"2\" = \"12\"; (1, '2') = (1, '2')]",
+    "let f s = match s with \"0\" -> 0 | \"12\" -> 1 | _ -> 2 let main = (f \"12\", f \"1\", '3')",
+    "type 'a option = None | Some of 'a let main = (1, Some 2) = (1, None)",
+];
+
+/// A join whose code points the unary leg's fitted field cannot hold: it overflows there, and every
+/// other leg gives `"abc"`. Copied with `ML_EVERYDAY_DEMOS`.
+const ML_EVERYDAY_UNARY_STOPS: &[&str] = &["let main = \"ab\" ^ \"c\""];
+
+/// A zero divisor and a zero modulus: the reference faults, λ reaches no normal form and both TM legs
+/// spin, as `FAULT_DEMOS` do. Copied with `ML_EVERYDAY_DEMOS`.
+const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (a, b) = (1, 0) in a mod b"];
+
+#[test]
+fn ml_everyday_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_EVERYDAY_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_everyday_joins_overflow_only_the_unary_leg_in_both_modes() {
+    for src in ML_EVERYDAY_UNARY_STOPS {
+        for options in both_modes() {
+            assert_unary_stops_with(Language::Ml, options, src, |t| matches!(t, TmRun::Overflow), "Overflow");
+        }
+    }
+}
+
+#[test]
+fn ml_everyday_faults_diverge_on_every_leg_in_both_modes() {
+    for src in ML_EVERYDAY_FAULT_DEMOS {
+        for options in both_modes() {
+            assert_three_way_diverges_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// Each everyday demo's value and type as rxML spells them, in both modes, and each fault's message.
+#[test]
+fn ml_everyday_demos_print_their_values_in_ml_spelling() {
+    let want = [
+        ("7", "nat"),
+        ("33", "nat"),
+        ("3", "nat"),
+        ("(1, true, 4)", "nat * bool * nat"),
+        ("([1], [true])", "nat list * bool list"),
+        ("11", "nat"),
+        ("(P (1, 2), 3, 12)", "t * nat * nat"),
+        ("15", "nat"),
+        ("(3, 2, 0, 7)", "nat * nat * nat * nat"),
+        ("[true; true; true; true]", "bool list"),
+        ("(1, 2, '3')", "nat * nat * char"),
+        ("false", "bool"),
+    ];
+    assert_eq!(want.len(), ML_EVERYDAY_DEMOS.len());
+    let stops = ML_EVERYDAY_DEMOS.iter().zip(want).chain(ML_EVERYDAY_UNARY_STOPS.iter().zip([("\"abc\"", "string")]));
+    for (src, (value, ty)) in stops {
+        for options in both_modes() {
+            let got = reference_value(options, src);
+            let prog = parsed_with(Language::Ml, options, src, &run_with(Language::Ml, options, src));
+            let t = result_type(&prog).unwrap();
+            assert_eq!(Language::Ml.value_text(&got, &t, 100).as_deref(), Some(value), "{src} ({options:?})");
+            assert_eq!(Language::Ml.type_text(&t), ty, "{src} ({options:?})");
+        }
+    }
+    for (src, message) in ML_EVERYDAY_FAULT_DEMOS.iter().zip(["division by zero", "remainder by zero"]) {
+        for options in both_modes() {
+            let Err(RunError::Runtime(fault)) = run_with(Language::Ml, options, src) else { panic!("{src} ran") };
+            assert!(format!("{fault:?}").contains(message), "{src} ({options:?}): {fault:?}");
+        }
+    }
+}
+
+/// The native oracles copy the three everyday lists.
+#[test]
+fn ml_everyday_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS.len()),
+        ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS.len()),
+        ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS.len()),
+    ]);
 }
 
 /// `String` joins and orderings and the `len`, `to_string` and `parse_nat` methods, every code point below
@@ -4108,6 +4223,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
+    ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
+    ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
+    ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// One program a swept list holds: its language, its options and its text.

@@ -10,7 +10,8 @@
 //! arguments in one call, so a function it receives must be passed them all at once.
 //!
 //! A nonrecursive `let` sees the scope before it; a `let rec … and …` group sees all of itself.
-//! Parameters, pattern bindings and `let`s of unknown arity shadow what came before.
+//! Parameters, pattern bindings, a tuple `let`'s names and `let`s of unknown arity shadow what came
+//! before. `fst` and `snd`, where nothing binds them, owe 1.
 
 use crate::ast::{Block, Expr, Param, Stmt};
 use crate::diagnostic::Diagnostic;
@@ -40,7 +41,10 @@ struct Resolver {
 
 impl Resolver {
     fn lookup(&self, name: &str) -> Option<usize> {
-        self.scope.iter().rev().find(|(n, _)| n == name).and_then(|(_, owed)| *owed)
+        match self.scope.iter().rev().find(|(n, _)| n == name) {
+            Some((_, owed)) => *owed,
+            None => matches!(name, "fst" | "snd").then_some(1),
+        }
     }
 
     fn shadow(&mut self, name: &str) {
@@ -70,6 +74,16 @@ impl Resolver {
             if let Stmt::Let { name, value, .. } = &mut stmts[i] {
                 let owed = self.expr(value)?;
                 self.scope.push((name.clone(), owed));
+                i += 1;
+                continue;
+            }
+            if let Stmt::LetTuple { parts, value, .. } = &mut stmts[i] {
+                self.expr(value)?;
+                for part in parts.iter() {
+                    for (name, _) in part.bindings() {
+                        self.shadow(name);
+                    }
+                }
                 i += 1;
                 continue;
             }
@@ -138,7 +152,7 @@ impl Resolver {
                 self.expr(operand)?;
                 None
             }
-            Expr::List { items, .. } => {
+            Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for item in items {
                     self.expr(item)?;
                 }
@@ -171,8 +185,25 @@ impl Resolver {
                 }
                 None
             }
-            // The rxML parser builds no other expression.
-            _ => None,
+            // `Binary` is walked above, down the left spine. A literal or a constructor's name owes
+            // nothing, and the rxML parser builds none of the rest.
+            Expr::Binary { .. }
+            | Expr::Nat { .. }
+            | Expr::Bool { .. }
+            | Expr::Char { .. }
+            | Expr::Str { .. }
+            | Expr::Qualified { .. }
+            | Expr::Project { .. }
+            | Expr::Method { .. }
+            | Expr::Error { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. }
+            | Expr::Return { .. }
+            | Expr::Range { .. }
+            | Expr::Fail { .. }
+            | Expr::RecordLit { .. }
+            | Expr::Field { .. }
+            | Expr::NatConst { .. } => None,
         })
     }
 
@@ -242,5 +273,5 @@ impl Resolver {
 }
 
 fn copyable_argument(arg: &Expr) -> bool {
-    matches!(arg, Expr::Nat { .. } | Expr::Bool { .. } | Expr::Var { .. })
+    matches!(arg, Expr::Nat { .. } | Expr::Bool { .. } | Expr::Char { .. } | Expr::Var { .. })
 }

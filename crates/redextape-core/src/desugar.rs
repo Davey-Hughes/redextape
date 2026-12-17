@@ -252,7 +252,8 @@ fn call_at(g: &mut Lower<'_>, callee: &Expr, args: &[Expr], span: Span, spans: &
 /// lower to `Core::If` rather than to an operator that evaluates both sides.
 fn map_op(op: ast::BinOp) -> Option<BinOp> {
     Some(match op {
-        ast::BinOp::Add => BinOp::Add,
+        // typeck records a join's operands as `String`, so `lower_typed_eq` makes rxML's `^` `$cat0`.
+        ast::BinOp::Add | ast::BinOp::Concat => BinOp::Add,
         ast::BinOp::Sub => BinOp::Sub,
         ast::BinOp::Mul => BinOp::Mul,
         ast::BinOp::Eq => BinOp::Eq,
@@ -1808,6 +1809,15 @@ fn project_at(g: &mut Lower<'_>, base: Core, index: u64, at: Span, spans: &mut V
     Core::Apply(id, Box::new(head), vec![acc])
 }
 
+/// rxML's `fst` or `snd`, named at `at`, as a function of one pair that takes its part: a lambda and
+/// not a builtin, as a builtin cannot stand as a value on the rxm backends. Every node is at `at`.
+fn pair_part_at(g: &mut Lower<'_>, name: &str, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
+    let id = mint(g, at, spans);
+    let pair = var_at(g, "$pair", at, spans);
+    let index = u64::from(crate::typeck::pair_part(name) == Some(false));
+    Core::Lambda(id, vec!["$pair".to_string()], Box::new(project_at(g, pair, index, at, spans)))
+}
+
 /// `f(arg)` for a `$` function `f`, both nodes at `at`.
 fn apply_at(g: &mut Lower<'_>, f: &str, arg: Core, at: Span, spans: &mut Vec<(NodeId, Span)>) -> Core {
     let f = var_at(g, f, at, spans);
@@ -2071,6 +2081,9 @@ fn lower_expr_at(g: &mut Lower<'_>, expr: &Expr, spans: &mut Vec<(NodeId, Span)>
             let id = g.fresh();
             spans.push((id, *span));
             Core::Bool(id, *value)
+        }
+        Expr::Var { name, span } if g.types.contains_key(&(*span, TypedSite::PairPart)) => {
+            pair_part_at(g, name, *span, spans)
         }
         Expr::Var { name, span } => {
             let id = g.fresh();

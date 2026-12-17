@@ -1,17 +1,19 @@
 //! Character and string literals: reading one from source, and writing a code point back as a literal
 //! holds it.
 //!
-//! **ONE READER AND ONE WRITER.** The lexer and the parser both read a literal through `scan`: the lexer
-//! for where it ends and what is wrong with it, the parser for each character and its span. The source
-//! printer and the value printer both write through `write_code`, so `fmt`'s output and a printed result
-//! spell a character the same way.
+//! **ONE READER AND ONE WRITER.** The lexer and the parser both read a literal through `scan`, or
+//! `scan_in` for rxML: the lexer for where it ends and what is wrong with it, the parser for each
+//! character and its span. The source printer and the value printer both write through `write_code`, so
+//! `fmt`'s output and a printed result spell a character the same way.
 //!
 //! The escapes are Rust's: `\n \t \r \\ \" \' \0` and `\u{…}` of one to six hex digits naming a Unicode
-//! scalar value. Either quote may stand bare in either literal. A raw newline or carriage return ends a
-//! literal as unterminated, so an unclosed quote stops at the end of its line rather than swallowing the
-//! rest of the file.
+//! scalar value. rxML reads the same set but `\0`, which OCaml would begin a decimal escape with, so
+//! `"\065"` cannot read as three characters there. Either quote may stand bare in either literal. A raw
+//! newline or carriage return ends a literal as unterminated, so an unclosed quote stops at the end of
+//! its line rather than swallowing the rest of the file.
 
 use crate::diagnostic::Diagnostic;
+use crate::language::Language;
 use crate::span::Span;
 use std::fmt::Write as _;
 
@@ -34,6 +36,11 @@ fn kind_name(quote: u8) -> &'static str {
 
 /// Read the literal whose opening quote (`'` or `"`) is at byte `start` of `src`.
 pub(crate) fn scan(src: &str, start: usize) -> Scanned {
+    scan_in(src, start, Language::Redextape)
+}
+
+/// `scan` with `language`'s escapes.
+pub(crate) fn scan_in(src: &str, start: usize, language: Language) -> Scanned {
     let bytes = src.as_bytes();
     let quote = bytes[start];
     let mut chars = Vec::new();
@@ -47,7 +54,7 @@ pub(crate) fn scan(src: &str, start: usize) -> Scanned {
             break;
         }
         if b == b'\\' {
-            i = escape(src, i, &mut chars, &mut diags);
+            i = escape(src, i, language, &mut chars, &mut diags);
             continue;
         }
         // `i` is always on a character boundary: every step above and in `escape` advances by whole
@@ -64,9 +71,19 @@ pub(crate) fn scan(src: &str, start: usize) -> Scanned {
 ///
 /// A backslash with nothing after it on its line reads as nothing, and the newline (or the input's end)
 /// then reports the literal unterminated: one fault, one message.
-fn escape(src: &str, at: usize, chars: &mut Vec<(char, Span)>, diags: &mut Vec<Diagnostic>) -> usize {
+fn escape(
+    src: &str,
+    at: usize,
+    language: Language,
+    chars: &mut Vec<(char, Span)>,
+    diags: &mut Vec<Diagnostic>,
+) -> usize {
     let bytes = src.as_bytes();
     let simple = match bytes.get(at + 1) {
+        Some(b'0') if language == Language::Ml => {
+            diags.push(Diagnostic::error(Span::new(at, at + 2), "`\\0` is not an escape in rxML: write `\\u{0}`"));
+            return at + 2;
+        }
         None | Some(b'\n' | b'\r') => return at + 1,
         Some(b'n') => Some('\n'),
         Some(b't') => Some('\t'),
@@ -200,13 +217,18 @@ pub(crate) fn code_point(c: char) -> String {
 /// separator. Everything else is written as itself, a combining mark and a character outside those
 /// categories that draws nothing (U+3164, U+034F, U+FE0F) included, so `fmt` turns `"\u{e9}"` into `"é"`.
 pub fn write_code(out: &mut String, code: u64, quote: char) {
+    write_code_with(out, code, quote, "\\0");
+}
+
+/// `write_code` with NUL written as `nul`: rxML has no `\0`, and spells it `\u{0}`.
+pub(crate) fn write_code_with(out: &mut String, code: u64, quote: char, nul: &str) {
     let c = u32::try_from(code).ok().and_then(char::from_u32);
     match c {
         Some('\\') => out.push_str("\\\\"),
         Some('\n') => out.push_str("\\n"),
         Some('\t') => out.push_str("\\t"),
         Some('\r') => out.push_str("\\r"),
-        Some('\0') => out.push_str("\\0"),
+        Some('\0') => out.push_str(nul),
         Some(c) if c == quote => {
             out.push('\\');
             out.push(c);

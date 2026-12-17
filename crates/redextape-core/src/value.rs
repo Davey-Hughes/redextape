@@ -2,7 +2,7 @@
 //! matches the Scott encoding the λ backend uses.
 
 use crate::core::Core;
-use crate::escape::write_code;
+use crate::escape::write_code_with;
 use crate::ty::{NamedLayout, Ty, UnfoldError, Unfolder};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -312,11 +312,19 @@ pub(crate) struct Spelling {
     /// A variant's fields as ML applies a constructor, `Square 3` and `Rect (2, 5)`, in this spelling;
     /// otherwise `Square(3)`.
     pub applied: bool,
+    /// NUL in a character or string: `\0`, or rxML's `\u{0}`, as it has no `\0`.
+    pub nul: &'static str,
 }
 
 impl Spelling {
-    pub const REDEXTAPE: Spelling =
-        Spelling { list: ['[', ']'], list_separator: ", ", function: "<fn>", designated: false, applied: false };
+    pub const REDEXTAPE: Spelling = Spelling {
+        list: ['[', ']'],
+        list_separator: ", ",
+        function: "<fn>",
+        designated: false,
+        applied: false,
+        nul: "\\0",
+    };
     pub const C: Spelling = Spelling { list: ['{', '}'], designated: true, ..Self::REDEXTAPE };
 }
 
@@ -357,7 +365,7 @@ fn fmt_into(
     match (v, ty) {
         (Value::Nat(n), Some(Ty::Char)) => {
             out.push('\'');
-            write_code(out, *n, '\'');
+            write_code_with(out, *n, '\'', spelling.nul);
             out.push('\'');
             return true;
         }
@@ -366,7 +374,7 @@ fn fmt_into(
             // `MAX_PRINT_NODES` holds for it. A head that is not a number is a shape `String` does not fit,
             // so the walk is undone and the value printed untyped, with the budget as it stood.
             let (mark, left) = (out.len(), *budget);
-            if let Some(fits) = fmt_string(v, out, budget) {
+            if let Some(fits) = fmt_string(v, out, budget, spelling.nul) {
                 return fits;
             }
             out.truncate(mark);
@@ -511,14 +519,14 @@ fn fmt_named(
 /// runs out, charged as `fmt_into` charges a list: once per spine step and once per head. `None` when a
 /// head is not a number (or the spine ends in something other than `Nil`), so the caller prints it
 /// untyped.
-fn fmt_string(v: &Value, out: &mut String, budget: &mut usize) -> Option<bool> {
+fn fmt_string(v: &Value, out: &mut String, budget: &mut usize, nul: &str) -> Option<bool> {
     out.push('"');
     let mut cur = v;
     while let Value::Cons(h, t) = cur {
         let Value::Nat(code) = h.as_ref() else { return None };
         let Some(next) = budget.checked_sub(2) else { return Some(false) };
         *budget = next;
-        write_code(out, *code, '"');
+        write_code_with(out, *code, '"', nul);
         cur = t.as_ref();
     }
     if !matches!(cur, Value::Nil) {

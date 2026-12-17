@@ -1136,7 +1136,7 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes"];
+const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1205,6 +1205,62 @@ fn reference_cranelift_llvm_agree_on_the_ml_variant_demos_in_both_modes() {
         let options = Options { currying };
         for src in ML_VARIANT_DEMOS {
             assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// Copies of `three_way_oracle.rs`'s `ML_EVERYDAY_DEMOS`, `ML_EVERYDAY_UNARY_STOPS` and
+/// `ML_EVERYDAY_FAULT_DEMOS`, kept equal by that file's `ml_everyday_demos_stay_synced_with_every_copy`:
+/// rxML's tuples, strings, characters, `^`, `/`, `mod` and `function`.
+const ML_EVERYDAY_DEMOS: &[&str] = &[
+    "let main = (fun (a, b) a -> a + b) (1, 2) 5",
+    "let rec add a b = a + b let main = let (f, g) = (add 1, add 2) in f 10 + g 20",
+    "let rec f a b = a + b let main = let (f, _) = ((fun x -> x), 1) in f 3",
+    "let inc x = x + 1 let main = (fst (1, true), snd (1, true), fst (inc, 0) 3)",
+    "let rec map f = function [] -> [] | x :: r -> f x :: map f r \
+     let main = (map fst [(1, true)], map snd [(1, true)])",
+    "let a = fst (1, 2) let rec fst x = x + 10 let main = fst a",
+    "type t = P of (nat * nat) | Q of nat * nat let f t = match t with P (a, b) -> a + b | Q (a, b) -> a * b \
+     let main = (P (1, 2), f (P (1, 2)), f (Q (3, 4)))",
+    "let rec len = function [] -> 0 | _ :: r -> 1 + len r \
+     let main = len [4; 5; 6] + (function (0, _) | (_, 0) -> 0 | (a, b) -> a * b) (3, 4)",
+    "let main = (17 / 5, 17 mod 5, 2 * 7 / 4 mod 3, 10 - 7 mod 4)",
+    "let main = [\"12\" < \"2\"; '1' < '2'; \"1\" ^ \"2\" = \"12\"; (1, '2') = (1, '2')]",
+    "let f s = match s with \"0\" -> 0 | \"12\" -> 1 | _ -> 2 let main = (f \"12\", f \"1\", '3')",
+    "type 'a option = None | Some of 'a let main = (1, Some 2) = (1, None)",
+];
+
+/// Only the unary TM stops on the join, so both codegens run it.
+const ML_EVERYDAY_UNARY_STOPS: &[&str] = &["let main = \"ab\" ^ \"c\""];
+
+/// A zero divisor and a zero modulus.
+const ML_EVERYDAY_FAULT_DEMOS: &[&str] = &["let main = 1 / 0", "let main = let (a, b) = (1, 0) in a mod b"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_everyday_demos_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_EVERYDAY_DEMOS.iter().chain(ML_EVERYDAY_UNARY_STOPS) {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// A zero divisor: both codegens fault at every level, with the reference's words, in each mode.
+#[test]
+fn cranelift_and_llvm_fault_on_the_ml_everyday_faults_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_EVERYDAY_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
+            for opt in OPT_LEVELS {
+                let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+                assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+                let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+                assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+            }
         }
     }
 }
@@ -1455,6 +1511,9 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
     ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
+    ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
+    ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
+    ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text

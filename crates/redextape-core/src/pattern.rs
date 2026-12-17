@@ -291,13 +291,13 @@ pub fn check(arms: &[(&Pattern, bool)], sums: &Sums) -> Result<Report, Limit> {
     Ok(report)
 }
 
-/// Check a `let`'s tuple of parts: the first value they miss, spelled as a pattern, if any.
+/// Check a `let`'s tuple of parts: the first value they miss, as a pattern its language spells, if any.
 ///
 /// # Errors
 ///
 /// `Limit::TooLarge(0)` when the parts have more than `MAX_PATTERN_NODES` nodes between them, and
 /// `Limit::TooComplex` when the check or its witness exceeds a budget.
-pub fn check_let(parts: &[Pattern], sums: &Sums) -> Result<Option<String>, Limit> {
+pub fn check_let(parts: &[Pattern], sums: &Sums) -> Result<Option<Pat>, Limit> {
     let total = parts.iter().fold(1usize, |n, p| n.saturating_add(nodes(p)));
     if total > MAX_PATTERN_NODES {
         return Err(Limit::TooLarge(0));
@@ -306,7 +306,7 @@ pub fn check_let(parts: &[Pattern], sums: &Sums) -> Result<Option<String>, Limit
     let Some(parts) = parts.iter().map(|p| lower(p, sums)).collect::<Option<Vec<_>>>() else { return Ok(None) };
     let tuple = Pat::Ctor(Ctor::Tuple(parts.len()), parts);
     let mut checker = Checker { steps: 0, depth: 0, witness: false };
-    Ok(checker.missing_pattern(&[vec![&tuple]])?.as_ref().map(show))
+    checker.missing_pattern(&[vec![&tuple]])
 }
 
 /// Count the whole assembled witness by the same rules as a written pattern. The list's extra
@@ -735,7 +735,7 @@ mod tests {
         assert!(ds.is_empty());
         let program = program.expect("parses");
         let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
-        assert_eq!(check_let(parts, &Sums::default()), Ok(Some("(_, 1)".to_string())));
+        assert_eq!(check_let(parts, &Sums::default()).map(|w| w.as_ref().map(show)), Ok(Some("(_, 1)".to_string())));
         let program = crate::parser::parse("let (a, (b, c)) = t; a").0.expect("parses");
         let Stmt::LetTuple { parts, .. } = &program.block.stmts[0] else { panic!() };
         assert_eq!(check_let(parts, &Sums::default()), Ok(None));

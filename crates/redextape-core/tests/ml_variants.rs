@@ -90,12 +90,14 @@ fn a_type_mismatch_names_the_declared_type_in_ml_spelling() {
     assert_eq!(first_error(&src), ("type mismatch: expected `'a option`, found `nat`".into(), "2".into()));
 }
 
+/// `char` and `string` are built-in names a declaration cannot take, so a mismatch names each as
+/// written, with no `built-in` to tell it from a declared one.
 #[test]
-fn a_type_mismatch_distinguishes_a_declared_string_from_the_builtin() {
+fn a_type_mismatch_names_char_and_string_as_written() {
     for (branches, expected, found) in
-        [("then S else string []", "string", "built-in string"), ("then string [] else S", "built-in string", "string")]
+        [("then 'a' else string []", "char", "string"), ("then \"a\" else S", "string", "t")]
     {
-        let src = format!("type string = S\nlet main = if true {branches}");
+        let src = format!("type t = S\nlet main = if true {branches}");
         assert_eq!(first_error(&src).0, format!("type mismatch: expected `{expected}`, found `{found}`"));
     }
 }
@@ -135,11 +137,7 @@ fn each_refused_constructor_or_declaration_names_what_is_wrong() {
             "X",
         ),
         ("type nat = Z\nlet main = 0".to_string(), "`nat` is a built-in type and cannot be declared", "nat"),
-        (
-            "type p = P of (nat * nat)\nlet main = 0".to_string(),
-            "tuples are not in rxML; `P of nat * nat` takes two arguments",
-            "(nat * nat)",
-        ),
+        ("type string = S\nlet main = 0".to_string(), "`string` is a built-in type and cannot be declared", "string"),
         (
             "type t = A of 'b\nlet main = 0".to_string(),
             "the type variable `'b` is unbound in this type declaration",
@@ -268,7 +266,7 @@ fn a_malformed_field_separator_does_not_reserve_the_type_name() {
 
 #[test]
 fn a_constructor_with_the_wrong_arity_still_navigates_to_its_declaration() {
-    for expr in ["Some", "f Some 3", "Some (1, 2)", "Some 1 2"] {
+    for expr in ["Some", "f Some 3", "Some 1 (2, 3)", "Some 1 2"] {
         let src = format!("{OPTION}let f x = x\nlet main = {expr}");
         let use_at = src.rfind("Some").unwrap();
         let decl_at = src.find("Some").unwrap();

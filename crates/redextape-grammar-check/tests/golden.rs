@@ -135,6 +135,12 @@ const C_PROGRAM: &str =
 /// `nat` that is an `Ident` here and a `Keyword` in the rxC fixture.
 const ML_PROGRAM: &str = "(* doubles *)\nlet twice (n : nat) = n * 2\n\nlet main = twice 3\n";
 
+/// A second rxML fixture, reaching `TokenClass::Str` through both of rxML's captures, `@string` and
+/// `@character`, with an escape and an `é` in each, so a span counted in bytes would land wrong in the
+/// browser. It also carries a tuple, `function`, `^`, `/` and `mod`, which is a `Keyword`.
+const ML_EVERYDAY_PROGRAM: &str =
+    "let f = function (\"é\\n\", c) -> c | _ -> '\\u{e9}'\nlet main = (f (\"a\" ^ \"b\", 'é'), 7 / 2 mod 2)\n";
+
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
 /// **THE TM FORM IS THE ONE WHERE FIXTURE SIZE IS DECIDED BY THE LOWERING RATHER THAN BY THE SOURCE.**
@@ -287,6 +293,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a commented function and its call",
             grammar: &ML,
             src: ML_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_ml",
+            name: "tuples, strings and characters",
+            grammar: &ML,
+            src: ML_EVERYDAY_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_ml",
@@ -633,6 +645,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = ml::compare(ML_PROGRAM) {
         panic!("the rxML fixture diverges from the ML classifier:\n{why}");
+    }
+    if let Err(why) = ml::compare(ML_EVERYDAY_PROGRAM) {
+        panic!("the everyday rxML fixture diverges from the ML classifier:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

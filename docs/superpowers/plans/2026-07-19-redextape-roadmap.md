@@ -58124,3 +58124,69 @@ an annotation naming a library type left out of the binder.
 
 - **`Option::map`, `contains`, and `sort` beyond `List<Nat>`** stay out of scope.
 - **rxML and rxC libraries** are separate branches; only redextape ships `Option` and these list methods here.
+
+#### rxML GETS TUPLES, STRINGS, CHARACTERS, `^`, `/`, `mod` AND `function` (2026-12-17 UTC, branch `rxml-everyday-types`, on `main` at `3d0b1eff`)
+
+Before this branch rxML refused `(1, 2)`, `nat * bool` outside a constructor declaration, `"hi"`, `'a'`, `/`, `mod`
+and `function`. A tuple of 2 to 64 parts, always in parentheses, is now the shared `Expr::Tuple`, `PatternKind::Tuple`
+and `TypeExprKind::Tuple`; `let (a, (b, _)) = e` is `Stmt::LetTuple`, local or top level. A parameter may be a name,
+`_`, `(x)`, `(x : t)`, `(a, b)` or `((a, b) : t)`: `lower::patterned` gives each pattern a hidden `$argN` parameter
+and a one-arm `match` around the body, and renames and rebinds a later plain parameter that a pattern would hide.
+`function arms` is a `fun` of one such parameter, and `let rec f = function …` gives `f` that parameter. Characters
+and strings read through `escape::scan_in(src, start, Language::Ml)`. `^` is the new `BinOp::Concat`, typed `string`
+on both sides and lowered to the string `Add`; `/` and `mod` are the shared `Div` and `Mod`, binding as `*`. `fst` and
+`snd` are typed where nothing binds them and lower to a lambda over `project_at`.
+
+##### WHAT A PERSON SEES
+
+- `(fun (a, b) a -> a + b) (1, 2) 5` gives `7`, `(17 / 5, 17 mod 5, 2 * 7 / 4 mod 3, 10 - 7 mod 4)` gives
+  `(3, 2, 0, 7)`, `(map fst [(1, true)], map snd [(1, true)])` gives `([1], [true])`, and
+  `(1, Some 2) = (1, None)` gives `false`, in both currying modes on every leg. Types read `nat * bool`,
+  `(nat * bool) list` and `nat * bool -> nat`; NUL prints as `'\u{0}'`.
+- `type t = P of (nat * nat) | Q of nat * nat` declares one tuple field and two fields; `P (1, 2)` passes the tuple,
+  and `Q p` reads "the constructor `Q` takes 2 arguments, but is given 1". Hover keeps the parentheses,
+  `R of (nat * bool)`.
+- Refusals: "a tuple is written in parentheses, `(a, b)`", "separate list items with `;`, or write a tuple in
+  parentheses, `[(a, b)]`", "refutable pattern in `let`: `(_ :: _, _)` is not covered", "a pattern cannot be
+  annotated", "only a name or a tuple pattern can stand here", "a parameter is a name, `_` or a tuple of patterns",
+  "`()` is not supported", "`\0` is not an escape in rxML: write `\u{0}`", "a character literal holds one character;
+  use `"…"` for a string", "`+` adds numbers: join strings with `^`", "unexpected `%`: write `mod` for the remainder"
+  and "`string` is a built-in type and cannot be declared". `1 / 0` faults with "division by zero" on every leg.
+- The language server goes from `a` in `let f (a, b) = a` to the `a` it binds, and hovers `fst : 'a * 'b -> 'a`.
+- The tree-sitter grammar reads all of it, with `@string` and `@character`; the rxML capture table grows from 14 rows
+  to 16 and the corpus from 29 cases to 33. `web/src/examples/run-lengths.rxml` encodes `[7; 7; 7; 2; 5; 5]` as
+  `[(7, 3); (2, 1); (5, 2)]`, beside a `.rxt` twin.
+
+##### DECISIONS
+
+- **A quote is a character where an escape, or one character and a quote, follows it**, and a type variable
+  otherwise, so `'a` and `'a'` both read and `'ab'` is one error. `'é'` reads.
+- **rxML's `+` settles at `nat` before its operands are known**, so `(fun a b -> a + b) "1" "2"` is refused where
+  the shared rule would wait and join.
+- **A parenthesized payload is a field list only for a constructor of several fields**, so `P ((1, 2))` and
+  `P (1, 2)` are the same tuple to `P of (nat * nat)`, and `Q ((1, true))` is one argument to `Q of nat * bool`.
+- **The example counts numbers, not letters**: a letter's code point overflows the unary TM.
+
+##### THE SABOTAGES
+
+Each was a single edit run alone on the test named, then restored from a saved copy and compared byte for byte; all
+fourteen copies compared equal.
+
+| Broken | Failed |
+| --- | --- |
+| `\0` accepted by rxML's escapes | `each_everyday_refusal_is_reported_where_it_is_written`: `"\065"` compiles |
+| `mod` bound as `+` | `ml_everyday_demos_print_their_values_in_ml_spelling`: `(3, 2, 0, 3)` |
+| no rebinding of a later parameter | the same test: `3` for `7` |
+| the arity pass's `Tuple` arm, `LetTuple` shadowing and `fst`'s arity, each dropped | `ml_everyday_demos_agree_on_every_leg_in_both_modes`, an all-at-once arity error at the `33`, `3` and `(1, true, 4)` rows |
+| `^` lowered to `Add` with no `String` site | the print test: the reference faults on "arithmetic on non-Nat operands" |
+| rxML's `+` by the shared rule | the refusal test: `"1" + "2"` compiles |
+| `fst` lowered to `$head` | the agree test: λ's decode of the `(1, true, 4)` row |
+| every parenthesized payload read as fields | the agree test: "the constructor `P` takes 1 argument, but is given 2" |
+| the witness printed by `pattern::show` | the refusal test: `([_, ..], _)` |
+| the binder recording `$` names | LSP `a_tuple_parameter_binds_only_the_names_it_writes`: the definition is `(a, b)` |
+| a tuple field's parentheses dropped | LSP `ml_constructor_hover_tells_one_tuple_field_from_two_fields`: `R of nat * bool` |
+| the `string` capture row dropped | `the_capture_map_is_total_over_the_queries` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Records, `as`, type abbreviations, unit and unary minus** are still refused.

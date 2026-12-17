@@ -6,9 +6,10 @@
  * end is enforced by `crates/redextape-grammar-check`, which compares every highlight capture against
  * `analysis::classify(Language::Ml, …)` span for span.
  *
- * It covers what the front-end runs and nothing it refuses: no tuples, unit, strings, sequencing with
- * `;`, unary minus or modules. Variant types and their constructors are in: `type`, `of`, `Some x`,
- * `Rect (w, h)` and the patterns that match them. See "What the grammar covers" in the README.
+ * It covers what the front-end runs and nothing it refuses: no unit, sequencing with `;`, unary minus
+ * or modules. Variant types and their constructors are in: `type`, `of`, `Some x`, `Rect (w, h)` and the
+ * patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`, `mod` and
+ * `function`. See "What the grammar covers" in the README.
  */
 
 // Binding powers, loosest first, as `binding_power` orders them. `let`, `fun`, `if` and `match` sit
@@ -19,18 +20,19 @@ const PREC = {
   or: 1,
   and: 2,
   compare: 3,
-  cons: 4,
-  add: 5,
-  multiply: 6,
-  apply: 7,
-  construct: 8,
+  concat: 4,
+  cons: 5,
+  add: 6,
+  multiply: 7,
+  apply: 8,
+  construct: 9,
 }
 
 // `UNSUPPORTED` in the ML lexer. The type words remain available as names.
 const UNSUPPORTED = [
   'as', 'assert', 'begin', 'class', 'constraint', 'do', 'done', 'downto', 'end', 'exception', 'external', 'for',
-  'function', 'functor', 'include', 'inherit', 'initializer', 'land', 'lazy', 'lor', 'lsl', 'lsr', 'lxor', 'asr',
-  'method', 'mod', 'module', 'mutable', 'new', 'nonrec', 'object', 'open', 'or', 'private', 'raise', 'ref',
+  'functor', 'include', 'inherit', 'initializer', 'land', 'lazy', 'lor', 'lsl', 'lsr', 'lxor', 'asr',
+  'method', 'module', 'mutable', 'new', 'nonrec', 'object', 'open', 'or', 'private', 'raise', 'ref',
   'sig', 'struct', 'to', 'try', 'val', 'virtual', 'while',
 ]
 
@@ -42,8 +44,8 @@ module.exports = grammar({
 
   reserved: {
     global: $ => [
-      'let', 'rec', 'and', 'in', 'fun', 'if', 'then', 'else', 'match', 'with', 'when', 'true', 'false', 'not',
-      'type', 'of',
+      'let', 'rec', 'and', 'in', 'fun', 'function', 'if', 'then', 'else', 'match', 'with', 'when', 'true', 'false',
+      'not', 'type', 'of', 'mod',
       $.wildcard,
       ...UNSUPPORTED,
     ],
@@ -83,19 +85,29 @@ module.exports = grammar({
       seq('(', $.type_variable, repeat(seq(',', $.type_variable)), ')'),
     ),
 
-    // A constructor and its fields, separated by `*`. Only one field may be an unparenthesized arrow,
-    // which the front end checks; the grammar reads any type in each place.
+    // A constructor and its fields, separated by `*`: a bare `*` here always starts another field, and a
+    // tuple field is parenthesized. Only one field may be an unparenthesized arrow, which the front end
+    // checks; the grammar reads an arrow of postfix types in each place.
     constructor_declaration: $ => seq(
       field('name', $.constructor),
-      optional(seq('of', field('field', $._type), repeat(seq('*', field('field', $._type))))),
+      optional(seq('of', field('field', $._field_type), repeat(seq('*', field('field', $._field_type))))),
     ),
+
+    _field_type: $ => choice(alias($._field_function_type, $.function_type), $._postfix_type),
+
+    _field_function_type: $ => prec.right(seq(
+      field('parameter', $._postfix_type),
+      '->',
+      field('result', $._field_type),
+    )),
 
     unsupported_keyword: _ => choice(...UNSUPPORTED),
 
-    // `let x = e`, `let f p … = e`, or `let rec f p … = e and g p … = e …`. `and` follows `rec` only, and
-    // a recursive binding takes at least one parameter.
+    // `let x = e`, `let f p … = e`, `let (a, b) = e`, or `let rec f p … = e and g p … = e …`. `and`
+    // follows `rec` only, and a recursive binding takes at least one parameter or is a `function`.
     let_definition: $ => choice(
       seq('let', $.binding),
+      seq('let', alias($._tuple_binding, $.binding)),
       seq('let', 'rec', alias($._recursive_binding, $.binding), repeat(seq('and', alias($._recursive_binding, $.binding)))),
     ),
 
@@ -107,27 +119,48 @@ module.exports = grammar({
       field('body', $._expression),
     ),
 
-    _recursive_binding: $ => seq(
-      field('name', $.identifier),
-      field('parameters', $.parameters),
-      optional(seq(':', field('type', $._type))),
-      '=',
-      field('body', $._expression),
+    // A tuple's names, never annotated: the front end refuses `let (a, b) : t =`.
+    _tuple_binding: $ => seq(field('pattern', $.tuple_pattern), '=', field('body', $._expression)),
+
+    _recursive_binding: $ => choice(
+      seq(
+        field('name', $.identifier),
+        field('parameters', $.parameters),
+        optional(seq(':', field('type', $._type))),
+        '=',
+        field('body', $._expression),
+      ),
+      seq(field('name', $.identifier), '=', field('body', $.function_expression)),
     ),
 
     parameters: $ => repeat1($.parameter),
 
-    // `x` or `(x : t)`: a parenthesized parameter is always annotated.
+    // `x`, `_`, `(a, b)`, or one of those in parentheses, annotated or not: `(x)`, `(x : t)`,
+    // `((a, b) : t)`. Any other pattern is no parameter.
     parameter: $ => choice(
       field('name', $.identifier),
-      seq('(', field('name', $.identifier), ':', field('type', $._type), ')'),
+      $.wildcard,
+      $.tuple_pattern,
+      seq(
+        '(',
+        choice(field('name', $.identifier), $.wildcard, $.tuple_pattern),
+        optional(seq(':', field('type', $._type))),
+        ')',
+      ),
     ),
 
-    // Types: `nat`, `bool`, `_`, a declared type and a type variable, grouping, postfix `list` and
-    // declared types, `(t, u) name`, and `->` to the right.
-    _type: $ => choice($.function_type, $._postfix_type),
+    // Types: `nat`, `bool`, `char`, `string`, `_`, a declared type and a type variable, grouping, postfix
+    // `list` and declared types, `(t, u) name`, `*` between a tuple's parts, and `->` to the right. A
+    // suffix binds tighter than `*`, and `*` tighter than `->`.
+    _type: $ => choice($.function_type, $.tuple_type, $._postfix_type),
 
-    function_type: $ => prec.right(seq(field('parameter', $._postfix_type), '->', field('result', $._type))),
+    function_type: $ => prec.right(seq(
+      field('parameter', choice($.tuple_type, $._postfix_type)),
+      '->',
+      field('result', $._type),
+    )),
+
+    tuple_type: $ => seq(field('part', $._postfix_type), repeat1(seq('*', field('part', $._postfix_type)))),
 
     _postfix_type: $ => choice(
       $.list_type,
@@ -152,7 +185,7 @@ module.exports = grammar({
     // `'a`: only a type declaration's fields name one, which the front end checks.
     type_variable: _ => /'[a-z][A-Za-z0-9_]*/,
 
-    primitive_type: _ => choice('nat', 'bool'),
+    primitive_type: _ => choice('nat', 'bool', 'char', 'string'),
 
     parenthesized_type: $ => seq('(', $._type, ')'),
 
@@ -162,6 +195,7 @@ module.exports = grammar({
     _expression: $ => choice(
       $.let_expression,
       $.fun_expression,
+      $.function_expression,
       $.if_expression,
       $.match_expression,
       $.binary_expression,
@@ -175,6 +209,9 @@ module.exports = grammar({
     let_expression: $ => prec.right(PREC.loose, seq($.let_definition, 'in', field('body', $._expression))),
 
     fun_expression: $ => prec.right(PREC.loose, seq('fun', field('parameters', $.parameters), '->', field('body', $._expression))),
+
+    // `function` is a `fun` of one parameter that matches it at once, arms as a `match` writes them.
+    function_expression: $ => prec.right(PREC.loose, seq('function', optional('|'), $.match_arm, repeat(seq('|', $.match_arm)))),
 
     // `else` is required: an `if` without one has no value.
     if_expression: $ => prec.right(PREC.loose, seq(
@@ -212,8 +249,13 @@ module.exports = grammar({
         field('operator', choice('=', '<>', '<', '>', '<=', '>=')),
         field('right', $._expression),
       )),
+      prec.right(PREC.concat, seq(field('left', $._expression), field('operator', '^'), field('right', $._expression))),
       prec.left(PREC.add, seq(field('left', $._expression), field('operator', choice('+', '-')), field('right', $._expression))),
-      prec.left(PREC.multiply, seq(field('left', $._expression), field('operator', '*'), field('right', $._expression))),
+      prec.left(PREC.multiply, seq(
+        field('left', $._expression),
+        field('operator', choice('*', '/', 'mod')),
+        field('right', $._expression),
+      )),
     ),
 
     cons_expression: $ => prec.right(PREC.cons, seq(field('head', $._expression), '::', field('tail', $._expression))),
@@ -221,24 +263,38 @@ module.exports = grammar({
     // A function and its arguments, all atoms, read left to right. A constructor is never the function:
     // `Some x` is a constructor applied to its payload, and an argument constructor takes none.
     application_expression: $ => prec.left(PREC.apply, seq(
-      field('function', choice($.identifier, $.number, $.boolean, $.parenthesized_expression, $.list)),
+      field('function', choice($.identifier, $.number, $.boolean, $.string, $.character, $.parenthesized_expression, $.tuple, $.list)),
       repeat1(field('argument', $._atom)),
     )),
 
-    // `Some x`, `Rect (w, h)`: one payload, an atom or a parenthesized list of the fields.
+    // `Some x`, `Rect (w, h)`: one payload, an atom or a parenthesized list of the fields. A list of
+    // fields is spelled as a tuple is, and wins: which one it is, the declaration alone decides.
     constructor_expression: $ => prec(PREC.construct, seq(
       field('constructor', $.constructor),
       field('payload', choice($._atom, $.constructor_arguments)),
     )),
 
-    constructor_arguments: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
+    constructor_arguments: $ => prec(1, seq('(', $._expression, repeat1(seq(',', $._expression)), ')')),
 
     // `not` takes ONE atom: `not (f x)`, never `not f x`, and nothing follows it.
     not_expression: $ => seq('not', field('operand', $._atom)),
 
-    _atom: $ => choice($.identifier, $.constructor, $.number, $.boolean, $.parenthesized_expression, $.list),
+    _atom: $ => choice(
+      $.identifier,
+      $.constructor,
+      $.number,
+      $.boolean,
+      $.string,
+      $.character,
+      $.parenthesized_expression,
+      $.tuple,
+      $.list,
+    ),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    // Two parts or more, always in parentheses: a bare `,` makes no tuple.
+    tuple: $ => seq('(', $._expression, repeat1(seq(',', $._expression)), ')'),
 
     // `[]`, or items separated by `;`, a final `;` allowed after the last one.
     list: $ => seq('[', optional(seq($._expression, repeat(seq(';', $._expression)), optional(';'))), ']'),
@@ -258,7 +314,7 @@ module.exports = grammar({
       field('payload', choice($._pattern_atom, $.constructor_pattern_arguments)),
     ),
 
-    constructor_pattern_arguments: $ => seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')'),
+    constructor_pattern_arguments: $ => prec(1, seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')')),
 
     // Parentheses preserve the kind of pattern that `lower::cons_pattern` checks at the tail.
     _cons_tail: $ => choice(
@@ -277,11 +333,16 @@ module.exports = grammar({
       $.wildcard,
       $.number,
       $.boolean,
+      $.string,
+      $.character,
       $.parenthesized_pattern,
+      $.tuple_pattern,
       $.list_pattern,
     ),
 
     parenthesized_pattern: $ => seq('(', $._pattern, ')'),
+
+    tuple_pattern: $ => seq('(', $._pattern, repeat1(seq(',', $._pattern)), ')'),
 
     list_pattern: $ => seq('[', optional(seq($._pattern, repeat(seq(';', $._pattern)), optional(';'))), ']'),
 
@@ -297,6 +358,15 @@ module.exports = grammar({
     number: _ => /[0-9]+/,
 
     boolean: _ => choice('true', 'false'),
+
+    // Each literal is one token, as `escape::scan_in` reads it whole. An escape is a backslash and any
+    // one character but a line break, so in a string `\u{e9}` reads as `\u` and plain characters; a
+    // character holds one escape, so it spells `\u{…}` out. The lexer, not this grammar, judges whether
+    // an escape is known. A quote opens a character only where one character and a quote, or an escape,
+    // follow it; otherwise it starts a type variable.
+    string: _ => token(seq('"', repeat(choice(/[^"\\\r\n]/, /\\[^\r\n]/)), '"')),
+
+    character: _ => token(seq("'", choice(/[^'\\\r\n]/, /\\u\{[0-9A-Fa-f]*\}/, /\\[^\r\n]/), "'")),
 
     // `(*` to the first `*)`. The lexer refuses nested `(*`, which this token cannot see.
     // Spell NUL runs separately so the generated lexer distinguishes a NUL byte from EOF.

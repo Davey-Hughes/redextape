@@ -1,0 +1,11 @@
+fn encode(xs) {
+    match xs {
+        [] => [],
+        [n, rest @ ..] => match encode(rest) {
+            [(m, k), runs @ ..] if n == m => cons((m, k + 1), runs),
+            runs => cons((n, 1), runs),
+        }
+    }
+}
+
+encode([7, 7, 7, 2, 5, 5])

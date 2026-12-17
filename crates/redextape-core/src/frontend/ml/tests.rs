@@ -1,5 +1,5 @@
 use crate::ast::{Expr, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind};
-use crate::language::{Language, ParseFor};
+use crate::language::{Currying, Language, ParseFor};
 
 fn program(src: &str) -> Program {
     let (program, diags) = Language::Ml.parse(src, ParseFor::Run);
@@ -45,6 +45,10 @@ fn shape(e: &Expr) -> String {
             format!("(let {} in {})", lets.join(" "), shape(block.tail.as_deref().expect("a value")))
         }
         Expr::Match { scrutinee, arms, .. } => format!("(match {} {})", shape(scrutinee), arms.len()),
+        Expr::Tuple { items, .. } => format!("(, {})", items.iter().map(shape).collect::<Vec<_>>().join(" ")),
+        Expr::Qualified { variant, .. } => variant.clone(),
+        Expr::Char { value, .. } => format!("{value:?}"),
+        Expr::Str { chars, .. } => format!("{:?}", chars.iter().map(|(c, _)| *c).collect::<String>()),
         other => panic!("no shape for {other:?}"),
     }
 }
@@ -68,6 +72,16 @@ fn operators_group_by_precedence_and_associativity() {
         ("f (fun x -> x) 1", "((f (fun x x)) 1)"),
         ("let x = 1 in let y = x in y", "(let x=1 y=x in y)"),
         ("match xs with [] -> 0 | _ -> 1", "(match xs 2)"),
+        ("a ^ b ^ c", "(Concat a (Concat b c))"),
+        ("a = b ^ c :: d", "(Eq a (Concat b (:: c d)))"),
+        ("a :: b ^ c", "(Concat (:: a b) c)"),
+        ("1 + 2 ^ 3", "(Concat (Add 1 2) 3)"),
+        ("a / b * c mod d", "(Mod (Mul (Div a b) c) d)"),
+        ("10 - 7 mod 4", "(Sub 10 (Mod 7 4))"),
+        ("a + b / c", "(Add a (Div b c))"),
+        ("f a mod g b", "(Mod (f a) (g b))"),
+        ("(1, f x, 'c', \"s\")", "(, 1 (f x) 'c' \"s\")"),
+        ("((1, 2), 3)", "(, (, 1 2) 3)"),
     ] {
         let src = format!("let main = {src}");
         assert_eq!(shape(&main_of(&src)), want, "{src}");
@@ -96,7 +110,7 @@ fn type_shape(t: &TypeExpr) -> String {
         TypeExprKind::Named { name, args, .. } => format!("{name}<{}>", type_shape(&args[0])),
         TypeExprKind::Fun { params, ret } => format!("({} -> {})", type_shape(&params[0]), type_shape(ret)),
         TypeExprKind::Infer => "_".to_string(),
-        TypeExprKind::Tuple(_) => panic!("no tuple types"),
+        TypeExprKind::Tuple(parts) => format!("({})", parts.iter().map(type_shape).collect::<Vec<_>>().join(" * ")),
     }
 }
 
@@ -110,6 +124,47 @@ fn a_result_annotation_fills_the_unwritten_inputs_with_inference() {
     let Stmt::Fn { ret: Some(ret), params, .. } = &p.block.stmts[1] else { panic!("{:?}", p.block.stmts[1]) };
     assert_eq!(type_shape(ret), "((Nat -> Nat) -> Nat)", "k - 1 arrows for a `let rec` of k");
     assert_eq!(params[0].ty, None);
+}
+
+#[test]
+fn a_tuple_type_binds_tighter_than_an_arrow_and_looser_than_a_suffix() {
+    for (written, want) in [
+        ("nat * bool", "(Nat * Bool)"),
+        ("nat * bool -> nat", "((Nat * Bool) -> Nat)"),
+        ("(nat * bool) list", "List<(Nat * Bool)>"),
+        ("nat * bool list", "(Nat * List<Bool>)"),
+        ("nat -> nat * bool", "(Nat -> (Nat * Bool))"),
+        ("(nat * nat) * nat", "((Nat * Nat) * Nat)"),
+        ("char * string", "(Char * String)"),
+    ] {
+        let src = format!("let f (x : {written}) = 0\nlet main = 0");
+        let p = program(&src);
+        let Stmt::Let { value: Expr::Lambda { params, .. }, .. } = &p.block.stmts[0] else { panic!("{src}") };
+        assert_eq!(params[0].ty.as_ref().map(type_shape).as_deref(), Some(want), "{src}");
+    }
+}
+
+/// A constructor of several fields reads `(a, b)` as its fields; one of one field reads it as a tuple.
+#[test]
+fn only_a_constructor_of_several_fields_reads_a_parenthesized_payload_as_its_fields() {
+    let decl = "type t = P of (nat * nat) | Q of nat * nat\n";
+    let p = program(&format!("{decl}let main = 0"));
+    let Stmt::SumType { variants, .. } = &p.block.stmts[0] else { panic!() };
+    let fields: Vec<_> = variants.iter().map(|v| v.fields.iter().map(type_shape).collect::<Vec<_>>()).collect();
+    assert_eq!(fields, [vec!["(Nat * Nat)"], vec!["Nat", "Nat"]]);
+    for (call, args) in [("P (1, 2)", vec!["(, 1 2)"]), ("Q (1, 2)", vec!["1", "2"]), ("P p", vec!["p"])] {
+        let main = main_of(&format!("{decl}let main = {call}"));
+        let Expr::Call { args: got, .. } = &main else { panic!("{call}") };
+        assert_eq!(got.iter().map(shape).collect::<Vec<_>>(), args, "{call}");
+    }
+}
+
+/// A quote opens a character when an escape or one character and a quote follow it; otherwise it starts
+/// a type variable.
+#[test]
+fn a_quote_reads_as_a_character_or_a_type_variable_by_what_follows_it() {
+    let src = "type ('a,'b) either = L of 'a | R of 'b\nlet main = (L 'a', '\\'', '\u{e9}', \"\\u{0}\\n\")";
+    assert_eq!(shape(&main_of(src)), "(, (L 'a') '\\'' 'é' \"\\0\\n\")");
 }
 
 /// A pattern's tree: a list pattern's items, then `..rest`, `.._` or nothing.
@@ -129,6 +184,9 @@ fn pattern_shape(p: &Pattern) -> String {
         PatternKind::Or(alternatives) => {
             format!("({})", alternatives.iter().map(pattern_shape).collect::<Vec<_>>().join(" | "))
         }
+        PatternKind::Tuple(parts) => format!("(, {})", parts.iter().map(pattern_shape).collect::<Vec<_>>().join(" ")),
+        PatternKind::Char(c) => format!("{c:?}"),
+        PatternKind::Str(chars) => format!("{:?}", chars.iter().map(|(c, _)| *c).collect::<String>()),
         other => panic!("{other:?}"),
     }
 }
@@ -144,6 +202,9 @@ fn cons_patterns_become_list_patterns_with_a_rest() {
         ("(x :: t) :: r", "[[x ..t] ..r]"),
         ("0 | 1", "(0 | 1)"),
         ("true :: _ :: _", "[true _ .._]"),
+        ("(x, _) :: t", "[(, x _) ..t]"),
+        ("(a, (b, 'c'), \"d\")", "(, a (, b 'c') \"d\")"),
+        ("(0, _) | (_, 0)", "((, 0 _) | (, _ 0))"),
     ] {
         let src = format!("let main = match e with {pattern} -> 0");
         let main = main_of(&src);
@@ -200,21 +261,17 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         ),
         ("let main = ()", "`()` is not supported", "()"),
         ("let main = -1", "unary minus is not supported: numbers are naturals", "-"),
-        ("let main = (1, 2)", "tuples are not supported", ","),
-        ("let main = [1, 2]", "tuples are not supported: separate list items with `;`", ","),
+        ("let main = [1, 2]", "separate list items with `;`, or write a tuple in parentheses, `[(a, b)]`", ","),
         ("let main = (f 1; 2)", "sequencing with `;` is not supported", ";"),
         ("let main = if true then 1", "an `if` needs an `else` here: without one it has no value", ""),
         ("let main = not a b", "`not` takes one argument: write `not (f x)`", "b"),
-        ("let f (x : string) = x\nlet main = 0", "unbound type constructor `string`", "string"),
-        ("let f (x : nat * nat) = x\nlet main = 0", "tuple types are not supported", "*"),
+        ("let f (x : float) = x\nlet main = 0", "unbound type constructor `float`", "float"),
         (
             "let main = (1 : nat)",
             "an expression cannot be annotated: annotate a parameter, `(x : t)`, or a result, `: t =`",
             ":",
         ),
-        ("let main = \"s\"", "unexpected `\"`: strings are not supported", "\""),
-        ("let main = 4 / 2", "unexpected `/`: division is not supported", "/"),
-        ("let main = match x with (a, b) -> 0", "tuple patterns are not supported", ","),
+        ("let main = 5 % 2", "unexpected `%`: write `mod` for the remainder", "%"),
         ("let main = match x with a :: (b + 1) -> 0", "expected `)`, found `+`", "+"),
         ("main", "a top-level item is a `let` or a `type`: write the program's value as `let main = …`", "main"),
     ] {
@@ -436,5 +493,84 @@ fn synthesized_arrows_count_toward_the_nesting_limit() {
         let (tree, diags) = Language::Ml.parse(&src, ParseFor::Run);
         assert!(tree.is_none(), "the annotation exceeds the depth limit after currying");
         assert!(diags.iter().any(|d| d.message == "type nested too deeply"), "{diags:?}");
+    }
+}
+
+/// Each refusal tuples, strings, characters, `/`, `mod` and `function` bring, from the parser or the
+/// checker, with the text it is reported at, in both currying modes.
+#[test]
+fn each_everyday_refusal_is_reported_where_it_is_written() {
+    for (src, message, at) in [
+        ("let main = match 1, 2 with _ -> 0", "a tuple is written in parentheses, `(a, b)`", ","),
+        ("let a, b = (1, 2)\nlet main = a", "a tuple is written in parentheses, `(a, b)`", ","),
+        ("let main = match (1, 2) with a, b -> a", "a tuple is written in parentheses, `(a, b)`", ","),
+        (
+            "let main = match [(1, 2)] with [a, b] -> 0 | _ -> 1",
+            "separate list items with `;`, or write a tuple in parentheses, `[(a, b)]`",
+            ",",
+        ),
+        ("let main = let ([], b) = ([1], 2) in b", "refutable pattern in `let`: `(_ :: _, _)` is not covered", "[], b"),
+        ("let main = let (a, b) : nat * nat = (1, 2) in a", "a pattern cannot be annotated", ":"),
+        ("let main = let (x) = 1 in x", "only a name or a tuple pattern can stand here", "x"),
+        ("let f 0 = 1\nlet main = f 0", "a parameter is a name, `_` or a tuple of patterns", "0"),
+        ("let main = fun (x :: r) -> x", "a parameter is a name, `_` or a tuple of patterns", "x :: r"),
+        ("let f (0, b) = b\nlet main = f (0, 1)", "non-exhaustive match: `(1, _)` is not covered", "(0, b)"),
+        ("let main = fun () -> 1", "`()` is not supported", "()"),
+        (
+            "type t = Q of nat * bool\nlet main = let p = (1, true) in Q p",
+            "the constructor `Q` takes 2 arguments, but is given 1",
+            "Q p",
+        ),
+        (
+            "type t = Q of nat * bool\nlet main = Q ((1, true))",
+            "the constructor `Q` takes 2 arguments, but is given 1",
+            "Q ((1, true))",
+        ),
+        (
+            "type t = A of nat -> nat * bool\nlet main = 0",
+            "a function field among several is written in parentheses: `(t -> u)`",
+            "nat -> nat",
+        ),
+        ("type string = S\nlet main = 0", "`string` is a built-in type and cannot be declared", "string"),
+        ("type char = S\nlet main = 0", "`char` is a built-in type and cannot be declared", "char"),
+        ("let main = \"\\065\"", "`\\0` is not an escape in rxML: write `\\u{0}`", "\\0"),
+        ("let main = '\\0'", "`\\0` is not an escape in rxML: write `\\u{0}`", "\\0"),
+        ("let main = \"\\b\"", "unknown character escape `\\b`", "\\b"),
+        ("let main = 'ab'", "a character literal holds one character; use `\"…\"` for a string", "'ab'"),
+        ("let main = 1 ^ 2", "expected `string`, found `nat`", "1"),
+        ("let main = \"1\" + \"2\"", "`+` adds numbers: join strings with `^`", "\"1\""),
+        ("let main = (function [] -> 0) [1]", "non-exhaustive match: `_ :: _` is not covered", "function"),
+        (
+            "let rec len : nat list -> nat = function [] -> 0 | _ :: r -> 1 + len r\nlet main = len []",
+            "`let rec` binds a function: give it a parameter",
+            "len",
+        ),
+        ("let rec len = fun xs -> 0\nlet main = len []", "`let rec` binds a function: give it a parameter", "len"),
+        ("let main = fst 1", "type mismatch: expected `'a * 'b`, found `nat`", "fst 1"),
+    ] {
+        for currying in Currying::ALL {
+            let options = crate::language::Options { currying };
+            let analysis = crate::analyze_with(Language::Ml, options, src);
+            assert!(analysis.core.is_none(), "{src} must not compile ({currying:?})");
+            let found = analysis.diagnostics.iter().find(|d| d.message == message);
+            let Some(d) = found else { panic!("{src}: no `{message}` in {:?}", analysis.diagnostics) };
+            assert_eq!(text(src, d.span), at, "{src} ({currying:?})");
+        }
+    }
+}
+
+/// `(fun a b -> a + b) "1" "2"` is refused: rxML's `+` settles its operands at `nat` before it is
+/// applied, where the shared rule would wait and join two strings.
+#[test]
+fn plus_settles_at_nat_before_its_operands_are_known() {
+    for currying in Currying::ALL {
+        let options = crate::language::Options { currying };
+        let analysis = crate::analyze_with(Language::Ml, options, "let main = (fun a b -> a + b) \"1\" \"2\"");
+        assert!(analysis.core.is_none(), "{currying:?}");
+        assert!(
+            analysis.diagnostics.iter().any(|d| d.message == "type mismatch: expected `nat`, found `string`"),
+            "{:?}",
+            analysis.diagnostics
+        );
     }
 }

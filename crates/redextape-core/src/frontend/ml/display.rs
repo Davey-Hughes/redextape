@@ -5,13 +5,18 @@
 use std::collections::HashMap;
 
 use crate::ast::{TypeExpr, TypeExprKind, TypeParam, Variant};
+use crate::escape::write_code_with;
 use crate::pattern::{Ctor, Pat};
 use crate::ty::Ty;
 use crate::value::Spelling;
 
-/// Values as OCaml's toplevel prints them: `[1; 2]`, `Rect (2, 5)` and an opaque `<fun>`.
+/// Values as OCaml's toplevel prints them: `[1; 2]`, `Rect (2, 5)` and an opaque `<fun>`. NUL is
+/// `\u{0}`, as rxML has no `\0` escape.
 pub(crate) const VALUES: Spelling =
-    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false, applied: true };
+    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false, applied: true, nul: NUL };
+
+/// NUL in an rxML literal.
+const NUL: &str = "\\u{0}";
 
 /// Each of `tys`, with one naming of variables across all of them. A variable in `rigid` keeps its
 /// name; the others take `'a`, `'b`, … as they first appear.
@@ -19,13 +24,14 @@ pub(crate) fn types_text(tys: &[&Ty], rigid: &HashMap<u32, String>) -> Vec<Strin
     let mut names: HashMap<u32, String> = rigid.iter().map(|(v, name)| (*v, quoted(name))).collect();
     let mut next = 0usize;
     let mut texts: Vec<_> = tys.iter().map(|ty| write_type(ty, &mut names, &mut next)).collect();
-    // ML permits a declaration named `string` even though `string []` returns the built-in type.
+    // ML permits a declaration named `unit`, which no rxML program can write but which the shared
+    // checker can still name.
     if let ([a, b], [left, right]) = (tys, texts.as_mut_slice())
         && left == right
     {
         match (crate::ty::peel(a).0, crate::ty::peel(b).0) {
-            (Ty::Named(..), Ty::String | Ty::Char | Ty::Unit) => right.insert_str(0, "built-in "),
-            (Ty::String | Ty::Char | Ty::Unit, Ty::Named(..)) => left.insert_str(0, "built-in "),
+            (Ty::Named(..), Ty::Unit) => right.insert_str(0, "built-in "),
+            (Ty::Unit, Ty::Named(..)) => left.insert_str(0, "built-in "),
             _ => {}
         }
     }
@@ -218,7 +224,19 @@ fn write_pattern(out: &mut String, p: &Pat, tight: bool) {
                 }
             }
         }
-        other @ Pat::Ctor(..) => out.push_str(&crate::pattern::show(other)),
+        Pat::Ctor(Ctor::Char(c), _) => {
+            out.push('\'');
+            write_code_with(out, u64::from(*c), '\'', NUL);
+            out.push('\'');
+        }
+        Pat::Ctor(Ctor::Str(s), _) => {
+            out.push('"');
+            for c in s.chars() {
+                write_code_with(out, u64::from(c), '"', NUL);
+            }
+            out.push('"');
+        }
+        other @ Pat::Ctor(Ctor::Nat(_) | Ctor::Bool(_), _) => out.push_str(&crate::pattern::show(other)),
     }
 }
 
@@ -276,13 +294,17 @@ pub(crate) fn type_head(name: &str, params: &[TypeParam]) -> String {
     }
 }
 
-/// A constructor as its declaration writes it, `Square of nat` or `Rect of nat * nat`; a function field
-/// among several takes parentheses.
+/// A constructor as its declaration writes it, `Square of nat` or `Rect of nat * nat`, so it reads back
+/// as the same declaration: a function field among several, and a tuple field, take parentheses.
 pub(crate) fn constructor_text(v: &Variant, params: &[TypeParam]) -> String {
     let mut out = v.name.clone();
     for (i, f) in v.fields.iter().enumerate() {
         out.push_str(if i == 0 { " of " } else { " * " });
-        let arrow = v.fields.len() > 1 && matches!(f.kind, TypeExprKind::Fun { .. });
+        let arrow = match f.kind {
+            TypeExprKind::Fun { .. } => v.fields.len() > 1,
+            TypeExprKind::Tuple(_) => true,
+            TypeExprKind::Named { .. } | TypeExprKind::Infer => false,
+        };
         if arrow {
             out.push('(');
         }
@@ -303,7 +325,14 @@ fn write_type_expr(out: &mut String, t: &TypeExpr, params: &[TypeParam], wrap_ar
             match args.as_slice() {
                 [] => {}
                 [arg] => {
+                    let tuple = matches!(arg.kind, TypeExprKind::Tuple(_));
+                    if tuple {
+                        out.push('(');
+                    }
                     write_type_expr(out, arg, params, true);
+                    if tuple {
+                        out.push(')');
+                    }
                     out.push(' ');
                 }
                 args => {
@@ -322,15 +351,25 @@ fn write_type_expr(out: &mut String, t: &TypeExpr, params: &[TypeParam], wrap_ar
                 "Nat" => out.push_str("nat"),
                 "Bool" => out.push_str("bool"),
                 "List" => out.push_str("list"),
+                "Char" => out.push_str("char"),
+                "String" => out.push_str("string"),
                 other => out.push_str(other),
             }
         }
+        // A part that is itself a tuple keeps its parentheses, as `(a * b) * c` is not `a * b * c`.
         TypeExprKind::Tuple(parts) => {
             for (i, p) in parts.iter().enumerate() {
                 if i > 0 {
                     out.push_str(" * ");
                 }
+                let tuple = matches!(p.kind, TypeExprKind::Tuple(_));
+                if tuple {
+                    out.push('(');
+                }
                 write_type_expr(out, p, params, true);
+                if tuple {
+                    out.push(')');
+                }
             }
         }
         TypeExprKind::Fun { params: inputs, ret } => {

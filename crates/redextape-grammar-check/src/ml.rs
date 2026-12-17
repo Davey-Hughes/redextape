@@ -12,12 +12,10 @@ unsafe extern "C" {
 /// Hand-written corpus. **EVERY ENTRY MUST PARSE UNDER `Language::Ml.parse(_, ParseFor::Run)`**, which
 /// `tests/ml.rs` asserts, so nothing here leans on a widening the grammar has and the front end refuses.
 ///
-/// It opens with the smallest program, then the six `ML_DEMOS` of
-/// `crates/redextape-core/tests/three_way_oracle.rs` as written there, the golden fixture, and the cases
-/// that reach what those leave out: `;;`, a list result type, adjacent comments, `_` in a pattern and a
-/// type, or-patterns, a leading `|`, the comparisons the demos never write, and the six
-/// `ML_VARIANT_DEMOS` of that file with their type declarations, `'a` and `(nat, bool) either`. Between
-/// them they fire every pattern in `queries/highlights.scm`.
+/// The smallest program, then `three_way_oracle.rs`'s six `ML_DEMOS`, the golden fixture, cases for
+/// what those leave out (`;;`, comments, `_`, or-patterns, a leading `|`, every comparison), the six
+/// `ML_VARIANT_DEMOS` with their declarations, and the eleven `ML_EVERYDAY_DEMOS`, all as written
+/// there. Between them they fire every pattern in `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
     (
@@ -91,6 +89,43 @@ pub const CORPUS: &[(&str, &str)] = &[
          let f (e : (nat, bool) either) : nat option list = match e with L n -> [Some n] | R _ -> [None]\n\
          let main = f (R true)",
     ),
+    ("a function of a pair and its parts", "let main = (fun (a, b) a -> a + b) (1, 2) 5"),
+    (
+        "a tuple let of partial applications",
+        "let rec add a b = a + b let main = let (f, g) = (add 1, add 2) in f 10 + g 20",
+    ),
+    ("a tuple let that hides a function", "let rec f a b = a + b let main = let (f, _) = ((fun x -> x), 1) in f 3"),
+    ("fst and snd, called", "let inc x = x + 1 let main = (fst (1, true), snd (1, true), fst (inc, 0) 3)"),
+    (
+        "fst and snd as values",
+        "let rec map f = function [] -> [] | x :: r -> f x :: map f r let main = (map fst [(1, true)], map snd [(1, true)])",
+    ),
+    ("a user fst after the built-in one", "let a = fst (1, 2) let rec fst x = x + 10 let main = fst a"),
+    (
+        "one tuple field and two fields",
+        "type t = P of (nat * nat) | Q of nat * nat let f t = match t with P (a, b) -> a + b | Q (a, b) -> a * b \
+         let main = (P (1, 2), f (P (1, 2)), f (Q (3, 4)))",
+    ),
+    (
+        "a recursive function and a function of tuples",
+        "let rec len = function [] -> 0 | _ :: r -> 1 + len r \
+         let main = len [4; 5; 6] + (function (0, _) | (_, 0) -> 0 | (a, b) -> a * b) (3, 4)",
+    ),
+    ("division and a remainder", "let main = (17 / 5, 17 mod 5, 2 * 7 / 4 mod 3, 10 - 7 mod 4)"),
+    (
+        "strings and characters compared and joined",
+        "let main = [\"12\" < \"2\"; '1' < '2'; \"1\" ^ \"2\" = \"12\"; (1, '2') = (1, '2')]",
+    ),
+    (
+        "string patterns and a character",
+        "let f s = match s with \"0\" -> 0 | \"12\" -> 1 | _ -> 2 let main = (f \"12\", f \"1\", '3')",
+    ),
+    (
+        "annotated tuple and text types, escapes and patterned parameters",
+        "let swap ((a, b) : nat * string) (_ : char) : string * nat = (b ^ \"\\n\", a)\n\
+         let (x, (y, _)) = (1, (\"\\u{e9}t\\u{e9}\", 'é'))\n\
+         let main = swap (x, y) '\\t'\n",
+    ),
 ];
 
 /// rxML's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -105,6 +140,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/expressions.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/items.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/variants.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/everyday.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

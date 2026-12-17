@@ -82,6 +82,8 @@ pub const REDEXTAPE_ML: &[(&str, TokenClass)] = &[
     ("type.builtin", TokenClass::Ident),
     ("boolean", TokenClass::Bool),
     ("number", TokenClass::Nat),
+    ("string", TokenClass::Str),
+    ("character", TokenClass::Str),
     ("comment", TokenClass::Comment),
     ("operator", TokenClass::Operator),
     ("punctuation.bracket", TokenClass::Punct),
@@ -235,8 +237,8 @@ mod tests {
 
     /// The row counts, so a row deleted by accident is a failure rather than a quieter colouring.
     #[test]
-    fn the_row_counts_are_fifteen_twelve_fourteen_five_thirteen_and_thirteen() {
+    fn the_row_counts_are_fifteen_twelve_sixteen_five_thirteen_and_thirteen() {
         let counts: Vec<_> = CAPTURE_MAPS.iter().map(|m| m.rows.len()).collect();
-        assert_eq!(counts, [15, 12, 14, 5, 13, 13]);
+        assert_eq!(counts, [15, 12, 16, 5, 13, 13]);
     }
 }

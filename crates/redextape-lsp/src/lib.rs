@@ -3044,6 +3044,59 @@ state q1: accept
         }
     }
 
+    /// A parameter written as a tuple binds its names and nothing else: each name is its own
+    /// definition, and no name the front-end mints for the whole pair is one.
+    #[test]
+    fn a_tuple_parameter_binds_only_the_names_it_writes() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let uri = "file:///pair.rxml";
+        let out =
+            did_open(&mut server, uri, "redextape_ml", "let f (a, b) = a + b\nlet main = f (1, 2) + fst (3, 4)\n");
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        for col in [7, 15] {
+            let range = &ask_at(&mut server, "textDocument/definition", uri, 0, col)["range"];
+            assert_eq!(
+                (&range["start"], &range["end"]),
+                (&json!({"line": 0, "character": 7}), &json!({"line": 0, "character": 8})),
+                "column {col}"
+            );
+        }
+        let out = server.handle(request(
+            9,
+            "textDocument/references",
+            &json!({
+                "textDocument": {"uri": uri},
+                "position": {"line": 0, "character": 7},
+                "context": {"includeDeclaration": false}
+            }),
+        ));
+        assert_eq!(line_ranges(&success_value(&out)), vec![((0, 15), (0, 16))]);
+        let hover = ask_at(&mut server, "textDocument/hover", uri, 1, 23);
+        assert_eq!(hover["contents"]["value"], "fst : 'a * 'b -> 'a\nThe first part of a pair.");
+    }
+
+    /// A constructor's one tuple field keeps its parentheses wherever it is shown, so it never reads
+    /// as two fields.
+    #[test]
+    fn ml_constructor_hover_tells_one_tuple_field_from_two_fields() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let uri = "file:///fields.rxml";
+        let declaration = "type 'a t = P of (nat * 'a) list | R of (nat * bool) | S of nat * bool";
+        let out = did_open(&mut server, uri, "redextape_ml", &format!("{declaration}\nlet main = R (1, true)\n"));
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        for (col, want) in [
+            (12, "P of (nat * 'a) list\nA constructor of `'a t`."),
+            (35, "R of (nat * bool)\nA constructor of `'a t`."),
+            (55, "S of nat * bool\nA constructor of `'a t`."),
+            (8, "type 'a t\n| P of (nat * 'a) list\n| R of (nat * bool)\n| S of nat * bool"),
+        ] {
+            let hover = ask_at(&mut server, "textDocument/hover", uri, 0, col);
+            assert_eq!(hover["contents"]["value"], want, "column {col}");
+        }
+    }
+
     /// All at once changes only an rxML document's diagnostics: rxC and redextape documents publish
     /// what they publish curried, and an rxML one navigates and outlines by the curried parse.
     #[test]

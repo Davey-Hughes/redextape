@@ -503,6 +503,15 @@ pub fn rxt(src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAns
     source(Language::Redextape, src, offset, nav)
 }
 
+/// `fst` or `snd` at `span`, typed as `typeck` types it where nothing binds the name.
+fn pair_part(language: Language, name: &str, span: Span) -> Option<HoverAnswer> {
+    let first = crate::typeck::pair_part(name)?;
+    let part = Ty::Var(u32::from(!first));
+    let ty = Ty::Fun(vec![Ty::Tuple(vec![Ty::Var(0), Ty::Var(1)])], Box::new(part));
+    let line = if first { "The first part of a pair." } else { "The second part of a pair." };
+    Some(HoverAnswer { title: format!("{name} : {}", language.type_text(&ty)), lines: vec![line.to_string()], span })
+}
+
 /// `rxt` for `src` written in `language`; `nav` is `binder::nav(language, src)`.
 #[must_use]
 pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameIndex>) -> Option<HoverAnswer> {
@@ -562,6 +571,14 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
         && let Some((signature, description)) = builtin(language, &name)
     {
         return Some(HoverAnswer { title: signature, lines: vec![description.to_string()], span });
+    }
+
+    // rxML's `fst` and `snd` are no prelude names: `typeck` types each where nothing binds it.
+    if language == Language::Ml
+        && nav.definition_of(i).is_none()
+        && let Some(answer) = pair_part(language, &name, span)
+    {
+        return Some(answer);
     }
 
     // A method call nothing in the document binds reaches the standard library, as `typeck` decides:

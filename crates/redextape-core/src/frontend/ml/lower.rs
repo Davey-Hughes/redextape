@@ -1,7 +1,11 @@
 //! What the rxML spelling means in the shared AST. Currying lives in `Lowering` and, for an
 //! application all at once, in `arity`, which needs the whole tree to know what each name owes.
 
-use crate::ast::{Block, Expr, ListRest, Param, Pattern, PatternKind, RestBinding, Stmt, TypeExpr, TypeExprKind};
+use std::collections::HashSet;
+
+use crate::ast::{
+    Block, Expr, ListRest, MatchArm, MatchForm, Param, Pattern, PatternKind, RestBinding, Stmt, TypeExpr, TypeExprKind,
+};
 use crate::diagnostic::Diagnostic;
 use crate::language::Currying;
 use crate::span::Span;
@@ -16,6 +20,59 @@ pub(super) struct Binding {
     pub body_span: Span,
     /// From the `let` or `and` keyword to the end of `body`.
     pub span: Span,
+}
+
+/// One parameter as written: a name, or a tuple pattern matched against the hidden parameter that
+/// takes its place.
+pub(super) enum Written {
+    Name(Param),
+    Pattern { param: Param, pattern: Pattern },
+}
+
+/// `params` as one function's parameters and `body` inside them, the same in both currying modes. Each
+/// pattern becomes its hidden parameter and a one-arm `match` on it, the matches nested in parameter
+/// order inside the last parameter, so a later pattern's name hides an earlier one. A plain parameter
+/// after a pattern that binds its name would be hidden by that pattern's `match`, so it takes a hidden
+/// name too and is bound again under its own name at its place among the matches.
+pub(super) fn patterned(params: Vec<Written>, body: Expr, body_span: Span, hidden: &mut usize) -> (Vec<Param>, Expr) {
+    enum Wrap {
+        Match(Param, Pattern),
+        Rebind { name: String, hidden: String, span: Span },
+    }
+    let mut out = Vec::with_capacity(params.len());
+    let mut wraps = Vec::new();
+    let mut bound: HashSet<String> = HashSet::new();
+    for written in params {
+        match written {
+            Written::Name(mut p) if bound.contains(&p.name) => {
+                let name = std::mem::replace(&mut p.name, format!("$arg{hidden}"));
+                *hidden += 1;
+                wraps.push(Wrap::Rebind { name, hidden: p.name.clone(), span: p.span });
+                out.push(p);
+            }
+            Written::Name(p) => out.push(p),
+            Written::Pattern { param, pattern } => {
+                bound.extend(pattern.bindings().into_iter().map(|(name, _)| name.to_string()));
+                out.push(param.clone());
+                wraps.push(Wrap::Match(param, pattern));
+            }
+        }
+    }
+    let body = wraps.into_iter().rev().fold(body, |body, wrap| match wrap {
+        Wrap::Match(param, pattern) => {
+            let span = pattern.span.merge(body_span);
+            let scrutinee = Box::new(Expr::Var { name: param.name, span: pattern.span });
+            let arm = MatchArm { pattern, guard: None, body, span };
+            Expr::Match { scrutinee, arms: vec![arm], form: MatchForm::Match, span }
+        }
+        Wrap::Rebind { name, hidden, span } => {
+            let value = Expr::Var { name: hidden, span };
+            let stmt = Stmt::Let { name, mutable: false, value, name_span: span, span, ty: None };
+            let span = span.merge(body_span);
+            Expr::Block { block: Box::new(Block { stmts: vec![stmt], tail: Some(Box::new(body)), span }), span }
+        }
+    });
+    (out, body)
 }
 
 /// How the parser lowers functions and applications: the mode it was asked for, and whether a curried
@@ -123,12 +180,15 @@ fn written(p: &Param) -> TypeExpr {
     p.ty.clone().unwrap_or(TypeExpr { kind: TypeExprKind::Infer, span: p.span })
 }
 
-/// The shared name of a built-in written type: `nat`, `bool` and `list` are `Nat`, `Bool` and `List`.
+/// The shared name of a built-in written type: `nat`, `bool`, `list`, `char` and `string` are `Nat`,
+/// `Bool`, `List`, `Char` and `String`.
 pub(super) fn builtin_type_name(name: &str) -> Option<&'static str> {
     match name {
         "nat" => Some("Nat"),
         "bool" => Some("Bool"),
         "list" => Some("List"),
+        "char" => Some("Char"),
+        "string" => Some("String"),
         _ => None,
     }
 }

@@ -14,6 +14,10 @@ pub enum TokenKind {
     Ctor,
     /// A type variable, `'a`: a quote and a lowercase name, which only a type declaration reads.
     TyVar,
+    /// A character literal, `'a'`, and the character it holds; a malformed one holds what it could read.
+    Char(char),
+    /// A string literal, `"hi"`: the parser reads its characters again from the source.
+    Str,
     /// A keyword this subset reads.
     Keyword(Keyword),
     /// An OCaml keyword this subset does not read: the parser names it in its refusal.
@@ -33,6 +37,8 @@ pub enum TokenKind {
     Plus,
     Minus,
     Star,
+    Slash,
+    Caret,
     Eq,
     Ne,
     Lt,
@@ -62,6 +68,8 @@ pub enum Keyword {
     Not,
     Type,
     Of,
+    Function,
+    Mod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +92,6 @@ const UNSUPPORTED: &[&str] = &[
     "exception",
     "external",
     "for",
-    "function",
     "functor",
     "include",
     "inherit",
@@ -97,7 +104,6 @@ const UNSUPPORTED: &[&str] = &[
     "lxor",
     "asr",
     "method",
-    "mod",
     "module",
     "mutable",
     "new",
@@ -135,6 +141,8 @@ fn keyword(word: &str) -> Option<Keyword> {
         "not" => Keyword::Not,
         "type" => Keyword::Type,
         "of" => Keyword::Of,
+        "function" => Keyword::Function,
+        "mod" => Keyword::Mod,
         _ => return None,
     })
 }
@@ -171,10 +179,16 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             toks.push(Token { kind: TokenKind::Nat(value), span: Span::new(start, i) });
             continue;
         }
+        if c == b'"' || (c == b'\'' && opens_char(src, start)) {
+            let (kind, end) = literal(src, start, &mut diags);
+            toks.push(Token { kind, span: Span::new(start, end) });
+            i = end;
+            continue;
+        }
         if c == b'\'' {
-            let end = type_variable(src, start, &mut diags);
-            if end > start + 1 {
-                toks.push(Token { kind: TokenKind::TyVar, span: Span::new(start, end) });
+            let (kind, end) = type_variable(src, start, &mut diags);
+            if let Some(kind) = kind {
+                toks.push(Token { kind, span: Span::new(start, end) });
             }
             i = end.max(start + 1);
             continue;
@@ -234,28 +248,58 @@ fn word(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usi
     (kind, i)
 }
 
-/// The end of the type variable `'a` starting at `start`, its quote included, or `start + 1` past a
-/// lone quote. A quote with no name after it, a character literal and a capitalized variable are
-/// refused, the last still lexing as a type variable so the parser reads on.
-fn type_variable(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> usize {
+/// Whether the quote at `start` opens a character literal: an escape follows it, or one character
+/// other than a quote and then a quote, `'a'`. Any other quote starts a type variable, `'a`, so
+/// `type ('a,'b) either` and `L 'a'` both read as written.
+fn opens_char(src: &str, start: usize) -> bool {
+    let rest = &src[start + 1..];
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some('\\') => true,
+        Some('\'') | None => false,
+        Some(_) => chars.next() == Some('\''),
+    }
+}
+
+/// The character or string literal opening at `start`, read with rxML's escapes, and where it ends. A
+/// malformed one is reported and its token still emitted, so the parser reads on without a second error.
+fn literal(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (TokenKind, usize) {
+    let scanned = crate::escape::scan_in(src, start, crate::language::Language::Ml);
+    let clean = scanned.diags.is_empty();
+    diags.extend(scanned.diags);
+    if src.as_bytes()[start] == b'"' {
+        return (TokenKind::Str, scanned.end);
+    }
+    if clean && scanned.chars.len() != 1 {
+        let span = Span::new(start, scanned.end);
+        diags.push(Diagnostic::error(span, "a character literal holds one character; use `\"…\"` for a string"));
+    }
+    (TokenKind::Char(scanned.chars.first().map_or('\0', |(c, _)| *c)), scanned.end)
+}
+
+/// The type variable `'a` starting at `start`, its quote included, and where it ends: `start + 1`, and
+/// no token, past a lone quote. A name closed by a second quote, `'ab'`, is a character literal of
+/// several characters, refused as one; a capitalized variable is refused but still lexes as a type
+/// variable, so the parser reads on.
+fn type_variable(src: &str, start: usize, diags: &mut Vec<Diagnostic>) -> (Option<TokenKind>, usize) {
     let bytes = src.as_bytes();
     let mut i = start + 1;
     while i < bytes.len() && (bytes[i] == b'_' || bytes[i].is_ascii_alphanumeric()) {
         i += 1;
     }
-    if bytes.get(i) == Some(&b'\'') {
-        diags.push(Diagnostic::error(Span::new(start, i + 1), "character literals are not supported"));
-        return i + 1;
+    if i > start + 1 && bytes.get(i) == Some(&b'\'') {
+        let (kind, end) = literal(src, start, diags);
+        return (Some(kind), end);
     }
     if i == start + 1 {
         diags.push(Diagnostic::error(Span::new(start, i), unexpected('\'')));
-        return i;
+        return (None, i);
     }
     if !bytes[start + 1].is_ascii_lowercase() {
         let message = format!("the type variable `{}` must start with a lowercase letter", &src[start..i]);
         diags.push(Diagnostic::error(Span::new(start, i), message));
     }
-    i
+    (Some(TokenKind::TyVar), i)
 }
 
 /// The operator or bracket that `c`, then `next`, open, and its length. `==` and `!=` lex as `=` and
@@ -282,6 +326,8 @@ fn punctuation(c: u8, next: Option<u8>) -> Option<(TokenKind, usize)> {
         (b'+', _) => (TokenKind::Plus, 1),
         (b'-', _) => (TokenKind::Minus, 1),
         (b'*', _) => (TokenKind::Star, 1),
+        (b'/', _) => (TokenKind::Slash, 1),
+        (b'^', _) => (TokenKind::Caret, 1),
         (b'=', _) => (TokenKind::Eq, 1),
         (b'<', _) => (TokenKind::Lt, 1),
         (b'>', _) => (TokenKind::Gt, 1),
@@ -292,9 +338,8 @@ fn punctuation(c: u8, next: Option<u8>) -> Option<(TokenKind, usize)> {
 /// The refusal for a character no token starts with, naming the construct it most likely opens.
 fn unexpected(ch: char) -> String {
     let what = match ch {
-        '\'' => "a type variable is a quote and a lowercase name, `'a`, and character literals are not supported",
-        '"' => "strings are not supported",
-        '/' => "division is not supported",
+        '\'' => "a type variable is a quote and a lowercase name, `'a`, and a character is quoted, `'a'`",
+        '%' => "write `mod` for the remainder",
         '.' => "`.` is not supported: there are no modules, records or floats",
         '$' => "`$` cannot appear in a name",
         _ => "this character is not part of rxML",

@@ -777,7 +777,7 @@ mod tests {
             vec![
                 ("redextape", 15),
                 ("redextape_c", 12),
-                ("redextape_ml", 14),
+                ("redextape_ml", 16),
                 ("redextape_lambda", 5),
                 ("redextape_tm", 13),
                 ("redextape_rxm", 13)

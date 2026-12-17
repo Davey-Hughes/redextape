@@ -71,7 +71,7 @@ fn paused_at_tight() -> Vec<(String, Program)> {
             matches!(stepper.status(), Some(ClifEnd::Capped(_)))
         })
         .collect();
-    assert_eq!(paused.len(), 15, "the programs TIGHT pauses");
+    assert_eq!(paused.len(), 16, "the programs TIGHT pauses");
     paused
 }
 
