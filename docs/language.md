@@ -122,6 +122,18 @@ total
 | `xs.fold(start, f)` | `f(acc, x)` applied to each item in turn, left to right |
 | `xs.sum()` | the total |
 | `xs.zip(ys)` | pairs of items, as long as the shorter list |
+| `xs.take(n)` | the first `n` items, or every item when there are fewer |
+| `xs.skip(n)` | the items after the first `n`, or `[]` when there are fewer |
+| `xs.any(p)` | whether `p` is true for some item, stopping at the first match |
+| `xs.all(p)` | whether `p` is true for every item, stopping at the first mismatch |
+| `xs.find(p)` | the first item `p` is true for as `Option`, stopping at the first match |
+| `xs.get(i)` | the item at index `i` (from `0`) as `Option`, or `Option::None` past the end |
+| `xs.first()`, `xs.last()` | the first or last item as `Option`, or `Option::None` when empty |
+| `xss.concat()` | the items of each list in turn |
+| `xs.sort()` | a `List<Nat>` in ascending order |
+| `o.unwrap_or(d)` | the value inside `Option::Some`, or `d` for `Option::None` |
+| `o.is_some()`, `o.is_none()` | whether an `Option` holds a value or not |
+| `o.and_then(f)` | `f` applied to the value inside `Option::Some`, or `Option::None` |
 | `s.len()` | the number of characters in a string |
 | `s.parse_nat()` | the number a string of decimal digits spells; anything else stops the program |
 | `n.to_string()` | a number in decimal |
@@ -205,8 +217,17 @@ total(Tree::Node(Tree::Leaf, 3, Tree::Node(Tree::Leaf, 4, Tree::Leaf)))
 // => 7
 ```
 
-You write `Option::Some(3)` and it prints as `Some(3)`. `Option` isn't built in, so declare it
-yourself: `enum Option<T> { None, Some(T) }`.
+The standard library declares `enum Option<T> { None, Some(T) }`, so you can write
+`Option::Some(3)` or `Option::None` without declaring it; it prints as `Some(3)` or `None`. Your
+own top-level `Option` shadows the library's, and if it has a different shape, calling a library
+method whose type mentions `Option` is an error.
+
+```rust
+let found = [4, 5, 6].find(|x| x > 4);
+let next = found.and_then(|x| Option::Some(x + 1));
+(next, [1, 2].get(5).unwrap_or(0))
+// => (Some(6), 0)
+```
 
 ### Structs
 
@@ -231,7 +252,6 @@ Enums and structs compare by structure with `==` and `!=`, unless a type's field
 function or `Unit`:
 
 ```rust
-enum Option<T> { None, Some(T) }
 struct Point { x: Nat, y: Nat }
 
 let a = Option::Some(Point { x: 1, y: 2 });

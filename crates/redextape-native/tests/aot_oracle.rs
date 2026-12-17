@@ -116,6 +116,8 @@ fn aot_binary_matches_reference() {
             "[None, Some(\"hi\")]",
         ),
         ("enum_function", "enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } Op::Inc(|x| x + 1)", "Inc(<fn>)"),
+        // The library's `Option`, which the program does not declare, travels with the result type too.
+        ("library_option", "[[4, 5].last(), [].first()]", "[Some(5), None]"),
         (
             "record_nested",
             "struct In { v: Nat } struct Out { i: In, w: Bool } let mut o = Out { i: In { v: 1 }, w: true }; o.i.v = 7; o",

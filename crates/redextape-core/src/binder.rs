@@ -91,6 +91,9 @@ struct Binder<'a> {
     assigned: Vec<usize>,
     /// Each rxC enumerator's definition event, by name: a use names its value, through no scope.
     nat_consts: HashMap<&'a str, usize>,
+    /// The library types the program sees (`library::types_for`): an annotation naming one that nothing
+    /// in scope binds is an unresolved mention, as a path through it is.
+    library_types: HashSet<&'static str>,
 }
 
 struct EnumNames<'a> {
@@ -339,15 +342,17 @@ impl<'a> Binder<'a> {
     }
 
     /// Every name in a written type, against `scope`, as `typeck::resolve_type` reads it. A name that
-    /// resolves to a type parameter is a reference to it; a built-in or unknown name is no occurrence,
+    /// resolves to a type parameter is a reference to it; a library type's name is an unresolved
+    /// mention, so references on it meet its paths; a built-in or unknown name is no occurrence,
     /// since it has no definition in the source and an `Occurrence` names no namespace. Recursive,
     /// bounded by the parser's `MAX_PARSE_DEPTH`, which every written type passed through.
     fn types(&mut self, scope: usize, ty: Option<&'a TypeExpr>) {
         let Some(ty) = ty else { return };
         match &ty.kind {
             TypeExprKind::Named { name, name_span, args } => {
-                if let Some(def) = self.resolve(scope, name, Ns::Type) {
-                    self.events.push(Ev::Ref { name, span: *name_span, def: Some(def) });
+                let def = self.resolve(scope, name, Ns::Type);
+                if def.is_some() || self.library_types.contains(name.as_str()) {
+                    self.events.push(Ev::Ref { name, span: *name_span, def });
                 }
                 for a in args {
                     self.types(scope, Some(a));
@@ -371,6 +376,7 @@ impl<'a> Binder<'a> {
 
 impl<'a> Binder<'a> {
     fn walk(&mut self, program: &'a Program) {
+        self.library_types = crate::library::types_for(program).map(crate::library::Type::name).collect();
         let root = self.declare_types(&program.block.stmts);
         if !self.records.is_empty() {
             self.types = crate::typeck::node_types(program);
@@ -765,6 +771,24 @@ mod tests {
         let outer = n.at(26).expect("a name at 26").0;
         assert_eq!(n.get(n.definition_of(inner).expect("resolved")).map(|o| o.span), Some(Span::new(14, 15)));
         assert_eq!(n.definition_of(outer), None, "the block's y does not escape it");
+    }
+
+    /// The library's `Option` is no binding: an annotation naming it is an unresolved mention, as a
+    /// path through it is, so the two find each other. An unknown type name is still no occurrence, and
+    /// a program's own `Option` is a reference to its declaration.
+    #[test]
+    fn a_library_type_in_an_annotation_is_an_unresolved_mention() {
+        // `let x: Option<Nat> = Option::None; let y: Foo = 1; x`
+        //         ^7             ^21                  ^42
+        let n = nav_rxt("let x: Option<Nat> = Option::None; let y: Foo = 1; x").expect("within the token cap");
+        let annotation = n.at(7).expect("a name at 7").0;
+        assert_eq!(n.definition_of(annotation), None);
+        let like: Vec<_> = n.dangling_like(annotation).map(|o| o.span.start).collect();
+        assert_eq!(like, vec![7, 21]);
+        assert!(n.at(42).is_none_or(|(_, o)| o.name != "Foo"), "an unknown type name is no occurrence");
+        let own = nav_rxt("enum Option { A } let x: Option = Option::A; x").expect("within the token cap");
+        let annotation = own.at(25).expect("a name at 25").0;
+        assert_eq!(own.definition_of(annotation), Some(0));
     }
 
     #[test]

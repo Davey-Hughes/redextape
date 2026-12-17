@@ -4104,6 +4104,10 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
+    ("OPTION_DEMOS", OPTION_DEMOS, Read::Rxt),
+    ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
+    ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
 ];
 
 /// One program a swept list holds: its language, its options and its text.
@@ -4856,5 +4860,117 @@ fn named_equality_demos_stay_synced_with_every_copy() {
         ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS.len()),
         ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS.len()),
         ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS.len()),
+    ]);
+}
+
+/// The library's `Option` and the list methods that answer one or walk with loops: `take`, `skip`,
+/// `concat` and `sort`; `get`, `first`, `last` and `find`; `any`, `all` and `find` stopping at the item
+/// that decides, before a division by zero; the `Option` methods; an annotation, a variant as a function
+/// and `any` standing in for `contains`; a program's own `Option`, of the library's shape, of another
+/// shape (the methods that do not mention it still work) and as a `struct`; and programs whose own
+/// `first`, `skip`, `reverse` and `insert` must not reach the library's. `tests/option_library.rs` pins
+/// each value. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and the
+/// three below; see `option_demos_stay_synced_with_every_copy`.
+const OPTION_DEMOS: &[&str] = &[
+    "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
+    "([4, 5, 6].skip(2), [4, 5].skip(9))",
+    "[[1], [], [2, 3]].concat()",
+    "([3, 1, 4, 1, 5].sort(), [].sort())",
+    "let xs = [4, 5, 6]; [xs.get(0), xs.get(2), xs.get(3)]",
+    "[[4, 5].first(), [4, 5].last(), [].first(), [].last()]",
+    "[[1, 5, 7].find(|x| x > 4), [1, 5].find(|x| x > 9)]",
+    "([1, 0].any(|x| 4 / x > 3), [1, 0].find(|x| 4 / x > 3), [9, 0].all(|x| 4 / x > 3))",
+    "let o = [4, 5].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "let o = [].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "[[1, 5].first().and_then(|x| Option::Some(x + 1)), [0, 5].get(1).and_then(|x| [7, 8].get(x))]",
+    "let x: Option<Nat> = Option::None; x",
+    "[1, 2].map(Option::Some)",
+    "[[1], []].map(|xs| xs.first())",
+    "let x = 5; [1, 5, 2].any(|y| y == x)",
+    "enum Option<A> { None, Some(A) } [1, 5].find(|x| x > 4).unwrap_or(0)",
+    "enum Option<T> { Some(T), None } ([1, 5].any(|x| x > 4), Option::Some(1))",
+    "struct Option { x: Nat } ([3, 1].sort(), Option { x: 3 }.x)",
+    "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
+    "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
+    "Option::Some(1) == Option::None",
+];
+
+/// λ stops at `MAX_REDUCTION_STEPS` on eight items of `sort` and sixteen of `concat`; the reference, both
+/// TM legs and the rxm interpreter finish.
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
+    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+
+/// A closure that calls `any` with a closure of its own, passed to `map`: `defunc` refuses it with the
+/// `cyclic higher-order call graph` it gives `xs.filter(…)` there, so the rxm backends refuse it, while
+/// the reference and λ give `[false, true]`.
+const OPTION_RXM_REFUSED_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
+
+/// `any` asks of the zero only because no earlier item decided: a division by zero on every leg.
+const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
+
+#[test]
+fn three_way_oracle_on_option_and_the_new_list_methods() {
+    for src in OPTION_DEMOS {
+        assert_three_way(src);
+    }
+}
+
+#[test]
+fn option_demos_read_back_from_their_files() {
+    read_back_from_files(OPTION_DEMOS);
+}
+
+#[test]
+fn the_tm_legs_run_the_option_demos_lambda_cannot_finish() {
+    for src in OPTION_LAMBDA_CAPPED_DEMOS {
+        let reference = run(src);
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        assert_mints_no_bindable_name(Language::Redextape, src, &core);
+        assert!(matches!(run_lambda(&core, MAX_REDUCTION_STEPS), LambdaRun::HitCap), "λ finished {src}");
+        assert_tm_legs_match(src, reference, &core);
+    }
+}
+
+#[test]
+fn the_rxm_backends_refuse_a_closure_calling_any_inside_map() {
+    for src in OPTION_RXM_REFUSED_DEMOS {
+        let reference = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+        assert_eq!(reference, run("[false, true]").unwrap(), "{src}");
+        let core = desugar(&parse(src).0.unwrap());
+        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not finish {src}") };
+        assert_eq!(decode(&nf, &reference), Some(reference.observable()), "λ for {src}");
+        let refusal = lower_program(&core).expect_err("rxm lowers it").to_string();
+        assert!(refusal.contains("cyclic higher-order call graph"), "{src}: {refusal}");
+        for (leg, tm) in [
+            ("unary", run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0),
+            ("binary", run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS).0),
+        ] {
+            assert!(
+                matches!(&tm, TmRun::LowerError(e) if e.to_string().contains("cyclic higher-order call graph")),
+                "{leg}-TM for {src}: {tm:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn three_way_option_faults_diverge_on_all_backends() {
+    for src in OPTION_FAULT_DEMOS {
+        assert!(
+            matches!(run(src), Err(RunError::Runtime(e)) if e.message.contains("division by zero")),
+            "the reference must fault on {src}"
+        );
+        assert_three_way_diverges(src);
+    }
+}
+
+/// The native oracles copy `OPTION_DEMOS` and the three lists after it, as they copy `ENUM_DEMOS`.
+#[test]
+fn option_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("OPTION_DEMOS", OPTION_DEMOS.len()),
+        ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS.len()),
+        ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS.len()),
+        ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS.len()),
     ]);
 }

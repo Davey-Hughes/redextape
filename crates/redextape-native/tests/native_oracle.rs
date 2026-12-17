@@ -2233,6 +2233,10 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
+    ("OPTION_DEMOS", OPTION_DEMOS, Read::Rxt),
+    ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
+    ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -2487,5 +2491,82 @@ fn native_compares_a_recursive_value_past_the_reference_depth_limit() {
         };
         assert_eq!(decode_rxm_reason(&native, &Value::Bool(true)).ok(), Some(Value::Bool(true)), "native at {n}");
         assert_eq!(native, rxm, "native and rxm at {n}");
+    }
+}
+
+/// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_RXM_REFUSED_DEMOS` and `OPTION_FAULT_DEMOS`, kept
+/// equal to them by that file's `option_demos_stay_synced_with_every_copy`; here and not in
+/// `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives. λ caps on the second list, which native
+/// runs; the third has no rxm lowering, so native refuses it.
+const OPTION_DEMOS: &[&str] = &[
+    "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
+    "([4, 5, 6].skip(2), [4, 5].skip(9))",
+    "[[1], [], [2, 3]].concat()",
+    "([3, 1, 4, 1, 5].sort(), [].sort())",
+    "let xs = [4, 5, 6]; [xs.get(0), xs.get(2), xs.get(3)]",
+    "[[4, 5].first(), [4, 5].last(), [].first(), [].last()]",
+    "[[1, 5, 7].find(|x| x > 4), [1, 5].find(|x| x > 9)]",
+    "([1, 0].any(|x| 4 / x > 3), [1, 0].find(|x| 4 / x > 3), [9, 0].all(|x| 4 / x > 3))",
+    "let o = [4, 5].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "let o = [].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "[[1, 5].first().and_then(|x| Option::Some(x + 1)), [0, 5].get(1).and_then(|x| [7, 8].get(x))]",
+    "let x: Option<Nat> = Option::None; x",
+    "[1, 2].map(Option::Some)",
+    "[[1], []].map(|xs| xs.first())",
+    "let x = 5; [1, 5, 2].any(|y| y == x)",
+    "enum Option<A> { None, Some(A) } [1, 5].find(|x| x > 4).unwrap_or(0)",
+    "enum Option<T> { Some(T), None } ([1, 5].any(|x| x > 4), Option::Some(1))",
+    "struct Option { x: Nat } ([3, 1].sort(), Option { x: 3 }.x)",
+    "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
+    "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
+    "Option::Some(1) == Option::None",
+];
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
+    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+const OPTION_RXM_REFUSED_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
+const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
+
+/// Both encodings in one test, as the enums run.
+#[test]
+fn four_way_oracle_on_option_and_the_new_list_methods() {
+    for (_, kind) in encodings() {
+        for src in OPTION_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+}
+
+#[test]
+fn native_matches_rxm_interp_on_option_and_the_new_list_methods() {
+    for src in OPTION_DEMOS.iter().chain(OPTION_LAMBDA_CAPPED_DEMOS) {
+        assert_native_matches_rxm(src);
+    }
+}
+
+#[test]
+fn native_refuses_a_closure_calling_any_inside_map() {
+    for src in OPTION_RXM_REFUSED_DEMOS {
+        let outcome = run_native(&core_of(src), DEFAULT_CAPS);
+        assert!(
+            matches!(&outcome, NativeRun::LowerError(e) if e.to_string().contains("cyclic higher-order call graph")),
+            "native did not refuse {src}: {outcome:?}"
+        );
+    }
+}
+
+/// `faults_diverge_on_native`'s comparison, for the fault `any` reaches only past an item that did not decide.
+#[test]
+fn option_faults_diverge_on_native() {
+    for src in OPTION_FAULT_DEMOS {
+        let core = core_of(src);
+        let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+        match (run(src), run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+            (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                assert_eq!(rxm, e.message, "rxm fault for {src}");
+                assert_eq!(native, e.message, "native fault for {src}");
+            }
+            (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+        }
     }
 }

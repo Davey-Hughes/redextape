@@ -211,7 +211,7 @@ const STDLIB_DEMOS: &[&str] = &[
 
 #[test]
 fn the_shipped_library_builds_clean() {
-    let kinds = [LIST, Kind::DesugarOnly, STRING, NAT];
+    let kinds = [LIST, Kind::DesugarOnly, STRING, NAT, Kind::Methods(Receiver::Option)];
     let files = sources().iter().zip(kinds).map(|(src, kind)| File::read(src, kind).unwrap()).collect();
     assert_eq!(Library::build(files).err(), None);
     let names: Vec<&str> = std_library().functions().iter().map(|f| f.name.as_str()).collect();
@@ -226,11 +226,25 @@ fn the_shipped_library_builds_clean() {
             "fold",
             "sum",
             "zip",
+            "take",
+            "skip",
+            "any",
+            "all",
+            "find",
+            "get",
+            "first",
+            "last",
+            "concat",
+            "sort",
             "range",
             "range_inclusive",
             "len",
             "parse_nat",
-            "to_string"
+            "to_string",
+            "unwrap_or",
+            "is_some",
+            "is_none",
+            "and_then"
         ]
     );
 }
@@ -257,11 +271,25 @@ fn the_library_schemes_are_pinned() {
             "fold : (List<t0>, t1, (t1, t0) -> t1) -> t1",
             "sum : (List<Nat>) -> Nat",
             "zip : (List<t0>, List<t1>) -> List<(t0, t1)>",
+            "take : (List<t0>, Nat) -> List<t0>",
+            "skip : (List<t0>, Nat) -> List<t0>",
+            "any : (List<t0>, (t0) -> Bool) -> Bool",
+            "all : (List<t0>, (t0) -> Bool) -> Bool",
+            "find : (List<t0>, (t0) -> Bool) -> Option<t0>",
+            "get : (List<t0>, Nat) -> Option<t0>",
+            "first : (List<t0>) -> Option<t0>",
+            "last : (List<t0>) -> Option<t0>",
+            "concat : (List<List<t0>>) -> List<t0>",
+            "sort : (List<Nat>) -> List<Nat>",
             "range : (Nat, Nat) -> List<Nat>",
             "range_inclusive : (Nat, Nat) -> List<Nat>",
             "len : (String) -> Nat",
             "parse_nat : (String) -> Nat",
             "to_string : (Nat) -> String",
+            "unwrap_or : (Option<t0>, t0) -> t0",
+            "is_some : (Option<t0>) -> Bool",
+            "is_none : (Option<t0>) -> Bool",
+            "and_then : (Option<t0>, (t0) -> Option<t1>) -> Option<t1>",
         ]
     );
 }
@@ -270,7 +298,20 @@ fn the_library_schemes_are_pinned() {
 fn the_aliases_are_the_type_and_name() {
     let aliases: Vec<&str> = std_library().functions().iter().map(|f| f.alias.as_str()).collect();
     assert_eq!(aliases[3], "$list_map");
-    assert_eq!(aliases[8..], ["$range", "$range_inclusive", "$string_len", "$string_parse_nat", "$nat_to_string"]);
+    assert_eq!(
+        aliases[18..],
+        [
+            "$range",
+            "$range_inclusive",
+            "$string_len",
+            "$string_parse_nat",
+            "$nat_to_string",
+            "$option_unwrap_or",
+            "$option_is_some",
+            "$option_is_none",
+            "$option_and_then"
+        ]
+    );
 }
 
 #[test]

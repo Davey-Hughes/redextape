@@ -1451,6 +1451,10 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_FAULT_DEMOS", NAMED_EQUALITY_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
+    ("OPTION_DEMOS", OPTION_DEMOS, Read::Rxt),
+    ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
+    ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
+    ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
 ];
 
 /// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
@@ -1671,6 +1675,76 @@ fn llvm_and_cranelift_fault_alike_on_named_equality() {
             let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
             let NativeRun::Fault(llvm_msg) = &llvm else { panic!("llvm {opt:?} `{src}`: {llvm:?}") };
             assert_eq!(llvm_msg, cl_msg, "llvm {opt:?} vs cranelift {opt:?} fault message for `{src}`");
+        }
+    }
+}
+
+/// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
+/// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_RXM_REFUSED_DEMOS` and `OPTION_FAULT_DEMOS`, kept
+/// equal to them by that file's `option_demos_stay_synced_with_every_copy`. λ caps on the second list,
+/// which both codegens run; the third has no rxm lowering, so both refuse it.
+const OPTION_DEMOS: &[&str] = &[
+    "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
+    "([4, 5, 6].skip(2), [4, 5].skip(9))",
+    "[[1], [], [2, 3]].concat()",
+    "([3, 1, 4, 1, 5].sort(), [].sort())",
+    "let xs = [4, 5, 6]; [xs.get(0), xs.get(2), xs.get(3)]",
+    "[[4, 5].first(), [4, 5].last(), [].first(), [].last()]",
+    "[[1, 5, 7].find(|x| x > 4), [1, 5].find(|x| x > 9)]",
+    "([1, 0].any(|x| 4 / x > 3), [1, 0].find(|x| 4 / x > 3), [9, 0].all(|x| 4 / x > 3))",
+    "let o = [4, 5].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "let o = [].first(); (o.unwrap_or(9), o.is_some(), o.is_none())",
+    "[[1, 5].first().and_then(|x| Option::Some(x + 1)), [0, 5].get(1).and_then(|x| [7, 8].get(x))]",
+    "let x: Option<Nat> = Option::None; x",
+    "[1, 2].map(Option::Some)",
+    "[[1], []].map(|xs| xs.first())",
+    "let x = 5; [1, 5, 2].any(|y| y == x)",
+    "enum Option<A> { None, Some(A) } [1, 5].find(|x| x > 4).unwrap_or(0)",
+    "enum Option<T> { Some(T), None } ([1, 5].any(|x| x > 4), Option::Some(1))",
+    "struct Option { x: Nat } ([3, 1].sort(), Option { x: 3 }.x)",
+    "fn first(x) { x + 10 } fn skip(a) { a } fn reverse(x) { x } [4, 5, 6].get(1)",
+    "fn insert(a, b) { 0 } ([3, 1, 2].sort(), insert(1, 2))",
+    "Option::Some(1) == Option::None",
+];
+const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
+    &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
+const OPTION_RXM_REFUSED_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
+const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_option_and_the_new_list_methods() {
+    for src in OPTION_DEMOS.iter().chain(OPTION_LAMBDA_CAPPED_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+}
+
+#[test]
+fn cranelift_and_llvm_refuse_a_closure_calling_any_inside_map() {
+    for src in OPTION_RXM_REFUSED_DEMOS {
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            for codegen in [Codegen::Cranelift { opt }, Codegen::Llvm { opt }] {
+                let outcome = run_native_with(&core, DEFAULT_CAPS, codegen);
+                assert!(
+                    matches!(&outcome, NativeRun::LowerError(e) if e.to_string().contains("cyclic higher-order call graph")),
+                    "{codegen:?} did not refuse {src}: {outcome:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Both codegens fault at every level, with the reference's words.
+#[test]
+fn cranelift_and_llvm_fault_on_an_option_fault_demo() {
+    for src in OPTION_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
     }
 }

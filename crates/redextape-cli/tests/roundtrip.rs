@@ -570,8 +570,9 @@ fn a_function_header_over_a_list_of_values_reads_as_a_function() {
 
 /// An enum prints by its declaration from every backend and every file form: `--backend reference`, `lambda`
 /// and `tm` run separately, then the `.rxm` file and both `.tm` files `emit` writes, run with no `--backend`,
-/// each reading the declarations the file's header carries. A function field prints as `<fn>` everywhere,
-/// λ's included, since the value around it is not a function. Compared whole, as the function-valued table is.
+/// each reading the declarations the file's header carries, the library's `Option` among them. A function
+/// field prints as `<fn>` everywhere, λ's included, since the value around it is not a function. Compared
+/// whole, as the function-valued table is.
 #[test]
 fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
     let (mut got, mut want, mut stderr) = (Vec::new(), Vec::new(), String::new());
@@ -581,6 +582,8 @@ fn an_enum_prints_by_its_declaration_from_every_backend_and_file() {
             "Node(Node(Node(Leaf, 1, Leaf), 2, Leaf), 3, Leaf)\n",
         ),
         ("enum Op { Inc(fn(Nat) -> Nat), Const(Nat) } [Op::Inc(|x| x + 1), Op::Const(2)]", "[Inc(<fn>), Const(2)]\n"),
+        // The library's `Option`, which the program does not declare.
+        ("[4].first()", "Some(4)\n"),
     ];
     let forms: [(&str, &[&str]); 3] =
         [("rxm", &["--lang", "rxm"]), ("tm", &["--lang", "tm"]), ("tm", &["--lang", "tm", "--encoding", "binary"])];

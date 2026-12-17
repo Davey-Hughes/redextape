@@ -12,7 +12,9 @@
 //! **`None` IS THE ORDINARY ANSWER.** A cursor on whitespace, on a keyword, or in `.rxlambda` has
 //! nothing to say about it, and LSP spells that `null`. Nothing here is an error path.
 
-use crate::ast::{Block, Expr, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeParam};
+use crate::ast::{
+    Block, Expr, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind, TypeParam,
+};
 use crate::language::{Language, ParseFor};
 use crate::nav::NameIndex;
 use crate::span::Span;
@@ -69,6 +71,37 @@ struct Walked {
     fields: Vec<(Span, String, Vec<String>)>,
     /// Each rxC `enum` tag, which a C type names as `enum kind` rather than `struct kind`.
     enums: std::collections::HashSet<String>,
+    /// The span of every type name a written type spells, and of every path's type: where a library
+    /// type's name is a mention of it, unlike a value spelled the same.
+    type_names: Vec<Span>,
+    /// Every path's variant, by the span of its name, beside the type the path writes: a library
+    /// variant is reached only through one, so a bare name spelled like it is not it.
+    paths: Vec<(Span, String)>,
+}
+
+/// Note every type name `ty` spells, each type argument's too. A worklist, as the walk is.
+fn record_type_names(out: &mut Walked, ty: Option<&TypeExpr>) {
+    let mut work: Vec<&TypeExpr> = ty.into_iter().collect();
+    while let Some(t) = work.pop() {
+        match &t.kind {
+            TypeExprKind::Named { name_span, args, .. } => {
+                out.type_names.push(*name_span);
+                work.extend(args);
+            }
+            TypeExprKind::Tuple(parts) => work.extend(parts),
+            TypeExprKind::Fun { params, ret } => {
+                work.extend(params);
+                work.push(ret);
+            }
+            TypeExprKind::Infer => {}
+        }
+    }
+}
+
+/// Note a path's type and variant.
+fn record_path(out: &mut Walked, ty: &str, ty_span: Span, variant_span: Span) {
+    out.type_names.push(ty_span);
+    out.paths.push((variant_span, ty.to_string()));
 }
 
 /// Note a `struct` declaration's head and field lines as the formatter writes them, keyed by name spans.
@@ -173,7 +206,8 @@ fn walk(program: &Program, offset: usize) -> Walked {
             match stmt {
                 // An ML `let f x y = …` is a function as written, so it hovers as one; a redextape `let`
                 // is a value whatever it holds, and so is an ML `let f = fun x -> …`.
-                Stmt::Let { name, name_span, value, .. } => {
+                Stmt::Let { name, name_span, value, ty, .. } => {
+                    record_type_names(&mut out, ty.as_ref());
                     let arity = sugar_arity(Some(value));
                     if program.language == Language::Ml && arity > 0 {
                         out.fns.push((*name_span, format!("let {name}"), arity));
@@ -187,7 +221,11 @@ fn walk(program: &Program, offset: usize) -> Walked {
                         pattern_literal(part, offset, &mut out);
                     }
                 }
-                Stmt::Fn { name_span, body, .. } => {
+                Stmt::Fn { name_span, body, params, ret, .. } => {
+                    for p in params {
+                        record_type_names(&mut out, p.ty.as_ref());
+                    }
+                    record_type_names(&mut out, ret.as_ref());
                     let head = fn_head(program.language, stmt, &out.enums);
                     out.fns.extend(head.map(|(head, arity)| (*name_span, head, arity)));
                     blocks.push(body);
@@ -208,6 +246,9 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     record_c_struct(&mut out, name, *name_span, fields);
                 }
                 Stmt::RecordType { name, name_span, type_params, fields, .. } => {
+                    for f in fields {
+                        record_type_names(&mut out, f.ty.as_ref());
+                    }
                     record_struct(&mut out, name, *name_span, type_params, fields);
                 }
                 Stmt::NatConsts { name, items, .. } => record_nat_consts(&mut out, name.as_ref(), items),
@@ -232,6 +273,11 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     record_ml_type(&mut out, name, *name_span, type_params, variants);
                 }
                 Stmt::SumType { name, name_span, type_params, variants, .. } => {
+                    for v in variants {
+                        for f in &v.fields {
+                            record_type_names(&mut out, Some(f));
+                        }
+                    }
                     record_enum(&mut out, name, *name_span, type_params, variants);
                 }
             }
@@ -270,9 +316,14 @@ fn walk(program: &Program, offset: usize) -> Walked {
                     blocks.extend(else_blk);
                 }
                 Expr::Block { block, .. } => blocks.push(block),
-                Expr::Lambda { body, .. } => exprs.push(body),
+                Expr::Lambda { params, body, .. } => {
+                    for p in params {
+                        record_type_names(&mut out, p.ty.as_ref());
+                    }
+                    exprs.push(body);
+                }
+                Expr::Qualified { ty, ty_span, variant_span, .. } => record_path(&mut out, ty, *ty_span, *variant_span),
                 Expr::Var { .. }
-                | Expr::Qualified { .. }
                 | Expr::NatConst { .. }
                 | Expr::Error { .. }
                 | Expr::Fail { .. }
@@ -295,6 +346,33 @@ fn walk(program: &Program, offset: usize) -> Walked {
         }
     }
     out
+}
+
+/// The hover of a library type the program sees (`library::types_for`) at `span`: its head, its
+/// variants, its doc line and where it comes from at a type name; a variant's signature at a path's
+/// variant. `None` anywhere else, so a bare name spelled like a variant is not one.
+fn library_type(program: &Program, walked: &Walked, name: &str, span: Span) -> Option<HoverAnswer> {
+    let declared = |ty: &str| {
+        crate::library::types_for(program).find_map(|t| match &t.stmt {
+            Stmt::SumType { name, type_params, variants, .. } if name == ty => Some((t, type_params, variants)),
+            _ => None,
+        })
+    };
+    if walked.type_names.contains(&span) {
+        let (t, params, variants) = declared(name)?;
+        let (head, mut lines) = crate::printer::sum_head(name, params, variants);
+        lines.extend([t.doc.clone(), "standard library".to_string()]);
+        return Some(HoverAnswer { title: head, lines, span });
+    }
+    let (_, ty) = walked.paths.iter().find(|(s, _)| *s == span)?;
+    let (_, params, variants) = declared(ty)?;
+    let variant = variants.iter().find(|v| v.name == name)?;
+    let (sig, built) = crate::printer::variant_signature(ty, params, variant);
+    Some(HoverAnswer {
+        title: sig,
+        lines: vec![format!("A variant of `{built}`."), "standard library".to_string()],
+        span,
+    })
 }
 
 /// A `fn`'s head as its language writes it, `fn id<T>(x: T) -> T` or `let rec add`, and how many
@@ -345,9 +423,12 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             PatternKind::Bool(value) => Lit::Bool(*value),
             PatternKind::Char(value) => Lit::Char(*value),
             PatternKind::Str(chars) => Lit::Str(chars.len()),
-            PatternKind::Tuple(subpatterns)
-            | PatternKind::Or(subpatterns)
-            | PatternKind::Variant { fields: Some(subpatterns), .. } => {
+            PatternKind::Variant { ty, ty_span, variant_span, fields, .. } => {
+                record_path(out, ty, *ty_span, *variant_span);
+                pats.extend(fields.iter().flatten());
+                continue;
+            }
+            PatternKind::Tuple(subpatterns) | PatternKind::Or(subpatterns) => {
                 pats.extend(subpatterns);
                 continue;
             }
@@ -357,10 +438,7 @@ fn pattern_literal(pattern: &Pattern, offset: usize, out: &mut Walked) {
             }
             // A path hovers as the variant it names, through the binder's reference; an enumerator as its
             // declaration, through the name index.
-            PatternKind::Wildcard
-            | PatternKind::Binding(_)
-            | PatternKind::Variant { fields: None, .. }
-            | PatternKind::NatConst { .. } => continue,
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::NatConst { .. } => continue,
         };
         record_literal(out, offset, p.span, lit);
     }
@@ -512,6 +590,14 @@ pub fn source(language: Language, src: &str, offset: usize, nav: Option<&NameInd
             lines.push("standard library".to_string());
             return Some(HoverAnswer { title, lines, span });
         }
+    }
+
+    // A library type, at a written type or a path's type, and a variant at a path through one: the
+    // program declares neither, so neither has a definition to read.
+    if nav.definition_of(i).is_none()
+        && let Some(answer) = library_type(&program, &walked, &name, span)
+    {
+        return Some(answer);
     }
 
     // **ARITY IS KEYED ON THE DEFINITION'S SPAN, NOT ON THE NAME.** `DefKind::Fn` is a bare
@@ -1074,5 +1160,41 @@ f:
         assert_eq!(text(&none), "Option::None : Option<T>\nA variant of `Option<T>`.");
         let ty = rxt_with_nav(src, at("Option", 1)).expect("hover on an annotation's type");
         assert_eq!(text(&ty), "enum Option<T>\nNone\nSome(T)");
+    }
+
+    /// The library's `Option`, which this program does not declare: at an annotation, a path's type, a
+    /// path's variant and a pattern's, with its doc line and where it comes from.
+    #[test]
+    fn the_library_option_hovers_as_a_declared_enum_from_the_library() {
+        let src = "let x: Option<Nat> = Option::Some(1); match x { Option::None => 0, Option::Some(n) => n }";
+        let at = |needle: &str, nth: usize| src.match_indices(needle).nth(nth).expect("present").0;
+        let head =
+            "enum Option<T>\nNone\nSome(T)\nA value that may be missing: `None`, or `Some` of it.\nstandard library";
+        for nth in 0..4 {
+            let ty = rxt_with_nav(src, at("Option", nth)).expect("hover on the library's type");
+            assert_eq!(text(&ty), head, "Option #{nth}");
+            assert_eq!(&src[ty.span.start..ty.span.end], "Option");
+        }
+        let some = "Option::Some : (T) -> Option<T>\nA variant of `Option<T>`.\nstandard library";
+        for nth in 0..2 {
+            assert_eq!(text(&rxt_with_nav(src, at("Some", nth)).expect("hover on a path's variant")), some);
+        }
+        let none = rxt_with_nav(src, at("None", 0)).expect("hover on a pattern's variant");
+        assert_eq!(text(&none), "Option::None : Option<T>\nA variant of `Option<T>`.\nstandard library");
+    }
+
+    /// A bare `Some` is an unbound value, not the variant: only a path reaches it.
+    #[test]
+    fn a_bare_variant_name_is_not_the_library_variant() {
+        let src = "Some(1)";
+        assert_eq!(rxt_with_nav(src, 0), None);
+    }
+
+    /// A program's own `Option` hovers as its own declaration, without the library's lines.
+    #[test]
+    fn a_programs_own_option_hovers_as_its_own() {
+        let src = "enum Option { A } let x: Option = Option::A; x";
+        let at = src.match_indices("Option").nth(1).expect("present").0;
+        assert_eq!(text(&rxt_with_nav(src, at).expect("hover on the annotation")), "enum Option\nA");
     }
 }

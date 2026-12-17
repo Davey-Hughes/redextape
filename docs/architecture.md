@@ -90,10 +90,14 @@ Desugaring leaves the backends little to know about:
 - **Enums and structs.** A constructor lowers to a pair of a zero-based tag and a list of fields, and a
   struct to a list of fields in declaration order. Result types carry the reachable declarations, so
   decoders can recover names when reading compiled `.tm` and `.rxm` files.
-- **The library.** List, string and number methods and ranges are written in redextape
-  (`src/library/*.rxt`). A method call that nothing in scope answers goes to the library, and desugar
-  picks between methods of one name by the receiver's type. Only the functions a program uses are
-  bound around it, under `$` names no user name can capture.
+- **The library.** List, `Option`, string and number methods and ranges are written in redextape
+  (`src/library/*.rxt`). `library/option.rxt` also declares `enum Option<T>` (`library::types`),
+  which `Sums::of` and `typeck::declare` add to any redextape program that doesn't declare a
+  top-level type of that name, so it prints, matches and lowers as a declared enum; a program's own
+  `Option` of another shape shadows it and refuses library methods whose type mentions `Option`. A
+  method call that nothing in scope answers goes to the library, and desugar picks between methods
+  of one name by the receiver's type. Only the functions a program uses are bound around it, under
+  `$` names no user name can capture.
 
 ### λ backend
 

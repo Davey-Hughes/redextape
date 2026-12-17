@@ -101,6 +101,10 @@ struct Decls {
     sums: pattern::Sums,
     /// Each rxC `enum` tag, a name for `Nat` wherever a type is written.
     enums: HashSet<String>,
+    /// Each library type the program declares at its top level with another shape. Library code lowers
+    /// against the program's declaration of the name, so a method whose type mentions it would build or
+    /// read the program's values by the library's shape; a call of one is refused.
+    mismatched: BTreeSet<String>,
 }
 
 /// One accepted declaration: its name, its definition and its constructors' schemes.
@@ -119,16 +123,44 @@ fn taken_type_name(decls: &Decls, name: &str) -> Option<String> {
     }
 }
 
-/// Collect the program's types before any body is checked: first every name with its parameters, so
-/// the declarations may name each other in any order, then each variant's fields against those names.
-/// A refused declaration is reported here and declares nothing, so a later use of it reads as unknown.
+/// Collect the program's types before any body is checked, the library's it does not declare at its top
+/// level first (`library::types_for`), and note each library type it declares with another shape.
 fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
+    let library = library::types_for(program).map(|t| (&t.stmt, false));
+    let own = program.block.stmts.iter().map(|stmt| (stmt, true));
+    let (mut decls, diags) = declare_stmts(program.language, library.chain(own));
+    for t in library::types(program.language) {
+        let name = t.name();
+        if !library::declares_at_top(program, name) {
+            continue;
+        }
+        let (shipped, _) = declare_stmts(program.language, std::iter::once((&t.stmt, false)));
+        let same = |a: &TyDef, b: &TyDef| a.params.len() == b.params.len() && a.kind == b.kind;
+        if !decls.defs.get(name).zip(shipped.defs.get(name)).is_some_and(|(a, b)| same(a, b)) {
+            decls.mismatched.insert(name.to_string());
+        }
+    }
+    decls.sums = pattern::Sums::of(program);
+    debug_assert!(decls.ctors.iter().all(|(name, ctors)| {
+        decls.sums.get(name).is_some_and(|sum| sum.variants.iter().map(|(v, _)| v).eq(ctors.iter().map(|(v, _)| v)))
+    }));
+    (decls, diags)
+}
+
+/// Declare `stmts`, each beside whether it is the program's own top-level statement: first every name
+/// with its parameters, so the declarations may name each other in any order, then each variant's fields
+/// against those names. A refused declaration is reported here and declares nothing, so a later use of
+/// it reads as unknown. Only a program's own declaration is in `top`: a library type's span is in
+/// another file, and a nested declaration at the same offsets must still be refused.
+fn declare_stmts<'s>(language: Language, stmts: impl Iterator<Item = (&'s Stmt, bool)>) -> (Decls, Vec<Diagnostic>) {
     let mut decls = Decls::default();
     let mut diags = Vec::new();
     let mut accepted: Vec<&Stmt> = Vec::new();
-    for stmt in &program.block.stmts {
+    for (stmt, own) in stmts {
         if let Stmt::NatConsts { name, span, .. } = stmt {
-            decls.top.insert(*span);
+            if own {
+                decls.top.insert(*span);
+            }
             if let Some((name, name_span)) = name {
                 match taken_type_name(&decls, name) {
                     Some(msg) => diags.push(Diagnostic::error(*name_span, msg)),
@@ -148,7 +180,9 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
             }
             _ => continue,
         };
-        decls.top.insert(*span);
+        if own {
+            decls.top.insert(*span);
+        }
         let refusal = taken_type_name(&decls, name).or_else(|| {
             matches!(stmt, Stmt::SumType { variants, .. } if variants.is_empty())
                 .then(|| format!("`{name}` declares no variants"))
@@ -176,7 +210,7 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
     }
     // Fields are read as annotations are, with a definition's parameters as positional variables. Those
     // variables, and any a bad field leaves behind, are numbered far above anything a run makes.
-    let mut inf = Infer::new(program.language, HashSet::new());
+    let mut inf = Infer::new(language, HashSet::new());
     inf.next = u32::MAX / 2;
     inf.decls = Rc::new(Decls { defs: decls.defs.clone(), enums: decls.enums.clone(), ..Decls::default() });
     let mut built: Vec<Declared> = Vec::new();
@@ -217,10 +251,6 @@ fn declare(program: &Program) -> (Decls, Vec<Diagnostic>) {
         }
         decls.defs.insert(name, def);
     }
-    decls.sums = pattern::Sums::of(program);
-    debug_assert!(decls.ctors.iter().all(|(name, ctors)| {
-        decls.sums.get(name).is_some_and(|sum| sum.variants.iter().map(|(v, _)| v).eq(ctors.iter().map(|(v, _)| v)))
-    }));
     (decls, diags)
 }
 
@@ -288,12 +318,15 @@ fn contains_tuple(ty: &Ty) -> bool {
 /// The generalized scheme of each top-level `fn` of `program`, in source order, the diagnostics
 /// inference recorded and the typed sites it found, discarded code's included: what
 /// `library::Library::build` keeps and checks for a library file, which it checks against the builtins
-/// alone. Every statement is taken as one run of `fn`s, as `build` refuses any
+/// alone and the library's types. Every statement is taken as one run of `fn`s, as `build` refuses any
 /// other statement before it asks; a non-`fn` statement here is skipped by `infer_fn_run`.
 pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagnostic>, NodeTypes) {
+    let (decls, mut decl_diags) = declare(program);
+    let decls = Rc::new(decls);
     let ((env, mark), mut inf) = infer_with_replay(|shared| {
         let mut inf = Infer::new(program.language, shared);
         inf.current_span = program.block.span;
+        inf.decls = Rc::clone(&decls);
         let mut env = TyEnv::new();
         for (name, scheme) in type_env() {
             env.insert(name, scheme, false);
@@ -307,6 +340,7 @@ pub(crate) fn fn_schemes(program: &Program) -> (Vec<(String, Scheme)>, Vec<Diagn
         .map(|b| (b.name.clone(), Scheme { vars: b.scheme.vars.clone(), ty: inf.resolve(&b.scheme.ty) }))
         .collect();
     let mut diags = crate::exits::check(&program.block);
+    diags.append(&mut decl_diags);
     diags.append(&mut inf.diags);
     inf.diags = diags;
     let inferred = inf.finish(&Ty::Unit);
@@ -349,6 +383,31 @@ struct ProjectionScope {
 struct OrdinaryInstances {
     group: Span,
     vars: Vec<u32>,
+}
+
+/// Whether `ty` mentions the declared type `name`. Types match by name, so a program's own type of a
+/// library type's name is the one a library scheme mentions.
+fn mentions(ty: &Ty, name: &str) -> bool {
+    let mut work = vec![ty];
+    while let Some(ty) = work.pop() {
+        match ty {
+            Ty::Named(n, args) => {
+                if n == name {
+                    return true;
+                }
+                work.extend(args);
+            }
+            Ty::List(e) => work.push(e),
+            Ty::Fun(ps, r) => {
+                work.extend(ps);
+                work.push(r);
+            }
+            Ty::Tuple(ps) => work.extend(ps),
+            Ty::WithDefs(_, root) => work.push(root),
+            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+        }
+    }
+    false
 }
 
 /// One `let`-scope entry.
@@ -1866,6 +1925,25 @@ impl<'a> Infer<'a> {
     /// reported. A name one type's methods hold fixes the receiver through that method's signature; a
     /// name several types share (`len`) picks by the receiver's type, which must be known by the call.
     fn library_method(
+        &mut self,
+        recv: &Expr,
+        recv_ty: &Ty,
+        name: &str,
+        span: Span,
+    ) -> Option<&'static library::Function> {
+        let found = self.pick_library_method(recv, recv_ty, name, span)?;
+        if let Some(ty) = self.decls.mismatched.iter().find(|ty| mentions(&found.scheme.ty, ty)) {
+            self.error(
+                span,
+                format!("`{name}` uses the library's `{ty}`, and this program declares a different `{ty}`"),
+            );
+            return None;
+        }
+        Some(found)
+    }
+
+    /// The library method `library_method` reaches, before the check of the types its scheme names.
+    fn pick_library_method(
         &mut self,
         recv: &Expr,
         recv_ty: &Ty,

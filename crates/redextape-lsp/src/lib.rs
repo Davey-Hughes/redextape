@@ -2564,6 +2564,85 @@ state q1: accept
         assert_eq!(edits[0].new_text, "let a = [1].map(|x| x).len();\n(0..2).len() + a\n");
     }
 
+    // --- The library's `Option`: a type the program sees and does not declare ---
+
+    /// A program naming the library's `Option` in an annotation and a path, and calling one of its methods.
+    const OPTION: &str = "let x: Option<Nat> = Option::Some(1);\nx.unwrap_or(0)";
+
+    /// The server's answer to `method` at `line`/`character` in `file:///o.rxt`, holding `src`.
+    fn ask_option(src: &str, method: &str, line: u64, character: u64) -> serde_json::Value {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///o.rxt", "redextape", src);
+        let out = server.handle(request(
+            4,
+            method,
+            &json!({
+                "textDocument": {"uri": "file:///o.rxt"},
+                "position": {"line": line, "character": character},
+                "context": {"includeDeclaration": true}
+            }),
+        ));
+        success_value(&out)
+    }
+
+    #[test]
+    fn a_program_using_the_library_option_has_no_diagnostics() {
+        let mut server = Server::new();
+        let out = did_open(&mut server, "file:///o.rxt", "redextape", OPTION);
+        assert_eq!(published(&out).diagnostics, vec![]);
+    }
+
+    #[test]
+    fn the_library_option_hovers_as_its_declaration_at_an_annotation_and_a_path() {
+        for character in [7, 21] {
+            let value = ask_option(OPTION, "textDocument/hover", 0, character);
+            let text = value["contents"]["value"].as_str().unwrap_or_default();
+            assert!(text.contains("enum Option<T>"), "{value}");
+            assert!(text.contains("Some(T)"), "{value}");
+            assert!(text.contains("A value that may be missing"), "{value}");
+            assert!(text.contains("standard library"), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_library_variant_hovers_at_a_path_and_not_bare() {
+        let value = ask_option(OPTION, "textDocument/hover", 0, 29);
+        let text = value["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains("Option::Some : (T) -> Option<T>"), "{value}");
+        assert!(text.contains("A variant of `Option<T>`."), "{value}");
+        assert!(text.contains("standard library"), "{value}");
+        assert_eq!(ask_option("Some(1)", "textDocument/hover", 0, 1), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn the_library_option_has_no_definition() {
+        assert_eq!(ask_option(OPTION, "textDocument/definition", 0, 7), serde_json::Value::Null);
+        assert_eq!(ask_option(OPTION, "textDocument/definition", 0, 29), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn references_on_the_library_option_list_its_annotation_and_its_path() {
+        let value = ask_option(OPTION, "textDocument/references", 0, 7);
+        let starts: Vec<_> = value.as_array().expect("an array").iter().map(|l| l["range"]["start"].clone()).collect();
+        assert_eq!(starts, vec![json!({"line": 0, "character": 7}), json!({"line": 0, "character": 21})], "{value}");
+    }
+
+    #[test]
+    fn the_outline_holds_no_row_for_the_library_option() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        did_open(&mut server, "file:///o.rxt", "redextape", OPTION);
+        let out = server.handle(request(
+            5,
+            "textDocument/documentSymbol",
+            &json!({"textDocument": {"uri": "file:///o.rxt"}}),
+        ));
+        let value = success_value(&out);
+        let names: Vec<_> = value.as_array().expect("an array").iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(names, vec![json!("x")]);
+    }
+
     /// A program calling the two library `len`s, a list's on line 0 and a string's on line 1, and
     /// `to_string` on line 2.
     const SHARED_LEN: &str = "let n = [1].len();\nlet s = \"ab\".len();\n(n + s).to_string() + \"!\"";

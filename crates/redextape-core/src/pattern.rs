@@ -65,12 +65,14 @@ pub struct Sums(HashMap<String, Arc<SumSig>>);
 impl Sums {
     /// The program's top-level `enum`s, as `typeck::declare` accepts them: not a built-in or header
     /// type's name, not a name declared before (a `struct`'s included), with at least one variant, and
-    /// each variant at its first declaration. A refused declaration declares nothing here either.
+    /// each variant at its first declaration. A refused declaration declares nothing here either. The
+    /// library's types the program does not declare at its top level come first, as in `declare`.
     #[must_use]
     pub fn of(program: &Program) -> Sums {
         let mut sums = HashMap::new();
         let mut declared: Vec<&str> = Vec::new();
-        for stmt in &program.block.stmts {
+        let library = crate::library::types_for(program).map(|t| &t.stmt);
+        for stmt in library.chain(&program.block.stmts) {
             let (name, variants) = match stmt {
                 Stmt::SumType { name, variants, .. } => (name, Some(variants)),
                 Stmt::RecordType { name, .. } => (name, None),

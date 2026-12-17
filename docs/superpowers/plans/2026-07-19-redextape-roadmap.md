@@ -58082,3 +58082,45 @@ V::One(1, false)` true; comparing tags alone turned `Some(1) == Some(2)` true; b
 
 - Ordering, struct patterns, comparing at a declared `T` and `==` on `Unit` are out of scope.
 - The `Option`-library pair test and the rxML pair test are added at intake, after the lanes they pair with land.
+
+#### THE LIBRARY SHIPS `Option` AND TEN MORE LIST METHODS (2026-12-17 UTC, branch `redextape-option-library`, on `main` at `de43befb`)
+
+`Option::Some(3)` said ``unknown type `Option` `` and `xs.take(2)` said ``unbound variable `take` ``. The redextape
+library now declares `enum Option<T> { None, Some(T) }` in `library/option.rxt`, with `unwrap_or`, `is_some`,
+`is_none` and `and_then`, and lists gain `take`, `skip`, `any`, `all`, `find`, `get`, `first`, `last`, `concat` and
+`sort`.
+
+##### WHAT A PERSON SEES
+
+- `[4, 5, 6].get(2)` prints `Some(6)`, `[].first()` prints `None`, `Option::Some(1) == Option::None` is `false`, and
+  annotations, `match`, `if let` and the coverage message treat the library's `Option` as a declared enum, with no new
+  syntax.
+- Out of range gives `None` or fewer items, never a fault; `any`, `all` and `find` stop at the item that decides.
+- A program's own top-level `Option` wins. One of another shape refuses, at the call, each method whose type mentions
+  the library's: "`find` uses the library's `Option`, and this program declares a different `Option`".
+- The editor hovers `Option` at an annotation or a path as its declaration, and `Option::Some` by its signature;
+  references on `Option` list both; definition is null and the outline has no row.
+
+##### DECISIONS
+
+- **`skip`, not `drop`; no `Option::map`, no `contains`; `sort` takes `List<Nat>`**, as the handoff decided.
+- **`library::types` has its own `OnceLock`**, apart from `std_library()`, since `Library::build` needs the types.
+- **`File::read` splits a declaration only when its text equals a shipped one exactly**; any other `enum` in a
+  library file stays refused.
+- **A library function that uses `Option` must show it in its type**, by path or through a function it calls, or
+  `build` refuses it, so the call-site refusal sees every method that touches it.
+- **Every walk is a loop**, so 1,000 items stay inside the reference's depth guard; `sort` is insertion with a nested
+  recursive `insert`.
+
+##### THE SABOTAGES
+
+Each was made alone, run against its named test, restored from a saved copy and compared equal: `concat` over
+`reverse(xss)`; the library's types added whatever the program declares; the mismatch check skipped; the library
+enum's span in `top`; every `$option_` function a root; a second `map`; `any` over the whole list; a recursive `skip`;
+every library path allowed; `Option` dropped from the result's definitions; hover matching a variant by its word; and
+an annotation naming a library type left out of the binder.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **`Option::map`, `contains`, and `sort` beyond `List<Nat>`** stay out of scope.
+- **rxML and rxC libraries** are separate branches; only redextape ships `Option` and these list methods here.

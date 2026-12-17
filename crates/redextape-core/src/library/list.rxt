@@ -73,3 +73,113 @@ fn zip(xs, ys) {
         cons((head(xs), head(ys)), zip(tail(xs), tail(ys)))
     }
 }
+
+// The first `n` items, or every item when there are fewer.
+fn take(xs, n) {
+    let mut rest = xs;
+    let mut left = n;
+    let mut out = nil;
+    while left > 0 && !is_empty(rest) {
+        out = cons(head(rest), out);
+        rest = tail(rest);
+        left = left - 1;
+    }
+    reverse(out)
+}
+
+// The items after the first `n`, or none when there are fewer.
+fn skip(xs, n) {
+    let mut rest = xs;
+    let mut left = n;
+    while left > 0 && !is_empty(rest) {
+        rest = tail(rest);
+        left = left - 1;
+    }
+    rest
+}
+
+// Whether `p` is true of some item, asked of each in turn until it is.
+fn any(xs, p) {
+    let mut rest = xs;
+    while !is_empty(rest) && !p(head(rest)) {
+        rest = tail(rest);
+    }
+    !is_empty(rest)
+}
+
+// Whether `p` is true of every item, asked of each in turn until it is not.
+fn all(xs, p) {
+    let mut rest = xs;
+    while !is_empty(rest) && p(head(rest)) {
+        rest = tail(rest);
+    }
+    is_empty(rest)
+}
+
+// The first item `p` is true of, or `None`, asked of each in turn until it is.
+fn find(xs, p) {
+    let mut rest = xs;
+    while !is_empty(rest) && !p(head(rest)) {
+        rest = tail(rest);
+    }
+    first(rest)
+}
+
+// The item at index `i`, counting from 0, or `None` past the end.
+fn get(xs, i) {
+    first(skip(xs, i))
+}
+
+// The first item, or `None` when there is none.
+fn first(xs) {
+    if is_empty(xs) {
+        Option::None
+    } else {
+        Option::Some(head(xs))
+    }
+}
+
+// The last item, or `None` when there is none.
+fn last(xs) {
+    let mut rest = xs;
+    while !is_empty(rest) && !is_empty(tail(rest)) {
+        rest = tail(rest);
+    }
+    first(rest)
+}
+
+// The items of each list in turn.
+fn concat(xss) {
+    let mut lists = xss;
+    let mut out = nil;
+    while !is_empty(lists) {
+        let mut rest = head(lists);
+        while !is_empty(rest) {
+            out = cons(head(rest), out);
+            rest = tail(rest);
+        }
+        lists = tail(lists);
+    }
+    reverse(out)
+}
+
+// The numbers in ascending order.
+fn sort(xs: List<Nat>) {
+    // `ys`, already ascending, with `x` before the first item not below it.
+    fn insert(x, ys) {
+        if is_empty(ys) {
+            cons(x, nil)
+        } else if x > head(ys) {
+            cons(head(ys), insert(x, tail(ys)))
+        } else {
+            cons(x, ys)
+        }
+    }
+    let mut rest = xs;
+    let mut out = nil;
+    while !is_empty(rest) {
+        out = insert(head(rest), out);
+        rest = tail(rest);
+    }
+    out
+}

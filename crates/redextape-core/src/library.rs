@@ -4,6 +4,10 @@
 //! (`library/range.rxt`, which `a..b` and `a..=b` lower to). Two types' files may spell a method alike
 //! (`List::len`, `String::len`): typeck picks one by the receiver's type, and `desugar` reads its pick.
 //!
+//! A file may also declare a type, as `library/option.rxt` declares `Option`: `types` reads it apart
+//! from the functions, and typeck and coverage add it to a program that does not declare that name at
+//! its top level, so it behaves as the program's own declaration would.
+//!
 //! A library function is compiled in only when a program uses it: `desugar` lowers the functions a
 //! program names, and what they reach, as one `fn` run wrapped around the program, and a program
 //! using none keeps the Core it had before the library existed. Core binds each under a `$` name
@@ -19,7 +23,7 @@
 //! empty library rather than panic when the shipped files are refused; the tests pin that they are
 //! not.
 
-use crate::ast::{BinOp, Block, Expr, Param, Pattern, Program, Stmt, fn_run_at};
+use crate::ast::{BinOp, Block, Expr, Param, Pattern, PatternKind, Program, Stmt, fn_run_at};
 use crate::diagnostic::Severity;
 use crate::language::Language;
 use crate::parser::parse_full;
@@ -38,11 +42,82 @@ const RANGE_SRC: &str = include_str!("library/range.rxt");
 const STRING_SRC: &str = include_str!("library/string.rxt");
 /// The `Nat` methods: `n.to_string()`.
 const NAT_SRC: &str = include_str!("library/nat.rxt");
+/// `enum Option` and its methods: `o.unwrap_or(d)` and the rest.
+const OPTION_SRC: &str = include_str!("library/option.rxt");
 
 /// The texts of the shipped library files, in the order `std_library` loads them.
 #[must_use]
-pub fn sources() -> [&'static str; 4] {
-    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC]
+pub fn sources() -> [&'static str; 5] {
+    [LIST_SRC, RANGE_SRC, STRING_SRC, NAT_SRC, OPTION_SRC]
+}
+
+/// A type the library declares.
+#[derive(Debug)]
+pub struct Type {
+    /// Its declaration as its file spells it, so its spans are offsets into that file, not a program.
+    pub stmt: Stmt,
+    /// The doc line above the declaration.
+    pub doc: String,
+    /// The declaration's text, which `File::read` matches to split it from a file's functions.
+    pub text: &'static str,
+}
+
+impl Type {
+    /// The declared name: `Option`.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match &self.stmt {
+            Stmt::SumType { name, .. } | Stmt::RecordType { name, .. } => name,
+            _ => "",
+        }
+    }
+}
+
+/// The types the library of `language` declares, each with its doc line: redextape's `Option`, and
+/// none for rxC or rxML. Read apart from `std_library`, whose build checks function bodies against
+/// these, so it must not wait on that initialiser.
+#[must_use]
+pub fn types(language: Language) -> &'static [Type] {
+    static REDEXTAPE: OnceLock<Vec<Type>> = OnceLock::new();
+    match language {
+        Language::Redextape => REDEXTAPE.get_or_init(|| read_types(OPTION_SRC)),
+        Language::C | Language::Ml => &[],
+    }
+}
+
+/// Every `enum` statement of `src`, with its doc line; none when `src` does not parse.
+fn read_types(src: &'static str) -> Vec<Type> {
+    let Some((program, docs)) = parse_with_docs(src) else { return Vec::new() };
+    program
+        .block
+        .stmts
+        .into_iter()
+        .zip(docs)
+        .filter_map(|(stmt, doc)| {
+            let Stmt::SumType { span, .. } = &stmt else { return None };
+            let text = src.get(span.start..span.end)?;
+            Some(Type { stmt, doc: doc.unwrap_or_default(), text })
+        })
+        .collect()
+}
+
+/// The library types a program reaches: each of `types(program.language)` whose name the program does
+/// not declare at its top level, where its own declaration wins. A declaration nested deeper is
+/// refused and declares nothing, so the library's stands beside it.
+pub fn types_for(program: &Program) -> impl Iterator<Item = &'static Type> + '_ {
+    types(program.language).iter().filter(|t| !declares_at_top(program, t.name()))
+}
+
+/// Whether `program` declares a type named `name` at its top level: an `enum`, a `struct` or a tagged
+/// rxC `enum`, accepted or not.
+#[must_use]
+pub fn declares_at_top(program: &Program, name: &str) -> bool {
+    program.block.stmts.iter().any(|stmt| match stmt {
+        Stmt::SumType { name: own, .. }
+        | Stmt::RecordType { name: own, .. }
+        | Stmt::NatConsts { name: Some((own, _)), .. } => own == name,
+        _ => false,
+    })
 }
 
 /// A built-in type a library file gives methods to.
@@ -51,6 +126,8 @@ pub enum Receiver {
     List,
     String,
     Nat,
+    /// The library's own `Option`, or a program's declaration of the same shape, which is the same type.
+    Option,
 }
 
 impl Receiver {
@@ -61,6 +138,7 @@ impl Receiver {
             Receiver::List => "List",
             Receiver::String => "String",
             Receiver::Nat => "Nat",
+            Receiver::Option => "Option",
         }
     }
 
@@ -70,6 +148,7 @@ impl Receiver {
             Receiver::List => "list",
             Receiver::String => "string",
             Receiver::Nat => "nat",
+            Receiver::Option => "option",
         }
     }
 
@@ -80,6 +159,7 @@ impl Receiver {
             Receiver::List => matches!(ty, Ty::List(_)),
             Receiver::String => matches!(ty, Ty::String),
             Receiver::Nat => matches!(ty, Ty::Nat),
+            Receiver::Option => matches!(ty, Ty::Named(name, _) if name == "Option"),
         }
     }
 }
@@ -144,7 +224,9 @@ pub struct File {
 
 impl File {
     /// Parse `src` as a library file of `kind`. Each statement's doc line is the last own-line `//`
-    /// comment between it and the statement before it, its `//` and surrounding blanks dropped.
+    /// comment between it and the statement before it, its `//` and surrounding blanks dropped. A
+    /// declaration spelled exactly as one of `types` is that type's, read there: it is left out of
+    /// `program`, and its doc line with it. Any other stays, for `Library::build` to refuse.
     ///
     /// # Errors
     ///
@@ -154,21 +236,48 @@ impl File {
         let Some(parsed) = parsed else {
             return Err(diags.first().map_or_else(|| "the file does not parse".to_string(), |d| d.message.clone()));
         };
-        let mut docs = Vec::with_capacity(parsed.program.block.stmts.len());
-        let mut after = 0;
-        for stmt in &parsed.program.block.stmts {
+        let docs = doc_lines(src, &parsed.program, &parsed.comments);
+        let mut program = parsed.program;
+        let library_types = types(Language::Redextape);
+        let mut kept_docs = Vec::with_capacity(docs.len());
+        let mut stmts = Vec::with_capacity(program.block.stmts.len());
+        for (stmt, doc) in std::mem::take(&mut program.block.stmts).into_iter().zip(docs) {
             let span = stmt.span();
-            let doc = parsed
-                .comments
-                .iter()
-                .rfind(|c| c.own_line && c.span.start >= after && c.span.end <= span.start)
-                .and_then(|c| src.get(c.span.start..c.span.end))
-                .map(|text| text.trim_start_matches('/').trim().to_string());
-            docs.push(doc);
-            after = span.end;
+            let declared = matches!(stmt, Stmt::SumType { .. })
+                && src.get(span.start..span.end).is_some_and(|text| library_types.iter().any(|t| t.text == text));
+            if !declared {
+                stmts.push(stmt);
+                kept_docs.push(doc);
+            }
         }
-        Ok(File { program: parsed.program, docs, kind })
+        program.block.stmts = stmts;
+        Ok(File { program, docs: kept_docs, kind })
     }
+}
+
+/// `src` parsed, with each statement's doc line as `File::read` describes it; `None` when it does not
+/// parse.
+fn parse_with_docs(src: &str) -> Option<(Program, Vec<Option<String>>)> {
+    let parsed = parse_full(src).0?;
+    let docs = doc_lines(src, &parsed.program, &parsed.comments);
+    Some((parsed.program, docs))
+}
+
+/// The doc line above each of `program`'s statements, as `File::read` describes it.
+fn doc_lines(src: &str, program: &Program, comments: &[crate::token::Comment]) -> Vec<Option<String>> {
+    let mut docs = Vec::with_capacity(program.block.stmts.len());
+    let mut after = 0;
+    for stmt in &program.block.stmts {
+        let span = stmt.span();
+        let doc = comments
+            .iter()
+            .rfind(|c| c.own_line && c.span.start >= after && c.span.end <= span.start)
+            .and_then(|c| src.get(c.span.start..c.span.end))
+            .map(|text| text.trim_start_matches('/').trim().to_string());
+        docs.push(doc);
+        after = span.end;
+    }
+    docs
 }
 
 /// One checked library function.
@@ -224,14 +333,18 @@ impl Library {
     /// `prelude::ALIASED_BUILTINS`' bare names, an `==` or `!=` (which `desugar` lowers by type, and
     /// library code has no single one), a `+`, `+=` or ordering of `String`s (which `desugar` finds by
     /// a span library code does not keep), even in code lowering discards, a range (which would call
-    /// back into the library), a type error, and, in a file of methods, a first parameter not of the
-    /// file's type.
+    /// back into the library), a path into a type `types` does not declare, a type error, in a file of
+    /// methods a first parameter not of the file's type, and a type of `types` its body names or a
+    /// function it reaches mentions that its own type does not (`typeck` refuses a method by its type
+    /// when a program declares that name differently).
     pub fn build(files: Vec<File>) -> Result<Library, Vec<String>> {
         let mut errors = Vec::new();
         let mut seen: HashMap<String, Vec<Kind>> = HashMap::new();
         // Per function, in library order: its file and the file's kind, its statement, scheme, doc and
         // dependencies.
         let mut kept: Vec<(usize, Kind, Stmt, Scheme, String, Vec<usize>)> = Vec::new();
+        // Beside each of `kept`: the library types its body names by a path.
+        let mut named: Vec<BTreeSet<String>> = Vec::new();
         let every_fn = fn_names(&files);
         for (file_index, file) in files.into_iter().enumerate() {
             let File { program, docs, kind } = file;
@@ -267,14 +380,16 @@ impl Library {
                     errors.push(format!("`{name}` has no doc line"));
                     continue;
                 };
-                errors.extend(check_body(&same_file, &every_fn, name, params, body));
-                file_fns.push((stmt, doc));
+                let (refusals, paths) = check_body(&same_file, &every_fn, name, params, body);
+                errors.extend(refusals);
+                file_fns.push((stmt, doc, paths));
             }
             if errors.len() > before {
                 continue;
             }
             // Safe inside `std_library`'s initialiser only because `check_body` has already refused
-            // every free name, so typeck's `Expr::Method` arm never asks the library being built.
+            // every free name, so typeck's `Expr::Method` arm never asks the library being built; the
+            // types `fn_schemes` declares come from `types`, which has a lock of its own.
             let (schemes, diags, types) = fn_schemes(&program);
             let type_errors: Vec<String> = diags
                 .iter()
@@ -292,7 +407,7 @@ impl Library {
             // Validation checks even discarded syntax; inclusion follows the edges used in lowering.
             let deps = crate::desugar::fn_run_dependencies(&program.block.stmts, &crate::pattern::Sums::of(&program));
             let file_offset = kept.len();
-            for (((stmt, doc), (name, scheme)), deps) in file_fns.into_iter().zip(schemes).zip(deps) {
+            for (((stmt, doc, paths), (name, scheme)), deps) in file_fns.into_iter().zip(schemes).zip(deps) {
                 let scheme = canonical(&scheme);
                 if let Kind::Methods(receiver) = kind {
                     let first = match &scheme.ty {
@@ -316,12 +431,32 @@ impl Library {
                     doc,
                     deps.into_iter().map(|i| file_offset + i).collect(),
                 ));
+                named.push(paths);
             }
         }
         if !errors.is_empty() {
             return Err(errors);
         }
-        Library::assemble(kept)
+        let library = Library::assemble(kept)?;
+        let hidden = library.hidden_types(&named);
+        if hidden.is_empty() { Ok(library) } else { Err(hidden) }
+    }
+
+    /// One refusal for each library type a function uses, by a path in its body (`named`, beside
+    /// `functions`) or through a function it reaches, that its own type does not mention.
+    fn hidden_types(&self, named: &[BTreeSet<String>]) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (f, paths) in self.functions.iter().zip(named) {
+            let shown = type_names(&f.scheme.ty);
+            let mut used = paths.clone();
+            for g in self.reach(&f.deps).iter().filter_map(|&i| self.functions.get(i)) {
+                used.extend(type_names(&g.scheme.ty));
+            }
+            for ty in used.difference(&shown) {
+                errors.push(format!("`{}` uses the library's `{ty}`, so its type must show it", f.name));
+            }
+        }
+        errors
     }
 
     /// The library of `kept`'s functions, checked, under their Core names.
@@ -410,6 +545,7 @@ pub fn std_library() -> &'static Library {
             (RANGE_SRC, Kind::DesugarOnly),
             (STRING_SRC, Kind::Methods(Receiver::String)),
             (NAT_SRC, Kind::Methods(Receiver::Nat)),
+            (OPTION_SRC, Kind::Methods(Receiver::Option)),
         ]
         .into_iter()
         .map(|(src, kind)| File::read(src, kind))
@@ -480,6 +616,29 @@ fn canonical(scheme: &Scheme) -> Scheme {
     Scheme { vars, ty }
 }
 
+/// The name of every declared type `ty` mentions.
+fn type_names(ty: &Ty) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut work = vec![ty];
+    while let Some(ty) = work.pop() {
+        match ty {
+            Ty::Named(name, args) => {
+                out.insert(name.clone());
+                work.extend(args);
+            }
+            Ty::List(e) => work.push(e),
+            Ty::Fun(ps, r) => {
+                work.extend(ps);
+                work.push(r);
+            }
+            Ty::Tuple(ps) => work.extend(ps),
+            Ty::WithDefs(_, root) => work.push(root),
+            Ty::Var(_) | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Char | Ty::String => {}
+        }
+    }
+    out
+}
+
 /// No enclosing local: the root of every scope chain.
 const NO_SCOPE: usize = usize::MAX;
 
@@ -498,6 +657,8 @@ struct Body<'a> {
     refusals: Vec<String>,
     /// The function being checked, which each refusal names.
     owner: &'a str,
+    /// Each library type a path in the body names.
+    paths: BTreeSet<String>,
 }
 
 impl<'a> Body<'a> {
@@ -520,6 +681,24 @@ impl<'a> Body<'a> {
     }
 
     fn bind_pattern(&mut self, scope: usize, pattern: &'a Pattern) -> usize {
+        let mut work = vec![pattern];
+        while let Some(p) = work.pop() {
+            match &p.kind {
+                PatternKind::Variant { ty, fields, .. } => {
+                    self.path(ty);
+                    work.extend(fields.iter().flatten());
+                }
+                PatternKind::Tuple(parts) | PatternKind::Or(parts) => work.extend(parts),
+                PatternKind::List { items, .. } => work.extend(items),
+                PatternKind::Wildcard
+                | PatternKind::Binding(_)
+                | PatternKind::Nat(_)
+                | PatternKind::Bool(_)
+                | PatternKind::Char(_)
+                | PatternKind::Str(_)
+                | PatternKind::NatConst { .. } => {}
+            }
+        }
         pattern.bindings().into_iter().fold(scope, |scope, (name, _)| self.bind(scope, name))
     }
 
@@ -542,6 +721,16 @@ impl<'a> Body<'a> {
         ));
     }
 
+    /// A path into the type `ty`, which must be one the library declares: a program's own types are
+    /// not in scope here, and `desugar` finds a variant's tag in the program's table.
+    fn path(&mut self, ty: &str) {
+        if types(Language::Redextape).iter().any(|t| t.name() == ty) {
+            self.paths.insert(ty.to_string());
+        } else {
+            self.refuse("a path to an enum variant of a type the library does not declare");
+        }
+    }
+
     fn refuse(&mut self, what: &str) {
         self.refusals.push(format!("`{}` has {what}, which library code may not", self.owner));
     }
@@ -556,7 +745,7 @@ impl<'a> Body<'a> {
             | Expr::Break { .. }
             | Expr::Continue { .. } => {}
             Expr::Error { .. } => self.refuse("an unparsed expression"),
-            Expr::Qualified { .. } => self.refuse("a path to an enum variant"),
+            Expr::Qualified { ty, .. } => self.path(ty),
             Expr::NatConst { .. } => self.refuse("an enumerator"),
             Expr::Var { name, .. } => self.refer(scope, name),
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
@@ -623,15 +812,16 @@ fn fn_names(files: &[File]) -> BTreeSet<String> {
         .collect()
 }
 
-/// Check every part of a library function's body, even syntax that lowering discards.
+/// Check every part of a library function's body, even syntax that lowering discards: its refusals,
+/// and each library type a path in it names.
 fn check_body<'a>(
     same_file: &'a BTreeSet<&'a str>,
     every_fn: &'a BTreeSet<String>,
     owner: &'a str,
     params: &'a [Param],
     body: &'a Block,
-) -> Vec<String> {
-    let mut b = Body { same_file, every_fn, chain: Vec::new(), refusals: Vec::new(), owner };
+) -> (Vec<String>, BTreeSet<String>) {
+    let mut b = Body { same_file, every_fn, chain: Vec::new(), refusals: Vec::new(), owner, paths: BTreeSet::new() };
     let scope = b.bind_params(NO_SCOPE, params);
     let mut work = vec![Work::B(body, scope)];
     while let Some(item) = work.pop() {
@@ -706,5 +896,5 @@ fn check_body<'a>(
             }
         }
     }
-    b.refusals
+    (b.refusals, b.paths)
 }
