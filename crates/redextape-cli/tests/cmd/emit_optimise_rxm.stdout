@@ -1,0 +1,33 @@
+; rxm listing, read back by `parse_rxm` and run by `redextape run`.
+result Nat
+
+    jmp	skip1
+go.0:
+    mov	r0, a0
+    mov	r1, a1
+    mov	r2, a2
+    li	r4, #0
+    cmpeq	r3, r0, r4
+    jz	r3, else2
+    li	r3, #10
+    mul	r0, r1, r3
+    add	rr, r0, r2
+    jmp	endif3
+else2:
+    li	r4, #1
+    sub	r3, r0, r4
+    mov	a0, r3
+    mov	a1, r2
+    mov	a2, r1
+    jmp	go.0
+endif3:
+    ret
+skip1:
+    li	r0, #3
+    li	r1, #1
+    li	r2, #2
+    mov	a0, r0
+    mov	a1, r1
+    mov	a2, r2
+    call	go.0
+    halt

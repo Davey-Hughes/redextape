@@ -361,6 +361,34 @@ mod tests {
         }
     }
 
+    /// The optimised program keeps each instruction's construct: every instruction it holds is one the
+    /// program as built holds with the same owner, a self tail call's `jmp` standing for its `call`. Read
+    /// through `owners`, since the `SourceMap` describes the program as built. In `FACT` every
+    /// instruction still has an owner with source.
+    #[test]
+    fn optimised_instructions_keep_their_constructs() {
+        let mnemonic = |i: &crate::tm::Instr| print_instr(i).split('\t').next().unwrap_or_default().to_owned();
+        for src in [FACT, MAP] {
+            let (core, map) = map_of(src);
+            let built = rxm_half(&core).expect("the sample lowers");
+            let optimised = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimised).unwrap();
+            let owned = owners(&optimised);
+            assert_eq!(owned.len(), optimised.program.code.len(), "{src}");
+            assert!(optimised.program.code.len() < built.program.code.len(), "{src}: nothing was removed");
+            let pairs: BTreeSet<(String, Option<NodeId>)> =
+                built.program.code.iter().map(mnemonic).zip(owners(&built)).collect();
+            for (i, (instr, owner)) in optimised.program.code.iter().zip(&owned).enumerate() {
+                let kept = pairs.contains(&(mnemonic(instr), *owner))
+                    || matches!(instr, crate::tm::Instr::Jmp(_)) && pairs.contains(&("call".to_owned(), *owner));
+                assert!(kept, "{src}: optimised instruction {i} `{}` with owner {owner:?}", print_instr(instr));
+                if src == FACT {
+                    let node = owner.unwrap_or_else(|| panic!("instruction {i} has no owner"));
+                    assert!(map.source_span(node).is_some(), "instruction {i}'s owner {node} has no source");
+                }
+            }
+        }
+    }
+
     /// Each instruction's owner is the construct that emitted it, read back as the source text of its
     /// span. The rows are measured from this sample's listing; a permuted or shifted `rxm_owner` still has
     /// one owner per instruction and still inverts cleanly, and fails only here.

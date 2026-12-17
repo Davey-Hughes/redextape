@@ -56,6 +56,13 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_test_support::{arb_expr_below, panic_message};
 
+use redextape_core::tm::cleanup::cleanup;
+use redextape_core::tm::{
+    Instr, Lowered, Program, Reg, RxmForm, lower_program_as, lower_program_mapped, reg_label, run_tm_described_program,
+    run_tm_described_program_at,
+};
+use std::collections::BTreeSet;
+
 /// reference == λ == unary-TM == binary-TM, guided by the reference value's type. All four must run
 /// to a value that decodes equal. A function in the result is compared as the opaque `Value::Function`,
 /// the one thing every leg can report of it (see `FUNCTION_RESULT_DEMOS`). Each leg is read twice, by
@@ -3970,4 +3977,564 @@ fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_preve
                fn h(y) { let n = 1; g(y) } h(1) } ap(|x| x + 1, 4)";
     assert_eq!(redextape_core::run(src).unwrap(), Value::Nat(5));
     assert_three_way(src);
+}
+
+// ============================================================================================
+// The optimised form
+//
+// `RxmForm::Optimised` runs `tm::cleanup` over the program as built. It promises the same value and the
+// same first fault, so every list in this file is swept through it on rxm and both TMs.
+// ============================================================================================
+
+/// Programs the cleanup pass rewrites: a call to a later function, a self tail call that swaps its
+/// arguments, a swap through a temporary, a dead `head` that cannot fault, a chain of copies, two
+/// calls whose results stay live, nested calls, and a list nothing reads, which allocates 3 heap cells
+/// as built and none optimised. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy
+/// this list and the one below; see `optimise_demos_stay_synced_with_every_copy`.
+const OPTIMISE_DEMOS: &[&str] = &[
+    "fn a(n) { b(n) + 1 } fn b(n) { n * 2 } a(3)",
+    "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
+    "let mut a = 1; let mut b = 2; let mut n = 3; while n > 0 { let t = a; a = b; b = t; n = n - 1; } a * 10 + b",
+    "let ys = [4]; let x = head([9]); head(ys)",
+    "let a = 3; let b = 2; let c = a * b; c + b",
+    "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b",
+    "fn g(n) { n + 1 } fn f(n) { g(n * 2) } f(3) + g(1)",
+    "let xs = [1, 2, 3]; 7",
+];
+
+/// Faults whose value nothing reads, so only an instruction kept for its fault stops the run. rxm and
+/// native give the reference's text and the TMs spin; λ never demands either value and answers 5 and 3.
+const OPTIMISE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
+
+/// How a swept list's entries are read.
+#[derive(Clone, Copy)]
+enum Read {
+    Rxt,
+    C,
+    /// rxML, in both currying modes.
+    Ml,
+    /// The stem of a `.rxt` file in `web/src/examples`.
+    RxtStem,
+    /// The stem of a `.rxml` file there, in both currying modes.
+    MlStem,
+}
+
+/// Every list in this file, `OPTIMISE_DEMOS` first so a slip in the pass fails on its own demos.
+/// `every_demo_list_is_swept` keeps it whole.
+const SWEPT: &[(&str, &[&str], Read)] = &[
+    ("OPTIMISE_DEMOS", OPTIMISE_DEMOS, Read::Rxt),
+    ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS, Read::Rxt),
+    ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
+    ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
+    ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
+    ("FAULT_DEMOS", FAULT_DEMOS, Read::Rxt),
+    ("DIV_MOD_DEMOS", DIV_MOD_DEMOS, Read::Rxt),
+    ("DIV_MOD_FAULT_DEMOS", DIV_MOD_FAULT_DEMOS, Read::Rxt),
+    ("MATCH_DEMOS", MATCH_DEMOS, Read::Rxt),
+    ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS, Read::Rxt),
+    ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS, Read::Rxt),
+    ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS, Read::Rxt),
+    ("STRING_DEMOS", STRING_DEMOS, Read::Rxt),
+    ("LAMBDA_LIMITATION_DEMOS", LAMBDA_LIMITATION_DEMOS, Read::Rxt),
+    ("BOOL_OP_DEMOS", BOOL_OP_DEMOS, Read::Rxt),
+    ("FOR_RANGE_DEMOS", FOR_RANGE_DEMOS, Read::Rxt),
+    ("EQUALITY_DEMOS", EQUALITY_DEMOS, Read::Rxt),
+    ("CAPTURE_DEMOS", CAPTURE_DEMOS, Read::Rxt),
+    ("CAPTURE_FAULT_DEMOS", CAPTURE_FAULT_DEMOS, Read::Rxt),
+    ("CAPTURE_TM_ONLY_DEMOS", CAPTURE_TM_ONLY_DEMOS, Read::Rxt),
+    ("CAPTURE_BOX_DEMOS", CAPTURE_BOX_DEMOS, Read::Rxt),
+    ("CAPTURE_REFUSED_DEMOS", CAPTURE_REFUSED_DEMOS, Read::Rxt),
+    ("CAPTURE_LITERAL_DEMOS", CAPTURE_LITERAL_DEMOS, Read::Rxt),
+    ("MUTABLE_TM_ONLY_DEMOS", MUTABLE_TM_ONLY_DEMOS, Read::Rxt),
+    ("MUTABLE_LAMBDA_REFUSALS", MUTABLE_LAMBDA_REFUSALS, Read::Rxt),
+    ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
+    ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
+    ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
+    ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS, Read::Rxt),
+    ("STDLIB_DEMOS", STDLIB_DEMOS, Read::Rxt),
+    ("STDLIB_FAULT_DEMOS", STDLIB_FAULT_DEMOS, Read::Rxt),
+    ("PANIC_DEMOS", PANIC_DEMOS, Read::Rxt),
+    ("PANIC_FAULT_DEMOS", PANIC_FAULT_DEMOS, Read::Rxt),
+    ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
+    ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
+    ("ROOT_FN_DEMOS", ROOT_FN_DEMOS, Read::Rxt),
+    ("ROOT_FN_FAULT_DEMOS", ROOT_FN_FAULT_DEMOS, Read::Rxt),
+    ("ROOT_FN_TM_ONLY_DEMOS", ROOT_FN_TM_ONLY_DEMOS, Read::Rxt),
+    ("ROOT_FN_UNIT_DEMOS", ROOT_FN_UNIT_DEMOS, Read::Rxt),
+    ("ENUM_DEMOS", ENUM_DEMOS, Read::Rxt),
+    ("ENUM_FAULT_DEMOS", ENUM_FAULT_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_DEMOS", MATCH_ENUM_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_WIDE_DEMOS", MATCH_ENUM_WIDE_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_UNARY_CAPPED_DEMOS", MATCH_ENUM_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_FAULT_DEMOS", MATCH_ENUM_FAULT_DEMOS, Read::Rxt),
+    ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
+    ("C_DEMOS", C_DEMOS, Read::C),
+    ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),
+    ("C_FAULT_DEMOS", C_FAULT_DEMOS, Read::C),
+    ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS, Read::C),
+    ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS, Read::C),
+    ("C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS", C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS, Read::C),
+    ("C_STRUCT_DEMOS", C_STRUCT_DEMOS, Read::C),
+    ("C_STRUCT_FAULT_DEMOS", C_STRUCT_FAULT_DEMOS, Read::C),
+    ("ML_DEMOS", ML_DEMOS, Read::Ml),
+    ("ML_EXAMPLES", ML_EXAMPLES, Read::MlStem),
+    ("ML_TM_CAPPED", ML_TM_CAPPED, Read::MlStem),
+    ("ML_VARIANT_DEMOS", ML_VARIANT_DEMOS, Read::Ml),
+    ("ML_CURRYING_DEMOS", ML_CURRYING_DEMOS, Read::Ml),
+    ("STRING_OP_DEMOS", STRING_OP_DEMOS, Read::Rxt),
+    ("STRING_OP_STRICT_DEMOS", STRING_OP_STRICT_DEMOS, Read::Rxt),
+    ("STRING_OP_LAMBDA_REFUSED_DEMOS", STRING_OP_LAMBDA_REFUSED_DEMOS, Read::Rxt),
+    ("STRING_OP_FAULT_DEMOS", STRING_OP_FAULT_DEMOS, Read::Rxt),
+    ("STRING_OP_WIDE_DEMOS", STRING_OP_WIDE_DEMOS, Read::Rxt),
+    ("LIFT_DEMOS", LIFT_DEMOS, Read::Rxt),
+    ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
+    ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
+    ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
+];
+
+/// One program a swept list holds: its language, its options and its text.
+struct Swept {
+    list: &'static str,
+    language: Language,
+    options: Options,
+    src: String,
+}
+
+/// Every program `SWEPT` holds, rxML twice over, in `SWEPT`'s order.
+fn swept_programs() -> Vec<Swept> {
+    let example = |stem: &str| {
+        let path = format!("{}/../../web/src/examples/{stem}.rxt", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+    };
+    let mut out = Vec::new();
+    for &(list, entries, read) in SWEPT {
+        for entry in entries {
+            let (language, src) = match read {
+                Read::Rxt => (Language::Redextape, (*entry).to_owned()),
+                Read::C => (Language::C, (*entry).to_owned()),
+                Read::Ml => (Language::Ml, (*entry).to_owned()),
+                Read::RxtStem => (Language::Redextape, example(entry)),
+                Read::MlStem => (Language::Ml, ml_example(entry)),
+            };
+            let modes = if language == Language::Ml { both_modes().to_vec() } else { vec![Options::default()] };
+            for options in modes {
+                out.push(Swept { list, language, options, src: src.clone() });
+            }
+        }
+    }
+    out
+}
+
+/// What one leg of an optimised run came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Came {
+    Value,
+    Fault,
+    Capped,
+    Overflow,
+    TooLarge,
+    /// Neither form lowers to rxm.
+    Refused,
+    /// The reference refuses the program before it runs.
+    Static,
+}
+
+/// The legs `optimised_legs` runs, in its answer's order.
+const LEGS: [&str; 3] = ["rxm", "unary", "binary"];
+
+/// Runs `src`'s optimised program on rxm and both TMs and panics unless each leg gives the reference's
+/// value or, on rxm, its fault text. A leg may stop short of the reference only where the program as
+/// built stops short too, and never with another value. A faulting program's TMs get 20,000 steps.
+fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] {
+    let reference = run_with(language, options, src);
+    let want = match reference {
+        Ok(ref v) => Ok(v.observable()),
+        Err(RunError::Runtime(ref e)) => Err(e.message.clone()),
+        Err(RunError::Static(_)) => return [Came::Static; 3],
+    };
+    let prog = parsed_with(language, options, src, &reference);
+    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+    let core = desugar(&prog);
+    let (built, optimised) =
+        match (lower_program_as(&core, RxmForm::AsBuilt), lower_program_as(&core, RxmForm::Optimised)) {
+            (Ok(built), Ok(optimised)) => (built, optimised),
+            (Err(_), Err(_)) => return [Came::Refused; 3],
+            (b, o) => panic!("{src}: one form lowers and the other does not:\n  as built={b:?}\n  optimised={o:?}"),
+        };
+    let rxm = match run_rxm(&optimised, RXM_CAPS) {
+        RxmRun::Ran(outcome) => {
+            let got = decode_rxm_ty_opaque(&outcome, &ty);
+            assert_eq!(got.as_ref(), want.as_ref().ok(), "optimised rxm vs reference for: {src}");
+            Came::Value
+        }
+        RxmRun::Fault(why) => {
+            assert_eq!(Err(&why), want.as_ref(), "optimised rxm's fault vs reference for: {src}");
+            Came::Fault
+        }
+        RxmRun::HitCap => {
+            let as_built = run_rxm(&built, RXM_CAPS);
+            assert_eq!(as_built, RxmRun::HitCap, "optimised rxm caps where the program as built does not: {src}");
+            Came::Capped
+        }
+    };
+    let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
+    let mut legs = [rxm, Came::Capped, Came::Capped];
+    for (leg, kind) in legs.iter_mut().skip(1).zip([EncodingKind::Unary, EncodingKind::Binary]) {
+        let run = run_tm_described_program(&optimised, kind, ty.clone(), caps);
+        *leg = match &run {
+            Ok(d) => match &d.run {
+                TmRun::Ran { tapes } => {
+                    let got = decode_tape_ty_opaque(tapes, &ty, &*d.header.encoding());
+                    assert_eq!(got.as_ref(), want.as_ref().ok(), "optimised {kind:?} TM vs reference for: {src}");
+                    Came::Value
+                }
+                TmRun::HitCap => Came::Capped,
+                TmRun::Overflow => Came::Overflow,
+                other => panic!("{src}: the optimised {kind:?} TM ran to {other:?}"),
+            },
+            Err(TmRun::TooLarge) => Came::TooLarge,
+            Err(other) => panic!("{src}: the optimised {kind:?} TM refused with {other:?}"),
+        };
+        if *leg != Came::Value && want.is_ok() {
+            let as_built = run_tm_described_program(&built, kind, ty.clone(), caps);
+            assert!(
+                !matches!(&as_built, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
+                "the optimised {kind:?} TM came to {leg:?} where the program as built ran: {src}"
+            );
+        }
+    }
+    legs
+}
+
+/// Every list, optimised, agrees with the reference on rxm and both TMs, and the outcomes the pass is
+/// meant to move do move: a program that caps or overflows as built finishes optimised. The summary it
+/// prints is what each list does optimised on each leg.
+#[test]
+fn optimised_agrees_on_every_demo_list() {
+    let mut seen: std::collections::BTreeMap<(&str, &str), std::collections::BTreeMap<Came, usize>> =
+        std::collections::BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for program in swept_programs() {
+        if order.last() != Some(&program.list) {
+            order.push(program.list);
+        }
+        let legs = optimised_legs(program.language, program.options, &program.src);
+        for (leg, came) in LEGS.iter().zip(legs) {
+            *seen.entry((program.list, leg)).or_default().entry(came).or_default() += 1;
+        }
+    }
+    for list in &order {
+        let legs: Vec<String> = LEGS.iter().map(|leg| format!("{leg} {:?}", seen[&(*list, *leg)])).collect();
+        eprintln!("{list}: {}", legs.join("; "));
+    }
+    let only = |list: &'static str, leg: &'static str, want: &[(Came, usize)]| {
+        let got: Vec<(Came, usize)> = seen[&(list, leg)].iter().map(|(c, n)| (*c, *n)).collect();
+        assert_eq!(got, want, "{list} on {leg}");
+    };
+    only("MATCH_ENUM_UNARY_CAPPED_DEMOS", "unary", &[(Came::Value, MATCH_ENUM_UNARY_CAPPED_DEMOS.len())]);
+    only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
+    only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
+    only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
+}
+
+/// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too.
+#[test]
+fn every_demo_list_is_swept() {
+    let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/three_way_oracle.rs")).unwrap();
+    let mut declared: Vec<&str> = own
+        .lines()
+        .filter_map(|line| line.strip_prefix("const "))
+        .filter_map(|rest| rest.split_once(": &[&str]"))
+        .map(|(name, _)| name)
+        .collect();
+    declared.sort_unstable();
+    let mut swept: Vec<&str> = SWEPT.iter().map(|row| row.0).collect();
+    swept.sort_unstable();
+    assert!(declared.len() > 50, "found only {declared:?}");
+    assert_eq!(swept, declared);
+}
+
+/// The pass shortens every optimised demo and keeps the values and faults they are there for, and the
+/// dead list no longer takes heap.
+#[test]
+fn optimise_demos_keep_their_values_and_faults() {
+    let want = [7, 21, 21, 4, 8, 26, 9, 7];
+    assert_eq!(OPTIMISE_DEMOS.len(), want.len());
+    for (src, want) in OPTIMISE_DEMOS.iter().zip(want) {
+        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        let core = desugar(&parsed(Language::Redextape, src, &run(src)));
+        let [built, optimised] =
+            [RxmForm::AsBuilt, RxmForm::Optimised].map(|form| lower_program_as(&core, form).unwrap());
+        assert!(optimised.code.len() < built.code.len(), "the pass removed nothing from {src}");
+        let ty = Ty::Nat;
+        for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+            let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS) else {
+                panic!("{src} ({form:?}) gave no value")
+            };
+            assert_eq!(decode_rxm_ty_opaque(&outcome, &ty), Some(Value::Nat(want)), "{src} ({form:?})");
+            if *src == "let xs = [1, 2, 3]; 7" {
+                let cells = if form == RxmForm::AsBuilt { 3 } else { 0 };
+                assert_eq!(outcome.heap.len(), cells, "{src} ({form:?})");
+            }
+        }
+    }
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    for (src, (message, lambda)) in
+        OPTIMISE_FAULT_DEMOS.iter().zip([("head of empty list", 5), ("division by zero", 3)])
+    {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        let optimised = lower_program_as(&core, RxmForm::Optimised).unwrap();
+        assert_eq!(run_rxm(&optimised, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src}");
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let run = run_tm_described_program(&optimised, kind, Ty::Nat, caps).unwrap().run;
+            assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
+        }
+        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
+        assert_eq!(decode_lambda_ty_opaque(&nf, &Ty::Nat), Some(Value::Nat(lambda)), "{src}");
+    }
+}
+
+/// A self tail call no longer grows the stack, so a loop past `RXM_CAPS`' stack runs optimised; one
+/// that never ends caps in both forms. `redextape-native`'s oracles run the same two natively.
+#[test]
+fn optimised_self_tail_calls_run_past_the_stack_cap_on_rxm() {
+    let go = "fn go(n, acc) { if n == 0 { acc } else { go(n - 1, acc + 1) } } go(150000, 0)";
+    let core = desugar(&parsed(Language::Redextape, go, &Ok(Value::Nat(150_000))));
+    assert_eq!(run_rxm(&lower_program_as(&core, RxmForm::AsBuilt).unwrap(), RXM_CAPS), RxmRun::HitCap);
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimised).unwrap(), RXM_CAPS) else {
+        panic!("the optimised loop gave no value")
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)));
+    let spin = "fn spin(n) { spin(n) } spin(0)";
+    let core = desugar(&parsed(Language::Redextape, spin, &Ok(Value::Nat(0))));
+    for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+        assert_eq!(run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS), RxmRun::HitCap, "{form:?}");
+    }
+}
+
+/// The native oracles copy both optimised lists.
+#[test]
+fn optimise_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("OPTIMISE_DEMOS", OPTIMISE_DEMOS.len()),
+        ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// A swept program's lowering as built, or `None` where it has none or does not parse.
+fn swept_lowering(program: &Swept) -> Option<Lowered> {
+    let (prog, ds) = program.language.parse_with(&program.src, ParseFor::Run, program.options);
+    if !ds.is_empty() {
+        return None;
+    }
+    lower_program_mapped(&desugar(&prog?)).ok()
+}
+
+/// Steps to the end of a run of `prog` on rxm, or `None` if it caps.
+fn rxm_steps(prog: &Program) -> Option<u64> {
+    let mut cursor = RxmCursor::new(prog, RXM_CAPS);
+    for _ in cursor.by_ref() {}
+    matches!(cursor.status(), Some(RxmStatus::Halted | RxmStatus::Faulted(_))).then(|| cursor.steps_taken())
+}
+
+/// `cleanup` costs no steps on any leg wherever the program as built gets to its end. Measured over
+/// every swept program, not proved: the TM's cost of an instruction depends on its registers. A TM run
+/// as built is held to one step fewer than the cleaned run took, at its width, and must not end.
+#[test]
+fn optimised_never_takes_more_steps() {
+    for program in swept_programs() {
+        let Some(built) = swept_lowering(&program) else { continue };
+        let cleaned = cleanup(built.clone()).program;
+        let src = &program.src;
+        if let Some(before) = rxm_steps(&built.program) {
+            let after = rxm_steps(&cleaned).unwrap_or_else(|| panic!("the cleaned program caps on rxm: {src}"));
+            assert!(after <= before, "rxm: {after} steps cleaned, {before} as built: {src}");
+        }
+        // A TM spins on a fault, so a faulting program's TM runs never end.
+        let reference = run_with(program.language, program.options, src);
+        let Ok(_) = reference else { continue };
+        let ty = result_type(&parsed_with(program.language, program.options, src, &reference)).unwrap();
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let ends = |run: &Result<redextape_core::tm::DescribedRun, TmRun>| matches!(run, Ok(d) if matches!(d.run, TmRun::Ran { .. }));
+            let after = run_tm_described_program(&cleaned, kind, ty.clone(), TM_DEFAULT_CAPS);
+            let (before, why) = match &after {
+                Ok(d) if ends(&after) => {
+                    let caps = TmCaps { steps: d.steps - 1, ..TM_DEFAULT_CAPS };
+                    let before = run_tm_described_program_at(&built.program, kind, ty.clone(), caps, d.header.width);
+                    (before, format!("ends in fewer than the {} steps cleaned", d.steps))
+                }
+                _ => (
+                    run_tm_described_program(&built.program, kind, ty.clone(), TM_DEFAULT_CAPS),
+                    "ends where the cleaned program does not".to_owned(),
+                ),
+            };
+            assert!(!ends(&before), "{kind:?}: the program as built {why}: {src}");
+        }
+    }
+}
+
+/// Each instruction's successors within its function, a `call` falling through to the next.
+fn successors(prog: &Program, i: usize) -> Vec<usize> {
+    let at = |l: &str| prog.label_index(l).unwrap();
+    match &prog.code[i] {
+        Instr::Jz(_, l) => vec![i + 1, at(l)],
+        Instr::Jmp(l) => vec![at(l)],
+        Instr::Ret | Instr::Halt | Instr::Fail(_) => Vec::new(),
+        _ => vec![i + 1],
+    }
+}
+
+/// The registers `instr` reads, `ret` and `halt` reading `rr`.
+fn read_by(instr: &Instr) -> Vec<Reg> {
+    match instr {
+        Instr::Mov(_, a)
+        | Instr::Jz(a, _)
+        | Instr::Head(_, a)
+        | Instr::Tail(_, a)
+        | Instr::IsEmpty(_, a)
+        | Instr::Box(_, a)
+        | Instr::BoxGet(_, a) => vec![*a],
+        Instr::Bin(_, _, a, b) | Instr::Cons(_, a, b) | Instr::BoxSet(a, b) => vec![*a, *b],
+        Instr::Ret | Instr::Halt => vec![Reg::Rr],
+        Instr::Li(..) | Instr::Nil(_) | Instr::Jmp(_) | Instr::Call(_) | Instr::Fail(_) => Vec::new(),
+    }
+}
+
+/// The register `instr` writes, a `call` writing `rr`.
+fn written_by(instr: &Instr) -> Option<Reg> {
+    match instr {
+        Instr::Li(d, _)
+        | Instr::Mov(d, _)
+        | Instr::Bin(_, d, ..)
+        | Instr::Nil(d)
+        | Instr::Cons(d, ..)
+        | Instr::Head(d, _)
+        | Instr::Tail(d, _)
+        | Instr::IsEmpty(d, _)
+        | Instr::Box(d, _)
+        | Instr::BoxGet(d, _) => Some(*d),
+        Instr::Call(_) => Some(Reg::Rr),
+        _ => None,
+    }
+}
+
+/// The first read, in some function, of a `Loc` or `rr` that function has not written on every path
+/// to it. A caller's `Loc`s reach its callee on rxm and do not natively, so neither may be relied on.
+fn unwritten_read(prog: &Program) -> Option<(usize, Reg)> {
+    let mut entries = vec![0];
+    entries.extend(prog.code.iter().filter_map(|i| if let Instr::Call(l) = i { prog.label_index(l) } else { None }));
+    for entry in entries {
+        let mut written: Vec<Option<BTreeSet<u32>>> = vec![None; prog.code.len()];
+        written[entry] = Some(BTreeSet::new());
+        let mut work = vec![entry];
+        while let Some(i) = work.pop() {
+            let mut out = written[i].clone().unwrap();
+            out.extend(written_by(&prog.code[i]).and_then(reg_label));
+            for s in successors(prog, i) {
+                let met = match &written[s] {
+                    None => out.clone(),
+                    Some(had) => had.intersection(&out).copied().collect(),
+                };
+                if written[s].as_ref() != Some(&met) {
+                    written[s] = Some(met);
+                    work.push(s);
+                }
+            }
+        }
+        for (i, had) in written.iter().enumerate() {
+            let Some(had) = had else { continue };
+            let unwritten = |r: &Reg| !matches!(r, Reg::Arg(_)) && !reg_label(*r).is_some_and(|k| had.contains(&k));
+            if let Some(r) = read_by(&prog.code[i]).into_iter().find(unwritten) {
+                return Some((i, r));
+            }
+        }
+    }
+    None
+}
+
+/// No optimised program reads a register its function has not written, so the pass cannot have
+/// removed a write something reads. Checked by a forward walk here, not the pass's own liveness.
+#[test]
+fn optimised_reads_no_unwritten_register() {
+    for program in swept_programs() {
+        let Some(built) = swept_lowering(&program) else { continue };
+        assert_eq!(unwritten_read(&built.program), None, "as built: {}", program.src);
+        let optimised = cleanup(built).program;
+        assert_eq!(unwritten_read(&optimised), None, "optimised: {}", program.src);
+    }
+}
+
+/// The instructions that can fault, reachable from the entry through jumps and calls, each with its
+/// origin and in program order, with registers left out since the pass renames them.
+fn faulting_in_order(lowered: &Lowered) -> Vec<(String, redextape_core::core::NodeId)> {
+    let prog = &lowered.program;
+    let mut reached = vec![false; prog.code.len()];
+    let mut work = vec![0];
+    while let Some(i) = work.pop() {
+        if std::mem::replace(&mut reached[i], true) {
+            continue;
+        }
+        work.extend(successors(prog, i));
+        if let Instr::Call(l) = &prog.code[i] {
+            work.push(prog.label_index(l).unwrap());
+        }
+    }
+    let kind = |instr: &Instr| match instr {
+        Instr::Head(..) => Some("head".to_owned()),
+        Instr::Tail(..) => Some("tail".to_owned()),
+        Instr::BoxGet(..) => Some("box_get".to_owned()),
+        Instr::BoxSet(..) => Some("box_set".to_owned()),
+        Instr::Bin(op @ (redextape_core::core::BinOp::Div | redextape_core::core::BinOp::Mod), ..) => {
+            Some(format!("{op:?}"))
+        }
+        Instr::Fail(why) => Some(format!("fail {why}")),
+        _ => None,
+    };
+    (0..prog.code.len())
+        .filter(|&i| reached[i])
+        .filter_map(|i| kind(&prog.code[i]).map(|k| (k, lowered.origins[i])))
+        .collect()
+}
+
+/// `cleanup` keeps every reachable instruction that can fault, with its origin, in its order, so the
+/// first fault of a run is the same one and is mapped to the same construct.
+#[test]
+fn optimised_keeps_faulting_instructions_in_order() {
+    let mut compared = 0;
+    for program in swept_programs() {
+        let Some(built) = swept_lowering(&program) else { continue };
+        let before = faulting_in_order(&built);
+        let after = faulting_in_order(&cleanup(built));
+        assert_eq!(after, before, "{}", program.src);
+        compared += usize::from(!before.is_empty());
+    }
+    assert!(compared > 50, "only {compared} swept programs can fault");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+
+    /// This file's generators, optimised, agree with the reference on rxm and both TMs.
+    #[test]
+    fn optimised_agrees_on_generated_programs(src in prop_oneof![
+        arb_expr_below(8),
+        arb_mutable_capture(),
+        arb_map_fold(),
+        arb_capturing_closure(),
+        arb_list(),
+        arb_recursion(),
+        arb_imperative(),
+        arb_faulting(),
+    ]) {
+        let (_, ds) = parse(&src);
+        prop_assume!(ds.is_empty());
+        optimised_legs(Language::Redextape, Options::default(), &src);
+    }
 }

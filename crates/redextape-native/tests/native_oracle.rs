@@ -85,6 +85,8 @@ use redextape_core::typeck::result_type;
 use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{NativeRun, OptLevel, jit, run_native};
+
+use redextape_core::tm::{Program, RxmForm, lower_program_as};
 use redextape_test_support::{arb_expr_below, arb_expr_over};
 
 mod common;
@@ -2114,5 +2116,205 @@ fn repeated_registers_match_rxm() {
             };
             assert_eq!(got, want, "{label} at {opt:?}");
         }
+    }
+}
+
+/// A copy of `redextape-core`'s `three_way_oracle.rs` `OPTIMISE_DEMOS`, kept equal to it by that file's
+/// `optimise_demos_stay_synced_with_every_copy`.
+const OPTIMISE_DEMOS: &[&str] = &[
+    "fn a(n) { b(n) + 1 } fn b(n) { n * 2 } a(3)",
+    "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
+    "let mut a = 1; let mut b = 2; let mut n = 3; while n > 0 { let t = a; a = b; b = t; n = n - 1; } a * 10 + b",
+    "let ys = [4]; let x = head([9]); head(ys)",
+    "let a = 3; let b = 2; let c = a * b; c + b",
+    "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b",
+    "fn g(n) { n + 1 } fn f(n) { g(n * 2) } f(3) + g(1)",
+    "let xs = [1, 2, 3]; 7",
+];
+
+/// A copy of `three_way_oracle.rs`'s `OPTIMISE_FAULT_DEMOS`.
+const OPTIMISE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
+
+/// How an optimised list's entries are read.
+#[derive(Clone, Copy)]
+enum Read {
+    Rxt,
+    C,
+    /// rxML, in both currying modes.
+    Ml,
+    RxtStem,
+    MlStem,
+}
+
+/// Every list this file runs, `OPTIMISE_DEMOS` first; `every_list_is_run_optimised` keeps it whole.
+const OPTIMISED: &[(&str, &[&str], Read)] = &[
+    ("OPTIMISE_DEMOS", OPTIMISE_DEMOS, Read::Rxt),
+    ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS, Read::Rxt),
+    ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
+    ("LAMBDA_LIMITATION_DEMOS", LAMBDA_LIMITATION_DEMOS, Read::Rxt),
+    ("BEYOND_FIELD_WIDTH_DEMOS", BEYOND_FIELD_WIDTH_DEMOS, Read::Rxt),
+    ("SATURATION_DEMOS", SATURATION_DEMOS, Read::Rxt),
+    ("FAULT_DEMOS", FAULT_DEMOS, Read::Rxt),
+    ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
+    ("BOOL_OP_DEMOS", BOOL_OP_DEMOS, Read::Rxt),
+    ("FOR_RANGE_DEMOS", FOR_RANGE_DEMOS, Read::Rxt),
+    ("DIV_MOD_DEMOS", DIV_MOD_DEMOS, Read::Rxt),
+    ("DIV_MOD_FAULT_DEMOS", DIV_MOD_FAULT_DEMOS, Read::Rxt),
+    ("STRING_DEMOS", STRING_DEMOS, Read::Rxt),
+    ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
+    ("MATCH_DEMOS", MATCH_DEMOS, Read::Rxt),
+    ("MATCH_FAULT_DEMOS", MATCH_FAULT_DEMOS, Read::Rxt),
+    ("MATCH_SKIPPED_FAULTS", MATCH_SKIPPED_FAULTS, Read::Rxt),
+    ("LET_CONDITION_SKIPPED_FAULTS", LET_CONDITION_SKIPPED_FAULTS, Read::Rxt),
+    ("EQUALITY_DEMOS", EQUALITY_DEMOS, Read::Rxt),
+    ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
+    ("CAPTURE_DEMOS", CAPTURE_DEMOS, Read::Rxt),
+    ("CAPTURE_FAULT_DEMOS", CAPTURE_FAULT_DEMOS, Read::Rxt),
+    ("CAPTURE_TM_ONLY_DEMOS", CAPTURE_TM_ONLY_DEMOS, Read::Rxt),
+    ("CAPTURE_BOX_DEMOS", CAPTURE_BOX_DEMOS, Read::Rxt),
+    ("CAPTURE_REFUSED_DEMOS", CAPTURE_REFUSED_DEMOS, Read::Rxt),
+    ("CAPTURE_LITERAL_DEMOS", CAPTURE_LITERAL_DEMOS, Read::Rxt),
+    ("MUTABLE_TM_ONLY_DEMOS", MUTABLE_TM_ONLY_DEMOS, Read::Rxt),
+    ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
+    ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
+    ("TYPE_ANNOTATION_FAULT_DEMOS", TYPE_ANNOTATION_FAULT_DEMOS, Read::Rxt),
+    ("EXIT_DEMOS", EXIT_DEMOS, Read::Rxt),
+    ("EXIT_FAULT_DEMOS", EXIT_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_DEMOS", LOOP_SUGAR_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_TM_ONLY_DEMOS", LOOP_SUGAR_TM_ONLY_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_FAULT_DEMOS", LOOP_SUGAR_FAULT_DEMOS, Read::Rxt),
+    ("LOOP_SUGAR_SKIPPED_FAULTS", LOOP_SUGAR_SKIPPED_FAULTS, Read::Rxt),
+    ("LOOP_SUGAR_WIDE_DEMOS", LOOP_SUGAR_WIDE_DEMOS, Read::Rxt),
+    ("STDLIB_DEMOS", STDLIB_DEMOS, Read::Rxt),
+    ("STDLIB_FAULT_DEMOS", STDLIB_FAULT_DEMOS, Read::Rxt),
+    ("STDLIB_WIDE_DEMOS", STDLIB_WIDE_DEMOS, Read::Rxt),
+    ("PANIC_DEMOS", PANIC_DEMOS, Read::Rxt),
+    ("PANIC_FAULT_DEMOS", PANIC_FAULT_DEMOS, Read::Rxt),
+    ("ROOT_FN_DEMOS", ROOT_FN_DEMOS, Read::Rxt),
+    ("ROOT_FN_FAULT_DEMOS", ROOT_FN_FAULT_DEMOS, Read::Rxt),
+    ("ROOT_FN_TM_ONLY_DEMOS", ROOT_FN_TM_ONLY_DEMOS, Read::Rxt),
+    ("ML_DEMOS", ML_DEMOS, Read::Ml),
+    ("ML_EXAMPLES", ML_EXAMPLES, Read::MlStem),
+    ("ML_TM_CAPPED", ML_TM_CAPPED, Read::MlStem),
+    ("ROOT_FN_UNIT_DEMOS", ROOT_FN_UNIT_DEMOS, Read::Rxt),
+    ("ENUM_DEMOS", ENUM_DEMOS, Read::Rxt),
+    ("ENUM_FAULT_DEMOS", ENUM_FAULT_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_DEMOS", MATCH_ENUM_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_WIDE_DEMOS", MATCH_ENUM_WIDE_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_UNARY_CAPPED_DEMOS", MATCH_ENUM_UNARY_CAPPED_DEMOS, Read::Rxt),
+    ("MATCH_ENUM_FAULT_DEMOS", MATCH_ENUM_FAULT_DEMOS, Read::Rxt),
+    ("RECORD_DEMOS", RECORD_DEMOS, Read::Rxt),
+    ("RECORD_FAULT_DEMOS", RECORD_FAULT_DEMOS, Read::Rxt),
+    ("C_DEMOS", C_DEMOS, Read::C),
+    ("C_LAMBDA_CAPPED_DEMOS", C_LAMBDA_CAPPED_DEMOS, Read::C),
+    ("C_FAULT_DEMOS", C_FAULT_DEMOS, Read::C),
+    ("C_DISCARDED_STEP_FAULT_DEMOS", C_DISCARDED_STEP_FAULT_DEMOS, Read::C),
+    ("C_FOR_INITIALIZER_FAULT_DEMOS", C_FOR_INITIALIZER_FAULT_DEMOS, Read::C),
+    ("C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS", C_FOR_ASSIGNMENT_STEP_FAULT_DEMOS, Read::C),
+    ("C_STRUCT_DEMOS", C_STRUCT_DEMOS, Read::C),
+    ("C_STRUCT_FAULT_DEMOS", C_STRUCT_FAULT_DEMOS, Read::C),
+    ("ML_CURRYING_DEMOS", ML_CURRYING_DEMOS, Read::Ml),
+    ("ML_VARIANT_DEMOS", ML_VARIANT_DEMOS, Read::Ml),
+    ("STRING_OP_DEMOS", STRING_OP_DEMOS, Read::Rxt),
+    ("STRING_OP_STRICT_DEMOS", STRING_OP_STRICT_DEMOS, Read::Rxt),
+    ("STRING_OP_LAMBDA_REFUSED_DEMOS", STRING_OP_LAMBDA_REFUSED_DEMOS, Read::Rxt),
+    ("STRING_OP_FAULT_DEMOS", STRING_OP_FAULT_DEMOS, Read::Rxt),
+    ("STRING_OP_WIDE_DEMOS", STRING_OP_WIDE_DEMOS, Read::Rxt),
+    ("LIFT_DEMOS", LIFT_DEMOS, Read::Rxt),
+    ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
+    ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
+    ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
+];
+
+/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text.
+fn optimised_programs() -> Vec<(String, Program)> {
+    let mut out = Vec::new();
+    for &(_, entries, read) in OPTIMISED {
+        for entry in entries {
+            let (language, src) = match read {
+                Read::Rxt => (Language::Redextape, (*entry).to_owned()),
+                Read::C => (Language::C, (*entry).to_owned()),
+                Read::Ml => (Language::Ml, (*entry).to_owned()),
+                Read::RxtStem => {
+                    let path = format!("{}/../../web/src/examples/{entry}.rxt", env!("CARGO_MANIFEST_DIR"));
+                    (Language::Redextape, std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}")))
+                }
+                Read::MlStem => (Language::Ml, ml_example(entry)),
+            };
+            let modes = if language == Language::Ml { both_modes().to_vec() } else { vec![Options::default()] };
+            for options in modes {
+                let (prog, ds) = language.parse_with(&src, redextape_core::language::ParseFor::Run, options);
+                assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
+                let core = desugar(&prog.unwrap());
+                if let Ok(optimised) = lower_program_as(&core, RxmForm::Optimised) {
+                    out.push((src.clone(), optimised));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `OPTIMISED` names every `&[&str]` constant in this file and every list it takes from the corpus.
+#[test]
+fn every_list_is_run_optimised() {
+    let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/native_oracle.rs")).unwrap();
+    let mut declared: Vec<&str> = own
+        .lines()
+        .filter_map(|line| line.strip_prefix("const "))
+        .filter_map(|rest| rest.split_once(": &[&str]"))
+        .map(|(name, _)| name)
+        .collect();
+    let corpus =
+        ["FIRST_ORDER_DEMOS", "LAMBDA_LIMITATION_DEMOS", "BEYOND_FIELD_WIDTH_DEMOS", "SATURATION_DEMOS", "FAULT_DEMOS"];
+    declared.extend(corpus);
+    declared.sort_unstable();
+    let mut run: Vec<&str> = OPTIMISED.iter().map(|row| row.0).collect();
+    run.sort_unstable();
+    assert_eq!(run, declared);
+}
+
+/// Panics unless `native` and `run_rxm` end `prog` alike: the same raw result word and heap, the same
+/// fault text, or both at a cap.
+fn assert_ends_alike(native: &NativeRun, prog: &Program, label: &str) {
+    match (native, run_rxm(prog, DEFAULT_CAPS)) {
+        (NativeRun::Ran(n), RxmRun::Ran(r)) => assert_eq!(*n, r, "{label}: result word or heap differ"),
+        (NativeRun::Fault(n), RxmRun::Fault(r)) => assert_eq!(*n, r, "{label}: fault text differs"),
+        (NativeRun::HitCap, RxmRun::HitCap) => {}
+        (n, r) => panic!("{label}: native ended {n:?}, rxm {r:?}"),
+    }
+}
+
+/// Native runs every list's optimised program as `run_rxm` does, raw result and heap included: a native
+/// callee's `Loc`s start at zero, and a function's arity is the `Arg`s it reads. The pass changes every
+/// `OPTIMISE_DEMOS` program, so a rewrite its own checks hand back unchanged cannot pass unseen.
+#[test]
+fn optimised_native_matches_rxm() {
+    for src in OPTIMISE_DEMOS {
+        let core = core_of(src);
+        let built = lower_program(&core).unwrap();
+        assert_ne!(lower_program_as(&core, RxmForm::Optimised).unwrap(), built, "the pass left `{src}` as built");
+    }
+    for (src, prog) in optimised_programs() {
+        let native = redextape_native::jit::compile_and_run(&prog, DEFAULT_CAPS, redextape_native::OptLevel::default());
+        assert_ends_alike(&native, &prog, &src);
+    }
+}
+
+/// A self tail call no longer grows the stack, so a loop past the stack cap runs optimised; one that
+/// never ends caps in both forms.
+#[test]
+fn optimised_self_tail_calls_run_past_the_stack_cap_natively() {
+    let go = core_of("fn go(n, acc) { if n == 0 { acc } else { go(n - 1, acc + 1) } } go(150000, 0)");
+    let run = |core, form| {
+        let prog = lower_program_as(core, form).unwrap();
+        redextape_native::jit::compile_and_run(&prog, DEFAULT_CAPS, redextape_native::OptLevel::default())
+    };
+    assert!(matches!(run(&go, RxmForm::AsBuilt), NativeRun::HitCap));
+    let NativeRun::Ran(outcome) = run(&go, RxmForm::Optimised) else { panic!("the optimised loop gave no value") };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)));
+    let spin = core_of("fn spin(n) { spin(n) } spin(0)");
+    for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+        assert!(matches!(run(&spin, form), NativeRun::HitCap), "{form:?}");
     }
 }

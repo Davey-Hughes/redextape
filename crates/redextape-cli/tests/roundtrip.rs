@@ -628,3 +628,27 @@ fn an_emitted_rxm_with_deep_mixed_containers_exits_cleanly() {
     assert!(out.is_empty(), "{out}");
     assert!(err.contains("ran out of decode budget"), "{err}");
 }
+
+/// `--optimise` gives `map-fold.rxml`'s answer, which its TMs as built do not reach within their caps:
+/// through `run`, and through each file `emit --optimise` writes, the `.rxm` and the `.tm` in both
+/// encodings, read back by `run`.
+#[test]
+fn map_fold_runs_to_its_answer_optimised_through_run_and_every_emitted_file() {
+    let example = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml");
+    let dir = redextape_test_support::ScratchDir::new("roundtrip-optimise").unwrap();
+    let (code, out, err) = redextape(&["run", "--backend", "tm", "--optimise", example]);
+    assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""));
+    let rxm = dir.join("p.rxm");
+    let mut emits = vec![(rxm.clone(), vec!["--lang", "rxm"])];
+    for encoding in ["unary", "binary"] {
+        emits.push((dir.join(format!("{encoding}.tm")), vec!["--lang", "tm", "--encoding", encoding]));
+    }
+    for (art, flags) in emits {
+        let mut args = vec!["emit", example, "--optimise", "-o", art.to_str().unwrap()];
+        args.extend(flags);
+        let (code, _, err) = redextape(&args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+        let (code, out, err) = redextape(&["run", art.to_str().unwrap()]);
+        assert_eq!((code, out.as_str(), err.as_str()), (Some(0), "9\n", ""), "{}", art.display());
+    }
+}

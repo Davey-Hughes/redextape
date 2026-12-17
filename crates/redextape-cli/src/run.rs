@@ -11,6 +11,7 @@ use crate::input::Input;
 use crate::report;
 use redextape_core::RunError;
 use redextape_core::language::{Language, Options, ParseFor};
+use redextape_core::tm::RxmForm;
 
 /// Which evaluator runs a `.rxt` program. A `.tm` file is already a machine and takes none of these.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -41,6 +42,8 @@ pub enum Outcome {
 
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
 /// runs a `.rxt` program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
+/// `optimise` runs `Backend::Tm` from the optimised rxm program, and is refused with any other backend
+/// and on a `.tm` or `.rxm` file.
 ///
 /// # Errors
 ///
@@ -50,6 +53,7 @@ pub enum Outcome {
 pub fn run(
     input: &Input,
     backend: Option<Backend>,
+    optimise: bool,
     options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
@@ -114,13 +118,28 @@ pub fn run(
         writeln!(err, "error: `--backend` does not apply to {noun}")?;
         return Ok(Outcome::ToolFailed);
     }
+    if optimise {
+        let refusal = match (form, backend) {
+            (Form::Tm, _) => Some("`--optimise` does not apply to a `.tm` file, which is already a machine"),
+            (Form::Rxm, _) => Some("`--optimise` does not apply to a `.rxm` file, which is already a program"),
+            (Form::Rxt, Some(Backend::Tm)) => None,
+            (Form::Rxt, None | Some(Backend::Reference | Backend::Lambda)) => {
+                Some("`--optimise` applies to `--backend tm` only")
+            }
+        };
+        if let Some(refusal) = refusal {
+            writeln!(err, "error: {refusal}")?;
+            return Ok(Outcome::ToolFailed);
+        }
+    }
+    let form_asked = if optimise { RxmForm::Optimised } else { RxmForm::AsBuilt };
     match form {
         Form::Tm => run_artifact_text(&src, &label, out, err, color),
         Form::Rxm => run_rxm_artifact(&src, &label, out, err, color),
         Form::Rxt => match backend.unwrap_or_default() {
             Backend::Reference => run_reference(language, options, &src, &label, out, err, color),
             Backend::Lambda => run_lambda_backend(language, options, &src, &label, out, err, color),
-            Backend::Tm => run_tm_backend(language, options, &src, &label, out, err, color),
+            Backend::Tm => run_tm_backend(language, options, form_asked, &src, &label, out, err, color),
         },
     }
 }
@@ -692,9 +711,11 @@ fn print_lambda_value(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_tm_backend(
     language: Language,
     options: Options,
+    form: RxmForm,
     src: &str,
     label: &str,
     out: &mut impl std::io::Write,
@@ -705,7 +726,21 @@ fn run_tm_backend(
         return Ok(Outcome::ProgramFailed);
     };
     let enc = redextape_core::tm::Unary::default();
-    let (outcome, _width) = redextape_core::tm::run_tm_fitted(&core, &enc, redextape_core::tm::TM_DEFAULT_CAPS);
+    // One lowering, in the form asked for, then the same fitting search `run_tm_fitted` runs.
+    let prog = match redextape_core::tm::lower_program_as(&core, form) {
+        Ok(prog) => prog,
+        Err(e) => {
+            writeln!(err, "error: this program has no TM lowering: {e}")?;
+            return Ok(Outcome::ToolFailed);
+        }
+    };
+    let outcome = redextape_core::tm::run_tm_described_program(
+        &prog,
+        redextape_core::tm::EncodingKind::Unary,
+        ty.clone(),
+        redextape_core::tm::TM_DEFAULT_CAPS,
+    )
+    .map_or_else(|refused| refused, |d| d.run);
     match outcome {
         redextape_core::tm::TmRun::Ran { tapes } => {
             // `_opaque`, so a function reads as `<fn>`: the tape holds its heap cell, but nothing
@@ -752,7 +787,7 @@ fn run_tm_backend(
         }
         // Design §9.1.
         redextape_core::tm::TmRun::TooLarge => {
-            writeln!(err, "error: {}\n  try `--backend reference`, or a smaller program", tm_too_large(&core))?;
+            writeln!(err, "error: {}\n  try `--backend reference`, or a smaller program", tm_too_large(&prog))?;
             Ok(Outcome::ToolFailed)
         }
         redextape_core::tm::TmRun::LowerError(e) => {
@@ -774,14 +809,15 @@ pub(crate) fn write_curried_hint(err: &mut impl std::io::Write, curried: bool) -
     if curried { writeln!(err, "{CURRIED_HINT}") } else { Ok(()) }
 }
 
-/// What `run --backend tm` and `emit --lang tm` say of `TmRun::TooLarge`, after `error: `. The variant does
-/// not say which bound refused the program, so this asks `refused_before_building`: a program one of the
-/// four pre-checked bounds refused never reached the state ceiling, so it gets the sentence that names
-/// those four and not the ceiling, whose figure would be false for it. Every other `TooLarge` these
+/// What `run --backend tm` and `emit --lang tm` say of `TmRun::TooLarge` for `prog`, the rxm program the
+/// machine was refused for, after `error: `. The variant does not say which bound refused it, so this asks
+/// `refused_before_building`: a program one of the four pre-checked bounds refused never reached the
+/// state ceiling, so it gets the sentence that names those four and not the ceiling, whose figure would
+/// be false for it. Every other `TooLarge` these
 /// commands meet is the ceiling's (`main` refuses a pinned width out of range before either runs), and
 /// keeps its sentence.
-pub(crate) fn tm_too_large(core: &redextape_core::core::Core) -> String {
-    if redextape_core::tm::refused_before_building(core) {
+pub(crate) fn tm_too_large(prog: &redextape_core::tm::Program) -> String {
+    if redextape_core::tm::refused_before_building(prog) {
         format!(
             "the TM backend refuses this program: its register file, call-frame bank, `*` count (over {}) \
              or `/` and `%` count (over {}) is too large",
@@ -863,7 +899,7 @@ mod tests {
         let p = dir.join(filename);
         std::fs::write(&p, src).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(&Input::from_arg(&p), backend, Options::default(), &mut out, &mut err, false).unwrap();
+        let outcome = run(&Input::from_arg(&p), backend, false, Options::default(), &mut out, &mut err, false).unwrap();
         (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), outcome)
     }
 
@@ -935,7 +971,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            tm_too_large(&core),
+            tm_too_large(&redextape_core::tm::lower_program(&core).unwrap()),
             "this program lowers to more than 1000000 TM states\n  \
              the ceiling is `MAX_MACHINE_STATES`; a balanced expression tree reaches it from about 6 KB of source"
         );
@@ -1251,9 +1287,16 @@ mod tests {
         // A file that does not exist gets the λ refusal, not the read error, so the refusal comes first.
         let dir = redextape_test_support::ScratchDir::new("cli-rxlambda-missing").unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome =
-            run(&Input::from_arg(&dir.join("nope.rxlambda")), None, Options::default(), &mut out, &mut err, false)
-                .unwrap();
+        let outcome = run(
+            &Input::from_arg(&dir.join("nope.rxlambda")),
+            None,
+            false,
+            Options::default(),
+            &mut out,
+            &mut err,
+            false,
+        )
+        .unwrap();
         let err = String::from_utf8(err).unwrap();
         assert!(err.contains("is a λ term, which `run` does not take"), "refused before the read: {err}");
         assert!(matches!(outcome, Outcome::ToolFailed));

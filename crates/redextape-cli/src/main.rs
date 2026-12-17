@@ -96,11 +96,11 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Run { path, backend, ml_currying } => {
+        cli::Command::Run { path, backend, optimise, ml_currying } => {
             let input = Input::from_arg(&path);
             let inputs = std::slice::from_ref(&input);
             let Some(options) = source_options(ml_currying, &cfg, inputs, &mut err) else { return ExitCode::from(2) };
-            match run::run(&input, backend, options, &mut out, &mut err, color) {
+            match run::run(&input, backend, optimise, options, &mut out, &mut err, color) {
                 Ok(run::Outcome::Ran) => ExitCode::SUCCESS,
                 Ok(run::Outcome::ProgramFailed) => ExitCode::from(1),
                 Ok(run::Outcome::ToolFailed) => ExitCode::from(2),
@@ -110,7 +110,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        cli::Command::Emit { path, lang, encoding, field_width, reduce, out: dest, ml_currying } => {
+        cli::Command::Emit { path, lang, encoding, field_width, reduce, optimise, out: dest, ml_currying } => {
             // **THE FLAG IS RANGE-CHECKED HERE, BECAUSE THE CONFIG KEY IT OVERRIDES ALREADY IS.**
             // `config::validate` refuses `emit.field-width` outside `0 | PINNED_FIELD_WIDTHS` at exit 2.
             // Without this check core's pinned entry point still refuses such a width, but as `TooLarge`,
@@ -139,6 +139,7 @@ fn main() -> ExitCode {
                 encoding,
                 field_width,
                 reduce: reduce.as_deref(),
+                optimise,
                 defaults: emit::Defaults { encoding: cfg.emit.encoding, field_width: cfg.emit.field_width },
                 source,
             };

@@ -57910,3 +57910,63 @@ needed no change to the backends. `tm_exhaustive_bank_safety.rs` stays as it is.
 - **No optimiser writes these instructions yet**; rxm-cleanup keeps its rule that a destination stays apart from its
   operands.
 - `.rxm` input to the machines, and faster gadgets for fresh destinations.
+
+#### `--optimise` RUNS AND EMITS A CLEANED-UP rxm PROGRAM (2026-12-17 UTC, lane `rxm-cleanup`, on `main` at `6ca9c24` (#308))
+
+`tm::cleanup` makes the optimised form of a lowered rxm program: the same value and the same first fault, usually in
+far fewer steps. `RxmForm` lets a caller ask for the program as built or the optimised one, and `--optimise` asks for
+it from the command line. Without the flag, every byte of output stays the same. The design is
+`docs/superpowers/specs/2026-12-16-rxm-cleanup-design.md`.
+
+##### WHAT A PERSON SEES
+
+- `redextape run --backend tm --optimise web/src/examples/map-fold.rxml` prints `9` in about half a second. As built,
+  that machine stops at `TM_DEFAULT_CAPS`. Optimised, it takes 1,035,051 steps in unary and 340,069 in binary.
+- `emit --lang rxm --optimise` and `emit --lang tm --optimise` write the optimised program, with `--encoding`,
+  `--field-width` and `--reduce` as before. The file does not say that it was optimised, and `run` reads it like any
+  other.
+- `--optimise` with no backend, `--backend reference` or `--backend lambda` exits `2` with "`--optimise` applies to
+  `--backend tm` only". On a `.tm` or `.rxm` file it exits `2` because the file "is already a machine" or "already a
+  program", and a typed `--backend` is refused first. `emit --lang lambda --optimise` exits `2`.
+
+##### DECISIONS
+
+- **Four rewrites, each within one function**: copies forwarded within a block, dead and unreachable code removed, a
+  self call in tail position turned into a `jmp` to the function's entry, and `Loc`s recoloured. An instruction that
+  can fault (`head`, `tail`, `box_get`, `box_set`, `div`, `mod`, `fail`) is never removed or moved.
+- **An `Arg` is never forwarded**, because native code sets a function's arity from the `Arg`s it reads. A native
+  callee's `Loc`s start at zero, so the pass declines any program in which a function reads a `Loc` before writing
+  it.
+- **A program the pass cannot prove it understands comes back unchanged**, and so does one past `MAX_CLEANUP_INSTRS`
+  (100,000) or `MAX_CLEANUP_LIVE` (10,000,000). The pass checks its own result again, so a slip returns the input
+  rather than a wrong program.
+- **A program refused, overflowing or capped as built may get further optimised.** Of the swept lists,
+  `MATCH_ENUM_UNARY_CAPPED_DEMOS` now finishes in unary, `ML_TM_CAPPED` finishes in both encodings, and one of
+  `STRING_OP_WIDE_DEMOS` finishes in binary.
+- **`run --backend tm` lowers once** with `lower_program_as` and runs through `run_tm_described_program`, the same width
+  search `run_tm_fitted` makes. `refused_before_building` and `tm_too_large` take the refused `Program`, since the
+  two forms can meet different bounds.
+- **No config key.**
+
+##### THE SABOTAGES
+
+Each was applied alone to a saved copy, failed as listed, and was restored and compared equal.
+
+- No operand edge in the interference graph: the `go` demo caps in unary.
+- No edge for a dead `head`'s destination: the `head(ys)` demo faults.
+- `rr` facts kept over a `call`: 66 for 26. Facts kept when their source is written: 22 for 21.
+- `head` and `div` removable: `let x = head(nil); 5` gives 5.
+- A row deleted from `SWEPT`: `every_demo_list_is_swept`.
+- Classes coloured from the highest index down: `1 + 2 * 3` costs more in unary.
+- Liveness that skips `jz`'s read: `optimised_reads_no_unwritten_register`.
+- `origins` cut from the end: `optimised_keeps_faulting_instructions_in_order`.
+- `Arg`s forwarded: native gives 1 for 7.
+- Any tail call turned into a `jmp`: the pass's own check returns the `9` demo as built, which
+  `optimised_native_matches_rxm` reports.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **The web app has no optimised view.** The source map, the trace views and every snapshot describe the program as
+  built.
+- **The pass works within functions only.** It does not inline, and it turns only self calls in tail position into
+  jumps.

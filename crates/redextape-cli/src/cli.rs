@@ -75,6 +75,11 @@ pub enum Command {
         /// a known function all its arguments in one call. An error on any other input.
         #[arg(long, value_enum, value_name = "MODE")]
         ml_currying: Option<crate::form::CurryingArg>,
+        /// Run the optimised rxm program: the same value and the same first fault as the program as
+        /// built, usually in far fewer steps. `--backend tm` only: an error with any other backend or
+        /// on a `.tm` or `.rxm` file.
+        #[arg(long)]
+        optimise: bool,
     },
     /// Compile a program to a backend text form.
     Emit {
@@ -104,6 +109,11 @@ pub enum Command {
         /// than a silent no-op.
         #[arg(long, value_name = "STAGES")]
         reduce: Option<String>,
+        /// Compile the optimised rxm program: the same value and the same first fault as the program as
+        /// built, usually in far fewer steps. The file does not say it was optimised. `--lang tm` and
+        /// `--lang rxm` only: passing it with `--lang lambda` is an error.
+        #[arg(long)]
+        optimise: bool,
         /// Write here instead of standard output.
         #[arg(short = 'o', long)]
         out: Option<PathBuf>,

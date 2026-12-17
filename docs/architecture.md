@@ -106,7 +106,9 @@ has the four designs that were dropped.
 
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
-`Binary`.
+`Binary`. An opt-in cleanup pass (`cleanup.rs`) produces the optimised rxm form that
+`RxmForm::Optimised` and `--optimise` ask for: copies forwarded, dead code removed, self tail calls
+turned into jumps and registers shared, keeping the same value and the same first fault.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can
 run the file knowing nothing about this project. Three reductions rewrite a finished machine, to

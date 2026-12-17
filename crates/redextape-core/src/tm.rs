@@ -3,6 +3,7 @@
 
 pub mod attribute;
 pub mod build;
+pub mod cleanup;
 pub mod comments;
 pub mod decode;
 pub mod defunc;
@@ -184,6 +185,37 @@ pub fn lower_program_mapped(core: &Core) -> Result<Lowered, LowerError> {
 /// As `lower_program_mapped`.
 pub fn lower_program(core: &Core) -> Result<Program, LowerError> {
     lower_program_mapped(core).map(|l| l.program)
+}
+
+/// Which rxm program a lowering answers with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RxmForm {
+    /// `lower_program`'s program.
+    #[default]
+    AsBuilt,
+    /// A program with the same value and faults, usually in fewer steps.
+    Optimised,
+}
+
+/// `lower_program_mapped`, in the form asked for.
+///
+/// # Errors
+///
+/// As `lower_program_mapped`.
+pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, LowerError> {
+    match form {
+        RxmForm::AsBuilt => lower_program_mapped(core),
+        RxmForm::Optimised => lower_program_mapped(core).map(cleanup::cleanup),
+    }
+}
+
+/// `lower_program_mapped_as`'s program, for a caller that needs no origins.
+///
+/// # Errors
+///
+/// As `lower_program_mapped`.
+pub fn lower_program_as(core: &Core, form: RxmForm) -> Result<Program, LowerError> {
+    lower_program_mapped_as(core, form).map(|l| l.program)
 }
 
 /// One attempt at `enc`'s own width: lower, lay out the bank, simulate, and classify the halt.
@@ -506,16 +538,18 @@ pub fn run_tm_at(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
     attempt(&prog, enc, sm.n_slots(), caps).map_or(TmRun::TooLarge, |a| a.0)
 }
 
-/// Whether `core` is refused before any machine is built: by one of the four bounds `sized` checks (the
+/// Whether `prog` is refused before any machine is built: by one of the four bounds `sized` checks (the
 /// register file, the `Loc` bank of a program with calls, the `Mul` count, the `Div` and `Mod` count).
 /// `false` for a program those bounds admit, which the state ceiling can still refuse once its gadgets are
-/// built, and for one with no rxm lowering.
+/// built.
 ///
 /// `TmRun::TooLarge` does not carry which bound refused, and a caller explaining the refusal needs it: the
-/// state ceiling's figure is false for a program a count refused before any state was built.
+/// state ceiling's figure is false for a program a count refused before any state was built. It takes the
+/// refused `Program`, not its `Core`, because the as-built and optimised forms of one `Core` can meet
+/// different bounds.
 #[must_use]
-pub fn refused_before_building(core: &Core) -> bool {
-    matches!(lower_and_size(core), Err(TmRun::TooLarge))
+pub fn refused_before_building(prog: &Program) -> bool {
+    matches!(sized(prog), Err(TmRun::TooLarge))
 }
 
 #[cfg(test)]
@@ -667,10 +701,11 @@ mod run_tm_tests {
     /// `refused_before_building` answers for the four pre-checked bounds, and not for a program they admit.
     #[test]
     fn refused_before_building_is_the_pre_checked_refusals() {
-        assert!(refused_before_building(&too_many_divs()));
-        assert!(refused_before_building(&core_of(&too_many_muls())));
-        assert!(refused_before_building(&core_of(&a_frame_bank_too_wide())));
-        assert!(!refused_before_building(&core_of("1 + 2")));
+        let refused = |core: &Core| refused_before_building(&lower_program(core).expect("lowers to rxm"));
+        assert!(refused(&too_many_divs()));
+        assert!(refused(&core_of(&too_many_muls())));
+        assert!(refused(&core_of(&a_frame_bank_too_wide())));
+        assert!(!refused(&core_of("1 + 2")));
     }
 
     /// `sized` mirrors `div_count_unrepresentable` too, so the refusal above comes before `lower_tm_all`
@@ -1079,6 +1114,23 @@ mod run_tm_tests {
                     ),
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod rxm_form_tests {
+    use super::*;
+    use crate::tm::test_fixtures::core_of;
+
+    #[test]
+    fn as_built_is_the_program_lower_program_returns() {
+        for src in ["fn f(n) { n * 2 } f(3)", "fn ap(g, x) { g(x) } ap(|x| x + 1, 2)"] {
+            let core = core_of(src);
+            let want = lower_program_mapped(&core).unwrap();
+            let got = lower_program_mapped_as(&core, RxmForm::AsBuilt).unwrap();
+            assert_eq!((got.origins, got.synthetic), (want.origins, want.synthetic), "{src}");
+            assert_eq!(lower_program_as(&core, RxmForm::AsBuilt).unwrap(), want.program, "{src}");
         }
     }
 }
