@@ -1,0 +1,344 @@
+# Language guide
+
+redextape compiles three small languages. They share one type checker and one set of backends, so a
+program behaves the same whichever you write it in.
+
+| Language | Extension | In the style of |
+|---|---|---|
+| [redextape](#redextape) | `.rxt` | Rust |
+| [rxC](#rxc) | `.rxc` | C |
+| [rxML](#rxml) | `.rxml` | OCaml |
+
+You can write all three at [redextape.com](https://redextape.com), which has example programs in
+each, or run a file with the [command-line tool](../crates/redextape-cli/README.md):
+
+    redextape run shapes.rxt
+
+In the examples below, a `// =>` comment gives the program's answer.
+
+## redextape
+
+A program is a list of declarations and statements, and its answer is the expression at the end.
+
+```rust
+fn fact(n) {
+    if n == 0 {
+        1
+    } else {
+        n * fact(n - 1)
+    }
+}
+
+fact(4)
+// => 24
+```
+
+Comments start with `//` and run to the end of the line.
+
+### Types
+
+| Type | Values |
+|---|---|
+| `Nat` | `0`, `1`, `42` |
+| `Bool` | `true`, `false` |
+| `Char` | `'a'`, `'\n'`, `'\u{41}'` |
+| `String` | `"hi"` |
+| `List<T>` | `[]`, `[1, 2, 3]` |
+| `(A, B)` | `(1, true)`, with two or more parts |
+| `fn(A) -> B` | functions and closures |
+
+The checker works types out for itself, and you can write them where you want them. Functions can
+take type parameters.
+
+```rust
+fn twice(f: fn(Nat) -> Nat, x: Nat) -> Nat { f(f(x)) }
+fn id<T>(x: T) -> T { x }
+
+let xs: List<Nat> = [];
+let first = |p: (Nat, Nat)| p.0;
+
+(twice(|x| x * 3, 2), id(true), first((7, 8)))
+// => (18, true, 7)
+```
+
+### Operators
+
+- Arithmetic is `+`, `-`, `*`, `/` and `%`. There are no negative numbers: `3 - 5` is `0`. Dividing by
+  zero stops the program.
+- `&&`, `||` and `!` work on booleans.
+- `==` and `!=` compare numbers, booleans, characters, strings, lists and tuples. They don't work on
+  functions, structs or enums.
+- `<`, `<=`, `>` and `>=` order two numbers, two characters by code point, or two strings character by
+  character. A string that starts another comes before it.
+- `+` also joins two strings.
+
+### Variables and functions
+
+`let` names a value and `let mut` names one you can change. `+=`, `-=`, `*=`, `/=` and `%=` change a
+variable in place. A function's parameters can be changed without `mut`.
+
+```rust
+let (a, b) = (3, 4);
+let mut total = a;
+total += b;
+let add_a = |x| x + a;
+add_a(total)
+// => 10
+```
+
+A function or closure gives back its last expression, or leaves early with `return`. A function can
+call itself, and `fn`s written one after another can call each other. Otherwise, declare a function
+above the code that uses it. A closure can't call itself.
+
+### Control flow
+
+`if` is an expression when it has an `else`, and a statement when it doesn't. `while` loops on a
+condition, and `for` goes over a list or a range. `break` and `continue` work in both loops.
+
+```rust
+let mut total = 0;
+for i in 1..=10 {
+    if i == 2 { continue; }
+    if i > 4 { break; }
+    total += i;
+}
+total
+// => 8
+```
+
+`0..n` leaves `n` out and `1..=n` includes it. Used as a value, a range is a list: `0..3` is
+`[0, 1, 2]`.
+
+### Lists, strings and numbers
+
+| Method | What it gives |
+|---|---|
+| `xs.len()` | the number of items |
+| `xs.append(ys)` | the items of `xs`, then those of `ys` |
+| `xs.reverse()` | the items in the opposite order |
+| `xs.map(f)` | `f` applied to each item |
+| `xs.filter(p)` | the items `p` is true for |
+| `xs.fold(start, f)` | `f(acc, x)` applied to each item in turn, left to right |
+| `xs.sum()` | the total |
+| `xs.zip(ys)` | pairs of items, as long as the shorter list |
+| `s.len()` | the number of characters in a string |
+| `s.parse_nat()` | the number a string of decimal digits spells; anything else stops the program |
+| `n.to_string()` | a number in decimal |
+
+| Function | What it gives |
+|---|---|
+| `cons(x, xs)` | `xs` with `x` in front |
+| `head(xs)`, `tail(xs)` | the first item, and the rest; an empty list stops the program |
+| `is_empty(xs)` | whether a list has no items |
+| `nil` | the empty list, the same as `[]` |
+| `chars(s)`, `string(cs)` | a string as a list of characters, and back |
+| `code(c)`, `char(n)` | a character's code point, and the character with that code point |
+
+You can call your own functions as methods too: `x.f(y)` is `f(x, y)`.
+
+```rust
+fn double(x) { x * 2 }
+
+let words = ["one", "three"];
+(words.map(|w| w.len()).sum(), string(chars("abc").reverse()), 4.double())
+// => (8, "cba", 8)
+```
+
+The type has to be known where you call a method with more than one version, such as `len`, which
+lists and strings both have, and where you read a struct field or a tuple part. Bound with `let`,
+`|xs| xs.len()` needs an annotation on `xs`, and `|p| p.0` needs one on `p`. Passed to `xs.map`, they
+don't, because the list gives the type.
+
+### Pattern matching
+
+`match` picks the first arm whose pattern fits.
+
+```rust
+fn score(xs) {
+    match xs {
+        [] => 0,
+        [1] | [2] => 1,
+        [a, b] if a == b => a * 10,
+        [first, rest @ ..] => first + rest.sum(),
+    }
+}
+
+(score([2]), score([4, 4]), score([7, 8, 9]))
+// => (1, 40, 24)
+```
+
+A pattern can be a literal, a name, `_`, a tuple, a list, an enum variant, or several of these
+nested. `..` stands for the rest of a list and has to come last. The compiler rejects a `match` that
+misses a case and names a value it misses. It warns about an arm that can never be taken.
+
+`if let` and `while let` test one pattern. Put parentheses around a `&&` or `||` on the right of the
+`=`.
+
+```rust
+let mut xs = [1, 2, 3];
+let mut total = 0;
+while let [h, t @ ..] = xs {
+    total += h;
+    xs = t;
+}
+total
+// => 6
+```
+
+### Enums
+
+An enum's variants can hold values. Enums can take type parameters and refer to themselves. They're
+declared at the top level of a program.
+
+```rust
+enum Tree<T> { Leaf, Node(Tree<T>, T, Tree<T>) }
+
+fn total(t: Tree<Nat>) -> Nat {
+    match t {
+        Tree::Leaf => 0,
+        Tree::Node(left, n, right) => total(left) + n + total(right),
+    }
+}
+
+total(Tree::Node(Tree::Leaf, 3, Tree::Node(Tree::Leaf, 4, Tree::Leaf)))
+// => 7
+```
+
+You write `Option::Some(3)` and it prints as `Some(3)`. `Option` isn't built in, so declare it
+yourself: `enum Option<T> { None, Some(T) }`.
+
+### Structs
+
+```rust
+struct Point { x: Nat, y: Nat }
+
+let mut p = Point { x: 1, y: 2 };
+let x = 9;
+let q = Point { x, ..p };
+p.y += 10;
+(p, q.x)
+// => (Point { x: 1, y: 12 }, 9)
+```
+
+`Point { x, ..p }` copies `p` with `x` changed. Assigning to a field needs a `let mut` variable or a
+parameter, and works through nested fields. Structs can take type parameters. Struct patterns aren't
+supported yet.
+
+`p.f(1)` is a method call, so to call a function kept in a field, write `(p.f)(1)`.
+
+### Stopping with an error
+
+`panic("message")` stops the program with a message. `assert(condition)` and
+`assert(condition, "message")` stop it when the condition is false.
+
+## rxC
+
+rxC has the types `nat`, `bool`, `list<T>`, `struct` and `enum`. The answer is what `main` returns.
+
+```c
+enum kind { SQUARE, RECT };
+struct shape { enum kind kind; nat w; nat h; };
+
+nat area(struct shape s) {
+    switch (s.kind) {
+    case SQUARE: return s.w * s.w;
+    case RECT: return s.w * s.h;
+    }
+    return 0;
+}
+
+nat main() {
+    list<struct shape> shapes = {
+        {.kind = SQUARE, .w = 3, .h = 0},
+        {.kind = RECT, .w = 2, .h = 5}
+    };
+    nat total = 0;
+    while (!is_empty(shapes)) {
+        total += area(head(shapes));
+        shapes = tail(shapes);
+    }
+    return total;
+}
+// => 19
+```
+
+It has `if`, `while`, `for`, `switch`, `break`, `continue`, `return`, compound assignment, `++` and
+`--`. Lists use `cons`, `head`, `tail`, `is_empty` and `nil`.
+
+Where it differs from C:
+
+- There are no pointers, arrays, `int`, `char`, strings, `void`, `do` loops, `?:`, global variables,
+  prototypes or `#include`. A function can call one written below it.
+- A variable needs a value when it's declared, and a struct initializer names every member:
+  `{.x = 1, .y = 2}`.
+- Structs are copied when you assign or pass them.
+- A condition has to be a `bool`, so write `n != 0` and not `n`.
+- `case` labels can share a section, but a section can't fall through into the next. End it with
+  `break;` or `return`.
+- An `enum` is a set of named `nat` constants.
+
+## rxML
+
+In rxML, the answer is the value of `main`, which comes last.
+
+```ocaml
+type shape =
+  | Square of nat
+  | Rect of nat * nat
+
+let area s =
+  match s with
+  | Square n -> n * n
+  | Rect (w, h) -> w * h
+
+let rec total shapes =
+  match shapes with
+  | [] -> 0
+  | s :: rest -> area s + total rest
+
+let main = total [Square 3; Rect (2, 5)]
+(* => 19 *)
+```
+
+It has `let`, `let rec` with `and`, `fun`, `if`, `match` with guards and `|` patterns, lists with
+`::`, and `type` declarations that can take parameters (`'a`) and refer to each other with `and`.
+Numbers are `nat`, with `+`, `-` and `*`. Equality is `=` and `<>`.
+
+It has no division, strings, characters, tuples, `()`, records, `ref`, `function` or modules.
+
+### Currying
+
+Functions take one argument at a time, as in OCaml, so `add 1` is a function. Each extra argument is
+another call, which costs the Turing machine many steps. The all-at-once setting passes a known
+function all its arguments in one call, and `add 1` still works. It's *functions* in the site's source
+view menu, and [`--ml-currying all-at-once`](../crates/redextape-cli/README.md#currying) on the
+command line.
+
+## What each backend can run
+
+The backends agree on every program they can all finish, but some programs are out of reach for one of
+them. The site and the command-line tool then say why.
+
+### λ
+
+- A number above 2,998 written in the program is refused, because its Church numeral is too deep for
+  the reducer. So is a character with a code point above that, such as `'€'`.
+- Some programs with `let mut` have no λ-term. The common case is a closure that uses a `let mut`
+  variable from outside itself.
+- An rxC `for` loop is refused when its first or last clause calls a function, or divides by something
+  that could be zero.
+- Normal order only works out what the answer needs, so it can skip an error. `let x = 1 / 0; 3` is
+  `3` in the λ-calculus, and a division by zero in the interpreter.
+
+### Turing machine
+
+- Numbers have to fit a tape field, which is 64 cells at most. In unary that's a number up to 63, so
+  even the string `"hi"` is too big. Binary holds far larger numbers.
+- The machine's own heap addresses have to fit too, so a long list can be too big in unary.
+
+### Both
+
+- Neither can report an error such as a division by zero or a `panic`. A run that reaches one goes on
+  until it hits a limit, and its message isn't shown.
+- A run stops at a step limit, and on the site you can carry on past it. A λ-term that nests too deep
+  stops for good. Division is slow in the λ-calculus, and even a small one can reach either limit.

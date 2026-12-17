@@ -12,8 +12,8 @@
 # **WHY THIS GATE EXISTS: A README's FIGURE GOES STALE WHEN A DIFFERENT FILE CHANGES.** Adding one comment
 # line to a `grammar.js` falsifies a README that asserts that file's line count, and nothing fails.
 #
-# **`docs/architecture.md` AND `docs/development.md` HAVE REPO-LEVEL ROWS.** Their rows (`.` as the scope)
-# describe the workspace rather than a grammar, and every one is a structural grep that compiles nothing.
+# **`docs/architecture.md`, `docs/development.md` AND `docs/language.md` HAVE REPO-LEVEL ROWS.** Their rows (`.`
+# as the scope) describe the workspace rather than a grammar, and every one is a structural grep that compiles nothing.
 #
 # **HOW MANY DOCUMENTS THIS TABLE COVERS IS DELIBERATELY NOT STATED HERE:** a count goes stale when a README
 # gets rows — the same failure the gate exists to stop, one level up, in the gate's own file. Read the table.
@@ -238,6 +238,11 @@ derive() {
     rxm_refused_zeros)  n=$(too_deep_refused '[0, …]') ;;
     rxm_lowered_zeros)  n=$(( $(too_deep_refused '[0, …]') - 1 )) ;;
     rxm_refused_lists)  n=$(too_deep_refused '[[0], …]') ;;
+    # The language guide's limits. The λ one is `MAX_LAMBDA_LITERAL`, `MAX_TERM_DEPTH` less an offset, so both are
+    # read; a unary field holds one less than its width.
+    lambda_max_literal) n=$(( $(sed -nE 's/^pub const MAX_TERM_DEPTH: [a-z0-9]+ = ([0-9_]+);$/\1/p' crates/redextape-core/src/lambda/reduce.rs | tr -d _) - $(sed -nE 's/^pub const MAX_LAMBDA_LITERAL: u64 = MAX_TERM_DEPTH as u64 - ([0-9]+);$/\1/p' crates/redextape-core/src/lambda/lower.rs) )) ;;
+    tm_field_width)     n=$(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) ;;
+    tm_unary_max)       n=$(( $(sed -nE 's/^pub const MAX_FIELD_WIDTH: usize = ([0-9]+);$/\1/p' crates/redextape-core/src/tm/build.rs) - 1 )) ;;
     *) echo "check-doc-figures: unknown key '$key'" >&2; return 1 ;;
   esac
   echo "$((n))"
@@ -270,6 +275,9 @@ derive_cmd() {
     lambda_lower_depth) echo "grep -n 'const MAX_LAMBDA_LOWER_DEPTH' crates/redextape-core/src/lambda/lower.rs" ;;
     rxm_refused_zeros|rxm_refused_lists) echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs" ;;
     rxm_lowered_zeros)  echo "grep -n 'for (what, refused) in' crates/redextape-core/src/tm.rs  # the [0, …] row's count, less one" ;;
+    lambda_max_literal) echo "grep -nE 'const MAX_(TERM_DEPTH|LAMBDA_LITERAL)' crates/redextape-core/src/lambda/{reduce,lower}.rs" ;;
+    tm_field_width)     echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs" ;;
+    tm_unary_max)       echo "grep -n 'const MAX_FIELD_WIDTH' crates/redextape-core/src/tm/build.rs  # less one" ;;
   esac
 }
 
@@ -329,6 +337,9 @@ find_claim() {
 claims() {
   cat <<'ROWS'
 docs/architecture.md|.|workspace_crates|workspace crates under crates/|([0-9,]+|[A-Za-z]+) crates under
+docs/language.md|.|lambda_max_literal|the largest literal λ takes|A number above \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} written in the program
+docs/language.md|.|tm_field_width|the widest tape field|a tape field, which is \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} cells at most
+docs/language.md|.|tm_unary_max|the largest number a unary field holds|In unary that's a number up to \*{0,2}([0-9,]+|[A-Za-z]+)
 docs/development.md|.|precommit_hooks|pre-commit hooks (1 of 2: "There are N")|There are \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} pre-commit hooks
 docs/development.md|.|precommit_hooks|pre-commit hooks (2 of 2: "All N are fast enough")|All \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} are fast enough
 docs/development.md|.|wasm_browser_tests|wasm browser tests|has \*{0,2}([0-9,]+|[A-Za-z]+)\*{0,2} browser tests
@@ -516,7 +527,7 @@ self_test() {
       echo "  FAIL derive($k) returned '$v'" >&2; fails=$((fails + 1))
     fi
   done
-  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists; do
+  for k in wasm_exports wasm_tapenames_ordinal rxm_lower_depth lambda_lower_depth rxm_refused_zeros rxm_lowered_zeros rxm_refused_lists lambda_max_literal tm_field_width tm_unary_max; do
     v="$(derive "." "$k")"
     if [ "$v" -gt 0 ] 2>/dev/null; then
       echo "  ok   derive($k) = $v"

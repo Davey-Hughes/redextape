@@ -51,6 +51,16 @@ highlighter and starts `redextape-lsp` if it finds a built binary. `.tm` is also
 for Tcl, so the plugin takes a `.tm` file only when its text looks like a Turing machine or its path
 has a directory named `redextape`.
 
+To get diagnostics, formatting, navigation and hover as well as colour, build the language server in the
+plugin's directory, or put `redextape-lsp` on your `PATH`:
+
+```sh
+cargo build --release -p redextape-lsp
+```
+
+If you format through `conform.nvim`, give `redextape`, `redextape_rxm`, `redextape_lambda` and
+`redextape_tm` each a `{ lsp_format = "fallback" }` entry in `formatters_by_ft`.
+
 The plugin uses `main`'s API, so on nvim-treesitter's `master` branch it registers no parsers.
 There, follow the hand-written setup in each grammar's
 [editor section](tree-sitter-redextape/README.md#installing-it-in-an-editor) instead. Keep the

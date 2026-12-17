@@ -36,8 +36,12 @@ side by side in a web app. Read `docs/architecture.md` first.
   Setup, usage and reference material live in `docs/` or a component's
   README, linked from that list.
   Its screenshot is hosted off-repo; don't commit images for it.
-- `docs/architecture.md` is status and crates, `docs/development.md` building,
-  CI and checks, `docs/conventions.md` how changes reach `main`.
+- `docs/language.md` is the guide to the three languages. A language change goes
+  there, with an example whose `// =>` answer you ran; the README names a
+  feature only if a newcomer needs it.
+- `docs/architecture.md` is how it is built, `docs/development.md` building,
+  CI and checks, `docs/conventions.md` how changes reach `main`. They say how
+  things are now; history goes in `docs/superpowers/notes/`.
 - A component with its own readers keeps its own README:
   `crates/redextape-cli/README.md`, `grammars/README.md` and one per grammar.
   Prose the grammar READMEs share has one source in `grammars/shared/`; edit
