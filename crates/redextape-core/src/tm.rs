@@ -9,6 +9,7 @@ pub mod decode;
 pub mod defunc;
 pub mod encoding;
 pub mod header;
+pub mod known_closures;
 pub mod lower_rxm;
 pub mod lower_tm;
 pub mod machine;
@@ -205,7 +206,7 @@ pub enum RxmForm {
 pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, LowerError> {
     match form {
         RxmForm::AsBuilt => lower_program_mapped(core),
-        RxmForm::Optimised => lower_program_mapped(core).map(cleanup::cleanup),
+        RxmForm::Optimised => known_closures::lower(core).map(cleanup::cleanup),
     }
 }
 

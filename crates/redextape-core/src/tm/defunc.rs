@@ -2201,7 +2201,7 @@ fn with(locals: &BTreeSet<String>, name: &str) -> BTreeSet<String> {
 /// depth is within bound. Iterative (explicit `(node, depth)` worklist, no native recursion) so this
 /// itself can never overflow, however deep `core` is -- the guard's own scan must be unconditionally
 /// total. Mirrors `max_id`'s traversal shape, reusing `push_children`.
-fn too_deep_node(core: &Core) -> Option<NodeId> {
+pub(crate) fn too_deep_node(core: &Core) -> Option<NodeId> {
     let mut stack: Vec<(&Core, u32)> = vec![(core, 1)];
     while let Some((n, d)) = stack.pop() {
         if d > MAX_DEFUNC_DEPTH {
@@ -2217,7 +2217,7 @@ fn too_deep_node(core: &Core) -> Option<NodeId> {
 }
 
 /// The maximum `NodeId` in `core`, used to seed a synthetic `NodeGen` past the input's ids.
-fn max_id(core: &Core) -> NodeId {
+pub(crate) fn max_id(core: &Core) -> NodeId {
     let mut max = core.id();
     let mut stack = vec![core];
     while let Some(n) = stack.pop() {

@@ -57970,3 +57970,68 @@ Each was applied alone to a saved copy, failed as listed, and was restored and c
   built.
 - **The pass works within functions only.** It does not inline, and it turns only self calls in tail position into
   jumps.
+
+#### OPTIMISED rxm CALLS KNOWN CLOSURES DIRECTLY (2026-12-17 UTC, lane `known-closures`, on `main` at `6ca9c24` (#308))
+
+This answers the ranked pass set's first entry, closure specialization and known-callee devirtualization, which
+the step survey put at 25.6% of its TM steps. `lower_program_as(core, RxmForm::Optimised)` — reached from the CLI
+via `--optimise` (from #313) — now runs `tm/known_closures.rs` before `defunc`, followed by `tm::cleanup`: each
+call of a closure that is known at the call becomes a direct call of a first-order copy of its function, and
+`defunc` dispatches only what stays unknown. `RxmForm::AsBuilt` is unchanged, and so is λ. Spec:
+`docs/superpowers/specs/2026-12-16-known-closures-design.md`.
+
+##### WHAT IT MEASURED
+
+Unary TM steps for the rxm program, as built and with `known_closures` alone (before `tm::cleanup`):
+
+| Example | As built | `known_closures` |
+| --- | --- | --- |
+| `closure.rxt` | 79,307 | 13,857 |
+| `map-fold.rxt` | 266,863 | 121,620 |
+| `shapes.rxt` | 630,767 | 363,493 |
+| `map-fold.rxml`, curried | the 5,000,000-step cap | 233,162 |
+| `map-fold.rxml`, all at once | 437,616 | 211,565 |
+
+All five end first order: their optimised programs have no `$applyN`. Over every demo list in
+`three_way_oracle.rs`, measured on `known_closures` alone before `cleanup`, the 115 programs that the pass changed
+and that ran as built took 27,405,441 unary steps as built and 10,833,500 after `known_closures`, and 8,492,362
+binary steps as built and 3,303,545 after `known_closures`. None took more on either machine. The step survey was
+not re-run; it still measures the as-built form.
+
+##### DECISIONS
+
+- **A program refused as built may run optimised.** `[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()` has no
+  as-built lowering (a cyclic higher-order call graph through `$list_map`) and gives 21 optimised. When both forms
+  are refused, the error is the as-built one, and a rewrite that does not lower is dropped for the as-built program.
+- **A curried call written out in full is one call of one copy.** `fold f acc xs` in curried rxML takes all its
+  arguments at once, with no closure for each partial application. This took the curried `map-fold.rxml` from the
+  throwaway pass's 236,731 steps to 233,162.
+- **Captures take at most their parameter's place, packed once where the closure is made.** Packed at each use
+  instead, the `ap(f, ap(f, …))` demo took 300,907 unary steps for 213,190 as built; packed once, it takes 134,471.
+- **Bounds:** closures nest at most four deep, the output has at most four times the input's nodes, and a name at
+  fault becomes a run-time value for up to eight restarts. The 24-copy `go` demo comes back as built.
+
+##### THE SABOTAGES
+
+Each was a hand edit of `known_closures.rs`, restored from a saved copy and compared equal:
+
+- No renaming: `[120, 110]` for `[10, 20]` on a `CAPTURE_DEMOS` program.
+- A mutable capture treated as known: 0 for 2 on a `LAMBDA_LIMITATION_DEMOS` program.
+- Earlier arguments not bound: 31 for 37 on `KNOWN_CLOSURE_TM_ONLY_DEMOS`.
+- An unread argument of a partial application dropped: 3 for `division by zero`.
+- Packing at each use: the step counts above, in `known_closures_never_take_more_steps`.
+- Partial applications unknown: curried `map-fold.rxml` keeps `$apply1`.
+- Keeping the source functions: `map-fold.rxt`'s rewrite no longer lowers.
+- One parameter per capture: `go` takes 6 parameters for 2.
+- Ids from 0: a minted id is a source node's, on `CAPTURE_TM_ONLY_DEMOS`.
+- Giving up at the first bound: the `map` beside an endless function is no longer known.
+- No size bound: 622 nodes for 51 on the 24-copy `go` demo.
+- Returning the rewrite's error: the too-deep `map` chain fails where as built it runs.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Inlining**, the ranked set's third entry, which can now see through the direct calls; also constants, fusing
+  `map` into `fold`, and tail calls.
+- **The web app has no optimised switch.** `--optimise` (from #313) now runs `known_closures` before `defunc`
+  followed by `cleanup` from the CLI, leaving only the web switch unbuilt.
+- **A nested `fn` that reads a mutable stays where it stands**, for #302's lifting.

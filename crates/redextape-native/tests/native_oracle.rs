@@ -2224,10 +2224,15 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
     ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
     ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
+    ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
 ];
 
-/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text.
-fn optimised_programs() -> Vec<(String, Program)> {
+/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
+/// and whether it differs from the as-built lowering.
+fn optimised_programs() -> Vec<(String, Program, bool)> {
     let mut out = Vec::new();
     for &(_, entries, read) in OPTIMISED {
         for entry in entries {
@@ -2247,7 +2252,8 @@ fn optimised_programs() -> Vec<(String, Program)> {
                 assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
                 let core = desugar(&prog.unwrap());
                 if let Ok(optimised) = lower_program_as(&core, RxmForm::Optimised) {
-                    out.push((src.clone(), optimised));
+                    let changed = lower_program(&core).as_ref() != Ok(&optimised);
+                    out.push((src.clone(), optimised, changed));
                 }
             }
         }
@@ -2255,21 +2261,22 @@ fn optimised_programs() -> Vec<(String, Program)> {
     out
 }
 
-/// `OPTIMISED` names every `&[&str]` constant in this file and every list it takes from the corpus.
+/// `OPTIMISED` names every `&[&str]` constant in this file and in `common/corpus.rs`.
 #[test]
 fn every_list_is_run_optimised() {
-    let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/native_oracle.rs")).unwrap();
-    let mut declared: Vec<&str> = own
-        .lines()
-        .filter_map(|line| line.strip_prefix("const "))
-        .filter_map(|rest| rest.split_once(": &[&str]"))
-        .map(|(name, _)| name)
-        .collect();
-    let corpus =
-        ["FIRST_ORDER_DEMOS", "LAMBDA_LIMITATION_DEMOS", "BEYOND_FIELD_WIDTH_DEMOS", "SATURATION_DEMOS", "FAULT_DEMOS"];
-    declared.extend(corpus);
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let mut declared = Vec::new();
+    for file in ["tests/native_oracle.rs", "tests/common/corpus.rs"] {
+        let text = std::fs::read_to_string(format!("{dir}/{file}")).unwrap();
+        for line in text.lines() {
+            let line = line.strip_prefix("pub ").unwrap_or(line);
+            if let Some((name, _)) = line.strip_prefix("const ").and_then(|rest| rest.split_once(": &[&str]")) {
+                declared.push(name.to_owned());
+            }
+        }
+    }
     declared.sort_unstable();
-    let mut run: Vec<&str> = OPTIMISED.iter().map(|row| row.0).collect();
+    let mut run: Vec<String> = OPTIMISED.iter().map(|row| row.0.to_owned()).collect();
     run.sort_unstable();
     assert_eq!(run, declared);
 }
@@ -2295,10 +2302,13 @@ fn optimised_native_matches_rxm() {
         let built = lower_program(&core).unwrap();
         assert_ne!(lower_program_as(&core, RxmForm::Optimised).unwrap(), built, "the pass left `{src}` as built");
     }
-    for (src, prog) in optimised_programs() {
-        let native = redextape_native::jit::compile_and_run(&prog, DEFAULT_CAPS, redextape_native::OptLevel::default());
+    let mut changed = 0;
+    for (src, prog, differed) in optimised_programs() {
+        changed += usize::from(differed);
+        let native = jit::compile_and_run(&prog, DEFAULT_CAPS, OptLevel::default());
         assert_ends_alike(&native, &prog, &src);
     }
+    assert!(changed > 50, "only {changed} programs changed optimised");
 }
 
 /// A self tail call no longer grows the stack, so a loop past the stack cap runs optimised; one that
@@ -2316,5 +2326,58 @@ fn optimised_self_tail_calls_run_past_the_stack_cap_natively() {
     let spin = core_of("fn spin(n) { spin(n) } spin(0)");
     for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
         assert!(matches!(run(&spin, form), NativeRun::HitCap), "{form:?}");
+    }
+}
+
+/// Copies of `three_way_oracle.rs`'s four known-closure lists, kept equal to them by that file's
+/// `known_closure_demos_stay_synced_with_every_copy`: programs whose closures are known where they are
+/// called, run as built here and optimised by `optimised_native_matches_rxm`.
+const KNOWN_CLOSURE_DEMOS: &[&str] = &[
+    "let n = 2; let f = |x| x + n; let n = 10; f(1) + n",
+    "fn run(f) { f(1) } run(|x| x + 1)",
+    "fn f(n) { fn add(x) { x + n } [1, 2].map(add).sum() } f(3)",
+    "fn compose(f, g) { |x| f(g(x)) } compose(compose(|x| x + 1, |x| x * 2), |x| x + 3)(4)",
+    "fn ap(f, x) { f(x) } fn go(f, n) { ap(|y| f(y) + n, 1) } let a = 1; let b = 2; go(|x| x * a + b, 5)",
+    "fn go(n, f) { if n == 0 { f(0) } else { go(n - 1, f) } } let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; \
+     go(12, |x| x + a + b + c + d + e)",
+    "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } let fs = [inc, |x| x * 2]; \
+     if fs.map(|f| f(3)).sum() == 10 { head(fs)(1) } else { ap(inc, 5) }",
+    "fn f(g, n) { if n == 0 { g(0) } else { f(|x| g(x) + 1, n - 1) } } f(|x| x, 6) + [1, 2].map(|x| x + 1).sum()",
+    "fn ap(f, x) { f(x) } let a = 1; let b = 2; let f = |x| x + a + b; ap(f, ap(f, ap(f, ap(f, 0))))",
+    "fn go(n, a, b, c, d) { if n == 0 { a(b(c(d(0)))) } else { go(n - 1, b, c, d, a) + go(n - 1, b, a, c, d) } } \
+     go(1, |x| x + 1, |x| x * 2, |x| x + 3, |x| x)",
+];
+
+/// See `KNOWN_CLOSURE_DEMOS`; rxML, run in both currying modes.
+const KNOWN_CLOSURE_ML_DEMOS: &[&str] = &["let add3 a b c = a + b + c let rec map f xs = match xs with \
+     | [] -> [] | x :: rest -> f x :: map f rest let main = map (add3 (1 + 1) 2) [1; 2]"];
+
+/// See `KNOWN_CLOSURE_DEMOS`; λ refuses it.
+const KNOWN_CLOSURE_TM_ONLY_DEMOS: &[&str] = &["fn adder(k) { |x| x + k } fn go(a, f, b) { f(a) * 2 + b } \
+     let mut n = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })"];
+
+/// See `KNOWN_CLOSURE_DEMOS`; it faults.
+const KNOWN_CLOSURE_FAULT_DEMOS: &[&str] = &["fn k(a) { |x| x } fn ap(f, x) { f(x) } ap(k(1 / 0), 3)"];
+
+#[test]
+fn native_matches_rxm_interp_on_known_closures() {
+    for src in KNOWN_CLOSURE_DEMOS.iter().chain(KNOWN_CLOSURE_TM_ONLY_DEMOS) {
+        assert_native_matches_rxm(src);
+    }
+    for src in KNOWN_CLOSURE_ML_DEMOS {
+        for options in both_modes() {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+    for src in KNOWN_CLOSURE_FAULT_DEMOS {
+        let Err(RunError::Runtime(e)) = run(src) else { panic!("the reference ran {src}") };
+        let program = lower_program(&core_of(src)).unwrap();
+        match (run_rxm(&program, DEFAULT_CAPS), run_native(&core_of(src), DEFAULT_CAPS)) {
+            (RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                assert_eq!(rxm, e.message, "rxm fault for {src}");
+                assert_eq!(native, e.message, "native fault for {src}");
+            }
+            (x, n) => panic!("expected faults for {src}:\n  rxm={x:?}\n  native={n:?}"),
+        }
     }
 }

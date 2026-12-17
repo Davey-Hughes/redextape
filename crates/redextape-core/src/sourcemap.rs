@@ -362,15 +362,15 @@ mod tests {
     }
 
     /// The optimised program keeps each instruction's construct: every instruction it holds is one the
-    /// program as built holds with the same owner, a self tail call's `jmp` standing for its `call`. Read
-    /// through `owners`, since the `SourceMap` describes the program as built. In `FACT` every
-    /// instruction still has an owner with source.
+    /// program before the cleanup pass holds with the same owner, a self tail call's `jmp` standing for
+    /// its `call`. Read through `owners`, since the `SourceMap` describes the program as built. In `FACT`
+    /// every instruction still has an owner with source.
     #[test]
     fn optimised_instructions_keep_their_constructs() {
         let mnemonic = |i: &crate::tm::Instr| print_instr(i).split('\t').next().unwrap_or_default().to_owned();
         for src in [FACT, MAP] {
             let (core, map) = map_of(src);
-            let built = rxm_half(&core).expect("the sample lowers");
+            let built = crate::tm::known_closures::lower(&core).expect("the sample lowers");
             let optimised = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimised).unwrap();
             let owned = owners(&optimised);
             assert_eq!(owned.len(), optimised.program.code.len(), "{src}");

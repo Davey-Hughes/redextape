@@ -1442,10 +1442,15 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
     ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
     ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
+    ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
 ];
 
-/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text.
-fn optimised_programs() -> Vec<(String, Program)> {
+/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
+/// and whether it differs from the as-built lowering.
+fn optimised_programs() -> Vec<(String, Program, bool)> {
     let mut out = Vec::new();
     for &(_, entries, read) in OPTIMISED {
         for entry in entries {
@@ -1469,7 +1474,8 @@ fn optimised_programs() -> Vec<(String, Program)> {
                 assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
                 let core = desugar(&prog.unwrap());
                 if let Ok(optimised) = lower_program_as(&core, RxmForm::Optimised) {
-                    out.push((src.clone(), optimised));
+                    let changed = lower_program(&core).as_ref() != Ok(&optimised);
+                    out.push((src.clone(), optimised, changed));
                 }
             }
         }
@@ -1493,12 +1499,12 @@ fn every_list_is_run_optimised() {
     assert_eq!(run, declared);
 }
 
-/// Panics unless `native` and `run_rxm` end `prog` alike: the same raw result word and heap, the same
-/// fault text, or both at a cap.
-fn assert_ends_alike(native: &NativeRun, prog: &Program, label: &str) {
-    match (native, run_rxm(prog, DEFAULT_CAPS)) {
-        (NativeRun::Ran(n), RxmRun::Ran(r)) => assert_eq!(*n, r, "{label}: result word or heap differ"),
-        (NativeRun::Fault(n), RxmRun::Fault(r)) => assert_eq!(*n, r, "{label}: fault text differs"),
+/// Panics unless `native` and `rxm` ended alike: the same raw result word and heap, the same fault
+/// text, or both at a cap.
+fn assert_ends_alike(native: &NativeRun, rxm: &RxmRun, label: &str) {
+    match (native, rxm) {
+        (NativeRun::Ran(n), RxmRun::Ran(r)) => assert_eq!(n, r, "{label}: result word or heap differ"),
+        (NativeRun::Fault(n), RxmRun::Fault(r)) => assert_eq!(n, r, "{label}: fault text differs"),
         (NativeRun::HitCap, RxmRun::HitCap) => {}
         (n, r) => panic!("{label}: native ended {n:?}, rxm {r:?}"),
     }
@@ -1514,12 +1520,16 @@ fn optimised_llvm_matches_rxm_at_every_level() {
         let built = lower_program(&core).unwrap();
         assert_ne!(lower_program_as(&core, RxmForm::Optimised).unwrap(), built, "the pass left `{src}` as built");
     }
-    for (src, prog) in optimised_programs() {
+    let mut changed = 0;
+    for (src, prog, differed) in optimised_programs() {
+        changed += usize::from(differed);
+        let rxm = run_rxm(&prog, DEFAULT_CAPS);
         for opt in OPT_LEVELS {
-            let native = redextape_native::llvm::compile_and_run(&prog, DEFAULT_CAPS, opt);
-            assert_ends_alike(&native, &prog, &format!("{src} at {opt:?}"));
+            let native = llvm::compile_and_run(&prog, DEFAULT_CAPS, opt);
+            assert_ends_alike(&native, &rxm, &format!("{src} at {opt:?}"));
         }
     }
+    assert!(changed > 50, "only {changed} programs changed optimised");
 }
 
 /// A self tail call no longer grows the stack, so a loop past the stack cap runs optimised at every
@@ -1539,6 +1549,58 @@ fn optimised_self_tail_calls_run_past_the_stack_cap_on_llvm() {
         assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)), "{opt:?}");
         for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
             assert!(matches!(run(&spin, form), NativeRun::HitCap), "{opt:?} {form:?}");
+        }
+    }
+}
+
+/// Copies of `three_way_oracle.rs`'s four known-closure lists, kept equal to them by that file's
+/// `known_closure_demos_stay_synced_with_every_copy`: programs whose closures are known where they are
+/// called, run as built here and optimised by `optimised_llvm_matches_rxm_at_every_level`.
+const KNOWN_CLOSURE_DEMOS: &[&str] = &[
+    "let n = 2; let f = |x| x + n; let n = 10; f(1) + n",
+    "fn run(f) { f(1) } run(|x| x + 1)",
+    "fn f(n) { fn add(x) { x + n } [1, 2].map(add).sum() } f(3)",
+    "fn compose(f, g) { |x| f(g(x)) } compose(compose(|x| x + 1, |x| x * 2), |x| x + 3)(4)",
+    "fn ap(f, x) { f(x) } fn go(f, n) { ap(|y| f(y) + n, 1) } let a = 1; let b = 2; go(|x| x * a + b, 5)",
+    "fn go(n, f) { if n == 0 { f(0) } else { go(n - 1, f) } } let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; \
+     go(12, |x| x + a + b + c + d + e)",
+    "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } let fs = [inc, |x| x * 2]; \
+     if fs.map(|f| f(3)).sum() == 10 { head(fs)(1) } else { ap(inc, 5) }",
+    "fn f(g, n) { if n == 0 { g(0) } else { f(|x| g(x) + 1, n - 1) } } f(|x| x, 6) + [1, 2].map(|x| x + 1).sum()",
+    "fn ap(f, x) { f(x) } let a = 1; let b = 2; let f = |x| x + a + b; ap(f, ap(f, ap(f, ap(f, 0))))",
+    "fn go(n, a, b, c, d) { if n == 0 { a(b(c(d(0)))) } else { go(n - 1, b, c, d, a) + go(n - 1, b, a, c, d) } } \
+     go(1, |x| x + 1, |x| x * 2, |x| x + 3, |x| x)",
+];
+
+/// See `KNOWN_CLOSURE_DEMOS`; rxML, run in both currying modes.
+const KNOWN_CLOSURE_ML_DEMOS: &[&str] = &["let add3 a b c = a + b + c let rec map f xs = match xs with \
+     | [] -> [] | x :: rest -> f x :: map f rest let main = map (add3 (1 + 1) 2) [1; 2]"];
+
+/// See `KNOWN_CLOSURE_DEMOS`; λ refuses it.
+const KNOWN_CLOSURE_TM_ONLY_DEMOS: &[&str] = &["fn adder(k) { |x| x + k } fn go(a, f, b) { f(a) * 2 + b } \
+     let mut n = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })"];
+
+/// See `KNOWN_CLOSURE_DEMOS`; it faults.
+const KNOWN_CLOSURE_FAULT_DEMOS: &[&str] = &["fn k(a) { |x| x } fn ap(f, x) { f(x) } ap(k(1 / 0), 3)"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_known_closures() {
+    for src in KNOWN_CLOSURE_DEMOS.iter().chain(KNOWN_CLOSURE_TM_ONLY_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+    for currying in Currying::ALL {
+        for src in KNOWN_CLOSURE_ML_DEMOS {
+            assert_cross_backend_agree_with(Language::Ml, Options { currying }, src);
+        }
+    }
+    for src in KNOWN_CLOSURE_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
         }
     }
 }

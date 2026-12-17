@@ -43,10 +43,10 @@ use redextape_core::library;
 use redextape_core::parser::parse;
 use redextape_core::prelude::BUILTIN_NAMES;
 use redextape_core::tm::{
-    Binary, DEFAULT_CAPS as RXM_CAPS, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun, TM_DEFAULT_CAPS,
-    TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_rxm_ty_opaque, decode_tape_reason,
-    decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with, print_tm_with, run_caps,
-    run_rxm, run_tm_described, run_tm_fitted, simulate_final, value_of_run,
+    Binary, DEFAULT_CAPS as RXM_CAPS, DescribedRun, Encoding, EncodingKind, MAX_FIELD_WIDTH, RxmHeader, RxmRun,
+    TM_DEFAULT_CAPS, TmCaps, TmRun, TmStatus, Unary, decode_rxm_ty_file_reason, decode_rxm_ty_opaque,
+    decode_tape_reason, decode_tape_ty_opaque, lower_program, parse_rxm_full, parse_tm_full, print_rxm_with,
+    print_tm_with, run_caps, run_rxm, run_tm_described, run_tm_fitted, simulate_final, value_of_run,
 };
 use redextape_core::token::TokenKind;
 use redextape_core::trace::{RxmCursor, RxmStatus, StepEvent, TmCursor, WordTag};
@@ -3982,8 +3982,8 @@ fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_preve
 // ============================================================================================
 // The optimised form
 //
-// `RxmForm::Optimised` runs `tm::cleanup` over the program as built. It promises the same value and the
-// same first fault, so every list in this file is swept through it on rxm and both TMs.
+// `RxmForm::Optimised` runs `tm::known_closures` before `defunc`, then `tm::cleanup`. It promises the
+// same value and the same first fault, so every list in this file is swept through it on rxm and both TMs.
 // ============================================================================================
 
 /// Programs the cleanup pass rewrites: a call to a later function, a self tail call that swaps its
@@ -4095,6 +4095,10 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LIFT_ML_DEMOS", LIFT_ML_DEMOS, Read::Ml),
     ("LIFT_TM_ONLY_DEMOS", LIFT_TM_ONLY_DEMOS, Read::Rxt),
     ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
+    ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
+    ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
 ];
 
 /// One program a swept list holds: its language, its options and its text.
@@ -4160,11 +4164,17 @@ fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
     let prog = parsed_with(language, options, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
+    // A program refused as built may run optimised (known closures can lift the refusal), and then counts
+    // as stopping short as built.
     let (built, optimised) =
         match (lower_program_as(&core, RxmForm::AsBuilt), lower_program_as(&core, RxmForm::Optimised)) {
-            (Ok(built), Ok(optimised)) => (built, optimised),
-            (Err(_), Err(_)) => return [Came::Refused; 3],
-            (b, o) => panic!("{src}: one form lowers and the other does not:\n  as built={b:?}\n  optimised={o:?}"),
+            (Ok(built), Ok(optimised)) => (Some(built), optimised),
+            (Err(_), Ok(optimised)) => (None, optimised),
+            (Err(b), Err(o)) => {
+                assert_eq!(o, b, "refused optimised with another error than as built: {src}");
+                return [Came::Refused; 3];
+            }
+            (b, o) => panic!("{src}: lowers as built and not optimised:\n  as built={b:?}\n  optimised={o:?}"),
         };
     let rxm = match run_rxm(&optimised, RXM_CAPS) {
         RxmRun::Ran(outcome) => {
@@ -4177,7 +4187,9 @@ fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
             Came::Fault
         }
         RxmRun::HitCap => {
-            let as_built = run_rxm(&built, RXM_CAPS);
+            let built =
+                built.as_ref().unwrap_or_else(|| panic!("optimised rxm caps on program refused as built: {src}"));
+            let as_built = run_rxm(built, RXM_CAPS);
             assert_eq!(as_built, RxmRun::HitCap, "optimised rxm caps where the program as built does not: {src}");
             Came::Capped
         }
@@ -4201,7 +4213,10 @@ fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
             Err(other) => panic!("{src}: the optimised {kind:?} TM refused with {other:?}"),
         };
         if *leg != Came::Value && want.is_ok() {
-            let as_built = run_tm_described_program(&built, kind, ty.clone(), caps);
+            let built = built.as_ref().unwrap_or_else(|| {
+                panic!("the optimised {kind:?} TM came to {leg:?} on program refused as built: {src}")
+            });
+            let as_built = run_tm_described_program(built, kind, ty.clone(), caps);
             assert!(
                 !matches!(&as_built, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
                 "the optimised {kind:?} TM came to {leg:?} where the program as built ran: {src}"
@@ -4240,6 +4255,15 @@ fn optimised_agrees_on_every_demo_list() {
     only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
+    // Refused as built, a capture `defunc` cannot carry: optimised, the closures are known and carry it.
+    for (src, want) in CAPTURE_REFUSED_DEMOS[2..].iter().zip([4, 5]) {
+        let core = core_of(src);
+        assert!(lower_program(&core).is_err(), "{src}");
+        let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimised).unwrap(), RXM_CAPS) else {
+            panic!("{src}")
+        };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(want)), "{src}");
+    }
 }
 
 /// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too.
@@ -4537,4 +4561,186 @@ proptest! {
         prop_assume!(ds.is_empty());
         optimised_legs(Language::Redextape, Options::default(), &src);
     }
+}
+
+/// Programs whose closures are known where they are called, run as built by the oracle above and
+/// optimised by `optimised_agrees_on_every_demo_list`: a closure read after its capture's name is
+/// rebound, one passed to a `fn`, a nested `fn` passed to `map`, nested `compose`s, a closure built
+/// from a parameter and passed on, one with five captures passed down a recursion, a list of functions
+/// beside a direct call, a closure that grows each call beside a known `map`, one `let` closure passed
+/// four times, and four closures permuted through a recursion (24 copies if unbounded).
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy all four known-closure lists;
+/// see `known_closure_demos_stay_synced_with_every_copy`.
+const KNOWN_CLOSURE_DEMOS: &[&str] = &[
+    "let n = 2; let f = |x| x + n; let n = 10; f(1) + n",
+    "fn run(f) { f(1) } run(|x| x + 1)",
+    "fn f(n) { fn add(x) { x + n } [1, 2].map(add).sum() } f(3)",
+    "fn compose(f, g) { |x| f(g(x)) } compose(compose(|x| x + 1, |x| x * 2), |x| x + 3)(4)",
+    "fn ap(f, x) { f(x) } fn go(f, n) { ap(|y| f(y) + n, 1) } let a = 1; let b = 2; go(|x| x * a + b, 5)",
+    "fn go(n, f) { if n == 0 { f(0) } else { go(n - 1, f) } } let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; \
+     go(12, |x| x + a + b + c + d + e)",
+    "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } let fs = [inc, |x| x * 2]; \
+     if fs.map(|f| f(3)).sum() == 10 { head(fs)(1) } else { ap(inc, 5) }",
+    "fn f(g, n) { if n == 0 { g(0) } else { f(|x| g(x) + 1, n - 1) } } f(|x| x, 6) + [1, 2].map(|x| x + 1).sum()",
+    "fn ap(f, x) { f(x) } let a = 1; let b = 2; let f = |x| x + a + b; ap(f, ap(f, ap(f, ap(f, 0))))",
+    "fn go(n, a, b, c, d) { if n == 0 { a(b(c(d(0)))) } else { go(n - 1, b, c, d, a) + go(n - 1, b, a, c, d) } } \
+     go(1, |x| x + 1, |x| x * 2, |x| x + 3, |x| x)",
+];
+
+/// An rxML partial application of a three-argument function passed to `map`, run in both currying modes.
+const KNOWN_CLOSURE_ML_DEMOS: &[&str] = &["let add3 a b c = a + b + c let rec map f xs = match xs with \
+     | [] -> [] | x :: rest -> f x :: map f rest let main = map (add3 (1 + 1) 2) [1; 2]"];
+
+/// Arguments that assign a mutable around a partial application: each runs once, left to right. λ refuses.
+const KNOWN_CLOSURE_TM_ONLY_DEMOS: &[&str] = &["fn adder(k) { |x| x + k } fn go(a, f, b) { f(a) * 2 + b } \
+     let mut n = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })"];
+
+/// A partial application whose argument faults, though the closure it makes never reads it. λ, which
+/// does not evaluate the argument, gives 3.
+const KNOWN_CLOSURE_FAULT_DEMOS: &[&str] = &["fn k(a) { |x| x } fn ap(f, x) { f(x) } ap(k(1 / 0), 3)"];
+
+/// `src`, a redextape program, desugared.
+fn core_of(src: &str) -> Core {
+    let (prog, ds) = parse(src);
+    assert!(ds.is_empty(), "parse errors in {src}: {ds:?}");
+    desugar(&prog.unwrap())
+}
+
+#[test]
+fn three_way_oracle_on_known_closures() {
+    for src in KNOWN_CLOSURE_DEMOS {
+        assert_three_way(src);
+    }
+    for src in KNOWN_CLOSURE_ML_DEMOS {
+        for options in both_modes() {
+            assert_three_way_with(Language::Ml, options, src);
+        }
+    }
+    for src in KNOWN_CLOSURE_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+    for src in KNOWN_CLOSURE_FAULT_DEMOS {
+        let core = core_of(src);
+        let Err(RunError::Runtime(e)) = run(src) else { panic!("the reference ran {src}") };
+        assert_eq!(e.message, "division by zero");
+        let RxmRun::Fault(message) = run_rxm(&lower_program(&core).unwrap(), RXM_CAPS) else { panic!("{src}") };
+        assert_eq!(message, e.message, "{src}");
+        let caps = TmCaps { steps: 20_000, cells: 20_000 };
+        assert!(matches!(run_tm_fitted(&core, &Unary::default(), caps).0, TmRun::HitCap), "{src}");
+        assert!(matches!(run_tm_fitted(&core, &Binary::default(), caps).0, TmRun::HitCap), "{src}");
+        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ: {src}") };
+        assert_eq!(decode(&nf, &Value::Nat(0)), Some(Value::Nat(3)), "λ: {src}");
+    }
+}
+
+#[test]
+fn known_closure_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS.len()),
+        ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS.len()),
+        ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS.len()),
+        ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// Neither TM takes more steps on the optimised program than on the as-built one, wherever the as-built
+/// one runs to a value. rxm's own count is not held: a copy can run more rxm instructions than the
+/// dispatch it replaces and still take fewer TM steps.
+#[test]
+fn known_closures_never_take_more_steps() {
+    let mut compared = 0;
+    for program in swept_programs() {
+        let src = &program.src;
+        let reference = run_with(program.language, program.options, src);
+        if reference.is_err() {
+            continue;
+        }
+        let prog = parsed_with(program.language, program.options, src, &reference);
+        let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
+        let core = desugar(&prog);
+        let (Ok(built), Ok(optimised)) = (lower_program(&core), lower_program_as(&core, RxmForm::Optimised)) else {
+            continue;
+        };
+        if built == optimised {
+            continue;
+        }
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let Ok(before @ DescribedRun { run: TmRun::Ran { .. }, .. }) =
+                run_tm_described_program(&built, kind, ty.clone(), TM_DEFAULT_CAPS)
+            else {
+                continue;
+            };
+            let after = run_tm_described_program(&optimised, kind, ty.clone(), TM_DEFAULT_CAPS)
+                .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
+            assert!(matches!(after.run, TmRun::Ran { .. }), "{kind:?}: {src}: {:?}", after.run);
+            assert!(
+                after.steps <= before.steps,
+                "{kind:?} ({:?}, {:?}): {} steps optimised, {} as built, for: {src}",
+                program.language,
+                program.options,
+                after.steps,
+                before.steps
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 50, "only {compared} programs changed");
+}
+
+/// A typed program nesting `ap`, `map`, `compose` and `adder`, with `let`s that reuse a name. Values
+/// stay small: each function adds at most a few, and a list holds at most two numbers under 3.
+fn arb_known_closure_program() -> impl Strategy<Value = String> {
+    const PRELUDE: &str = "fn ap(f, x) { f(x) } fn adder(k) { |x| x + k } fn compose(f, g) { |x| f(g(x)) } \
+                           fn inc(x) { x + 1 } ";
+    let leaf = prop_oneof![
+        (0u64..3).prop_map(|k| format!("|x| x + {k}")),
+        (0u64..3).prop_map(|k| format!("adder({k})")),
+        Just("inc".to_owned()),
+    ];
+    let fun = leaf.prop_recursive(2, 6, 2, |inner| {
+        prop_oneof![
+            (inner.clone(), inner.clone()).prop_map(|(f, g)| format!("compose({f}, {g})")),
+            (inner.clone(), 0u64..3).prop_map(|(f, k)| format!("{{ let f = {f}; let f = compose(f, adder({k})); f }}")),
+            (inner, 0u64..3).prop_map(|(f, k)| format!("|y| ap({f}, y) + {k}")),
+        ]
+    });
+    prop_oneof![
+        (fun.clone(), 0u64..3).prop_map(|(f, n)| format!("{PRELUDE}ap({f}, {n})")),
+        (fun.clone(), prop::collection::vec(0u64..3, 1..3))
+            .prop_map(|(f, xs)| format!("{PRELUDE}{}.map({f}).sum()", list_lit(&xs))),
+        (fun.clone(), fun.clone(), 0u64..3)
+            .prop_map(|(f, g, n)| format!("{PRELUDE}let f = {f}; let g = {g}; let f = compose(g, f); f({n}) + g({n})")),
+        (fun, 0u64..3).prop_map(|(f, n)| format!(
+            "{PRELUDE}let n = {n}; let h = |x| ap({f}, x) + n; let n = 2; [n, 1].map(h).sum() + ap(h, n)"
+        )),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
+
+    /// The generators above, and one nesting known closures, run optimised on rxm and both TMs.
+    #[test]
+    fn known_closures_agree_on_generated_programs(
+        src in prop_oneof![arb_mutable_capture(), arb_map_fold(), arb_capturing_closure(), arb_known_closure_program()]
+    ) {
+        optimised_legs(Language::Redextape, Options::default(), &src);
+    }
+}
+
+#[test]
+fn arb_known_closure_program_is_non_vacuous() {
+    use proptest::strategy::ValueTree;
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let strategy = arb_known_closure_program();
+    let mut rewritten = 0;
+    for _ in 0..32 {
+        let src = strategy.new_tree(&mut runner).unwrap().current();
+        let value = run(&src).unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}"));
+        assert!(matches!(value, Value::Nat(_)), "{src}");
+        if redextape_core::tm::known_closures::rewrite(&core_of(&src)).is_some() {
+            rewritten += 1;
+        }
+    }
+    assert!(rewritten > 16, "only {rewritten} of 32 generated programs were rewritten");
 }
