@@ -84,7 +84,7 @@ describe('the results strip, with no TM view open', () => {
     expect(mark.right, 'inside the segment’s box, not past a cut').toBeLessThanOrEqual(box.right + 0.5)
     expect(mark.top).toBeGreaterThanOrEqual(rect(results()).top)
     expect(mark.bottom).toBeLessThanOrEqual(rect(results()).bottom + 0.5)
-    expect(segment.scrollWidth, 'the segment is not cut').toBeLessThanOrEqual(segment.clientWidth)
+    expect(results().scrollWidth, 'the line is not cut').toBeLessThanOrEqual(results().clientWidth)
     expect(getComputedStyle(results()).opacity, 'the strip is not dimmed').toBe('1')
     expect(getComputedStyle(segment).visibility).toBe('visible')
   })

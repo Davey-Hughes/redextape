@@ -1,9 +1,10 @@
 import type { EditorView } from '@codemirror/view'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { commands, page, userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { STEP_PAUSE_MS } from '../../src/field-width'
 import {
   base16Dialog,
+  dblClickAt,
   diagram,
   diagramChoice,
   frames,
@@ -98,29 +99,6 @@ const blank = (under: Element) =>
 async function clickAt(at: Spot): Promise<void> {
   const r = at.el.getBoundingClientRect()
   await userEvent.click(at.el, { position: { x: at.x - r.left, y: at.y - r.top } })
-}
-
-/** `at`, a point in this frame, where the page that holds the frame has it: Playwright's mouse is the page's. */
-function onPage(at: Spot): { x: number; y: number } {
-  const f = (window.frameElement as HTMLElement).getBoundingClientRect()
-  const scale = f.width / innerWidth
-  return { x: f.left + at.x * scale, y: f.top + at.y * scale }
-}
-
-/**
- * A real double-click at `at`, its second press held for frames to pass between the two clicks. Playwright's mouse,
- * given the click count the system would give, so the hold leaves it a double-click to the browser.
- */
-async function dblClickAt(at: Spot): Promise<void> {
-  const p = onPage(at)
-  await commands.mouse('down', p.x, p.y, 1)
-  await commands.mouse('up', p.x, p.y, 1)
-  await commands.mouse('down', p.x, p.y, 2)
-  try {
-    await new Promise((r) => setTimeout(r, 150))
-  } finally {
-    await commands.mouse('up', p.x, p.y, 2)
-  }
 }
 
 /** The middle of the first tape's cell holding a symbol, past `skip` such: text a double-click selects a word of. */

@@ -131,11 +131,10 @@
    `box.getBoundingClientRect()` is what a drag divides by) — requires a bounded container above the tree,
    which `<html>`/`<body>` give it only through this rule.
 
-   `min-height: 100vh`, NOT `height: 100vh`. A fixed `height` would clip the strip (`#results` wraps,
-   with no maximum) against `overflow` neither this rule nor any other sets; `min-height` gives `<main>`'s
-   flex-grow a REAL number to distribute into on an ordinary page (the common case, where the header, the
-   tree and a modest results panel together fall short of the viewport) while letting the page grow past
-   100vh and scroll whenever `#results` is tall enough to want that. This is the standard full-height-shell
+   `min-height: 100vh`, NOT `height: 100vh`. `min-height` gives `<main>`'s flex-grow a REAL number to
+   distribute into on an ordinary page, where the header, the tree and the strip together fall short of the
+   window, while letting the page grow past it and scroll where they do not: in a short window, whose header
+   can wrap over several rows, or under a worker's error, which the strip grows for. This is the standard full-height-shell
    pattern (header/footer sized to content, one flexible middle region) and not specific to this app. */
 body {
   margin: 0;
@@ -505,10 +504,14 @@ select option {
    at a phone's, where a description wraps under its title.
 
    **THE GUTTER BOUNDS THE MINIMUM TOO.** A bare `20rem` would beat the maximum below a 352px page, since a minimum
-   wins over a maximum, and the menu would fill a 320px phone's width edge to edge. */
+   wins over a maximum, and the menu would fill a 320px phone's width edge to edge.
+
+   **ROOM FOR A SCROLL BAR IS KEPT WHETHER OR NOT ONE IS DRAWN**, where a bar takes width: one language's list can need
+   it and another's not, and the choice of language would move as it is made. */
 #examples-menu {
   min-width: min(20rem, calc(100vw - 2rem));
   max-width: min(36rem, calc(100vw - 2rem));
+  scrollbar-gutter: stable;
 }
 /* **AND THE GUTTER ON THE PAGE'S EDGE, FOR THE WORKSPACE AND EXAMPLES MENUS AND `share`'S POPOVER, WIDE ENOUGH TO
    REACH IT.** The popover (Plan 7 part 6a spec §5.2) is a disclosure, not a menu. The margin comes out of the room a
@@ -718,26 +721,80 @@ select option {
 .pane {
   overflow: auto;
 }
-/* THE STRIP (spec §9): the readout and the link sentence on one line along the bottom of the workspace. */
+/* THE STRIP (spec §9): the readout and the link sentence on one line along the bottom of the workspace.
+
+   **ONE ROW OF THE PAGE, WHATEVER IT SAYS OR SHOWS**: the sentence comes and goes with the steps of a run, and the strip
+   is the page's foot, so a row more or less here would move every view. `.strip` is that row and `.strip-bar` what is
+   drawn, which leaves the row only to grow. */
 .strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-3);
-  padding: var(--space-1) var(--space-3);
-  border-top: 1px solid var(--rule);
-  background: var(--bg-raised);
+  position: relative;
+  min-height: calc(1lh + 2 * var(--space-1) + 1px);
   font-family: var(--font-mono);
   font-size: var(--step--1);
 }
 .strip[hidden] {
   display: none;
 }
-.results {
+.strip-bar {
+  --sentence-share: 60%;
+  --sentence-wrap: nowrap;
   display: flex;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-3);
+  border-top: 1px solid var(--rule);
+  background: var(--bg-raised);
+}
+.strip-bar:has(> .results[role="button"]) {
+  cursor: pointer;
+}
+/* THE READOUT IS ONE LINE OF TEXT, CUT AT ITS END where the link sentence or the window's edge leaves it no more room,
+   so its last segment goes first. Between two segments is the space `readout.ts` writes, widened to the bar's gap. */
+.strip-bar .results {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.strip-bar .segment + .segment {
+  margin-inline-start: calc(var(--space-3) - 1ch);
+}
+/* **OPENED BY A CLICK** (`strip-toggle.ts`), **THE BAR GROWS UPWARDS OVER THE PAGE**, so nothing under it moves. The
+   readout takes every row it needs and the sentence the rows under it, one of them kept while it is blank, so a sentence
+   of one row does not move the bar's own text either. Over the editor's panels, which CodeMirror draws at 300, and under
+   the notice and the view keys' hint, at 410, and its tooltips, at 500. */
+.strip-bar:has(> .results[aria-expanded="true"]) {
+  --sentence-share: 100%;
+  --sentence-wrap: normal;
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 400;
+  flex-wrap: wrap;
+}
+.strip-bar .results[aria-expanded="true"] {
+  display: flex;
+  flex: 0 0 100%;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-3);
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: normal;
+}
+/* The place round the click that closed the bar, held over the views for a moment (`catchSecondClick`): above the
+   strip's row, and within the window, so that it widens no page. */
+.strip-catching::before {
+  content: "";
+  position: absolute;
+  inset-block-end: calc(100% + max(0px, var(--caught-up, 0px) - 1.25rem));
+  inset-inline-start: clamp(0px, var(--caught-across, 0px) - 1.25rem, 100% - 2.5rem);
+  width: 2.5rem;
+  height: 2.5rem;
+  z-index: 400;
+}
+.strip-bar .results[aria-expanded="true"] .segment {
+  margin: 0;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* DIMMED WHILE THE PROGRAM IS COMPILING, AND ONLY WHILE THE STRIP IS DESCRIBING A PROGRAM. The attribute is the
    program's compile state (spec §9), and a readout with no program yet, as on the run's first frames, has nothing a
@@ -745,17 +802,6 @@ select option {
 .results[data-state="running"][data-describes="program"] {
   opacity: 0.55;
 }
-/* ONE LINE, AND A SEGMENT TOO LONG FOR IT IS CUT RATHER THAN ALLOWED TO WIDEN THE PAGE — `λ declined —
-   <reason>` and the stop reasons run long. The whole text is in each segment's own `title` (`readout.ts`),
-   which is what makes the ellipsis honest. */
-.results .segment {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-  max-width: 100%;
-}
-
 /* The source range a backend's refusal names — `sourceSpan(status.node)`, resolved in the worker. */
 .decline {
   background: color-mix(in oklab, var(--accent) 18%, transparent);
@@ -1683,7 +1729,9 @@ button.view-title[aria-expanded="true"] {
   margin: var(--space-1) 0;
 }
 
+/* READ WHOLE, in the strip too, whose one line does not wrap: the row grows for a worker's error. */
 .banner {
+  white-space: normal;
   padding: var(--space-3);
   border: 1px solid currentColor;
   border-radius: var(--radius);
@@ -2119,13 +2167,18 @@ button.view-title[aria-expanded="true"] {
   font-size: 0.85em;
   color: var(--fg-dim);
 }
-/* In the strip (spec §9), at its right end — after the base rule, which it narrows. **ITS LINE IS THE `min-height`,
-   1.2em**, so a sentence coming or going leaves the strip's height as it was: a run writes one and takes it away, and
-   the strip is the page's foot, whose growth the workspace above it would give up. */
-.strip .link-status {
+/* In the strip (spec §9), at its right end — after the base rule, which it narrows. **THE READOUT GIVES WAY TO IT**, up
+   to most of the row, and past that it is cut, with the whole of it in its tooltip. Its line is the `min-height`, so the
+   strip is as tall with a sentence as without. */
+.strip-bar .link-status {
+  flex: none;
+  max-width: var(--sentence-share);
   margin-inline-start: auto;
   padding: 0;
+  overflow: hidden;
   line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: var(--sentence-wrap);
 }
 
 /* A linked node in the λ view, when it fits one row: one span round its run of tokens. A ground and
@@ -2373,7 +2426,7 @@ main {
   inset-inline-end: var(--notice-end, var(--space-3));
   max-width: calc(100% - var(--notice-end, var(--space-3)) - var(--space-3));
   pointer-events: none;
-  z-index: 10;
+  z-index: 410;
   box-sizing: border-box;
   display: flex;
   align-items: baseline;
@@ -2428,7 +2481,7 @@ main {
   color: var(--fg);
   font-size: var(--step--1);
   pointer-events: none;
-  z-index: 10;
+  z-index: 410;
 }
 .view-keys[hidden] {
   display: none;
@@ -2592,14 +2645,6 @@ main {
   font-family: var(--font-mono);
   font-size: var(--step--1);
 }
-/* **`#results` CARRIES `class="results"` WHEREVER IT IS MOVED TO, AND `.results` IS A WRAPPING FLEX ROW.**
-   The `readout` switch relocates the element rather than building a second one (`main.ts`'s `applySwitches`,
-   spec §9) — which is right, because `#results[data-state]` must have exactly one writer — but the strip's
-   own layout comes with it, so without this rule the inspector's rows would be flex items packed side by
-   side. Spec §9 is "Every row on its own line". */
-.inspector .results {
-  display: block;
-}
 .inspector-body .row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -2616,8 +2661,8 @@ main {
   letter-spacing: var(--label-tracking);
 }
 /* **THE NORMAL FORM WRAPS HERE WHERE THE STRIP CUTS IT** — the strip is one line and ellipsises a segment
-   that overruns; the inspector's whole reason for existing is that it does not. AFTER ALL THREE OF THE RULES IT
-   NARROWS, `.results .segment`, `.panel` AND `.link-status`: `noDescendingSpecificity` is satisfied only by sitting
+   that overruns; the inspector's whole reason for existing is that it does not. AFTER BOTH OF THE RULES IT
+   NARROWS, `.panel` AND `.link-status`: `noDescendingSpecificity` is satisfied only by sitting
    after the last of them. */
 .inspector-body .row-value {
   white-space: pre-wrap;

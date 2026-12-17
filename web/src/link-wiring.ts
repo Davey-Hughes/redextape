@@ -1,7 +1,7 @@
 import type { EditorView } from '@codemirror/view'
 import { setLink } from './highlight'
 import { type InstrLeg, type Link, type LinkIndex, type Pin, pinAtInstr } from './link'
-import { type LambdaLinkState, linkStatus } from './link-status'
+import { type LambdaLinkState, type LinkStatus, linkStatus } from './link-status'
 import { LINKED, LINKED_LEGS, type LinkedLeg, perLinkedLeg } from './linked-legs'
 import type { PaneCollection } from './panes'
 
@@ -113,6 +113,13 @@ export function createLinkWiring(deps: {
   let ownerless = false
   let gestures = 0
 
+  /** Write `status`'s sentence, and the same in a tooltip, since the strip cuts one too long for its share of the row. */
+  const say = (status: LinkStatus): void => {
+    const sentence = linkStatus(status)
+    linkStatusHost.textContent = sentence
+    if (linkStatusHost.title !== sentence) linkStatusHost.title = sentence
+  }
+
   /**
    * Paint the link status line from `draw()`'s already-resolved link, or `null` when there is nothing
    * to resolve.
@@ -129,14 +136,14 @@ export function createLinkWiring(deps: {
    */
   const drawLink = (l: Link | null, here: Readonly<Record<LinkedLeg, boolean>>, lambda: LambdaLinkState) => {
     if (!linkable) {
-      linkStatusHost.textContent = linkStatus({ state: 'stale' })
+      say({ state: 'stale' })
       return
     }
     if (l === null) {
-      linkStatusHost.textContent = linkStatus({ state: ownerless ? 'ownerless' : 'none' })
+      say({ state: ownerless ? 'ownerless' : 'none' })
       return
     }
-    linkStatusHost.textContent = linkStatus({
+    say({
       state: 'linked',
       legs: perLinkedLeg((leg) => ({ emits: LINKED[leg].rows(l, link).length > 0, here: here[leg] })),
       lambda,

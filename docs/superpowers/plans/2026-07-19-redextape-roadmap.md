@@ -57769,3 +57769,75 @@ from what the update listener sets. It is late by one update, and the listener's
   another's does not. The menu's own width stays.
 - **core's `web_examples` test reads the redextape list alone.** The values the menu declares for rxC and rxML are held
   by the browser `examples` suite.
+
+#### THE RESULTS LINE IS ONE ROW THAT A CLICK OPENS OVER THE VIEWS, AND THE EXAMPLES MENU'S LANGUAGES STAY PUT UNDER CLASSIC SCROLL BARS (2026-12-17 UTC, branch `steady-strip-and-menu`)
+
+This closes the two shifts the entry above left open. The strip wrapped, so on a line too long to share its row with the
+link sentence, "the rxm run is here right now" added a row as it came and took it away as it went, moving every view by
+17.25 px each time. And the examples menu is the box that scrolls, so a scroll bar drawn for one language's list
+narrowed the row of languages too, moving the second and third by 5 and 10 px.
+
+##### WHAT A PERSON SEES
+
+- The strip is one row, 28.5 px, at every width and in every style. The readout is cut with an ellipsis where the link
+  sentence needs the room or the window ends, and the sentence past 60% of the row, each with a tooltip.
+- A click anywhere in the strip opens it upwards over the views, with all of the readout and the sentence under it;
+  another closes it, and so does Escape. Nothing under it moves. Enter and Space do the same from the readout, which is a
+  button. A drag over the text selects it and opens nothing, and a click that closes a menu does only that.
+- On a narrow window the views have the rows the readout used to wrap over: 64.25 px more at 320 px wide, 40.75 px at
+  390 px. The rxm and TM values that no longer fit there are a tap away.
+- The examples menu keeps room for a scroll bar whether or not one is drawn, where bars take width.
+
+##### DECISIONS
+
+Davey's, trying each on a test server:
+
+- **Not a spare row.** The first version kept a row for the longest sentence a pin could bring, from the first pin to the
+  next edit: "I don't want an entire second line on the bottom taken up by this message".
+- **Cut the readout, and click to see all of it**; then **over the page, not shoving it**, and **a click anywhere in the
+  row** to close it again.
+
+The session's:
+
+- **No ✕ in the open bar**, since ✕ only ever closes a view (umbrella §4 rule 2).
+- **The readout is always a button**, not only while it is cut: the sentence can come and go within one step.
+- **The open bar keeps a row for the sentence while it is blank**, so its own text does not move as a run plays. In a
+  narrow window the sentence can wrap, and there the bar's text moves with it, the views still not.
+- **Its layer is 400**: over CodeMirror's panels, at 300, which draw the editor's Tab hint; under the notice and the view
+  keys' hint, raised from 10 to 410; and under CodeMirror's tooltips, at 500.
+- **Every click toggles, a double-click's two among them**, so whether a press was a drag is read from how far it went, as
+  the link's clear reads it (`press.ts`, shared by the two), and not from a selection, which a double-click makes too.
+- **A double-click that closes the bar stays off the view under it**: the place round the click is held for
+  `SECOND_CLICK_MS`. A finger's tap opens the bar however far it slipped, so long as the browser calls it one.
+- **A worker's error is not cut**: the row grows for it, as before.
+
+##### THE SABOTAGES
+
+Each alone, then restored and compared equal. All in `strip`, 29 cases, but the last.
+
+| removed or changed | cases that failed |
+|---|---|
+| the open bar's place over the page | 5 |
+| its layer, at 2; the view keys' hint's, at 10 | 1 each |
+| the closed bar's one row | 7 |
+| the ellipsis; the sentence's wrap in the open bar | 1 each |
+| the row kept on the page under the open bar | 4 |
+| the click heard on the readout alone | 5 |
+| a drag told by how far the press went; a finger's slip not taken for one | 2; 1 |
+| a click that closes a menu left to the menu | 1 |
+| Escape closing the bar; clearing the pin from the strip; the focus a click gives the line | 1 each |
+| the second click caught; caught for good; caught over all the bar left | 1 each |
+| an Escape held down taken for a second press | 1 |
+| the space between two segments | 1 |
+| an error left a button; an error that does not wrap | 1 each |
+| the menu's room for a scroll bar | `examples-menu-scrollbars`, 2 |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **In the inspector the sentence still takes and gives back rows.** Beside the views that moves nothing, but a phone's
+  inspector is stacked under them and as tall as what it holds: at 390 × 1400 the views move as a run reaches the pin.
+- **On a phone the open bar covers the step bar**, in a layout that has both, until it is closed.
+- **The strip does not remember that it was open** across a reload.
+- **The examples menu under classic scroll bars was not seen in Firefox**, whose headless build draws none that take room.
+- **Two Firefox cases of `inspector-phone` fail**, *open at 320×568 px* in Debugger and in Stage, as they do on `main`
+  at `f2b857b`: the inspector's rows do not reach their end under the wheel.

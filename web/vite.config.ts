@@ -106,6 +106,7 @@ const CI_BROWSER_RETRY = CI ? 2 : 0
  * `Emulation.setScrollbarsHidden` brings one back in a page. Paths are relative to `web/`.
  */
 export const SCROLLBAR_FILES = [
+  'tests/browser/examples-menu-scrollbars.test.ts',
   'tests/browser/machine-room-scrollbars.test.ts',
   'tests/browser/machine-row-scrollbars.test.ts',
   'tests/browser/state-diagram-local-scrollbars.test.ts',

@@ -94,8 +94,10 @@ export const SHELL = `
   <div id="step-bar" class="step-bar" hidden></div>
   <div id="editor"></div>
   <footer class="strip">
-    <section id="results" class="results"></section>
-    <div id="link-status" class="link-status"></div>
+    <div class="strip-bar">
+      <div id="results" class="results"></div>
+      <div id="link-status" class="link-status"></div>
+    </div>
   </footer>`
 
 /**
@@ -1950,5 +1952,29 @@ export function everyFrame<T>(read: () => T): { readonly seen: T[]; readonly tic
       observer.disconnect()
       flip.remove()
     },
+  }
+}
+
+/** `at`, a point in this frame, where the page that holds the frame has it: Playwright's mouse is the page's. */
+export function onPage(at: { x: number; y: number }): { x: number; y: number } {
+  const f = (window.frameElement as HTMLElement).getBoundingClientRect()
+  const scale = f.width / innerWidth
+  return { x: f.left + at.x * scale, y: f.top + at.y * scale }
+}
+
+/**
+ * A real double-click at `at`, its second press held for frames to pass between the two clicks. Playwright's mouse,
+ * given the click count the system would give, so the hold leaves it a double-click to the browser.
+ */
+export async function dblClickAt(at: { x: number; y: number }): Promise<void> {
+  const { commands } = await import('vitest/browser')
+  const p = onPage(at)
+  await commands.mouse('down', p.x, p.y, 1)
+  await commands.mouse('up', p.x, p.y, 1)
+  await commands.mouse('down', p.x, p.y, 2)
+  try {
+    await new Promise((r) => setTimeout(r, 150))
+  } finally {
+    await commands.mouse('up', p.x, p.y, 2)
   }
 }

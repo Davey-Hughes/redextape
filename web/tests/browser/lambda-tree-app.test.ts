@@ -194,18 +194,18 @@ describe('the λ view draws the tree for the step it shows', () => {
   }, 60_000)
 
   /**
-   * THE FIRST THING A PHONE SHOWS: the default program at step 0, its folds automatic. At 390x844 the λ pane scrolls
+   * THE FIRST THING A PHONE SHOWS: the default program at step 0, its folds automatic. At 390x800 the λ pane scrolls
    * down; a headless browser draws it no scrollbar, and the term's first row fits beside either strip. A desktop
    * browser's scrollbar on the pane makes the term narrower, and the wide strip pushes that row past it. So the term
    * is then sized to the widest the wide strip would push the row and its gutter past, where the narrow strip must
    * keep them in view.
    */
-  it('draws the default program’s first step at 390x844 with its first row in view beside the narrow strip, in a term the wide strip would push it past', async () => {
+  it('draws the default program’s first step at 390x800 with its first row in view beside the narrow strip, in a term the wide strip would push it past', async () => {
     const [w, h] = [innerWidth, innerHeight]
     onTestFinished(() => page.viewport(w, h))
     await settled(sumTo)
-    await page.viewport(390, 844)
-    await until(() => innerWidth === 390 && innerHeight === 844, 'the 390x844 viewport')
+    await page.viewport(390, 800)
+    await until(() => innerWidth === 390 && innerHeight === 800, 'the 390x800 viewport')
     await until(() => lambdaTerm()?.dataset.step === '0' && lambdaTerm()?.dataset.stale === undefined, 'step 0’s tree')
     await frames()
     const term = lambdaTerm() as HTMLElement

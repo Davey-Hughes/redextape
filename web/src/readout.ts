@@ -4,6 +4,7 @@ import { LEG_NAME, LEGS } from './legs'
 import { CURRYING_NAME, CURRYING_SETTING } from './lsp-protocol'
 import type { ResultLegs } from './protocol'
 import { noSessionRows, type Row, resultRows } from './results'
+import { createStripToggle } from './strip-toggle'
 import type { Diagnostic } from './types'
 import type { ReadoutSwitch } from './workspace'
 
@@ -163,14 +164,21 @@ export type Lines = {
 /**
  * The strip's readout half. `show` rewrites the element only when what it would show changed — it runs on
  * every frame during playback.
+ *
+ * **THE STRIP'S LINE CAN BE OPENED, TO BE READ WHOLE** (`strip-toggle.ts`), by a click in `bar`, the row it is in. A
+ * worker error and the inspector's rows are never cut, so neither can.
  */
-export function createReadout(host: HTMLElement): {
+export function createReadout(
+  host: HTMLElement,
+  bar: HTMLElement = host,
+): {
   /** Which readout this is drawing — spec §9's `readout` switch. */
   setMode(next: ReadoutSwitch): void
   show(program: ProgramResult | null, lines: Lines): void
 } {
   let rendered = ''
   let mode: ReadoutSwitch = 'strip'
+  const toggle = createStripToggle(host, bar)
   return {
     setMode(next) {
       if (next === mode) return
@@ -197,6 +205,7 @@ export function createReadout(host: HTMLElement): {
       if (program?.kind === 'error') {
         if (rendered === '\x00error') return
         rendered = '\x00error'
+        toggle.offer(false)
         showWorkerError(host, program.error)
         return
       }
@@ -211,6 +220,7 @@ export function createReadout(host: HTMLElement): {
           : `i\x02${rows.map((r) => `${r.label}\x00${r.value}\x00${r.note ?? ''}`).join('\x01')}`
       if (key === rendered) return
       rendered = key
+      toggle.offer(segments.length > 0)
       if (mode === 'inspector') {
         host.replaceChildren(
           ...rows.map((r) => {
@@ -236,16 +246,16 @@ export function createReadout(host: HTMLElement): {
         return
       }
       host.replaceChildren(
-        ...segments.map((s) => {
+        ...segments.flatMap((s, i) => {
           const el = document.createElement('span')
           el.className = 'segment'
           el.textContent = s.text
-          // THE TOOLTIP IS ON THE SEGMENT, NOT ON THE STRIP. A `title` on `#results` — a `<section>` —
-          // gives it an accessible name, which makes it a `region` landmark named after whatever the
-          // program last computed, changing on every compile. On the segment it is what it was for:
-          // the whole text of a line the stylesheet may have ellipsised.
+          // THE TOOLTIP IS ON THE SEGMENT, NOT ON `#results`, where it would become the description of the button the
+          // line is. Here it is what it is for: the whole text of a segment the stylesheet may have cut.
           el.title = s.title
-          return el
+          // A SPACE BETWEEN TWO SEGMENTS, which the strip draws as one line of text: without it the line would be read
+          // out, and copied, with one's last word joined to the next one's first.
+          return i === 0 ? [el] : [' ', el]
         }),
       )
     },

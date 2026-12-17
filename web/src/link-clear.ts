@@ -1,3 +1,4 @@
+import { trackPress } from './press'
 import { DRAG_THRESHOLD } from './separator'
 
 /**
@@ -9,7 +10,7 @@ import { DRAG_THRESHOLD } from './separator'
  * rows link. The source view is left out: a click there links or clears by the editor's own rule.
  */
 
-/** Where the focus is, as Escape's rule reads it. */
+/** Where the focus is, as Escape's rule reads it. The strip counts as the body, since a click on it takes the focus. */
 export type EscapeFocus = 'view' | 'body' | 'editor' | 'other'
 
 /** An Escape-candidate key press, and the page around it, as `escapeClears` reads it. */
@@ -32,7 +33,7 @@ export type EscapePress = {
  *
  * | press | focus | popover open | clears |
  * | --- | --- | --- | --- |
- * | `Escape`, no modifier, not used, not composing | in a view, or on the body | no | yes |
+ * | `Escape`, no modifier, not used, not composing | in a view, on the body, or on the strip | no | yes |
  * | the same | in an editor | any | no: the editor's Escape (completion, search, vim) stays its own |
  * | the same | anywhere else (the header, a dialog) | any | no |
  * | the same | any | yes | no: the Escape closes the menu |
@@ -104,28 +105,8 @@ export function onEmptySpace(path: readonly EventTarget[]): boolean {
  */
 export function wireLinkClear(root: HTMLElement, on: { unpin(): void; gestures(): number }): void {
   const doc = root.ownerDocument
-  /** The press the next click would end: where it was pressed, and the furthest the pointer has been from there. */
-  let press: { id: number; x: number; y: number; far: number } | null = null
+  const takePress = trackPress(root)
   let before = 0
-  // THE FURTHEST, NOT WHERE IT ENDED: a drag out and back ends where it began, and it was still a drag. Heard on the
-  // document, in the capture phase, so a move off the views or one a handler stops still counts.
-  const move = (e: PointerEvent) => {
-    if (press === null || e.pointerId !== press.id) return
-    press.far = Math.max(press.far, Math.hypot(e.clientX - press.x, e.clientY - press.y))
-  }
-  const release = () => doc.removeEventListener('pointermove', move, true)
-  root.addEventListener(
-    'pointerdown',
-    (e) => {
-      release()
-      // A PRESS WITH A MENU OPEN IS THE MENU'S: the browser closes the menu on it, and the click it ends does only
-      // that, as Escape there does. Read here, before the menu's light dismiss, which follows the press.
-      const mine = e.isPrimary && e.button === 0 && doc.querySelector(':popover-open') === null
-      press = mine ? { id: e.pointerId, x: e.clientX, y: e.clientY, far: 0 } : null
-      if (press !== null) doc.addEventListener('pointermove', move, true)
-    },
-    { capture: true },
-  )
   // READ BEFORE EVERY HANDLER IN A VIEW, in the capture phase, and compared after them all, in the bubble phase.
   root.addEventListener(
     'click',
@@ -135,23 +116,22 @@ export function wireLinkClear(root: HTMLElement, on: { unpin(): void; gestures()
     { capture: true },
   )
   root.addEventListener('click', (e) => {
-    const p = press
-    press = null
-    release()
+    const p = takePress()
     // A CLICK WITH NO PRESS OF ITS OWN IS THE KEYBOARD'S (`detail` 0), Enter or Space on a control. ONE WITH SHIFT
     // EXTENDS A SELECTION, which the clear's redraw would take away with the nodes it is in.
-    if (p === null || e.detail === 0 || e.shiftKey) return
+    if (p === null || !p.mine || e.detail === 0 || e.shiftKey) return
     if (p.far > DRAG_THRESHOLD || on.gestures() !== before || !onEmptySpace(e.composedPath())) return
     on.unpin()
   })
   // ON THE DOCUMENT, IN THE BUBBLE PHASE: an armed view key stops its Escape in the capture phase on the window, and an
   // editor's command or a TM view's width box that used the key prevents it, so this acts on none of them.
   doc.addEventListener('keydown', (e) => {
-    // EVERY KEY PRESS IN THE EDITOR COMES THIS WAY: the work below is for Escape alone.
-    if (e.key !== 'Escape') return
+    // EVERY KEY PRESS IN THE EDITOR COMES THIS WAY: the work below is for Escape alone. Not for one held down, whose
+    // first press may have closed something else.
+    if (e.key !== 'Escape' || e.repeat) return
     const a = doc.activeElement
     const focus: EscapeFocus =
-      a === null || a === doc.body
+      a === null || a === doc.body || a.closest('.strip') !== null
         ? 'body'
         : a.closest('.cm-editor') !== null
           ? 'editor'

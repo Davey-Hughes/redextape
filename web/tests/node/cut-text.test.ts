@@ -28,7 +28,8 @@ function ellipsisSelectors(text: string): Set<string> {
 
 /** The texts the stylesheet cuts whose own code gives them their whole text, or which are cut by design, and why. */
 const TITLED: Record<string, string> = {
-  '.results .segment': "its segment's title, `readout.ts`",
+  '.strip-bar .results': "each segment's title, `readout.ts`, and a click on the bar shows it whole",
+  '.strip-bar .link-status': "the sentence's, `link-wiring.ts`",
   'span.view-title': "the view title's, `view-header.ts`",
   '.view-title-text': "the view title's, `view-header.ts`",
   '.view-title-language > span': "the source view's language's, `view-header.ts`",

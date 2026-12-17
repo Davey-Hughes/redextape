@@ -280,6 +280,7 @@ async function main(): Promise<EditorView> {
   const root = document.querySelector<HTMLElement>('#views')
   const inspectorHost = document.querySelector<HTMLElement>('#inspector')
   const strip = document.querySelector<HTMLElement>('footer.strip')
+  const stripBar = document.querySelector<HTMLElement>('.strip-bar')
   if (
     !results ||
     !editorHost ||
@@ -308,6 +309,7 @@ async function main(): Promise<EditorView> {
     !stepBarHost ||
     !inspectorHost ||
     !strip ||
+    !stripBar ||
     !liveHost ||
     !viewsShown ||
     !viewKeysHint ||
@@ -831,7 +833,7 @@ async function main(): Promise<EditorView> {
    * `draw()` into the strip's readout.
    */
   let program: ProgramResult | null = null
-  const readout = createReadout(results)
+  const readout = createReadout(results, stripBar)
 
   /**
    * THE PROGRAM'S WORKER, BUILT ONCE AND NEVER ENDED: `session-worker.ts`, resolved against `import.meta.url` so the
@@ -1472,7 +1474,7 @@ async function main(): Promise<EditorView> {
     const intoInspector = ws.switches.readout === 'inspector'
     inspectorHost.hidden = !intoInspector
     strip.hidden = intoInspector
-    const home = intoInspector ? inspectorBody : strip
+    const home = intoInspector ? inspectorBody : stripBar
     if (results.parentElement !== home) home.append(results, linkStatusHost)
     readout.setMode(ws.switches.readout)
     // **A FULL LAYOUT PASS, NOT A BARE `draw()` — spec §5.** The `views` switch decides which renderer
