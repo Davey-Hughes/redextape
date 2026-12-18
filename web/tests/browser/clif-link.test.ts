@@ -10,13 +10,13 @@ import { compile, host, linkAt, linkStatus, PREFIX, SHELL, scrollHeldAt, sourceL
 /**
  * Linking through the CLIF view (CLIF view design §4, *Links*): a CLIF row with a srcloc pins its rxm instruction,
  * which the rxm view marks alone and the source and TM views mark as its construct; an rxm instruction marks its own
- * CLIF rows and a source construct the rows of all its instructions; an rxm instruction can mark no optimised row, and
+ * CLIF rows and a source construct the rows of all its instructions; an rxm instruction can mark no optimized row, and
  * nothing says so; a row with no srcloc links nothing; and the CLIF run's own focus marks its rows and meets the pin.
  * Each count is `fact.rxt`'s or `first-order-02`'s, as the CLIF probe read them.
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** `first-order-02`: its rxm pc 6, `li rr, #20`, is lowered to rows 66 and 67 as built, and to no optimised row. */
+/** `first-order-02`: its rxm pc 6, `li rr, #20`, is lowered to rows 66 and 67 as built, and to no optimized row. */
 const IF = 'if 2 > 1 { 10 } else { 20 }'
 /** The rows of `fact.rxt`'s listing as built whose srcloc is 13, `call fact.0`. */
 const PC13_BUILT = [173, 174, 177, 180, 181]
@@ -33,8 +33,8 @@ const CASE_MS = 60_000
  * A row of each program's listings whose text tells that listing from the other one and from the other program's.
  */
 const MARKER: Record<string, Record<Listing, { readonly row: number; readonly text: string }>> = {
-  [FACT]: { 'as-built': { row: 35, text: 'v1 = iconst.i64 0' }, optimised: { row: 35, text: 'jump block1' } },
-  [IF]: { 'as-built': { row: 33, text: 'v1 = iconst.i64 0' }, optimised: { row: 33, text: 'jump block1' } },
+  [FACT]: { 'as-built': { row: 35, text: 'v1 = iconst.i64 0' }, optimized: { row: 35, text: 'jump block1' } },
+  [IF]: { 'as-built': { row: 33, text: 'v1 = iconst.i64 0' }, optimized: { row: 33, text: 'jump block1' } },
 }
 
 let view: EditorView
@@ -253,7 +253,7 @@ function linkable(index: LinkIndex, node: number): { readonly at: number; readon
 }
 
 describe('linking through the CLIF view', () => {
-  it.each<Listing>(['as-built', 'optimised'])(
+  it.each<Listing>(['as-built', 'optimized'])(
     'a CLIF row links its rxm instruction alone: %s',
     async (listing) => {
       await setUp(FACT, listing)
@@ -274,7 +274,7 @@ describe('linking through the CLIF view', () => {
     CASE_MS,
   )
 
-  // EACH PIN STANDS ACROSS THE SWITCH, as a user's does: the optimised listing marks the pin made as built.
+  // EACH PIN STANDS ACROSS THE SWITCH, as a user's does: the optimized listing marks the pin made as built.
   it(
     'an rxm instruction marks its own CLIF rows',
     async () => {
@@ -294,11 +294,11 @@ describe('linking through the CLIF view', () => {
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => r.pc === 'pc4'))
       expect(where(rows, (r) => r.linked)).toHaveLength(3)
 
-      await setUp(FACT, 'optimised')
+      await setUp(FACT, 'optimized')
       rows = await scan(clif(), 'clif')
       expect(
         where(rows, (r) => r.linked),
-        'pc 4 optimised',
+        'pc 4 optimized',
       ).toEqual(where(rows, (r) => r.pc === 'pc4'))
       expect(where(rows, (r) => r.linked)).toHaveLength(2)
 
@@ -307,7 +307,7 @@ describe('linking through the CLIF view', () => {
       rows = await scan(clif(), 'clif')
       expect(
         where(rows, (r) => r.linked),
-        'pc 13 optimised',
+        'pc 13 optimized',
       ).toEqual(where(rows, (r) => r.pc === 'pc13'))
       expect(where(rows, (r) => r.linked)).toHaveLength(5)
     },
@@ -320,7 +320,7 @@ describe('linking through the CLIF view', () => {
       await setUp(FACT, 'as-built')
       linkAt(view, construct.at)
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
-      for (const listing of ['as-built', 'optimised'] as const) {
+      for (const listing of ['as-built', 'optimized'] as const) {
         await setUp(FACT, listing)
         const rows = await scan(clif(), 'clif')
         expect(
@@ -341,10 +341,10 @@ describe('linking through the CLIF view', () => {
       await until(() => sourceLinked() === construct.text, 'the source to be linked')
       await userEvent.click(
         clif().querySelector<HTMLButtonElement>(
-          '.view-actions [role="radiogroup"] button[data-value="optimised"]',
+          '.view-actions [role="radiogroup"] button[data-value="optimized"]',
         ) as HTMLButtonElement,
       )
-      await until(() => listed(167), 'the CLIF view to list the program optimised')
+      await until(() => listed(167), 'the CLIF view to list the program optimized')
       const rows = await scan(clif(), 'clif')
       expect(where(rows, (r) => r.linked)).toEqual(where(rows, (r) => r.pc === 'pc13'))
       expect(where(rows, (r) => r.linked)).toHaveLength(5)
@@ -392,7 +392,7 @@ describe('linking through the CLIF view', () => {
   )
 
   it(
-    'an rxm instruction can mark no optimised row, and nothing says so',
+    'an rxm instruction can mark no optimized row, and nothing says so',
     async () => {
       await setUp(IF, 'as-built')
       const pc6 = await rxmRow(6)
@@ -400,14 +400,14 @@ describe('linking through the CLIF view', () => {
       expect(where(await scan(clif(), 'clif'), (r) => r.linked)).toEqual([66, 67])
       const built = linkStatus()
 
-      await setUp(IF, 'optimised')
+      await setUp(IF, 'optimized')
       expect(where(await scan(clif(), 'clif'), (r) => r.linked)).toEqual([])
-      const optimised = linkStatus()
+      const optimized = linkStatus()
 
       await userEvent.click(toggle('clif'))
       await until(() => clifView() === null, 'the CLIF view to close')
       await press(rxm(), 'rxm', pc6)
-      expect(optimised, 'the line with no optimised row marked').toBe(linkStatus())
+      expect(optimized, 'the line with no optimized row marked').toBe(linkStatus())
       expect(built, 'the line with two rows marked as built').toBe(linkStatus())
     },
     CASE_MS,

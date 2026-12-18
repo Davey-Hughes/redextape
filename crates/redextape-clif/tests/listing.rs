@@ -16,7 +16,7 @@ use redextape_core::tm::Program;
 use redextape_native::analysis::partition;
 use redextape_native::{Listing, build_listing};
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 /// `prog` built as `which`, and its listing under `partition`'s names.
 fn built(prog: &Program, which: Listing) -> (Vec<Function>, ClifListing) {

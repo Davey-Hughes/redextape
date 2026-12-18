@@ -53,7 +53,7 @@ const TARGETS: &[Target] = &[
     #[cfg(feature = "arm64")]
     Target::Arm64,
 ];
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 fn each(mut check: impl FnMut(&str, &Program, Target, Listing, &McListing)) {
     for (key, prog) in corpus() {

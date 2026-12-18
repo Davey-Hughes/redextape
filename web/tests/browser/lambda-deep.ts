@@ -12,7 +12,7 @@ const N = 2_000
  * as a tree, with no fallback note and the redex's row on screen.
  *
  * **WHY 2,000, AND NOT NEARER THE REDUCER'S `MAX_TERM_DEPTH` (3,000): THE WORKER'S OWN V8 STACK GIVES OUT
- * FIRST.** With the browser forced to optimised wasm (`--js-flags=--no-liftoff`), `N + 0` overflowed it from
+ * FIRST.** With the browser forced to optimized wasm (`--js-flags=--no-liftoff`), `N + 0` overflowed it from
  * 2,540 up; 2,000 leaves about a fifth of that depth spare. The margin itself is a product leftover, not this
  * test's to fix.
  *

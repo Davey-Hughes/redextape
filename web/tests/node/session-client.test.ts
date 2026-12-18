@@ -68,7 +68,7 @@ describe('SessionClient', () => {
   it('posts asmLoad unconditionally and gates asm() on a live generation', () => {
     const { port, sent } = fakePort()
     const c = new SessionClient(port, () => {}, noRepaint)
-    const cfg = { emitter: 'clif', target: 'arm64', listing: 'optimised' } as const
+    const cfg = { emitter: 'clif', target: 'arm64', listing: 'optimized' } as const
     c.asmLoad('arm64')
     c.asm(cfg, 1)
     expect(sent).toEqual([{ kind: 'asm-load', target: 'arm64' }])

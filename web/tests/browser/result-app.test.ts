@@ -143,12 +143,12 @@ describe('the result in the app', () => {
     async () => {
       await toEnd(clif())
       expect(stepOf(clif()), 'precondition: as built at its end').toBe('step 183 of 183')
-      await showListing('optimised')
+      await showListing('optimized')
       try {
         await toEnd(clif())
         // BOTH LISTINGS RETURN v8, so the row marked does not tell them apart: the run's own total and values do.
-        expect(stepOf(clif()), "precondition: the optimised run's own end").toBe('step 134 of 134')
-        expect(registers(clif()).length, 'precondition: the optimised values').toBe(4)
+        expect(stepOf(clif()), "precondition: the optimized run's own end").toBe('step 134 of 134')
+        expect(registers(clif()).length, 'precondition: the optimized values').toBe(4)
         expect(marked(clif()).map(nameOf), 'the rows marked').toEqual(['v8'])
       } finally {
         await showListing('as-built')

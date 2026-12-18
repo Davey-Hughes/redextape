@@ -177,7 +177,7 @@ pub(crate) fn declare_subroutines(
 pub(crate) enum Stage {
     /// Translated, not yet defined: `ctx.func` is the CLIF as built.
     Built,
-    /// After `define_function`, which compiles `ctx` and optimises `ctx.func` in place.
+    /// After `define_function`, which compiles `ctx` and optimizes `ctx.func` in place.
     Defined,
 }
 

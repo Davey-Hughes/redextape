@@ -1,4 +1,4 @@
-//! The optimised form of a lowered rxm program: the same value and the same first fault, usually in
+//! The optimized form of a lowered rxm program: the same value and the same first fault, usually in
 //! fewer steps. See `docs/superpowers/specs/2026-12-16-rxm-cleanup-design.md`.
 //!
 //! Four rewrites, each within one function (index 0, or a `call` target): copies forwarded within a
@@ -713,7 +713,7 @@ mod tests {
 
     /// What the pass makes a few programs cost: a move here is a change in what it does.
     #[test]
-    fn optimised_step_goldens() {
+    fn optimized_step_goldens() {
         let map_fold =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
                 .unwrap();

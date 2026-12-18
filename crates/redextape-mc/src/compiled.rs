@@ -12,7 +12,7 @@ use crate::Target;
 
 /// For `target`, `u0:12` as `body` builds it from its entry block and `i64` parameter, returning one `i64`.
 fn compile(target: Target, body: impl FnOnce(&mut FunctionBuilder, Value)) -> MachineFunction {
-    let isa = machine_isa(Listing::Optimised, target.triple()).unwrap();
+    let isa = machine_isa(Listing::Optimized, target.triple()).unwrap();
     let mut sig = Signature::new(isa.default_call_conv());
     sig.params.push(AbiParam::new(I64));
     sig.returns.push(AbiParam::new(I64));

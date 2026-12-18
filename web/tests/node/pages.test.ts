@@ -355,9 +355,9 @@ describe('the privacy page', () => {
         currying: 'all-at-once',
         encoding: 'unary',
         width: 8,
-        listing: 'optimised',
+        listing: 'optimized',
         asmTarget: 'arm64',
-        asmListing: 'optimised',
+        asmListing: 'optimized',
       }),
     ) as Record<string, unknown>
     expect(version, 'the payload’s own, and no part of the program').toBeTypeOf('number')

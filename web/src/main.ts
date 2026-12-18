@@ -2090,9 +2090,9 @@ async function main(): Promise<EditorView> {
       ...(curryingNow() === 'all-at-once' ? { currying: 'all-at-once' } : {}),
       encoding: programEncoding,
       width: fieldWidth,
-      ...(clifListing === 'optimised' ? { listing: clifListing } : {}),
+      ...(clifListing === 'optimized' ? { listing: clifListing } : {}),
       ...(asmConfig.target === 'arm64' ? { asmTarget: asmConfig.target } : {}),
-      ...(asmConfig.listing === 'optimised' ? { asmListing: asmConfig.listing } : {}),
+      ...(asmConfig.listing === 'optimized' ? { asmListing: asmConfig.listing } : {}),
       // **THE ARRANGEMENT ON SCREEN AND NO OTHER** (the view layouts spec §4.7): a reader needs what the sender saw, and
       // a link has a size to keep down. Emptied here, `serializeWorkspace` writes no `arrangements` and no state of a
       // view only a remembered arrangement held.

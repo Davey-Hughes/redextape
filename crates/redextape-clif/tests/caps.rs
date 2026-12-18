@@ -23,14 +23,14 @@ use redextape_core::tm::{Caps, DEFAULT_CAPS, Program};
 use redextape_core::trace::RxmCap;
 use redextape_native::{Listing, OptLevel, RtFn, build_listing, jit};
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 /// `TIGHT` with its steps, stack and heap caps doubled.
 const DOUBLE: Caps = Caps { steps: 80, stack: 12, heap: 8, mem: DEFAULT_CAPS.mem };
 const WINDOW: ClifWindow = ClifWindow { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 };
 const FACT: &str = include_str!("../../../web/src/examples/fact.rxt");
 /// Per listing, the least `caps.mem` `fact.rxt` runs under, which its five `fact` frames fill, and the
 /// steps it takes.
-const FACT_RUNS: [(Listing, u64, u64); 2] = [(Listing::AsBuilt, 6930, 189), (Listing::Optimised, 7260, 131)];
+const FACT_RUNS: [(Listing, u64, u64); 2] = [(Listing::AsBuilt, 6930, 189), (Listing::Optimized, 7260, 131)];
 /// Programs `TIGHT` pauses at each runtime cap with both the steps and the depth count non-zero, so that an
 /// undo of a count other than the refused call's own shows. None of the corpus's pauses has both: its steps
 /// pause is in main, and its stack and heap pauses come before any tick.
@@ -243,7 +243,7 @@ fn a_pause_stands_at_the_call_that_tripped() {
             assert!(refusing.iter().any(|&import| import as u32 == callee), "{name}: calls u0:{callee}");
         }
     }
-    assert_eq!(steps_capped, ["measure-loop1000000 as-built", "measure-loop1000000 optimised"]);
+    assert_eq!(steps_capped, ["measure-loop1000000 as-built", "measure-loop1000000 optimized"]);
     assert_eq!(RtFn::Tick as u32, 7);
 }
 

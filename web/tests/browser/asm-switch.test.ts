@@ -31,7 +31,7 @@ import {
 import { userPickWorkspace, userSplit, viewKey } from './user-event-fixture'
 
 /**
- * End-to-end tests for `asm` header pickers (`clif | llvm`, `x86-64 | arm64`, `as built | optimised`),
+ * End-to-end tests for `asm` header pickers (`clif | llvm`, `x86-64 | arm64`, `as built | optimized`),
  * D7 independence from `clif`, split-pane sync, hold-during-switch without flashing, `arm64` non-executable
  * disassembly mode, share-link round-trips, and persistence across remount.
  */
@@ -122,7 +122,7 @@ describe('asm header pickers and target/listing switches', () => {
   })
 
   it(
-    'switches as built | optimised in asm without changing clif or recompiling (D7 independence), and syncs split asm panes',
+    'switches as built | optimized in asm without changing clif or recompiling (D7 independence), and syncs split asm panes',
     async () => {
       const clifRowsBefore = clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount')
       const clifRow29 = clif().querySelector('.clif-row[aria-rowindex="30"] .clif-cell')?.textContent ?? ''
@@ -132,20 +132,20 @@ describe('asm header pickers and target/listing switches', () => {
       expect(checked(asm(), 'listing', 'as-built')).toBe('true')
 
       const mark = ear.heard.length
-      await userEvent.click(radio(asm(), 'listing', 'optimised') as HTMLButtonElement)
+      await userEvent.click(radio(asm(), 'listing', 'optimized') as HTMLButtonElement)
       await until(
         () =>
-          checked(asm(), 'listing', 'optimised') === 'true' &&
+          checked(asm(), 'listing', 'optimized') === 'true' &&
           /^step 0 of \d+$/.test(stepOf(asm())) &&
           asm().querySelector('.asm-listing')?.getAttribute('aria-rowcount') !== asmRowsBuilt,
-        'asm switched to optimised at step 0',
+        'asm switched to optimized at step 0',
       )
 
       await sleep(DEBOUNCE_MS * 2)
       expect(requestsOf(ear.heard.slice(mark), 'compile')).toEqual([])
       expect(requestsOf(ear.heard.slice(mark), 'clif')).toEqual([])
       const askedAsm = requestsOf(ear.heard.slice(mark), 'asm')
-      expect(askedAsm.map((r) => r.config)).toEqual([{ emitter: 'clif', target: 'x86-64', listing: 'optimised' }])
+      expect(askedAsm.map((r) => r.config)).toEqual([{ emitter: 'clif', target: 'x86-64', listing: 'optimized' }])
       expect(clifChoice('as-built')?.getAttribute('aria-checked')).toBe('true')
       expect(clif().querySelector('.clif-listing')?.getAttribute('aria-rowcount')).toBe(clifRowsBefore)
       expect(clif().querySelector('.clif-row[aria-rowindex="30"] .clif-cell')?.textContent).toBe(clifRow29)
@@ -155,7 +155,7 @@ describe('asm header pickers and target/listing switches', () => {
       expect(splitId).not.toBeNull()
       await until(() => asmPanes().length === 2, 'second asm pane mounted')
       const second = asm(splitId as string)
-      expect(checked(second, 'listing', 'optimised')).toBe('true')
+      expect(checked(second, 'listing', 'optimized')).toBe('true')
       expect(checked(second, 'target', 'x86-64')).toBe('true')
 
       await userEvent.click(radio(second, 'listing', 'as-built') as HTMLButtonElement)
@@ -195,7 +195,7 @@ describe('asm header pickers and target/listing switches', () => {
 
       ear.hold()
       const heldMark = ear.heard.length
-      await userEvent.click(radio(asm(), 'listing', 'optimised') as HTMLButtonElement)
+      await userEvent.click(radio(asm(), 'listing', 'optimized') as HTMLButtonElement)
       await until(() => requestsOf(ear.heard.slice(heldMark), 'asm').length > 0, 'held switch posted asm request')
 
       // While held, the old listing and readout remain rendered (even across an injected ASM_ABSENT result).
@@ -215,10 +215,10 @@ describe('asm header pickers and target/listing switches', () => {
       const optEpoch = requestsOf(ear.heard.slice(heldMark), 'asm')[0]?.epoch ?? -1
       await until(
         () =>
-          checked(asm(), 'listing', 'optimised') === 'true' &&
+          checked(asm(), 'listing', 'optimized') === 'true' &&
           asm().querySelector('.asm-listing')?.getAttribute('aria-rowcount') !== countBefore &&
           repliesOf(ear.heard.slice(heldMark), 'asm-listing').some((l) => l.epoch === optEpoch),
-        'optimised listing landed after release',
+        'optimized listing landed after release',
       )
 
       // Mid-recording switch on LOOP drops old epoch chunks cleanly without waiting for full 32 MiB fill.
@@ -239,15 +239,15 @@ describe('asm header pickers and target/listing switches', () => {
       const builtCount = asm().querySelector('.asm-listing')?.getAttribute('aria-rowcount')
 
       const switchMark = ear.heard.length
-      await userEvent.click(radio(asm(), 'listing', 'optimised') as HTMLButtonElement)
-      await until(() => requestsOf(ear.heard.slice(switchMark), 'asm').length > 0, 'mid-recording optimised request')
+      await userEvent.click(radio(asm(), 'listing', 'optimized') as HTMLButtonElement)
+      await until(() => requestsOf(ear.heard.slice(switchMark), 'asm').length > 0, 'mid-recording optimized request')
       const midEpoch = requestsOf(ear.heard.slice(switchMark), 'asm')[0]?.epoch ?? -1
       await until(
         () =>
-          checked(asm(), 'listing', 'optimised') === 'true' &&
+          checked(asm(), 'listing', 'optimized') === 'true' &&
           repliesOf(ear.heard.slice(switchMark), 'asm-listing').some((l) => l.epoch === midEpoch) &&
           asmChunks(asReplies(ear.heard.slice(switchMark)), midEpoch, loopGen).length > 0,
-        'optimised frames landed after mid-recording switch',
+        'optimized frames landed after mid-recording switch',
       )
       await frames()
       expect(asm().querySelector('.asm-listing')?.getAttribute('aria-rowcount')).not.toBe(builtCount)
@@ -321,13 +321,13 @@ describe('asm header pickers and target/listing switches', () => {
   )
 
   it(
-    'round-trips optimised x86-64 step position and omits asm position cleanly on arm64 share links, then persists across remount',
+    'round-trips optimized x86-64 step position and omits asm position cleanly on arm64 share links, then persists across remount',
     async () => {
       await compile(view, FACT)
-      await userEvent.click(radio(asm(), 'listing', 'optimised') as HTMLButtonElement)
+      await userEvent.click(radio(asm(), 'listing', 'optimized') as HTMLButtonElement)
       await until(
-        () => checked(asm(), 'listing', 'optimised') === 'true' && /^step 0 of \d+$/.test(stepOf(asm())),
-        'FACT optimised ready',
+        () => checked(asm(), 'listing', 'optimized') === 'true' && /^step 0 of \d+$/.test(stepOf(asm())),
+        'FACT optimized ready',
       )
 
       const forward = asm().querySelector<HTMLButtonElement>(
@@ -340,7 +340,7 @@ describe('asm header pickers and target/listing switches', () => {
       const x86Share = await shareDecoded('')
       expect(x86Share.decoded).toMatchObject({
         asmTarget: 'x86-64' satisfies McTarget,
-        asmListing: 'optimised' satisfies Listing,
+        asmListing: 'optimized' satisfies Listing,
       })
       expect(x86Share.decoded.positions.asm).toBe(2)
 
@@ -350,8 +350,8 @@ describe('asm header pickers and target/listing switches', () => {
       location.hash = x86Share.fragment
       await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'x86 share link opened')
       await until(
-        () => checked(asm(), 'listing', 'optimised') === 'true' && stepOfLine(stepOf(asm())) === 2,
-        'x86 share restored optimised at step 2',
+        () => checked(asm(), 'listing', 'optimized') === 'true' && stepOfLine(stepOf(asm())) === 2,
+        'x86 share restored optimized at step 2',
       )
 
       // Verify arm64 share omits positions.asm and restores arm64 mode.
@@ -366,15 +366,15 @@ describe('asm header pickers and target/listing switches', () => {
       await until(() => location.hash === '' && noticeText() === 'opened a shared link', 'arm64 share link opened')
       await until(() => notice(asm())?.textContent === ASM_COPY.arm64Notice, 'arm64 share restored')
 
-      // Switch back to x86-64 optimised while clif remains as-built, then remount and verify persistence.
+      // Switch back to x86-64 optimized while clif remains as-built, then remount and verify persistence.
       await userEvent.click(radio(asm(), 'target', 'x86-64') as HTMLButtonElement)
-      await userEvent.click(radio(asm(), 'listing', 'optimised') as HTMLButtonElement)
+      await userEvent.click(radio(asm(), 'listing', 'optimized') as HTMLButtonElement)
       await until(
         () =>
           checked(asm(), 'target', 'x86-64') === 'true' &&
-          checked(asm(), 'listing', 'optimised') === 'true' &&
+          checked(asm(), 'listing', 'optimized') === 'true' &&
           /^step 0 of \d+$/.test(stepOf(asm())),
-        'x86-64 optimised saved before remount',
+        'x86-64 optimized saved before remount',
       )
       expect(clifChoice('as-built')?.getAttribute('aria-checked')).toBe('true')
 
@@ -384,14 +384,14 @@ describe('asm header pickers and target/listing switches', () => {
         () =>
           host('clif-0') !== null &&
           host('asm-0') !== null &&
-          checked(asm(), 'listing', 'optimised') === 'true' &&
+          checked(asm(), 'listing', 'optimized') === 'true' &&
           checked(asm(), 'target', 'x86-64') === 'true' &&
           clifChoice('as-built')?.getAttribute('aria-checked') === 'true' &&
           /^step 0 of \d+$/.test(stepOf(asm())),
-        'remount restored asm optimised independently of clif as-built',
+        'remount restored asm optimized independently of clif as-built',
       )
       const remountCompile = requestsOf(ear.heard.slice(remountMark), 'compile')[0]
-      expect(remountCompile?.asm).toEqual({ emitter: 'clif', target: 'x86-64', listing: 'optimised' })
+      expect(remountCompile?.asm).toEqual({ emitter: 'clif', target: 'x86-64', listing: 'optimized' })
       expect(remountCompile?.clif).toBe('as-built')
     },
     CASE_MS,

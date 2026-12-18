@@ -57,7 +57,7 @@ pub fn assert_refused_at(at: &str, language: Language, f: impl FnOnce()) {
 }
 
 /// Hand-built straight-line rxm programs in which an instruction's destination may repeat an operand,
-/// as an optimiser would write them and `lower_rxm` never does: every instruction with a destination
+/// as an optimizer would write them and `lower_rxm` never does: every instruction with a destination
 /// over every choice of its registers from `rr`, `r0`, `r1` and `a0`, at two value pairs. Each returns
 /// only the destination (`box` and `box_set` read their box back), so a backend that writes `rd`
 /// before it has read an operand that is `rd` returns a different word.

@@ -7,7 +7,7 @@ import { AsmStepper, type AsmWindow, type BlinkRawModule } from '../../src/asm-e
 import { DEFAULT_ENCODING, EXAMPLES } from '../../src/examples'
 import blinkenlibFactory from '../../vendor/blink/blinkenlib.js'
 
-const LISTINGS = ['as-built', 'optimised'] as const
+const LISTINGS = ['as-built', 'optimized'] as const
 
 type ClifInputShape = {
   program: unknown
@@ -71,7 +71,7 @@ async function runStepperToStop(
 }
 
 describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
-  it('covers all 12 web examples at both as-built and optimised matching Session', async () => {
+  it('covers all 12 web examples at both as-built and optimized matching Session', async () => {
     expect(EXAMPLES).toHaveLength(12)
     for (const example of EXAMPLES) {
       const { input, rxmValue } = compileProgram(example.text)
@@ -178,7 +178,7 @@ describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
   it('Review Focus #2b: fat-frame recursion shrinks safe_depth and trips RxmCap::Stack without SIGSEGV', async () => {
     const deepSrc = 'fn dive(n) { if n == 0 { 0 } else { dive(n - 1) } }\ndive(5000)'
     const { input: deepInput } = compileProgram(deepSrc)
-    const deepSafeDepth = (machineCodeExecutable(deepInput, 'optimised') as McExecutable).safe_depth
+    const deepSafeDepth = (machineCodeExecutable(deepInput, 'optimized') as McExecutable).safe_depth
 
     // 24 live locals exceeds x86-64 GPR count, forcing real stack-frame spills across the self-call.
     const count = 24
@@ -187,7 +187,7 @@ describe('AsmStepper browser oracle (Chromium & Firefox)', () => {
     const fatSrc = `fn fat(n) { if n == 0 { 0 } else { ${lets} fat(n - 1) + ${sum} } }\nfat(4000)`
     const { input: fatInput } = compileProgram(fatSrc)
     const zeroWin: AsmWindow = { frames: 0, cells: 0, boxes: 0, result: 0 }
-    const fatRes = await runStepperToStop(fatInput, 'optimised', { window: zeroWin })
+    const fatRes = await runStepperToStop(fatInput, 'optimized', { window: zeroWin })
     expect(fatRes.exec.safe_depth).toBeLessThan(deepSafeDepth)
     expect(fatRes.stop).toEqual({ kind: 'capped', cap: 'Stack', symbol: 'rt_enter' })
   })

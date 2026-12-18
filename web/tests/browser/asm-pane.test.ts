@@ -157,7 +157,7 @@ function rowInView(host: HTMLElement, row: number): boolean {
 }
 
 describe('AsmPane header pickers and menu', () => {
-  it('renders emitter, ISA, and optimisation radio groups and dispatches config changes only for enabled choices', async () => {
+  it('renders emitter, ISA, and optimization radio groups and dispatches config changes only for enabled choices', async () => {
     const { host, onAsmConfig } = mount()
 
     const groups = [...host.querySelectorAll<HTMLElement>('.asm-pickers [role="radiogroup"]')]
@@ -177,18 +177,18 @@ describe('AsmPane header pickers and menu', () => {
     expect(arm64.title).toBe(ASM_COPY.arm64Hint)
 
     const asBuilt = radio(host, 'listing', 'as-built')
-    const optimised = radio(host, 'listing', 'optimised')
+    const optimized = radio(host, 'listing', 'optimized')
     expect(asBuilt.getAttribute('aria-checked')).toBe('true')
-    expect(optimised.getAttribute('aria-checked')).toBe('false')
+    expect(optimized.getAttribute('aria-checked')).toBe('false')
 
     llvm.click()
     expect(onAsmConfig).not.toHaveBeenCalled()
 
-    await userEvent.click(optimised)
-    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'x86-64', listing: 'optimised' })
+    await userEvent.click(optimized)
+    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'x86-64', listing: 'optimized' })
 
     await userEvent.click(arm64)
-    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'arm64', listing: 'optimised' })
+    expect(onAsmConfig).toHaveBeenCalledWith({ emitter: 'clif', target: 'arm64', listing: 'optimized' })
   })
 
   it('triggers onAsmIntent on ISA radio hover intent without switching config', async () => {

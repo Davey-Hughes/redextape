@@ -69,9 +69,9 @@ export function serializeProgram(
     ...(language === undefined || language === 'redextape' ? {} : { language }),
     ...(currying === 'all-at-once' ? { currying } : {}),
     ...(typeof width === 'number' ? { width } : {}),
-    ...(listing === 'optimised' ? { listing } : {}),
+    ...(listing === 'optimized' ? { listing } : {}),
     ...(asmTarget === 'arm64' ? { asmTarget } : {}),
-    ...(asmListing === 'optimised' ? { asmListing } : {}),
+    ...(asmListing === 'optimized' ? { asmListing } : {}),
   })
 }
 

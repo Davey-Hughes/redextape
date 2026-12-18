@@ -31,7 +31,7 @@ const PACKAGES = [
 ] as const
 const LEVELS = [
   ['as-built', 'none'],
-  ['optimised', 'speed'],
+  ['optimized', 'speed'],
 ] as const
 
 beforeAll(() => {

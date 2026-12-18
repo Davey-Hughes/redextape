@@ -195,7 +195,7 @@ pub enum RxmForm {
     #[default]
     AsBuilt,
     /// A program with the same value and faults, usually in fewer steps.
-    Optimised,
+    Optimized,
 }
 
 /// `lower_program_mapped`, in the form asked for.
@@ -206,7 +206,7 @@ pub enum RxmForm {
 pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, LowerError> {
     match form {
         RxmForm::AsBuilt => lower_program_mapped(core),
-        RxmForm::Optimised => known_closures::lower(core).map(cleanup::cleanup),
+        RxmForm::Optimized => known_closures::lower(core).map(cleanup::cleanup),
     }
 }
 
@@ -546,7 +546,7 @@ pub fn run_tm_at(core: &Core, enc: &dyn Encoding, caps: TmCaps) -> TmRun {
 ///
 /// `TmRun::TooLarge` does not carry which bound refused, and a caller explaining the refusal needs it: the
 /// state ceiling's figure is false for a program a count refused before any state was built. It takes the
-/// refused `Program`, not its `Core`, because the as-built and optimised forms of one `Core` can meet
+/// refused `Program`, not its `Core`, because the as-built and optimized forms of one `Core` can meet
 /// different bounds.
 #[must_use]
 pub fn refused_before_building(prog: &Program) -> bool {

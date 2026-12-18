@@ -7,7 +7,7 @@
 //! targets are fixed, never the host's, so the text is the same on every machine.
 //!
 //! Each program has three files in `snapshots/`, each opening with `;; <key>` and the source:
-//! `<key>.clif` holds the CLIF as built, then per Cranelift target and level the optimised CLIF and
+//! `<key>.clif` holds the CLIF as built, then per Cranelift target and level the optimized CLIF and
 //! each function's code size, code hash and vcode; `<key>.ll` the LLVM module as built, one text for
 //! `O0`-`O3` and one each for `Os` and `Oz`, whose size attributes are attached while it is built;
 //! `<key>.opt.ll` the module after each level's passes. Post-pass IR may move with the LLVM release,
@@ -316,8 +316,8 @@ fn fixed_isa(target: &str, opt: OptLevel) -> OwnedTargetIsa {
 struct ClifDump {
     /// Each function as `translate_subroutine` built it.
     built: Vec<String>,
-    /// Each function after `define_function`, which optimises `ctx.func` in place.
-    optimised: Vec<String>,
+    /// Each function after `define_function`, which optimizes `ctx.func` in place.
+    optimized: Vec<String>,
     /// Each function's `;; function` line (size and hash of its code bytes), then its vcode.
     machine_code: Vec<String>,
 }
@@ -327,14 +327,14 @@ struct ClifDump {
 fn clif_dump(prog: &Program, isa: OwnedTargetIsa) -> ClifDump {
     let mut module = ObjectModule::new(ObjectBuilder::new(isa, "redextape", default_libcall_names()).unwrap());
     let subs = partition(prog).unwrap();
-    let mut dump = ClifDump { built: Vec::new(), optimised: Vec::new(), machine_code: Vec::new() };
+    let mut dump = ClifDump { built: Vec::new(), optimized: Vec::new(), machine_code: Vec::new() };
     codegen::define_all(&mut module, prog, &subs, &mut FunctionBuilderContext::new(), |stage, fid, ctx| match stage {
         Stage::Built => {
             dump.built.push(ctx.func.display().to_string());
             ctx.set_disasm(true);
         }
         Stage::Defined => {
-            dump.optimised.push(ctx.func.display().to_string());
+            dump.optimized.push(ctx.func.display().to_string());
             let code = ctx.compiled_code().unwrap();
             let bytes = code.code_buffer();
             let vcode = code.vcode.as_deref().unwrap();
@@ -365,7 +365,7 @@ fn clif_snapshot(key: &str, src: &str) -> String {
                 None => built = Some(dump.built),
                 Some(first) => assert!(*first == dump.built, "{key}: the CLIF as built differs on {target} at {level}"),
             }
-            push_section(&mut compiled, &format!("{target} {level}: optimised"), &dump.optimised);
+            push_section(&mut compiled, &format!("{target} {level}: optimized"), &dump.optimized);
             push_section(&mut compiled, &format!("{target} {level}: machine code"), &dump.machine_code);
         }
     }
@@ -375,17 +375,17 @@ fn clif_snapshot(key: &str, src: &str) -> String {
     out
 }
 
-/// `prog`'s LLVM module at `opt`, printed as built or, when `optimised`, after `optimize`. The
+/// `prog`'s LLVM module at `opt`, printed as built or, when `optimized`, after `optimize`. The
 /// machine is x86-64 with the generic CPU and no host features, initialized alone so a host of
 /// another architecture prints the same text.
 #[cfg(feature = "llvm")]
-fn llvm_ir(prog: &Program, subs: &[Subroutine], opt: OptLevel, optimised: bool) -> String {
+fn llvm_ir(prog: &Program, subs: &[Subroutine], opt: OptLevel, optimized: bool) -> String {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| Target::initialize_x86(&InitializationConfig::default()));
     let machine = llvm::target_machine(&TargetTriple::create("x86_64-unknown-linux-gnu"), "x86-64", "", opt).unwrap();
     let ctx = Context::create();
     let (module, _) = llvm::build_module(&ctx, &machine, prog, subs, opt).unwrap();
-    if optimised {
+    if optimized {
         llvm::optimize(&module, &machine, opt).unwrap();
     }
     module.print_to_string().to_string()
@@ -445,10 +445,10 @@ fn every_build_prints_the_same_clif() {
                 let again = clif_dump(&prog, fixed_isa(target, OptLevel::O3));
                 assert!(
                     again == first,
-                    "{key} on {target}: build {build} differs from build 0 (built equal: {}, optimised equal: {}, \
+                    "{key} on {target}: build {build} differs from build 0 (built equal: {}, optimized equal: {}, \
                      machine code equal: {})",
                     again.built == first.built,
-                    again.optimised == first.optimised,
+                    again.optimized == first.optimized,
                     again.machine_code == first.machine_code,
                 );
             }
@@ -588,8 +588,8 @@ fn clif_matches_the_snapshots() {
 }
 
 /// The CLIF view builds its listings with no ISA, as a wasm32 build must, so each must be the text a
-/// real target gives: the as-built listing the `built` section, and the optimised listing the `speed:
-/// optimised` section of every target.
+/// real target gives: the as-built listing the `built` section, and the optimized listing the `speed:
+/// optimized` section of every target.
 #[cfg(feature = "cranelift")]
 #[test]
 fn the_isa_free_listings_equal_the_snapshot_sections() {
@@ -604,9 +604,9 @@ fn the_isa_free_listings_equal_the_snapshot_sections() {
         let path = format!("{SNAPSHOT_DIR}/{key}.clif");
         let on_disk = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let as_built = section_text(&build_listing(&prog, Listing::AsBuilt).unwrap());
-        let optimised = section_text(&build_listing(&prog, Listing::Optimised).unwrap());
+        let optimized = section_text(&build_listing(&prog, Listing::Optimized).unwrap());
         let wanted = std::iter::once(("built".to_string(), &as_built))
-            .chain(TARGETS.map(|target| (format!("{target} speed: optimised"), &optimised)));
+            .chain(TARGETS.map(|target| (format!("{target} speed: optimized"), &optimized)));
         for (title, listed) in wanted {
             if section(&on_disk, &title) != Some(listed.as_str()) {
                 differing.push(format!("{key}.clif: {title}"));
@@ -623,7 +623,7 @@ fn the_isa_free_listings_equal_the_snapshot_sections() {
 
 /// `redextape-mc` compiles with no `Module`, in wasm32, so its code must be the code
 /// the snapshots describe: each function's size and hash equal its `;; function` line in the `none:
-/// machine code` section for the as-built listing and the `speed: machine code` one for the optimised,
+/// machine code` section for the as-built listing and the `speed: machine code` one for the optimized,
 /// on every snapshot target. Each source range lies inside its function's code, and every relocation
 /// names a declared function.
 #[cfg(feature = "cranelift")]
@@ -639,7 +639,7 @@ fn machine_code_equals_the_snapshots() {
         let path = format!("{SNAPSHOT_DIR}/{key}.clif");
         let on_disk = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         for target in TARGETS {
-            for (listing, level) in [(Listing::AsBuilt, "none"), (Listing::Optimised, "speed")] {
+            for (listing, level) in [(Listing::AsBuilt, "none"), (Listing::Optimized, "speed")] {
                 let title = format!("{target} {level}: machine code");
                 let lines: Vec<&str> = section(&on_disk, &title)
                     .unwrap_or_else(|| panic!("{key}.clif: no {title}"))
@@ -721,7 +721,7 @@ fn built_llvm_ir_matches_the_snapshots() {
 /// missing or orphan file fails on every release, since no release explains it.
 #[cfg(feature = "llvm")]
 #[test]
-fn optimised_llvm_ir_matches_the_snapshots_on_the_recorded_llvm() {
+fn optimized_llvm_ir_matches_the_snapshots_on_the_recorded_llvm() {
     let (major, minor, patch) = inkwell::support::get_llvm_version();
     let running = format!("{major}.{minor}.{patch}");
     let mut files: Vec<(String, String)> = corpus()

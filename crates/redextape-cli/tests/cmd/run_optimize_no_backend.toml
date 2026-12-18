@@ -1,4 +1,4 @@
 bin.name = "redextape"
-args = ["run", "p.rxt", "--optimise"]
+args = ["run", "p.rxt", "--optimize"]
 fs.sandbox = true
 status.code = 2

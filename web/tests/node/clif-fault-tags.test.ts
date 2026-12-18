@@ -18,7 +18,7 @@ import { FAULT_CASES, madeBy } from './clif-fault-fixture'
 const ROOT = new URL('../../../', import.meta.url)
 const read = (path: string): Buffer => readFileSync(fileURLToPath(new URL(path, ROOT)))
 const WINDOW: ClifWindow = { values: 1000, frames: 8, cells: 16, boxes: 16, result: 0 }
-const LISTINGS = ['as-built', 'optimised']
+const LISTINGS = ['as-built', 'optimized']
 
 beforeAll(() => {
   initPkg({ module: read('pkg/redextape_wasm_bg.wasm') })
@@ -54,7 +54,7 @@ describe('a CLIF run a fault stopped', () => {
     })
     expect(shown, "the value the call set, in each listing's values panel").toEqual([
       ['as-built', '0'],
-      ['optimised', '0'],
+      ['optimized', '0'],
     ])
   })
 })
@@ -73,7 +73,7 @@ describe('the same call with no fault before it', () => {
       })
       expect(shown, "the value the call set, in each listing's values panel").toEqual([
         ['as-built', text],
-        ['optimised', text],
+        ['optimized', text],
       ])
     },
   )

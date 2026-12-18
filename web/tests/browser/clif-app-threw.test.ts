@@ -133,7 +133,7 @@ it("runs a link's CLIF position no more once the stepper throws on the run to it
  * with ⏵ off. Left playing, the leg would step on under the notice through the frames the throw kept, and step the new
  * listing's frames on with no press, the listing switch keeping play within one generation. **AT 5,000/s**, so that the
  * play reaches the first fill's frontier and its head reports record the leg on to the throw. **THE FILE'S STUB THROWS
- * AS-BUILT STEPPERS ALONE**, so the optimised listing's is the real one and its first fill runs to the program's end,
+ * AS-BUILT STEPPERS ALONE**, so the optimized listing's is the real one and its first fill runs to the program's end,
  * which gives the step line its total.
  */
 it('stops ⏵ on a CLIF view when its stepper throws, so the listing chosen next waits at step 0', async () => {
@@ -159,11 +159,11 @@ it('stops ⏵ on a CLIF view when its stepper throws, so the listing chosen next
 
   const picked = ear.heard.length
   await userEvent.click(
-    clif().querySelector('.view-actions [role="radiogroup"] button[data-value="optimised"]') as HTMLButtonElement,
+    clif().querySelector('.view-actions [role="radiogroup"] button[data-value="optimized"]') as HTMLButtonElement,
   )
   await until(() => requestsOf(ear.heard.slice(picked), 'clif').length > 0, 'the clif request the pick posts')
   const epoch = requestsOf(ear.heard.slice(picked), 'clif')[0]?.epoch ?? -1
-  await until(() => clifFilled(ear.heard.slice(picked), epoch), "the optimised listing's first fill")
+  await until(() => clifFilled(ear.heard.slice(picked), epoch), "the optimized listing's first fill")
   // FRAMES FOR THE PLAYER TO TAKE: at 5,000/s each is worth many steps to a leg still playing.
   for (let i = 0; i < 10; i++) await frame()
   expect(stepTextOf('clif-0'), "the new listing's step line").toMatch(/^step 0 of /)

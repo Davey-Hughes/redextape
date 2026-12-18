@@ -1,3 +1,0 @@
-bin.name = "redextape"
-args = ["emit", "p.rxt", "--lang", "rxm", "--optimise"]
-fs.sandbox = true

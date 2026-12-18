@@ -3,9 +3,9 @@
 // `#[cfg(test)]` modules, not the free helpers below, so the exemption is stated per target.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::pedantic)]
 //! No program the app compiles can end the stepper at a `ClifEnd::Trap` or a `ClifEnd::Broken`. A run steps
-//! only the instructions of its listing; the lowering emits only `LOWERED`'s opcodes, and the optimiser
+//! only the instructions of its listing; the lowering emits only `LOWERED`'s opcodes, and the optimizer
 //! makes of them no opcode that traps, as below. The census builds both listings of the snapshot corpus and
-//! of a fixed sample of random λ programs and finds only the opcodes of `LOWERED` and `OPTIMISED`, and only
+//! of a fixed sample of random λ programs and finds only the opcodes of `LOWERED` and `OPTIMIZED`, and only
 //! calls the stepper can make, so a lowering change or a Cranelift release that brings another opcode to one
 //! of them, or a call that does not fit its callee, fails here naming the program. Stepping programs and
 //! finding none would show only that the programs stepped found none.
@@ -22,14 +22,14 @@
 //! - `call` of a runtime import never reaches `step`, since the stepper answers it first; of a subroutine
 //!   it passes only words, `I64`, to a signature of words, so no argument's type differs.
 //!
-//! Cranelift's optimiser at `speed` brings a trap only by turning a `brif` to a block that does nothing but
+//! Cranelift's optimizer at `speed` brings a trap only by turning a `brif` to a block that does nothing but
 //! trap into a conditional trap, and no lowered block traps; it rewrites a division only where one is
-//! already. Each listing is checked on its own all the same, so an opcode the optimiser brings fails here.
+//! already. Each listing is checked on its own all the same, so an opcode the optimizer brings fails here.
 //! The interpreter's `unimplemented!` arms panic, which the worker meets as a throw rather than an end: no
 //! opcode here has one but `call`, for a callee named by a known symbol, and the call check below allows
 //! only callees the program names. The census checks opcodes against those this release steps without a
 //! trap, so a release that makes one of them trap passes it, and only a run that steps that opcode notices:
-//! the agreement tests step the corpus, whose listings hold none of `OPTIMISED`'s opcodes, and the last test
+//! the agreement tests step the corpus, whose listings hold none of `OPTIMIZED`'s opcodes, and the last test
 //! below steps a program holding each of those.
 //!
 //! **WHY NO `Broken` END COMES FROM THE CLIF.** Every function passes Cranelift's verifier, so each value
@@ -65,7 +65,7 @@ use redextape_core::tm::{DEFAULT_CAPS, Program, lower_program};
 use redextape_core::typeck::typecheck;
 use redextape_native::{Listing, RtFn, build_listing};
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 /// The opcodes the lowering emits: all an as-built listing may hold.
 const LOWERED: [Opcode; 12] = [
@@ -83,11 +83,11 @@ const LOWERED: [Opcode; 12] = [
     Opcode::Return,
 ];
 
-/// The opcodes Cranelift's optimiser makes of `LOWERED`'s, each with a λ program that brings it out:
+/// The opcodes Cranelift's optimizer makes of `LOWERED`'s, each with a λ program that brings it out:
 /// `0 - b` an `ineg` of the `umin`, `18446744073709551615 - m` a `bnot` of it, `(a - b) == (c - d)` an `iadd`
-/// on each side. Every optimised listing the census builds holds only these and `LOWERED`'s. The last
-/// returns a comparison, widened by a `uextend` that no corpus program's optimised listing holds.
-const OPTIMISED: [(Opcode, &str); 3] = [
+/// on each side. Every optimized listing the census builds holds only these and `LOWERED`'s. The last
+/// returns a comparison, widened by a `uextend` that no corpus program's optimized listing holds.
+const OPTIMIZED: [(Opcode, &str); 3] = [
     (Opcode::Ineg, "fn neg(b) { 0 - b } neg(5)"),
     (Opcode::Bnot, "fn flip(m) { 18446744073709551615 - m } flip(5)"),
     (Opcode::Iadd, "fn same(a, b, c, d) { (a - b) == (c - d) } same(1, 2, 3, 4)"),
@@ -102,8 +102,8 @@ const INTERPRETER: &str = "0.137.2";
 
 /// The opcodes `listing` may hold.
 fn allowed(listing: Listing) -> BTreeSet<String> {
-    let optimised = OPTIMISED.iter().map(|&(opcode, _)| opcode).filter(|_| listing == Listing::Optimised);
-    LOWERED.into_iter().chain(optimised).map(|opcode| opcode.to_string()).collect()
+    let optimized = OPTIMIZED.iter().map(|&(opcode, _)| opcode).filter(|_| listing == Listing::Optimized);
+    LOWERED.into_iter().chain(optimized).map(|opcode| opcode.to_string()).collect()
 }
 
 /// What the census found over the programs it has taken.
@@ -121,7 +121,7 @@ impl Census {
     }
 
     /// Both listings of `prog`, named `key` in what it reports. A build error is a fault, not a panic, so the
-    /// failure names every program: the optimised build stops at the verifier errors the as-built check names.
+    /// failure names every program: the optimized build stops at the verifier errors the as-built check names.
     fn take(&mut self, key: &str, prog: &Program) {
         for (i, listing) in LISTINGS.into_iter().enumerate() {
             let funcs = match build_listing(prog, listing) {
@@ -237,7 +237,7 @@ const COMPARISONS: [&str; 6] = ["<", "<=", ">", ">=", "==", "!="];
 /// The arithmetic a λ program can write.
 const ARITHMETIC: [&str; 3] = ["+", "-", "*"];
 
-/// Numbers the optimiser rewrites around: 0 and 1 as identities, small numbers and powers of two and
+/// Numbers the optimizer rewrites around: 0 and 1 as identities, small numbers and powers of two and
 /// their neighbours, and the largest word, where saturating arithmetic stops.
 const EDGES: [u64; 9] = [0, 1, 2, 3, 8, 63, 64, 1 << 32, u64::MAX];
 
@@ -341,21 +341,21 @@ fn the_lockfile_holds_the_interpreter_release_the_doc_reads() {
         locked,
         [INTERPRETER],
         "Cargo.lock holds cranelift-interpreter {locked:?}, not {INTERPRETER}: re-read the new release's `step` \
-         against this file's doc, which says why none of `LOWERED`'s and `OPTIMISED`'s opcodes traps and why no \
+         against this file's doc, which says why none of `LOWERED`'s and `OPTIMIZED`'s opcodes traps and why no \
          `Broken` end comes from the CLIF, then name that release in the doc and in `INTERPRETER`"
     );
 }
 
-/// The corpus with `OPTIMISED`'s programs must see every opcode each listing may hold, and the sample each of
+/// The corpus with `OPTIMIZED`'s programs must see every opcode each listing may hold, and the sample each of
 /// `LOWERED`'s in both, so neither half goes blind to a lowered opcode behind the other. Random programs seldom hold
-/// the patterns of the optimiser's own; `OPTIMISED`'s programs hold each.
+/// the patterns of the optimizer's own; `OPTIMIZED`'s programs hold each.
 #[test]
 fn every_listing_holds_only_opcodes_and_calls_the_stepper_steps() {
     let mut fixed = Census::new();
     for (key, prog) in corpus() {
         fixed.take(&key, &prog);
     }
-    for (opcode, src) in OPTIMISED {
+    for (opcode, src) in OPTIMIZED {
         fixed.take(&format!("the {opcode} program"), &compiled(src));
     }
     let mut sampled = Census::new();
@@ -364,43 +364,43 @@ fn every_listing_holds_only_opcodes_and_calls_the_stepper_steps() {
     }
     let lowered = |_| allowed(Listing::AsBuilt);
     let problems =
-        [fixed.problems("of the corpus and `OPTIMISED`", allowed), sampled.problems("of the sample", lowered)].concat();
+        [fixed.problems("of the corpus and `OPTIMIZED`", allowed), sampled.problems("of the sample", lowered)].concat();
     assert!(problems.is_empty(), "{} problems:\n  {}", problems.len(), problems.join("\n  "));
 }
 
-/// Each program `OPTIMISED` names brings out its opcode in the optimised listing and not in the as-built one.
+/// Each program `OPTIMIZED` names brings out its opcode in the optimized listing and not in the as-built one.
 #[test]
-fn the_optimiser_makes_each_of_its_opcodes_from_the_lowerings() {
-    for (opcode, src) in OPTIMISED {
+fn the_optimizer_makes_each_of_its_opcodes_from_the_lowerings() {
+    for (opcode, src) in OPTIMIZED {
         let prog = compiled(src);
         for listing in LISTINGS {
             let made = holds(&build_listing(&prog, listing).unwrap(), opcode);
-            assert_eq!(made, listing == Listing::Optimised, "{src}: does the {} listing hold {opcode}", listing.name());
+            assert_eq!(made, listing == Listing::Optimized, "{src}: does the {} listing hold {opcode}", listing.name());
         }
     }
 }
 
-/// No corpus program's optimised listing holds an opcode of `OPTIMISED`, so the agreement tests never step
-/// one; each program here runs its optimised listing to the end its as-built one reaches.
+/// No corpus program's optimized listing holds an opcode of `OPTIMIZED`, so the agreement tests never step
+/// one; each program here runs its optimized listing to the end its as-built one reaches.
 #[test]
-fn each_optimiser_opcode_steps_to_the_as_built_listings_end() {
-    for (opcode, src) in OPTIMISED {
+fn each_optimizer_opcode_steps_to_the_as_built_listings_end() {
+    for (opcode, src) in OPTIMIZED {
         let prog = compiled(src);
-        let [built, optimised] = LISTINGS.map(|listing| {
+        let [built, optimized] = LISTINGS.map(|listing| {
             let funcs = build_listing(&prog, listing).unwrap();
             let mut stepper = Stepper::new(&funcs, DEFAULT_CAPS);
             stepper.run(u64::MAX);
             stepper.status().cloned()
         });
         assert!(matches!(built, Some(ClifEnd::Ran(_))), "{src}: the as-built listing ends {built:?}");
-        assert_eq!(optimised, built, "{src}: the optimised listing, which holds {opcode}");
+        assert_eq!(optimized, built, "{src}: the optimized listing, which holds {opcode}");
     }
 }
 
-/// The as-built listing of `OPTIMISED`'s `neg`: main, which calls the runtime and the subroutine `neg`, then
+/// The as-built listing of `OPTIMIZED`'s `neg`: main, which calls the runtime and the subroutine `neg`, then
 /// `neg`. Each case below changes one thing in it by hand, so it must have no fault to begin with.
 fn clean_listing() -> Vec<Function> {
-    let funcs = build_listing(&compiled(OPTIMISED[0].1), Listing::AsBuilt).unwrap();
+    let funcs = build_listing(&compiled(OPTIMIZED[0].1), Listing::AsBuilt).unwrap();
     assert_eq!(funcs.len(), 2, "main and `neg`");
     assert_eq!(faults_of(&funcs), Vec::<String>::new(), "the listing before any change");
     funcs

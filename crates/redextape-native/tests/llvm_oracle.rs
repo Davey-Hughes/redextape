@@ -1464,9 +1464,9 @@ fn repeated_registers_match_rxm() {
     }
 }
 
-/// A copy of `redextape-core`'s `three_way_oracle.rs` `OPTIMISE_DEMOS`, kept equal to it by that file's
-/// `optimise_demos_stay_synced_with_every_copy`.
-const OPTIMISE_DEMOS: &[&str] = &[
+/// A copy of `redextape-core`'s `three_way_oracle.rs` `OPTIMIZE_DEMOS`, kept equal to it by that file's
+/// `optimize_demos_stay_synced_with_every_copy`.
+const OPTIMIZE_DEMOS: &[&str] = &[
     "fn a(n) { b(n) + 1 } fn b(n) { n * 2 } a(3)",
     "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
     "let mut a = 1; let mut b = 2; let mut n = 3; while n > 0 { let t = a; a = b; b = t; n = n - 1; } a * 10 + b",
@@ -1477,10 +1477,10 @@ const OPTIMISE_DEMOS: &[&str] = &[
     "let xs = [1, 2, 3]; 7",
 ];
 
-/// A copy of `three_way_oracle.rs`'s `OPTIMISE_FAULT_DEMOS`.
-const OPTIMISE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
+/// A copy of `three_way_oracle.rs`'s `OPTIMIZE_FAULT_DEMOS`.
+const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
-/// How an optimised list's entries are read.
+/// How an optimized list's entries are read.
 #[derive(Clone, Copy)]
 enum Read {
     Rxt,
@@ -1491,10 +1491,10 @@ enum Read {
     MlStem,
 }
 
-/// Every list this file runs, `OPTIMISE_DEMOS` first; `every_list_is_run_optimised` keeps it whole.
-const OPTIMISED: &[(&str, &[&str], Read)] = &[
-    ("OPTIMISE_DEMOS", OPTIMISE_DEMOS, Read::Rxt),
-    ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS, Read::Rxt),
+/// Every list this file runs, `OPTIMIZE_DEMOS` first; `every_list_is_run_optimized` keeps it whole.
+const OPTIMIZED: &[(&str, &[&str], Read)] = &[
+    ("OPTIMIZE_DEMOS", OPTIMIZE_DEMOS, Read::Rxt),
+    ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("CASES", CASES, Read::Rxt),
     ("FOR_RANGE_DEMOS", FOR_RANGE_DEMOS, Read::Rxt),
@@ -1591,11 +1591,11 @@ const OPTIMISED: &[(&str, &[&str], Read)] = &[
     ("C_EVERYDAY_FAULT_DEMOS", C_EVERYDAY_FAULT_DEMOS, Read::C),
 ];
 
-/// The optimised program of every entry of `OPTIMISED` that lowers, rxML in both modes, with its text
+/// The optimized program of every entry of `OPTIMIZED` that lowers, rxML in both modes, with its text
 /// and whether it differs from the as-built lowering.
-fn optimised_programs() -> Vec<(String, Program, bool)> {
+fn optimized_programs() -> Vec<(String, Program, bool)> {
     let mut out = Vec::new();
-    for &(_, entries, read) in OPTIMISED {
+    for &(_, entries, read) in OPTIMIZED {
         for entry in entries {
             let (language, src) = match read {
                 Read::Rxt => (Language::Redextape, (*entry).to_owned()),
@@ -1616,9 +1616,9 @@ fn optimised_programs() -> Vec<(String, Program, bool)> {
                 let (prog, ds) = language.parse_with(&src, redextape_core::language::ParseFor::Run, options);
                 assert!(ds.is_empty(), "parse errors for `{src}`: {ds:?}");
                 let core = desugar(&prog.unwrap());
-                if let Ok(optimised) = lower_program_as(&core, RxmForm::Optimised) {
-                    let changed = lower_program(&core).as_ref() != Ok(&optimised);
-                    out.push((src.clone(), optimised, changed));
+                if let Ok(optimized) = lower_program_as(&core, RxmForm::Optimized) {
+                    let changed = lower_program(&core).as_ref() != Ok(&optimized);
+                    out.push((src.clone(), optimized, changed));
                 }
             }
         }
@@ -1626,9 +1626,9 @@ fn optimised_programs() -> Vec<(String, Program, bool)> {
     out
 }
 
-/// `OPTIMISED` names every `&[&str]` constant in this file.
+/// `OPTIMIZED` names every `&[&str]` constant in this file.
 #[test]
-fn every_list_is_run_optimised() {
+fn every_list_is_run_optimized() {
     let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/llvm_oracle.rs")).unwrap();
     let mut declared: Vec<&str> = own
         .lines()
@@ -1637,7 +1637,7 @@ fn every_list_is_run_optimised() {
         .map(|(name, _)| name)
         .collect();
     declared.sort_unstable();
-    let mut run: Vec<&str> = OPTIMISED.iter().map(|row| row.0).collect();
+    let mut run: Vec<&str> = OPTIMIZED.iter().map(|row| row.0).collect();
     run.sort_unstable();
     assert_eq!(run, declared);
 }
@@ -1653,18 +1653,18 @@ fn assert_ends_alike(native: &NativeRun, rxm: &RxmRun, label: &str) {
     }
 }
 
-/// LLVM runs every list's optimised program as `run_rxm` does at every level, raw result and heap
+/// LLVM runs every list's optimized program as `run_rxm` does at every level, raw result and heap
 /// included: a native callee's `Loc`s start at zero, and a function's arity is the `Arg`s it reads. The
-/// pass changes every `OPTIMISE_DEMOS` program, as `native_oracle.rs` checks too.
+/// pass changes every `OPTIMIZE_DEMOS` program, as `native_oracle.rs` checks too.
 #[test]
-fn optimised_llvm_matches_rxm_at_every_level() {
-    for src in OPTIMISE_DEMOS {
+fn optimized_llvm_matches_rxm_at_every_level() {
+    for src in OPTIMIZE_DEMOS {
         let core = core_of(src);
         let built = lower_program(&core).unwrap();
-        assert_ne!(lower_program_as(&core, RxmForm::Optimised).unwrap(), built, "the pass left `{src}` as built");
+        assert_ne!(lower_program_as(&core, RxmForm::Optimized).unwrap(), built, "the pass left `{src}` as built");
     }
     let mut changed = 0;
-    for (src, prog, differed) in optimised_programs() {
+    for (src, prog, differed) in optimized_programs() {
         changed += usize::from(differed);
         let rxm = run_rxm(&prog, DEFAULT_CAPS);
         for opt in OPT_LEVELS {
@@ -1672,13 +1672,13 @@ fn optimised_llvm_matches_rxm_at_every_level() {
             assert_ends_alike(&native, &rxm, &format!("{src} at {opt:?}"));
         }
     }
-    assert!(changed > 50, "only {changed} programs changed optimised");
+    assert!(changed > 50, "only {changed} programs changed optimized");
 }
 
-/// A self tail call no longer grows the stack, so a loop past the stack cap runs optimised at every
+/// A self tail call no longer grows the stack, so a loop past the stack cap runs optimized at every
 /// level; one that never ends caps in both forms.
 #[test]
-fn optimised_self_tail_calls_run_past_the_stack_cap_on_llvm() {
+fn optimized_self_tail_calls_run_past_the_stack_cap_on_llvm() {
     let go = core_of("fn go(n, acc) { if n == 0 { acc } else { go(n - 1, acc + 1) } } go(150000, 0)");
     let spin = core_of("fn spin(n) { spin(n) } spin(0)");
     for opt in OPT_LEVELS {
@@ -1686,11 +1686,11 @@ fn optimised_self_tail_calls_run_past_the_stack_cap_on_llvm() {
             redextape_native::llvm::compile_and_run(&lower_program_as(core, form).unwrap(), DEFAULT_CAPS, opt)
         };
         assert!(matches!(run(&go, RxmForm::AsBuilt), NativeRun::HitCap), "{opt:?}");
-        let NativeRun::Ran(outcome) = run(&go, RxmForm::Optimised) else {
-            panic!("{opt:?}: the optimised loop gave no value")
+        let NativeRun::Ran(outcome) = run(&go, RxmForm::Optimized) else {
+            panic!("{opt:?}: the optimized loop gave no value")
         };
         assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)), "{opt:?}");
-        for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+        for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
             assert!(matches!(run(&spin, form), NativeRun::HitCap), "{opt:?} {form:?}");
         }
     }
@@ -1698,7 +1698,7 @@ fn optimised_self_tail_calls_run_past_the_stack_cap_on_llvm() {
 
 /// Copies of `three_way_oracle.rs`'s four known-closure lists, kept equal to them by that file's
 /// `known_closure_demos_stay_synced_with_every_copy`: programs whose closures are known where they are
-/// called, run as built here and optimised by `optimised_llvm_matches_rxm_at_every_level`.
+/// called, run as built here and optimized by `optimized_llvm_matches_rxm_at_every_level`.
 const KNOWN_CLOSURE_DEMOS: &[&str] = &[
     "let n = 2; let f = |x| x + n; let n = 10; f(1) + n",
     "fn run(f) { f(1) } run(|x| x + 1)",

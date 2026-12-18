@@ -789,9 +789,9 @@ describe('AsmStepper with real Blink and NativeRuntime', () => {
   it('reuses one instantiated Blink module across runs and keeps Stack/Heap caps terminal', async () => {
     const sharedBlink = await nodeBlinkFactory()
 
-    // Reuse sharedBlink on optimised sum-to
+    // Reuse sharedBlink on optimized sum-to
     const sumInput = compiled(SUM_TO).clifInput()
-    const optExec = machineCodeExecutable(sumInput, 'optimised') as McExecutable
+    const optExec = machineCodeExecutable(sumInput, 'optimized') as McExecutable
     const optStepper = await AsmStepper.create(sharedBlink, optExec, new NativeRuntime(sumInput, optExec.safe_depth))
     let optStop = optStepper.stop()
     while (optStop.kind === 'running') optStop = optStepper.step()

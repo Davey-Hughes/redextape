@@ -30,7 +30,7 @@ pub fn init() {
 }
 
 /// `machineCode(input, listing)`, where `input` is a `clifInput()` and `listing` is `"as-built"` or
-/// `"optimised"`: the program's machine code on this package's target, an `McListing`.
+/// `"optimized"`: the program's machine code on this package's target, an `McListing`.
 ///
 /// # Errors
 ///

@@ -48,9 +48,9 @@ describe('parseProgram', () => {
       const pinned: StoredProgram = { ...PROGRAM, width }
       expect(parseProgram(serializeProgram(pinned), ENCODINGS, WIDTHS), `width ${width}`).toEqual(pinned)
     }
-    const optimised: StoredProgram = { ...PROGRAM, width: 8, listing: 'optimised' }
-    expect(parseProgram(serializeProgram(optimised), ENCODINGS, WIDTHS)).toEqual(optimised)
-    const asmCustom: StoredProgram = { ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimised' }
+    const optimized: StoredProgram = { ...PROGRAM, width: 8, listing: 'optimized' }
+    expect(parseProgram(serializeProgram(optimized), ENCODINGS, WIDTHS)).toEqual(optimized)
+    const asmCustom: StoredProgram = { ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimized' }
     expect(parseProgram(serializeProgram(asmCustom), ENCODINGS, WIDTHS)).toEqual(asmCustom)
   })
 
@@ -78,25 +78,45 @@ describe('parseProgram', () => {
 
   /**
    * **A PROGRAM AS BUILT IS STORED WITH NO `listing` KEY**, as auto is stored with no `width`, so it is the version-1
-   * payload every build at this version reads as this program, and `PROGRAM_VERSION` stays 1. Optimised sits after the
+   * payload every build at this version reads as this program, and `PROGRAM_VERSION` stays 1. Optimized sits after the
    * width.
    */
-  it('stores as built with no listing key, and optimised after the width', () => {
+  it('stores as built with no listing key, and optimized after the width', () => {
     expect(PROGRAM_VERSION).toBe(1)
     expect(serializeProgram(PROGRAM)).toBe('{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary"}')
-    expect(serializeProgram({ ...PROGRAM, listing: 'optimised' })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","listing":"optimised"}',
+    expect(serializeProgram({ ...PROGRAM, listing: 'optimized' })).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","listing":"optimized"}',
     )
-    expect(serializeProgram({ ...PROGRAM, width: 8, listing: 'optimised' })).toBe(
-      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","width":8,"listing":"optimised"}',
+    expect(serializeProgram({ ...PROGRAM, width: 8, listing: 'optimized' })).toBe(
+      '{"version":1,"text":"let x = 40;\\nx + 2\\n","encoding":"binary","width":8,"listing":"optimized"}',
     )
   })
 
-  it('reads a program stored as optimised as optimised', () => {
-    expect(parseProgram(raw({ listing: 'optimised' }), ENCODINGS, WIDTHS)).toStrictEqual({
+  it('reads a program stored as optimized as optimized', () => {
+    expect(parseProgram(raw({ listing: 'optimized' }), ENCODINGS, WIDTHS)).toStrictEqual({
       ...PROGRAM,
-      listing: 'optimised',
+      listing: 'optimized',
     })
+  })
+
+  /**
+   * **A PROGRAM STORED UNDER THE UK SPELLING STILL READS AS OPTIMIZED**: builds before the listing took US spelling
+   * wrote `'optimised'`, and a tab's stored program must not fall back to as built over a rename. Stored again, it
+   * is written under the US spelling.
+   */
+  it('reads a listing or asm listing stored as optimised as optimized, and stores it again as optimized', () => {
+    const legacy = parseProgram(raw({ listing: 'optimised', asmListing: 'optimised' }), ENCODINGS, WIDTHS)
+    expect(legacy).toStrictEqual({ ...PROGRAM, listing: 'optimized', asmListing: 'optimized' })
+    for (const key of ['listing', 'asmListing'] as const) {
+      const one = parseProgram(raw({ [key]: 'optimised' }), ENCODINGS, WIDTHS)
+      expect(one, key).toStrictEqual({ ...PROGRAM, [key]: 'optimized' })
+      expect(one && JSON.parse(serializeProgram(one)), key).toEqual({
+        version: 1,
+        text: PROGRAM.text,
+        encoding: 'binary',
+        [key]: 'optimized',
+      })
+    }
   })
 
   /**
@@ -108,34 +128,37 @@ describe('parseProgram', () => {
     for (const listing of [
       'sideways',
       'as built',
+      'Optimized',
       'Optimised',
       null,
       true,
       1,
+      ['optimized'],
       ['optimised'],
+      { listing: 'optimized' },
       { listing: 'optimised' },
     ]) {
       expect(parseProgram(raw({ listing }), ENCODINGS, WIDTHS), JSON.stringify(listing)).toStrictEqual(PROGRAM)
     }
   })
 
-  it('stores default asmTarget and asmListing with no keys, round-trips arm64/optimised, and falls back without rejection', () => {
+  it('stores default asmTarget and asmListing with no keys, round-trips arm64/optimized, and falls back without rejection', () => {
     expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'x86-64', asmListing: 'as-built' }))).toEqual({
       version: 1,
       text: PROGRAM.text,
       encoding: 'binary',
     })
-    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimised' }))).toEqual({
+    expect(JSON.parse(serializeProgram({ ...PROGRAM, asmTarget: 'arm64', asmListing: 'optimized' }))).toEqual({
       version: 1,
       text: PROGRAM.text,
       encoding: 'binary',
       asmTarget: 'arm64',
-      asmListing: 'optimised',
+      asmListing: 'optimized',
     })
-    expect(parseProgram(raw({ asmTarget: 'arm64', asmListing: 'optimised' }), ENCODINGS, WIDTHS)).toStrictEqual({
+    expect(parseProgram(raw({ asmTarget: 'arm64', asmListing: 'optimized' }), ENCODINGS, WIDTHS)).toStrictEqual({
       ...PROGRAM,
       asmTarget: 'arm64',
-      asmListing: 'optimised',
+      asmListing: 'optimized',
     })
     for (const bad of [{ asmTarget: 'riscv64' }, { asmTarget: 42 }, { asmListing: 'sideways' }, { asmListing: null }]) {
       expect(parseProgram(raw(bad), ENCODINGS, WIDTHS), JSON.stringify(bad)).toStrictEqual(PROGRAM)

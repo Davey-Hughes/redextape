@@ -11,7 +11,7 @@ import { examplesButton, frames, host, noticeText, PREFIX, SHELL, stateIdle, und
  * **THE LISTING SWITCH ON A CLIF VIEW'S BAR** (CLIF view design §4 and §6, *The switch*): heard between the page and
  * its session worker, a choice re-records the CLIF leg alone from step 0, every CLIF view shows it, it is stored with
  * the program, and a switch while the leg records keeps nothing of the listing it leaves. Each listing fact is
- * `fact.rxt`'s as the CLIF probe read it, but for `loop1000000`'s optimised row count.
+ * `fact.rxt`'s as the CLIF probe read it, but for `loop1000000`'s optimized row count.
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
@@ -19,7 +19,7 @@ const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
 /** Each choice's title, which says what the listing is. */
 const HINTS: { readonly [L in Listing]: string } = {
   'as-built': "redextape's lowering, before Cranelift's passes",
-  optimised: "Cranelift's output at every opt level from O1 up, the same for every target",
+  optimized: "Cranelift's output at every opt level from O1 up, the same for every target",
 }
 
 let ear: ReturnType<typeof hearSessionWorkers>
@@ -92,31 +92,31 @@ describe('the listing switch', () => {
     expect(textOf(rowAt(clif(), 35)).endsWith('v1 = iconst.i64 0'), 'precondition: row 35 as built').toBe(true)
     const before = requestsOf(ear.heard, 'clif').at(-1)?.epoch ?? 0
     const mark = ear.heard.length
-    await userEvent.click(choice(clif(), 'optimised') as HTMLButtonElement)
+    await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     await until(
       () => /^step 0 of \d/.test(stepOf(clif())) && textOf(rowAt(clif(), 35)).endsWith('jump block1'),
-      'the CLIF view to show the optimised listing at step 0',
+      'the CLIF view to show the optimized listing at step 0',
     )
     // PAST THE DEBOUNCE A RECOMPILE WOULD POST ITS RUN AFTER.
     await sleep(DEBOUNCE_MS * 2)
     expect(requestsOf(ear.heard.slice(mark), 'compile'), 'the runs posted since the press').toEqual([])
     const asked = clifAsked(mark)
-    expect(asked.map((r) => r.listing)).toEqual(['optimised'])
+    expect(asked.map((r) => r.listing)).toEqual(['optimized'])
     expect(asked[0]?.epoch, 'its epoch, above the one the view was showing').toBeGreaterThan(before)
     await until(() => clifFilled(ear.heard.slice(mark), asked[0]?.epoch ?? -1), "the CLIF leg's new recording")
     expect(stepOf(clif())).toMatch(/^step 0 of \d/)
     expect(textOf(rowAt(clif(), 35)).endsWith('jump block1')).toBe(true)
-    expect(checked(clif(), 'optimised')).toBe('true')
+    expect(checked(clif(), 'optimized')).toBe('true')
     expect(checked(clif(), 'as-built')).toBe('false')
     expect(choice(clif(), 'as-built')?.title).toBe(HINTS['as-built'])
-    expect(choice(clif(), 'optimised')?.title).toBe(HINTS.optimised)
+    expect(choice(clif(), 'optimized')?.title).toBe(HINTS.optimized)
   })
 
   it('every CLIF view shows the one choice', async () => {
     await splitSame('clif-0')
     await until(() => clifViews().length === 2, 'a second CLIF view')
     const second = clifViews().find((v) => v !== clif()) as HTMLElement
-    expect(checked(second, 'optimised')).toBe('true')
+    expect(checked(second, 'optimized')).toBe('true')
     expect(checked(second, 'as-built')).toBe('false')
   })
 
@@ -124,8 +124,8 @@ describe('the listing switch', () => {
     const mark = ear.heard.length
     view = await mount()
     await until(() => host('clif-0') !== null, 'the CLIF view the workspace kept')
-    expect(checked(clif(), 'optimised')).toBe('true')
-    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif).toBe('optimised')
+    expect(checked(clif(), 'optimized')).toBe('true')
+    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif).toBe('optimized')
   })
 
   it('a switch while recording keeps nothing of the old listing', async () => {
@@ -139,17 +139,17 @@ describe('the listing switch', () => {
     )
     await until(() => clifChunks(ear.heard.slice(typed), 0).length > 0, "the first CLIF chunk of the loop's run")
     const pressed = ear.heard.length
-    await userEvent.click(choice(clif(), 'optimised') as HTMLButtonElement)
+    await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
     const asked = await nextClif(pressed, 'the clif request the press posts')
-    expect(asked.listing).toBe('optimised')
-    await until(() => clifChunks(ear.heard.slice(pressed), asked.epoch).length > 0, 'the optimised frames')
+    expect(asked.listing).toBe('optimized')
+    await until(() => clifChunks(ear.heard.slice(pressed), asked.epoch).length > 0, 'the optimized frames')
     expect(
       clifChunks(ear.heard.slice(pressed), 0).length,
       'precondition: a chunk of the listing as built came after the press',
     ).toBeGreaterThan(0)
     await frames()
     // THE STEP LINE COUNTS THE FRAMES THE RING HOLDS, SO IT READS `step 0` WHATEVER FRAME CAME FIRST: the row about to
-    // run tells the optimised listing's step 0, its `jump block1` at `aria-rowindex` 34, from a frame of the run as
+    // run tells the optimized listing's step 0, its `jump block1` at `aria-rowindex` 34, from a frame of the run as
     // built, which stands in the loop's body.
     expect(rowCount(clif())).toBe('112')
     const next = clif().querySelector<HTMLElement>('.clif-row.is-next')
@@ -167,8 +167,8 @@ describe('the listing switch', () => {
     expect(undoButton()?.textContent).toBe('undo')
     await until(stateIdle, 'the example’s compile')
     expect(checked(clif(), 'as-built'), 'precondition: the pick opens as built').toBe('true')
-    await userEvent.click(choice(clif(), 'optimised') as HTMLButtonElement)
-    expect(checked(clif(), 'optimised'), 'precondition: the press chose optimised').toBe('true')
+    await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
+    expect(checked(clif(), 'optimized'), 'precondition: the press chose optimized').toBe('true')
     expect(undoButton()).toBeNull()
     expect(noticeText()).toBe('')
   })

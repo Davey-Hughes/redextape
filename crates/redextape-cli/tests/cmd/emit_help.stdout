@@ -34,8 +34,8 @@ Options:
       --reduce <STAGES>
           Reduce the machine before writing it, through a comma-separated list of `fold`, `single-tape` and `two-symbol`, in that order and each at most once. The reduced machine is run and its value checked against the program's before anything is written, and the file it writes still runs under `redextape run`. `--lang tm` only: passing it with any other target is an error rather than a silent no-op
 
-      --optimise
-          Compile the optimised rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. The file does not say it was optimised. `--lang tm` and `--lang rxm` only: passing it with `--lang lambda` is an error
+      --optimize
+          Compile the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. The file does not say it was optimized. `--lang tm` and `--lang rxm` only: passing it with `--lang lambda` is an error
 
   -o, --out <OUT>
           Write here instead of standard output

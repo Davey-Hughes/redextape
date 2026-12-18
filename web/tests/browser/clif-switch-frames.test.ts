@@ -214,7 +214,7 @@ const linkTo = (program: string, positions: Positions, listing: Listing = 'as-bu
   encoding: 'binary',
   workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' }),
   positions,
-  ...(listing === 'optimised' ? { listing } : {}),
+  ...(listing === 'optimized' ? { listing } : {}),
 })
 
 /** Paste `link` into the open page, a `hashchange`, and wait until the open is said. */
@@ -285,12 +285,12 @@ async function chooseInCompile(to: Listing, link: SharePayload, press: 'in fligh
 }
 
 describe('a listing switch', () => {
-  it('goes from as built to optimised in one frame', async () => {
+  it('goes from as built to optimized in one frame', async () => {
     expect(choice('as-built')?.getAttribute('aria-checked'), 'precondition: the view shows as built').toBe('true')
-    await switchTo('optimised', true)
+    await switchTo('optimized', true)
   })
 
-  it('goes from optimised to as built in one frame', async () => {
+  it('goes from optimized to as built in one frame', async () => {
     await switchTo('as-built', true)
   })
 
@@ -303,7 +303,7 @@ describe('a listing switch', () => {
     const typed = ear.heard.length
     await program(LOOP)
     await until(() => clifChunks(ear.heard.slice(typed), 0).length > 0, "the first CLIF chunk of the loop's run")
-    const { pressed } = await switchTo('optimised', false, { byListing: true })
+    const { pressed } = await switchTo('optimized', false, { byListing: true })
     expect(
       clifChunks(ear.heard.slice(pressed), 0).length,
       'precondition: a chunk of the listing as built came after the press',
@@ -344,7 +344,7 @@ describe('a listing switch from a link', () => {
       for (const r of records) for (const node of r.addedNodes) written.push(node.textContent ?? '')
     })
     writes.observe(line, { childList: true })
-    const { before } = await switchTo('optimised', true, { line: true, hold: true }).finally(() => writes.disconnect())
+    const { before } = await switchTo('optimized', true, { line: true, hold: true }).finally(() => writes.disconnect())
     expect(before.line, 'precondition: the line said the link step at the press').toContain(
       `going to step ${n(step)} from the link`,
     )
@@ -360,7 +360,7 @@ describe('a listing switch from a link', () => {
    * loading or `not run` frame between them.
    */
   it("goes straight from the held listing to the listing chosen while a link's run is in flight", async () => {
-    const runs = await chooseInCompile('optimised', linkTo(FACT, { clif: 95 }), 'in flight')
+    const runs = await chooseInCompile('optimized', linkTo(FACT, { clif: 95 }), 'in flight')
     expect(runs, 'what each frame showed, in order, a run of the same once').toEqual([
       'the listing left',
       'the listing chosen',
@@ -372,7 +372,7 @@ describe('a listing switch from a link', () => {
    * old listing: the view goes straight from that held listing to the chosen listing at step 0 in one change.
    */
   it("goes straight from the held listing to the listing chosen after the link's compiled", async () => {
-    const runs = await chooseInCompile('as-built', linkTo(LOOP, {}, 'optimised'), 'after compiled')
+    const runs = await chooseInCompile('as-built', linkTo(LOOP, {}, 'optimized'), 'after compiled')
     expect(runs, 'what each frame showed, in order, a run of the same once').toEqual([
       'the listing left',
       'the listing chosen',
@@ -397,7 +397,7 @@ describe('a listing switch after ↺', () => {
     const rewound = ear.heard.length
     await userEvent.click(button('back to step 0'), { force: true })
     await until(() => requestsOf(ear.heard.slice(rewound), 'rewind').length > 0, 'the rewind ↺ posts')
-    const { before } = await switchTo('optimised', true, { line: true, hold: true })
+    const { before } = await switchTo('optimized', true, { line: true, hold: true })
     expect(before.line, 'precondition: at the press the line said the leg records from step 0').toBe('step 0 …')
   }, 60_000)
 })

@@ -66,7 +66,7 @@ const linkTo = (program: string, positions: Positions, listing: Listing = 'as-bu
   encoding: 'binary',
   workspace: serializeWorkspace({ ...defaultWorkspace('wide'), tree: TREE, focused: 'source' }),
   positions,
-  ...(listing === 'optimised' ? { listing } : {}),
+  ...(listing === 'optimized' ? { listing } : {}),
 })
 
 let ear: ReturnType<typeof hearSessionWorkers>
@@ -117,7 +117,7 @@ function holdDebounce(): () => number {
 beforeAll(async () => {
   ear = hearSessionWorkers()
   await page.viewport(1280, 1600)
-  const fragment = await encodeLink(linkTo(FACT, { clif: 95 }, 'optimised'))
+  const fragment = await encodeLink(linkTo(FACT, { clif: 95 }, 'optimized'))
   history.replaceState(null, '', `${location.pathname}${location.search}${fragment}`)
   view = await mount()
 }, 30_000)
@@ -171,9 +171,9 @@ function overlapping(mark: number): string[] {
 describe('a CLIF view in a link or a stored workspace', () => {
   it('opens a link on a CLIF view at its step and listing', async () => {
     expect(view.state.doc.toString(), "precondition: the link's program").toBe(FACT)
-    expect(requestsOf(ear.heard, 'compile')[0]?.clif, 'the listing the first run carries').toBe('optimised')
+    expect(requestsOf(ear.heard, 'compile')[0]?.clif, 'the listing the first run carries').toBe('optimized')
     await until(() => shows('clif-0', 95), 'the CLIF view to land on step 95')
-    expect(checked(clif(), 'optimised')).toBe('true')
+    expect(checked(clif(), 'optimized')).toBe('true')
     expect(checked(clif(), 'as-built')).toBe('false')
   })
 
@@ -191,7 +191,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     const fire = holdDebounce()
     let held = 0
     try {
-      await open(linkTo(FACT, { rxm: rxmStep, clif: 95 }, 'optimised'))
+      await open(linkTo(FACT, { rxm: rxmStep, clif: 95 }, 'optimized'))
       await userEvent.click(choice(clif(), 'as-built') as HTMLButtonElement)
       expect(requestsOf(ear.heard.slice(mark), 'compile'), 'precondition: no run is posted before the choice').toEqual(
         [],
@@ -266,8 +266,8 @@ describe('a CLIF view in a link or a stored workspace', () => {
 
   it('a link made with a CLIF view open carries its step and listing', async () => {
     expect(checked(clif(), 'as-built'), "precondition: the link's listing").toBe('true')
-    await userEvent.click(choice(clif(), 'optimised') as HTMLButtonElement)
-    await until(() => checked(clif(), 'optimised') === 'true' && newestOf('clif-0') >= 40, 'the optimised listing')
+    await userEvent.click(choice(clif(), 'optimized') as HTMLButtonElement)
+    await until(() => checked(clif(), 'optimized') === 'true' && newestOf('clif-0') >= 40, 'the optimized listing')
     const forward = clif().querySelector<HTMLButtonElement>('.controls button[aria-label="one step forward"]')
     for (let step = 0; step < 40; step++) await userEvent.click(forward as HTMLButtonElement)
     expect(stepTextOf('clif-0')).toMatch(/^step 40\b/)
@@ -278,7 +278,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     const opened = await decodeLink(value.slice(value.indexOf('#')), encodings() as string[], fieldWidths() as number[])
     shareMenu().hidePopover()
     expect(opened.kind === 'whole' && opened.positions.clif).toBe(40)
-    expect(opened.kind === 'whole' && opened.listing).toBe('optimised')
+    expect(opened.kind === 'whole' && opened.listing).toBe('optimized')
   }, 30_000)
 
   /**
@@ -288,7 +288,7 @@ describe('a CLIF view in a link or a stored workspace', () => {
     await compile(view, FACT)
     const mark = ear.heard.length
     view = await mount()
-    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif, 'precondition: the stored listing').toBe('optimised')
+    expect(requestsOf(ear.heard.slice(mark), 'compile')[0]?.clif, 'precondition: the stored listing').toBe('optimized')
     await until(() => nextRow() !== null, 'the CLIF listing to draw the row about to run')
     const row = (nextRow() as HTMLElement).getBoundingClientRect()
     const box = clif().getBoundingClientRect()

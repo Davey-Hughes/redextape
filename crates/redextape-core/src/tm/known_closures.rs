@@ -1,4 +1,4 @@
-//! Core -> Core: call known closures directly, an opt-in pass in front of `defunc` for `RxmForm::Optimised`.
+//! Core -> Core: call known closures directly, an opt-in pass in front of `defunc` for `RxmForm::Optimized`.
 //!
 //! `defunc` turns every function value into a tagged heap cell and every call of one into a dispatch through
 //! `$applyN`. Most callees are known where they are called: a lambda or a function name written in place, an
@@ -49,7 +49,7 @@ pub struct Rewrite {
     pub origin: BTreeMap<NodeId, NodeId>,
 }
 
-/// `RxmForm::Optimised`'s lowering. A program `lower_rxm` takes directly is lowered as built; otherwise the
+/// `RxmForm::Optimized`'s lowering. A program `lower_rxm` takes directly is lowered as built; otherwise the
 /// rewrite is lowered when there is one and it lowers, and the as-built lowering answers when it does not.
 ///
 /// # Errors
@@ -1027,7 +1027,7 @@ impl<'a, 'b> Kc<'a, 'b> {
     ///
     /// `val`, `clo` and `apply` recurse once per level of `e`, so each stays a dispatcher and every arm
     /// is a function of its own: a frame holds only its own arm's locals, and Core as deep as `defunc`
-    /// takes fits an 8 MiB stack unoptimised.
+    /// takes fits an 8 MiB stack unoptimized.
     fn val(&mut self, e: &Core, env: &Env) -> Step<Core> {
         match e {
             Core::Nat(id, n) => Ok(Core::Nat(self.id(*id)?, *n)),
@@ -1759,7 +1759,7 @@ mod tests {
                 program.labels.iter().map(|(name, _)| name).filter(|name| name.starts_with("$apply")).collect();
             assert!(dispatch.is_empty(), "{file} ({currying:?}) keeps {dispatch:?}");
             lower_rxm(&rw.core).unwrap_or_else(|e| panic!("{file} ({currying:?}) is not first order: {e:?}"));
-            let lowered = crate::tm::lower_program_mapped_as(&core, RxmForm::Optimised).unwrap();
+            let lowered = crate::tm::lower_program_mapped_as(&core, RxmForm::Optimized).unwrap();
             assert!(lowered.synthetic.is_empty(), "{file} ({currying:?})");
             assert_eq!(unary_steps(&program), steps, "{file} ({currying:?})");
         }
@@ -1797,7 +1797,7 @@ mod tests {
             walk(&core, &mut |node| {
                 source.insert(node.id(), node);
             });
-            let lowered = crate::tm::lower_program_mapped_as(&core, RxmForm::Optimised).unwrap();
+            let lowered = crate::tm::lower_program_mapped_as(&core, RxmForm::Optimized).unwrap();
             let both: Vec<_> = lowered.synthetic.iter().filter(|id| source.contains_key(id)).collect();
             assert!(both.is_empty(), "{src}: minted ids that are source nodes: {both:?}");
             for (pc, (instr, origin)) in lowered.program.code.iter().zip(&lowered.origins).enumerate() {
@@ -1826,7 +1826,7 @@ mod tests {
         assert_eq!(map.len(), 1, "{fns:?}");
         assert_eq!(map[0].1.len(), 1, "`$list_map` takes the list alone: {fns:?}");
         assert!(fns.iter().any(|(name, params)| name.starts_with('f') && params.len() == 2), "{fns:?}");
-        assert_eq!(rxm_nat(&lower_program_as(&core_of(src), RxmForm::Optimised).unwrap()), Value::Nat(11));
+        assert_eq!(rxm_nat(&lower_program_as(&core_of(src), RxmForm::Optimized).unwrap()), Value::Nat(11));
 
         let src = "fn go(n, a, b, c, d) { if n == 0 { a(b(c(d(0)))) } else { go(n - 1, b, c, d, a) + \
                    go(n - 1, b, a, c, d) } } go(1, |x| x + 1, |x| x * 2, |x| x + 3, |x| x)";
@@ -1867,19 +1867,19 @@ mod tests {
         assert_eq!(rxm_nat(&program), Value::Nat(4));
     }
 
-    /// A program `lower_program` refuses can still run optimised; one refused both ways is refused as built.
+    /// A program `lower_program` refuses can still run optimized; one refused both ways is refused as built.
     #[test]
-    fn refused_as_built_runs_optimised() {
+    fn refused_as_built_runs_optimized() {
         let core = core_of("[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()");
         let Err(LowerError::Unsupported { what, .. }) = lower_program(&core) else { panic!("lowers as built") };
         assert_eq!(what, "cyclic higher-order call graph through `$list_map`");
-        assert_eq!(rxm_nat(&lower_program_as(&core, RxmForm::Optimised).unwrap()), Value::Nat(21));
+        assert_eq!(rxm_nat(&lower_program_as(&core, RxmForm::Optimized).unwrap()), Value::Nat(21));
 
         let src = "let inc x = x + 1 let ap f x = f x let rec go n f x = if n = 0 then f x else go (n - 1) f (f x) \
                    let main = ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)";
         let core = core_in(Language::Ml, Currying::AllAtOnce, src);
         let built = lower_program(&core).expect_err("refused as built");
-        assert_eq!(lower_program_as(&core, RxmForm::Optimised).expect_err("refused optimised"), built);
+        assert_eq!(lower_program_as(&core, RxmForm::Optimized).expect_err("refused optimized"), built);
     }
 
     /// A packed closure that captures only packed closures (no bare run-time capture) still unpacks its

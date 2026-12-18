@@ -28,8 +28,8 @@ Options:
       --no-config
           Ignore any `redextape.toml` and use built-in defaults
 
-      --optimise
-          Run the optimised rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file
+      --optimize
+          Run the optimized rxm program: the same value and the same first fault as the program as built, usually in far fewer steps. `--backend tm` only: an error with any other backend or on a `.tm` or `.rxm` file
 
   -h, --help
           Print help (see a summary with '-h')

@@ -4223,18 +4223,18 @@ fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_preve
 }
 
 // ============================================================================================
-// The optimised form
+// The optimized form
 //
-// `RxmForm::Optimised` runs `tm::known_closures` before `defunc`, then `tm::cleanup`. It promises the
+// `RxmForm::Optimized` runs `tm::known_closures` before `defunc`, then `tm::cleanup`. It promises the
 // same value and the same first fault, so every list in this file is swept through it on rxm and both TMs.
 // ============================================================================================
 
 /// Programs the cleanup pass rewrites: a call to a later function, a self tail call that swaps its
 /// arguments, a swap through a temporary, a dead `head` that cannot fault, a chain of copies, two
 /// calls whose results stay live, nested calls, and a list nothing reads, which allocates 3 heap cells
-/// as built and none optimised. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy
-/// this list and the one below; see `optimise_demos_stay_synced_with_every_copy`.
-const OPTIMISE_DEMOS: &[&str] = &[
+/// as built and none optimized. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy
+/// this list and the one below; see `optimize_demos_stay_synced_with_every_copy`.
+const OPTIMIZE_DEMOS: &[&str] = &[
     "fn a(n) { b(n) + 1 } fn b(n) { n * 2 } a(3)",
     "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
     "let mut a = 1; let mut b = 2; let mut n = 3; while n > 0 { let t = a; a = b; b = t; n = n - 1; } a * 10 + b",
@@ -4247,7 +4247,7 @@ const OPTIMISE_DEMOS: &[&str] = &[
 
 /// Faults whose value nothing reads, so only an instruction kept for its fault stops the run. rxm and
 /// native give the reference's text and the TMs spin; λ never demands either value and answers 5 and 3.
-const OPTIMISE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
+const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
 /// How a swept list's entries are read.
 #[derive(Clone, Copy)]
@@ -4262,11 +4262,11 @@ enum Read {
     MlStem,
 }
 
-/// Every list in this file, `OPTIMISE_DEMOS` first so a slip in the pass fails on its own demos.
+/// Every list in this file, `OPTIMIZE_DEMOS` first so a slip in the pass fails on its own demos.
 /// `every_demo_list_is_swept` keeps it whole.
 const SWEPT: &[(&str, &[&str], Read)] = &[
-    ("OPTIMISE_DEMOS", OPTIMISE_DEMOS, Read::Rxt),
-    ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS, Read::Rxt),
+    ("OPTIMIZE_DEMOS", OPTIMIZE_DEMOS, Read::Rxt),
+    ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
     ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
     ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
     ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
@@ -4399,7 +4399,7 @@ fn swept_programs() -> Vec<Swept> {
     out
 }
 
-/// What one leg of an optimised run came to.
+/// What one leg of an optimized run came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Came {
     Value,
@@ -4413,13 +4413,13 @@ enum Came {
     Static,
 }
 
-/// The legs `optimised_legs` runs, in its answer's order.
+/// The legs `optimized_legs` runs, in its answer's order.
 const LEGS: [&str; 3] = ["rxm", "unary", "binary"];
 
-/// Runs `src`'s optimised program on rxm and both TMs and panics unless each leg gives the reference's
+/// Runs `src`'s optimized program on rxm and both TMs and panics unless each leg gives the reference's
 /// value or, on rxm, its fault text. A leg may stop short of the reference only where the program as
 /// built stops short too, and never with another value. A faulting program's TMs get 20,000 steps.
-fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] {
+fn optimized_legs(language: Language, options: Options, src: &str) -> [Came; 3] {
     let reference = run_with(language, options, src);
     let want = match reference {
         Ok(ref v) => Ok(v.observable()),
@@ -4429,73 +4429,73 @@ fn optimised_legs(language: Language, options: Options, src: &str) -> [Came; 3] 
     let prog = parsed_with(language, options, src, &reference);
     let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
     let core = desugar(&prog);
-    // A program refused as built may run optimised (known closures can lift the refusal), and then counts
+    // A program refused as built may run optimized (known closures can lift the refusal), and then counts
     // as stopping short as built.
-    let (built, optimised) =
-        match (lower_program_as(&core, RxmForm::AsBuilt), lower_program_as(&core, RxmForm::Optimised)) {
-            (Ok(built), Ok(optimised)) => (Some(built), optimised),
-            (Err(_), Ok(optimised)) => (None, optimised),
+    let (built, optimized) =
+        match (lower_program_as(&core, RxmForm::AsBuilt), lower_program_as(&core, RxmForm::Optimized)) {
+            (Ok(built), Ok(optimized)) => (Some(built), optimized),
+            (Err(_), Ok(optimized)) => (None, optimized),
             (Err(b), Err(o)) => {
-                assert_eq!(o, b, "refused optimised with another error than as built: {src}");
+                assert_eq!(o, b, "refused optimized with another error than as built: {src}");
                 return [Came::Refused; 3];
             }
-            (b, o) => panic!("{src}: lowers as built and not optimised:\n  as built={b:?}\n  optimised={o:?}"),
+            (b, o) => panic!("{src}: lowers as built and not optimized:\n  as built={b:?}\n  optimized={o:?}"),
         };
-    let rxm = match run_rxm(&optimised, RXM_CAPS) {
+    let rxm = match run_rxm(&optimized, RXM_CAPS) {
         RxmRun::Ran(outcome) => {
             let got = decode_rxm_ty_opaque(&outcome, &ty);
-            assert_eq!(got.as_ref(), want.as_ref().ok(), "optimised rxm vs reference for: {src}");
+            assert_eq!(got.as_ref(), want.as_ref().ok(), "optimized rxm vs reference for: {src}");
             Came::Value
         }
         RxmRun::Fault(why) => {
-            assert_eq!(Err(&why), want.as_ref(), "optimised rxm's fault vs reference for: {src}");
+            assert_eq!(Err(&why), want.as_ref(), "optimized rxm's fault vs reference for: {src}");
             Came::Fault
         }
         RxmRun::HitCap => {
             let built =
-                built.as_ref().unwrap_or_else(|| panic!("optimised rxm caps on program refused as built: {src}"));
+                built.as_ref().unwrap_or_else(|| panic!("optimized rxm caps on program refused as built: {src}"));
             let as_built = run_rxm(built, RXM_CAPS);
-            assert_eq!(as_built, RxmRun::HitCap, "optimised rxm caps where the program as built does not: {src}");
+            assert_eq!(as_built, RxmRun::HitCap, "optimized rxm caps where the program as built does not: {src}");
             Came::Capped
         }
     };
     let caps = if want.is_ok() { TM_DEFAULT_CAPS } else { TmCaps { steps: 20_000, cells: 20_000 } };
     let mut legs = [rxm, Came::Capped, Came::Capped];
     for (leg, kind) in legs.iter_mut().skip(1).zip([EncodingKind::Unary, EncodingKind::Binary]) {
-        let run = run_tm_described_program(&optimised, kind, ty.clone(), caps);
+        let run = run_tm_described_program(&optimized, kind, ty.clone(), caps);
         *leg = match &run {
             Ok(d) => match &d.run {
                 TmRun::Ran { tapes } => {
                     let got = decode_tape_ty_opaque(tapes, &ty, &*d.header.encoding());
-                    assert_eq!(got.as_ref(), want.as_ref().ok(), "optimised {kind:?} TM vs reference for: {src}");
+                    assert_eq!(got.as_ref(), want.as_ref().ok(), "optimized {kind:?} TM vs reference for: {src}");
                     Came::Value
                 }
                 TmRun::HitCap => Came::Capped,
                 TmRun::Overflow => Came::Overflow,
-                other => panic!("{src}: the optimised {kind:?} TM ran to {other:?}"),
+                other => panic!("{src}: the optimized {kind:?} TM ran to {other:?}"),
             },
             Err(TmRun::TooLarge) => Came::TooLarge,
-            Err(other) => panic!("{src}: the optimised {kind:?} TM refused with {other:?}"),
+            Err(other) => panic!("{src}: the optimized {kind:?} TM refused with {other:?}"),
         };
         if *leg != Came::Value && want.is_ok() {
             let built = built.as_ref().unwrap_or_else(|| {
-                panic!("the optimised {kind:?} TM came to {leg:?} on program refused as built: {src}")
+                panic!("the optimized {kind:?} TM came to {leg:?} on program refused as built: {src}")
             });
             let as_built = run_tm_described_program(built, kind, ty.clone(), caps);
             assert!(
                 !matches!(&as_built, Ok(d) if matches!(d.run, TmRun::Ran { .. })),
-                "the optimised {kind:?} TM came to {leg:?} where the program as built ran: {src}"
+                "the optimized {kind:?} TM came to {leg:?} where the program as built ran: {src}"
             );
         }
     }
     legs
 }
 
-/// Every list, optimised, agrees with the reference on rxm and both TMs, and the outcomes the pass is
-/// meant to move do move: a program that caps or overflows as built finishes optimised. The summary it
-/// prints is what each list does optimised on each leg.
+/// Every list, optimized, agrees with the reference on rxm and both TMs, and the outcomes the pass is
+/// meant to move do move: a program that caps or overflows as built finishes optimized. The summary it
+/// prints is what each list does optimized on each leg.
 #[test]
-fn optimised_agrees_on_every_demo_list() {
+fn optimized_agrees_on_every_demo_list() {
     let mut seen: std::collections::BTreeMap<(&str, &str), std::collections::BTreeMap<Came, usize>> =
         std::collections::BTreeMap::new();
     let mut order: Vec<&str> = Vec::new();
@@ -4503,7 +4503,7 @@ fn optimised_agrees_on_every_demo_list() {
         if order.last() != Some(&program.list) {
             order.push(program.list);
         }
-        let legs = optimised_legs(program.language, program.options, &program.src);
+        let legs = optimized_legs(program.language, program.options, &program.src);
         for (leg, came) in LEGS.iter().zip(legs) {
             *seen.entry((program.list, leg)).or_default().entry(came).or_default() += 1;
         }
@@ -4520,11 +4520,11 @@ fn optimised_agrees_on_every_demo_list() {
     only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
-    // Refused as built, a capture `defunc` cannot carry: optimised, the closures are known and carry it.
+    // Refused as built, a capture `defunc` cannot carry: optimized, the closures are known and carry it.
     for (src, want) in CAPTURE_REFUSED_DEMOS[2..].iter().zip([4, 5]) {
         let core = core_of(src);
         assert!(lower_program(&core).is_err(), "{src}");
-        let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimised).unwrap(), RXM_CAPS) else {
+        let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
             panic!("{src}")
         };
         assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(want)), "{src}");
@@ -4548,20 +4548,20 @@ fn every_demo_list_is_swept() {
     assert_eq!(swept, declared);
 }
 
-/// The pass shortens every optimised demo and keeps the values and faults they are there for, and the
+/// The pass shortens every optimized demo and keeps the values and faults they are there for, and the
 /// dead list no longer takes heap.
 #[test]
-fn optimise_demos_keep_their_values_and_faults() {
+fn optimize_demos_keep_their_values_and_faults() {
     let want = [7, 21, 21, 4, 8, 26, 9, 7];
-    assert_eq!(OPTIMISE_DEMOS.len(), want.len());
-    for (src, want) in OPTIMISE_DEMOS.iter().zip(want) {
+    assert_eq!(OPTIMIZE_DEMOS.len(), want.len());
+    for (src, want) in OPTIMIZE_DEMOS.iter().zip(want) {
         assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
         let core = desugar(&parsed(Language::Redextape, src, &run(src)));
-        let [built, optimised] =
-            [RxmForm::AsBuilt, RxmForm::Optimised].map(|form| lower_program_as(&core, form).unwrap());
-        assert!(optimised.code.len() < built.code.len(), "the pass removed nothing from {src}");
+        let [built, optimized] =
+            [RxmForm::AsBuilt, RxmForm::Optimized].map(|form| lower_program_as(&core, form).unwrap());
+        assert!(optimized.code.len() < built.code.len(), "the pass removed nothing from {src}");
         let ty = Ty::Nat;
-        for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+        for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
             let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS) else {
                 panic!("{src} ({form:?}) gave no value")
             };
@@ -4574,15 +4574,15 @@ fn optimise_demos_keep_their_values_and_faults() {
     }
     let caps = TmCaps { steps: 20_000, cells: 20_000 };
     for (src, (message, lambda)) in
-        OPTIMISE_FAULT_DEMOS.iter().zip([("head of empty list", 5), ("division by zero", 3)])
+        OPTIMIZE_FAULT_DEMOS.iter().zip([("head of empty list", 5), ("division by zero", 3)])
     {
         let reference = run(src);
         assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
         let core = desugar(&parsed(Language::Redextape, src, &reference));
-        let optimised = lower_program_as(&core, RxmForm::Optimised).unwrap();
-        assert_eq!(run_rxm(&optimised, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src}");
+        let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
+        assert_eq!(run_rxm(&optimized, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src}");
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
-            let run = run_tm_described_program(&optimised, kind, Ty::Nat, caps).unwrap().run;
+            let run = run_tm_described_program(&optimized, kind, Ty::Nat, caps).unwrap().run;
             assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
         }
         let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
@@ -4590,30 +4590,30 @@ fn optimise_demos_keep_their_values_and_faults() {
     }
 }
 
-/// A self tail call no longer grows the stack, so a loop past `RXM_CAPS`' stack runs optimised; one
+/// A self tail call no longer grows the stack, so a loop past `RXM_CAPS`' stack runs optimized; one
 /// that never ends caps in both forms. `redextape-native`'s oracles run the same two natively.
 #[test]
-fn optimised_self_tail_calls_run_past_the_stack_cap_on_rxm() {
+fn optimized_self_tail_calls_run_past_the_stack_cap_on_rxm() {
     let go = "fn go(n, acc) { if n == 0 { acc } else { go(n - 1, acc + 1) } } go(150000, 0)";
     let core = desugar(&parsed(Language::Redextape, go, &Ok(Value::Nat(150_000))));
     assert_eq!(run_rxm(&lower_program_as(&core, RxmForm::AsBuilt).unwrap(), RXM_CAPS), RxmRun::HitCap);
-    let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimised).unwrap(), RXM_CAPS) else {
-        panic!("the optimised loop gave no value")
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
+        panic!("the optimized loop gave no value")
     };
     assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(150_000)));
     let spin = "fn spin(n) { spin(n) } spin(0)";
     let core = desugar(&parsed(Language::Redextape, spin, &Ok(Value::Nat(0))));
-    for form in [RxmForm::AsBuilt, RxmForm::Optimised] {
+    for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
         assert_eq!(run_rxm(&lower_program_as(&core, form).unwrap(), RXM_CAPS), RxmRun::HitCap, "{form:?}");
     }
 }
 
-/// The native oracles copy both optimised lists.
+/// The native oracles copy both optimized lists.
 #[test]
-fn optimise_demos_stay_synced_with_every_copy() {
+fn optimize_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
-        ("OPTIMISE_DEMOS", OPTIMISE_DEMOS.len()),
-        ("OPTIMISE_FAULT_DEMOS", OPTIMISE_FAULT_DEMOS.len()),
+        ("OPTIMIZE_DEMOS", OPTIMIZE_DEMOS.len()),
+        ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -4637,7 +4637,7 @@ fn rxm_steps(prog: &Program) -> Option<u64> {
 /// every swept program, not proved: the TM's cost of an instruction depends on its registers. A TM run
 /// as built is held to one step fewer than the cleaned run took, at its width, and must not end.
 #[test]
-fn optimised_never_takes_more_steps() {
+fn optimized_never_takes_more_steps() {
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
         let cleaned = cleanup(built.clone()).program;
@@ -4748,15 +4748,15 @@ fn unwritten_read(prog: &Program) -> Option<(usize, Reg)> {
     None
 }
 
-/// No optimised program reads a register its function has not written, so the pass cannot have
+/// No optimized program reads a register its function has not written, so the pass cannot have
 /// removed a write something reads. Checked by a forward walk here, not the pass's own liveness.
 #[test]
-fn optimised_reads_no_unwritten_register() {
+fn optimized_reads_no_unwritten_register() {
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
         assert_eq!(unwritten_read(&built.program), None, "as built: {}", program.src);
-        let optimised = cleanup(built).program;
-        assert_eq!(unwritten_read(&optimised), None, "optimised: {}", program.src);
+        let optimized = cleanup(built).program;
+        assert_eq!(unwritten_read(&optimized), None, "optimized: {}", program.src);
     }
 }
 
@@ -4795,7 +4795,7 @@ fn faulting_in_order(lowered: &Lowered) -> Vec<(String, redextape_core::core::No
 /// `cleanup` keeps every reachable instruction that can fault, with its origin, in its order, so the
 /// first fault of a run is the same one and is mapped to the same construct.
 #[test]
-fn optimised_keeps_faulting_instructions_in_order() {
+fn optimized_keeps_faulting_instructions_in_order() {
     let mut compared = 0;
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
@@ -4810,9 +4810,9 @@ fn optimised_keeps_faulting_instructions_in_order() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
-    /// This file's generators, optimised, agree with the reference on rxm and both TMs.
+    /// This file's generators, optimized, agree with the reference on rxm and both TMs.
     #[test]
-    fn optimised_agrees_on_generated_programs(src in prop_oneof![
+    fn optimized_agrees_on_generated_programs(src in prop_oneof![
         arb_expr_below(8),
         arb_mutable_capture(),
         arb_map_fold(),
@@ -4824,12 +4824,12 @@ proptest! {
     ]) {
         let (_, ds) = parse(&src);
         prop_assume!(ds.is_empty());
-        optimised_legs(Language::Redextape, Options::default(), &src);
+        optimized_legs(Language::Redextape, Options::default(), &src);
     }
 }
 
 /// Programs whose closures are known where they are called, run as built by the oracle above and
-/// optimised by `optimised_agrees_on_every_demo_list`: a closure read after its capture's name is
+/// optimized by `optimized_agrees_on_every_demo_list`: a closure read after its capture's name is
 /// rebound, one passed to a `fn`, a nested `fn` passed to `map`, nested `compose`s, a closure built
 /// from a parameter and passed on, one with five captures passed down a recursion, a list of functions
 /// beside a direct call, a closure that grows each call beside a known `map`, one `let` closure passed
@@ -4908,7 +4908,7 @@ fn known_closure_demos_stay_synced_with_every_copy() {
     ]);
 }
 
-/// Neither TM takes more steps on the optimised program than on the as-built one, wherever the as-built
+/// Neither TM takes more steps on the optimized program than on the as-built one, wherever the as-built
 /// one runs to a value. rxm's own count is not held: a copy can run more rxm instructions than the
 /// dispatch it replaces and still take fewer TM steps.
 #[test]
@@ -4923,10 +4923,10 @@ fn known_closures_never_take_more_steps() {
         let prog = parsed_with(program.language, program.options, src, &reference);
         let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
         let core = desugar(&prog);
-        let (Ok(built), Ok(optimised)) = (lower_program(&core), lower_program_as(&core, RxmForm::Optimised)) else {
+        let (Ok(built), Ok(optimized)) = (lower_program(&core), lower_program_as(&core, RxmForm::Optimized)) else {
             continue;
         };
-        if built == optimised {
+        if built == optimized {
             continue;
         }
         for kind in [EncodingKind::Unary, EncodingKind::Binary] {
@@ -4935,12 +4935,12 @@ fn known_closures_never_take_more_steps() {
             else {
                 continue;
             };
-            let after = run_tm_described_program(&optimised, kind, ty.clone(), TM_DEFAULT_CAPS)
+            let after = run_tm_described_program(&optimized, kind, ty.clone(), TM_DEFAULT_CAPS)
                 .unwrap_or_else(|e| panic!("{kind:?}: {src}: {e:?}"));
             assert!(matches!(after.run, TmRun::Ran { .. }), "{kind:?}: {src}: {:?}", after.run);
             assert!(
                 after.steps <= before.steps,
-                "{kind:?} ({:?}, {:?}): {} steps optimised, {} as built, for: {src}",
+                "{kind:?} ({:?}, {:?}): {} steps optimized, {} as built, for: {src}",
                 program.language,
                 program.options,
                 after.steps,
@@ -4984,12 +4984,12 @@ fn arb_known_closure_program() -> impl Strategy<Value = String> {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 16, ..ProptestConfig::default() })]
 
-    /// The generators above, and one nesting known closures, run optimised on rxm and both TMs.
+    /// The generators above, and one nesting known closures, run optimized on rxm and both TMs.
     #[test]
     fn known_closures_agree_on_generated_programs(
         src in prop_oneof![arb_mutable_capture(), arb_map_fold(), arb_capturing_closure(), arb_known_closure_program()]
     ) {
-        optimised_legs(Language::Redextape, Options::default(), &src);
+        optimized_legs(Language::Redextape, Options::default(), &src);
     }
 }
 

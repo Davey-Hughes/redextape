@@ -1,0 +1,1 @@
+error: `--optimize` applies to `--backend tm` only

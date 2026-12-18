@@ -58293,3 +58293,45 @@ Fourteen, each failing a test, then restored from a saved copy and compared equa
 ##### WHAT THIS DID NOT CLOSE
 
 - Pointers, arrays, casts, the comma operator, several declarators in one declaration and function pointers.
+
+#### "OPTIMISE" BECOMES "OPTIMIZE" ACROSS CODE, CLI, WEB AND LIVING DOCS (2026-12-18 UTC, lane `rename-optimize-spelling`, on `main` at `61060392` (#321))
+
+Before this lane the tree spelled one idea two ways: `Optimization` and `optimize` beside `RxmForm::Optimised`,
+`Listing::Optimised`, `--optimise`, the clif and asm `optimised` buttons and the `'optimised'` listing that links
+and stored programs carry. 985 lines in 166 files outside `docs/superpowers/` matched `optimis`. Everything active
+now takes the US spelling, and nothing about what the optimizer does changes.
+
+##### WHAT A PERSON SEES
+
+- `redextape run --backend tm --optimize` and `redextape emit --optimize`, with help and refusal messages to
+  match. `--optimise` is now an unknown argument, and clap suggests `--optimize`.
+- The clif and asm headers show `optimized`; a link or stored program the page writes says `"optimized"`.
+- A link shared, or a program stored, before the rename still opens optimized, with its clif and asm positions.
+- Each `.clif` snapshot's six optimized section headers read `: optimized ====`; no instruction or machine-code
+  byte moved, and no `.ll` file changed.
+
+##### DECISIONS
+
+- **`'optimised'` stays readable, and is never written.** `knownListing` maps it to `'optimized'`, so every link
+  and `localStorage` entry from an older build keeps its listing and its positions; `encodeLink`,
+  `serializeProgram` and `main.ts` write only `'optimized'`. A tab still on an older build reads a new
+  `'optimized'` as a listing it does not know, so it opens as built, less its clif and asm positions.
+- **The Rust API and the CLI take no alias.** `Listing::parse("optimised")` is `None` and `--optimise` is refused;
+  the wasm packages are rebuilt with the page, so only stored and shared text needs the old name.
+- **Dated files keep their spelling.** `docs/superpowers/` holds 34 files that say `optimis…`; they are dated
+  observations and were not edited. `optimistic` in `width_report.rs` is a different word.
+
+##### THE SABOTAGES
+
+Each was a single edit, run alone, then restored from a saved copy and compared byte for byte.
+
+| Broken | Failed |
+| --- | --- |
+| `knownListing` without its `'optimised'` branch | the three UK-spelling tests in `share-link.test.ts` and `program-store.test.ts`: both listings read `as-built` |
+| `Listing::parse` reading `"optimised"` again | `each_listing_is_parsed_from_its_name` (`left: None`); with `pkg-clif` and `pkg-mc-x86-64` rebuilt, 18 tests in `clif-package.test.ts` and `mc-package.test.ts` (`unknown listing "optimized"`) |
+| `run`'s flag spelled `--optimise` again | `cli_transcripts` (`run_help` and the seven `run_optimize_*` cases) and `map_fold_runs_to_its_answer_optimized_through_run_and_every_emitted_file` |
+| one `.clif` header back to `: optimised ====` | `clif_matches_the_snapshots` and `the_isa_free_listings_equal_the_snapshot_sections` |
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A web switch for `RxmForm::Optimized`**, still a later item.

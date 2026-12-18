@@ -76,7 +76,7 @@ describe('the help page', () => {
         " and its registers, stack and heap become the machine's tapes. A software interpreter steps it, and it is" +
         " not x86, ARM, WebAssembly or LLVM output. The clif view shows Cranelift's IR: what the native backends" +
         ' build from the rxm program, stepped one clif instruction at a time by the rules the compiled program runs' +
-        " by. Its <strong>as built</strong> and <strong>optimised</strong> buttons switch between redextape's" +
+        " by. Its <strong>as built</strong> and <strong>optimized</strong> buttons switch between redextape's" +
         " lowering before Cranelift's passes and Cranelift's output at every opt level from O1 up, the same for every" +
         ' target. Its step cap' +
         " counts loop iterations, as the compiled program's does, not instructions. The llvm" +

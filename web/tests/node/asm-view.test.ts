@@ -83,7 +83,7 @@ describe('config and formatting helpers', () => {
     expect(asmConfigEqual(base, { emitter: 'clif', target: 'x86-64', listing: 'as-built' })).toBe(true)
     expect(asmConfigEqual(base, { ...base, emitter: 'llvm' })).toBe(false)
     expect(asmConfigEqual(base, { ...base, target: 'arm64' })).toBe(false)
-    expect(asmConfigEqual(base, { ...base, listing: 'optimised' })).toBe(false)
+    expect(asmConfigEqual(base, { ...base, listing: 'optimized' })).toBe(false)
     expect(ASM_VALUE_ROOM).toBe(23)
   })
 

@@ -20,7 +20,7 @@ pub struct ClifSession(ClifLeg);
 #[wasm_bindgen]
 impl ClifSession {
     /// `new ClifSession(input, listing)`, where `input` is a `clifInput()` and `listing` is `"as-built"` or
-    /// `"optimised"`, with the cursor and the scout at step 0 under the input's caps.
+    /// `"optimized"`, with the cursor and the scout at step 0 under the input's caps.
     ///
     /// # Errors
     ///

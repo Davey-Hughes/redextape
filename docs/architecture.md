@@ -124,7 +124,7 @@ has the four designs that were dropped.
 
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
-`Binary`. The opt-in optimised form that `RxmForm::Optimised` and `--optimise` ask for first turns
+`Binary`. The opt-in optimized form that `RxmForm::Optimized` and `--optimize` ask for first turns
 each call of a known closure into a direct call (`known_closures.rs`) before defunctionalization,
 then runs a cleanup pass (`cleanup.rs`) over rxm: copies forwarded, dead code removed, self tail
 calls turned into jumps and registers shared, keeping the same value and the same first fault.
@@ -152,7 +152,7 @@ machine to a counter machine.
 | λ | the term, as a tree you can fold | one β-reduction |
 | TM | five tapes, the rules and a state diagram | one move |
 | rxm | the register machine's listing | one instruction |
-| clif | Cranelift IR, as built or optimised | one instruction, in Cranelift's interpreter |
+| clif | Cranelift IR, as built or optimized | one instruction, in Cranelift's interpreter |
 | llvm | the module the LLVM backend builds, before any pass | follows rxm |
 | asm | machine code for x86-64 or arm64 | x86-64 one instruction, in Blink; arm64 is a listing only |
 

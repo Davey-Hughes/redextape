@@ -112,7 +112,7 @@ export const LINKED: {
     click: { event: 'linkInstr', link: (w, pc) => w.linkInstr(pc, 'clif') },
     focusNode: instrFocusNode,
     /**
-     * NEVER NAMED: an optimiser's merge leaves some rxm instructions no CLIF row, which is expected and needs no
+     * NEVER NAMED: an optimizer's merge leaves some rxm instructions no CLIF row, which is expected and needs no
      * message (CLIF view design §4, *Links*), and a construct with no instruction is already said to emit none.
      */
     emits: null,

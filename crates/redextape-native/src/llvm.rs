@@ -615,7 +615,7 @@ impl<'ctx> LowerSink for LlvmSink<'_, 'ctx> {
         self.decls.funcs.get(&entry).copied()
     }
 
-    // Optimised IR marks this call `tail`. LLVM's `tail` says the callee does not access the caller's
+    // Optimized IR marks this call `tail`. LLVM's `tail` says the callee does not access the caller's
     // stack frame, and it is not `musttail`: it is a hint the code generator takes only for a call in
     // tail position, and the walk's `rt_leave` after the call keeps this one out of it, so its frame
     // is never reused.

@@ -239,7 +239,7 @@ function u0:16(i64, i64) -> i64 system_v {
                                     v22 = iconst.i64 0
                                     return v22  ; v22 = 0
 }
-;; ==== x86_64-unknown-linux-gnu none: optimised ====
+;; ==== x86_64-unknown-linux-gnu none: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -604,7 +604,7 @@ block10:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== x86_64-unknown-linux-gnu speed: optimised ====
+;; ==== x86_64-unknown-linux-gnu speed: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -958,7 +958,7 @@ block10:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== x86_64-unknown-linux-gnu speed_and_size: optimised ====
+;; ==== x86_64-unknown-linux-gnu speed_and_size: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -1312,7 +1312,7 @@ block10:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== aarch64-unknown-linux-gnu none: optimised ====
+;; ==== aarch64-unknown-linux-gnu none: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -1648,7 +1648,7 @@ block10:
   ldp x19, x20, [sp], #16
   ldp fp, lr, [sp], #16
   ret
-;; ==== aarch64-unknown-linux-gnu speed: optimised ====
+;; ==== aarch64-unknown-linux-gnu speed: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -1972,7 +1972,7 @@ block10:
   ldp x19, x20, [sp], #16
   ldp fp, lr, [sp], #16
   ret
-;; ==== aarch64-unknown-linux-gnu speed_and_size: optimised ====
+;; ==== aarch64-unknown-linux-gnu speed_and_size: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v

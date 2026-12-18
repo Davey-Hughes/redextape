@@ -80,13 +80,13 @@ describe('ClifSync', () => {
     const { s, posts } = sync()
     s.ran('as-built')
     s.settled()
-    s.want('optimised')
+    s.want('optimized')
     s.scheduled()
     s.ran('as-built')
     s.settled()
-    expect(posts, 'the listing wanted before the run was asked for again').toEqual(['optimised'])
+    expect(posts, 'the listing wanted before the run was asked for again').toEqual(['optimized'])
     s.retry()
-    expect(posts).toEqual(['optimised', 'as-built'])
+    expect(posts).toEqual(['optimized', 'as-built'])
   })
 
   it('uses custom equality for AsmConfig instances with identical fields and posts when target or listing changes', () => {
@@ -98,12 +98,12 @@ describe('ClifSync', () => {
     s.want({ emitter: 'clif', target: 'x86-64', listing: 'as-built' })
     expect(posts).toEqual([{ emitter: 'clif', target: 'x86-64', listing: 'as-built' }])
 
-    s.want({ emitter: 'clif', target: 'x86-64', listing: 'optimised' })
-    s.want({ emitter: 'clif', target: 'arm64', listing: 'optimised' })
+    s.want({ emitter: 'clif', target: 'x86-64', listing: 'optimized' })
+    s.want({ emitter: 'clif', target: 'arm64', listing: 'optimized' })
     expect(posts).toEqual([
       { emitter: 'clif', target: 'x86-64', listing: 'as-built' },
-      { emitter: 'clif', target: 'x86-64', listing: 'optimised' },
-      { emitter: 'clif', target: 'arm64', listing: 'optimised' },
+      { emitter: 'clif', target: 'x86-64', listing: 'optimized' },
+      { emitter: 'clif', target: 'arm64', listing: 'optimized' },
     ])
   })
 })

@@ -21,7 +21,7 @@ use redextape_core::trace::RxmCap;
 use redextape_native::{Listing, NativeRun, OptLevel, build_listing, jit};
 use redextape_test_support::arb_expr_below;
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 
 // The programs `TIGHT` stops at each cap, the same in both listings.
 const HEAP_CAPPED: [&str; 9] = [

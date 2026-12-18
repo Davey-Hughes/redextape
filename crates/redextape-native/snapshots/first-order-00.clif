@@ -78,7 +78,7 @@ function u0:14(i64) -> i64 system_v {
                                     v22 = iconst.i64 0
                                     return v22  ; v22 = 0
 }
-;; ==== x86_64-unknown-linux-gnu none: optimised ====
+;; ==== x86_64-unknown-linux-gnu none: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -177,7 +177,7 @@ block6:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== x86_64-unknown-linux-gnu speed: optimised ====
+;; ==== x86_64-unknown-linux-gnu speed: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -278,7 +278,7 @@ block6:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== x86_64-unknown-linux-gnu speed_and_size: optimised ====
+;; ==== x86_64-unknown-linux-gnu speed_and_size: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -379,7 +379,7 @@ block6:
   movq %rbp, %rsp
   popq %rbp
   retq
-;; ==== aarch64-unknown-linux-gnu none: optimised ====
+;; ==== aarch64-unknown-linux-gnu none: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -474,7 +474,7 @@ block5:
   b label6
 block6:
   ret
-;; ==== aarch64-unknown-linux-gnu speed: optimised ====
+;; ==== aarch64-unknown-linux-gnu speed: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v
@@ -565,7 +565,7 @@ block6:
   adds x0, x15, x0
   csel x0, x2, x1, hs
   ret
-;; ==== aarch64-unknown-linux-gnu speed_and_size: optimised ====
+;; ==== aarch64-unknown-linux-gnu speed_and_size: optimized ====
 function u0:14(i64) -> i64 system_v {
     sig0 = (i64, i64, i64) -> i64 system_v
     sig1 = (i64, i64) -> i64 system_v

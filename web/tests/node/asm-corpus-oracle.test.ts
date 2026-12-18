@@ -16,7 +16,7 @@ const SNAPSHOT_DIR = fileURLToPath(new URL('crates/redextape-native/snapshots/',
 const read = (path: string): Buffer => readFileSync(fileURLToPath(new URL(path, ROOT)))
 const BLINK_WASM = read('web/vendor/blink/blinkenlib.wasm')
 
-const LISTINGS = ['as-built', 'optimised'] as const
+const LISTINGS = ['as-built', 'optimized'] as const
 const MEASURE_CAPS = { steps: 500, heap: 128, stack: 512 } as const
 
 type ClifInputShape = {

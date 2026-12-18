@@ -87,7 +87,7 @@ describe('encodeLink and decodeLink', () => {
       positions[leg] = pick([0, 1, Math.floor(next() * 100_000), Number.MAX_SAFE_INTEGER])
     }
     const width = pick([null, 4, 13, 64])
-    const listing = next() < 0.5 ? { listing: 'optimised' as const } : {}
+    const listing = next() < 0.5 ? { listing: 'optimized' as const } : {}
     const encoding = pick(ENCODINGS)
     const language = pick(LANGUAGE_IDS)
     const currying = next() < 0.5 ? { currying: 'all-at-once' as const } : {}
@@ -180,31 +180,31 @@ describe('encodeLink and decodeLink', () => {
 
   /**
    * **A LINK AS BUILT HAS NO `listing` KEY**, as an auto link has no `width`, so it is the version-1 payload every
-   * build at this version reads alike, and `LINK_VERSION` stays 1. Optimised sits after the width.
+   * build at this version reads alike, and `LINK_VERSION` stays 1. Optimized sits after the width.
    */
-  it('writes as built with no listing key, and optimised after the width', async () => {
+  it('writes as built with no listing key, and optimized after the width', async () => {
     expect(LINK_VERSION).toBe(1)
     const payload: SharePayload = { ...FORTY_TWO, positions: { clif: 3 } }
     expect(await inflatedOf(await encodeLink(payload))).toBe(
       '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"clif":3}}',
     )
-    expect(await inflatedOf(await encodeLink({ ...payload, listing: 'optimised' }))).toBe(
-      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","listing":"optimised","workspace":"{}",' +
+    expect(await inflatedOf(await encodeLink({ ...payload, listing: 'optimized' }))).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","listing":"optimized","workspace":"{}",' +
         '"positions":{"clif":3}}',
     )
-    expect(await inflatedOf(await encodeLink({ ...payload, width: 4, listing: 'optimised' }))).toBe(
-      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","width":4,"listing":"optimised",' +
+    expect(await inflatedOf(await encodeLink({ ...payload, width: 4, listing: 'optimized' }))).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","width":4,"listing":"optimized",' +
         '"workspace":"{}","positions":{"clif":3}}',
     )
   })
 
-  it('writes default asmTarget and asmListing with no keys, and encodes arm64 and optimised when set', async () => {
+  it('writes default asmTarget and asmListing with no keys, and encodes arm64 and optimized when set', async () => {
     const payload: SharePayload = { ...FORTY_TWO, positions: { asm: 5 } }
     expect(await inflatedOf(await encodeLink(payload))).toBe(
       '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","workspace":"{}","positions":{"asm":5}}',
     )
-    expect(await inflatedOf(await encodeLink({ ...payload, asmTarget: 'arm64', asmListing: 'optimised' }))).toBe(
-      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","asmTarget":"arm64","asmListing":"optimised",' +
+    expect(await inflatedOf(await encodeLink({ ...payload, asmTarget: 'arm64', asmListing: 'optimized' }))).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","asmTarget":"arm64","asmListing":"optimized",' +
         '"workspace":"{}","positions":{"asm":5}}',
     )
   })
@@ -639,9 +639,9 @@ describe('a link carrying a listing', () => {
     decodeLink(payloadLink({ positions, ...fields }), ENCODINGS, WIDTHS)
   const positionsOf = (link: OpenedLink) => (link.kind === 'whole' ? link.positions : null)
 
-  it('opens whole, optimised, with every position', async () => {
-    const link = await opened({ listing: 'optimised' })
-    expect(link).toMatchObject({ ...whole, listing: 'optimised' })
+  it('opens whole, optimized, with every position', async () => {
+    const link = await opened({ listing: 'optimized' })
+    expect(link).toMatchObject({ ...whole, listing: 'optimized' })
     expect(positionsOf(link)).toEqual(positions)
   })
 
@@ -653,7 +653,19 @@ describe('a link carrying a listing', () => {
     }
   })
 
-  it.each(['sideways', 'as built', 'Optimised', null, true, 1, ['optimised'], { listing: 'optimised' }])(
+  it.each([
+    'sideways',
+    'as built',
+    'Optimized',
+    'Optimised',
+    null,
+    true,
+    1,
+    ['optimized'],
+    ['optimised'],
+    { listing: 'optimized' },
+    { listing: 'optimised' },
+  ])(
     'opens whole as built for a listing of %j, with its workspace and every position but the CLIF’s',
     async (listing) => {
       const link = await opened({ listing })
@@ -680,8 +692,48 @@ describe('a link carrying a listing', () => {
       asmTarget: 'x86-64',
       asmListing: 'as-built',
     }
-    expect(await opened({ version: 2, listing: 'optimised' })).toEqual({ ...alone, listing: 'optimised' })
+    expect(await opened({ version: 2, listing: 'optimized' })).toEqual({ ...alone, listing: 'optimized' })
     expect(await opened({ version: 2, listing: 'sideways' })).toEqual({ ...alone, listing: 'as-built' })
+  })
+})
+
+/**
+ * **A LINK SHARED UNDER THE UK SPELLING STILL OPENS OPTIMIZED, WITH ITS CLIF AND ASM POSITIONS**: builds before the
+ * listing took US spelling wrote `'optimised'`, and a link already shared must open the run its positions are steps
+ * of. Shared again, it is written under the US spelling.
+ */
+describe('a link carrying a listing under the UK spelling', () => {
+  const whole = { kind: 'whole', program: 'let x = 40; x + 2', encoding: 'binary', width: null }
+  const positions = { clif: 9, asm: 12, rxm: 4 }
+  const opened = (fields: Record<string, unknown>) =>
+    decodeLink(payloadLink({ positions, ...fields }), ENCODINGS, WIDTHS)
+  const positionsOf = (link: OpenedLink) => (link.kind === 'whole' ? link.positions : null)
+
+  it('opens whole and optimized with every position, for a listing or an asm listing of optimised', async () => {
+    const both = await opened({ listing: 'optimised', asmListing: 'optimised' })
+    expect(both).toMatchObject({ ...whole, listing: 'optimized', asmTarget: 'x86-64', asmListing: 'optimized' })
+    expect(positionsOf(both)).toEqual(positions)
+    const clif = await opened({ listing: 'optimised' })
+    expect(clif).toMatchObject({ ...whole, listing: 'optimized', asmListing: 'as-built' })
+    expect(positionsOf(clif)).toEqual(positions)
+    const asm = await opened({ asmListing: 'optimised' })
+    expect(asm).toMatchObject({ ...whole, listing: 'as-built', asmListing: 'optimized' })
+    expect(positionsOf(asm)).toEqual(positions)
+  })
+
+  it('shares it again as optimized', async () => {
+    const link = await opened({ listing: 'optimised', asmListing: 'optimised' })
+    if (link.kind !== 'whole') throw new Error(`opened ${link.kind}`)
+    const again = await encodeLink({
+      ...FORTY_TWO,
+      ...(link.listing === 'optimized' ? { listing: 'optimized' as const } : {}),
+      ...(link.asmListing === 'optimized' ? { asmListing: 'optimized' as const } : {}),
+      positions: { clif: 9, asm: 12 },
+    })
+    expect(await inflatedOf(again)).toBe(
+      '{"version":1,"program":"let x = 40; x + 2","encoding":"binary","listing":"optimized",' +
+        '"asmListing":"optimized","workspace":"{}","positions":{"clif":9,"asm":12}}',
+    )
   })
 })
 
@@ -692,9 +744,9 @@ describe('a link carrying asm target and listing', () => {
     decodeLink(payloadLink({ positions, ...fields }), ENCODINGS, WIDTHS)
   const positionsOf = (link: OpenedLink) => (link.kind === 'whole' ? link.positions : null)
 
-  it('round-trips x86-64 optimised and defaults with positions.asm kept', async () => {
-    const opt = await opened({ asmListing: 'optimised' })
-    expect(opt).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimised' })
+  it('round-trips x86-64 optimized and defaults with positions.asm kept', async () => {
+    const opt = await opened({ asmListing: 'optimized' })
+    expect(opt).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimized' })
     expect(positionsOf(opt)).toEqual(positions)
     const def = await opened({})
     expect(def).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'as-built' })
@@ -702,14 +754,14 @@ describe('a link carrying asm target and listing', () => {
   })
 
   it('strips positions.asm on arm64 and keeps arm64 and other positions whole', async () => {
-    const link = await opened({ asmTarget: 'arm64', asmListing: 'optimised' })
-    expect(link).toMatchObject({ ...whole, asmTarget: 'arm64', asmListing: 'optimised' })
+    const link = await opened({ asmTarget: 'arm64', asmListing: 'optimized' })
+    expect(link).toMatchObject({ ...whole, asmTarget: 'arm64', asmListing: 'optimized' })
     expect(positionsOf(link)).toEqual({ rxm: 4 })
   })
 
   it('strips positions.asm when asmTarget or asmListing is unrecognized and falls back cleanly', async () => {
-    const badTarget = await opened({ asmTarget: 'riscv64', asmListing: 'optimised' })
-    expect(badTarget).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimised' })
+    const badTarget = await opened({ asmTarget: 'riscv64', asmListing: 'optimized' })
+    expect(badTarget).toMatchObject({ ...whole, asmTarget: 'x86-64', asmListing: 'optimized' })
     expect(positionsOf(badTarget)).toEqual({ rxm: 4 })
 
     const badListing = await opened({ asmListing: 'sideways' })

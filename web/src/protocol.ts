@@ -218,13 +218,15 @@ export type Leg = 'lambda' | 'rxm' | 'tm' | 'clif' | 'asm'
 export type EagerLeg = Exclude<Leg, 'clif' | 'asm'>
 
 /** A CLIF listing, by the name `ClifSession`'s constructor takes. */
-export type Listing = 'as-built' | 'optimised'
+export type Listing = 'as-built' | 'optimized'
 
 /**
  * `v` as a listing, or `null` for anything else: how a stored or linked listing is read, so that only a name
- * `ClifSession`'s constructor takes reaches it.
+ * `ClifSession`'s constructor takes reaches it. **`'optimised'` READS AS `'optimized'`**: links and stored programs
+ * written before the listing took US spelling name it so, and still open optimized with their CLIF and asm positions.
  */
-export const knownListing = (v: unknown): Listing | null => (v === 'as-built' || v === 'optimised' ? v : null)
+export const knownListing = (v: unknown): Listing | null =>
+  v === 'as-built' ? 'as-built' : v === 'optimized' || v === 'optimised' ? 'optimized' : null
 
 /**
  * Where the page's `pkg-clif` load stands: not asked for, asked for and not yet answered, in, or failed. **THE

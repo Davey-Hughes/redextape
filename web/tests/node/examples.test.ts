@@ -169,7 +169,7 @@ describe('a pick', () => {
       currying: 'curried',
       encoding: 'unary',
       width: 32,
-      listing: 'optimised',
+      listing: 'optimized',
       ...ASM_DEFAULTS,
     })
     expect({ width: picked.width, listing: picked.listing }).toEqual({ width: null, listing: 'as-built' })
@@ -184,7 +184,7 @@ describe('a pick', () => {
       width: null,
       listing: 'as-built',
       asmTarget: 'arm64',
-      asmListing: 'optimised',
+      asmListing: 'optimized',
     })
     expect({ asmTarget: picked.asmTarget, asmListing: picked.asmListing }).toEqual(ASM_DEFAULTS)
   })

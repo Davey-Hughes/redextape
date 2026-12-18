@@ -26,7 +26,7 @@ beforeAll(async () => {
   await init()
   await initClif()
   const fact = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-  for (const listing of ['as-built', 'optimised'] as const) {
+  for (const listing of ['as-built', 'optimized'] as const) {
     const { session } = compile(fact, DEFAULT_ENCODING) as { session: { clifInput(): unknown; free(): void } | null }
     if (session === null) throw new Error('fact.rxt compiled to no session')
     const clif = new ClifSession(session.clifInput(), listing)
@@ -90,9 +90,9 @@ async function columns(host: HTMLElement, listing: Listing): Promise<Partial<Rec
 const COMPACT = { Function: 1, Decl: 5, Block: 1, Inst: 5, Alias: 5, Close: 1 }
 /** Exact: Cranelift's columns, 0, 4, 32 and 36, counted from the row's start, where the pc column's 5 begin. */
 const EXACT = { Function: -5, Decl: -1, Block: 27, Inst: 31, Alias: 31, Close: -5 }
-/** `layout`'s columns for `listing`'s kinds of row: the optimised listing has no alias. */
+/** `layout`'s columns for `listing`'s kinds of row: the optimized listing has no alias. */
 const expected = (layout: Record<string, number>, listing: Listing) =>
-  listing === 'optimised' ? Object.fromEntries(Object.entries(layout).filter(([k]) => k !== 'Alias')) : layout
+  listing === 'optimized' ? Object.fromEntries(Object.entries(layout).filter(([k]) => k !== 'Alias')) : layout
 
 /** Open the view's `⋯` menu, unless it is open, and press *compact* in it. */
 async function pressCompact(host: HTMLElement): Promise<void> {
@@ -104,7 +104,7 @@ async function pressCompact(host: HTMLElement): Promise<void> {
 }
 
 describe("a CLIF view's layout", () => {
-  it.each(['as-built', 'optimised'] as const)(
+  it.each(['as-built', 'optimized'] as const)(
     'is compact by default: %s as Cranelift prints a function with no source locations, beside the pc column',
     async (listing) => {
       const { host, clifDisplay } = mount(listing)
@@ -118,7 +118,7 @@ describe("a CLIF view's layout", () => {
     },
   )
 
-  it.each(['as-built', 'optimised'] as const)(
+  it.each(['as-built', 'optimized'] as const)(
     "is Cranelift's own while compact is unchecked in the view's menu, and compact again checked, %s",
     async (listing) => {
       const { host, clifDisplay } = mount(listing)

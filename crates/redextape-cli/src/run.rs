@@ -42,7 +42,7 @@ pub enum Outcome {
 
 /// Run `input` on `backend` and print the value to `out`. `None` is an omitted `--backend`, which
 /// runs a `.rxt` program on `Backend::Reference`; any `Some` on a `.tm` or `.rxm` file is refused.
-/// `optimise` runs `Backend::Tm` from the optimised rxm program, and is refused with any other backend
+/// `optimize` runs `Backend::Tm` from the optimized rxm program, and is refused with any other backend
 /// and on a `.tm` or `.rxm` file.
 ///
 /// # Errors
@@ -53,7 +53,7 @@ pub enum Outcome {
 pub fn run(
     input: &Input,
     backend: Option<Backend>,
-    optimise: bool,
+    optimize: bool,
     options: Options,
     out: &mut impl std::io::Write,
     err: &mut impl std::io::Write,
@@ -118,13 +118,13 @@ pub fn run(
         writeln!(err, "error: `--backend` does not apply to {noun}")?;
         return Ok(Outcome::ToolFailed);
     }
-    if optimise {
+    if optimize {
         let refusal = match (form, backend) {
-            (Form::Tm, _) => Some("`--optimise` does not apply to a `.tm` file, which is already a machine"),
-            (Form::Rxm, _) => Some("`--optimise` does not apply to a `.rxm` file, which is already a program"),
+            (Form::Tm, _) => Some("`--optimize` does not apply to a `.tm` file, which is already a machine"),
+            (Form::Rxm, _) => Some("`--optimize` does not apply to a `.rxm` file, which is already a program"),
             (Form::Rxt, Some(Backend::Tm)) => None,
             (Form::Rxt, None | Some(Backend::Reference | Backend::Lambda)) => {
-                Some("`--optimise` applies to `--backend tm` only")
+                Some("`--optimize` applies to `--backend tm` only")
             }
         };
         if let Some(refusal) = refusal {
@@ -132,7 +132,7 @@ pub fn run(
             return Ok(Outcome::ToolFailed);
         }
     }
-    let form_asked = if optimise { RxmForm::Optimised } else { RxmForm::AsBuilt };
+    let form_asked = if optimize { RxmForm::Optimized } else { RxmForm::AsBuilt };
     match form {
         Form::Tm => run_artifact_text(&src, &label, out, err, color),
         Form::Rxm => run_rxm_artifact(&src, &label, out, err, color),

@@ -56,7 +56,7 @@ export type Positions = { readonly [L in Leg]?: number }
 /**
  * What `encodeLink` writes: the program, its language, currying, encoding, width and listing, the workspace as
  * `serializeWorkspace` wrote it, and positions. A `width` left out is auto, as `null` is, and neither writes one. **A
- * `listing` IS GIVEN ONLY WHEN OPTIMISED**: left out, it is as built. **THE `language` IS ALWAYS GIVEN**, though
+ * `listing` IS GIVEN ONLY WHEN OPTIMIZED**: left out, it is as built. **THE `language` IS ALWAYS GIVEN**, though
  * `'redextape'` writes none: one left out would open another language's program as redextape. **A `currying` IS GIVEN
  * ONLY WHEN ALL AT ONCE**: left out, it is curried.
  */
@@ -66,9 +66,9 @@ export type SharePayload = {
   readonly currying?: 'all-at-once'
   readonly encoding: string
   readonly width?: number | null | undefined
-  readonly listing?: 'optimised'
+  readonly listing?: 'optimized'
   readonly asmTarget?: 'arm64'
-  readonly asmListing?: 'optimised'
+  readonly asmListing?: 'optimized'
   readonly workspace: string
   readonly positions: Positions
 }
@@ -190,7 +190,7 @@ async function inflate(bytes: Uint8Array): Promise<Uint8Array | null> {
  * The fragment carrying `payload`: `#s=` and the payload, deflated and in base64url. **A `width` ONLY WHEN PINNED**
  * (the TM width design, decisions 14 and 16): a link without one means auto, so an auto link has no `width` and reads
  * the same to every build at this version. It is carried because a TM position is a step of one run, and the program at another width is another run.
- * **A `listing` ONLY WHEN OPTIMISED**, for the same reasons: a CLIF position is a step of the run of one listing. **A
+ * **A `listing` ONLY WHEN OPTIMIZED**, for the same reasons: a CLIF position is a step of the run of one listing. **A
  * `language` ONLY WHEN IT IS NOT redextape**, so a redextape link reads the same to every build at this version. **A
  * `currying` ONLY WHEN ALL AT ONCE**, for the width's reasons: every leg's position is a step of the run of one mode.
  */

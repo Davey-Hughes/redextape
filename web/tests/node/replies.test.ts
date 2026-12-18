@@ -358,7 +358,7 @@ describe('a `clif-listing` reply with no listing', () => {
       gen: 1,
       epoch: leg.epoch,
       listing: { functions: [], rows: [] },
-      level: 'optimised',
+      level: 'optimized',
       error: null,
     })
     for (let i = 0; i < 2; i++) {
@@ -407,7 +407,7 @@ describe('a CLIF leg held for a listing chosen', () => {
     gen,
     epoch,
     listing: CHOSEN,
-    level: 'optimised',
+    level: 'optimized',
     error: null,
   })
   const chunk = (epoch: number, gen = 1): RunReply => ({
@@ -532,7 +532,7 @@ describe('a CLIF leg held for a listing chosen', () => {
       replies.onReply(listing(clif.epoch))
       expect(clif.clifHold?.landing?.compiled, `precondition: the listing is kept on the leg (${end})`).toEqual({
         listing: CHOSEN,
-        level: 'optimised',
+        level: 'optimized',
       })
       if (end === 'compiled') replies.onReply(compiled(null, []))
       else rewindLeg(clif)
@@ -1264,7 +1264,7 @@ describe('asm replies and hold wiring', () => {
       gen: 1,
       epoch: asm.epoch,
       listing: SAMPLE_MC,
-      config: { ...X86_CFG, listing: 'optimised' },
+      config: { ...X86_CFG, listing: 'optimized' },
       executable: true,
       error: null,
     })

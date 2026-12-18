@@ -334,7 +334,7 @@ export class ClifPane extends MachineViewChrome implements PaneView<ClifState> {
 }
 
 /**
- * *as built* and *optimised*, each titled with what it lists (CLIF view design §4, *The switch*): a radio group,
+ * *as built* and *optimized*, each titled with what it lists (CLIF view design §4, *The switch*): a radio group,
  * `radioGroup`'s keys and its roving Tab stop, whose choice is the program's.
  */
 function listingSwitch(on: NonNullable<PaneEvents['clifListing']>): { readonly el: HTMLElement; sync(): void } {
@@ -344,13 +344,13 @@ function listingSwitch(on: NonNullable<PaneEvents['clifListing']>): { readonly e
       choices: [
         { value: 'as-built', label: 'as built', hint: () => "redextape's lowering, before Cranelift's passes" },
         {
-          value: 'optimised',
-          label: 'optimised',
+          value: 'optimized',
+          label: 'optimized',
           hint: () => "Cranelift's output at every opt level from O1 up, the same for every target",
         },
       ],
       current: () => on.current(),
-      pick: (v) => on.choose(v === 'optimised' ? 'optimised' : 'as-built'),
+      pick: (v) => on.choose(v === 'optimized' ? 'optimized' : 'as-built'),
     },
     'clif-listing-choice',
   )

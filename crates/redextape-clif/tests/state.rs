@@ -17,7 +17,7 @@ use redextape_core::trace::{RxmCap, WordTag};
 use redextape_core::viewmodel::{RxmBox, RxmCell, RxmWord};
 use redextape_native::{Listing, RtFn, build_listing};
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 const WINDOW: ClifWindow = ClifWindow { values: 64, frames: 8, cells: 16, boxes: 16, result: 64 };
 // Cuts the corpus's runs reach, so that cutting is tested.
 const NARROW: ClifWindow = ClifWindow { values: 2, frames: 2, cells: 16, boxes: 16, result: 64 };

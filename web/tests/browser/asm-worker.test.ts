@@ -25,7 +25,7 @@ import {
 } from './asm-fixture'
 
 const X86_BUILT: AsmConfig = { emitter: 'clif', target: 'x86-64', listing: 'as-built' }
-const X86_OPT: AsmConfig = { emitter: 'clif', target: 'x86-64', listing: 'optimised' }
+const X86_OPT: AsmConfig = { emitter: 'clif', target: 'x86-64', listing: 'optimized' }
 const ARM64_BUILT: AsmConfig = { emitter: 'clif', target: 'arm64', listing: 'as-built' }
 const CAPPED_LOOP = 'let mut n = 2200; while n > 0 { n = n - 1; } n'
 
@@ -186,7 +186,7 @@ describe('session-worker asm recording and Blink loading', () => {
   )
 
   it(
-    'switches mid-recording to x86-64 optimised without Blink ownership errors (Review Focus #2)',
+    'switches mid-recording to x86-64 optimized without Blink ownership errors (Review Focus #2)',
     async () => {
       const s = listenAsmWorker()
       try {

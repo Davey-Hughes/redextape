@@ -25,7 +25,7 @@ use redextape_native::Listing;
 use redextape_native::measure::CORPUS;
 use redextape_wire::{Decoded, RunStatus};
 
-const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimised];
+const LISTINGS: [Listing; 2] = [Listing::AsBuilt, Listing::Optimized];
 const WINDOW: ClifWindow = ClifWindow { values: 0, frames: 0, cells: 0, boxes: 0, result: 0 };
 const FACT: &str = include_str!("../../../web/src/examples/fact.rxt");
 
@@ -48,7 +48,7 @@ fn step_to_stop(leg: &mut ClifLeg) -> u64 {
 
 #[test]
 fn the_end_is_found_in_chunks() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimised, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert!(!leg.find_end(100), "{}: the end is past 100 steps", listing.name());
         assert_eq!(
@@ -71,7 +71,7 @@ fn the_end_is_found_in_chunks() {
 /// the recording reaches it needs; a pause under the input's caps gives what a scout run to that cap would.
 #[test]
 fn a_cursor_that_ends_gives_the_length_without_the_scout() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimised, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert_eq!(step_to_stop(&mut leg), steps, "{}", listing.name());
         assert_eq!(
@@ -94,7 +94,7 @@ fn a_cursor_that_ends_gives_the_length_without_the_scout() {
 /// does not lose them.
 #[test]
 fn a_rewind_keeps_the_length_the_cursor_found() {
-    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimised, 131)] {
+    for (listing, steps) in [(Listing::AsBuilt, 189), (Listing::Optimized, 131)] {
         let mut leg = leg(FACT, Ty::Nat, DEFAULT_CAPS, listing);
         assert_eq!(step_to_stop(&mut leg), steps, "{}", listing.name());
         assert_eq!(leg.status().total_steps, Some(steps), "{}: the cursor's end", listing.name());

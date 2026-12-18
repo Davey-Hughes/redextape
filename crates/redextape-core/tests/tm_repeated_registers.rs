@@ -1,7 +1,7 @@
 //! The tape machines agree with `run_rxm` when an instruction's destination repeats one of its operands.
 //!
 //! `lower_rxm` gives every operand a fresh register, so no program lowered from source has this shape;
-//! these programs are built by hand, as an optimiser would write them. Some gadgets write `rd` before
+//! these programs are built by hand, as an optimizer would write them. Some gadgets write `rd` before
 //! they have finished reading `ra` and `rb`, and `lower_tm` runs those into a spare REG field and copies
 //! it to `rd` (`lower_tm::writes_through_spare`). Every instruction is tried over every choice of its
 //! registers from `rr`, `r0`, `r1` and `a0`, under both encodings, and ALL FOUR registers are compared,

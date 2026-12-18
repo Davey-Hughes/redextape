@@ -72,7 +72,7 @@ function told(): { clif: Listing | null; asm: AsmConfig | null } {
   return last
 }
 const AS_BUILT = { clif: 'as-built', asm: { emitter: 'clif', target: 'x86-64', listing: 'as-built' } }
-const OPTIMISED = { clif: 'optimised', asm: { emitter: 'clif', target: 'x86-64', listing: 'optimised' } }
+const OPTIMIZED = { clif: 'optimized', asm: { emitter: 'clif', target: 'x86-64', listing: 'optimized' } }
 
 /** The choice of `value` in the group of `leaf`'s header that has one. */
 const radio = (leaf: string, value: string) =>
@@ -92,8 +92,8 @@ const lengths = () => VIEWS.map((leaf) => stepTextOf(leaf).replace(/^step [\d,]+
 async function onRxcFact(): Promise<void> {
   await pickExample('fact', 'redextape_c')
   await enterWidth('40')
-  await userEvent.click(radio('clif-0', 'optimised'))
-  await userEvent.click(radio('asm-0', 'optimised'))
+  await userEvent.click(radio('clif-0', 'optimized'))
+  await userEvent.click(radio('asm-0', 'optimized'))
   await runsTo('24')
   await until(standing, 'every view to show the example')
   for (const leaf of VIEWS) await forward(leaf)
@@ -144,8 +144,8 @@ describe('opening an rxML example over an rxC one', () => {
     expect(before, 'precondition').toMatchObject({
       language: 'redextape_c',
       width: 40,
-      listing: 'optimised',
-      asmListing: 'optimised',
+      listing: 'optimized',
+      asmListing: 'optimized',
     })
     await pickExample('fact', 'redextape_ml')
     const from = session.heard.length
@@ -153,22 +153,22 @@ describe('opening an rxML example over an rxC one', () => {
     expect(noticeText()).toBe('put back the program')
     expect(text(view)).toBe(example('fact', 'redextape_c').text)
     expect(widthShown()).toBe('40')
-    expect(chosen('clif-0', 'optimised')).toBe(true)
-    expect(chosen('asm-0', 'optimised')).toBe(true)
+    expect(chosen('clif-0', 'optimized')).toBe(true)
+    expect(chosen('asm-0', 'optimized')).toBe(true)
     await until(() => colourOf('nat') === 'tok-keyword', 'rxC’s colours')
     await until(() => compiles(from).length > 0, 'the program’s compile')
     expect(compiledAs(session.heard)).toBe('redextape_c')
     expect(stored()).toEqual(before)
     await runsTo('24')
-    expect(told()).toEqual(OPTIMISED)
+    expect(told()).toEqual(OPTIMIZED)
   }, 60_000)
 
   it('brings an asm view back to x86-64 as built on the new program, which it steps', async () => {
     await pickExample('is-even', 'redextape_c')
     await runsTo('true')
     await userEvent.click(radio('asm-0', 'arm64'))
-    await userEvent.click(radio('asm-0', 'optimised'))
-    expect(chosen('asm-0', 'arm64') && chosen('asm-0', 'optimised'), 'precondition: not the pick’s settings').toBe(true)
+    await userEvent.click(radio('asm-0', 'optimized'))
+    expect(chosen('asm-0', 'arm64') && chosen('asm-0', 'optimized'), 'precondition: not the pick’s settings').toBe(true)
 
     await pickExample('sum-to', 'redextape_ml')
     expect(chosen('asm-0', 'x86-64')).toBe(true)

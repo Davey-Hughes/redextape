@@ -106,7 +106,7 @@ describe('the listing', () => {
     expect(labels.at(-1)).toEqual([String(l.rows.length - 1), 59])
   })
 
-  it.each(['as-built', 'optimised'])(
+  it.each(['as-built', 'optimized'])(
     "finds each ordinal's Inst row and the ordinal back from its instruction, %s",
     (listing) => {
       const l = listingOf(FACT, listing)
@@ -129,7 +129,7 @@ describe('the listing', () => {
 
   it.each([
     ['as-built', 5, 3],
-    ['optimised', 5, 2],
+    ['optimized', 5, 2],
   ])('finds the instructions an rxm pc was lowered to, %s', (listing, call, cmpeq) => {
     const rows = clifRows(listingOf(FACT, listing))
     expect(rows.ordinalsOfPc(13)).toHaveLength(call)
@@ -156,7 +156,7 @@ describe('the layouts', () => {
     return Object.fromEntries(Object.entries(by).map(([kind, at]) => [kind, [...at].sort((a, b) => a - b)]))
   }
 
-  it.each(['as-built', 'optimised'])('lays %s out exactly as Cranelift prints it in exact', (listing) => {
+  it.each(['as-built', 'optimized'])('lays %s out exactly as Cranelift prints it in exact', (listing) => {
     const l = listingOf(FACT, listing)
     const leads = clifLeads(l, 'exact')
     // CRANELIFT'S COLUMNS: an Inst row's indent counts its pc column, which stands where Cranelift prints the srcloc
@@ -174,7 +174,7 @@ describe('the layouts', () => {
     })
   })
 
-  it.each(['as-built', 'optimised'])(
+  it.each(['as-built', 'optimized'])(
     'lays %s out compactly: each function as Cranelift prints one with no source locations, beside the pc column',
     (listing) => {
       const l = listingOf(FACT, listing)
@@ -194,7 +194,7 @@ describe('the layouts', () => {
     },
   )
 
-  it.each(['as-built', 'optimised'])(
+  it.each(['as-built', 'optimized'])(
     'widens the compact gutter to the widest pc, and keeps the exact columns, for a listing of pc 1,000 and more, %s',
     (listing) => {
       const l = listingOf(LONG, listing)
@@ -387,7 +387,7 @@ const FORMS: readonly (readonly [ClifRowKind, string])[] = [
 let everyListing: { readonly name: string; readonly listing: ClifListing }[] | null = null
 function listings(): { readonly name: string; readonly listing: ClifListing }[] {
   everyListing ??= EXAMPLES.flatMap(({ id, text }) =>
-    ['as-built', 'optimised'].map((level) => ({ name: `${id} ${level}`, listing: listingOf(text, level) })),
+    ['as-built', 'optimized'].map((level) => ({ name: `${id} ${level}`, listing: listingOf(text, level) })),
   )
   return everyListing
 }
@@ -576,7 +576,7 @@ describe('the tokens of every example', () => {
   const rows = (): { readonly name: string; readonly row: ClifRow }[] =>
     listings().flatMap(({ name, listing }) => listing.rows.map((row) => ({ name, row })))
 
-  it('has each example as built and optimised, and loses nothing of any row', () => {
+  it('has each example as built and optimized, and loses nothing of any row', () => {
     expect(listings().length, 'precondition: every example, both listings').toBe(24)
     for (const { name, listing } of listings())
       expect(listing.rows.length, `precondition: ${name} has rows`).toBeGreaterThan(0)

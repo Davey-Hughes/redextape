@@ -101,10 +101,10 @@ async function shared(previous: string): Promise<{ readonly value: string; reado
 describe('a gesture while a listing chosen is held', () => {
   it('↺ on a history that dropped its start asks for no rewind', async () => {
     await dropStart(clif(), () => startDropped(ear.heard, 'clif'))
-    const pressed = await chooseHeld('optimised')
+    const pressed = await chooseHeld('optimized')
     await userEvent.click(button('back to step 0'), { force: true })
     expect(requestsOf(ear.heard.slice(pressed), 'rewind'), '↺ asks for no rewind').toEqual([])
-    await release('optimised', pressed)
+    await release('optimized', pressed)
   }, 30_000)
 
   /**
@@ -133,9 +133,9 @@ describe('a gesture while a listing chosen is held', () => {
     expect(at, 'precondition: the view is past step 0').toBeGreaterThan(0)
     const first = await shared('')
     expect(first.clif, 'precondition: a link made before the press carries the CLIF step').toBe(at)
-    const pressed = await chooseHeld('optimised')
+    const pressed = await chooseHeld('optimized')
     const held = await shared(first.value)
     expect(held.clif, 'a link made while the listing chosen is held').toBeUndefined()
-    await release('optimised', pressed)
+    await release('optimized', pressed)
   }, 30_000)
 })

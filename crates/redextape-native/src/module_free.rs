@@ -1,7 +1,7 @@
 //! CLIF without a `cranelift_module::Module`, so with no ISA: the `clif` feature, which builds for
 //! wasm32. `build_clif` builds the functions `codegen::define_all` builds, numbered and imported as
 //! a `Module` numbers and imports them, which `module_free_clif_equals_the_module_paths` checks.
-//! `build_listing` builds them for the CLIF view, as built or optimised, and `machine_code` compiles
+//! `build_listing` builds them for the CLIF view, as built or optimized, and `machine_code` compiles
 //! them for a target whose ISA the build has.
 
 use cranelift_codegen::binemit::Reloc;
@@ -68,7 +68,7 @@ fn codegen_error(e: impl std::fmt::Display) -> LowerError {
 }
 
 /// Each subroutine of `prog` as CLIF for a target with `config`, in `partition`'s order: the text
-/// `define_all` builds before it optimises, which the JIT compiles. Each value read from or written to a
+/// `define_all` builds before it optimizes, which the JIT compiles. Each value read from or written to a
 /// register is labelled with that register's `tm::reg_label`.
 ///
 /// # Errors
@@ -112,9 +112,9 @@ pub fn isa_free_config() -> TargetFrontendConfig {
 pub enum Listing {
     /// Each function as `build_clif` builds it, the text the JIT compiles.
     AsBuilt,
-    /// Each function after Cranelift's optimisations at `opt_level = speed`, before it is lowered to
+    /// Each function after Cranelift's optimizations at `opt_level = speed`, before it is lowered to
     /// machine code.
-    Optimised,
+    Optimized,
 }
 
 impl Listing {
@@ -123,7 +123,7 @@ impl Listing {
     pub fn parse(name: &str) -> Option<Listing> {
         match name {
             "as-built" => Some(Listing::AsBuilt),
-            "optimised" => Some(Listing::Optimised),
+            "optimized" => Some(Listing::Optimized),
             _ => None,
         }
     }
@@ -133,18 +133,18 @@ impl Listing {
     pub fn name(self) -> &'static str {
         match self {
             Listing::AsBuilt => "as-built",
-            Listing::Optimised => "optimised",
+            Listing::Optimized => "optimized",
         }
     }
 
     /// The level whose machine code goes with this listing: the code the JIT makes from the CLIF it
-    /// lists. *As built* is what O0 compiles, with no Cranelift pass, and *optimised* what every level
+    /// lists. *As built* is what O0 compiles, with no Cranelift pass, and *optimized* what every level
     /// from O1 up compiles (`codegen::cranelift_opt_level` gives `speed`, or `speed_and_size`, whose
     /// code the snapshots hold equal to `speed`'s).
     fn opt_level(self) -> crate::OptLevel {
         match self {
             Listing::AsBuilt => crate::OptLevel::O0,
-            Listing::Optimised => crate::OptLevel::O3,
+            Listing::Optimized => crate::OptLevel::O3,
         }
     }
 }
@@ -276,7 +276,7 @@ fn reloc_target(target: &RelocTarget) -> String {
 /// Each subroutine of `prog` as `listing` shows it, built for `isa_free_config` in `partition`'s order.
 ///
 /// # Errors
-/// `build_clif`'s, and `LowerError::Unsupported` when an optimisation pass fails.
+/// `build_clif`'s, and `LowerError::Unsupported` when an optimization pass fails.
 pub fn build_listing(prog: &Program, listing: Listing) -> Result<Vec<Function>, LowerError> {
     let funcs = build_clif(prog, isa_free_config())?;
     if listing == Listing::AsBuilt {
@@ -287,13 +287,13 @@ pub fn build_listing(prog: &Program, listing: Listing) -> Result<Vec<Function>, 
     let mut builder = settings::builder();
     builder.set("opt_level", "speed").map_err(codegen_error)?;
     let flags = Flags::new(builder);
-    funcs.into_iter().map(|func| optimise(func, &flags).map_err(codegen_error)).collect()
+    funcs.into_iter().map(|func| optimize(func, &flags).map_err(codegen_error)).collect()
 }
 
 /// `func` through the steps of `Context::optimize`, which takes an ISA, given `flags` alone. Its NaN
 /// canonicalisation is left out: it needs an ISA, and runs only under `enable_nan_canonicalization`,
 /// which neither `flags` nor the JIT's flags turn on.
-fn optimise(func: Function, flags: &Flags) -> CodegenResult<Function> {
+fn optimize(func: Function, flags: &Flags) -> CodegenResult<Function> {
     let mut ctx = Context::for_function(func);
     ctx.verify_if(flags)?;
     ctx.compute_cfg();
@@ -382,8 +382,8 @@ mod tests {
     }
 
     #[test]
-    fn labels_survive_on_the_values_the_optimiser_keeps() {
-        let funcs = build_listing(&fact(), Listing::Optimised).unwrap();
+    fn labels_survive_on_the_values_the_optimizer_keeps() {
+        let funcs = build_listing(&fact(), Listing::Optimized).unwrap();
         assert_eq!(
             labelled_by_name(&funcs),
             [
@@ -395,11 +395,11 @@ mod tests {
 
     #[test]
     fn each_listing_is_parsed_from_its_name() {
-        assert_eq!([Listing::AsBuilt.name(), Listing::Optimised.name()], ["as-built", "optimised"]);
-        for listing in [Listing::AsBuilt, Listing::Optimised] {
+        assert_eq!([Listing::AsBuilt.name(), Listing::Optimized.name()], ["as-built", "optimized"]);
+        for listing in [Listing::AsBuilt, Listing::Optimized] {
             assert_eq!(Listing::parse(listing.name()), Some(listing));
         }
-        assert_eq!(Listing::parse("optimized"), None);
+        assert_eq!(Listing::parse("optimised"), None);
     }
 
     #[test]
@@ -481,7 +481,7 @@ mod tests {
     /// x86-64 with no SSE4.1 floors an `f64` through Cranelift's library call, a relocation no program makes.
     #[test]
     fn a_declined_relocation_names_the_function_it_is_in() {
-        let isa = machine_isa(Listing::Optimised, "x86_64-unknown-linux-gnu").unwrap();
+        let isa = machine_isa(Listing::Optimized, "x86_64-unknown-linux-gnu").unwrap();
         let mut sig = Signature::new(isa.default_call_conv());
         sig.params.push(AbiParam::new(types::F64));
         sig.returns.push(AbiParam::new(types::F64));

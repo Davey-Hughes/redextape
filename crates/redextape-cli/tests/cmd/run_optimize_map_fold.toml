@@ -1,0 +1,3 @@
+bin.name = "redextape"
+args = ["run", "map-fold.rxml", "--backend", "tm", "--optimize"]
+fs.sandbox = true

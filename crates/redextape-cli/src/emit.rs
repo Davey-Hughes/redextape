@@ -115,8 +115,8 @@ pub struct Options<'a> {
     pub field_width: Option<usize>,
     /// `--reduce`'s list as typed, or `None` when it was not passed. It has no config key.
     pub reduce: Option<&'a str>,
-    /// `--optimise`: compile the optimised rxm program. It has no config key.
-    pub optimise: bool,
+    /// `--optimize`: compile the optimized rxm program. It has no config key.
+    pub optimize: bool,
     /// `[emit]` from `redextape.toml`, or `Defaults::default()` under `--no-config`.
     pub defaults: Defaults,
     /// How the source is parsed: `--ml-currying` over `[ml] currying`, resolved by `form::source_options`.
@@ -182,11 +182,11 @@ pub fn run(
             return Ok(Outcome::ToolFailed);
         }
     }
-    if lang == Lang::Lambda && opts.optimise {
-        writeln!(err, "error: `--optimise` applies to `--lang tm` and `--lang rxm` only")?;
+    if lang == Lang::Lambda && opts.optimize {
+        writeln!(err, "error: `--optimize` applies to `--lang tm` and `--lang rxm` only")?;
         return Ok(Outcome::ToolFailed);
     }
-    let form = if opts.optimise { RxmForm::Optimised } else { RxmForm::AsBuilt };
+    let form = if opts.optimize { RxmForm::Optimized } else { RxmForm::AsBuilt };
     // AFTER the guard, never before. See the comment above and design §7.
     let encoding = opts.encoding.unwrap_or(opts.defaults.encoding);
     let width = Width::resolve(opts.field_width, opts.defaults.field_width);
@@ -653,7 +653,7 @@ mod tests {
                 encoding,
                 field_width: None,
                 reduce: None,
-                optimise: false,
+                optimize: false,
                 defaults: Defaults::default(),
                 source: redextape_core::language::Options::default(),
             },
@@ -687,7 +687,7 @@ mod tests {
             encoding: None,
             field_width: Some(4),
             reduce: None,
-            optimise: false,
+            optimize: false,
             defaults: Defaults::default(),
             source: redextape_core::language::Options::default(),
         };
@@ -709,7 +709,7 @@ mod tests {
             encoding: None,
             field_width: None,
             reduce: None,
-            optimise: false,
+            optimize: false,
             defaults: Defaults { encoding: EncodingArg::Unary, field_width: 4 },
             source: redextape_core::language::Options::default(),
         };
@@ -908,7 +908,7 @@ mod tests {
             encoding: None,
             field_width: None,
             reduce: Some(list),
-            optimise: false,
+            optimize: false,
             defaults: Defaults::default(),
             source: redextape_core::language::Options::default(),
         }

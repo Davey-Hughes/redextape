@@ -54,7 +54,7 @@ machine:
 
 `--backend` is an error on a `.tm` or `.rxm` file, which is already compiled.
 
-`--optimise` calls known closures directly and cleans up the rxm program before building the machine: the
+`--optimize` calls known closures directly and cleans up the rxm program before building the machine: the
 same answer and the same first fault, usually in far fewer steps, so a program that hits the step limit or
 is refused for higher-order cycles as built may finish. It applies to `--backend tm` only and exits `2`
 without it, with any other backend, or on a `.tm` or `.rxm` file (where `--backend` is refused first).
@@ -74,10 +74,10 @@ Output goes to standard output unless `-o` names a file.
 | `rxm` | the register machine listing, with a `result` header | yes |
 | `lambda` | the λ-term | no: a bare term carries no type to decode its answer by |
 
-`--optimise` calls known closures directly and cleans up the rxm program instead of writing it as built,
+`--optimize` calls known closures directly and cleans up the rxm program instead of writing it as built,
 for `--lang rxm` or `--lang tm`, alongside `--encoding`, `--field-width` and `--reduce`. It gives the same
 answer and the same first fault, usually in far fewer steps, and a program refused for higher-order cycles
-as built can sometimes lower optimised. The file doesn't say it was optimised, and `run` reads it like any
+as built can sometimes lower optimized. The file doesn't say it was optimized, and `run` reads it like any
 other. With `--lang lambda` it exits `2`.
 
 These flags apply to `--lang tm` only, and are an error with any other target:

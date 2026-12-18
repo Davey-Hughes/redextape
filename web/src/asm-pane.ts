@@ -48,7 +48,7 @@ let listingsMinted = 0
 export type AsmPanels = Partial<Record<'listing' | 'registers' | 'stack' | 'heap', boolean>>
 
 /**
- * Emitted machine-code view with emitter/ISA/optimisation header pickers, lazy target intent fetching,
+ * Emitted machine-code view with emitter/ISA/optimization header pickers, lazy target intent fetching,
  * interactive x86-64 Blink stepping (registers, stack, heap), and read-only arm64 disassembly.
  */
 export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, LinkedPane {
@@ -145,7 +145,7 @@ export class AsmPane extends MachineViewChrome implements PaneView<AsmState>, Li
         label: 'listing',
         choices: [
           { value: 'as-built', label: 'as built' },
-          { value: 'optimised', label: 'optimised' },
+          { value: 'optimized', label: 'optimized' },
         ],
         current: () => this.#config.listing,
         pick: (v) => {

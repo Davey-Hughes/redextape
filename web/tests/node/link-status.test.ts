@@ -94,7 +94,7 @@ describe('linkStatus', () => {
     )
   })
 
-  // AN OPTIMISER'S MERGE LEAVES SOME RXM INSTRUCTIONS NO CLIF ROW, which is expected (CLIF view design §4), so the CLIF
+  // AN OPTIMIZER'S MERGE LEAVES SOME RXM INSTRUCTIONS NO CLIF ROW, which is expected (CLIF view design §4), so the CLIF
   // leg is named in no absence clause.
   it('names no CLIF rows a construct marks none of', () => {
     const none = { emits: false, here: false }

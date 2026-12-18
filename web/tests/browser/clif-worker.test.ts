@@ -28,7 +28,7 @@ const loop = (n: number): string => `let mut i = 0; let mut acc = 0; while i < $
 const LOOP = loop(1_000_000)
 
 /**
- * Few enough iterations that the optimised listing's run ends in its first fill, and enough that the as-built
+ * Few enough iterations that the optimized listing's run ends in its first fill, and enough that the as-built
  * listing's first fill reaches its window short of the run's end.
  */
 const LOOP_SHORT = loop(600)
@@ -334,7 +334,7 @@ describe('the CLIF requests', () => {
       try {
         await recordedFact(s)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'optimised'))
+        s.worker.postMessage(clif(1, 'optimized'))
         await s.wait("epoch 1's end", (rs) => clifChunks(rs, 1).some((c) => c.done !== null))
         await s.flush()
         const [listing] = ofKind(s.replies.slice(before), 'clif-listing')
@@ -388,8 +388,8 @@ describe('the CLIF requests', () => {
       try {
         await recordedFact(s)
         const before = s.replies.length
-        s.worker.postMessage(clif(1, 'optimised'))
-        s.worker.postMessage(clif(1, 'optimised'))
+        s.worker.postMessage(clif(1, 'optimized'))
+        s.worker.postMessage(clif(1, 'optimized'))
         await s.wait("epoch 1's end", (rs) => clifChunks(rs, 1).some((c) => c.done !== null))
         // THE FLUSH IS READ AFTER BOTH REQUESTS, so a second build, which would post its listing as it is read, is in.
         await s.flush()
@@ -408,7 +408,7 @@ describe('the CLIF requests', () => {
       try {
         s.worker.postMessage(compile(LOOP, 'as-built'))
         await s.wait("the CLIF leg's first chunk", (rs) => clifChunks(rs, 0).length > 0)
-        s.worker.postMessage(clif(1, 'optimised'))
+        s.worker.postMessage(clif(1, 'optimized'))
         await s.wait("epoch 1's fill to end", (rs) => clifFillEnd(rs, 1) >= 0)
         expect(clifFillEnd(s.replies, 0), 'precondition: the fill as built was cut off, not finished').toBe(-1)
         const listing = s.replies.findIndex((r) => r.kind === 'clif-listing' && r.epoch === 1)
@@ -426,7 +426,7 @@ describe('the CLIF requests', () => {
     async () => {
       const s = listen()
       try {
-        s.worker.postMessage(compile(LOOP_SHORT, 'optimised'))
+        s.worker.postMessage(compile(LOOP_SHORT, 'optimized'))
         await s.wait("epoch 0's result", (rs) => passResult(rs, 0))
         // THE CASE'S PRECONDITION: the old listing's run ended, so the last `result` holds a decided CLIF part.
         expect(ofKind(s.replies, 'result').at(-1)?.legs.clif.status.run).toBe('Ended')

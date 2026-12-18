@@ -10,7 +10,7 @@ import type { ClifState, ClifWindow } from '../../src/types'
  * build a leg from a `Program` in memory; only here does the input cross the boundary twice, out of one module and into
  * the other, which is where a word of 2^53 or more, or a field renamed on one side, breaks the contract.
  *
- * The listings are held to the snapshots too: the optimiser is checked against them natively, where cranelift-codegen
+ * The listings are held to the snapshots too: the optimizer is checked against them natively, where cranelift-codegen
  * builds with its default features and its x86 and arm64 backends, and the wasm32 build has `host-arch`, `timing` and
  * both backends off, so a difference only wasm32 makes is caught here.
  */
@@ -75,7 +75,7 @@ function section(file: string, title: string): string {
 describe('a CLIF session built from clifInput()', () => {
   it.each([
     ['as-built', 189],
-    ['optimised', 131],
+    ['optimized', 131],
   ])("runs fact.rxt %s in %i steps to the rxm leg's value", (listing, steps) => {
     const session = compiled(FACT)
     const clif = ended(session, listing)
@@ -86,19 +86,19 @@ describe('a CLIF session built from clifInput()', () => {
 
   it.each([
     ['as-built', 'built'],
-    ['optimised', 'x86_64-unknown-linux-gnu speed: optimised'],
+    ['optimized', 'x86_64-unknown-linux-gnu speed: optimized'],
   ])("lists fact.rxt %s as the native snapshot's %s section", (listing, title) => {
     const snapshot = read('crates/redextape-native/snapshots/example-fact.clif').toString('utf8')
     expect(printed(ended(compiled(FACT), listing).listing())).toBe(section(snapshot, title))
   })
 
-  it.each(['as-built', 'optimised'])('names the call that faulted, as the rxm leg does, %s', (listing) => {
+  it.each(['as-built', 'optimized'])('names the call that faulted, as the rxm leg does, %s', (listing) => {
     const session = compiled('head(nil)')
     expect(ended(session, listing).value()).toEqual(session.rxmValue())
     expect(session.rxmValue()).toEqual({ Fault: { message: 'head of empty list at pc1' } })
   })
 
-  it.each(['as-built', 'optimised'])('carries a word past 2^53 across both builds, %s', (listing) => {
+  it.each(['as-built', 'optimized'])('carries a word past 2^53 across both builds, %s', (listing) => {
     const session = compiled('{ let mut x = 1; let x = 18446744073709551615; x + 1 }')
     expect(session.clifInput().program.code, 'precondition: an li of the word').toContainEqual({
       Li: [{ Loc: 1 }, 18446744073709551615n],

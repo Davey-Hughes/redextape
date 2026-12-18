@@ -35,7 +35,7 @@ import type { TokenClass } from './types'
  * a parse of the whole text and a reparse after one character. `PARSE_SLICE_MS` has what an editor's
  * first parse does about that.
  *
- * **THE QUERY IS SCOPED TO THE VIEWPORT AND THAT IS A REQUIREMENT, NOT AN OPTIMISATION.** A query over
+ * **THE QUERY IS SCOPED TO THE VIEWPORT AND THAT IS A REQUIREMENT, NOT AN OPTIMIZATION.** A query over
  * the whole of a large document yields tens of thousands of captures, and tens of thousands of
  * decorations in one `RangeSet` is the problem `virtual-list.ts` already exists to avoid on the δ table.
  */
