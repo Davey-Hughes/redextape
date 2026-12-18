@@ -47,6 +47,12 @@ const RUN_MS = 20_000
 const CAPPED_RUN_MS = 150_000
 
 /**
+ * The bound for an example's run under unary, which takes far more TM steps than under binary: on a four-CPU runner
+ * whose three tabs share its CPUs, the longest of them pass `RUN_MS`.
+ */
+const UNARY_RUN_MS = 60_000
+
+/**
  * How far a λ run is taken: a λ leg the manifest calls `ended` must reach its normal form by this step, and one it
  * calls `unfinished` must not, so the bound holds the manifest both ways rather than waiting on a run that may not end.
  */
@@ -169,7 +175,11 @@ describe.each(
 )('$language $title under $encoding', ({ encoding, ...example }) => {
   let heard: Heard
   const outcomes = example.outcomes[encoding]
-  const ms = LEGS.some((leg) => outcomes[leg] === 'capped') ? CAPPED_RUN_MS : RUN_MS
+  const ms = LEGS.some((leg) => outcomes[leg] === 'capped')
+    ? CAPPED_RUN_MS
+    : encoding === 'unary'
+      ? UNARY_RUN_MS
+      : RUN_MS
 
   beforeAll(async () => {
     heard = await compileAndRun(example, encoding, ms)
