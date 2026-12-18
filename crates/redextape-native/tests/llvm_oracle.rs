@@ -35,7 +35,7 @@ use redextape_core::value::Value;
 use redextape_core::{RunError, run, run_in, run_with};
 use redextape_native::{Codegen, NativeRun, OptLevel, llvm, run_native_with};
 
-use redextape_core::tm::{Program, RxmForm, lower_program_as};
+use redextape_core::tm::{Instr, Program, Reg, RxmForm, lower_program_as};
 use redextape_test_support::arb_expr_below;
 
 mod common;
@@ -1515,6 +1515,40 @@ const OPTIMIZE_DEMOS: &[&str] = &[
 /// A copy of `three_way_oracle.rs`'s `OPTIMIZE_FAULT_DEMOS`.
 const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
+/// A copy of `redextape-core`'s `three_way_oracle.rs` `CONST_FOLD_DEMOS`, kept equal to it by that file's
+/// `const_fold_demos_stay_synced_with_every_copy`.
+const CONST_FOLD_DEMOS: &[&str] = &[
+    "1 + 2 * 3 + (10 - 15)",
+    "17 / 5 + 17 % 5",
+    "fn f(x) { (x + 0) * 1 + (x * 0) + (x - x) + (x / 1) + (x % 1) } f(9)",
+    "fn cmp(x) { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + (if x < x { 100 } else { 2 }) + \
+     (if x <= x { 4 } else { 0 }) } cmp(5)",
+    "if is_empty(nil) { if is_empty([1, 2]) { 99 } else { 42 } } else { head(nil) }",
+    "if true { if false { 1 / 0 } else { 7 } } else { head(nil) }",
+    "fn f(x) { if x > 9 { f(x - 1) } else { (x + 0) * 1 + (0 + x) + (1 * x) + (x * 0) + (0 * x) + \
+     (x - x) + (0 - x) + (x - 0) + (x / 1) + (x % 1) + (if x < 0 { 100 } else { 1 }) + \
+     (if x >= 0 { 2 } else { 100 }) + (if 0 > x { 100 } else { 4 }) + \
+     (if 0 <= x { 8 } else { 100 }) } } f(10)",
+    "fn cmp(x) { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
+     (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + (if x >= x { 8 } else { 0 }) + \
+     (if x > x { 100 } else { 16 }) } } cmp(10)",
+];
+
+/// A copy of `three_way_oracle.rs`'s `CONST_FOLD_FAULT_DEMOS`.
+const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
+    "let x = 1 / 0; 5",
+    "let x = 1 % 0; 5",
+    "fn z(x) { 0 / x } z(0)",
+    "fn s(x) { x / x } s(0)",
+    "let a = 7 / 0; let b = head(nil); 1",
+    "fn z(x) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)",
+    "fn s(x) { if x > 0 { s(x - 1) } else { x / x } } s(2)",
+    "fn m(x) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)",
+    "fn n(x) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
+    "fn d(x) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
+    "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
+];
+
 /// How an optimized list's entries are read.
 #[derive(Clone, Copy)]
 enum Read {
@@ -1530,6 +1564,8 @@ enum Read {
 const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("OPTIMIZE_DEMOS", OPTIMIZE_DEMOS, Read::Rxt),
     ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
+    ("CONST_FOLD_DEMOS", CONST_FOLD_DEMOS, Read::Rxt),
+    ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
     ("EXAMPLE_DEMOS", EXAMPLE_DEMOS, Read::RxtStem),
     ("CASES", CASES, Read::Rxt),
     ("FOR_RANGE_DEMOS", FOR_RANGE_DEMOS, Read::Rxt),
@@ -1715,6 +1751,21 @@ fn optimized_llvm_matches_rxm_at_every_level() {
         }
     }
     assert!(changed > 50, "only {changed} programs changed optimized");
+}
+
+/// A sum past `u64::MAX` folds, optimized, to an `li` of `u64::MAX`, the word LLVM at every level and
+/// `run_rxm` both saturate the sum to as built.
+#[test]
+fn an_optimized_saturating_sum_matches_rxm_at_every_level() {
+    let src = "18446744073709551615 + 1";
+    let prog = lower_program_as(&core_of(src), RxmForm::Optimized).unwrap();
+    assert_eq!(prog.code, [Instr::Li(Reg::Rr, u64::MAX), Instr::Halt]);
+    let rxm = run_rxm(&prog, DEFAULT_CAPS);
+    let RxmRun::Ran(outcome) = &rxm else { panic!("{src} gave no value on rxm") };
+    assert_eq!(decode_rxm_ty_opaque(outcome, &Ty::Nat), Some(Value::Nat(u64::MAX)));
+    for opt in OPT_LEVELS {
+        assert_ends_alike(&llvm::compile_and_run(&prog, DEFAULT_CAPS, opt), &rxm, &format!("{src} at {opt:?}"));
+    }
 }
 
 /// A self tail call no longer grows the stack, so a loop past the stack cap runs optimized at every

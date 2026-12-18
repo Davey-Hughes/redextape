@@ -58492,3 +58492,93 @@ gave `Ok(Nat(0))` for `Ok(Nat(5))`, `inlined_calls_keep_their_first_fault` gave 
 - **No swept program reaches the first-order fallback.** Of the 456 swept programs `lower_rxm` takes (an rxML
   program counts once in each currying mode), `inline` rewrites 146, and `lower_rxm` takes every rewrite, so the branch of `lower_optimized_core` that
   keeps a first-order program's as-built form when its inlined form does not lower is untested.
+
+#### OPTIMIZED rxm FOLDS CONSTANTS, IDENTITIES AND JUMPS (2026-12-18 UTC, lane `rxm-constant-folding`, on `main` at `4fc4b559` (#323))
+
+Before this lane `tm::cleanup` forwarded copies, removed dead code, turned self tail calls into jumps and shared
+registers, and nothing else: `1 + 2 * 3` still loaded three constants and ran a `mul` and an `add` on every leg.
+The fixpoint loop now runs two more rewrites each round, `fold_constants` and `thread_jumps`, for up to eight rounds,
+and threads jumps once more after `share_registers`. Folding works one block at a time, over the same leaders that
+copy forwarding uses, now shared as `block_leaders`; it knows a register only from an `li`, a `nil`, a `cons` or `box`
+(nonzero) or a copy of one in the same block, and never knows an argument register. Spec:
+`docs/superpowers/specs/2026-12-17-rxm-constant-folding-design.md`.
+
+##### WHAT A PERSON SEES
+
+Measured on this branch with the two rewrites switched off and on, `known_closures` and `inline` running in both.
+
+- `1 + 2 * 3 + (10 - 15)` optimizes to `li rr, #7; halt`, and takes 38 unary and 13 binary steps where it took 2,920
+  and 925.
+- A small function inlined with constant arguments often folds whole: `fn f(x) { (x + 0) * 1 + … } f(9)` goes from
+  17 instructions to 2 and from 34,116 unary steps to 108, and `sum_sq(3, 4)`, which the inline lane took to 4,225
+  unary and 1,772 binary steps, takes 122 and 21.
+- `if is_empty(nil) { … } else { head(nil) }` keeps only the branch it takes; `false && head(nil) > 0` keeps no `head`.
+- `x + 0`, `x * 1`, `x / 1`, `x * 0`, `x % 1`, `x - x` and `x == x` on a local fold; on an argument register only the
+  rules that still read it fold, so native arity is unchanged.
+- `1 / 0`, `1 % 0`, `0 / x` and `x / x` keep their `div` or `mod` and still fault with "division by zero" or
+  "remainder by zero" at the same instruction and origin.
+- A `jmp` to a `jmp` goes straight to the last one; a `jmp` or a `jz` on a local to the next instruction goes.
+- Across the 747 swept programs, optimized rxm has 18,653 instructions where it had 20,176 and runs 31,782 rxm steps
+  where it ran 33,194. The 663 that end on both TMs take 14,950,503 unary and 5,479,972 binary steps where they took
+  15,627,722 and 5,666,495. 362 programs change, and none takes more steps on any leg.
+- `optimized_step_goldens` (the cleanup alone, over the program as built): `1 + 2 * 3` goes from `[6, 1020, 613]` to
+  `[2, 38, 13]` and the map fold from `[607, 1035051, 340069]` to `[603, 1035047, 340065]`; the other two are
+  unchanged.
+
+##### DECISIONS
+
+- **A jump into a cycle is left as it is.** Threading follows a chain of `jmp`s and stops if it comes back to one it has
+  seen; it does not retarget onto a label inside the cycle, so a self-loop stays a self-loop and every cycle keeps its
+  backward edge.
+- **A `mov` of a known number becomes an `li` only into `rr`.** The lane first folded it into every local register,
+  measured against the program as built. Against the cleanup without folding, that made
+  `let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10` take 34 rxm steps for 33 and 41,051 unary steps
+  for 35,450: the `li` hid the copy that register sharing merges with its source. `optimized_step_goldens` pins the
+  loop.
+- **A `div` or `mod` folds only by a known divisor other than 0**, so no fault is removed or moved; a `jz` on a known
+  nonzero is removed, never replaced with a stand-in instruction.
+- **`optimized_keeps_faulting_instructions_in_order` became two checks**: the optimized faulting instructions are a
+  subsequence of the built ones, and every swept program that faults as built faults optimized with the same message at
+  an instruction of the same origin.
+- **The source-map test runs one more sample**, a function whose body folds, since neither of its two samples changed
+  under folding.
+- **The fold demo lists hold recursive functions.** `inline` runs first, so `fn z(x) { 0 / x } z(0)` reaches the
+  cleanup as `0 / 0`, and folding `0 / x` to 0 passed `const_fold_demos_keep_their_values_and_faults`. A recursive
+  function is never inlined, so its parameter stays unknown: `fn f(x) { if x > 9 { f(x - 1) } else { … } } f(10)`
+  holds every identity, a recursive `cmp` each comparison of a register with itself, and six more fault on `0 / x`,
+  `x / x`, `0 % x`, `x % x`, `x / 0` and `x % 0`, as in `fn z(x) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)`.
+
+##### THE SABOTAGES
+
+Six, each a single edit run alone, then restored from a saved copy and compared byte for byte; all six compared equal.
+
+| Broken | Failed |
+| --- | --- |
+| `div` by a known 0 folds to 0 | `const_fold_demos_keep_their_values_and_faults`: `let x = 1 / 0; 5` returns 5 instead of "division by zero" |
+| `wrapping_sub` for `sub` | the same test: `1 + 2 * 3 + (10 - 15)` is 18446744073709551615, not 7 |
+| `known` not cleared at a block leader | `optimized_agrees_on_every_demo_list`: a `while` demo caps where the built program returns 21 |
+| no cycle guard in threading | `jump_threading_handles_chains_fallthrough_and_cycles` runs past 60 seconds and is killed |
+| a `jz` on a nonzero replaced with `mov rr, rr` | `constant_expression_folds_to_two_instructions` keeps the whole built program |
+| identities drop argument reads | `identities_never_drop_arg_reads`; the native oracle alone did not catch it |
+
+Re-run at intake on this branch, each restored and compared equal:
+
+- `0 / x` folded to 0: before the recursive demos only `optimized_keeps_faulting_instructions_in_order` failed
+  (`fn z(x) { 0 / x } z(0)` gave no fault); with them `const_fold_demos_keep_their_values_and_faults` fails too, with
+  `Ran(result 0)` for `Fault("division by zero")`, and so does `optimized_agrees_on_every_demo_list`.
+- `known` not cleared at a block leader: eight tests, among them `optimized_agrees_on_every_demo_list` on the `while`
+  swap that returns 21.
+- Identities dropping argument reads: `identities_never_drop_arg_reads`; `native_oracle` still passed.
+- A known `mov` folded into every local register: `optimized_step_goldens` gives `[34, 41051, 6676]` for
+  `[33, 35450, 5900]` on the loop.
+- `x == x`, `x <= x` and `x >= x` folded to 0: `const_fold_demos_keep_their_values_and_faults` and
+  `optimized_agrees_on_every_demo_list` give 13 for 17 on `cmp(5)`; the recursive `cmp` alone gives 19 for 41.
+- `0 % x` folded to 0: the same two tests and `optimized_keeps_faulting_instructions_in_order` on
+  `fn m(x) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)`, which runs to 0 where it should fault.
+- Threading breaking out of a cycle onto the label where it closed, rather than leaving the jump:
+  `jump_threading_handles_chains_fallthrough_and_cycles` on a jump into a self-loop; the two cycles before it pass.
+
+##### WHAT THIS DID NOT CLOSE
+
+- No folding across blocks or calls, and none of `head`, `tail`, `box_get` or heap reads.
+- `0 / x`, `x / x`, `0 % x` and `x % x` still run, since each can fault.

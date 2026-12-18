@@ -340,6 +340,10 @@ mod tests {
     const MAP: &str = "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
                        map([3, 1, 2], |x| x + 1)";
 
+    /// Arithmetic, an identity, `is_empty` of a `nil` and a constant branch, each of which the optimized
+    /// form folds into an instruction of another kind.
+    const FOLDS: &str = "fn f(x) { if is_empty(nil) { x * 1 + (2 + 3) } else { head(nil) } } f(4)";
+
     /// The rxm half describes the program `tm::lower_program` returns, one owner per instruction, and the TM
     /// half's listing is that same program: on `FACT`, which lowers first-order, and on `MAP`, which lowers
     /// through `defunc`. Tests and examples pair a map with a program they lowered apart from it, so both
@@ -363,12 +367,13 @@ mod tests {
 
     /// The optimized program keeps each instruction's construct: every instruction it holds is one the
     /// program before the cleanup pass holds with the same owner, a self tail call's `jmp` standing for
-    /// its `call`. Read through `owners`, since the `SourceMap` describes the program as built. In `FACT`
-    /// every instruction still has an owner with source.
+    /// its `call`, a folded branch's `jmp` for its `jz`, and a folded `bin`, `isempty` or `mov`'s `li` or
+    /// `mov` for it. Read through `owners`, since the `SourceMap` describes the program as built. In
+    /// `FACT` every instruction still has an owner with source.
     #[test]
     fn optimized_instructions_keep_their_constructs() {
         let mnemonic = |i: &crate::tm::Instr| print_instr(i).split('\t').next().unwrap_or_default().to_owned();
-        for src in [FACT, MAP] {
+        for src in [FACT, MAP, FOLDS] {
             let (core, map) = map_of(src);
             let built = crate::tm::lower_optimized_core(&core).expect("the sample lowers");
             let optimized = crate::tm::lower_program_mapped_as(&core, crate::tm::RxmForm::Optimized).unwrap();
@@ -378,8 +383,17 @@ mod tests {
             let pairs: BTreeSet<(String, Option<NodeId>)> =
                 built.program.code.iter().map(mnemonic).zip(owners(&built)).collect();
             for (i, (instr, owner)) in optimized.program.code.iter().zip(&owned).enumerate() {
+                // What each kind of instruction the pass writes can stand for.
+                let stands_for: &[&str] = match instr {
+                    crate::tm::Instr::Jmp(_) => &["call", "jz"],
+                    crate::tm::Instr::Li(..) | crate::tm::Instr::Mov(..) => &[
+                        "add", "sub", "mul", "div", "mod", "cmpeq", "cmpne", "cmplt", "cmple", "cmpgt", "cmpge",
+                        "isempty", "mov",
+                    ],
+                    _ => &[],
+                };
                 let kept = pairs.contains(&(mnemonic(instr), *owner))
-                    || matches!(instr, crate::tm::Instr::Jmp(_)) && pairs.contains(&("call".to_owned(), *owner));
+                    || stands_for.iter().any(|m| pairs.contains(&((*m).to_owned(), *owner)));
                 assert!(kept, "{src}: optimized instruction {i} `{}` with owner {owner:?}", print_instr(instr));
                 if src == FACT {
                     let node = owner.unwrap_or_else(|| panic!("instruction {i} has no owner"));

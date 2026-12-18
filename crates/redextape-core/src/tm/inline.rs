@@ -675,9 +675,9 @@ mod tests {
     fn small_direct_calls_eliminate_call_instructions() {
         // (source, value, [unary, binary] steps of the optimized form)
         let cases: [(Core, u64, [u64; 2]); 3] = [
-            (core_of("fn sq(x) { x * x } fn sum_sq(a, b) { sq(a) + sq(b) } sum_sq(3, 4)"), 25, [4225, 1772]),
-            (core_of("fn inc(x) { x + 1 } fn dbl(x) { x * 2 } dbl(inc(dbl(3)))"), 14, [1904, 802]),
-            (map_fold(), 9, [27710, 12272]),
+            (core_of("fn sq(x) { x * x } fn sum_sq(a, b) { sq(a) + sq(b) } sum_sq(3, 4)"), 25, [122, 21]),
+            (core_of("fn inc(x) { x + 1 } fn dbl(x) { x * 2 } dbl(inc(dbl(3)))"), 14, [68, 13]),
+            (map_fold(), 9, [27709, 12271]),
         ];
         for (core, value, steps) in cases {
             let before = known_closures::rewrite(&core).map_or_else(|| core.clone(), |kc| kc.core);

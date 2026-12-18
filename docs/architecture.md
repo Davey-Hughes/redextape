@@ -127,8 +127,9 @@ defunctionalized. Numbers are stored in fixed-width fields in one of two encodin
 `Binary`. The opt-in optimized form that `RxmForm::Optimized` and `--optimize` ask for first turns
 each call of a known closure into a direct call (`known_closures.rs`) and copies small
 non-recursive functions into their calls (`inline.rs`) before defunctionalization, then runs a
-cleanup pass (`cleanup.rs`) over rxm: copies forwarded, dead code removed, self tail
-calls turned into jumps and registers shared, keeping the same value and the same first fault.
+cleanup pass (`cleanup.rs`) over rxm: copies forwarded, constants, identities and branches on known
+values folded, jumps threaded, dead code removed, self tail calls turned into jumps and registers
+shared, keeping the same value and the same first fault.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can
 run the file knowing nothing about this project. Three reductions rewrite a finished machine, to

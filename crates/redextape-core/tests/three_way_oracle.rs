@@ -4346,6 +4346,49 @@ const OPTIMIZE_DEMOS: &[&str] = &[
 /// native give the reference's text and the TMs spin; λ never demands either value and answers 5 and 3.
 const OPTIMIZE_FAULT_DEMOS: &[&str] = &["let x = head(nil); 5", "let a = 1 / 0; let b = head(nil); 3"];
 
+/// Programs whose arithmetic, identities and branches the optimized form folds: a clamping monus, a `/`
+/// and a `%` by a known nonzero divisor, `is_empty` of a `nil` and of a `cons` past a dead `head(nil)`,
+/// and nested constant `if`s whose jumps thread. Inlining makes `f(9)`'s parameter a constant, and
+/// `cmp(5)`'s only until its first `if` joins; their recursive twins are never inlined and keep it
+/// unknown, so `f` reaches every 0-or-1 identity `folded_bin` folds and `x - x`, and `cmp` the six
+/// comparisons of a register with itself. `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs`
+/// copy this list and the one below; see `const_fold_demos_stay_synced_with_every_copy`.
+const CONST_FOLD_DEMOS: &[&str] = &[
+    "1 + 2 * 3 + (10 - 15)",
+    "17 / 5 + 17 % 5",
+    "fn f(x) { (x + 0) * 1 + (x * 0) + (x - x) + (x / 1) + (x % 1) } f(9)",
+    "fn cmp(x) { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + (if x < x { 100 } else { 2 }) + \
+     (if x <= x { 4 } else { 0 }) } cmp(5)",
+    "if is_empty(nil) { if is_empty([1, 2]) { 99 } else { 42 } } else { head(nil) }",
+    "if true { if false { 1 / 0 } else { 7 } } else { head(nil) }",
+    "fn f(x) { if x > 9 { f(x - 1) } else { (x + 0) * 1 + (0 + x) + (1 * x) + (x * 0) + (0 * x) + \
+     (x - x) + (0 - x) + (x - 0) + (x / 1) + (x % 1) + (if x < 0 { 100 } else { 1 }) + \
+     (if x >= 0 { 2 } else { 100 }) + (if 0 > x { 100 } else { 4 }) + \
+     (if 0 <= x { 8 } else { 100 }) } } f(10)",
+    "fn cmp(x) { if x > 9 { cmp(x - 1) } else { (if x == x { 10 } else { 0 }) + (if x != x { 100 } else { 1 }) + \
+     (if x < x { 100 } else { 2 }) + (if x <= x { 4 } else { 0 }) + (if x >= x { 8 } else { 0 }) + \
+     (if x > x { 100 } else { 16 }) } } cmp(10)",
+];
+
+/// A `/` or `%` the optimized form must not fold, since it faults: by a constant 0; `0 / x` and `x / x`
+/// on a parameter that inlining makes a known 0; a division by 0 ahead of a `head(nil)`, whose fault
+/// stays first; and, in recursive functions, which are never inlined, so `x` stays unknown, `0 / x`,
+/// `x / x`, `0 % x`, `x % x`, `x / 0` and `x % 0`. rxm and native fault where the reference does, and
+/// the TMs spin.
+const CONST_FOLD_FAULT_DEMOS: &[&str] = &[
+    "let x = 1 / 0; 5",
+    "let x = 1 % 0; 5",
+    "fn z(x) { 0 / x } z(0)",
+    "fn s(x) { x / x } s(0)",
+    "let a = 7 / 0; let b = head(nil); 1",
+    "fn z(x) { if x > 0 { z(x - 1) } else { 0 / x } } z(2)",
+    "fn s(x) { if x > 0 { s(x - 1) } else { x / x } } s(2)",
+    "fn m(x) { if x > 0 { m(x - 1) } else { 0 % x } } m(2)",
+    "fn n(x) { if x > 0 { n(x - 1) } else { x % x } } n(2)",
+    "fn d(x) { if x > 0 { d(x - 1) } else { x / 0 } } d(2)",
+    "fn r(x) { if x > 0 { r(x - 1) } else { x % 0 } } r(2)",
+];
+
 /// How a swept list's entries are read.
 #[derive(Clone, Copy)]
 enum Read {
@@ -4364,6 +4407,8 @@ enum Read {
 const SWEPT: &[(&str, &[&str], Read)] = &[
     ("OPTIMIZE_DEMOS", OPTIMIZE_DEMOS, Read::Rxt),
     ("OPTIMIZE_FAULT_DEMOS", OPTIMIZE_FAULT_DEMOS, Read::Rxt),
+    ("CONST_FOLD_DEMOS", CONST_FOLD_DEMOS, Read::Rxt),
+    ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS, Read::Rxt),
     ("FIRST_ORDER_DEMOS", FIRST_ORDER_DEMOS, Read::Rxt),
     ("FUNCTION_RESULT_DEMOS", FUNCTION_RESULT_DEMOS, Read::Rxt),
     ("TUPLE_DEMOS", TUPLE_DEMOS, Read::Rxt),
@@ -4732,6 +4777,68 @@ fn optimize_demos_stay_synced_with_every_copy() {
     ]);
 }
 
+/// The constant-folding demos agree on every leg as built, and optimized keep their values on rxm, the
+/// two constant expressions folding to an `li` and a `halt`. The fault demos fault on rxm in both forms
+/// with the reference's text, and the optimized TMs spin.
+#[test]
+fn const_fold_demos_keep_their_values_and_faults() {
+    let want = [7, 5, 18, 17, 42, 7, 60, 41];
+    assert_eq!(CONST_FOLD_DEMOS.len(), want.len());
+    for (src, want) in CONST_FOLD_DEMOS.iter().zip(want) {
+        assert_eq!(run(src).ok(), Some(Value::Nat(want)), "{src}");
+        assert_three_way(src);
+        let core = desugar(&parsed(Language::Redextape, src, &run(src)));
+        let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
+        let RxmRun::Ran(outcome) = run_rxm(&optimized, RXM_CAPS) else { panic!("{src} gave no value optimized") };
+        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(want)), "{src}");
+        let built = lower_program(&core).unwrap();
+        assert!(optimized.code.len() < built.code.len(), "the pass removed nothing from {src}");
+    }
+    for (src, want) in CONST_FOLD_DEMOS.iter().zip([7, 5]) {
+        let core = desugar(&parsed(Language::Redextape, src, &run(src)));
+        let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
+        assert_eq!(optimized.code, vec![Instr::Li(Reg::Rr, want), Instr::Halt], "{src}");
+    }
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    let messages = [
+        "division by zero",
+        "remainder by zero",
+        "division by zero",
+        "division by zero",
+        "division by zero",
+        "division by zero",
+        "division by zero",
+        "remainder by zero",
+        "remainder by zero",
+        "division by zero",
+        "remainder by zero",
+    ];
+    assert_eq!(CONST_FOLD_FAULT_DEMOS.len(), messages.len());
+    for (src, message) in CONST_FOLD_FAULT_DEMOS.iter().zip(messages) {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
+        let core = desugar(&parsed(Language::Redextape, src, &reference));
+        for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
+            let prog = lower_program_as(&core, form).unwrap();
+            assert_eq!(run_rxm(&prog, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src} ({form:?})");
+        }
+        let optimized = lower_program_as(&core, RxmForm::Optimized).unwrap();
+        for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+            let run = run_tm_described_program(&optimized, kind, Ty::Nat, caps).unwrap().run;
+            assert!(matches!(run, TmRun::HitCap), "{src} on the {kind:?} TM: {run:?}");
+        }
+    }
+}
+
+/// The native oracles copy both constant-folding lists.
+#[test]
+fn const_fold_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("CONST_FOLD_DEMOS", CONST_FOLD_DEMOS.len()),
+        ("CONST_FOLD_FAULT_DEMOS", CONST_FOLD_FAULT_DEMOS.len()),
+    ]);
+}
+
 /// A swept program's lowering as built, or `None` where it has none or does not parse.
 fn swept_lowering(program: &Swept) -> Option<Lowered> {
     let (prog, ds) = program.language.parse_with(&program.src, ParseFor::Run, program.options);
@@ -4907,19 +5014,43 @@ fn faulting_in_order(lowered: &Lowered) -> Vec<(String, redextape_core::core::No
         .collect()
 }
 
-/// `cleanup` keeps every reachable instruction that can fault, with its origin, in its order, so the
-/// first fault of a run is the same one and is mapped to the same construct.
+/// Whether `sub` is `of` with some entries left out, the rest in their order.
+fn is_subsequence<T: PartialEq>(sub: &[T], of: &[T]) -> bool {
+    let mut of = of.iter();
+    sub.iter().all(|x| of.any(|y| y == x))
+}
+
+/// The fault a run of `lowered` on rxm stops with, and the origin of the instruction that raised it.
+fn rxm_fault(lowered: &Lowered) -> Option<(String, redextape_core::core::NodeId)> {
+    let mut cursor = RxmCursor::new(&lowered.program, RXM_CAPS);
+    for _ in cursor.by_ref() {}
+    match cursor.status() {
+        Some(RxmStatus::Faulted(why)) => Some((why.clone(), *lowered.origins.get(cursor.pc())?)),
+        _ => None,
+    }
+}
+
+/// `cleanup` keeps the reachable instructions that can fault in their order with their origins, and
+/// drops one only where no run reaches it or, a `div` or `mod` by a known divisor other than 0, it
+/// cannot fault. A run that faults as built faults cleaned with the same text, raised by an
+/// instruction of the same construct, so the first fault is the same one.
 #[test]
 fn optimized_keeps_faulting_instructions_in_order() {
-    let mut compared = 0;
+    let (mut compared, mut faulted) = (0, 0);
     for program in swept_programs() {
         let Some(built) = swept_lowering(&program) else { continue };
+        let cleaned = cleanup(built.clone());
         let before = faulting_in_order(&built);
-        let after = faulting_in_order(&cleanup(built));
-        assert_eq!(after, before, "{}", program.src);
+        let after = faulting_in_order(&cleaned);
+        assert!(is_subsequence(&after, &before), "{}:\n  cleaned {after:?}\n  as built {before:?}", program.src);
         compared += usize::from(!before.is_empty());
+        if let Some(fault) = rxm_fault(&built) {
+            assert_eq!(rxm_fault(&cleaned), Some(fault), "{}", program.src);
+            faulted += 1;
+        }
     }
     assert!(compared > 50, "only {compared} swept programs can fault");
+    assert!(faulted > 30, "only {faulted} swept programs fault on rxm");
 }
 
 proptest! {

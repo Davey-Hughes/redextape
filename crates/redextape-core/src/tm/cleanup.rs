@@ -1,10 +1,13 @@
 //! The optimized form of a lowered rxm program: the same value and the same first fault, usually in
 //! fewer steps. See `docs/superpowers/specs/2026-12-16-rxm-cleanup-design.md`.
 //!
-//! Four rewrites, each within one function (index 0, or a `call` target): copies forwarded within a
-//! block, dead and unreachable instructions removed, a function's self call in tail position turned
-//! into a jump to its own entry, and its `Loc`s shared where their values never meet. An instruction
-//! that can fault is never removed or moved, so the first fault stays the first.
+//! Six rewrites, each within one function (index 0, or a `call` target): copies forwarded within a
+//! block, constants and identities folded within a block, jumps threaded, dead and unreachable
+//! instructions removed, a function's self call in tail position turned into a jump to its own entry,
+//! and its `Loc`s shared where their values never meet. An instruction that can fault is never moved,
+//! and is removed only where no run reaches it or, a `div` or `mod` by a known divisor other than 0,
+//! where it cannot fault, so the first fault stays the first. Constant folding is described in
+//! `docs/superpowers/specs/2026-12-17-rxm-constant-folding-design.md`.
 //!
 //! A program the pass cannot prove it understands comes back unchanged: one `validate` refuses, whose
 //! functions share instructions, run past the end or `halt` outside the first, or that reads anything but
@@ -23,9 +26,9 @@ pub const MAX_CLEANUP_INSTRS: usize = 100_000;
 /// The most live registers, summed over instructions, the liveness analysis may hold.
 pub const MAX_CLEANUP_LIVE: usize = 10_000_000;
 
-/// Rounds of copy forwarding and dead code removal. Any round leaves a correct program, so the cap
-/// only bounds the work.
-const MAX_ROUNDS: usize = 4;
+/// Rounds of copy forwarding, constant folding, jump threading and dead code removal. Any round leaves a
+/// correct program, so the cap only bounds the work.
+const MAX_ROUNDS: usize = 8;
 
 /// `lowered` with its program cleaned up, or `lowered` itself when the pass declines it. `origins` loses
 /// the same indices as `program.code`; `synthetic` is left alone.
@@ -49,8 +52,10 @@ fn cleaned(program: &Program, origins: &[NodeId]) -> Option<(Program, Vec<NodeId
     for _ in 0..MAX_ROUNDS {
         let shape = Shape::of(&work)?;
         let forwarded = forward_copies(&mut work, &shape);
+        let folded = fold_constants(&mut work, &shape);
+        let threaded = thread_jumps(&mut work);
         let removed = remove_dead(&mut work)?;
-        if !forwarded && !removed {
+        if !forwarded && !folded && !threaded && !removed {
             break;
         }
     }
@@ -59,6 +64,11 @@ fn cleaned(program: &Program, origins: &[NodeId]) -> Option<(Program, Vec<NodeId
         remove_dead(&mut work)?;
     }
     share_registers(&mut work)?;
+    // Sharing turns some `mov`s into `mov r, r` and drops them, which can leave a `jmp` to the next
+    // instruction.
+    if thread_jumps(&mut work) {
+        remove_dead(&mut work)?;
+    }
     // The rewrites keep every property the check asks for; checking the result again turns a slip
     // into the input coming back rather than a wrong program.
     Shape::of(&work)?;
@@ -76,7 +86,8 @@ struct Work {
 impl Work {
     /// Drop every instruction `keep` says no to, from `code` and `origins` alike. A label moves to the
     /// next kept instruction, which is where a removed instruction would have fallen through to: only
-    /// non-jumps and unreachable instructions are removed. A label nothing names is dropped.
+    /// non-jumps, unreachable instructions, branches never taken and jumps to the next instruction are
+    /// removed. A label nothing names is dropped.
     fn compact(&mut self, keep: &[bool]) {
         let mut at = Vec::with_capacity(self.code.len() + 1);
         let mut kept = 0;
@@ -337,11 +348,9 @@ fn removable(i: &Instr) -> bool {
     }
 }
 
-/// Forward `mov`s within each block: a read of `d` after `mov d, s` reads `s` while neither has been
-/// written since. Never across an `Arg`, whose reads set a function's arity natively, and never onto an
-/// instruction's own destination, which the tape gadgets cannot share with an operand. `true` if
-/// anything changed.
-fn forward_copies(work: &mut Work, shape: &Shape) -> bool {
+/// Whether each instruction starts a block: a function's entry, or the target of a jump or branch.
+/// Any other instruction is reached only from the one before it, a `call` returning there included.
+fn block_leaders(work: &Work, shape: &Shape) -> Vec<bool> {
     let mut leader = vec![false; work.code.len()];
     let named: HashSet<&str> =
         work.code.iter().filter(|i| !matches!(i, Instr::Call(_))).filter_map(target_label).collect();
@@ -357,6 +366,15 @@ fn forward_copies(work: &mut Work, shape: &Shape) -> bool {
             *l = true;
         }
     }
+    leader
+}
+
+/// Forward `mov`s within each block: a read of `d` after `mov d, s` reads `s` while neither has been
+/// written since. Never across an `Arg`, whose reads set a function's arity natively, and never onto an
+/// instruction's own destination, which the tape gadgets cannot share with an operand. `true` if
+/// anything changed.
+fn forward_copies(work: &mut Work, shape: &Shape) -> bool {
+    let leader = block_leaders(work, shape);
     let mut changed = false;
     // `(d, s)`: `d` holds what `s` holds.
     let mut facts: Vec<(Reg, Reg)> = Vec::new();
@@ -389,6 +407,197 @@ fn forward_copies(work: &mut Work, shape: &Shape) -> bool {
         if matches!(instr, Instr::Jmp(_) | Instr::Ret | Instr::Halt | Instr::Fail(_)) {
             facts.clear();
         }
+    }
+    changed
+}
+
+/// What a block knows of a register's word. A `nil` is the word 0 and a `cons` or `box` handle is never
+/// 0, so a branch or `is_empty` on either is decided without the word itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Known {
+    Nat(u64),
+    Nil,
+    NonZero,
+}
+
+impl Known {
+    /// The word itself, where it is known.
+    fn word(self) -> Option<u64> {
+        match self {
+            Known::Nat(n) => Some(n),
+            Known::Nil => Some(0),
+            Known::NonZero => None,
+        }
+    }
+
+    fn is_zero(self) -> bool {
+        self.word() == Some(0)
+    }
+}
+
+/// Fold what each block knows of its registers' words: a `bin` with two known operands, or one that is
+/// an identity, becomes an `li` or a `mov`; an `is_empty` of a known word an `li`; a `mov` of a known
+/// number into `rr` an `li`; and a branch on a known word a `jmp` or nothing. A rewritten instruction
+/// keeps its origin. A `div` or `mod` is folded only by a known divisor other than 0, which cannot
+/// fault, and no fold drops a read of an `Arg`, whose reads set a function's arity natively. `true` if
+/// anything changed.
+fn fold_constants(work: &mut Work, shape: &Shape) -> bool {
+    let leader = block_leaders(work, shape);
+    let mut keep = vec![true; work.code.len()];
+    let mut changed = false;
+    // Keyed by `reg_label`. An `Arg` is never entered: a `call` overwrites every one, and a fold must
+    // not drop its reads.
+    let mut known: HashMap<u32, Known> = HashMap::new();
+    for (i, instr) in work.code.iter_mut().enumerate() {
+        if leader[i] {
+            known.clear();
+        }
+        if let Some(to) = folded(instr, &known) {
+            *instr = to;
+            changed = true;
+        }
+        if let Instr::Jz(r, label) = instr
+            && let Some(&k) = reg_label(*r).and_then(|key| known.get(&key))
+        {
+            // Never taken, the branch is dropped rather than replaced: a stand-in such as `mov rr, rr`
+            // would read `rr` where nothing may have written it.
+            if k.is_zero() {
+                *instr = Instr::Jmp(std::mem::take(label));
+            } else {
+                keep[i] = false;
+            }
+            changed = true;
+        }
+        if let Instr::Call(_) = instr {
+            known.retain(|&key, _| !matches!(label_reg(key), Reg::Rr | Reg::Arg(_)));
+        } else if let Some(key) = writes(instr).and_then(reg_label) {
+            let fact = match instr {
+                Instr::Li(_, n) => Some(Known::Nat(*n)),
+                Instr::Nil(_) => Some(Known::Nil),
+                Instr::Cons(..) | Instr::Box(..) => Some(Known::NonZero),
+                Instr::Mov(_, s) => reg_label(*s).and_then(|s| known.get(&s)).copied(),
+                _ => None,
+            };
+            match fact {
+                Some(fact) if !matches!(label_reg(key), Reg::Arg(_)) => known.insert(key, fact),
+                _ => known.remove(&key),
+            };
+        }
+        if matches!(instr, Instr::Jmp(_) | Instr::Ret | Instr::Halt | Instr::Fail(_)) {
+            known.clear();
+        }
+    }
+    if keep.contains(&false) {
+        work.compact(&keep);
+    }
+    changed
+}
+
+/// What `instr` folds to under `known`, if anything: see `fold_constants`.
+fn folded(instr: &Instr, known: &HashMap<u32, Known>) -> Option<Instr> {
+    let fact = |r: Reg| reg_label(r).and_then(|key| known.get(&key)).copied();
+    let word = |r: Reg| fact(r).and_then(Known::word);
+    match *instr {
+        Instr::Bin(op, d, a, b) => folded_bin(op, d, a, b, word(a), word(b)),
+        Instr::IsEmpty(d, r) => fact(r).map(|k| Instr::Li(d, u64::from(k.is_zero()))),
+        // Only into `rr`: `share_registers` can give a `Loc` and the `Loc` it copies one register, which
+        // an `li` would hide, keeping both live through a loop at a cost in TM steps.
+        Instr::Mov(Reg::Rr, s) if s != Reg::Rr => match fact(s) {
+            Some(Known::Nat(n)) => Some(Instr::Li(Reg::Rr, n)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `d <- a op b` with `a` and `b` holding `va` and `vb` where known, folded as `run_rxm` evaluates it:
+/// `+`, `-` and `*` saturate, `-` at 0. `None` where it does not fold: a divisor of 0 or one not known,
+/// or an identity that would drop a read of an `Arg`.
+fn folded_bin(op: BinOp, d: Reg, a: Reg, b: Reg, va: Option<u64>, vb: Option<u64>) -> Option<Instr> {
+    let li = |n: u64| Some(Instr::Li(d, n));
+    let mov = |r: Reg| Some(Instr::Mov(d, r));
+    // Whether a fold may stop reading `r`.
+    let droppable = |r: Reg| !matches!(r, Reg::Arg(_));
+    if let (Some(x), Some(y)) = (va, vb) {
+        return match op {
+            BinOp::Add => li(x.saturating_add(y)),
+            BinOp::Sub => li(x.saturating_sub(y)),
+            BinOp::Mul => li(x.saturating_mul(y)),
+            BinOp::Eq => li(u64::from(x == y)),
+            BinOp::Ne => li(u64::from(x != y)),
+            BinOp::Lt => li(u64::from(x < y)),
+            BinOp::Le => li(u64::from(x <= y)),
+            BinOp::Gt => li(u64::from(x > y)),
+            BinOp::Ge => li(u64::from(x >= y)),
+            BinOp::Div => x.checked_div(y).and_then(li),
+            BinOp::Mod => x.checked_rem(y).and_then(li),
+        };
+    }
+    let same = a == b && droppable(a);
+    match (op, va, vb) {
+        (BinOp::Add | BinOp::Sub, _, Some(0)) | (BinOp::Mul | BinOp::Div, _, Some(1)) => mov(a),
+        (BinOp::Add, Some(0), _) | (BinOp::Mul, Some(1), _) => mov(b),
+        (BinOp::Mul | BinOp::Lt, _, Some(0)) | (BinOp::Mod, _, Some(1)) if droppable(a) => li(0),
+        (BinOp::Ge, _, Some(0)) if droppable(a) => li(1),
+        (BinOp::Sub | BinOp::Mul | BinOp::Gt, Some(0), _) if droppable(b) => li(0),
+        (BinOp::Le, Some(0), _) if droppable(b) => li(1),
+        (BinOp::Sub | BinOp::Ne | BinOp::Lt | BinOp::Gt, ..) if same => li(0),
+        (BinOp::Eq | BinOp::Le | BinOp::Ge, ..) if same => li(1),
+        _ => None,
+    }
+}
+
+/// Send each `jmp` and branch whose target is a `jmp` on to where that chain ends, and drop a `jmp` or
+/// branch to the next instruction. No jump is retargeted into a chain that comes back on itself, so a
+/// loop that never ends still runs through a jump. A branch on an `Arg` stays, since its read sets an
+/// arity.
+/// `true` if anything changed.
+fn thread_jumps(work: &mut Work) -> bool {
+    let index: HashMap<&str, usize> = work.labels.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+    let resolve = |start: &str| -> Option<String> {
+        let mut label = start;
+        let mut seen = HashSet::new();
+        while let Some(&at) = index.get(label) {
+            if !seen.insert(at) {
+                return None;
+            }
+            match work.code.get(at) {
+                Some(Instr::Jmp(next)) if index.contains_key(next.as_str()) => label = next,
+                _ => break,
+            }
+        }
+        (label != start).then(|| label.to_owned())
+    };
+    let retarget: Vec<Option<String>> = work
+        .code
+        .iter()
+        .map(|instr| match instr {
+            Instr::Jmp(l) | Instr::Jz(_, l) => resolve(l),
+            _ => None,
+        })
+        .collect();
+    let keep: Vec<bool> = work
+        .code
+        .iter()
+        .zip(&retarget)
+        .enumerate()
+        .map(|(i, (instr, to))| {
+            let next = |l: &str| index.get(to.as_deref().unwrap_or(l)) == Some(&(i + 1));
+            match instr {
+                Instr::Jmp(l) => !next(l),
+                Instr::Jz(r, l) => matches!(r, Reg::Arg(_)) || !next(l),
+                _ => true,
+            }
+        })
+        .collect();
+    let changed = retarget.iter().any(Option::is_some) || keep.contains(&false);
+    for (instr, to) in work.code.iter_mut().zip(retarget) {
+        if let (Instr::Jmp(l) | Instr::Jz(_, l), Some(to)) = (instr, to) {
+            *l = to;
+        }
+    }
+    if changed {
+        work.compact(&keep);
     }
     changed
 }
@@ -693,6 +902,99 @@ mod tests {
         }
     }
 
+    /// `src`, a redextape program, lowered as built and cleaned.
+    fn cleaned_source(src: &str) -> Program {
+        let (prog, ds) = Language::Redextape.parse(src, ParseFor::Run);
+        assert!(ds.is_empty(), "{ds:?}");
+        cleanup(lower_program_mapped(&desugar(&prog.unwrap())).unwrap()).program
+    }
+
+    /// A constant expression, and one behind a branch taken and one never taken, each fold to an `li`.
+    #[test]
+    fn constant_expression_folds_to_two_instructions() {
+        for src in ["1 + 2 * 3", "if is_empty([1]) { 9 } else { 3 + 4 }", "if is_empty(nil) { 3 + 4 } else { 9 }"] {
+            assert_eq!(cleaned_source(src).code, vec![Instr::Li(Reg::Rr, 7), Instr::Halt], "{src}");
+        }
+    }
+
+    /// `code` under `labels`, ready to rewrite.
+    fn work(code: Vec<Instr>, labels: &[(&str, usize)]) -> Work {
+        let lowered = lowered(code, labels);
+        Work { code: lowered.program.code, origins: lowered.origins, labels: lowered.program.labels }
+    }
+
+    #[test]
+    fn jump_threading_handles_chains_fallthrough_and_cycles() {
+        use Instr::{Halt, Jmp, Jz, Li};
+        let (rr, a0) = (Reg::Rr, Reg::Arg(0));
+        let labels = |w: &Work| w.labels.iter().map(|(l, i)| (l.clone(), *i)).collect::<Vec<_>>();
+        // A jump to a jump goes straight on; the cleaned program is the one live instruction.
+        let chain = vec![Li(rr, 1), Jmp("l1".into()), Li(rr, 2), Jmp("l2".into()), Li(rr, 3), Halt];
+        let mut w = work(chain.clone(), &[("l1", 3), ("l2", 5)]);
+        assert!(thread_jumps(&mut w));
+        assert_eq!(w.code[1], Jmp("l2".into()));
+        assert_eq!(cleanup(lowered(chain, &[("l1", 3), ("l2", 5)])).program.code, vec![Li(rr, 1), Halt]);
+        // So does a branch, and on an `Arg`.
+        let mut w = work(
+            vec![Jz(a0, "l1".into()), Li(rr, 1), Halt, Jmp("l2".into()), Li(rr, 9), Li(rr, 2), Halt],
+            &[("l1", 3), ("l2", 5)],
+        );
+        assert!(thread_jumps(&mut w));
+        assert_eq!(w.code[0], Jz(a0, "l2".into()));
+        // A jump or branch to the next instruction goes, the label with it, but not a branch on an `Arg`.
+        let mut w = work(vec![Li(rr, 1), Jmp("l".into()), Halt], &[("l", 2)]);
+        assert!(thread_jumps(&mut w));
+        assert_eq!((labels(&w), w.code), (vec![], vec![Li(rr, 1), Halt]));
+        let mut w = work(vec![Li(rr, 1), Jz(rr, "l".into()), Halt], &[("l", 2)]);
+        assert!(thread_jumps(&mut w));
+        assert_eq!(w.code, vec![Li(rr, 1), Halt]);
+        let mut w = work(vec![Li(rr, 1), Jz(a0, "l".into()), Halt], &[("l", 2)]);
+        assert!(!thread_jumps(&mut w));
+        // No jump is retargeted into a loop of jumps: a jump to itself, two jumps to each other, and a jump
+        // into a jump to itself, which keeps its target.
+        for (code, at) in [
+            (vec![Li(rr, 1), Jmp("l1".into())], vec![("l1", 1)]),
+            (vec![Li(rr, 1), Jmp("l2".into()), Li(rr, 2), Jmp("l1".into())], vec![("l1", 1), ("l2", 3)]),
+            (
+                vec![Li(rr, 1), Jmp("a".into()), Li(rr, 2), Jmp("b".into()), Li(rr, 3), Jmp("b".into())],
+                vec![("a", 3), ("b", 5)],
+            ),
+        ] {
+            let mut w = work(code.clone(), &at);
+            assert!(!thread_jumps(&mut w));
+            assert_eq!(w.code, code);
+            let out = cleanup(lowered(code, &at));
+            assert!(out.program.validate().is_empty(), "{:?}", out.program);
+            assert!(out.program.code.iter().any(|i| matches!(i, Jmp(_))), "{:?}", out.program);
+        }
+    }
+
+    /// A fold that would drop a read of an `Arg` is not made: `a0 * 0` stays a `mul`, so the function
+    /// still reads its argument and keeps its arity natively.
+    #[test]
+    fn identities_never_drop_arg_reads() {
+        use Instr::{Bin, Call, Halt, Li, Ret};
+        let (rr, a0, r0, r1) = (Reg::Rr, Reg::Arg(0), Reg::Loc(0), Reg::Loc(1));
+        let code = vec![
+            Li(a0, 7),
+            Call("f".into()),
+            Halt,
+            Li(r0, 0),
+            Bin(BinOp::Mul, r1, a0, r0),
+            Call("g".into()),
+            Bin(BinOp::Add, rr, rr, r1),
+            Ret,
+            Li(rr, 2),
+            Ret,
+        ];
+        let out = cleanup(lowered(code, &[("f", 3), ("g", 8)])).program;
+        let f = out.label_index("f").unwrap();
+        let g = out.label_index("g").unwrap();
+        assert!(out.code[f..g].iter().any(|i| reads(i).contains(&a0)), "{:?}", out.code);
+        let crate::tm::rxm::RxmRun::Ran(outcome) = run_rxm(&out, DEFAULT_CAPS) else { panic!("{:?}", out.code) };
+        assert_eq!(outcome.result, 2);
+    }
+
     /// Steps to the end of `src`'s cleaned program, on rxm and the unary and binary TMs.
     fn steps(language: Language, src: &str) -> [u64; 3] {
         let (prog, ds) = language.parse(src, ParseFor::Run);
@@ -718,14 +1020,20 @@ mod tests {
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/examples/map-fold.rxml"))
                 .unwrap();
         let cases = [
-            (Language::Redextape, "1 + 2 * 3", [6, 1020, 613]),
+            (Language::Redextape, "1 + 2 * 3", [2, 38, 13]),
             (
                 Language::Redextape,
                 "fn go(n, a, b) { if n == 0 { a * 10 + b } else { go(n - 1, b, a) } } go(3, 1, 2)",
                 [56, 37873, 12600],
             ),
             (Language::Redextape, "fn f(x) { x + 1 } let a = f(1); let b = f(5); a * 10 + b", [21, 10048, 3586]),
-            (Language::Ml, map_fold.as_str(), [607, 1035051, 340069]),
+            (Language::Ml, map_fold.as_str(), [603, 1035047, 340065]),
+            // The loop's bound is a copy of a known `i`, and stays a copy that shares `i`'s register.
+            (
+                Language::Redextape,
+                "let i = 3; let mut s = 0; for i in 0..i { s = s + i; } s + i * 10",
+                [33, 35450, 5900],
+            ),
         ];
         let got: Vec<[u64; 3]> = cases.iter().map(|(language, src, _)| steps(*language, src)).collect();
         let want: Vec<[u64; 3]> = cases.iter().map(|case| case.2).collect();
