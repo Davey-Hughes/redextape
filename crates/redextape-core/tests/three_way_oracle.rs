@@ -2059,12 +2059,10 @@ const CAPTURE_BOX_DEMOS: &[&str] = &[
 /// `defunc` refuses these as it refuses them under any other name. Both TM legs refuse each rather than read the
 /// empty list for `nil`; λ is held only to giving no other value.
 const CAPTURE_REFUSED_DEMOS: &[&str] = &[
-    // A `fn` reads a root `let` or `let mut` named `nil`, itself or through a closure.
-    "let nil = 3; fn f(x) { nil + x } f(1)",
-    "let mut nil = 3; fn f(x) { nil + x } f(1)",
-    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
-    // A `fn nil` passed as a value in its own body, to a parameter named like a builtin.
-    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    // A nested `fn` reads a parameter named `nil` that a later `let` rebinds where the `fn` is called.
+    "fn p(nil) { fn g(x) { x + nil } let nil = 100; g(1) } p(3)",
+    // A nested `fn` writes a parameter named `nil`, whose box handle would have to stand in for the parameter.
+    "fn p(nil) { fn bump() { nil = nil + 1; nil } bump() } p(3)",
 ];
 
 /// A list or string literal where the program binds `cons` or `nil`: desugar builds every literal from `$cons` and
@@ -2158,6 +2156,105 @@ fn capture_demos_stay_synced_with_every_copy() {
     for (name, list) in lists {
         let canonical = extract_str_array(&own, name);
         assert_eq!(canonical.len(), list.len(), "this file's own extraction of {name} lost or gained entries");
+        for path in copies {
+            let copy =
+                std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
+            assert_eq!(extract_str_array(&copy, name), canonical, "{path}'s {name} has drifted from this file's");
+        }
+    }
+    assert_eq!(copies.len() + 1, 4, "a copy was added to or removed from the tree without updating this count");
+}
+
+/// Root `let`s a function reads, and cyclic higher-order call graphs, both of which `defunc` lifts: a function
+/// reading a root `let` directly, through another function, shadowed by a parameter (the next list shadows it
+/// by a later `let` and by a block local), from a mutually recursive pair, while both called and used as a
+/// value, and through a root closure; three with builtin names (`nil`, `head`) as binders; then cycles: a
+/// nested `map`, a function used as a value dispatching at its own arity, one through two dispatchers of
+/// different arities, and a nested function calling its parent. Every leg agrees, λ included.
+/// `redextape-native/tests/native_oracle.rs`, `llvm_oracle.rs` and `redextape-clif/tests/leg.rs` copy this list and
+/// the next two; see `root_let_and_ho_cycle_demos_stay_synced_with_every_copy`.
+const ROOT_LET_AND_HO_CYCLE_DEMOS: &[&str] = &[
+    "let base = 10; fn f(x) { x + base } f(5)",
+    "let a = 1; fn f(x) { x + a } let b = 2; fn g(x) { f(x) + b } g(3)",
+    "let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)",
+    "let base = 10; fn a(n) { if n == 0 { base } else { b(n - 1) } } fn b(n) { if n == 0 { 0 } else { a(n - 1) } } b(1)",
+    "let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)",
+    "let k = 2; let add = |x| x + k; fn apply_add(y) { add(y) } apply_add(5)",
+    "let nil = 3; fn f(x) { nil + x } f(1)",
+    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
+    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    "[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()",
+    "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
+    "fn add(a, b) { a + b } fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } fn ap1(k, x) { k(x) } fn ap2(k, a, b) { k(a, b) } f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)",
+    "fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)",
+];
+
+/// A root `let` shadowed by a later `let` and by a block local, each binding `100`: the unary TM stops with
+/// `Overflow` on the `100` while every other leg answers, λ included. Copied with the lists around it.
+const ROOT_LET_WIDE_DEMOS: &[&str] =
+    &["let n = 1; fn f(x) { x + n } let n = 100; f(5)", "let n = 1; fn f(x) { x + n } { let n = 100; f(5) }"];
+
+/// Root `let mut`s a function reads or writes, which `defunc` boxes and passes as the box's handle: directly,
+/// shadowed by a parameter, after a loop that mutates it, and through a function used as a value. The
+/// reference and both TM legs agree; λ refuses a `let mut` a function reaches.
+const ROOT_LET_MUT_DEMOS: &[&str] = &[
+    "let mut nil = 3; fn f(x) { nil + x } f(1)",
+    "let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c",
+    "let mut c = 0; fn inc(x) { c = c + x; c } fn g(c) { c * 2 } inc(5) + g(3)",
+    "let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)",
+    "let mut x = 0; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x",
+];
+
+#[test]
+fn three_way_oracle_on_root_lets_and_ho_cycles() {
+    for src in ROOT_LET_AND_HO_CYCLE_DEMOS {
+        assert_three_way(src);
+    }
+    for src in ROOT_LET_WIDE_DEMOS {
+        assert_unary_stops(src, |t| matches!(t, TmRun::Overflow), "Overflow");
+    }
+    for src in ROOT_LET_MUT_DEMOS {
+        assert_tm_legs_agree(src);
+    }
+}
+
+/// The values the root-let and cycle demos must give, which a function reading the wrong binding of a
+/// shadowed name, or a write that misses the cell main reads, changes.
+#[test]
+fn root_let_and_ho_cycle_demos_give_their_values() {
+    let lists = [
+        (ROOT_LET_AND_HO_CYCLE_DEMOS, &[15, 6, 6, 10, 12, 7, 4, 4, 5, 21, 8, 18, 8][..]),
+        (ROOT_LET_WIDE_DEMOS, &[6, 6][..]),
+        (ROOT_LET_MUT_DEMOS, &[4, 12, 11, 4, 5][..]),
+    ];
+    for (list, wants) in lists {
+        assert_eq!(list.len(), wants.len());
+        for (src, want) in list.iter().zip(wants) {
+            assert_eq!(run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")), Value::Nat(*want), "{src}");
+        }
+    }
+}
+
+/// The native oracles and `redextape-clif/tests/leg.rs` copy all three root-let lists.
+/// `git grep -l 'const ROOT_LET_MUT_DEMOS' -- crates` finds every copy, and the count is asserted for the reason
+/// `bool_op_demos_stay_synced_with_every_copy` gives.
+#[test]
+fn root_let_and_ho_cycle_demos_stay_synced_with_every_copy() {
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let copies = [
+        "redextape-native/tests/native_oracle.rs",
+        "redextape-native/tests/llvm_oracle.rs",
+        "redextape-clif/tests/leg.rs",
+    ];
+    let own =
+        std::fs::read_to_string(format!("{manifest}/tests/three_way_oracle.rs")).expect("read this file's own source");
+    for (name, len) in [
+        ("ROOT_LET_AND_HO_CYCLE_DEMOS", ROOT_LET_AND_HO_CYCLE_DEMOS.len()),
+        ("ROOT_LET_WIDE_DEMOS", ROOT_LET_WIDE_DEMOS.len()),
+        ("ROOT_LET_MUT_DEMOS", ROOT_LET_MUT_DEMOS.len()),
+    ] {
+        let canonical = extract_str_array(&own, name);
+        assert_eq!(canonical.len(), len, "this file's own extraction of {name} lost or gained entries");
         for path in copies {
             let copy =
                 std::fs::read_to_string(format!("{manifest}/../{path}")).unwrap_or_else(|e| panic!("read {path}: {e}"));
@@ -4288,6 +4385,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("CAPTURE_BOX_DEMOS", CAPTURE_BOX_DEMOS, Read::Rxt),
     ("CAPTURE_REFUSED_DEMOS", CAPTURE_REFUSED_DEMOS, Read::Rxt),
     ("CAPTURE_LITERAL_DEMOS", CAPTURE_LITERAL_DEMOS, Read::Rxt),
+    ("ROOT_LET_AND_HO_CYCLE_DEMOS", ROOT_LET_AND_HO_CYCLE_DEMOS, Read::Rxt),
+    ("ROOT_LET_WIDE_DEMOS", ROOT_LET_WIDE_DEMOS, Read::Rxt),
+    ("ROOT_LET_MUT_DEMOS", ROOT_LET_MUT_DEMOS, Read::Rxt),
     ("MUTABLE_TM_ONLY_DEMOS", MUTABLE_TM_ONLY_DEMOS, Read::Rxt),
     ("MUTABLE_LAMBDA_REFUSALS", MUTABLE_LAMBDA_REFUSALS, Read::Rxt),
     ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
@@ -4340,6 +4440,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
+    ("KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS", KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
@@ -4349,7 +4450,7 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
     ("OPTION_DEMOS", OPTION_DEMOS, Read::Rxt),
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
-    ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
+    ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
@@ -4357,8 +4458,8 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
     ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),
-    ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
-    ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_PARTIAL_CLOSURE_DEMOS", ML_LIBRARY_PARTIAL_CLOSURE_DEMOS, Read::Ml),
+    ("ML_LIBRARY_FOLD_RECURSION_DEMOS", ML_LIBRARY_FOLD_RECURSION_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
     ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
@@ -4520,15 +4621,15 @@ fn optimized_agrees_on_every_demo_list() {
     only("ML_TM_CAPPED", "unary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("ML_TM_CAPPED", "binary", &[(Came::Value, 2 * ML_TM_CAPPED.len())]);
     only("STRING_OP_WIDE_DEMOS", "binary", &[(Came::Value, 1), (Came::Overflow, 1)]);
-    // Refused as built, a capture `defunc` cannot carry: optimized, the closures are known and carry it.
-    for (src, want) in CAPTURE_REFUSED_DEMOS[2..].iter().zip([4, 5]) {
-        let core = core_of(src);
-        assert!(lower_program(&core).is_err(), "{src}");
-        let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
-            panic!("{src}")
-        };
-        assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(want)), "{src}");
-    }
+    // Refused as built, a nested function used as a value where its extra is rebound: optimized, `known_closures`
+    // calls the known closure directly, with the value it read.
+    let src = "fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)";
+    let core = core_of(src);
+    assert!(lower_program(&core).is_err(), "{src}");
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
+        panic!("{src}")
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(6)), "{src}");
 }
 
 /// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too.
@@ -4856,6 +4957,12 @@ const KNOWN_CLOSURE_DEMOS: &[&str] = &[
 const KNOWN_CLOSURE_ML_DEMOS: &[&str] = &["let add3 a b c = a + b + c let rec map f xs = match xs with \
      | [] -> [] | x :: rest -> f x :: map f rest let main = map (add3 (1 + 1) 2) [1; 2]"];
 
+/// Known `go` closures that meet at `ap`'s parameter, so the rewrite keeps a cycle, which `defunc` emits as one
+/// binding group. Curried, the unary TM stops at `TM_DEFAULT_CAPS` while every other leg answers; all at once,
+/// every leg answers.
+const KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS: &[&str] = &["let inc x = x + 1 let ap f x = f x let rec go n f x = \
+     if n = 0 then f x else go (n - 1) f (f x) let main = ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)"];
+
 /// Arguments that assign a mutable around a partial application: each runs once, left to right. λ refuses.
 const KNOWN_CLOSURE_TM_ONLY_DEMOS: &[&str] = &["fn adder(k) { |x| x + k } fn go(a, f, b) { f(a) * 2 + b } \
      let mut n = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })"];
@@ -4881,6 +4988,10 @@ fn three_way_oracle_on_known_closures() {
             assert_three_way_with(Language::Ml, options, src);
         }
     }
+    for src in KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS {
+        assert_unary_stops_with(Language::Ml, CURRIED, src, |t| matches!(t, TmRun::HitCap), "HitCap");
+        assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
+    }
     for src in KNOWN_CLOSURE_TM_ONLY_DEMOS {
         assert_tm_only(src);
     }
@@ -4903,6 +5014,7 @@ fn known_closure_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
         ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS.len()),
         ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS.len()),
+        ("KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS", KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS.len()),
         ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS.len()),
         ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS.len()),
     ]);
@@ -5156,10 +5268,9 @@ const OPTION_DEMOS: &[&str] = &[
 const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
     &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
 
-/// A closure that calls `any` with a closure of its own, passed to `map`: `defunc` refuses it with the
-/// `cyclic higher-order call graph` it gives `xs.filter(…)` there, so the rxm backends refuse it, while
-/// the reference and λ give `[false, true]`.
-const OPTION_RXM_REFUSED_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
+/// A closure that calls `any` with a closure of its own, passed to `map`: the call graph through `map`'s and
+/// `any`'s dispatchers is a cycle, which `defunc` emits as one binding group, so every leg gives `[false, true]`.
+const OPTION_NESTED_CLOSURE_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
 
 /// `any` asks of the zero only because no earlier item decided: a division by zero on every leg.
 const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
@@ -5188,24 +5299,10 @@ fn the_tm_legs_run_the_option_demos_lambda_cannot_finish() {
 }
 
 #[test]
-fn the_rxm_backends_refuse_a_closure_calling_any_inside_map() {
-    for src in OPTION_RXM_REFUSED_DEMOS {
-        let reference = run(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-        assert_eq!(reference, run("[false, true]").unwrap(), "{src}");
-        let core = desugar(&parse(src).0.unwrap());
-        let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ did not finish {src}") };
-        assert_eq!(decode(&nf, &reference), Some(reference.observable()), "λ for {src}");
-        let refusal = lower_program(&core).expect_err("rxm lowers it").to_string();
-        assert!(refusal.contains("cyclic higher-order call graph"), "{src}: {refusal}");
-        for (leg, tm) in [
-            ("unary", run_tm_fitted(&core, &Unary::default(), TM_DEFAULT_CAPS).0),
-            ("binary", run_tm_fitted(&core, &Binary::default(), TM_DEFAULT_CAPS).0),
-        ] {
-            assert!(
-                matches!(&tm, TmRun::LowerError(e) if e.to_string().contains("cyclic higher-order call graph")),
-                "{leg}-TM for {src}: {tm:?}"
-            );
-        }
+fn every_leg_runs_a_closure_calling_any_inside_map() {
+    for src in OPTION_NESTED_CLOSURE_DEMOS {
+        assert_eq!(run(src).unwrap_or_else(|e| panic!("{src}: {e:?}")), run("[false, true]").unwrap(), "{src}");
+        assert_three_way(src);
     }
 }
 
@@ -5226,7 +5323,7 @@ fn option_demos_stay_synced_with_every_copy() {
     assert_demos_stay_synced(&[
         ("OPTION_DEMOS", OPTION_DEMOS.len()),
         ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS.len()),
-        ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS.len()),
+        ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS.len()),
         ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS.len()),
     ]);
 }
@@ -5270,17 +5367,18 @@ const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
     &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
 
 /// A library function partially applied to a closure and called later, and one mapped over a list:
-/// curried, every leg answers; all at once, every rxm backend refuses with `defunc`'s cyclic
-/// higher-order call graph, as redextape's `ys.map(…)` inside a closure is refused, while the reference
-/// and λ answer.
-const ML_LIBRARY_CURRIED_ONLY_DEMOS: &[&str] = &[
+/// every leg answers in both modes. All at once, the call graph through `List.map`'s dispatchers is a
+/// cycle, which `defunc` emits as one binding group, as it does redextape's `ys.map(…)` inside a closure.
+const ML_LIBRARY_PARTIAL_CLOSURE_DEMOS: &[&str] = &[
     "let main = let g = List.map (fun n -> n + 1) in g [1; 2]",
     "let main = List.map (List.map (fun n -> n + 1)) [[1]; [2]]",
 ];
 
-/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes every rxm
-/// backend refuses with the cyclic higher-order call graph, while the reference and λ answer.
-const ML_LIBRARY_REFUSED_DEMOS: &[&str] =
+/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes the function
+/// and the fold's dispatcher are a cycle, which `defunc` emits as one binding group. Curried, the unary TM
+/// stops at `TM_DEFAULT_CAPS` while every other leg answers, as it does on the folds; all at once, every
+/// leg answers.
+const ML_LIBRARY_FOLD_RECURSION_DEMOS: &[&str] =
     &["let rec tri n = List.fold_left (fun acc k -> acc + tri k) n (if n = 0 then [] else [n - 1]) let main = tri 3"];
 
 /// The library's faults, which are its builtins': `head of empty list` and `tail of empty list`.
@@ -5313,39 +5411,19 @@ fn ml_library_fold_over_a_map_caps_both_tms_curried_and_runs_everywhere_all_at_o
     }
 }
 
-/// The rxm lowering of `src` under `options` is refused for a cyclic higher-order call graph, both TM
-/// legs refuse it, and λ reduces it to the reference's value.
-fn assert_refused_as_a_cyclic_graph(options: Options, src: &str) {
-    let reference = run_with(Language::Ml, options, src);
-    let prog = parsed_with(Language::Ml, options, src, &reference);
-    let want = reference.unwrap_or_else(|e| panic!("the reference refused {src}: {e:?}")).observable();
-    let ty = result_type(&prog).unwrap_or_else(|e| panic!("type errors in {src:?}: {e:?}"));
-    let core = desugar(&prog);
-    assert_mints_no_bindable_name(Language::Ml, src, &core);
-    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value: {src}") };
-    assert_eq!(decode_lambda_ty_opaque(&nf, &ty), Some(want), "reference vs λ disagree for: {src}");
-    match lower_program(&core) {
-        Err(redextape_core::tm::LowerError::Unsupported { what, .. })
-            if what.starts_with("cyclic higher-order call graph") => {}
-        other => panic!("{src} ({options:?}): expected the cyclic higher-order call graph refusal, got {other:?}"),
-    }
-    assert_tm_legs_refuse_with(Language::Ml, options, src);
-}
-
 #[test]
-fn ml_library_closures_over_a_partial_library_call_run_curried_and_are_refused_all_at_once() {
-    for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
-        assert_three_way_with(Language::Ml, CURRIED, src);
-        assert_refused_as_a_cyclic_graph(ALL_AT_ONCE, src);
-        assert_eq!(reference_value(CURRIED, src), reference_value(ALL_AT_ONCE, src), "{src}");
+fn ml_library_closures_over_a_partial_library_call_run_in_both_modes() {
+    for src in ML_LIBRARY_PARTIAL_CLOSURE_DEMOS {
+        assert_both_modes_agree(src);
     }
 }
 
 #[test]
-fn ml_library_recursion_through_a_fold_closure_is_refused_in_both_modes() {
-    for src in ML_LIBRARY_REFUSED_DEMOS {
+fn ml_library_recursion_through_a_fold_closure_runs_in_both_modes() {
+    for src in ML_LIBRARY_FOLD_RECURSION_DEMOS {
+        assert_unary_stops_with(Language::Ml, CURRIED, src, |t| matches!(t, TmRun::HitCap), "HitCap");
+        assert_three_way_with(Language::Ml, ALL_AT_ONCE, src);
         for options in both_modes() {
-            assert_refused_as_a_cyclic_graph(options, src);
             assert_eq!(reference_value(options, src), Value::Nat(6), "{src}");
         }
     }
@@ -5383,8 +5461,8 @@ fn ml_library_demos_stay_synced_with_every_copy() {
         ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS.len()),
         ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS.len()),
         ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS.len()),
-        ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS.len()),
-        ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS.len()),
+        ("ML_LIBRARY_PARTIAL_CLOSURE_DEMOS", ML_LIBRARY_PARTIAL_CLOSURE_DEMOS.len()),
+        ("ML_LIBRARY_FOLD_RECURSION_DEMOS", ML_LIBRARY_FOLD_RECURSION_DEMOS.len()),
         ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS.len()),
     ]);
 }

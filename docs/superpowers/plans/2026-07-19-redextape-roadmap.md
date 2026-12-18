@@ -58335,3 +58335,82 @@ Each was a single edit, run alone, then restored from a saved copy and compared 
 ##### WHAT THIS DID NOT CLOSE
 
 - **A web switch for `RxmForm::Optimized`**, still a later item.
+
+#### DEFUNC LIFTS ROOT `let`S AND CYCLIC HIGHER-ORDER CALL GRAPHS (2026-12-18 UTC, lane `lift-root-lets-and-ho-cycles`, on `main` at `b2d556ba` (#320))
+
+Before this lane `defunc` refused two shapes that every other leg ran. A root `let` read by a function defined after
+it, as in `let base = 10; fn f(x) { x + base } f(5)`, gave "function `f` references an outer let binding `base`",
+and a higher-order call graph with a cycle in it, as in `fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) }
+t(inc) + ap(t, inc)`, gave "cyclic higher-order call graph through …". Both now lower. A root `let` a function reads
+is passed to it as an extra, the way a nested function's captures already were: step 1c collects extras over every
+function, `rename_root_shadows` gives such a `let` its own spelling wherever a later binder would take its
+references, and a root `let mut` goes in a box whose handle is the extra. Step 8 orders the call graph with an
+iterative Tarjan (`scc_order`), which on an acyclic graph gives the post-order the old recursive `visit` gave, and
+step 9 emits each component of more than one unit as one `Core::LetRecGroup` with a freshly minted id.
+
+##### WHAT A PERSON SEES
+
+- `let base = 10; fn f(x) { x + base } f(5)` gives `15` on rxm, both Turing machines, Cranelift and LLVM, as it
+  already did on the reference and λ; so do the root `let` read through another function, shadowed by a parameter, a
+  later `let` or a block local, read by a mutually recursive pair, and read by a function that is also used as a
+  value.
+- `let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c` gives `12` on rxm and both TMs.
+- `t(inc) + ap(t, inc)` gives `8`; `[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()` gives `21`; a nested
+  function that calls its parent, `fn p(n, d) { fn go(k) { … p(k - 1, d) + 1 } go(n) } p(3, 5)`, gives `8`.
+- rxML's `let rec tri n = List.fold_left (fun acc k -> acc + tri k) n …` and closures over a partial `List.map` run
+  as built in both modes; curried, the unary TM caps on `tri`, as it does on the folds.
+- The refusals that remain are a builtin used as a bare value, a function used where one of its extras is rebound,
+  now worded "nested function `g` used where `n` is rebound" or "function `f` used where …", and a boxed mutable
+  that is also a parameter's name.
+- Every program `defunc` accepted before gives the same Core and the same rxm as built, byte for byte. Optimized,
+  one program changes: the curried rxML `ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)`, whose known-closures
+  rewrite kept a cycle and was dropped for the as-built lowering, now lowers as rewritten, still giving `4`.
+
+##### DECISIONS
+
+- **A root `let` is an extra, not a global.** rxm has no globals, and the extras path already carried captures,
+  boxes and shadowing for nested functions.
+- **A cycle is one binding group with a new id**, never a member's own `LetRec` id, so no output node id is shared.
+  Its members keep their source lambda ids, in the order `emitted` lists them. Their frames bill as scaffolding,
+  since the group's id is minted.
+- **A root `let` read only by a function nested in a root closure keeps its name.** Only reads from root functions
+  and the functions nested in them respell a root `let`, so a program such as
+  `let k = 2; fn h(k) { k } [1].map(|x| { fn g(y) { y + k } g(x) }).sum() + h(0)` keeps its Core, and where such
+  a `let` is rebound at the nested function's use, the refusal stands.
+- **Tarjan is iterative** with an explicit stack, so a long call chain costs heap, not native stack.
+- **Two demos that bind `100` overflow the unary TM.** They sit in `ROOT_LET_WIDE_DEMOS`, run four-way on the
+  binary encoding alone, as `MATCH_ENUM_WIDE_DEMOS` does.
+
+##### THE SABOTAGES
+
+Each was a single edit run alone, then restored from a saved copy and compared byte for byte; all six compared equal.
+
+| Broken | Failed |
+| --- | --- |
+| `rename_root_shadows` skips the root `let`s functions read | `root_lets_captured_by_fns_lower_and_run`: `let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)` is refused with "function `f` used where `n` is rebound" |
+| a cycle's group reuses a member's `LetRec` id | `cyclic_higher_order_call_graphs_lower_and_run`: no binding group with a minted binder for `t(inc) + ap(t, inc)` |
+| components emitted in reverse order | `existing_acyclic_programs_keep_their_binder_chains`: "call of unknown function `$apply2`" |
+| `RootNames::walk` counts reads in every `fn`'s value | `a_root_let_read_only_outside_root_functions_keeps_its_name`: `g` takes `["y", "k$1"]`, not `["y", "k"]` |
+| `RootNames::walk` drops `in_fn` inside a lambda | `root_lets_captured_by_fns_lower_and_run`: `let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)` is refused with "function `f` used where `n` is rebound" |
+| a group member's value walked with `in_fn` alone | `root_lets_captured_by_fns_lower_and_run`: `let n = 1; fn a(x) { … } fn b(n) { a(n) } b(1)` is refused with "function `a` used where `n` is rebound" |
+
+##### THE SWEEP
+
+15,739 string literals from the tracked `.rs` files at `66a25a0d`, the web examples and the CLI's test inputs, each
+read as redextape, rxML in both modes and rxC, gave 2,565 programs that parse and typecheck. Built from `66a25a0d`
+and from #320, the outputs compared as follows (the Debug text of each result, hashed).
+
+| Output | Same | Same error | Newly accepted | Changed | Lost |
+| --- | --- | --- | --- | --- | --- |
+| `defunc_mapped` | 2,474 | 43 | 48 | 0 | 0 |
+| `lower_program_as`, as built | 2,476 | 43 | 46 | 0 | 0 |
+| `lower_program_as`, optimized | 2,500 | 40 | 24 | 1 | 0 |
+
+With the walk counting reads in every `fn`'s value, the same sweep changes one `defunc_mapped` output, the
+`let k = 2` program above; nothing in the corpus had that shape before this sweep added it.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **A builtin used as a bare value**, as in `ap(head, [1])`; **a function used where one of its extras is
+  rebound**, as in `fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)` as built; and
+  **a boxed mutable that is also a parameter's name**, as in `fn p(nil) { fn bump() { nil = nil + 1; nil } bump() } p(3)`.

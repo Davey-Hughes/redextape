@@ -319,13 +319,16 @@ mod tests {
     /// `ClosureScaffold` bucket — which is precisely the split (what the user wrote vs what
     /// defunctionalization added) the step survey consumes. It is the two-element `map` demo the TM
     /// goldens already pin, kept to two elements so it stays cheap.
-    const CASES: [&str; 5] = [
+    const CASES: [&str; 7] = [
         "2 * 3",
         "1 + 2 * 3",
         "if 2 > 1 { 10 } else { 20 }",
         "fn sum(n){ if n==0 {0} else { n + sum(n-1) } } sum(3)",
         "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } } \
          fn add1(x) { x + 1 } [1, 2].map(add1)",
+        // A root `let` a function reads, passed as an extra, and a cycle emitted as one binding group.
+        "let base = 10; fn f(x) { x + base } fn ap(g, x) { g(x) } ap(f, 5)",
+        "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
     ];
 
     /// Every `ClosureScaffold` bucket summed. The bucket carries the synthesized node's id (so a

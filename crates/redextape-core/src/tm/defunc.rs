@@ -7,7 +7,7 @@
 //! output BINDERS are emitted in dependency order (callees outer of callers); a mutually recursive
 //! `LetRecGroup` is ONE binder, so calls among its own members need no ordering at all — the
 //! reference and `lower_rxm` both bind every name in a group before evaluating any of its values. A
-//! cycle between two *distinct* binders remains `Unsupported`.
+//! cycle between two *distinct* binders is emitted the same way, as ONE group of its own (step 8).
 //!
 //! **Immutable environment capture**: an anonymous `Lambda` used as a value (e.g. as an `Apply`
 //! argument) captures its free immutable variables **by value** — the closure env carries the
@@ -33,8 +33,15 @@
 //! a value carries them in its closure env, as a lambda's captures are; a boxed mutable goes as its
 //! handle, so a write through it reaches the cell the reference shares. A use where an extra's name means
 //! another binding than the one the function read is `Unsupported` rather than passed the wrong value.
-//! Each lifted function or group is a binder of its own, so a call back into the function that defined
-//! it is a cycle `topo_order` refuses.
+//! A lifted function that calls the function that defined it closes a cycle, which step 8 emits as
+//! one group.
+//!
+//! **Root `let`s a function reads are lifted too**: the output binds every function outer of the root
+//! `let`s, which it puts around main, so a root `fn` cannot read one from its scope. Instead it takes
+//! each root `let` it reads (directly or through a function it calls) as an extra, exactly as a nested
+//! function takes its enclosing `let`s, and a `let mut` one goes as its box handle. Step 0b first gives
+//! each such `let` a spelling apart from every local of its name, so the extra reaches the binder the
+//! reference reads.
 //!
 //! **Root names are resolved before they are flattened**: hoisting every top-level `fn` and keying
 //! every later step on a bare name would let `map`'s call of the builtin `head` find a user `fn head`
@@ -46,37 +53,28 @@
 //! that shadows nothing at the root passes this step unchanged. This is the shared layer under every
 //! front-end, so a front-end's builtins belong in `prelude::BUILTIN_NAMES`, where this step reads them.
 //!
-//! `Unsupported` (never a silent miscompile): a builtin used as a bare value, a nested function used
-//! where one of its extras is rebound, a cyclic higher-order call graph, and (conservatively, to
-//! preserve the lets-around-main emission scoping) a top-level named function whose body, the
-//! functions nested in it included, references a `let` binding on the root spine. A function both
-//! called-by-name and used-as-a-value IS accepted (see `Emitted`'s doc comment
-//! for how it is emitted without duplicating any id) — UNLESS the emitted BINDER graph (kept `fn`s and
-//! `$applyN` dispatchers, with an edge for every call and every dispatcher arm) has a CYCLE that
-//! returns to that function's OWN dispatcher, however it gets there. That is the rule in full; it is
-//! NOT "its body applies a value at its own arity, or calls another kept `fn` whose body does", which
-//! looks exhaustive but is not, because the cycle can also leave through one dispatcher and re-enter
-//! through ANOTHER, of a different arity, reachable through other kept `fn`s along the way. Direct (own
-//! arity, own body): `fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)` —
-//! `t` is BOTH (`t(inc)` calls it by name, `ap(t, inc)` uses it as a value), and `t`'s own body `g(3)`
-//! applies `g` (on the dispatched path, `t` itself) at `t`'s own arity, closing `$apply1 -> t ->
-//! $apply1` through `t`'s own forwarding arm. Own arity, via another kept `fn`: `fn ap(g, y) { g(y) }
-//! fn f(x) { x + 1 } fn q(z) { ap(f, z) } q(1) + ap(q, 2)` is *also* rejected even though `q`'s own
-//! body never applies a value directly — it calls `ap` by name, and `ap`'s body applies ITS OWN
-//! parameter at arity 1, closing `$apply1 -> q -> ap -> $apply1` one hop further out. Neither of those
-//! shapes, and still correctly rejected: the non-obvious case — `fn add(a, b) { a + b } fn
-//! inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } fn ap1(k, x) { k(x) } fn ap2(k, a, b) {
-//! k(a, b) } f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)`. `f` is BOTH at arity 1 (`f(add)`,
-//! `ap1(f, add)`), but its body `g(1, 2)` applies a value at arity **2**, not 1, and it calls no kept
-//! `fn` by name at all (only its own parameter `g`). Yet `f`'s body still reaches `$apply2`
-//! (arity 2), one of whose arms is `h` (also BOTH, value-used at arity 2 via `ap2`);
-//! `h`'s body `p(q)` applies at arity 1, reaching `$apply1` — the same dispatcher `t` closes through
-//! above, and the one `f` is itself an arm of. The cycle `$apply1 -> f -> $apply2 -> h -> $apply1`
-//! closes on `f`'s own dispatcher without either hop looking like "applies at its own arity" or "calls
-//! another kept `fn`" — it leaves through one dispatcher and comes back through a different one.
-//! `topo_order`'s cycle check catches it regardless, because it walks the actual graph rather than
-//! testing for these two named shapes. TM/rxm/native: `Unsupported { "cyclic higher-order call graph
-//! through `f`" }`.
+//! `Unsupported` (never a silent miscompile): a builtin used as a bare value, and a function used where
+//! one of its extras is rebound.
+//!
+//! **Cycles between binders**: the emitted BINDER graph (kept `fn`s and `$applyN` dispatchers, with an
+//! edge for every call and every dispatcher arm) can have a cycle between two distinct binders, and step
+//! 8 finds each one as a strongly connected component (`scc_order`), which step 9 emits as ONE
+//! `LetRecGroup` with a binder of its own. A function both called-by-name and used-as-a-value (see
+//! `Emitted`'s doc comment for how it is emitted without duplicating any id) closes one whenever the
+//! graph returns to its OWN dispatcher, however it gets there: not only when its body applies a value at
+//! its own arity, or calls another kept `fn` whose body does, since the cycle can also leave through one
+//! dispatcher and re-enter through ANOTHER, of a different arity, reachable through other kept `fn`s
+//! along the way. Direct (own arity, own body): `fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) {
+//! h(y) } t(inc) + ap(t, inc)` — `t` is BOTH (`t(inc)` calls it by name, `ap(t, inc)` uses it as a
+//! value), and `t`'s own body `g(3)` applies `g` (on the dispatched path, `t` itself) at `t`'s own
+//! arity, closing `$apply1 -> t -> $apply1` through `t`'s own forwarding arm. Own arity, via another
+//! kept `fn`: `fn ap(g, y) { g(y) } fn f(x) { x + 1 } fn q(z) { ap(f, z) } q(1) + ap(q, 2)` closes
+//! `$apply1 -> q -> ap -> $apply1` one hop further out. Through two dispatchers: `fn add(a, b) { a + b }
+//! fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } fn ap1(k, x) { k(x) } fn ap2(k, a, b) {
+//! k(a, b) } f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)` closes `$apply1 -> f -> $apply2 -> h ->
+//! $apply1`, though `f`'s body applies at arity 2 and calls no kept `fn`. `scc_order` walks the actual
+//! graph, so it finds all three without testing for any named shape. A `map` whose callback is itself a
+//! `map` (`$list_map -> $apply1 -> $list_map`) is the same: one group.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,8 +83,8 @@ use crate::diagnostic::source_name;
 use crate::tm::lower_rxm::LowerError;
 
 /// Bounds every recursive tree-walk in this module (`RootNames::walk`, `collect_lifted`, `ExtrasWalk::walk`,
-/// `analyze`, `free_vars`/`fv_into`, `Rewriter::rewrite`/`rewrite_apply`/`rewrite_lambda_value`, `collect_calls`,
-/// `visit`) so `defunc` is TOTAL -- `LowerError::TooDeep`, never a native stack overflow -- on any Core, incl. a deep
+/// `analyze`, `free_vars`/`fv_into`, `Rewriter::rewrite`/`rewrite_apply`/`rewrite_lambda_value`, `collect_calls`)
+/// so `defunc` is TOTAL -- `LowerError::TooDeep`, never a native stack overflow -- on any Core, incl. a deep
 /// FIRST-order Core (that `run_tm_fitted` does not even route here, see `tm.rs::lower_program_mapped`) and a
 /// deep HIGHER-order one (which it does).
 ///
@@ -94,9 +92,9 @@ use crate::tm::lower_rxm::LowerError;
 /// input's nesting depth ONCE, ITERATIVELY (`too_deep_node`, an explicit worklist -- no native
 /// recursion, mirroring the `Drop` impl in `core.rs` and this module's own `max_id`), before any
 /// recursive pass runs. `RootNames::walk`/`analyze`/`free_vars`/`Rewriter::rewrite`/`peel` recurse only on
-/// `core`, its sub-trees or a copy of its shape, so bounding `core`'s height bounds them too; `collect_calls`/`visit`
-/// walk the *rewritten* output instead (structurally close to the input, plus a small constant), so
-/// they additionally carry their own depth counter as defense-in-depth (cheap to add).
+/// `core`, its sub-trees or a copy of its shape, so bounding `core`'s height bounds them too; `collect_calls`
+/// walks the *rewritten* output instead (structurally close to the input, plus a small constant), so it
+/// additionally carries its own depth counter as defense-in-depth (cheap to add).
 ///
 /// Same bound as `lower_rxm::MAX_LOWER_DEPTH` (580): both are tuned against the same 8 MiB production
 /// stack, and `defunc`'s frames are not meaningfully fatter than `lower_into`'s, so reusing the
@@ -104,7 +102,7 @@ use crate::tm::lower_rxm::LowerError;
 /// this must NOT be tuned against a smaller test thread.
 const MAX_DEFUNC_DEPTH: u32 = 580;
 // `LowerError::TooDeep`'s sentence names one limit, `MAX_LOWER_DEPTH`'s, for both guards. It counts the program's
-// nesting, which is what `too_deep_node` measures; `visit`'s and `collect_calls`' counters stand behind that check.
+// nesting, which is what `too_deep_node` measures; `collect_calls`' counter stands behind that check.
 const _: () = assert!(MAX_DEFUNC_DEPTH == crate::tm::lower_rxm::MAX_LOWER_DEPTH);
 
 /// Prelude functions that are always applied directly (never used as a bare value). The `$box*`
@@ -176,7 +174,9 @@ impl SynthGen {
 /// which id. A KEPT (name-called) function is re-emitted as exactly the `fn` it was, so it carries
 /// the source id rather than a fresh one: `lower_rxm` bills a function's prologue (one `Mov` per
 /// parameter) and its `Ret` to the binder node, and those run on EVERY call, so minting here would
-/// report a user function's whole per-call frame cost as defunctionalization scaffolding.
+/// report a user function's whole per-call frame cost as defunctionalization scaffolding. A function in a
+/// cycle between binders is the exception: `emit_cycle` binds it in a group with a minted id, so its frame
+/// cost bills as scaffolding.
 #[derive(Clone, Copy, Debug)]
 enum Origin {
     /// A standalone `fn`: the peeled `LetRec`'s own id, re-emitted as its own `LetRec`.
@@ -209,9 +209,11 @@ struct Func<'a> {
     lambda_id: NodeId,
     name: String,
     params: Vec<String>,
-    /// The values a lifted function reads from the scope it was defined in (see `lift_extras`), in
-    /// name order: passed after `params` on a direct call and carried in the closure env of a value.
-    /// Empty for a root function, whose scope is the root.
+    /// The values a function reads from the scope it was defined in (see `lift_extras`), in name
+    /// order: passed after `params` on a direct call and carried in the closure env of a value. A
+    /// nested function's are its enclosing parameters and `let`s; a root function's, the root `let`s
+    /// it reads, since those are bound around main, inner of every function. Each includes those of
+    /// the functions it calls or uses as values.
     extras: Vec<String>,
     body: &'a Core,
 }
@@ -263,14 +265,13 @@ impl Emitted {
 /// One OUTPUT BINDER: a lone function's own `LetRec`, or the whole `LetRecGroup` a peeled group is
 /// re-emitted as (keyed by the source group node's id).
 ///
-/// `topo_order` orders UNITS, not names, and that is not a workaround for its cycle rejection but the
-/// only shape that can be right: a group's members call one another, so ordering them individually
-/// would report a cycle for exactly the construct the group exists to express — and there is nothing
-/// to order between them anyway, since ONE binder binds them all simultaneously. Edges within a unit
-/// are dropped for the same reason self-edges are: the binder binds every one of its names
-/// before any of its values is evaluated. Edges in and out of the group are kept, so a genuine cycle
-/// through a group (a dispatcher arm that calls a member while a member calls that dispatcher) is
-/// still rejected.
+/// `scc_order` orders UNITS, not names, and that is the only shape that can be right: a group's
+/// members call one another, so ordering them individually would find a cycle for exactly the
+/// construct the group exists to express — and there is nothing to order between them anyway, since
+/// ONE binder binds them all simultaneously. Edges within a unit are dropped for the same reason
+/// self-edges are: the binder binds every one of its names before any of its values is evaluated.
+/// Edges in and out of the group are kept, so a cycle through a group (a dispatcher arm that calls a
+/// member while a member calls that dispatcher) is one component, emitted as one larger group.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Unit {
     Solo(String),
@@ -335,12 +336,11 @@ struct AnonClosure {
 /// `Err(LowerError::TooDeep)` if `core`'s nesting exceeds `MAX_DEFUNC_DEPTH`, checked iteratively
 /// before any recursive pass runs (see that constant's doc) — the caller's only recourse is a
 /// shallower program. `Err(LowerError::Unsupported)` for every higher-order construct this pass
-/// cannot rewrite: a builtin used as a bare value, a nested function used where one of its extras
-/// is rebound (step 1c, see `lift_extras`), a top-level function whose body references a `let`
-/// binding on the root spine (guard 2 — hoisting would put it out of scope; the refusal names both),
-/// a boxed mutable that collides with a parameter or function name (the box-handle guard), or a
-/// cyclic higher-order call graph among the emitted binders (step 8's `topo_order`; see the module
-/// doc for the non-obvious shapes this catches). Each `Unsupported` names the offending
+/// cannot rewrite: a builtin used as a bare value, a function used where one of its extras is
+/// rebound (step 1c, see `lift_extras`), or a boxed mutable that collides with a parameter or
+/// function name (the box-handle guard). A cyclic higher-order call graph among the emitted binders
+/// is not one: step 8's `scc_order` finds each cycle and step 9 emits it as one group (see the
+/// module doc for the shapes a cycle takes). Each `Unsupported` names the offending
 /// construct; the caller's only recourse is rewriting the source to avoid it.
 ///
 /// `clippy::too_many_lines`: this is ONE coherent, numbered pass (steps 0-9 in the comments below),
@@ -370,28 +370,34 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
 
     // 1b. Hoist the root functions past that split: a `fn` after a statement or `assert` is a root
     // function as much as a leading one (see `Spine`). Its binder stays in the tail for steps 3 and 5d
-    // to step over. The tail's `let`s are emitted where they stand; guard 2 reads their names.
+    // to step over. The tail's `let`s are emitted where they stand.
     let spine = hoist_spine(main)?;
     funcs.extend(spine.funcs);
 
     // 1c. Lift every other function to the top level: a `fn` in a body, a loop, a block, an ordinary
-    // `if` branch or a lambda. Each takes the values it reads from its own scope as extra parameters
-    // (`lift_extras`), so it no longer needs that scope. Step 0b has spelled each one apart from every
-    // other binder and every local, so its name means it alone wherever it is read. Its binder, like a
-    // past-split root binder, stays where it stood for steps 3 and 5 to step over.
+    // `if` branch or a lambda. Its binder, like a past-split root binder, stays where it stood for
+    // steps 3 and 5 to step over. Then give every function, root or lifted, the values it reads from
+    // its own scope as extra parameters (`lift_extras`), so it no longer needs that scope: a nested
+    // one's enclosing parameters and `let`s, and any function's root `let`s, which are emitted around
+    // main and so inner of every function binder. Step 0b has spelled each function apart from every
+    // other binder and every local, and each root `let` a function reads apart from every local, so a
+    // name means one binding wherever it is read.
     let root_ids: BTreeSet<NodeId> = funcs.iter().map(|f| f.origin.id()).collect();
     let mut lifted = Vec::new();
     collect_lifted(core, &root_ids, &mut lifted)?;
-    let (lifted_extras, rebound_uses) = lift_extras(core, &lifted);
-    for (f, extras) in lifted.iter_mut().zip(lifted_extras) {
-        f.extras = extras;
-    }
     let mut skipped = spine.binders.clone();
     skipped.extend(lifted.iter().map(|f| f.origin.id()));
-    let extras: BTreeMap<String, Vec<String>> =
-        lifted.iter().filter(|f| !f.extras.is_empty()).map(|f| (f.name.clone(), f.extras.clone())).collect();
-    let has_lifted = !lifted.is_empty();
+    let nested_names: BTreeSet<String> = lifted.iter().map(|f| f.name.clone()).collect();
     funcs.extend(lifted);
+    let (all_extras, rebound_uses) = lift_extras(core, &funcs, &root_ids);
+    for (f, extras) in funcs.iter_mut().zip(all_extras) {
+        f.extras = extras;
+    }
+    let extras: BTreeMap<String, Vec<String>> =
+        funcs.iter().filter(|f| !f.extras.is_empty()).map(|f| (f.name.clone(), f.extras.clone())).collect();
+    // Only a nested function or a function with extras needs step 3's reachability walk; every other
+    // program is classified by `analyze` over each body, which fixes its tags and emitted functions.
+    let has_lifted = !nested_names.is_empty() || !extras.is_empty();
     let func_names: BTreeSet<String> = funcs.iter().map(|f| f.name.clone()).collect();
     let let_names: BTreeSet<String> = lets.iter().map(|l| l.name.clone()).collect();
 
@@ -430,30 +436,9 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         box_handle.insert(n.clone(), format!("$boxh{k}"));
     }
 
-    // 2. Guard: the hoisted functions are emitted OUTER of the `let` bindings (which wrap only main),
-    // so no function body may reference a `let` name — it would be out of scope. Reject rather than
-    // miscompile. (The lambda-in-a-fn-body capture path is unaffected: it captures the fn's *params*,
-    // which are in scope at the creation site, not the outer lets.) Step 0b has already given a root
-    // `let` that shares a name with anything else at the root its own spelling, so a body's free name
-    // matches a `let` name only when the body really reads that `let`, not a builtin or an earlier `fn`
-    // of the same name. A `let` past the split counts as well: a hoisted function leaves its scope too.
-    let mut spine_lets = let_names.clone();
-    spine_lets.extend(spine.lets);
-    for f in &funcs {
-        // Root functions retain the whole-body guard. Lifted functions are checked after detaching
-        // nested definitions: only the actual uses pass their captures as extras.
-        let detached = (!root_ids.contains(&f.origin.id())).then_some(&skipped);
-        let mut fv = BTreeSet::new();
-        fv_into(f.body, &mut fv, detached);
-        for p in f.params.iter().chain(&f.extras) {
-            fv.remove(p);
-        }
-        if let Some(name) = fv.intersection(&spine_lets).next() {
-            let what =
-                format!("function `{}` references an outer let binding `{}`", source_name(&f.name), source_name(name));
-            return Err(unsupported(f.body, what));
-        }
-    }
+    // 2. (No step: the hoisted functions are emitted OUTER of the `let` bindings, which wrap only
+    // main, so a function that reads a root `let` takes it as an extra, from step 1c, rather than read
+    // it out of scope.)
 
     // 3. Classify each named function: is it used as a value or called by name?
     let mut value_used = BTreeSet::new();
@@ -511,6 +496,7 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         kept: &kept_names,
         hoisted: &skipped,
         extras: &extras,
+        nested: &nested_names,
         rebound_uses: &rebound_uses,
         mutable_names: &mutable_names,
         box_handle: &box_handle,
@@ -530,7 +516,7 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
 
     // 5b. Kept functions keep their binding — and their identity: re-emitted from the source `fn`'s
     // own binder and `Lambda` ids (see `Func`), since this IS that function, only with its body
-    // rewritten. A lifted function's extras follow its own parameters, a boxed one as its handle, and
+    // rewritten. A function's extras follow its own parameters, a boxed one as its handle, and
     // every direct call passes them in the same order (`rewrite_apply`).
     let mut emitted: Vec<Emitted> = Vec::new();
     for f in &kept {
@@ -541,8 +527,8 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         emitted.push(Emitted { name: f.name.clone(), params, body, src: Some((f.origin, f.lambda_id)) });
     }
 
-    // 5c. Value functions: rewrite each body into a dispatcher arm. A root value fn never captures
-    // (guard 2 rejected any that references a let), so its arm carries no captures.
+    // 5c. Value functions: rewrite each body into a dispatcher arm, binding the function's extras
+    // (its captures) from the closure env.
     //
     // A BOTH function is the exception: it is ALSO `kept`, so its body is already emitted once as a
     // named subroutine (5b). Its arm FORWARDS to that subroutine — `f($a1, .., $aN)`, with NO param
@@ -552,9 +538,9 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
     // the by-name path stays a direct call.
     let mut arms: BTreeMap<String, ArmData> = BTreeMap::new();
     for f in &value_funcs {
-        // A lifted function captures its extras: `rewrite_value_name` puts them in the closure env, and
-        // the arm binds them from it (a boxed one as its handle), then its params, or passes them on
-        // after `$a1, .., $aN` when it forwards.
+        // A function captures its extras: `rewrite_value_name` puts them in the closure env, and the
+        // arm binds them from it (a boxed one as its handle), then its params, or passes them on after
+        // `$a1, .., $aN` when it forwards, since the kept function reads them as parameters too.
         let captures: Vec<String> = f.extras.iter().map(|e| box_handle.get(e).unwrap_or(e).clone()).collect();
         if kept_names.contains(&f.name) {
             let callee = var(rw.g, &f.name);
@@ -595,15 +581,17 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
     }
 
     // 8. Emit in dependency order (callees outer of callers), one BINDER at a time — a lone function
-    // or a whole binding group (see `Unit`); a cycle between binders is `Unsupported`.
-    let order = topo_order(&emitted, main)?;
+    // or a whole binding group (see `Unit`); the units of a cycle between binders share one binder.
+    let order = scc_order(&emitted)?;
 
     // 9. Assemble: the function binders wrap the prelude `let`s, which wrap the rewritten main. Each
     // unit's members in `emitted` order, which for a group is source order.
     let mut members: BTreeMap<Unit, Vec<String>> = BTreeMap::new();
     let mut by_name: BTreeMap<String, Emitted> = BTreeMap::new();
-    for e in emitted {
+    let mut position: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, e) in emitted.into_iter().enumerate() {
         members.entry(e.unit()).or_default().push(e.name.clone());
+        position.insert(e.name.clone(), i);
         by_name.insert(e.name.clone(), e);
     }
     let mut acc = main_rw;
@@ -633,10 +621,14 @@ pub fn defunc_mapped(core: &Core) -> Result<(Core, BTreeSet<NodeId>), LowerError
         }
     }
     // Function chain OUTERMOST (outermost = `order[0]`).
-    for unit in order.iter().rev() {
-        // Defensive: `order` is a permutation of the units of `emitted` (`topo_order` over exactly
-        // them), so every unit has members. Degrade an internal-invariant violation to `Unsupported`
-        // rather than `expect`/panic — `defunc`/`run_tm_fitted` must stay total on ANY input.
+    for scc in order.iter().rev() {
+        let [unit] = scc.as_slice() else {
+            acc = emit_cycle(&mut g, scc, &mut members, &mut by_name, &position, acc, main)?;
+            continue;
+        };
+        // Defensive: `order` partitions the units of `emitted` (`scc_order` over exactly them), so
+        // every unit has members. Degrade an internal-invariant violation to `Unsupported` rather than
+        // `expect`/panic — `defunc`/`run_tm_fitted` must stay total on ANY input.
         let Some(names) = members.remove(unit) else {
             return Err(LowerError::Unsupported {
                 node: main.id(),
@@ -743,6 +735,14 @@ struct RootNames {
     nested: BTreeSet<String>,
     /// Every name a parameter or a value binder below the root binds.
     locals: BTreeSet<String>,
+    /// The indices in `binders` of the root `let`s (never a `fn` or a group member).
+    root_lets: BTreeSet<usize>,
+    /// The root `let`s some root function reads, by name: a reference from inside a root `fn`'s value,
+    /// nested `fn`s included, that resolves to a root `let`. Step 1c passes each one to the function as
+    /// an extra, so it needs a spelling of its own wherever a local of its name could take its
+    /// references. A `fn` nested in a root closure is left out: step 1c refuses its root `let` extra
+    /// wherever that is rebound, so that `let` never needs a spelling of its own.
+    captured_root_lets: BTreeSet<String>,
 }
 
 impl RootNames {
@@ -758,6 +758,7 @@ impl RootNames {
             scope.insert(name.to_string(), Meaning::Local);
             return name.to_string();
         }
+        self.root_lets.insert(self.binders.len());
         self.bind_binder(name, scope)
     }
 
@@ -778,10 +779,15 @@ impl RootNames {
     }
 
     /// Resolve one reference (a `Var`, or an `Assign` target, which names the same binder a read
-    /// would) and return its spelling in the output.
-    fn reference(&mut self, name: &str, scope: &Scope) -> String {
+    /// would) and return its spelling in the output. `in_fn` is `walk`'s.
+    fn reference(&mut self, name: &str, scope: &Scope, in_fn: bool) -> String {
         match scope.get(name) {
-            Some(Meaning::Binder(index)) => self.spelled(*index, name),
+            Some(Meaning::Binder(index)) => {
+                if in_fn && self.root_lets.contains(index) {
+                    self.captured_root_lets.insert(name.to_string());
+                }
+                self.spelled(*index, name)
+            }
             Some(Meaning::Local) => name.to_string(),
             None => {
                 if crate::prelude::BUILTIN_NAMES.contains(&name) {
@@ -798,41 +804,48 @@ impl RootNames {
     /// statement, a condition or a fault branch. A `fn` or group member off the spine is lifted (step 1c),
     /// so it is a binder too. A parameter or a `let` in a body or a statement is entered as `Local` so
     /// that it shadows a root binder of its name; an arm for a new kind of binder must enter its names too,
-    /// or the references under it reach the root binder. Recursion is bounded by the up-front
-    /// `too_deep_node` check (see `MAX_DEFUNC_DEPTH`), like `analyze`.
-    fn walk(&mut self, node: &Core, scope: &Scope, at_root: bool) -> Core {
+    /// or the references under it reach the root binder. Recursion is bounded as `analyze`'s is. `in_fn`
+    /// holds inside a root `fn`'s value (see `captured_root_lets`); a lambda keeps it as is.
+    fn walk(&mut self, node: &Core, scope: &Scope, at_root: bool, in_fn: bool) -> Core {
         match node {
             Core::Nat(id, n) => Core::Nat(*id, *n),
             Core::Bool(id, b) => Core::Bool(*id, *b),
             Core::Unit(id) => Core::Unit(*id),
             Core::Fail(id, text) => Core::Fail(*id, text.clone()),
-            Core::Var(id, name) => Core::Var(*id, self.reference(name, scope)),
+            Core::Var(id, name) => Core::Var(*id, self.reference(name, scope, in_fn)),
             Core::Assign(id, name, value) => {
-                let name = self.reference(name, scope);
-                Core::Assign(*id, name, Box::new(self.walk(value, scope, false)))
+                let name = self.reference(name, scope, in_fn);
+                Core::Assign(*id, name, Box::new(self.walk(value, scope, false, in_fn)))
             }
-            Core::BinOp(id, op, a, b) => {
-                Core::BinOp(*id, *op, Box::new(self.walk(a, scope, false)), Box::new(self.walk(b, scope, false)))
-            }
+            Core::BinOp(id, op, a, b) => Core::BinOp(
+                *id,
+                *op,
+                Box::new(self.walk(a, scope, false, in_fn)),
+                Box::new(self.walk(b, scope, false, in_fn)),
+            ),
             // Past a fault test the root goes on in the branch that does not fault (`spine_next`).
             Core::If(id, c, t, e) => {
                 let rest = if at_root { fault_free_branch(t, e) } else { None };
                 Core::If(
                     *id,
-                    Box::new(self.walk(c, scope, false)),
-                    Box::new(self.walk(t, scope, rest == Some(Branch::Then))),
-                    Box::new(self.walk(e, scope, rest == Some(Branch::Else))),
+                    Box::new(self.walk(c, scope, false, in_fn)),
+                    Box::new(self.walk(t, scope, rest == Some(Branch::Then), in_fn)),
+                    Box::new(self.walk(e, scope, rest == Some(Branch::Else), in_fn)),
                 )
             }
-            Core::Seq(id, a, b) => {
-                Core::Seq(*id, Box::new(self.walk(a, scope, false)), Box::new(self.walk(b, scope, at_root)))
-            }
-            Core::While(id, c, b) => {
-                Core::While(*id, Box::new(self.walk(c, scope, false)), Box::new(self.walk(b, scope, false)))
-            }
+            Core::Seq(id, a, b) => Core::Seq(
+                *id,
+                Box::new(self.walk(a, scope, false, in_fn)),
+                Box::new(self.walk(b, scope, at_root, in_fn)),
+            ),
+            Core::While(id, c, b) => Core::While(
+                *id,
+                Box::new(self.walk(c, scope, false, in_fn)),
+                Box::new(self.walk(b, scope, false, in_fn)),
+            ),
             Core::Apply(id, callee, args) => {
-                let callee = self.walk(callee, scope, false);
-                let args = args.iter().map(|a| self.walk(a, scope, false)).collect();
+                let callee = self.walk(callee, scope, false, in_fn);
+                let args = args.iter().map(|a| self.walk(a, scope, false, in_fn)).collect();
                 Core::Apply(*id, Box::new(callee), args)
             }
             Core::Lambda(id, params, body) => {
@@ -841,11 +854,11 @@ impl RootNames {
                     self.locals.insert(p.clone());
                     inner.insert(p.clone(), Meaning::Local);
                 }
-                Core::Lambda(*id, params.clone(), Box::new(self.walk(body, &inner, false)))
+                Core::Lambda(*id, params.clone(), Box::new(self.walk(body, &inner, false, in_fn)))
             }
             // The value is evaluated before the name is bound, so it sees the enclosing scope only.
             Core::Let { id, name, mutable, value, body } => {
-                let value = self.walk(value, scope, false);
+                let value = self.walk(value, scope, false, in_fn);
                 let mut inner = scope.clone();
                 let name = self.bind(name, &mut inner, at_root);
                 Core::Let {
@@ -853,15 +866,20 @@ impl RootNames {
                     name,
                     mutable: *mutable,
                     value: Box::new(value),
-                    body: Box::new(self.walk(body, &inner, at_root)),
+                    body: Box::new(self.walk(body, &inner, at_root, in_fn)),
                 }
             }
             // A `fn` sees itself; a group's members see one another. Both are bound before any value.
             Core::LetRec { id, name, value, body } => {
                 let mut inner = scope.clone();
                 let name = self.bind_fn(name, &mut inner, at_root);
-                let value = self.walk(value, &inner, false);
-                Core::LetRec { id: *id, name, value: Box::new(value), body: Box::new(self.walk(body, &inner, at_root)) }
+                let value = self.walk(value, &inner, false, in_fn || at_root);
+                Core::LetRec {
+                    id: *id,
+                    name,
+                    value: Box::new(value),
+                    body: Box::new(self.walk(body, &inner, at_root, in_fn)),
+                }
             }
             Core::LetRecGroup(id, bindings, body) => {
                 let mut inner = scope.clone();
@@ -870,9 +888,9 @@ impl RootNames {
                 let bindings = names
                     .into_iter()
                     .zip(bindings)
-                    .map(|(name, (_, value))| (name, self.walk(value, &inner, false)))
+                    .map(|(name, (_, value))| (name, self.walk(value, &inner, false, in_fn || at_root)))
                     .collect();
-                Core::LetRecGroup(*id, bindings, Box::new(self.walk(body, &inner, at_root)))
+                Core::LetRecGroup(*id, bindings, Box::new(self.walk(body, &inner, at_root, in_fn)))
             }
         }
     }
@@ -880,16 +898,16 @@ impl RootNames {
 
 /// Give each root name that means two or more things one spelling per meaning, so the later steps, which key
 /// on bare names, resolve names as the reference's scope does. A name's meanings are its root binders (the
-/// root spine's `Let`, `LetRec` and `LetRecGroup` members, see `spine_next`), its nested functions, its
-/// builtin when some reference calls it, and any local of a nested function's name. Its i-th binder in walk
-/// order (source order at the root: `typeck` refuses one name twice in a run, and `desugar` reorders only
-/// within one) becomes `name$i` from 1, references follow, and the builtin keeps `name`. Locals and node ids
-/// never change. `None` when no name has two meanings, so a program that shadows nothing passes as it was.
-/// `name$i` collides with no source name (no `$`) and no scaffolding name (a leading `$`).
+/// root spine's `Let`, `LetRec` and `LetRecGroup` members, see `spine_next`), its nested functions, its builtin
+/// when some reference calls it, and any local of a nested function's or a root-function-read root `let`'s name. Its
+/// i-th binder in walk order (source order at the root: `typeck` refuses one name twice in a run, and `desugar`
+/// reorders only within one) becomes `name$i` from 1, references follow, and the builtin keeps `name`. Locals
+/// and node ids never change. `None` when no name has two meanings, so a program that shadows nothing passes as
+/// it was. `name$i` collides with no source name (no `$`) and no scaffolding name (a leading `$`).
 fn rename_root_shadows(core: &Core) -> Option<Core> {
     let mut counted = RootNames::default();
-    counted.walk(core, &Scope::new(), true);
-    let RootNames { binders, builtin_uses, nested, locals, .. } = counted;
+    counted.walk(core, &Scope::new(), true, false);
+    let RootNames { binders, builtin_uses, nested, locals, captured_root_lets, .. } = counted;
 
     // `$`-named binders are desugar's (`$match{n}`, `$part{n}`, `$eq{n}`, `$for{n}`): no builtin has their names and no `fn`
     // reads one, so a rebinding down the root spine already means what the reference's scope gives it.
@@ -904,8 +922,8 @@ fn rename_root_shadows(core: &Core) -> Option<Core> {
     }
     // A nested function is lifted out of the scopes that hold it, so a parameter or a `let` below the
     // root that binds its name anywhere would take its references there: the function needs a spelling
-    // of its own.
-    for name in nested.intersection(&locals) {
+    // of its own. So does a root `let` a function reads, which step 1c passes as an extra by its name.
+    for name in nested.union(&captured_root_lets).filter(|name| locals.contains(*name)) {
         if let Some(count) = meanings.get_mut(name.as_str()) {
             *count += 1;
         }
@@ -927,7 +945,7 @@ fn rename_root_shadows(core: &Core) -> Option<Core> {
         return None;
     }
     let mut renamer = RootNames { spelling, ..RootNames::default() };
-    Some(renamer.walk(core, &Scope::new(), true))
+    Some(renamer.walk(core, &Scope::new(), true, false))
 }
 
 /// Peel the outermost prelude chain of `let name = value` value-bindings,
@@ -1006,9 +1024,6 @@ struct Spine<'a> {
     funcs: Vec<Func<'a>>,
     /// Their `LetRec` and `LetRecGroup` binders, which the tail's analysis and rewrite step over.
     binders: BTreeSet<NodeId>,
-    /// The names its `let`s bind on the spine. A hoisted function cannot read one (guard 2); unlike
-    /// `peel`'s leading `let`s they stay in the tail, each in scope from its own body on.
-    lets: BTreeSet<String>,
 }
 
 /// The root spine of `main`, the tail `peel` stops at, from its first node: every `LetRec` and group
@@ -1016,18 +1031,12 @@ struct Spine<'a> {
 /// nothing, so moving it out of a `Seq` or an `If` branch moves no effect, and the statements,
 /// conditions and `let`s around it keep their order. Iterative (see `spine_next`).
 fn hoist_spine(main: &Core) -> Result<Spine<'_>, LowerError> {
-    let mut spine = Spine { funcs: Vec::new(), binders: BTreeSet::new(), lets: BTreeSet::new() };
+    let mut spine = Spine { funcs: Vec::new(), binders: BTreeSet::new() };
     let mut cur = Some(main);
     while let Some(node) = cur {
-        match node {
-            Core::LetRec { id, .. } | Core::LetRecGroup(id, ..) => {
-                push_funcs(node, &mut spine.funcs)?;
-                spine.binders.insert(*id);
-            }
-            Core::Let { name, .. } => {
-                spine.lets.insert(name.clone());
-            }
-            _ => {}
+        if let Core::LetRec { id, .. } | Core::LetRecGroup(id, ..) = node {
+            push_funcs(node, &mut spine.funcs)?;
+            spine.binders.insert(*id);
         }
         cur = spine_next(node);
     }
@@ -1261,11 +1270,16 @@ impl<'a> ExtrasWalk<'a> {
 }
 
 /// Each of `lifted`'s extras, in its order: the names it reads from outside itself, bound there by a
-/// parameter or a `let`, and those every lifted function it calls or uses as a value reads from
-/// outside it, to a least fixed point. A builtin, a root function and a lifted one are no extra:
-/// each is reachable from the top level. A use where an extra's name means another binding is
-/// recorded by source node id so the rewriter refuses it only if it emits that use.
-fn lift_extras(core: &Core, lifted: &[Func]) -> (Vec<Vec<String>>, BTreeMap<NodeId, LowerError>) {
+/// parameter or a `let`, and those every function it calls or uses as a value reads from outside it,
+/// to a least fixed point. `lifted` is every function, root ones included (whose binder ids `root`
+/// holds), since a root function that reads a root `let` takes it as an extra too. A builtin and a
+/// function are no extra: each is reachable from the top level. A use where an extra's name means
+/// another binding is recorded by source node id so the rewriter refuses it only if it emits that use.
+fn lift_extras(
+    core: &Core,
+    lifted: &[Func],
+    root: &BTreeSet<NodeId>,
+) -> (Vec<Vec<String>>, BTreeMap<NodeId, LowerError>) {
     let mut walk = ExtrasWalk {
         lifted_at: lifted.iter().enumerate().map(|(i, f)| (f.lambda_id, i)).collect(),
         bound: Vec::new(),
@@ -1306,13 +1320,15 @@ fn lift_extras(core: &Core, lifted: &[Func]) -> (Vec<Vec<String>>, BTreeMap<Node
         if let Some((extra, _)) =
             extras[u.callee].iter().find(|(extra, binder)| binding_at_use(extra) != Some(**binder))
         {
+            let callee = &lifted[u.callee];
             rebound_uses.insert(
                 u.node,
                 LowerError::Unsupported {
                     node: u.node,
                     what: format!(
-                        "nested function `{}` used where `{}` is rebound",
-                        source_name(&lifted[u.callee].name),
+                        "{} `{}` used where `{}` is rebound",
+                        function_kind(root.contains(&callee.origin.id())),
+                        source_name(&callee.name),
                         source_name(extra)
                     ),
                 },
@@ -1320,6 +1336,12 @@ fn lift_extras(core: &Core, lifted: &[Func]) -> (Vec<Vec<String>>, BTreeMap<Node
         }
     }
     (extras.into_iter().map(|e| e.into_keys().collect()).collect(), rebound_uses)
+}
+
+/// How an `Unsupported` about a function's extras names the function: a root one plainly, a lifted one
+/// as nested, so the message says which scope the extra came from.
+fn function_kind(root: bool) -> &'static str {
+    if root { "function" } else { "nested function" }
 }
 
 /// Record, over `node`, which `funcs` names occur as a value (`value_used`) and which occur as an
@@ -1430,8 +1452,10 @@ struct Rewriter<'a> {
     /// The binders of the root functions step 1b hoisted and the nested ones step 1c lifted, which
     /// leave the body they stood in.
     hoisted: &'a BTreeSet<NodeId>,
-    /// Each lifted function's extras (see `Func`), by its name; a function with none is absent.
+    /// Each function's extras (see `Func`), by its name; a function with none is absent.
     extras: &'a BTreeMap<String, Vec<String>>,
+    /// The names of the nested functions step 1c lifted, for naming one in a refusal.
+    nested: &'a BTreeSet<String>,
     /// Rebinding diagnostics for use sites, including those in bodies that are never rewritten.
     rebound_uses: &'a BTreeMap<NodeId, LowerError>,
     mutable_names: &'a BTreeSet<String>,
@@ -1555,8 +1579,8 @@ impl Rewriter<'_> {
         // `name == "nil"` first would resolve every value-use of a user `fn nil` to the empty list
         // instead of its closure.
         if let Some(&tag) = self.tags.get(name) {
-            // A named function-value: `cons(tag, env)`, with a lifted function's extras in `env` (a
-            // root one has none, so its env is `$nil`: guard 2 rejects one that would capture).
+            // A named function-value: `cons(tag, env)`, with the function's extras in `env` (`$nil`
+            // for one that has none).
             let captures = self.extra_names(id, name, locals)?;
             let t = nat(self.g, tag);
             let env = build_env(self.g, &captures);
@@ -1594,10 +1618,10 @@ impl Rewriter<'_> {
         // the recursive body rewrite turns them into nested closures or calls. Sorted (BTreeSet) so the
         // creation-site env order and the dispatcher-arm unpack order agree.
         let mut fv = free_vars(body);
-        // A lifted function the body calls or uses reads its extras where the body runs, so the closure
-        // carries them too. They are closed over their own calls already (`lift_extras`).
-        let lifted: Vec<String> = fv.iter().filter_map(|name| self.extras.get(name)).flatten().cloned().collect();
-        fv.extend(lifted);
+        // A function with extras that the body calls or uses reads them where the body runs, so the
+        // closure carries them too. They are closed over their own calls already (`lift_extras`).
+        let extra_names: Vec<String> = fv.iter().filter_map(|name| self.extras.get(name)).flatten().cloned().collect();
+        fv.extend(extra_names);
         for p in params {
             fv.remove(p);
         }
@@ -1686,7 +1710,7 @@ impl Rewriter<'_> {
             let is_static = self.kept.contains(name) || is_builtin_fn(name);
             if !is_local && is_static {
                 // A direct call to a kept function or a builtin: keep the callee, rewrite the args, and
-                // pass a lifted function's extras after them, as fresh `Var`s.
+                // pass the function's extras after them, as fresh `Var`s.
                 let mut new_args = args.iter().map(|a| self.rewrite(a, locals)).collect::<Result<Vec<_>, _>>()?;
                 for extra in self.extra_names(id, name, locals)? {
                     new_args.push(var(self.g, &extra));
@@ -1705,7 +1729,7 @@ impl Rewriter<'_> {
         self.build_dispatch(id, clos, args, locals)
     }
 
-    /// The names that carry lifted function `name`'s extras at node `at`, where `locals` is the scope:
+    /// The names that carry function `name`'s extras at node `at`, where `locals` is the scope:
     /// each extra's own name, or its handle when it is boxed. Empty for any other function.
     /// Rebinding has already been checked at the use site. An extra absent from the rewritten
     /// scope is refused rather than read unbound.
@@ -1719,8 +1743,9 @@ impl Rewriter<'_> {
                 return Err(LowerError::Unsupported {
                     node: at,
                     what: format!(
-                        "`{}` of nested function `{}` is out of scope",
+                        "`{}` of {} `{}` is out of scope",
                         source_name(extra),
+                        function_kind(!self.nested.contains(name)),
                         source_name(name)
                     ),
                 });
@@ -1838,18 +1863,24 @@ fn dispatcher_name(arity: usize) -> String {
     format!("$apply{arity}")
 }
 
-/// A DFS post-order of the emitted BINDERS (`Unit`s: a lone function, or a whole binding group) with
-/// edges caller -> callee, so a callee is emitted outer of (before) every caller. A call WITHIN a unit
-/// — self-recursion, or one group member calling another — is ignored, since the binder binds every
-/// one of its names before any of its values is evaluated. Any other cycle is `Unsupported`.
-fn topo_order(emitted: &[Emitted], main: &Core) -> Result<Vec<Unit>, LowerError> {
+/// The emitted BINDERS (`Unit`s: a lone function, or a whole binding group) condensed into strongly
+/// connected components, in a post-order with edges caller -> callee, so a callee's component is emitted
+/// outer of every caller's. A call WITHIN a unit is ignored, since its binder binds every one of its names
+/// before any of its values is evaluated. A component of two or more units is a cycle between binders,
+/// which step 9 emits as one group (`emit_cycle`). Tarjan's walk, iterative (an explicit frame stack),
+/// from `emitted`'s units in order and each unit's callees in `BTreeSet` order: on an acyclic graph every
+/// component is one unit, completed in the DFS post-order a recursive visit gives, which is the order
+/// step 9 emits an acyclic program's binders in.
+fn scc_order(emitted: &[Emitted]) -> Result<Vec<Vec<Unit>>, LowerError> {
     let names: BTreeSet<String> = emitted.iter().map(|e| e.name.clone()).collect();
     let unit_of: BTreeMap<String, Unit> = emitted.iter().map(|e| (e.name.clone(), e.unit())).collect();
+    let mut first_seen: BTreeMap<Unit, usize> = BTreeMap::new();
     let mut edges: BTreeMap<Unit, BTreeSet<Unit>> = BTreeMap::new();
-    for e in emitted {
+    for (i, e) in emitted.iter().enumerate() {
         let mut callees = BTreeSet::new();
         collect_calls(&e.body, &names, &mut callees, 0)?;
         let from = e.unit();
+        first_seen.entry(from.clone()).or_insert(i);
         // A unit's out-edges are the union of its members' — one group member's callee is a callee of
         // the whole group, since they are emitted together.
         let out = edges.entry(from.clone()).or_default();
@@ -1864,46 +1895,124 @@ fn topo_order(emitted: &[Emitted], main: &Core) -> Result<Vec<Unit>, LowerError>
         }
     }
 
-    let mut order = Vec::new();
-    let mut done: BTreeSet<Unit> = BTreeSet::new();
+    // Callees in `BTreeSet` order, indexed, so a frame finds its next callee in constant time.
+    let edges: BTreeMap<Unit, Vec<Unit>> = edges.into_iter().map(|(u, out)| (u, out.into_iter().collect())).collect();
+    // Tarjan's bookkeeping: each unit's discovery index and low link, the units on the component
+    // stack, and the walk's frames (a unit and how many of its callees it has followed).
+    let mut index: BTreeMap<Unit, usize> = BTreeMap::new();
+    let mut low: BTreeMap<Unit, usize> = BTreeMap::new();
+    let mut stack: Vec<Unit> = Vec::new();
     let mut on_stack: BTreeSet<Unit> = BTreeSet::new();
+    let mut order: Vec<Vec<Unit>> = Vec::new();
+    let no_callees: Vec<Unit> = Vec::new();
     for e in emitted {
-        visit(&e.unit(), &edges, &mut done, &mut on_stack, &mut order, main, 0)?;
+        let start = e.unit();
+        if index.contains_key(&start) {
+            continue;
+        }
+        let mut frames: Vec<(Unit, usize)> = Vec::new();
+        discover(&start, &mut index, &mut low, &mut stack, &mut on_stack);
+        frames.push((start, 0));
+        while let Some((unit, next)) = frames.last_mut() {
+            // `.get` rather than `edges[unit]`: every unit does have an entry (they are built over
+            // exactly these units), but indexing PANICS if that ever stops holding.
+            let callees = edges.get(unit).unwrap_or(&no_callees);
+            if let Some(callee) = callees.get(*next) {
+                *next += 1;
+                let unit = unit.clone();
+                if !index.contains_key(callee) {
+                    discover(callee, &mut index, &mut low, &mut stack, &mut on_stack);
+                    frames.push((callee.clone(), 0));
+                } else if on_stack.contains(callee) {
+                    let reach = index[callee].min(low[&unit]);
+                    low.insert(unit, reach);
+                }
+                continue;
+            }
+            let unit = unit.clone();
+            frames.pop();
+            if let Some((parent, _)) = frames.last() {
+                let reach = low[&unit].min(low[parent]);
+                low.insert(parent.clone(), reach);
+            }
+            if low[&unit] == index[&unit] {
+                let mut scc = Vec::new();
+                while let Some(member) = stack.pop() {
+                    on_stack.remove(&member);
+                    let done = member == unit;
+                    scc.push(member);
+                    if done {
+                        break;
+                    }
+                }
+                scc.sort_by_key(|u| first_seen.get(u).copied().unwrap_or(usize::MAX));
+                order.push(scc);
+            }
+        }
     }
     Ok(order)
 }
 
-/// `depth` is the number of `visit` frames currently on the native stack (the call-graph DAG depth
-/// among emitted binders, i.e. #binders in the worst case) -- guarded defense-in-depth alongside
-/// the up-front `too_deep_node` check on `core`'s own nesting (see `MAX_DEFUNC_DEPTH`).
-#[allow(clippy::too_many_arguments)]
-fn visit(
+/// Give `unit` the next discovery index, which is also its first low link, and push it on Tarjan's
+/// component stack.
+fn discover(
     unit: &Unit,
-    edges: &BTreeMap<Unit, BTreeSet<Unit>>,
-    done: &mut BTreeSet<Unit>,
+    index: &mut BTreeMap<Unit, usize>,
+    low: &mut BTreeMap<Unit, usize>,
+    stack: &mut Vec<Unit>,
     on_stack: &mut BTreeSet<Unit>,
-    order: &mut Vec<Unit>,
-    site: &Core,
-    depth: u32,
-) -> Result<(), LowerError> {
-    if depth > MAX_DEFUNC_DEPTH {
-        return Err(LowerError::TooDeep { node: site.id() });
+) {
+    let next = index.len();
+    index.insert(unit.clone(), next);
+    low.insert(unit.clone(), next);
+    stack.push(unit.clone());
+    on_stack.insert(unit.clone());
+}
+
+/// Emit a cycle of two or more units (`scc_order`), such as a dispatcher that calls back into a function
+/// applying a value through it, as ONE `LetRecGroup` around `acc`, which binds them all simultaneously:
+/// every member of every unit, in `emitted` order, each keeping its own `Lambda` id (a user function's
+/// source one, a dispatcher's minted here). The group's binder id is minted too. No member's source binder id can
+/// serve: a solo function's `LetRec` id or a peeled group's id names ONE source binder, and this group
+/// binds others with it, so reusing it would bill the whole cycle's frames to one function's binder.
+/// None of those source ids appears elsewhere in the output, so dropping them duplicates nothing.
+fn emit_cycle(
+    g: &mut SynthGen,
+    scc: &[Unit],
+    members: &mut BTreeMap<Unit, Vec<String>>,
+    by_name: &mut BTreeMap<String, Emitted>,
+    position: &BTreeMap<String, usize>,
+    acc: Core,
+    main: &Core,
+) -> Result<Core, LowerError> {
+    let mut names: Vec<String> = Vec::new();
+    for unit in scc {
+        // Defensive, as for a lone unit in step 9: every unit `scc_order` returns has members.
+        let Some(unit_names) = members.remove(unit) else {
+            return Err(LowerError::Unsupported {
+                node: main.id(),
+                what: format!("ordered unit {} was emitted", unit.label()),
+            });
+        };
+        names.extend(unit_names);
     }
-    if done.contains(unit) {
-        return Ok(());
+    names.sort_by_key(|name| position.get(name).copied().unwrap_or(usize::MAX));
+    let binder_id = g.fresh();
+    let mut bindings: Vec<(String, Core)> = Vec::with_capacity(names.len());
+    for name in names {
+        let Some(Emitted { params, body, src, .. }) = by_name.remove(&name) else {
+            return Err(LowerError::Unsupported {
+                node: main.id(),
+                what: format!("ordered name `{name}` was emitted"),
+            });
+        };
+        let lambda_id = match src {
+            Some((_, lam_id)) => lam_id,
+            None => g.fresh(),
+        };
+        bindings.push((name, Core::Lambda(lambda_id, params, Box::new(body))));
     }
-    if !on_stack.insert(unit.clone()) {
-        return Err(unsupported(site, format!("cyclic higher-order call graph through {}", unit.label())));
-    }
-    // `.get` rather than `edges[unit]`: every unit does have an entry (they are built over exactly
-    // these units), but indexing PANICS if that ever stops holding, and this pass must stay total.
-    for callee in edges.get(unit).into_iter().flatten() {
-        visit(callee, edges, done, on_stack, order, site, depth + 1)?;
-    }
-    on_stack.remove(unit);
-    done.insert(unit.clone());
-    order.push(unit.clone());
-    Ok(())
+    Ok(Core::LetRecGroup(binder_id, bindings, Box::new(acc)))
 }
 
 /// Names in `targets` that appear as an `Apply` callee `Var(name)` anywhere in `node`. `depth` guards
@@ -1957,68 +2066,64 @@ fn collect_calls(
 }
 
 /// The free variables of `node` (every `Var`/`Assign`-lvalue name not bound by an inner binder). Used
-/// to compute a lambda's captures and to guard functions against referencing an outer `let`. Recurses
+/// to compute a lambda's captures and the mutables some lambda captures (`lambda_captured_names`). Recurses
 /// only over `core` sub-trees (a lambda/function body), so it is bounded by the up-front
 /// `too_deep_node` depth check (see `MAX_DEFUNC_DEPTH`) — no separate counter needed, like `analyze`.
 fn free_vars(node: &Core) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    fv_into(node, &mut out, None);
+    fv_into(node, &mut out);
     out
 }
 
-fn fv_into(node: &Core, out: &mut BTreeSet<String>, detached: Option<&BTreeSet<NodeId>>) {
+fn fv_into(node: &Core, out: &mut BTreeSet<String>) {
     match node {
         Core::Var(_, name) => {
             out.insert(name.clone());
         }
         Core::Nat(..) | Core::Bool(..) | Core::Unit(..) | Core::Fail(..) => {}
         Core::BinOp(_, _, a, b) | Core::Seq(_, a, b) | Core::While(_, a, b) => {
-            fv_into(a, out, detached);
-            fv_into(b, out, detached);
+            fv_into(a, out);
+            fv_into(b, out);
         }
         Core::If(_, a, b, c) => {
-            fv_into(a, out, detached);
-            fv_into(b, out, detached);
-            fv_into(c, out, detached);
+            fv_into(a, out);
+            fv_into(b, out);
+            fv_into(c, out);
         }
         Core::Apply(_, f, args) => {
-            fv_into(f, out, detached);
+            fv_into(f, out);
             for a in args {
-                fv_into(a, out, detached);
+                fv_into(a, out);
             }
         }
         Core::Lambda(_, params, body) => {
             let mut inner = BTreeSet::new();
-            fv_into(body, &mut inner, detached);
+            fv_into(body, &mut inner);
             for p in params {
                 inner.remove(p);
             }
             out.extend(inner);
         }
         Core::Let { name, value, body, .. } => {
-            fv_into(value, out, detached);
+            fv_into(value, out);
             let mut inner = BTreeSet::new();
-            fv_into(body, &mut inner, detached);
+            fv_into(body, &mut inner);
             inner.remove(name);
             out.extend(inner);
         }
-        Core::LetRec { id, name, value, body, .. } => {
+        Core::LetRec { name, value, body, .. } => {
             let mut inner = BTreeSet::new();
-            if !detached.is_some_and(|ids| ids.contains(id)) {
-                fv_into(value, &mut inner, detached);
-            }
-            fv_into(body, &mut inner, detached);
+            fv_into(value, &mut inner);
+            fv_into(body, &mut inner);
             inner.remove(name);
             out.extend(inner);
         }
-        Core::LetRecGroup(id, bindings, body) => {
+        Core::LetRecGroup(_, bindings, body) => {
             let mut inner = BTreeSet::new();
-            if !detached.is_some_and(|ids| ids.contains(id)) {
-                for (_, value) in bindings {
-                    fv_into(value, &mut inner, detached);
-                }
+            for (_, value) in bindings {
+                fv_into(value, &mut inner);
             }
-            fv_into(body, &mut inner, detached);
+            fv_into(body, &mut inner);
             for (name, _) in bindings {
                 inner.remove(name);
             }
@@ -2028,7 +2133,7 @@ fn fv_into(node: &Core, out: &mut BTreeSet<String>, detached: Option<&BTreeSet<N
             // The lvalue is a read/write reference (must be in scope) — treat it as free so a lambda
             // that assigns an outer name captures it, and `defunc_mapped` boxes that name.
             out.insert(name.clone());
-            fv_into(value, out, detached);
+            fv_into(value, out);
         }
     }
 }
@@ -2291,6 +2396,18 @@ mod tests {
         None
     }
 
+    /// How many nodes `core` has, by the same iterative walk: equal to `all_node_ids(core).len()`
+    /// exactly when no id labels two nodes.
+    fn count_nodes(core: &Core) -> usize {
+        let mut n = 0;
+        let mut stack = vec![core];
+        while let Some(x) = stack.pop() {
+            n += 1;
+            push_children(x, &mut stack);
+        }
+        n
+    }
+
     /// The id of an `Add` `BinOp` node in `core`, or `None`.
     fn find_add_binop_id(core: &Core) -> Option<NodeId> {
         find_first(core, &|n| matches!(n, Core::BinOp(_, BinOp::Add, ..))).map(|n| n.id())
@@ -2393,19 +2510,12 @@ mod tests {
     }
 
     /// A nested higher-order callback (`|x| head([x].map(|y| y + x))`, an inner value-lambda passed to
-    /// `map` inside an outer value-lambda) is cleanly `Unsupported`, never a panic: it lands on defunc's
-    /// cyclic-call-graph rejection (`map -> $apply1 -> map`, induced by dispatcher aggregation).
+    /// `map` inside an outer value-lambda) closes the cycle `map -> $apply1 -> map` (the outer lambda's
+    /// arm calls `map`), which step 9 emits as one binding group, so it keeps its meaning and lowers.
     #[test]
-    fn nested_hof_callback_is_cleanly_unsupported() {
-        use crate::tm::lower_rxm::LowerError;
-        let (prog, ds) = parse(
+    fn nested_hof_callback_lowers_as_one_group() {
+        defunc_preserves_and_lowers(
             "fn map(xs,f){ if is_empty(xs){nil} else {cons(f(head(xs)), map(tail(xs),f))} } fn ap(f,x){f(x)} ap(|x| head([x].map(|y| y + x)), 3)",
-        );
-        assert!(ds.is_empty(), "{ds:?}");
-        let core = desugar(&prog.unwrap());
-        assert!(
-            matches!(defunc(&core), Err(LowerError::Unsupported { .. })),
-            "nested-HOF callback must be a clean Unsupported (not a panic, not a miscompile)"
         );
     }
 
@@ -2495,56 +2605,6 @@ mod tests {
         rejects("fn ap(f, x) { f(x) } ap(tail, cons(1, nil))", "builtin `tail`");
         rejects("fn ap(f, x) { f(x) } ap(is_empty, nil)", "builtin `is_empty`");
 
-        // The BOTH class's ONE exception. A BOTH function's arm forwards to it, giving `$applyN` an
-        // edge to `f`; if `f`'s body applies a value at the SAME arity N, that closes
-        // `$applyN -> f -> $applyN`. This is the cycle rule (see the two cases below), not a
-        // restriction of its own — and dispatching at a DIFFERENT arity is fine, which is why the
-        // `map`-passed-as-a-value demo works. Lifting it means emitting the dispatcher and the BOTH
-        // function as one `LetRecGroup`, which is a change to `topo_order`'s unit model.
-        rejects(
-            "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
-            "cyclic higher-order call graph",
-        );
-
-        // WHY THE FORWARDING ARM OF A ROOT FUNCTION BINDS NO CAPTURES. A dispatcher arm that forwards
-        // lets the callee resolve its own free names LEXICALLY, ignoring the closure env — which is
-        // correct only if a root `fn` cannot capture. It cannot: guard 2 rejects any root `fn` whose
-        // body reads a `let` on the root spine, and it runs BEFORE the step-3 partition, so the BOTH
-        // variant is rejected for the same reason the value-only variant below is. If guard 2 is ever
-        // relaxed, this line fails and the forwarder must start binding captures from the env, as it
-        // does for a lifted function's extras (`lifted_functions_take_their_extras`).
-        rejects("let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)", "references an outer let binding");
-
-        // A named value-fn referencing an outer `let`: `f` is used only as a value (passed to
-        // `ap`), and its body reads the outer `n`.
-        rejects("let n = 5; fn f(x) { x + n } fn ap(g,x){g(x)} ap(f, 1)", "references an outer let binding");
-
-        // Scope: boxing only helps a mutable captured by a VALUE-USED lambda. A mutable captured by a
-        // NAME-CALLED fn referencing an outer scope stays Unsupported (the closed-subroutine
-        // boundary): `f` is only called (`f(1)`), and reads the outer `let mut n`.
-        rejects("let mut n = 5; fn f(x) { x + n } f(1)", "references an outer let binding");
-
-        // A cyclic higher-order call graph that reaches defunc's cycle detection: `ap` (kept, dispatches
-        // through `$apply1`) and `again` (value-used, arity 1, so its body becomes an `$apply1` arm that
-        // calls `ap` by name) form a real cycle in the emitted call graph -- `ap -> $apply1 -> ap` --
-        // even though no *named* function calls itself (this cycle is induced by dispatcher aggregation).
-        rejects(
-            "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } fn again(x) { ap(inc, x) } \
-             fn use_it(g, y) { g(y) } use_it(again, 5)",
-            "cyclic higher-order call graph",
-        );
-
-        // The half of the `Unit` rule a group does not relax. `topo_order` drops edges *within* a
-        // binder (a group's members call each other freely, since `lower_rxm` binds every name in the
-        // group before lowering any body) but KEEPS every edge in and out of one, so a cycle running
-        // THROUGH a group is rejected: `b` is value-used, so its body becomes an `$apply1` arm
-        // that calls `a` by name, giving group{a,b} -> `ap` -> `$apply1` -> group{a,b}.
-        rejects(
-            "fn ap(f, x) { f(x) } fn a(n) { if n == 0 { 0 } else { ap(b, n - 1) } } \
-             fn b(n) { if n == 0 { 1 } else { a(n - 1) } } a(4)",
-            "cyclic higher-order call graph",
-        );
-
         // A nested function is lifted with its extras, which every use passes as they stand where it
         // is. A use where an extra's name means another binding would pass that one, so it is refused:
         // here `g(1)` would read the `let n = 100`, not `p`'s `n`.
@@ -2561,47 +2621,251 @@ mod tests {
             "nested function `g` used where `n` is rebound",
         );
 
-        // Lifting does not break a cycle through the parent: `go` is its own binder, `p` calls it and it
-        // calls `p`, so ordering them is still impossible.
-        rejects(
-            "fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)",
-            "cyclic higher-order call graph",
-        );
-
-        // Both guards hold for lifted functions. `bump` assigns `c`, which it captures, so `c` is boxed,
-        // and `c` is also `p`'s parameter; `g` reads the root `let k`, so its root function `p` does.
+        // A boxed mutable that is also a parameter: `bump` assigns `c`, which it captures, so `c` is
+        // boxed, and `c` is also `p`'s parameter.
         rejects(
             "fn p(c) { fn bump() { c = c + 1; c } bump() } p(3)",
             "boxed mutable `c` is also used as a parameter or function name",
         );
-        rejects(
-            "let k = 2; fn p(x) { fn g(y) { y + k } g(x) } p(1)",
-            "function `p` references an outer let binding `k`",
-        );
-        rejects(
-            "let k = 5; fn g(x) { fn dead(y) { y + k } x } g(1)",
-            "function `g` references an outer let binding `k`",
-        );
+    }
 
-        // Guard 2 past `peel`'s split: a root function reads a `let` on the spine, one `peel` took (the
-        // first three) or one after an `assert` (the fourth), and the refusal names both. An assignment
-        // is a reference to its target, so `set` reads `x` as much as `f` does.
-        let reads_x = |f: &str| format!("function `{f}` references an outer let binding `x`");
-        rejects("let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)", &reads_x("f"));
-        rejects("let mut x = 0; x = 2; fn f(y) { y + x } fn ap(g, v) { g(v) } ap(f, 1)", &reads_x("f"));
-        rejects("let mut x = 0; x = 1; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x", &reads_x("set"));
-        rejects(
-            "let a = 0; a; assert(a == 0); let x = 4; fn f(y) { y + x } fn ap(g, v) { g(v) } ap(f, 1)",
-            &reads_x("f"),
-        );
+    /// Run `src` through `defunc` and every first-order leg: the reference must give `want`,
+    /// `eval(defunc(core))` and the rxm interpreter the same value, and both TM encodings that value
+    /// (unary may instead find a value too wide for its field). The output must carry no id twice, and
+    /// every id in it must be a source id or one `defunc_mapped` minted. Returns the output, its
+    /// minted ids and the input's ids.
+    fn lifted_agrees_everywhere(src: &str, want: &crate::value::Value) -> (Core, BTreeSet<NodeId>, BTreeSet<NodeId>) {
+        use crate::tm::{Binary, Encoding, TM_DEFAULT_CAPS, TmRun, Unary, decode_tape_reason, run_tm_fitted};
+        let (prog, ds) = parse(src);
+        assert!(ds.is_empty(), "{src}: {ds:?}");
+        let core = desugar(&prog.unwrap());
+        let reference = crate::run(src).unwrap_or_else(|e| panic!("{src}: the reference must run: {e:?}"));
+        assert_eq!(&reference, want, "{src}: reference");
+        let (out, minted) = defunc_mapped(&core).unwrap_or_else(|e| panic!("{src}: defunc must accept it: {e:?}"));
+        assert_eq!(crate::interp::eval(&out).ok().as_ref(), Some(want), "{src}: eval(defunc(core))");
+        let rxm = crate::tm::lower_rxm(&out).unwrap_or_else(|e| panic!("{src}: defunc's output must lower: {e:?}"));
+        match crate::tm::run_rxm(&rxm, crate::tm::DEFAULT_CAPS) {
+            crate::tm::RxmRun::Ran(o) => {
+                assert_eq!(crate::tm::decode_rxm_reason(&o, want).ok().as_ref(), Some(want), "{src}: rxm");
+            }
+            other => panic!("{src}: rxm did not run: {other:?}"),
+        }
+        for (name, enc) in [("unary", &Unary::default() as &dyn Encoding), ("binary", &Binary::default())] {
+            match run_tm_fitted(&core, enc, TM_DEFAULT_CAPS).0 {
+                TmRun::Ran { tapes } => {
+                    assert_eq!(decode_tape_reason(&tapes, want, enc).ok().as_ref(), Some(want), "{src}: {name} TM");
+                }
+                TmRun::Overflow if name == "unary" => {}
+                other => panic!("{src}: the {name} TM did not run: {other:?}"),
+            }
+        }
+        assert_eq!(count_nodes(&out), all_node_ids(&out).len(), "{src}: an output id labels two nodes");
+        let input = all_node_ids(&core);
+        let stray: Vec<NodeId> =
+            all_node_ids(&out).into_iter().filter(|id| !input.contains(id) && !minted.contains(id)).collect();
+        assert!(stray.is_empty(), "{src}: output ids neither source nor minted: {stray:?}");
+        (out, minted, input)
+    }
 
-        // The first refusal has no higher-order use, so `lower_program` tries direct lowering first; that
-        // refuses its read of `x` too, and the retry through `defunc` names the binding.
-        let (prog, ds) = parse("let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)");
-        assert!(ds.is_empty(), "{ds:?}");
-        match crate::tm::lower_program(&desugar(&prog.unwrap())) {
-            Err(LowerError::Unsupported { what, .. }) => assert_eq!(what, reads_x("f")),
-            other => panic!("must be Unsupported through the retry: {other:?}"),
+    /// The root `let`s a function reads, which step 1c passes as extras: directly, through another
+    /// function, shadowed by a later `let`, a parameter or a block local, in a group, from a function
+    /// both called and used as a value, a closure value, a `let mut` (boxed, so the write reaches the
+    /// cell main reads), past `peel`'s split and past an `assert`.
+    #[test]
+    fn root_lets_captured_by_fns_lower_and_run() {
+        use crate::value::Value;
+        for (src, want) in [
+            ("let base = 10; fn f(x) { x + base } f(5)", 15),
+            ("let a = 1; fn f(x) { x + a } let b = 2; fn g(x) { f(x) + b } g(3)", 6),
+            ("let n = 1; fn f(x) { x + n } let n = 100; f(5)", 6),
+            ("let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)", 6),
+            ("let n = 1; fn f(x) { x + n } { let n = 100; f(5) }", 6),
+            (
+                "let base = 10; fn a(n) { if n == 0 { base } else { b(n - 1) } } \
+                 fn b(n) { if n == 0 { 0 } else { a(n - 1) } } b(1)",
+                10,
+            ),
+            ("let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)", 12),
+            ("let n = 5; fn f(x) { x + n } fn ap(g,x){g(x)} ap(f, 1)", 6),
+            ("let k = 2; let add = |x| x + k; fn apply_add(y) { add(y) } apply_add(5)", 7),
+            ("let nil = 3; fn f(x) { nil + x } f(1)", 4),
+            ("let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)", 4),
+            ("let k = 2; fn p(x) { fn g(y) { y + k } g(x) } p(1)", 3),
+            ("let k = 5; fn g(x) { fn dead(y) { y + k } x } g(1)", 1),
+            ("let a = 0; a; assert(a == 0); let x = 4; fn f(y) { y + x } fn ap(g, v) { g(v) } ap(f, 1)", 5),
+            // `let mut`s, each boxed because a function captures it.
+            ("let mut n = 5; fn f(x) { x + n } f(1)", 6),
+            ("let mut nil = 3; fn f(x) { nil + x } f(1)", 4),
+            ("let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c", 12),
+            ("let mut c = 0; fn inc(x) { c = c + x; c } fn g(c) { c * 2 } inc(5) + g(3)", 11),
+            ("let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)", 4),
+            ("let mut x = 0; x = 2; fn f(y) { y + x } fn ap(g, v) { g(v) } ap(f, 1)", 3),
+            ("let mut x = 0; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x", 5),
+            ("let mut x = 0; x = 1; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x", 5),
+            // Shadowed by a parameter and read only in a closure inside the function, or only by a group member.
+            ("let n = 1; fn f(x) { let g = |y| y + n; g(x) } fn h(n) { f(n) } h(5)", 6),
+            ("let n = 1; fn a(x) { if x == 0 { n } else { b(x - 1) } } fn b(n) { a(n) } b(1)", 1),
+        ] {
+            lifted_agrees_everywhere(src, &Value::Nat(want));
+        }
+
+        // A shadowed root `let` a function reads gets a spelling of its own, which the function takes
+        // as an extra, so the parameter or `let` of its name keeps its own.
+        let out = defunc(&desugar(&parse("let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)").0.unwrap())).unwrap();
+        assert_eq!(emitted_params(&out, "f"), ["x", "n$1"]);
+        assert_eq!(emitted_params(&out, "g"), ["n", "n$1"]);
+        let src = "let mut c = 0; fn inc(x) { c = c + x; c } fn g(c) { c * 2 } inc(5) + g(3)";
+        let out = defunc(&desugar(&parse(src).0.unwrap())).unwrap();
+        assert_eq!(emitted_params(&out, "inc"), ["x", "$boxh0"]);
+        assert_eq!(emitted_params(&out, "g"), ["c"]);
+
+        // The first has no higher-order use, so `lower_program` tries direct lowering first, which
+        // refuses its read of `x`, and the retry through `defunc` takes it.
+        let core = desugar(&parse("let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)").0.unwrap());
+        crate::tm::lower_program(&core).expect("the retry through defunc lowers it");
+    }
+
+    /// Cyclic call graphs between emitted binders, each emitted as ONE binding group with a minted
+    /// binder: a BOTH function that dispatches at its own arity, directly or through another kept
+    /// `fn`, a cycle that leaves through one dispatcher and returns through another, one through a
+    /// source group, a nested `map`, a function passed as a value in its own body, and a lifted
+    /// function that calls its parent.
+    #[test]
+    fn cyclic_higher_order_call_graphs_lower_and_run() {
+        use crate::value::Value;
+        use std::rc::Rc;
+        let list = |items: &[bool]| {
+            items.iter().rev().fold(Value::Nil, |tail, &b| Value::Cons(Rc::new(Value::Bool(b)), Rc::new(tail)))
+        };
+        for (src, want) in [
+            ("fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)", Value::Nat(8)),
+            ("fn ap(g, y) { g(y) } fn f(x) { x + 1 } fn q(z) { ap(f, z) } q(1) + ap(q, 2)", Value::Nat(5)),
+            (
+                "fn add(a, b) { a + b } fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } \
+                 fn ap1(k, x) { k(x) } fn ap2(k, a, b) { k(a, b) } \
+                 f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)",
+                Value::Nat(18),
+            ),
+            (
+                "fn ap(f, x) { f(x) } fn inc(x) { x + 1 } fn again(x) { ap(inc, x) } \
+                 fn use_it(g, y) { g(y) } use_it(again, 5)",
+                Value::Nat(6),
+            ),
+            (
+                "fn ap(f, x) { f(x) } fn a(n) { if n == 0 { 0 } else { ap(b, n - 1) } } \
+                 fn b(n) { if n == 0 { 1 } else { a(n - 1) } } a(4)",
+                Value::Nat(0),
+            ),
+            ("[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()", Value::Nat(21)),
+            ("[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))", list(&[false, true])),
+            (
+                "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } \
+                 fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+                Value::Nat(5),
+            ),
+            ("fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)", Value::Nat(8)),
+        ] {
+            let (out, minted, _) = lifted_agrees_everywhere(src, &want);
+            // The cycle's group has a binder of its own: no member's source binder bills its frames.
+            let groups = find_all_groups(&out);
+            assert!(
+                groups.iter().any(|(id, members)| *members >= 2 && minted.contains(id)),
+                "{src}: no binding group with a minted binder in the output: {groups:?}"
+            );
+        }
+    }
+
+    /// Every `LetRecGroup` in `core`, as its binder id and member count.
+    fn find_all_groups(core: &Core) -> Vec<(NodeId, usize)> {
+        let mut out = Vec::new();
+        let mut stack = vec![core];
+        while let Some(n) = stack.pop() {
+            if let Core::LetRecGroup(id, bindings, _) = n {
+                out.push((*id, bindings.len()));
+            }
+            push_children(n, &mut stack);
+        }
+        out
+    }
+
+    /// The function binders around main, outermost first: each lone function's name, or a group's
+    /// member names joined by `+`.
+    fn binder_chain(core: &Core) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = core;
+        loop {
+            match cur {
+                Core::LetRec { name, body, .. } => {
+                    out.push(name.clone());
+                    cur = body;
+                }
+                Core::LetRecGroup(_, bindings, body) => {
+                    out.push(bindings.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("+"));
+                    cur = body;
+                }
+                _ => return out,
+            }
+        }
+    }
+
+    /// `existing_acyclic_programs_keep_their_binder_chains`' programs, none with a cycle or a function
+    /// reading a root `let`, and the binder chain `defunc` gives each.
+    const EXISTING_CHAINS: &[(&str, &[&str])] = &[
+        ("[3, 1, 2].map(|x| x + 1).fold(0, |acc, x| acc + x)", &["$apply1", "$list_map", "$apply2", "$list_fold"]),
+        ("let n = 2;\nlet add_n = |x| x + n;\nadd_n(40)", &["$apply1"]),
+        ("fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)", &["$apply1", "apply2"]),
+        (
+            "fn map(xs, f) { if is_empty(xs) { nil } else { cons(f(head(xs)), map(tail(xs), f)) } }\n\
+             fn fold(xs, acc, f) { if is_empty(xs) { acc } else { fold(tail(xs), f(acc, head(xs)), f) } }\n\
+             fn add(a, b) { a + b }\n\
+             fn add1(x) { x + 1 }\n\
+             fold([3, 1, 2].map(add1), 0, add)",
+            &["$apply1", "map", "$apply2", "fold"],
+        ),
+        (
+            "fn first(xs) { head(xs) } fn ap(g, x) { g(x) } let k = 0; fn head(x) { x + 10 } ap(first, [1, 2])",
+            &["$apply1", "ap"],
+        ),
+        (
+            "fn ap(f, x) { f(x) } fn twice(f, x) { ap(f, ap(f, x)) } let k = 0; fn ap(f, x) { f(x) * 10 } \
+             fn inc(x) { x + 1 } twice(inc, 1) + ap(inc, 1)",
+            &["$apply1", "ap$1", "twice", "ap$2"],
+        ),
+        (
+            "fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } \
+             fn ap(g, x) { g(x) } let k = 0; fn ev(n) { n + 5 } ap(od, 3) + ev(1)",
+            &["ev$1+od", "$apply1", "ap", "ev$2"],
+        ),
+        (
+            "fn od(n) { n * 30 } fn ap(g, x) { g(x) } let k = od(1); fn ev(n) { if n == 0 { 1 } else { od(n - 1) } } \
+             fn od(n) { if n == 0 { 0 } else { ev(n - 1) } } ap(ev, 4) + k",
+            &["od$1", "ev+od$2", "$apply1", "ap"],
+        ),
+        ("let nil = 2; let mut s = 0; for i in 0..3 { let f = |x| x + nil; s = s + f(i); } s", &["$apply1"]),
+        ("fn ap(g, x) { g(x) } let (a, b) = (1, 2); let (c, d) = (a + 10, b); ap(|y| y + c, d)", &["$apply1", "ap"]),
+        ("fn outer(n) { fn add(x) { x + n } add(1) + add(2) } outer(5)", &["add", "outer"]),
+        (
+            "fn compose(f, g, x) { f(g(x)) } fn inc(x) { x + 1 } fn dbl(x) { x * 2 } \
+             compose(inc, dbl, 5) + compose(dbl, inc, 5)",
+            &["$apply1", "compose"],
+        ),
+    ];
+
+    /// Programs with no cycle and no function reading a root `let` keep the binders `EXISTING_CHAINS`
+    /// pins, in its order, outermost first, and no group but the source's own. The programs are
+    /// `map-fold.rxt`, `closure.rxt`, some of `three_way_oracle.rs`' `CAPTURE_DEMOS` and this module's own
+    /// higher-order programs.
+    #[test]
+    fn existing_acyclic_programs_keep_their_binder_chains() {
+        for (src, chain) in EXISTING_CHAINS {
+            let core = desugar(&parse(src).0.unwrap());
+            let out = defunc(&core).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+            crate::tm::lower_rxm(&out).unwrap_or_else(|e| panic!("{src}: defunc's output must lower: {e:?}"));
+            assert_eq!(binder_chain(&out), *chain, "{src}");
+            let input = all_node_ids(&core);
+            for (id, _) in find_all_groups(&out) {
+                assert!(input.contains(&id), "{src}: a group with a minted binder, {id}");
+            }
         }
     }
 
@@ -2743,16 +3007,26 @@ mod tests {
         crate::tm::lower_rxm::lower_rxm(&d).expect("first-order");
     }
 
+    /// Two root `fn f`s and two root `let x`s: the second `f` reads the second `x`, which step 0b respells
+    /// `x$2` since the name means two root binders, and which that `f` takes as an extra.
     #[test]
-    fn guard_2_names_shadowed_binders_as_written() {
-        let src = "fn ap(g, v) { g(v) } fn f(y) { y } let x = 1; ap(f, 0); let x = 2; fn f(y) { y + x } ap(f, 1)";
-        let core = desugar(&parse(src).0.unwrap());
-        match crate::tm::lower_program(&core) {
-            Err(LowerError::Unsupported { what, .. }) => {
-                assert_eq!(what, "function `f` references an outer let binding `x`");
-            }
-            other => panic!("must refuse the outer let capture: {other:?}"),
-        }
+    fn a_function_reads_the_root_let_its_scope_gives_it_among_shadowed_ones() {
+        let src =
+            "fn ap(g, v) { g(v) } fn f(y) { y } let x = 1; ap(f, 0); let x = 2; fn f(y) { y + x } ap(f, 1) + f(10)";
+        defunc_preserves_and_lowers(src);
+        let out = defunc(&desugar(&parse(src).0.unwrap())).expect("defuncs");
+        assert_eq!(emitted_params(&out, "f$2"), ["y", "x$2"]);
+    }
+
+    /// A `fn` nested in a root closure reads a root `let` that a parameter elsewhere shadows: no root
+    /// function reads the `let`, so it keeps its name, and the nested function takes it as an extra by it.
+    #[test]
+    fn a_root_let_read_only_outside_root_functions_keeps_its_name() {
+        let src = "let k = 2; fn h(k) { k } [1].map(|x| { fn g(y) { y + k } g(x) }).sum() + h(0)";
+        defunc_preserves_and_lowers(src);
+        let out = defunc(&desugar(&parse(src).0.unwrap())).expect("defuncs");
+        assert_eq!(emitted_params(&out, "g"), ["y", "k"]);
+        assert!(!format!("{out:?}").contains("k$"), "{out:?}");
     }
 
     #[test]
@@ -3219,15 +3493,6 @@ mod tests {
     /// duplicate id, not by silently doubling the arithmetic inside it.
     #[test]
     fn no_output_node_id_is_duplicated() {
-        fn count_nodes(core: &Core) -> usize {
-            let mut n = 0;
-            let mut stack = vec![core];
-            while let Some(x) = stack.pop() {
-                n += 1;
-                push_children(x, &mut stack);
-            }
-            n
-        }
         for src in [
             // A named function value (`add1`) dispatched through `$apply1`, plus a kept recursive `map`.
             "fn map(xs,f){ if is_empty(xs){nil}else{cons(f(head(xs)),map(tail(xs),f))} } fn add1(x){x+1} map([1,2],add1)",
@@ -3258,6 +3523,13 @@ mod tests {
              fn scale(xs, k) { fn times(x) { x * k } map(xs, times) } scale([1, 2, 3], 2)",
             // A lifted BOTH function: its arm forwards its extra to the kept function, never a copy of it.
             "fn ap(g, v) { g(v) } fn p(k) { fn add(x) { x + k } add(1) + ap(add, 2) } p(10)",
+            // A root BOTH function that reads a root `let`: its arm forwards the extra too.
+            "let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)",
+            // A cycle through a BOTH function's own dispatcher, emitted as one minted group.
+            "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
+            // A cycle through a source group: the group's members and the dispatcher share one binder.
+            "fn ap(f, x) { f(x) } fn a(n) { if n == 0 { 0 } else { ap(b, n - 1) } } \
+             fn b(n) { if n == 0 { 1 } else { a(n - 1) } } a(4)",
         ] {
             let core = desugar(&parse(src).0.unwrap());
             // The premise: desugar itself hands out one id per node, so a duplicate in the output is

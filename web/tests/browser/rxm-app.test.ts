@@ -13,8 +13,8 @@ import { pressToEnd } from './user-event-fixture'
 const SAMPLE = 'let x = 40; x + 2'
 /** 34 ones multiplied: one multiplication past `MAX_MUL_INSTRS`, so the TM refuses the machine; rxm runs 68 instructions. */
 const TOO_LARGE_FOR_TM = Array.from({ length: 34 }, () => '1').join(' * ')
-/** A function passed where the first-order backends cannot follow it: λ runs it, rxm and TM decline. */
-const HIGHER_ORDER = 'fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)'
+/** A nested function used as a value where a later `let` rebinds what it reads: λ runs it, rxm and TM decline. */
+const HIGHER_ORDER = 'fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)'
 const FACT3 = 'fn fact(n) { if n == 0 { 1 } else { n * fact(n - 1) } } fact(3)'
 /**
  * `upto(600)`: 8,413 instructions, whose frames carry up to eight saved frames and sixteen cells, so recording them
@@ -158,7 +158,7 @@ describe('the rxm leg in the app', () => {
     expect(rows()).toHaveLength(0)
     const rxm = segments().find((s) => s.startsWith('rxm '))
     expect(rxm).toMatch(/^rxm declined — the rxm backend does not support /)
-    expect(segments().find((s) => s.startsWith('λ '))).toMatch(/^λ 8 · /)
+    expect(segments().find((s) => s.startsWith('λ '))).toMatch(/^λ 6 · /)
   })
 })
 

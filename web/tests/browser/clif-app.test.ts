@@ -14,8 +14,8 @@ import { runPast } from './user-event-fixture'
  */
 
 const FACT = EXAMPLES.find((e) => e.id === 'fact')?.text ?? ''
-/** The rxm leg declines a named function that captures an outer let binding. */
-const OUTER_CAPTURE = 'let n = 5; fn f(x) { x + n } fn apply(g, x) { g(x) } apply(f, 1)'
+/** The rxm leg declines a nested function used as a value where a later `let` rebinds what it reads. */
+const OUTER_CAPTURE = 'fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)'
 
 /** Each long case's own bound, past every wait in it. */
 const CASE_MS = 60_000

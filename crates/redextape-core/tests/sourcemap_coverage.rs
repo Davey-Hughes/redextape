@@ -87,7 +87,7 @@ const BOTH_BACKENDS: &[&str] = &[
 /// rejected by `lower_rxm` and reaches the TM half only through `defunc` — which is the point: a
 /// corpus that is entirely first-order never runs `lower_program_mapped`'s defunc branch, and an
 /// invariant that holds only on the direct path (such as "the root is always covered") looks true
-/// forever. The λ backend accepts all five, so the λ half is still exhaustive for them; the TM half is
+/// forever. The λ backend accepts every one, so the λ half is still exhaustive for them; the TM half is
 /// NOT, because `defunc` rewrites the tree and a node it dissolves has no lowering left to point at.
 const HIGHER_ORDER: &[&str] = &[
     "fn apply2(f, x) { f(x) } fn add1(x) { x + 1 } apply2(add1, 5)",
@@ -98,6 +98,10 @@ const HIGHER_ORDER: &[&str] = &[
     "fn ap(f, x) { f(x) } let add = |y| |z| y + z; ap(ap(add, 4), 5)",
     // A variant passed as a function: the constructor lambda desugar builds at the path.
     "enum Option<T> { None, Some(T) } fn ap(f, x) { f(x) } ap(Option::Some, 3)",
+    // A root `let` a function used as a value reads, which `defunc` passes as an extra.
+    "let base = 10; fn f(x) { x + base } fn ap(g, x) { g(x) } ap(f, 5)",
+    // A cycle through `t`'s own dispatcher, which `defunc` emits as one binding group.
+    "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
 ];
 
 /// Every `NodeId` appearing anywhere in the tree. Iterative on purpose — see the note below.

@@ -1066,12 +1066,10 @@ const CAPTURE_BOX_DEMOS: &[&str] = &[
 ];
 
 const CAPTURE_REFUSED_DEMOS: &[&str] = &[
-    // A `fn` reads a root `let` or `let mut` named `nil`, itself or through a closure.
-    "let nil = 3; fn f(x) { nil + x } f(1)",
-    "let mut nil = 3; fn f(x) { nil + x } f(1)",
-    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
-    // A `fn nil` passed as a value in its own body, to a parameter named like a builtin.
-    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    // A nested `fn` reads a parameter named `nil` that a later `let` rebinds where the `fn` is called.
+    "fn p(nil) { fn g(x) { x + nil } let nil = 100; g(1) } p(3)",
+    // A nested `fn` writes a parameter named `nil`, whose box handle would have to stand in for the parameter.
+    "fn p(nil) { fn bump() { nil = nil + 1; nil } bump() } p(3)",
 ];
 
 const CAPTURE_LITERAL_DEMOS: &[&str] = &[
@@ -1125,6 +1123,59 @@ fn native_refuses_the_refused_capture_demos() {
     for src in CAPTURE_REFUSED_DEMOS {
         let outcome = run_native(&core_of(src), DEFAULT_CAPS);
         assert!(matches!(outcome, NativeRun::LowerError(_)), "native did not refuse {src}: {outcome:?}");
+    }
+}
+
+/// A copy of `three_way_oracle.rs`'s `ROOT_LET_WIDE_DEMOS`: the unary TM refuses its `100` with `Overflow`,
+/// so it runs four-way on the binary encoding alone.
+const ROOT_LET_WIDE_DEMOS: &[&str] =
+    &["let n = 1; fn f(x) { x + n } let n = 100; f(5)", "let n = 1; fn f(x) { x + n } { let n = 100; f(5) }"];
+
+/// Root `let`s functions read and cyclic higher-order call graphs, copies of `redextape-core`'s
+/// `three_way_oracle.rs` `ROOT_LET_AND_HO_CYCLE_DEMOS` and `ROOT_LET_MUT_DEMOS`, kept equal to them by that
+/// file's `root_let_and_ho_cycle_demos_stay_synced_with_every_copy`. λ runs every program of the first and
+/// refuses the second.
+const ROOT_LET_AND_HO_CYCLE_DEMOS: &[&str] = &[
+    "let base = 10; fn f(x) { x + base } f(5)",
+    "let a = 1; fn f(x) { x + a } let b = 2; fn g(x) { f(x) + b } g(3)",
+    "let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)",
+    "let base = 10; fn a(n) { if n == 0 { base } else { b(n - 1) } } fn b(n) { if n == 0 { 0 } else { a(n - 1) } } b(1)",
+    "let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)",
+    "let k = 2; let add = |x| x + k; fn apply_add(y) { add(y) } apply_add(5)",
+    "let nil = 3; fn f(x) { nil + x } f(1)",
+    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
+    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    "[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()",
+    "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
+    "fn add(a, b) { a + b } fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } fn ap1(k, x) { k(x) } fn ap2(k, a, b) { k(a, b) } f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)",
+    "fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)",
+];
+const ROOT_LET_MUT_DEMOS: &[&str] = &[
+    "let mut nil = 3; fn f(x) { nil + x } f(1)",
+    "let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c",
+    "let mut c = 0; fn inc(x) { c = c + x; c } fn g(c) { c * 2 } inc(5) + g(3)",
+    "let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)",
+    "let mut x = 0; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x",
+];
+
+#[test]
+fn four_way_oracle_on_root_lets_and_ho_cycles() {
+    for (_, kind) in encodings() {
+        for src in ROOT_LET_AND_HO_CYCLE_DEMOS {
+            assert_four_way(src, kind);
+        }
+    }
+    for src in ROOT_LET_WIDE_DEMOS {
+        assert_four_way(src, EncodingKind::Binary);
+    }
+}
+
+/// The `let mut` demos run here too: `assert_native_matches_rxm` holds rxm to the reference first, and λ,
+/// which does not run them, is not a leg.
+#[test]
+fn native_matches_rxm_interp_on_root_lets_and_ho_cycles() {
+    for src in ROOT_LET_AND_HO_CYCLE_DEMOS.iter().chain(ROOT_LET_WIDE_DEMOS).chain(ROOT_LET_MUT_DEMOS) {
+        assert_native_matches_rxm(src);
     }
 }
 
@@ -2307,6 +2358,9 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("CAPTURE_BOX_DEMOS", CAPTURE_BOX_DEMOS, Read::Rxt),
     ("CAPTURE_REFUSED_DEMOS", CAPTURE_REFUSED_DEMOS, Read::Rxt),
     ("CAPTURE_LITERAL_DEMOS", CAPTURE_LITERAL_DEMOS, Read::Rxt),
+    ("ROOT_LET_AND_HO_CYCLE_DEMOS", ROOT_LET_AND_HO_CYCLE_DEMOS, Read::Rxt),
+    ("ROOT_LET_WIDE_DEMOS", ROOT_LET_WIDE_DEMOS, Read::Rxt),
+    ("ROOT_LET_MUT_DEMOS", ROOT_LET_MUT_DEMOS, Read::Rxt),
     ("MUTABLE_TM_ONLY_DEMOS", MUTABLE_TM_ONLY_DEMOS, Read::Rxt),
     ("MUTABLE_DEMOS", MUTABLE_DEMOS, Read::Rxt),
     ("TYPE_ANNOTATION_DEMOS", TYPE_ANNOTATION_DEMOS, Read::Rxt),
@@ -2359,6 +2413,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("LIFT_FAULT_DEMOS", LIFT_FAULT_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_DEMOS", KNOWN_CLOSURE_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_ML_DEMOS", KNOWN_CLOSURE_ML_DEMOS, Read::Ml),
+    ("KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS", KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
@@ -2368,7 +2423,7 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("NAMED_EQUALITY_SKIPPED_FAULTS", NAMED_EQUALITY_SKIPPED_FAULTS, Read::Rxt),
     ("OPTION_DEMOS", OPTION_DEMOS, Read::Rxt),
     ("OPTION_LAMBDA_CAPPED_DEMOS", OPTION_LAMBDA_CAPPED_DEMOS, Read::Rxt),
-    ("OPTION_RXM_REFUSED_DEMOS", OPTION_RXM_REFUSED_DEMOS, Read::Rxt),
+    ("OPTION_NESTED_CLOSURE_DEMOS", OPTION_NESTED_CLOSURE_DEMOS, Read::Rxt),
     ("OPTION_FAULT_DEMOS", OPTION_FAULT_DEMOS, Read::Rxt),
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
@@ -2376,8 +2431,8 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
     ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),
-    ("ML_LIBRARY_CURRIED_ONLY_DEMOS", ML_LIBRARY_CURRIED_ONLY_DEMOS, Read::Ml),
-    ("ML_LIBRARY_REFUSED_DEMOS", ML_LIBRARY_REFUSED_DEMOS, Read::Ml),
+    ("ML_LIBRARY_PARTIAL_CLOSURE_DEMOS", ML_LIBRARY_PARTIAL_CLOSURE_DEMOS, Read::Ml),
+    ("ML_LIBRARY_FOLD_RECURSION_DEMOS", ML_LIBRARY_FOLD_RECURSION_DEMOS, Read::Ml),
     ("ML_LIBRARY_FAULT_DEMOS", ML_LIBRARY_FAULT_DEMOS, Read::Ml),
     ("C_EVERYDAY_DEMOS", C_EVERYDAY_DEMOS, Read::C),
     ("C_LETTER_DEMOS", C_LETTER_DEMOS, Read::C),
@@ -2507,6 +2562,10 @@ const KNOWN_CLOSURE_DEMOS: &[&str] = &[
 const KNOWN_CLOSURE_ML_DEMOS: &[&str] = &["let add3 a b c = a + b + c let rec map f xs = match xs with \
      | [] -> [] | x :: rest -> f x :: map f rest let main = map (add3 (1 + 1) 2) [1; 2]"];
 
+/// See `KNOWN_CLOSURE_DEMOS`; rxML, run in both currying modes.
+const KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS: &[&str] = &["let inc x = x + 1 let ap f x = f x let rec go n f x = \
+     if n = 0 then f x else go (n - 1) f (f x) let main = ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)"];
+
 /// See `KNOWN_CLOSURE_DEMOS`; λ refuses it.
 const KNOWN_CLOSURE_TM_ONLY_DEMOS: &[&str] = &["fn adder(k) { |x| x + k } fn go(a, f, b) { f(a) * 2 + b } \
      let mut n = 1; go({ n = n + 1; n }, adder({ n = n * 5; n }), { n = n + 3; n })"];
@@ -2519,7 +2578,7 @@ fn native_matches_rxm_interp_on_known_closures() {
     for src in KNOWN_CLOSURE_DEMOS.iter().chain(KNOWN_CLOSURE_TM_ONLY_DEMOS) {
         assert_native_matches_rxm(src);
     }
-    for src in KNOWN_CLOSURE_ML_DEMOS {
+    for src in KNOWN_CLOSURE_ML_DEMOS.iter().chain(KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS) {
         for options in both_modes() {
             assert_native_matches_rxm_with(Language::Ml, options, src);
         }
@@ -2641,10 +2700,10 @@ fn native_compares_a_recursive_value_past_the_reference_depth_limit() {
 }
 
 /// The library's `Option` and the new list methods. Copies of `redextape-core`'s `three_way_oracle.rs`
-/// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_RXM_REFUSED_DEMOS` and `OPTION_FAULT_DEMOS`, kept
+/// `OPTION_DEMOS`, `OPTION_LAMBDA_CAPPED_DEMOS`, `OPTION_NESTED_CLOSURE_DEMOS` and `OPTION_FAULT_DEMOS`, kept
 /// equal to them by that file's `option_demos_stay_synced_with_every_copy`; here and not in
 /// `common/corpus.rs` for the reason `FUNCTION_RESULT_DEMOS` gives. λ caps on the second list, which native
-/// runs; the third has no rxm lowering, so native refuses it.
+/// runs; every leg runs the third.
 const OPTION_DEMOS: &[&str] = &[
     "([4, 5, 6].take(2), [4, 5].take(9), [4, 5].take(0))",
     "([4, 5, 6].skip(2), [4, 5].skip(9))",
@@ -2670,7 +2729,7 @@ const OPTION_DEMOS: &[&str] = &[
 ];
 const OPTION_LAMBDA_CAPPED_DEMOS: &[&str] =
     &["[1, 2, 3, 4, 5, 6, 7, 8].sort()", "[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]].concat()"];
-const OPTION_RXM_REFUSED_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
+const OPTION_NESTED_CLOSURE_DEMOS: &[&str] = &["[[1, 2], [3]].map(|xs| xs.any(|x| x > 2))"];
 const OPTION_FAULT_DEMOS: &[&str] = &["[1, 0].any(|x| 4 / x > 5)"];
 
 /// Both encodings in one test, as the enums run.
@@ -2691,13 +2750,12 @@ fn native_matches_rxm_interp_on_option_and_the_new_list_methods() {
 }
 
 #[test]
-fn native_refuses_a_closure_calling_any_inside_map() {
-    for src in OPTION_RXM_REFUSED_DEMOS {
-        let outcome = run_native(&core_of(src), DEFAULT_CAPS);
-        assert!(
-            matches!(&outcome, NativeRun::LowerError(e) if e.to_string().contains("cyclic higher-order call graph")),
-            "native did not refuse {src}: {outcome:?}"
-        );
+fn every_leg_runs_a_closure_calling_any_inside_map() {
+    for src in OPTION_NESTED_CLOSURE_DEMOS {
+        for (_, kind) in encodings() {
+            assert_four_way(src, kind);
+        }
+        assert_native_matches_rxm(src);
     }
 }
 
@@ -2755,17 +2813,17 @@ const ML_LIBRARY_TM_CAPPED_DEMOS: &[&str] =
     &["let add a b = a + b let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2])"];
 
 /// A library function partially applied to a closure and called later, and one mapped over a list:
-/// curried, every leg answers; all at once, every rxm backend refuses with `defunc`'s cyclic
-/// higher-order call graph, as redextape's `ys.map(…)` inside a closure is refused, while the reference
-/// and λ answer.
-const ML_LIBRARY_CURRIED_ONLY_DEMOS: &[&str] = &[
+/// every leg answers in both modes. All at once, the call graph through `List.map`'s dispatchers is a
+/// cycle, which `defunc` emits as one binding group, as it does redextape's `ys.map(…)` inside a closure.
+const ML_LIBRARY_PARTIAL_CLOSURE_DEMOS: &[&str] = &[
     "let main = let g = List.map (fun n -> n + 1) in g [1; 2]",
     "let main = List.map (List.map (fun n -> n + 1)) [[1]; [2]]",
 ];
 
-/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes every rxm
-/// backend refuses with the cyclic higher-order call graph, while the reference and λ answer.
-const ML_LIBRARY_REFUSED_DEMOS: &[&str] =
+/// A function that calls itself in a closure it passes to `List.fold_left`: in both modes the function
+/// and the fold's dispatcher are a cycle, which `defunc` emits as one binding group. Curried, the unary TM
+/// caps as it does on the folds; every other leg answers in both modes.
+const ML_LIBRARY_FOLD_RECURSION_DEMOS: &[&str] =
     &["let rec tri n = List.fold_left (fun acc k -> acc + tri k) n (if n = 0 then [] else [n - 1]) let main = tri 3"];
 
 /// The library's faults, which are its builtins': `head of empty list` and `tail of empty list`.
@@ -2775,24 +2833,26 @@ const ML_LIBRARY_FAULT_DEMOS: &[&str] =
 const CURRIED: Options = Options { currying: Currying::Curried };
 const ALL_AT_ONCE: Options = Options { currying: Currying::AllAtOnce };
 
-/// The library demos on all four legs in each mode, the folds with only the binary TM curried, where
-/// the unary one caps, and the fold over a map without a TM curried, where both cap.
+/// The library demos on all four legs in each mode, the folds and the recursion through a fold with only
+/// the binary TM curried, where the unary one caps, and the fold over a map without a TM curried, where
+/// both cap.
 #[test]
 fn four_way_oracle_on_the_ml_library_demos_in_both_modes() {
     for (_, kind) in encodings() {
         for options in both_modes() {
-            for src in ML_LIBRARY_DEMOS {
+            for src in ML_LIBRARY_DEMOS.iter().chain(ML_LIBRARY_PARTIAL_CLOSURE_DEMOS) {
                 assert_four_way_with(Language::Ml, options, src, kind);
             }
         }
-        for src in ML_LIBRARY_UNARY_CAPPED_DEMOS.iter().chain(ML_LIBRARY_TM_CAPPED_DEMOS) {
+        for src in ML_LIBRARY_UNARY_CAPPED_DEMOS
+            .iter()
+            .chain(ML_LIBRARY_TM_CAPPED_DEMOS)
+            .chain(ML_LIBRARY_FOLD_RECURSION_DEMOS)
+        {
             assert_four_way_with(Language::Ml, ALL_AT_ONCE, src, kind);
         }
-        for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
-            assert_four_way_with(Language::Ml, CURRIED, src, kind);
-        }
     }
-    for src in ML_LIBRARY_UNARY_CAPPED_DEMOS {
+    for src in ML_LIBRARY_UNARY_CAPPED_DEMOS.iter().chain(ML_LIBRARY_FOLD_RECURSION_DEMOS) {
         assert_four_way_with(Language::Ml, CURRIED, src, EncodingKind::Binary);
     }
 }
@@ -2801,31 +2861,14 @@ fn four_way_oracle_on_the_ml_library_demos_in_both_modes() {
 #[test]
 fn native_matches_rxm_interp_on_the_ml_library_demos_in_both_modes() {
     for options in both_modes() {
-        for src in ML_LIBRARY_DEMOS.iter().chain(ML_LIBRARY_UNARY_CAPPED_DEMOS).chain(ML_LIBRARY_TM_CAPPED_DEMOS) {
+        for src in ML_LIBRARY_DEMOS
+            .iter()
+            .chain(ML_LIBRARY_UNARY_CAPPED_DEMOS)
+            .chain(ML_LIBRARY_TM_CAPPED_DEMOS)
+            .chain(ML_LIBRARY_PARTIAL_CLOSURE_DEMOS)
+            .chain(ML_LIBRARY_FOLD_RECURSION_DEMOS)
+        {
             assert_native_matches_rxm_with(Language::Ml, options, src);
-        }
-    }
-    for src in ML_LIBRARY_CURRIED_ONLY_DEMOS {
-        assert_native_matches_rxm_with(Language::Ml, CURRIED, src);
-    }
-}
-
-/// Native refuses, as the rxm lowering does, for a cyclic higher-order call graph: the closures over a
-/// partial library call all at once, and recursion through a fold's closure in both modes.
-#[test]
-fn native_refuses_the_ml_library_cyclic_call_graphs() {
-    let refused = ML_LIBRARY_CURRIED_ONLY_DEMOS
-        .iter()
-        .map(|src| (ALL_AT_ONCE, *src))
-        .chain(ML_LIBRARY_REFUSED_DEMOS.iter().flat_map(|src| both_modes().map(|options| (options, *src))));
-    for (options, src) in refused {
-        let reference = run_with(Language::Ml, options, src);
-        let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
-        assert!(reference.is_ok(), "the reference runs {src}: {reference:?}");
-        match run_native(&core, DEFAULT_CAPS) {
-            NativeRun::LowerError(redextape_core::tm::LowerError::Unsupported { what, .. })
-                if what.starts_with("cyclic higher-order call graph") => {}
-            other => panic!("{src} ({options:?}): expected the cyclic higher-order call graph refusal, got {other:?}"),
         }
     }
 }

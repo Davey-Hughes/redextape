@@ -1855,29 +1855,31 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
 
-        // Known `go` closures meet at `ap`'s parameter, so the rewrite keeps a cycle `defunc` refuses.
+    /// Known `go` closures meet at `ap`'s parameter, so the rewrite keeps a cycle, which `defunc` emits as one
+    /// binding group: the rewrite lowers, and it and the program as built give the same value.
+    #[test]
+    fn a_rewrite_that_keeps_a_cycle_lowers() {
         let src = "let inc x = x + 1 let ap f x = f x let rec go n f x = if n = 0 then f x else go (n - 1) f (f x) \
                    let main = ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)";
         let core = core_in(Language::Ml, Currying::Curried, src);
         let rw = rewrite(&core).expect("a rewrite");
-        assert!(lower_program(&rw.core).is_err());
-        let program = lower(&core).unwrap().program;
-        assert_eq!(program, lower_program(&core).unwrap());
-        assert_eq!(rxm_nat(&program), Value::Nat(4));
+        assert_eq!(rxm_nat(&lower_program(&rw.core).expect("the rewrite lowers")), Value::Nat(4));
+        assert_eq!(rxm_nat(&lower_program(&core).unwrap()), Value::Nat(4));
     }
 
     /// A program `lower_program` refuses can still run optimized; one refused both ways is refused as built.
     #[test]
     fn refused_as_built_runs_optimized() {
-        let core = core_of("[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()");
+        // The nested `g` is used where a later `let` rebinds the `n` it reads, which `defunc` refuses; the
+        // rewrite calls the known closure `ap` receives directly, with the `n` it read.
+        let core = core_of("fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)");
         let Err(LowerError::Unsupported { what, .. }) = lower_program(&core) else { panic!("lowers as built") };
-        assert_eq!(what, "cyclic higher-order call graph through `$list_map`");
-        assert_eq!(rxm_nat(&lower_program_as(&core, RxmForm::Optimized).unwrap()), Value::Nat(21));
+        assert_eq!(what, "nested function `g` used where `n` is rebound");
+        assert_eq!(rxm_nat(&lower_program_as(&core, RxmForm::Optimized).unwrap()), Value::Nat(6));
 
-        let src = "let inc x = x + 1 let ap f x = f x let rec go n f x = if n = 0 then f x else go (n - 1) f (f x) \
-                   let main = ap (if 1 = 1 then go 2 inc else inc) (go 0 inc 0)";
-        let core = core_in(Language::Ml, Currying::AllAtOnce, src);
+        let core = core_of("fn ap(f, x) { f(x) } ap(head, [1])");
         let built = lower_program(&core).expect_err("refused as built");
         assert_eq!(lower_program_as(&core, RxmForm::Optimized).expect_err("refused optimized"), built);
     }

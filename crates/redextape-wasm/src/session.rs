@@ -3016,17 +3016,17 @@ mod tests {
         assert!(declined.clif_input().is_none(), "no rxm leg, no program to send");
     }
 
-    /// `defunc`'s refusal declines the rxm leg too, in its own words: `t` is both called by name and passed as
-    /// a value, and its body applies its parameter at its own arity, closing a cycle through `t`'s dispatcher
-    /// — the shape `defunc.rs`'s module doc names first. The reference and λ legs run it; rxm and TM cannot.
+    /// `defunc`'s refusal declines the rxm leg too, in its own words: the nested `g` reads `p`'s `n`, and is
+    /// called where a later `let` rebinds `n`, so no value `defunc` could pass it is the one it read. The
+    /// reference and λ legs run it; rxm and TM cannot.
     #[test]
     fn a_program_defunc_refuses_declines_the_rxm_leg_with_its_reason() {
-        let src = "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)";
+        let src = "fn p(n) { fn g(x) { x + n } let n = 100; g(1) } p(5)";
         let s = Session::compile(src, EncodingKind::Unary).session.expect("compiles");
         let st = s.rxm_status();
         assert_eq!(
             (st.available, st.reason.as_str()),
-            (false, "the rxm backend does not support cyclic higher-order call graph through `t`")
+            (false, "the rxm backend does not support nested function `g` used where `n` is rebound")
         );
         assert!(s.lambda_status().available, "the λ leg runs it, so the refusal is the rxm lowering's own");
     }

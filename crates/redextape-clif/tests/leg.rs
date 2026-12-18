@@ -594,12 +594,10 @@ const CAPTURE_BOX_DEMOS: &[&str] = &[
 ];
 
 const CAPTURE_REFUSED_DEMOS: &[&str] = &[
-    // A `fn` reads a root `let` or `let mut` named `nil`, itself or through a closure.
-    "let nil = 3; fn f(x) { nil + x } f(1)",
-    "let mut nil = 3; fn f(x) { nil + x } f(1)",
-    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
-    // A `fn nil` passed as a value in its own body, to a parameter named like a builtin.
-    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    // A nested `fn` reads a parameter named `nil` that a later `let` rebinds where the `fn` is called.
+    "fn p(nil) { fn g(x) { x + nil } let nil = 100; g(1) } p(3)",
+    // A nested `fn` writes a parameter named `nil`, whose box handle would have to stand in for the parameter.
+    "fn p(nil) { fn bump() { nil = nil + 1; nil } bump() } p(3)",
 ];
 
 const CAPTURE_LITERAL_DEMOS: &[&str] = &[
@@ -622,16 +620,21 @@ const CAPTURE_LITERAL_DEMOS: &[&str] = &[
 #[test]
 fn a_capture_demo_ends_with_the_references_value() {
     for src in CAPTURE_DEMOS.iter().chain(CAPTURE_TM_ONLY_DEMOS).chain(CAPTURE_BOX_DEMOS) {
-        let ty = result_type(&parse(src).0.unwrap()).unwrap();
-        let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &ty, usize::MAX).unwrap() };
-        for listing in LISTINGS {
-            let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
-            assert!(scouted.find_end(u64::MAX));
-            assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
-            let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
-            step_to_stop(&mut stepped);
-            assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
-        }
+        assert_ends_with_the_references_value(src);
+    }
+}
+
+/// `src` ends with the reference's value, from the scout's end and the cursor's, in both listings.
+fn assert_ends_with_the_references_value(src: &str) {
+    let ty = result_type(&parse(src).0.unwrap()).unwrap();
+    let want = Decoded::Value { text: format_value_capped(&run(src).unwrap(), &ty, usize::MAX).unwrap() };
+    for listing in LISTINGS {
+        let mut scouted = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+        assert!(scouted.find_end(u64::MAX));
+        assert_eq!(scouted.value(), want, "{}: the scout's end of {src}", listing.name());
+        let mut stepped = leg(src, ty.clone(), DEFAULT_CAPS, listing);
+        step_to_stop(&mut stepped);
+        assert_eq!(stepped.value(), want, "{}: the cursor's end of {src}", listing.name());
     }
 }
 
@@ -666,6 +669,45 @@ fn a_refused_capture_demo_builds_no_leg() {
     for src in CAPTURE_REFUSED_DEMOS {
         let Err(e) = lower_program(&desugar(&parse(src).0.unwrap())) else { panic!("{src} lowered") };
         assert!(!decline_reason(&e).is_empty(), "{src}: no sentence");
+    }
+}
+
+/// Root `let`s functions read and cyclic higher-order call graphs, copies of `redextape-core`'s
+/// `three_way_oracle.rs` `ROOT_LET_AND_HO_CYCLE_DEMOS`, `ROOT_LET_WIDE_DEMOS` and `ROOT_LET_MUT_DEMOS`, kept equal
+/// to them by that file's `root_let_and_ho_cycle_demos_stay_synced_with_every_copy`.
+const ROOT_LET_AND_HO_CYCLE_DEMOS: &[&str] = &[
+    "let base = 10; fn f(x) { x + base } f(5)",
+    "let a = 1; fn f(x) { x + a } let b = 2; fn g(x) { f(x) + b } g(3)",
+    "let n = 1; fn f(x) { x + n } fn g(n) { f(n) } g(5)",
+    "let base = 10; fn a(n) { if n == 0 { base } else { b(n - 1) } } fn b(n) { if n == 0 { 0 } else { a(n - 1) } } b(1)",
+    "let n = 5; fn f(x) { x + n } fn ap(g, x) { g(x) } f(1) + ap(f, 1)",
+    "let k = 2; let add = |x| x + k; fn apply_add(y) { add(y) } apply_add(5)",
+    "let nil = 3; fn f(x) { nil + x } f(1)",
+    "let nil = 3; fn f(x) { let g = |y| y + nil; g(x) } f(1)",
+    "fn ap(head, x) { head(x) } fn mk(x) { [x, x] } fn nil(xs) { if is_empty(xs) { 5 } else { ap(nil, tail(xs)) } } nil(mk(1))",
+    "[1, 2].map(|x| [3, 4].map(|y| x * y).sum()).sum()",
+    "fn inc(x) { x + 1 } fn t(g) { g(3) } fn ap(h, y) { h(y) } t(inc) + ap(t, inc)",
+    "fn add(a, b) { a + b } fn inc(x) { x + 1 } fn f(g) { g(1, 2) } fn h(p, q) { p(q) } fn ap1(k, x) { k(x) } fn ap2(k, a, b) { k(a, b) } f(add) + h(inc, 5) + ap1(f, add) + ap2(h, inc, 5)",
+    "fn p(n, d) { fn go(k) { if k == 0 { d } else { p(k - 1, d) + 1 } } go(n) } p(3, 5)",
+];
+
+const ROOT_LET_WIDE_DEMOS: &[&str] =
+    &["let n = 1; fn f(x) { x + n } let n = 100; f(5)", "let n = 1; fn f(x) { x + n } { let n = 100; f(5) }"];
+
+const ROOT_LET_MUT_DEMOS: &[&str] = &[
+    "let mut nil = 3; fn f(x) { nil + x } f(1)",
+    "let mut c = 0; fn inc(x) { c = c + x; c } inc(2) + inc(3) + c",
+    "let mut c = 0; fn inc(x) { c = c + x; c } fn g(c) { c * 2 } inc(5) + g(3)",
+    "let mut x = 0; while x < 3 { x = x + 1; } fn f(y) { y + x } f(1)",
+    "let mut x = 0; fn set(v) { x = v; v } fn ap(g, v) { g(v) } ap(set, 5); x",
+];
+
+/// Each root `let` and cycle demo ends with the reference's value, for the reason
+/// `a_capture_demo_ends_with_the_references_value` gives.
+#[test]
+fn a_root_let_or_cycle_demo_ends_with_the_references_value() {
+    for src in ROOT_LET_AND_HO_CYCLE_DEMOS.iter().chain(ROOT_LET_WIDE_DEMOS).chain(ROOT_LET_MUT_DEMOS) {
+        assert_ends_with_the_references_value(src);
     }
 }
 
