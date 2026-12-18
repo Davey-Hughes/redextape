@@ -49,8 +49,10 @@ pub struct Rewrite {
     pub origin: BTreeMap<NodeId, NodeId>,
 }
 
-/// `RxmForm::Optimized`'s lowering. A program `lower_rxm` takes directly is lowered as built; otherwise the
-/// rewrite is lowered when there is one and it lowers, and the as-built lowering answers when it does not.
+/// `core` lowered with this pass alone, for its own tests: `RxmForm::Optimized` lowers through
+/// `tm::lower_optimized_core`, which inlines as well. A program `lower_rxm` takes directly is lowered as built;
+/// otherwise the rewrite is lowered when there is one and it lowers, and the as-built lowering answers when it does
+/// not.
 ///
 /// # Errors
 ///
@@ -106,7 +108,7 @@ pub fn rewrite(core: &Core) -> Option<Rewrite> {
 // --- names ---------------------------------------------------------------------------------------
 
 /// Whether `name` is a builtin an output binder must not take: a reference to it would find the binder.
-fn reserved(name: &str) -> bool {
+pub(crate) fn reserved(name: &str) -> bool {
     BUILTIN_NAMES.contains(&name) || name.starts_with("$box") || name == "$nil"
 }
 
@@ -114,9 +116,15 @@ fn reserved(name: &str) -> bool {
 /// name the first time; later ones become `name$r1`, `name$r2`, …, which no source or scaffolding name
 /// spells (`defunc` spells its own `name$1`). Node ids do not change.
 fn rename(core: &Core) -> Core {
+    rename_tagged(core, "r")
+}
+
+/// `rename`, with later binders spelled `name${tag}1`, `name${tag}2`, …, so a second pass that renames
+/// again picks names the first pass's cannot be.
+pub(crate) fn rename_tagged(core: &Core, tag: &'static str) -> Core {
     let mut free = BTreeSet::new();
     collect_free(core, &mut Vec::new(), &mut free);
-    let mut r = Renamer { taken: free, next: 0 };
+    let mut r = Renamer { taken: free, next: 0, tag };
     r.walk(core, &mut Vec::new())
 }
 
@@ -163,6 +171,7 @@ fn collect_free(node: &Core, scope: &mut Vec<String>, free: &mut BTreeSet<String
 struct Renamer {
     taken: BTreeSet<String>,
     next: usize,
+    tag: &'static str,
 }
 
 impl Renamer {
@@ -172,7 +181,7 @@ impl Renamer {
         }
         loop {
             self.next += 1;
-            let candidate = format!("{name}$r{}", self.next);
+            let candidate = format!("{name}${}{}", self.tag, self.next);
             if self.taken.insert(candidate.clone()) {
                 return candidate;
             }

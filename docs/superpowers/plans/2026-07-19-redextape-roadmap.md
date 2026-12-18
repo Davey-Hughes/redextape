@@ -58414,3 +58414,81 @@ With the walk counting reads in every `fn`'s value, the same sweep changes one `
 - **A builtin used as a bare value**, as in `ap(head, [1])`; **a function used where one of its extras is
   rebound**, as in `fn ap(f, v) { f(v) } fn p(n) { fn g(x) { x + n } let n = 100; ap(g, 1) } p(5)` as built; and
   **a boxed mutable that is also a parameter's name**, as in `fn p(nil) { fn bump() { nil = nil + 1; nil } bump() } p(3)`.
+
+#### OPTIMIZED rxm INLINES SMALL DIRECT CALLS (2026-12-18 UTC, lane `core-inline-direct-calls`, on `main` at `d0a519ba` (#322))
+
+This takes the ranked pass set's third entry, inlining, which `known_closures` left open. `RxmForm::Optimized` now
+runs `tm/inline.rs` after `known_closures` and before `defunc` and `lower_rxm`, and on first-order programs too: a
+direct call of a small non-recursive function becomes a copy of its body, so the TMs no longer save and restore the
+`Loc` bank around it, and `tm::cleanup` sees through it. `RxmForm::AsBuilt` is unchanged, and so is λ. Spec:
+`docs/superpowers/specs/2026-12-17-core-inline-direct-calls-design.md`.
+
+##### WHAT IT MEASURED
+
+TM steps for the optimized program without and with `inline` (both after `known_closures` and `cleanup`):
+
+| Program | Unary without | Unary with | Binary without | Binary with |
+| --- | --- | --- | --- | --- |
+| `sum_sq(3, 4)` | 8,289 | 4,225 | 3,910 | 1,772 |
+| `dbl(inc(dbl(3)))` | 3,840 | 1,904 | 1,766 | 802 |
+| `closure.rxt` | 7,259 | 1,622 | 1,176 | 238 |
+| `map-fold.rxt` | 42,070 | 27,710 | 17,982 | 12,272 |
+| `map-fold.rxml` | 64,236 | 39,380 | 25,504 | 16,188 |
+
+Of the 27 programs in `web/src/examples/`, 13 change, among them every rxC program but `shapes.rxc`, each with one call
+fewer. Together they took 424,067 unary and 177,533 binary steps without `inline` and 340,321 and
+142,258 with it. None took more. The step survey was not re-run.
+
+A program refused as built can lower optimized: `let mut c = 1; fn f(x) { x + c }
+[1, 2].map(|x| { c = c + 1; f(x) }).sum()` is refused as built ("`f` used as a value") and gives `8` optimized, as on
+the reference, once `f` is copied into the closure; `optimized_agrees_on_every_demo_list` pins it.
+
+##### DECISIONS
+
+- **An argument takes its parameter's place only when no one could tell**: an immutable variable, or a literal read
+  at most once. Every other argument gets a fresh `let`, in argument order, so it still runs once, left to right,
+  even when the parameter is unused.
+- **A first-order program stays first order.** Its inlined form is kept only when `lower_rxm` still takes it,
+  rather than being lowered through `defunc` as a fallback.
+- **Bounds:** a body copied into more than one call has at most 16 nodes, one moved into its only call at most 48,
+  the output has at most twice the input's nodes, copies stop short of `lower_tm`'s 32 multiplications and 20
+  divisions, and no copy lands within 32 levels of `lower_rxm`'s depth limit.
+- **The rewrite's root takes the last id.** A definition dropped once its calls are copied takes the largest source
+  or copy ids out of the output, and `defunc` mints its ids past the output's largest. In
+  `fn f(x) { x + 1 } fn g(y) { f(y) } head([|x| x + 1])(3)`, where `f` moves into `g` and nothing calls `g`,
+  `defunc` minted ids 11 to 29, of which 11 to 20 are source ids, `f`'s body among them, and the origin map then
+  named `f`'s body for instructions `defunc` made.
+
+##### THE SABOTAGES
+
+Each was a hand edit of `inline.rs`, restored from a saved copy and compared equal:
+
+- Arguments put in place whatever they are: 63 for 42 on `sq({ n = n + 1; n })`, and `k(1, 1 / 0)` runs to 1.
+- A mutable variable put in place: 0 for 5 on `swap_sub`.
+- Parameters bound right to left: `division by zero` for `head of empty list`.
+- No fresh names for a copy's `let`s: `y` bound twice in `f(2) + f(3)`.
+- No bound on multiplications: 35 calls of `m(x) = x * x` leave no machine (`TooLarge`).
+- No growth bound: 30 calls of a 15-node function more than double the program.
+- No bound on divisions: 25 calls of `d(x) = x / 2` leave no machine (`TooLarge`).
+- A `while` counted as copyable: `loops_and_closure_makers_are_not_inlined` fails on
+  `fn f(n) { let mut i = 0; while i < n { i = i + 1; } i } f(3)`; a lambda counted as copyable, on
+  `fn mk(k) { |x| x + k } mk(2)(3)`.
+- The root keeping its id: `origins_name_the_source` fails with "defunc minted ids the rewrite maps [11, 13, 16, …,
+  24]".
+
+Re-run at intake on this branch, the second, third and fifth failed as above: `strict_order_and_mutables_are_preserved`
+gave `Ok(Nat(0))` for `Ok(Nat(5))`, `inlined_calls_keep_their_first_fault` gave `Fault("division by zero")` for
+`Fault("head of empty list")`, and `budgets_prevent_blowup_and_too_large` found no machine (`TooLarge`).
+
+##### WHAT THIS DID NOT CLOSE
+
+- **Recursive functions, loops and functions that make closures are never copied**, and a call past a bound stays
+  a call.
+- **The web app still has no optimized switch.**
+- **`inline` can cost unary steps.**
+  `fn sq(x) { x * x } let mut n = 1; sq({ n = n + 1; n }) * 10 + n` takes 15,654 unary steps optimized against
+  13,270 without `inline` (40,041 as built); binary improves, 3,056 to 2,534. No test compares the two optimized forms
+  across the demos.
+- **No swept program reaches the first-order fallback.** Of the 456 swept programs `lower_rxm` takes (an rxML
+  program counts once in each currying mode), `inline` rewrites 146, and `lower_rxm` takes every rewrite, so the branch of `lower_optimized_core` that
+  keeps a first-order program's as-built form when its inlined form does not lower is untested.

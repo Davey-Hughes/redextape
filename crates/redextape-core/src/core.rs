@@ -90,6 +90,27 @@ impl Core {
         }
     }
 
+    /// The id `id` reads, to give a node a new one.
+    pub fn id_mut(&mut self) -> &mut NodeId {
+        match self {
+            Core::Nat(id, _)
+            | Core::Bool(id, _)
+            | Core::Unit(id)
+            | Core::Var(id, _)
+            | Core::BinOp(id, ..)
+            | Core::If(id, ..)
+            | Core::Lambda(id, ..)
+            | Core::Apply(id, ..)
+            | Core::Seq(id, ..)
+            | Core::Assign(id, ..)
+            | Core::While(id, ..)
+            | Core::Let { id, .. }
+            | Core::LetRec { id, .. }
+            | Core::LetRecGroup(id, ..)
+            | Core::Fail(id, _) => id,
+        }
+    }
+
     /// Visit each direct child once. NON-RECURSIVE by contract: `Core` carries a hand-written
     /// iterative `Drop` precisely because a big list literal or long statement sequence desugars to a
     /// spine tens of thousands of nodes deep, and recursive traversal of that spine aborts the process

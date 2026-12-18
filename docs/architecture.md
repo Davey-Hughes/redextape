@@ -125,8 +125,9 @@ has the four designs that were dropped.
 `src/tm/` lowers Core to rxm and rxm to a multi-tape Turing machine. Functions used as values are
 defunctionalized. Numbers are stored in fixed-width fields in one of two encodings, `Unary` or
 `Binary`. The opt-in optimized form that `RxmForm::Optimized` and `--optimize` ask for first turns
-each call of a known closure into a direct call (`known_closures.rs`) before defunctionalization,
-then runs a cleanup pass (`cleanup.rs`) over rxm: copies forwarded, dead code removed, self tail
+each call of a known closure into a direct call (`known_closures.rs`) and copies small
+non-recursive functions into their calls (`inline.rs`) before defunctionalization, then runs a
+cleanup pass (`cleanup.rs`) over rxm: copies forwarded, dead code removed, self tail
 calls turned into jumps and registers shared, keeping the same value and the same first fault.
 
 The `.tm` text form describes itself: its header records the initial tapes, so a foreign simulator can

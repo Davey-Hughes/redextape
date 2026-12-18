@@ -9,6 +9,7 @@ pub mod decode;
 pub mod defunc;
 pub mod encoding;
 pub mod header;
+pub mod inline;
 pub mod known_closures;
 pub mod lower_rxm;
 pub mod lower_tm;
@@ -62,7 +63,7 @@ pub use syntax::{
     print_tm_with_mapped, rule_at, state_rule_count,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::{Core, NodeId};
 use crate::ty::Ty;
@@ -206,8 +207,63 @@ pub enum RxmForm {
 pub fn lower_program_mapped_as(core: &Core, form: RxmForm) -> Result<Lowered, LowerError> {
     match form {
         RxmForm::AsBuilt => lower_program_mapped(core),
-        RxmForm::Optimized => known_closures::lower(core).map(cleanup::cleanup),
+        RxmForm::Optimized => lower_optimized_core(core).map(cleanup::cleanup),
     }
+}
+
+/// `RxmForm::Optimized`'s lowering before `cleanup`: the Core passes, then `lower_rxm` or `defunc`.
+///
+/// A first-order program has its small calls inlined (`inline::rewrite`) when the result still lowers
+/// first order. A higher-order one has its known closures called directly (`known_closures::rewrite`),
+/// then its small calls inlined; each rewrite that does not lower is dropped in turn, down to the program
+/// as built. Every instruction's origin is mapped back through each rewrite to the source node it copies.
+///
+/// # Errors
+///
+/// As `lower_program_mapped` on `core`: a rewrite that does not lower is dropped, so a program refused in
+/// every form is refused as built.
+pub(crate) fn lower_optimized_core(core: &Core) -> Result<Lowered, LowerError> {
+    match lower_rxm_mapped(core) {
+        Ok((program, origins)) => {
+            let inlined = inline::rewrite(core).and_then(|inl| {
+                let (program, origins) = lower_rxm_mapped(&inl.core).ok()?;
+                Some(through(Lowered { program, origins, synthetic: BTreeSet::new() }, &[&inl.origin]))
+            });
+            return Ok(inlined.unwrap_or(Lowered { program, origins, synthetic: BTreeSet::new() }));
+        }
+        Err(LowerError::Unsupported { .. }) => {}
+        Err(e @ LowerError::TooDeep { .. }) => return Err(e),
+    }
+    let inlined = |core: &Core, before: &[&BTreeMap<NodeId, NodeId>]| {
+        let inl = inline::rewrite(core)?;
+        let lowered = lower_program_mapped(&inl.core).ok()?;
+        let mut maps = vec![&inl.origin];
+        maps.extend_from_slice(before);
+        Some(through(lowered, &maps))
+    };
+    let Some(kc) = known_closures::rewrite(core) else {
+        return inlined(core, &[]).map_or_else(|| lower_program_mapped(core), Ok);
+    };
+    if let Some(lowered) = inlined(&kc.core, &[&kc.origin]) {
+        return Ok(lowered);
+    }
+    match lower_program_mapped(&kc.core) {
+        Ok(lowered) => Ok(through(lowered, &[&kc.origin])),
+        Err(_) => lower_program_mapped(core),
+    }
+}
+
+/// `lowered` with each origin mapped through `maps` in turn, from the last rewrite back to the source.
+/// An id no map holds (a node `defunc` minted) stays as it is, in `synthetic`.
+fn through(mut lowered: Lowered, maps: &[&BTreeMap<NodeId, NodeId>]) -> Lowered {
+    for o in &mut lowered.origins {
+        for map in maps {
+            if let Some(src) = map.get(o) {
+                *o = *src;
+            }
+        }
+    }
+    lowered
 }
 
 /// `lower_program_mapped_as`'s program, for a caller that needs no origins.

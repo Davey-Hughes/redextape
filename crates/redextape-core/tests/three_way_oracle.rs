@@ -4322,7 +4322,7 @@ fn a_rebound_capture_in_a_helper_reached_only_from_an_unused_root_does_not_preve
 // ============================================================================================
 // The optimized form
 //
-// `RxmForm::Optimized` runs `tm::known_closures` before `defunc`, then `tm::cleanup`. It promises the
+// `RxmForm::Optimized` runs `tm::known_closures` and `tm::inline` before `defunc`, then `tm::cleanup`. It promises the
 // same value and the same first fault, so every list in this file is swept through it on rxm and both TMs.
 // ============================================================================================
 
@@ -4443,6 +4443,9 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS", KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
+    ("INLINE_DEMOS", INLINE_DEMOS, Read::Rxt),
+    ("INLINE_TM_ONLY_DEMOS", INLINE_TM_ONLY_DEMOS, Read::Rxt),
+    ("INLINE_FAULT_DEMOS", INLINE_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
     ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS, Read::Ml),
     ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
@@ -4630,6 +4633,17 @@ fn optimized_agrees_on_every_demo_list() {
         panic!("{src}")
     };
     assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(6)), "{src}");
+    // Refused as built, `f` used as a value: optimized, `inline` copies `f` into the closure that calls it, and no
+    // known closure is involved.
+    let src = "let mut c = 1; fn f(x) { x + c } [1, 2].map(|x| { c = c + 1; f(x) }).sum()";
+    assert_eq!(run(src).unwrap(), Value::Nat(8), "{src}");
+    let core = core_of(src);
+    assert!(lower_program(&core).is_err(), "{src}");
+    assert!(redextape_core::tm::known_closures::rewrite(&core).is_none(), "{src}");
+    let RxmRun::Ran(outcome) = run_rxm(&lower_program_as(&core, RxmForm::Optimized).unwrap(), RXM_CAPS) else {
+        panic!("{src}")
+    };
+    assert_eq!(decode_rxm_ty_opaque(&outcome, &Ty::Nat), Some(Value::Nat(8)), "{src}");
 }
 
 /// `SWEPT` names every `&[&str]` constant in this file, each once, so a list added later is swept too.
@@ -5120,6 +5134,76 @@ fn arb_known_closure_program_is_non_vacuous() {
         }
     }
     assert!(rewritten > 16, "only {rewritten} of 32 generated programs were rewritten");
+}
+
+/// Small direct calls `tm::inline` replaces with the callee's body in the optimized form: two calls of
+/// one function inside another (no `call` left), a chain of three calls, a call inside the lambda
+/// `known_closures` hands to a copy of `$list_map`, a function that ignores its second parameter, and a
+/// callee whose own `let` is renamed apart at each of its two call sites. `redextape-native/tests/
+/// native_oracle.rs` and `llvm_oracle.rs` copy this list and the two below; see
+/// `inline_demos_stay_synced_with_every_copy`.
+const INLINE_DEMOS: &[&str] = &[
+    "fn sq(x) { x * x } fn sum_sq(a, b) { sq(a) + sq(b) } sum_sq(3, 4)",
+    "fn inc(x) { x + 1 } fn dbl(x) { x * 2 } dbl(inc(dbl(3)))",
+    "fn add(a, b) { a + b } [1, 2, 3].map(|x| add(x, 1)).sum()",
+    "fn k(a, b) { a } k(1, 2) + k(3, 4)",
+    "fn f(x) { let y = x + 1; y * y } f(2) + f(3)",
+];
+
+/// Arguments that assign a mutable: one read twice by the body still runs once, a mutable passed ahead
+/// of an argument that assigns it keeps the value it had when passed, and an argument the body ignores
+/// still runs.
+/// λ refuses each.
+const INLINE_TM_ONLY_DEMOS: &[&str] = &[
+    "fn sq(x) { x * x } let mut n = 1; sq({ n = n + 1; n }) * 10 + n",
+    "fn swap_sub(a, b) { b - a } let mut n = 1; swap_sub(n, { n = n + 5; n })",
+    "fn k(a, b) { a } let mut n = 1; let r = k(10, { n = n + 4; n }); r + n",
+];
+
+/// An argument the body ignores still faults, and of two faulting arguments the first faults first. λ,
+/// which evaluates an argument only when the body reads it, gives 1 for the first.
+const INLINE_FAULT_DEMOS: &[&str] = &["fn k(a, b) { a } k(1, 1 / 0)", "fn second(a, b) { b } second(head(nil), 1 / 0)"];
+
+#[test]
+fn three_way_oracle_on_inlined_calls() {
+    for src in INLINE_DEMOS {
+        assert_three_way(src);
+    }
+    for src in INLINE_TM_ONLY_DEMOS {
+        assert_tm_only(src);
+    }
+}
+
+/// Each fault demo faults with the reference's text on rxm as built and optimized, and spins on both TMs
+/// in both forms.
+#[test]
+fn inlined_calls_keep_their_first_fault() {
+    let caps = TmCaps { steps: 20_000, cells: 20_000 };
+    for (src, message) in INLINE_FAULT_DEMOS.iter().zip(["division by zero", "head of empty list"]) {
+        let reference = run(src);
+        assert!(matches!(&reference, Err(RunError::Runtime(e)) if e.message == message), "{src}: {reference:?}");
+        let core = core_of(src);
+        for form in [RxmForm::AsBuilt, RxmForm::Optimized] {
+            let program = lower_program_as(&core, form).unwrap();
+            assert_eq!(run_rxm(&program, RXM_CAPS), RxmRun::Fault(message.to_owned()), "{src} ({form:?})");
+            for kind in [EncodingKind::Unary, EncodingKind::Binary] {
+                let run = run_tm_described_program(&program, kind, Ty::Nat, caps).unwrap().run;
+                assert!(matches!(run, TmRun::HitCap), "{src} ({form:?}) on the {kind:?} TM: {run:?}");
+            }
+        }
+    }
+    let core = core_of(INLINE_FAULT_DEMOS[0]);
+    let LambdaRun::Reduced(nf) = run_lambda(&core, MAX_REDUCTION_STEPS) else { panic!("λ gave no value") };
+    assert_eq!(decode_lambda_ty_opaque(&nf, &Ty::Nat), Some(Value::Nat(1)));
+}
+
+#[test]
+fn inline_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("INLINE_DEMOS", INLINE_DEMOS.len()),
+        ("INLINE_TM_ONLY_DEMOS", INLINE_TM_ONLY_DEMOS.len()),
+        ("INLINE_FAULT_DEMOS", INLINE_FAULT_DEMOS.len()),
+    ]);
 }
 
 /// `==` and `!=` on enums and structs, which desugar lowers through one root `$eq{n}` helper per

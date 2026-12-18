@@ -1606,6 +1606,9 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS", KNOWN_CLOSURE_ML_UNARY_CAPPED_DEMOS, Read::Ml),
     ("KNOWN_CLOSURE_TM_ONLY_DEMOS", KNOWN_CLOSURE_TM_ONLY_DEMOS, Read::Rxt),
     ("KNOWN_CLOSURE_FAULT_DEMOS", KNOWN_CLOSURE_FAULT_DEMOS, Read::Rxt),
+    ("INLINE_DEMOS", INLINE_DEMOS, Read::Rxt),
+    ("INLINE_TM_ONLY_DEMOS", INLINE_TM_ONLY_DEMOS, Read::Rxt),
+    ("INLINE_FAULT_DEMOS", INLINE_FAULT_DEMOS, Read::Rxt),
     ("NAMED_EQUALITY_DEMOS", NAMED_EQUALITY_DEMOS, Read::Rxt),
     ("ML_NAMED_EQUALITY_DEMOS", ML_NAMED_EQUALITY_DEMOS, Read::Ml),
     ("NAMED_EQUALITY_TM_ONLY_DEMOS", NAMED_EQUALITY_TM_ONLY_DEMOS, Read::Rxt),
@@ -1780,6 +1783,44 @@ fn reference_cranelift_llvm_agree_on_known_closures() {
         }
     }
     for src in KNOWN_CLOSURE_FAULT_DEMOS {
+        let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
+        let core = core_of(src);
+        for opt in OPT_LEVELS {
+            let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+            assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+            let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+            assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+        }
+    }
+}
+
+/// Copies of `three_way_oracle.rs`'s three inline lists, kept equal to them by that file's
+/// `inline_demos_stay_synced_with_every_copy`: small direct calls the optimized form replaces with the
+/// callee's body, run as built here and optimized through `OPTIMIZED`.
+const INLINE_DEMOS: &[&str] = &[
+    "fn sq(x) { x * x } fn sum_sq(a, b) { sq(a) + sq(b) } sum_sq(3, 4)",
+    "fn inc(x) { x + 1 } fn dbl(x) { x * 2 } dbl(inc(dbl(3)))",
+    "fn add(a, b) { a + b } [1, 2, 3].map(|x| add(x, 1)).sum()",
+    "fn k(a, b) { a } k(1, 2) + k(3, 4)",
+    "fn f(x) { let y = x + 1; y * y } f(2) + f(3)",
+];
+
+/// See `INLINE_DEMOS`; λ refuses these.
+const INLINE_TM_ONLY_DEMOS: &[&str] = &[
+    "fn sq(x) { x * x } let mut n = 1; sq({ n = n + 1; n }) * 10 + n",
+    "fn swap_sub(a, b) { b - a } let mut n = 1; swap_sub(n, { n = n + 5; n })",
+    "fn k(a, b) { a } let mut n = 1; let r = k(10, { n = n + 4; n }); r + n",
+];
+
+/// See `INLINE_DEMOS`; these fault.
+const INLINE_FAULT_DEMOS: &[&str] = &["fn k(a, b) { a } k(1, 1 / 0)", "fn second(a, b) { b } second(head(nil), 1 / 0)"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_inlined_calls() {
+    for src in INLINE_DEMOS.iter().chain(INLINE_TM_ONLY_DEMOS) {
+        assert_cross_backend_agree(src);
+    }
+    for src in INLINE_FAULT_DEMOS {
         let Err(RunError::Runtime(fault)) = run(src) else { panic!("the reference must fault on `{src}`") };
         let core = core_of(src);
         for opt in OPT_LEVELS {
