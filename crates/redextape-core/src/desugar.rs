@@ -125,6 +125,11 @@ struct Lower<'t> {
     /// `assigned_names(program)`, walked on the first `is_assigned`: only a call with an exit in an
     /// argument asks, so most programs never pay for the walk.
     assigned: std::cell::OnceCell<BTreeSet<String>>,
+    /// `ctl_table` of the program, built on the first `needs_ctl`.
+    ctl: std::cell::OnceCell<HashMap<*const Expr, Ctl>>,
+    /// A `ctl_table` for each expression lowering built that is being lowered now, innermost last: see
+    /// `with_owned`.
+    owned: Vec<HashMap<*const Expr, Ctl>>,
 }
 
 impl<'t> Lower<'t> {
@@ -136,7 +141,70 @@ impl<'t> Lower<'t> {
                 records.entry(name.clone()).or_insert_with(|| fields.iter().map(|f| f.name.clone()).collect());
             }
         }
-        Lower { g: NodeGen::default(), types, defs, records, program, assigned: std::cell::OnceCell::new() }
+        Lower {
+            g: NodeGen::default(),
+            types,
+            defs,
+            records,
+            program,
+            assigned: std::cell::OnceCell::new(),
+            ctl: std::cell::OnceCell::new(),
+            owned: Vec::new(),
+        }
+    }
+
+    /// `e`'s `Ctl`. The tables hold expressions by address, which stay put: the program's because `program`
+    /// is borrowed for as long as `self` lives, and those `with_owned` adds because their roots are
+    /// borrowed until it takes them out again. An expression in neither (a library body) is worked out on
+    /// its own.
+    fn ctl(&self, e: &Expr) -> Ctl {
+        let key = std::ptr::from_ref(e);
+        if let Some(&ctl) = self.program_ctl().get(&key) {
+            return ctl;
+        }
+        if let Some(&ctl) = self.owned.iter().rev().find_map(|t| t.get(&key)) {
+            return ctl;
+        }
+        ctl_table(vec![(e, Reach::All)]).get(&key).copied().unwrap_or_default()
+    }
+
+    fn program_ctl(&self) -> &HashMap<*const Expr, Ctl> {
+        self.ctl.get_or_init(|| {
+            let mut roots = Vec::new();
+            block_children(&self.program.block, Reach::All, &mut roots);
+            ctl_table(roots)
+        })
+    }
+
+    /// `f`, with every expression under `roots` in a table `ctl` reads. A root lowering built (what
+    /// `lower_val_at` leaves, holding copied parts and closures) is about to be lowered, which asks
+    /// `needs_ctl` at every level of it: one walk here, where each question would otherwise walk what is
+    /// under it again. A root the program's table holds needs none.
+    fn with_owned<R>(&mut self, roots: &[&Expr], f: impl FnOnce(&mut Self) -> R) -> R {
+        let built: Vec<(&Expr, Reach)> = roots
+            .iter()
+            .filter(|&&e| !self.program_ctl().contains_key(&std::ptr::from_ref(e)))
+            .map(|&e| (e, Reach::All))
+            .collect();
+        if built.is_empty() {
+            return f(self);
+        }
+        self.owned.push(ctl_table(built));
+        let out = f(self);
+        self.owned.pop();
+        out
+    }
+
+    /// Does `e` hold a `loop`, or an exit that leaves `e`?
+    fn needs_ctl(&self, e: &Expr) -> bool {
+        self.ctl(e).any()
+    }
+
+    /// `needs_ctl` of `b` read as a block expression.
+    fn block_needs_ctl(&self, b: &Block) -> bool {
+        let mut kids = Vec::new();
+        block_children(b, Reach::All, &mut kids);
+        kids.into_iter().any(|(c, reach)| reach.counts(self.ctl(c)).any())
     }
 
     /// Whether any assignment in the program stores into a binding called `name`.
@@ -455,11 +523,11 @@ fn lower_items_at(
             }
         }
         acc = match stmt {
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } if needs_ctl(value) => {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } if g.needs_ctl(value) => {
                 lower_exiting_clause_at(g, stmt, item_cx, acc, log, spans)
             }
             Stmt::Let { .. } | Stmt::Assign { .. } => lower_clause_at(g, stmt, acc, spans),
-            Stmt::LetPat { value, .. } | Stmt::Assert { cond: value, .. } if needs_ctl(value) => {
+            Stmt::LetPat { value, .. } | Stmt::Assert { cond: value, .. } if g.needs_ctl(value) => {
                 lower_exiting_head_stmt_at(g, stmt, item_cx, acc, log, spans)
             }
             // `let (a, b) = e; rest` is `let $match{n} = e; let a = $head($match{n}); let b =
@@ -473,7 +541,7 @@ fn lower_items_at(
             // `while true { cond's items; if c { body } else { $break{n} = true } }`: the condition, which
             // has an exit in it, runs again on every turn, on the spine. A flag it sets for an outer loop
             // stops this one too.
-            Stmt::While { cond, body, span } if needs_ctl(cond) => {
+            Stmt::While { cond, body, span } if g.needs_ctl(cond) => {
                 let while_ = lower_exiting_while_at(g, cond, body, *span, item_cx, &mut flags, spans);
                 Core::Seq(mint(g, *span, spans), Box::new(while_), Box::new(acc))
             }
@@ -503,7 +571,7 @@ fn lower_items_at(
             // An enumerator's uses are its value, so its declaration lowers to nothing.
             Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => acc,
             // A bound or list with an exit in it is evaluated first, on the spine.
-            Stmt::For { .. } | Stmt::ForEach { .. } if needs_ctl_head(stmt) => {
+            Stmt::For { .. } | Stmt::ForEach { .. } if needs_ctl_head(g, stmt) => {
                 let guard = (last != Some(i)).then_some(cx);
                 lower_exiting_head_loop_at(g, stmt, item_cx, guard, acc, &mut flags, log, spans)
             }
@@ -660,11 +728,11 @@ fn lower_exiting_head_stmt_at(
     let core = match stmt {
         Stmt::LetPat { pattern, value, span } => {
             let value = lower_val_at(g, value, cx.inner(), &mut pre, log, spans);
-            lower_let_pat_at(g, pattern, &value, *span, acc, spans)
+            g.with_owned(&[&value], |g| lower_let_pat_at(g, pattern, &value, *span, acc, spans))
         }
         Stmt::Assert { cond, message, span } => {
             let cond = lower_val_at(g, cond, cx.inner(), &mut pre, log, spans);
-            lower_assert_at(g, &cond, message.as_ref(), *span, acc, spans)
+            g.with_owned(&[&cond], |g| lower_assert_at(g, &cond, message.as_ref(), *span, acc, spans))
         }
         _ => unreachable!("only a pattern `let` or an `assert`"),
     };
@@ -683,7 +751,7 @@ fn lower_head_at<'e>(
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> std::borrow::Cow<'e, Expr> {
-    if needs_ctl(value) {
+    if g.needs_ctl(value) {
         std::borrow::Cow::Owned(lower_val_at(g, value, cx.inner(), pre, log, spans))
     } else {
         std::borrow::Cow::Borrowed(value)
@@ -702,11 +770,29 @@ fn lower_exiting_clause_at(
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
     let mut pre = Vec::new();
-    let mut stmt = stmt.clone();
-    if let Stmt::Let { value, .. } | Stmt::Assign { value, .. } = &mut stmt {
-        *value = lower_val_at(g, value, cx.inner(), &mut pre, log, spans);
-    }
-    let core = lower_clause_at(g, &stmt, acc, spans);
+    // The clause again around what is left of its value, which is all that is new: copying the whole
+    // statement would copy its value too, at every level of a nest of them.
+    let stmt = match stmt {
+        Stmt::Let { name, mutable, value, name_span, span, ty } => Stmt::Let {
+            name: name.clone(),
+            mutable: *mutable,
+            value: lower_val_at(g, value, cx.inner(), &mut pre, log, spans),
+            name_span: *name_span,
+            span: *span,
+            ty: ty.clone(),
+        },
+        Stmt::Assign { target, path, value, op, target_span, span } => Stmt::Assign {
+            target: target.clone(),
+            path: path.clone(),
+            value: lower_val_at(g, value, cx.inner(), &mut pre, log, spans),
+            op: *op,
+            target_span: *target_span,
+            span: *span,
+        },
+        _ => unreachable!("only a `let` or an assignment"),
+    };
+    let (Stmt::Let { value, .. } | Stmt::Assign { value, .. }) = &stmt else { unreachable!("rebuilt above") };
+    let core = g.with_owned(&[value], |g| lower_clause_at(g, &stmt, acc, spans));
     assemble_at(g, pre, core, spans)
 }
 
@@ -727,22 +813,25 @@ fn lower_exiting_head_loop_at(
     let core = match stmt {
         Stmt::For { var, start, end, inclusive, body, span } => {
             let start = lower_val_at(g, start, cx.inner(), &mut pre, log, spans);
-            let (start, end) = if needs_ctl(end) {
-                let start = keep_at(g, start, &mut pre, spans);
+            let (start, end) = if g.needs_ctl(end) {
+                let start = keep_at(g, std::borrow::Cow::Owned(start), &mut pre, spans);
                 (start, lower_val_at(g, end, cx.inner(), &mut pre, log, spans))
             } else {
                 (start, end.as_ref().clone())
             };
             let parts = ForParts { var, start: &start, end: &end, body, span: *span };
-            if *inclusive {
-                lower_inclusive_for_at(g, parts, cx, acc, flags, spans)
-            } else {
-                lower_for_at(g, parts, cx, acc, flags, spans)
-            }
+            g.with_owned(&[&start, &end], |g| {
+                if *inclusive {
+                    lower_inclusive_for_at(g, parts, cx, acc, flags, spans)
+                } else {
+                    lower_for_at(g, parts, cx, acc, flags, spans)
+                }
+            })
         }
         Stmt::ForEach { pattern, list, body, span } => {
             let list = lower_val_at(g, list, cx.inner(), &mut pre, log, spans);
-            lower_for_each_at(g, ForEachParts { pattern, list: &list, body, span: *span }, cx, acc, flags, spans)
+            let parts = ForEachParts { pattern, list: &list, body, span: *span };
+            g.with_owned(&[&list], |g| lower_for_each_at(g, parts, cx, acc, flags, spans))
         }
         _ => unreachable!("only a `for` has a head"),
     };
@@ -757,10 +846,10 @@ fn lower_exiting_head_loop_at(
 }
 
 /// Whether a `for`'s bounds or a list loop's list has an exit in it.
-fn needs_ctl_head(stmt: &Stmt) -> bool {
+fn needs_ctl_head(g: &Lower<'_>, stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::For { start, end, .. } => needs_ctl(start) || needs_ctl(end),
-        Stmt::ForEach { list, .. } => needs_ctl(list),
+        Stmt::For { start, end, .. } => g.needs_ctl(start) || g.needs_ctl(end),
+        Stmt::ForEach { list, .. } => g.needs_ctl(list),
         _ => false,
     }
 }
@@ -1076,7 +1165,7 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
         }
         // In the order `lower_expr_at`'s `If` arm mints, so an `if` without exits lowers the same. A
         // condition with an exit in it runs first, on the spine.
-        Expr::If { cond, .. } if needs_ctl(cond) => lower_exiting_if_at(g, expr, cx, log, spans),
+        Expr::If { cond, .. } if g.needs_ctl(cond) => lower_exiting_if_at(g, expr, cx, log, spans),
         Expr::If { cond, then_blk, else_blk, span, .. } => {
             let test = Box::new(lower_expr_at(g, cond, spans));
             let then_c = Box::new(lower_ctl_block_at(g, then_blk, cx, log, spans));
@@ -1089,12 +1178,12 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
         Expr::Block { block, .. } => lower_ctl_block_at(g, block, cx, log, spans),
         // A guard with an exit in it is tested on the spine, which needs a place for the value.
         Expr::Match { arms, .. }
-            if cx.dest.is_none() && arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) =>
+            if cx.dest.is_none() && arms.iter().any(|a| a.guard.as_ref().is_some_and(|c| g.needs_ctl(c))) =>
         {
             lower_through_val_at(g, expr, cx, log, spans)
         }
         Expr::Match { scrutinee, arms, .. }
-            if needs_ctl(scrutinee) || arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) =>
+            if g.needs_ctl(scrutinee) || arms.iter().any(|a| a.guard.as_ref().is_some_and(|c| g.needs_ctl(c))) =>
         {
             lower_exiting_match_at(g, expr, cx, log, spans)
         }
@@ -1102,7 +1191,7 @@ fn lower_ctl_expr_at(g: &mut Lower<'_>, expr: &Expr, cx: Cx, log: &mut Flags, sp
             let cx = if *form == MatchForm::Switch { cx.with_literal_exits() } else { cx };
             lower_match_at(g, scrutinee, arms, *span, cx, log, spans)
         }
-        _ if needs_ctl(expr) => lower_through_val_at(g, expr, cx, log, spans),
+        _ if g.needs_ctl(expr) => lower_through_val_at(g, expr, cx, log, spans),
         // A fault is never stored: on the spine it stops the program, where a stored one might be skipped.
         Expr::Fail { .. } => lower_expr_at(g, expr, spans),
         _ => {
@@ -1175,11 +1264,14 @@ fn lower_exiting_match_at(
     let cx = if *form == MatchForm::Switch { cx.with_literal_exits() } else { cx };
     let mut pre = Vec::new();
     let scrutinee = lower_head_at(g, scrutinee, cx, &mut pre, log, spans);
-    let match_ = if arms.iter().any(|a| a.guard.as_ref().is_some_and(needs_ctl)) {
-        lower_guarded_match_at(g, &scrutinee, arms, *span, cx, log, spans)
-    } else {
-        lower_match_at(g, &scrutinee, arms, *span, cx, log, spans)
-    };
+    let guarded = arms.iter().any(|a| a.guard.as_ref().is_some_and(|c| g.needs_ctl(c)));
+    let match_ = g.with_owned(&[&scrutinee], |g| {
+        if guarded {
+            lower_guarded_match_at(g, &scrutinee, arms, *span, cx, log, spans)
+        } else {
+            lower_match_at(g, &scrutinee, arms, *span, cx, log, spans)
+        }
+    });
     assemble_at(g, pre, match_, spans)
 }
 
@@ -1201,7 +1293,7 @@ fn lower_through_val_at(
 ) -> Core {
     let mut pre = Vec::new();
     let rest = lower_val_at(g, expr, cx.inner(), &mut pre, log, spans);
-    let v = lower_expr_at(g, &rest, spans);
+    let v = g.with_owned(&[&rest], |g| lower_expr_at(g, &rest, spans));
     let v = store_at(g, cx, v, expr.span(), spans);
     assemble_at(g, pre, v, spans)
 }
@@ -1342,107 +1434,161 @@ fn assigned_names(program: &Program) -> BTreeSet<String> {
     }
 }
 
-/// Does `e` hold a `loop`, or an exit that leaves `e`? Closures and `fn`s are their own.
-fn needs_ctl(e: &Expr) -> bool {
-    enum W<'a> {
-        E(&'a Expr, bool),
-        B(&'a Block, bool),
+/// What an expression's subtree holds that `Lower::needs_ctl` asks about. A closure's or a `fn`'s body is
+/// its own, so nothing inside one counts for the expressions around it.
+#[derive(Clone, Copy, Default)]
+struct Ctl {
+    /// A `loop` or a `return`.
+    leaves: bool,
+    /// A `break` or `continue` that no statement loop inside the expression owns.
+    loose: bool,
+}
+
+impl Ctl {
+    fn any(self) -> bool {
+        self.leaves || self.loose
     }
-    let mut work = vec![W::E(e, false)];
-    while let Some(w) = work.pop() {
-        let (e, looped) = match w {
-            W::E(e, looped) => (e, looped),
-            W::B(b, looped) => {
-                for s in &b.stmts {
-                    match s {
-                        Stmt::Let { value, .. } | Stmt::LetPat { value, .. } | Stmt::Assign { value, .. } => {
-                            work.push(W::E(value, looped));
-                        }
-                        Stmt::Expr(e) => work.push(W::E(e, looped)),
-                        Stmt::Assert { cond, .. } => work.push(W::E(cond, looped)),
-                        Stmt::While { cond, body, .. } => {
-                            work.push(W::E(cond, looped));
-                            work.push(W::B(body, true));
-                        }
-                        Stmt::For { start, end, body, .. } => {
-                            work.push(W::E(start, looped));
-                            work.push(W::E(end, looped));
-                            work.push(W::B(body, true));
-                        }
-                        Stmt::ForEach { list, body, .. } => {
-                            work.push(W::E(list, looped));
-                            work.push(W::B(body, true));
-                        }
-                        Stmt::StepLoop { cond, body, .. } => {
-                            work.extend(cond.as_ref().map(|c| W::E(c, looped)));
-                            work.push(W::B(body, true));
-                        }
-                        Stmt::Fn { .. }
-                        | Stmt::Error { .. }
-                        | Stmt::SumType { .. }
-                        | Stmt::RecordType { .. }
-                        | Stmt::NatConsts { .. } => {}
-                    }
+}
+
+/// How much of a child's `Ctl` counts for the expression that holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    All,
+    /// In a statement loop's body, which owns the child's `break`s and `continue`s.
+    LoopBody,
+    /// None: in a closure's or a `fn`'s body.
+    Nothing,
+}
+
+impl Reach {
+    fn into_loop_body(self) -> Reach {
+        if self == Reach::All { Reach::LoopBody } else { self }
+    }
+
+    fn counts(self, child: Ctl) -> Ctl {
+        Ctl { leaves: self != Reach::Nothing && child.leaves, loose: self == Reach::All && child.loose }
+    }
+}
+
+/// The nearest expressions under `b`'s statements and tail, each with how it reaches the expression that
+/// holds `b`. A statement loop's body nests without an expression between, so its statements are
+/// walked here too.
+fn block_children<'a>(b: &'a Block, reach: Reach, out: &mut Vec<(&'a Expr, Reach)>) {
+    let mut blocks = vec![(b, reach)];
+    while let Some((b, reach)) = blocks.pop() {
+        for s in &b.stmts {
+            match s {
+                Stmt::Let { value, .. }
+                | Stmt::LetPat { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::Expr(value) => {
+                    out.push((value, reach));
                 }
-                work.extend(b.tail.as_deref().map(|t| W::E(t, looped)));
-                continue;
-            }
-        };
-        match e {
-            Expr::Return { .. } | Expr::Loop { .. } => return true,
-            Expr::Break { .. } | Expr::Continue { .. } if !looped => return true,
-            Expr::Break { value, .. } => work.extend(value.as_deref().map(|v| W::E(v, looped))),
-            Expr::Continue { .. }
-            | Expr::Lambda { .. }
-            | Expr::Nat { .. }
-            | Expr::NatConst { .. }
-            | Expr::Bool { .. }
-            | Expr::Var { .. }
-            | Expr::Char { .. }
-            | Expr::Str { .. }
-            | Expr::Qualified { .. }
-            | Expr::Error { .. }
-            | Expr::Fail { .. } => {}
-            Expr::List { items, .. } | Expr::Tuple { items, .. } => work.extend(items.iter().map(|i| W::E(i, looped))),
-            Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => {
-                work.push(W::E(lhs, looped));
-                work.push(W::E(rhs, looped));
-            }
-            Expr::Range { start, end, .. } => {
-                work.push(W::E(start, looped));
-                work.push(W::E(end, looped));
-            }
-            Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
-                work.push(W::E(recv, looped));
-            }
-            Expr::RecordLit { fields, base, .. } => {
-                work.extend(fields.iter().map(|f| W::E(&f.value, looped)));
-                work.extend(base.as_deref().map(|b| W::E(b, looped)));
-            }
-            Expr::Call { callee, args, .. } => {
-                work.push(W::E(callee, looped));
-                work.extend(args.iter().map(|a| W::E(a, looped)));
-            }
-            Expr::Method { recv, args, .. } => {
-                work.push(W::E(recv, looped));
-                work.extend(args.iter().map(|a| W::E(a, looped)));
-            }
-            Expr::If { cond, then_blk, else_blk, .. } => {
-                work.push(W::E(cond, looped));
-                work.push(W::B(then_blk, looped));
-                work.extend(else_blk.as_ref().map(|b| W::B(b, looped)));
-            }
-            Expr::Block { block, .. } => work.push(W::B(block, looped)),
-            Expr::Match { scrutinee, arms, .. } => {
-                work.push(W::E(scrutinee, looped));
-                for arm in arms {
-                    work.extend(arm.guard.as_ref().map(|g| W::E(g, looped)));
-                    work.push(W::E(&arm.body, looped));
+                Stmt::Assert { cond, .. } => out.push((cond, reach)),
+                Stmt::While { cond, body, .. } => {
+                    out.push((cond, reach));
+                    blocks.push((body, reach.into_loop_body()));
                 }
+                Stmt::For { start, end, body, .. } => {
+                    out.extend([(start.as_ref(), reach), (end.as_ref(), reach)]);
+                    blocks.push((body, reach.into_loop_body()));
+                }
+                Stmt::ForEach { list, body, .. } => {
+                    out.push((list, reach));
+                    blocks.push((body, reach.into_loop_body()));
+                }
+                Stmt::StepLoop { init, cond, step, body, .. } => {
+                    out.extend(crate::exits::clause_values([init.as_deref(), step.as_deref()]).map(|v| (v, reach)));
+                    out.extend(cond.iter().map(|c| (c, reach)));
+                    blocks.push((body, reach.into_loop_body()));
+                }
+                Stmt::Fn { body, .. } => blocks.push((body, Reach::Nothing)),
+                Stmt::Error { .. } | Stmt::SumType { .. } | Stmt::RecordType { .. } | Stmt::NatConsts { .. } => {}
             }
         }
+        out.extend(b.tail.as_deref().map(|t| (t, reach)));
     }
-    false
+}
+
+/// The nearest expressions under `e`, each with how it reaches `e`.
+fn children<'a>(e: &'a Expr, out: &mut Vec<(&'a Expr, Reach)>) {
+    let all = Reach::All;
+    match e {
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => out.extend(items.iter().map(|i| (i, all))),
+        Expr::Binary { lhs, rhs, .. }
+        | Expr::Cons { head: lhs, tail: rhs, .. }
+        | Expr::Range { start: lhs, end: rhs, .. } => out.extend([(lhs.as_ref(), all), (rhs.as_ref(), all)]),
+        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => {
+            out.push((recv, all));
+        }
+        Expr::RecordLit { fields, base, .. } => {
+            out.extend(fields.iter().map(|f| (&f.value, all)));
+            out.extend(base.as_deref().map(|b| (b, all)));
+        }
+        Expr::Call { callee: recv, args, .. } | Expr::Method { recv, args, .. } => {
+            out.push((recv, all));
+            out.extend(args.iter().map(|a| (a, all)));
+        }
+        Expr::Break { value, .. } | Expr::Return { value, .. } => out.extend(value.as_deref().map(|v| (v, all))),
+        Expr::Match { scrutinee, arms, .. } => {
+            out.push((scrutinee, all));
+            for arm in arms {
+                out.extend(arm.guard.as_ref().map(|g| (g, all)));
+                out.push((&arm.body, all));
+            }
+        }
+        Expr::If { cond, then_blk, else_blk, .. } => {
+            out.push((cond, all));
+            block_children(then_blk, all, out);
+            if let Some(b) = else_blk {
+                block_children(b, all, out);
+            }
+        }
+        Expr::Block { block: b, .. } | Expr::Loop { body: b, .. } => block_children(b, all, out),
+        Expr::Lambda { body, .. } => out.push((body, Reach::Nothing)),
+        Expr::Continue { .. }
+        | Expr::Nat { .. }
+        | Expr::NatConst { .. }
+        | Expr::Bool { .. }
+        | Expr::Var { .. }
+        | Expr::Char { .. }
+        | Expr::Str { .. }
+        | Expr::Qualified { .. }
+        | Expr::Error { .. }
+        | Expr::Fail { .. } => {}
+    }
+}
+
+/// The `Ctl` of every expression under `roots`, worked out bottom-up in one pass, so asking about each
+/// expression in turn costs no more than the tree's size. Keyed by address: see `Lower::ctl`.
+fn ctl_table(roots: Vec<(&Expr, Reach)>) -> HashMap<*const Expr, Ctl> {
+    let mut order = Vec::new();
+    let mut work: Vec<&Expr> = roots.into_iter().map(|(e, _)| e).collect();
+    let mut kids = Vec::new();
+    while let Some(e) = work.pop() {
+        order.push(e);
+        children(e, &mut kids);
+        work.extend(kids.drain(..).map(|(c, _)| c));
+    }
+    #[cfg(test)]
+    tests::CTL_NODES.with(|n| n.set(n.get() + order.len()));
+    // `order` has each expression before its children, so walking it backwards meets the children first.
+    let mut table: HashMap<*const Expr, Ctl> = HashMap::with_capacity(order.len());
+    for &e in order.iter().rev() {
+        let mut ctl = match e {
+            Expr::Return { .. } | Expr::Loop { .. } => Ctl { leaves: true, loose: false },
+            Expr::Break { .. } | Expr::Continue { .. } => Ctl { leaves: false, loose: true },
+            _ => Ctl::default(),
+        };
+        children(e, &mut kids);
+        for (c, reach) in kids.drain(..) {
+            let child = reach.counts(table.get(&std::ptr::from_ref(c)).copied().unwrap_or_default());
+            ctl.leaves |= child.leaves;
+            ctl.loose |= child.loose;
+        }
+        table.insert(std::ptr::from_ref(e), ctl);
+    }
+    table
 }
 
 /// `lower_val_at` when `e` needs it, else `e` lowered as it always is.
@@ -1454,9 +1600,9 @@ fn lower_value_at(
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    if needs_ctl(e) {
+    if g.needs_ctl(e) {
         let rest = lower_val_at(g, e, cx, pre, log, spans);
-        lower_expr_at(g, &rest, spans)
+        g.with_owned(&[&rest], |g| lower_expr_at(g, &rest, spans))
     } else {
         lower_expr_at(g, e, spans)
     }
@@ -1529,13 +1675,17 @@ fn lower_val_at(
         }
         // The right side runs only when it decides the answer, as `lower_expr_at`'s `&&` and `||` do.
         Expr::Binary { op: op @ (ast::BinOp::And | ast::BinOp::Or), lhs, rhs, span } => {
-            let left = if needs_ctl(lhs) { lower_val_at(g, lhs, cx, pre, log, spans) } else { lhs.as_ref().clone() };
-            if !needs_ctl(rhs) {
-                return Expr::Binary { op: *op, lhs: Box::new(left), rhs: rhs.clone(), span: *span };
+            let left = if g.needs_ctl(lhs) {
+                std::borrow::Cow::Owned(lower_val_at(g, lhs, cx, pre, log, spans))
+            } else {
+                std::borrow::Cow::Borrowed(lhs.as_ref())
+            };
+            if !g.needs_ctl(rhs) {
+                return Expr::Binary { op: *op, lhs: Box::new(left.into_owned()), rhs: rhs.clone(), span: *span };
             }
             let id = mint(g, *span, spans);
             let name = val_name(id);
-            let value = lower_expr_at(g, &left, spans);
+            let value = g.with_owned(&[&left], |g| lower_expr_at(g, &left, spans));
             pre.push(Pre::Bind { name: name.clone(), mutable: true, value, at: *span });
             let mut flags = Flags::new();
             let right = Box::new(lower_ctl_expr_at(g, rhs, cx.into(id), &mut flags, spans));
@@ -1550,9 +1700,8 @@ fn lower_val_at(
         // Every other expression evaluates its parts left to right. Those up to the last one with an
         // exit are evaluated first, each kept in a `$tmp{n}` unless reading it again changes nothing.
         _ => {
-            let mut out = e.clone();
-            let parts = parts_mut(&mut out);
-            let Some(last) = parts.iter().rposition(|p| needs_ctl(p)) else { return out };
+            let parts = parts_of(e);
+            let Some(last) = parts.iter().rposition(|p| g.needs_ctl(p)) else { return e.clone() };
             // A called name is read in place, after the arguments, so a call to a `fn` keeps its name, but only
             // when no assignment anywhere in the program stores into that name: an argument can call a
             // closure or `fn` that does, which the argument's own text does not show. Any other callee is
@@ -1565,39 +1714,103 @@ fn lower_val_at(
                 },
                 _ => false,
             };
+            let mut done = Vec::with_capacity(last + 1);
             for (i, part) in parts.into_iter().enumerate().take(last + 1) {
                 let callee = i == 0 && fixed_callee;
-                let rest = if needs_ctl(part) {
-                    lower_val_at(g, part, cx, pre, log, spans)
+                let rest = if g.needs_ctl(part) {
+                    std::borrow::Cow::Owned(lower_val_at(g, part, cx, pre, log, spans))
                 } else {
-                    std::mem::replace(part, Expr::Nat { value: 0, span })
+                    std::borrow::Cow::Borrowed(part)
                 };
-                *part = if i < last && !callee { keep_at(g, rest, pre, spans) } else { rest };
+                done.push(if i < last && !callee { keep_at(g, rest, pre, spans) } else { rest.into_owned() });
             }
-            out
+            rebuild(e, done)
         }
     }
 }
 
 /// The parts of `e` in the order they are evaluated; none for an expression that has none to hoist.
-fn parts_mut(e: &mut Expr) -> Vec<&mut Expr> {
+fn parts_of(e: &Expr) -> Vec<&Expr> {
     match e {
-        Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => vec![lhs.as_mut(), rhs.as_mut()],
-        Expr::Range { start, end, .. } => vec![start.as_mut(), end.as_mut()],
-        Expr::List { items, .. } | Expr::Tuple { items, .. } => items.iter_mut().collect(),
-        Expr::Call { callee, args, .. } => std::iter::once(callee.as_mut()).chain(args.iter_mut()).collect(),
-        Expr::Method { recv, args, .. } => std::iter::once(recv.as_mut()).chain(args.iter_mut()).collect(),
-        Expr::RecordLit { fields, base, .. } => {
-            fields.iter_mut().map(|f| &mut f.value).chain(base.as_deref_mut()).collect()
-        }
-        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => vec![recv.as_mut()],
+        Expr::Binary { lhs, rhs, .. } | Expr::Cons { head: lhs, tail: rhs, .. } => vec![lhs.as_ref(), rhs.as_ref()],
+        Expr::Range { start, end, .. } => vec![start.as_ref(), end.as_ref()],
+        Expr::List { items, .. } | Expr::Tuple { items, .. } => items.iter().collect(),
+        Expr::Call { callee, args, .. } => std::iter::once(callee.as_ref()).chain(args).collect(),
+        Expr::Method { recv, args, .. } => std::iter::once(recv.as_ref()).chain(args).collect(),
+        Expr::RecordLit { fields, base, .. } => fields.iter().map(|f| &f.value).chain(base.as_deref()).collect(),
+        Expr::Project { recv, .. } | Expr::Field { recv, .. } | Expr::Not { operand: recv, .. } => vec![recv.as_ref()],
         _ => Vec::new(),
     }
 }
 
-/// `e`, already evaluated: `let $tmp{n} = e;` on `pre`, unless reading `e` later answers the same.
-fn keep_at(g: &mut Lower<'_>, e: Expr, pre: &mut Vec<Pre>, spans: &mut Vec<(NodeId, Span)>) -> Expr {
-    let fixed = match &e {
+/// `e` with its first parts, in `parts_of`'s order, replaced by `done`. Only `e`'s own node and the parts
+/// after `done` are copied: copying the parts `done` stands for would copy the rest of a chain or a nest
+/// again at every level `lower_val_at` descends.
+fn rebuild(e: &Expr, done: Vec<Expr>) -> Expr {
+    let mut done = done.into_iter();
+    let mut next = |p: &Expr| done.next().unwrap_or_else(|| p.clone());
+    match e {
+        Expr::Binary { op, lhs, rhs, span } => {
+            let lhs = Box::new(next(lhs));
+            Expr::Binary { op: *op, lhs, rhs: Box::new(next(rhs)), span: *span }
+        }
+        Expr::Cons { head, tail, span } => {
+            let head = Box::new(next(head));
+            Expr::Cons { head, tail: Box::new(next(tail)), span: *span }
+        }
+        Expr::Range { start, end, inclusive, span } => {
+            let start = Box::new(next(start));
+            Expr::Range { start, end: Box::new(next(end)), inclusive: *inclusive, span: *span }
+        }
+        Expr::List { items, span } => Expr::List { items: items.iter().map(next).collect(), span: *span },
+        Expr::Tuple { items, span } => Expr::Tuple { items: items.iter().map(next).collect(), span: *span },
+        Expr::Call { callee, args, span } => {
+            let callee = Box::new(next(callee));
+            Expr::Call { callee, args: args.iter().map(next).collect(), span: *span }
+        }
+        Expr::Method { recv, name, args, name_span, span } => {
+            let recv = Box::new(next(recv));
+            Expr::Method {
+                recv,
+                name: name.clone(),
+                args: args.iter().map(next).collect(),
+                name_span: *name_span,
+                span: *span,
+            }
+        }
+        Expr::RecordLit { name, name_span, fields, base, span } => {
+            let fields = fields
+                .iter()
+                .map(|f| FieldInit {
+                    name: f.name.clone(),
+                    name_span: f.name_span,
+                    value: next(&f.value),
+                    shorthand: f.shorthand,
+                })
+                .collect();
+            let base = base.as_deref().map(|b| Box::new(next(b)));
+            Expr::RecordLit { name: name.clone(), name_span: *name_span, fields, base, span: *span }
+        }
+        Expr::Project { recv, index, index_span, span } => {
+            Expr::Project { recv: Box::new(next(recv)), index: *index, index_span: *index_span, span: *span }
+        }
+        Expr::Field { recv, name, name_span, span } => {
+            Expr::Field { recv: Box::new(next(recv)), name: name.clone(), name_span: *name_span, span: *span }
+        }
+        Expr::Not { operand, span } => Expr::Not { operand: Box::new(next(operand)), span: *span },
+        _ => e.clone(),
+    }
+}
+
+/// `e`, already evaluated: `let $tmp{n} = e;` on `pre`, unless reading `e` later answers the same. A
+/// borrowed `e` is copied only when it is read again in place.
+fn keep_at(
+    g: &mut Lower<'_>,
+    e: std::borrow::Cow<'_, Expr>,
+    pre: &mut Vec<Pre>,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Expr {
+    let fixed = match e.as_ref() {
         Expr::Var { name, .. } => name.starts_with('$'),
         Expr::Nat { .. }
         | Expr::NatConst { .. }
@@ -1609,12 +1822,12 @@ fn keep_at(g: &mut Lower<'_>, e: Expr, pre: &mut Vec<Pre>, spans: &mut Vec<(Node
         _ => false,
     };
     if fixed {
-        return e;
+        return e.into_owned();
     }
     let span = e.span();
     let id = mint(g, span, spans);
     let name = format!("$tmp{id}");
-    let value = lower_expr_at(g, &e, spans);
+    let value = g.with_owned(&[&e], |g| lower_expr_at(g, &e, spans));
     pre.push(Pre::Bind { name: name.clone(), mutable: false, value, at: span });
     Expr::Var { name, span }
 }
@@ -1711,11 +1924,11 @@ fn lower_stored_fn_block_at(
     log: &mut Flags,
     spans: &mut Vec<(NodeId, Span)>,
 ) -> Core {
-    let whole = Expr::Block { block: Box::new(b.clone()), span: b.span };
-    if needs_ctl(&whole) {
+    if g.block_needs_ctl(b) {
         return lower_items_at(g, &b.stmts, b.tail.as_deref(), b.span, cx, log, spans);
     }
-    let v = lower_expr_at(g, &whole, spans);
+    // What `lower_expr_at` makes of `b` as a block expression, without building one.
+    let v = lower_block_at(g, b, spans);
     store_at(g, cx, v, b.span, spans)
 }
 
@@ -1757,7 +1970,7 @@ fn guard_clause_at(
 ) -> Result<Core, Core> {
     use crate::exits::{block_always_exits, has_exit};
     let Expr::If { cond, then_blk, else_blk, span, .. } = expr else { return Err(acc) };
-    if needs_ctl(cond) || cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) {
+    if g.needs_ctl(cond) || cx.literal_exits && matches!(cond.as_ref(), Expr::Bool { .. }) {
         return Err(acc);
     }
     if cx.fn_id.is_none() && cx.loop_id.is_none() {
@@ -4900,6 +5113,80 @@ mod tests {
     use super::*;
     use crate::core::NodeId;
     use crate::tm::test_fixtures::core_of;
+
+    thread_local! {
+        /// How many expressions `ctl_table` has worked out on this thread.
+        pub(super) static CTL_NODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The expressions `ctl_table` works out while desugaring `src`, on a thread with room for a deep tree.
+    fn ctl_nodes_for(src: String) -> usize {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(move || {
+                let program = crate::parser::parse(&src).0.expect("parses");
+                CTL_NODES.with(|n| n.set(0));
+                let _ = desugar(&program);
+                CTL_NODES.with(std::cell::Cell::get)
+            })
+            .expect("spawns")
+            .join()
+            .expect("desugars")
+    }
+
+    /// `needs_ctl` over a method chain with a `return` in its innermost receiver works out each expression
+    /// once, so twice the links cost about twice the work. Copying each level's receiver, or walking it
+    /// again at each level, makes it about four times.
+    #[test]
+    fn a_chain_over_an_exit_is_worked_out_in_proportion_to_its_length() {
+        let chain = |n: usize| {
+            format!(
+                "fn m(a: Nat) -> Nat {{ a }} fn f(c: Bool) -> Nat {{ (if c {{ return 0 }} else {{ 1 }}){} }} f(true)",
+                ".m()".repeat(n)
+            )
+        };
+        let (short, long) = (ctl_nodes_for(chain(700)), ctl_nodes_for(chain(1400)));
+        assert!(long < 3 * short, "700 links: {short} expressions worked out, 1,400 links: {long}");
+    }
+
+    /// The same for a nest of blocks, each a `let` whose value is the next block, around a `return`.
+    #[test]
+    fn a_nest_of_blocks_over_an_exit_is_worked_out_in_proportion_to_its_depth() {
+        let nest = |n: usize| {
+            let mut s = String::from("if c { return 0 } else { 1 }");
+            for _ in 0..n {
+                s = format!("{{ let v = {s}; v }}");
+            }
+            format!("fn f(c: Bool) -> Nat {{ {s} }} f(true)")
+        };
+        let (shallow, deep) = (ctl_nodes_for(nest(70)), ctl_nodes_for(nest(140)));
+        assert!(deep < 3 * shallow, "70 levels: {shallow} expressions worked out, 140 levels: {deep}");
+    }
+
+    /// `n` links of `.m()` on a receiver that may `return`, as the body of a closure that an argument holds
+    /// after the call's own exit (`after`) or before it. Either way lowering copies the closure, so what it
+    /// works out about the copy must cost no more than what it works out about the program.
+    fn closure_call(n: usize, after: bool) -> String {
+        let closure = format!("|x: Nat| (if x == 0 {{ return 0 }} else {{ 1 }}){}", ".m()".repeat(n));
+        let (h, args) = if after {
+            ("fn h(a: Nat, g: fn(Nat) -> Nat) -> Nat { g(a) }", format!("if c {{ return 0 }} else {{ 1 }}, {closure}"))
+        } else {
+            ("fn h(g: fn(Nat) -> Nat, a: Nat) -> Nat { g(a) }", format!("{closure}, if c {{ return 0 }} else {{ 1 }}"))
+        };
+        format!("fn m(a: Nat) -> Nat {{ a }} {h} fn f(c: Bool) -> Nat {{ h({args}) }} f(false)")
+    }
+
+    #[test]
+    fn a_chain_in_a_closure_after_an_exit_is_worked_out_in_proportion_to_its_length() {
+        let (short, long) = (ctl_nodes_for(closure_call(700, true)), ctl_nodes_for(closure_call(1400, true)));
+        assert!(long < 3 * short, "700 links: {short} expressions worked out, 1,400 links: {long}");
+    }
+
+    #[test]
+    fn a_chain_in_a_closure_before_an_exit_is_worked_out_in_proportion_to_its_length() {
+        let (short, long) = (ctl_nodes_for(closure_call(700, false)), ctl_nodes_for(closure_call(1400, false)));
+        assert!(long < 3 * short, "700 links: {short} expressions worked out, 1,400 links: {long}");
+    }
 
     #[test]
     fn a_private_library_helper_cannot_capture_generated_equality() {

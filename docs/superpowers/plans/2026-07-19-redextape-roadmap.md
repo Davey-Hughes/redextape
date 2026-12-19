@@ -59021,3 +59021,67 @@ Re-run at intake on this branch, each restored and compared equal:
   refuse with copies where it reduces without them: measured in review, two members of 85 additions each, with
   `emit --lang tm --optimize --encoding binary --reduce fold`, fold to 737,332 states without copies and pass the
   ceiling with them. The program as built refuses that reduction too, its base machine having 636,141 states.
+
+#### DESUGAR LOWERS VALUE-POSITION EXITS WITHOUT PER-LEVEL COPIES (2026-12-19 UTC, lane `desugar-exit-descent`, on `main` at `50078e70` (#328))
+
+A security check on #326 flagged `lower_val_at`: its default arm copied the whole expression at each level it
+descended, and `needs_ctl` walked a part's whole subtree each time it was asked, so a method or call chain, or a
+nest of blocks or operands, with an exit at its innermost point cost time and memory in proportion to its depth
+times its size. The default arm now rebuilds only the node it is at, from the parts it lowered and copies of the
+parts after them, and a `let` or assignment over an exit is rebuilt around what is left of its value, so a node is
+copied once per closure copy that holds it, not once per level of a chain or nest: the copying stays in proportion
+to the program's size and how deeply its copied closures nest. `needs_ctl` reads a table of every program
+expression's answer, worked out bottom-up in one pass and keyed by address, which holds because lowering borrows the program for as long as the table lives. What
+lowering builds and then lowers itself (the residual `lower_val_at` leaves, with its copied parts and closures)
+gets a table of its own, built in one walk just before it is lowered and dropped just after, while it is borrowed.
+No program's Core changes.
+
+##### WHAT IT MEASURED
+
+`redextape lint` with the release CLI, median of three runs, peak RSS from `wait4`:
+
+| program | this branch | `4728ab05` (#326) | `fcf9a10a` (#325) |
+| --- | --- | --- | --- |
+| 1,490-link method chain, a 30-item list per link, `return` in the innermost receiver | 0.026 s, 37 MB | 3.97 s, 4,442 MB | 0.045 s, refused before desugar |
+| 1,400 such links in a closure after a call's exit | 0.029 s, 40 MB | 3.66 s, 3,926 MB | 0.078 s, refused |
+| 1,400 such links in a closure before a call's exit | 0.029 s, 40 MB | 3.61 s, 3,926 MB | 0.145 s, refused |
+| 147 nested `{ let v = …; v }` over a 49,400-item list and a `return` | 0.071 s, 40 MB | 0.490 s, 939 MB | 0.130 s, refused |
+| 147 nested `1 + (…)` over a 49,600-item list and a `return` | 0.029 s, 40 MB | 0.426 s, 939 MB | 0.128 s, refused |
+| 149 nested `{ let v = …; v }`, no exit | 0.062 s | 0.072 s | 0.030 s |
+| 149 nested `1 + (…)`, no exit | 0.030 s | 0.030 s | 0.029 s |
+
+- The inputs come near `MAX_TOKENS` (100,000) only by width: a chain of 1,500 links and a nest of 150 levels are
+  refused as nested too deeply, so each link, or the innermost point, carries a list.
+- The desugar output, Core and span map, of all 864 programs `swept_programs()` in `three_way_oracle.rs` yields
+  (every demo list and web example, rxML in both modes) is byte-identical to `50078e70`'s.
+- The four count tests in `desugar.rs` count the expressions the `needs_ctl` tables work out: 1,410 for 700
+  links and 2,810 for 1,400; 2,134 and 4,234 for either closure; 218 for 70 levels and 428 for 140.
+- `tests/desugar_work.rs` counts the bytes desugar allocates for the same shapes: 1,804,455 and 3,582,863 for the
+  chain, 2,893,144 and 5,736,444 for the closure after the exit, 2,891,064 and 5,734,364 for the one before it,
+  643,790 and 1,502,140 for the nest. Each test fails at three times the work for twice the size.
+
+##### THE SABOTAGES
+
+Five, each alone, failing tests, then restored from a saved copy and compared equal:
+
+- Descending into a copy of each level's expression again: the chain and both closure tests in both files failed;
+  the chain counted 497,713 and 1,975,413 expressions and 392,068,229 and 1,557,333,023 bytes.
+- `needs_ctl` reading no table, working each expression out afresh: seven of the eight failed, the chain at 28,192,459
+  and 107,810,995 bytes; only the nest's byte test passed.
+- A `let` over an exit copied whole again: both nest tests failed, at 5,327 and 20,447 expressions and 5,212,538 and
+  19,311,692 bytes.
+- `let _copied_whole = e.clone();` before `rebuild(e, done)`: the three byte tests over a chain failed, at
+  365,714,505 and 1,453,172,963 bytes for the chain; the expression counts do not see a copy and passed.
+- No table for what lowering built: all four closure tests failed, at 29,212,884 and 109,828,728 bytes for the
+  closure after the exit.
+
+##### THE REVIEW
+
+The review of the first round found a chain in a closure that lowering copies still quadratic, the copy's nodes
+missing from the table (0.22, 0.39 and 1.51 s at 350, 700 and 1,400 links), and the expression counts blind to a
+copy made and dropped at every level. The tables for what lowering builds and the byte counts answer them.
+
+##### WHAT THIS DID NOT CLOSE
+
+- A nest of `let`s over blocks with no exit still lints in about twice `fcf9a10a`'s time (0.062 s against 0.030 s
+  above); this lane did not trace why.
