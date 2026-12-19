@@ -237,8 +237,8 @@ fn top_level_separators_and_a_trailing_semicolon_in_a_list_are_read() {
     assert_eq!(shape(&main_of("let x = 1;;\nlet main = [x; 2;];;")), "[x 2]");
 }
 
-/// The refusal of a `.` that does not follow a module's name.
-const DOT: &str = "unexpected `.`: `.` only joins a library module and its function, as in `List.map`; there are no records or floats";
+/// The refusal of a `.` after a number, where a float would start.
+const FLOAT: &str = "unexpected `.`: floats are not supported; numbers are naturals";
 
 /// Each refusal, with the text it is reported at.
 #[test]
@@ -275,9 +275,10 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
             ":",
         ),
         ("let main = 5 % 2", "unexpected `%`: write `mod` for the remainder", "%"),
-        ("let main = 1.5", DOT, "."),
-        ("let main = xs.map", DOT, "."),
-        ("let main = list.map", DOT, "."),
+        ("let main = 1.5", FLOAT, "."),
+        ("let main = [1.5]", FLOAT, "."),
+        ("let main = xs.0", "expected a field name after `.`, found `0`", "0"),
+        ("let main = xs.Map", "expected a field name after `.`, found the constructor `Map`", "Map"),
         ("let main = List.", "expected a function name after `List.`, found the end of the file", ""),
         ("let main = List.Map", "expected a function name after `List.`, found the constructor `Map`", "Map"),
         ("let main = match x with a :: (b + 1) -> 0", "expected `)`, found `+`", "+"),
@@ -288,6 +289,37 @@ fn each_construct_outside_the_subset_is_refused_where_it_is_written() {
         let found = diags.iter().find(|d| d.message == message);
         let Some(d) = found else { panic!("{src}: no `{message}` in {diags:?}") };
         assert_eq!(text(src, d.span), at, "{src}");
+    }
+}
+
+/// A `.` after a name or a closing bracket reads a field, binding tighter than application and `not`, and
+/// one after a constructor still names a library function.
+#[test]
+fn a_field_read_binds_tighter_than_application() {
+    for (main, expected) in [
+        ("f p.x", "(f p.x)"),
+        ("p.f x", "(p.f x)"),
+        ("a.b.c", "a.b.c"),
+        ("(g 1).x", "(g 1).x"),
+        ("not p.flag", "(not p.flag)"),
+        ("p.x + q.y * 2", "(Add p.x (Mul q.y 2))"),
+        ("List.map f xs.items", "((List.map f) xs.items)"),
+    ] {
+        let src = format!("let main = {main}");
+        assert_eq!(field_shape(&main_of(&src)), expected, "{src}");
+    }
+}
+
+/// `shape`, with a field read written `recv.name`.
+fn field_shape(e: &Expr) -> String {
+    match e {
+        Expr::Field { recv, name, .. } => format!("{}.{name}", field_shape(recv)),
+        Expr::Call { callee, args, .. } => {
+            format!("({} {})", field_shape(callee), args.iter().map(field_shape).collect::<Vec<_>>().join(" "))
+        }
+        Expr::Not { operand, .. } => format!("(not {})", field_shape(operand)),
+        Expr::Binary { op, lhs, rhs, .. } => format!("({op:?} {} {})", field_shape(lhs), field_shape(rhs)),
+        other => shape(other),
     }
 }
 
@@ -473,6 +505,77 @@ fn deep_nesting_is_refused_rather_than_overflowing() {
     let (tree, diags) = Language::Ml.parse(&deep, ParseFor::Run);
     assert_eq!(tree, None);
     assert!(diags.iter().any(|d| d.message.contains("nested too deeply")), "{diags:?}");
+}
+
+/// Each field read is one more level of recursion in the arity pass, typeck, desugar and hover, so it
+/// costs a level here too, at the field that crosses the limit, in both currying modes.
+#[test]
+fn a_long_field_chain_is_a_diagnostic_not_a_stack_overflow() {
+    let modes = Currying::ALL.map(|currying| crate::language::Options { currying });
+    let src = |n: usize| {
+        let chain = format!("p{}", ".x".repeat(n));
+        format!("type r = {{ x : r }}\nlet f p = [{chain}; {chain}]\nlet main = 0")
+    };
+    let refused = |src: &str, options| {
+        let (tree, diags) = Language::Ml.parse_with(src, ParseFor::Run, options);
+        let at = diags.iter().find(|d| d.message == "field chain nested too deeply").map(|d| d.span.start);
+        assert!(tree.is_none() || at.is_none(), "{diags:?}");
+        at
+    };
+    for options in modes {
+        assert!(refused(&src(20_000), options).is_some(), "{options:?}");
+        // Under the limit the chain parses, checks and lowers, and the level is given back once the chain
+        // ends, so the first chain in the list does not count against the second.
+        let deepest = (1..).take_while(|&n| refused(&src(n), options).is_none()).last().expect("one read parses");
+        let limit = crate::parser::MAX_PARSE_DEPTH as usize;
+        assert!((limit - 10..limit).contains(&deepest), "{deepest} reads fit");
+        assert!(crate::run_with(Language::Ml, options, &src(deepest)).is_ok(), "{options:?}");
+        let past = src(deepest + 1);
+        let last_read = past.find("[p.").expect("the first chain") + 1 + 2 * (deepest + 1);
+        assert_eq!(refused(&past, options), Some(last_read), "{options:?}");
+        assert_eq!(&past[last_read..=last_read], "x");
+    }
+}
+
+/// A chain is charged from its receiver's height, so chains under parentheses, `((p.x…).x…).x…`, add up
+/// rather than each fitting alone: every chain of this nest fits at its own paren level, the whole is a
+/// spine past twenty thousand reads, and it is refused at the second read of the chain around the
+/// innermost, which fills the limit.
+#[test]
+fn chains_under_parentheses_count_their_receivers_height() {
+    let modes = Currying::ALL.map(|currying| crate::language::Options { currying });
+    let program = |body: &str| format!("type r = {{ x : r }}\nlet f p = {body}\nlet main = 0");
+    let at_level = |j: usize, k: usize| program(&format!("{}p{}{}", "(".repeat(j), ".x".repeat(k), ")".repeat(j)));
+    let parses = |src: &str| Language::Ml.parse_with(src, ParseFor::Run, modes[0]).1.is_empty();
+    // The most reads a chain takes alone inside `j` parentheses.
+    let budget = |j: usize| {
+        let (mut lo, mut hi) = (0, crate::parser::MAX_PARSE_DEPTH as usize);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if parses(&at_level(j, mid)) { lo = mid } else { hi = mid - 1 }
+        }
+        lo
+    };
+    let reads: Vec<usize> = (0..).map(budget).take_while(|&b| b >= 3).map(|b| b - 1).collect();
+    let n = reads.len() - 1;
+    let mut body = format!("{}p{}", "(".repeat(n), ".x".repeat(reads[n]));
+    for k in reads[..n].iter().rev() {
+        body.push(')');
+        body.push_str(&".x".repeat(*k));
+    }
+    assert!(reads.iter().sum::<usize>() > 20_000, "the nest is {} reads", reads.iter().sum::<usize>());
+    let nest = program(&body);
+    let crossing = nest.find(')').expect("a closing parenthesis") + 4;
+    assert_eq!(&nest[crossing..=crossing], "x");
+    for options in modes {
+        let (tree, diags) = Language::Ml.parse_with(&nest, ParseFor::Run, options);
+        assert!(tree.is_none(), "{options:?}");
+        let at: Vec<_> =
+            diags.iter().filter(|d| d.message == "field chain nested too deeply").map(|d| d.span.start).collect();
+        assert_eq!(at, [crossing], "{options:?}");
+        let shallow = program("((p.x.x).x.x).x");
+        assert!(crate::run_with(Language::Ml, options, &shallow).is_ok(), "{options:?}");
+    }
 }
 
 #[test]

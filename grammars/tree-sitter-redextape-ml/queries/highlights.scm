@@ -26,12 +26,12 @@
 ; A binding's `=` is the lexer's `Eq` and a pattern's `::` its `ColonColon`, so both are operators.
 ["+" "-" "*" "/" "^" "=" "<>" "<" ">" "<=" ">=" "&&" "||" "::"] @operator
 
-["(" ")" "[" "]"] @punctuation.bracket
+["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 
 ; `->` and `:` are punctuation to the classifier, in a type, an arm or a `fun` alike. A `,` separates
 ; a tuple's parts, a constructor's fields, its pattern's fields or a type's arguments; a `*` between a
 ; constructor's fields or a tuple type's parts is the lexer's `Star`, an operator, above. A `.` joins a
-; library module and its function.
+; library module and its function, or a record and the field it reads.
 [";" ";;" "|" "->" ":" "," "."] @punctuation.delimiter
 
 ; Every name, and `_` in a pattern or a type, which the classifier calls an identifier too.

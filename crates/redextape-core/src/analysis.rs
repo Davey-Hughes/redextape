@@ -216,6 +216,8 @@ fn classify_ml(src: &str) -> Classified {
         | Ml::RParen
         | Ml::LBracket
         | Ml::RBracket
+        | Ml::LBrace
+        | Ml::RBrace
         | Ml::Semi
         | Ml::SemiSemi
         | Ml::Comma

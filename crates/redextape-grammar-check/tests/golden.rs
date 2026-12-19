@@ -151,6 +151,9 @@ const ML_EVERYDAY_PROGRAM: &str =
     "let f = function (\"é\\n\", c) -> c | _ -> '\\u{e9}'\nlet main = (f (\"a\" ^ \"b\", 'é'), 7 / 2 mod 2)\n";
 /// An rxML program naming the `List` module, so the golden holds `@module` and the `.` between.
 const ML_LIBRARY_PROGRAM: &str = "let main = List.length (List.filter (fun n -> n > 1) [1; 2; 3])\n";
+/// An rxML record type, literal, update and field read, so the golden holds `{`, `}` and a field's `.`.
+const ML_RECORD_PROGRAM: &str =
+    "type point = { x : nat; y : nat }\nlet move p = { p with x = p.x + 1 }\nlet main = (move { x = 1; y = 2 }).y\n";
 
 /// The program the TM fixture is a lowering of, and it is not `PROGRAM`.
 ///
@@ -334,6 +337,12 @@ fn fixtures() -> Vec<Fixture> {
             name: "a library function and its arguments",
             grammar: &ML,
             src: ML_LIBRARY_PROGRAM.to_string(),
+        },
+        Fixture {
+            language_id: "redextape_ml",
+            name: "a record type, an update and a field read",
+            grammar: &ML,
+            src: ML_RECORD_PROGRAM.to_string(),
         },
         Fixture {
             language_id: "redextape_ml",
@@ -692,6 +701,9 @@ fn every_fixture_agrees_with_its_own_authority() {
     }
     if let Err(why) = ml::compare(ML_LIBRARY_PROGRAM) {
         panic!("the rxML library fixture diverges from the ML classifier:\n{why}");
+    }
+    if let Err(why) = ml::compare(ML_RECORD_PROGRAM) {
+        panic!("the rxML record fixture diverges from the ML classifier:\n{why}");
     }
     let (text, want) = lambda::printed_term(PROGRAM).expect("the λ printer must lower PROGRAM");
     if let Err(why) = lambda::compare_printed(&text, &want) {

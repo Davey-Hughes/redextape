@@ -9,8 +9,9 @@
  * It covers what the front-end runs and nothing it refuses: no unit, sequencing with `;`, unary minus
  * or modules of a program's own. Variant types and their constructors are in: `type`, `of`, `Some x`,
  * `Rect (w, h)` and the patterns that match them. So are tuples, `char` and `string` literals, `^`, `/`,
- * `mod` and `function`, and a library function named through its module, `List.map`. See "What the
- * grammar covers" in the README.
+ * `mod` and `function`, and a library function named through its module, `List.map`. So are record types,
+ * `{ x = 1; y }` and `{ p with x = 2 }`, and a field read `p.x`. See "What the grammar covers" in the
+ * README.
  */
 
 // Binding powers, loosest first, as `binding_power` orders them. `let`, `fun`, `if` and `match` sit
@@ -27,6 +28,7 @@ const PREC = {
   multiply: 7,
   apply: 8,
   construct: 9,
+  field: 10,
 }
 
 // `UNSUPPORTED` in the ML lexer. The type words remain available as names.
@@ -71,15 +73,28 @@ module.exports = grammar({
     // `type t = …`, or a group of them joined by `and`, each seeing the others.
     type_definition: $ => seq('type', $.type_binding, repeat(seq('and', $.type_binding))),
 
-    // `['a | ('a, 'b)] name = [|] C [of t * …] | …`.
+    // `['a | ('a, 'b)] name = [|] C [of t * …] | …`, or a record, `… name = { x : t; … }`.
     type_binding: $ => seq(
       optional(field('parameters', $.type_parameters)),
       field('name', $._type_name),
       '=',
-      optional('|'),
-      $.constructor_declaration,
-      repeat(seq('|', $.constructor_declaration)),
+      choice(
+        $.record_declaration,
+        seq(optional('|'), $.constructor_declaration, repeat(seq('|', $.constructor_declaration))),
+      ),
     ),
+
+    // One field or more, separated by `;`, a final `;` allowed. A field's type is a whole type, so a `*`
+    // there makes a tuple, as it does in an annotation.
+    record_declaration: $ => seq(
+      '{',
+      $.field_declaration,
+      repeat(seq(';', $.field_declaration)),
+      optional(';'),
+      '}',
+    ),
+
+    field_declaration: $ => seq(field('name', $.identifier), ':', field('type', $._type)),
 
     type_parameters: $ => choice(
       $.type_variable,
@@ -264,7 +279,19 @@ module.exports = grammar({
     // A function and its arguments, all atoms, read left to right. A constructor is never the function:
     // `Some x` is a constructor applied to its payload, and an argument constructor takes none.
     application_expression: $ => prec.left(PREC.apply, seq(
-      field('function', choice($.identifier, $.library_name, $.number, $.boolean, $.string, $.character, $.parenthesized_expression, $.tuple, $.list)),
+      field('function', choice(
+        $.identifier,
+        $.library_name,
+        $.number,
+        $.boolean,
+        $.string,
+        $.character,
+        $.parenthesized_expression,
+        $.tuple,
+        $.list,
+        $.record_expression,
+        $.field_expression,
+      )),
       repeat1(field('argument', $._atom)),
     )),
 
@@ -291,10 +318,45 @@ module.exports = grammar({
       $.parenthesized_expression,
       $.tuple,
       $.list,
+      $.record_expression,
+      $.field_expression,
     ),
 
-    // `List.map`: a library module and one of its functions, a value as a name is. The lexer reads `.`
-    // only after a constructor, so `.` appears nowhere else.
+    // `p.x`, `o.inner.a`, `(f x).y`: a field read binds tighter than application, to the left. A
+    // constructor before `.` names a library module instead, and a number before it is a refused float.
+    field_expression: $ => prec.left(PREC.field, seq(
+      field('record', choice(
+        $.identifier,
+        $.library_name,
+        $.boolean,
+        $.string,
+        $.character,
+        $.parenthesized_expression,
+        $.tuple,
+        $.list,
+        $.record_expression,
+        $.field_expression,
+      )),
+      '.',
+      field('field', $.identifier),
+    )),
+
+    // `{ x = 1; y }` builds a record, and `{ p with x = 2 }` copies `p` with the written fields replaced.
+    // A name followed by `=`, `;` or `}` starts a field, as `parser::record` decides, so `{ x = 1 }` is
+    // never a comparison.
+    record_expression: $ => seq(
+      '{',
+      optional(seq(field('base', $._expression), 'with')),
+      $.field_initializer,
+      repeat(seq(';', $.field_initializer)),
+      optional(';'),
+      '}',
+    ),
+
+    // `x = e`, or `x` alone for `x = x`.
+    field_initializer: $ => prec(PREC.field + 1, seq(field('name', $.identifier), optional(seq('=', field('value', $._expression))))),
+
+    // `List.map`: a library module and one of its functions, a value as a name is.
     library_name: $ => seq(field('module', $.constructor), '.', field('member', $.identifier)),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),

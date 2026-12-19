@@ -176,6 +176,20 @@ fn record_ml_type(
     out.sums.push((name_span, format!("type {built}"), lines));
 }
 
+/// An ML record `type`: `type 'a box` over a line per field, `value : 'a;`, and each field as its
+/// declaration writes it over the line naming its type.
+fn record_ml_record(out: &mut Walked, name: &str, name_span: Span, params: &[TypeParam], fields: &[Param]) {
+    use crate::frontend::ml::display::{field_text, type_head};
+    let built = type_head(name, params);
+    let mut lines = Vec::with_capacity(fields.len());
+    for field in fields {
+        let text = field_text(field, params);
+        lines.push(format!("{text};"));
+        out.fields.push((field.span, text, vec![format!("A field of `{built}`.")]));
+    }
+    out.records.push((name_span, format!("type {built}"), lines));
+}
+
 /// Walk every block and expression for the literal at `offset`, and every `fn` declaration reached
 /// along the way.
 ///
@@ -245,6 +259,12 @@ fn walk(program: &Program, offset: usize) -> Walked {
                 Stmt::Error { .. } => {}
                 Stmt::RecordType { name, name_span, fields, .. } if program.language == Language::C => {
                     record_c_struct(&mut out, name, *name_span, fields);
+                }
+                Stmt::RecordType { name, name_span, type_params, fields, .. } if program.language == Language::Ml => {
+                    for f in fields {
+                        record_type_names(&mut out, f.ty.as_ref());
+                    }
+                    record_ml_record(&mut out, name, *name_span, type_params, fields);
                 }
                 Stmt::RecordType { name, name_span, type_params, fields, .. } => {
                     for f in fields {

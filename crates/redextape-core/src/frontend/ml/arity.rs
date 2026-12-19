@@ -172,6 +172,20 @@ impl Resolver {
                 self.block(block)?;
                 None
             }
+            // A field may hold a partial application, `{ f = add 1 }`, as a list item may.
+            Expr::RecordLit { fields, base, .. } => {
+                if let Some(base) = base {
+                    self.expr(base)?;
+                }
+                for field in fields {
+                    self.expr(&mut field.value)?;
+                }
+                None
+            }
+            Expr::Field { recv, .. } => {
+                self.expr(recv)?;
+                None
+            }
             Expr::If { cond, then_blk, else_blk, .. } => {
                 self.expr(cond)?;
                 self.block(then_blk)?;
@@ -212,8 +226,6 @@ impl Resolver {
             | Expr::Loop { .. }
             | Expr::Range { .. }
             | Expr::Fail { .. }
-            | Expr::RecordLit { .. }
-            | Expr::Field { .. }
             | Expr::NatConst { .. } => None,
         })
     }

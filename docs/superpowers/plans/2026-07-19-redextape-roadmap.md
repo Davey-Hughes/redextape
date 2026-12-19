@@ -58752,3 +58752,130 @@ that case and `x + { x = 10; … }`, which no test covered.
 - In the editor grammar, `if break { … }` reads the block as the `break`'s value; the parser does not.
 - A cheaper λ lowering for a value-position `continue` that pushes the continuation into the one branch that
   doesn't exit.
+
+#### rxML GETS RECORDS (2026-12-18 UTC, lane `rxml-records`, on `main` at `4728ab05` (#326))
+
+Before this lane an rxML program had no records: `{` was "not part of rxML" and `.` stood only between a library
+module and its function. Now it can declare `type point = { x : nat; y : nat }`, build `{ x = 1; y = 2 }` with its
+fields in any order or `{ x; y }` from variables of the same names, copy one with `{ p with x = 3 }` and read
+`p.x`. Nothing new reaches Core: a record type is the shared `Stmt::RecordType`, a literal or update an
+`Expr::RecordLit` and a read an `Expr::Field`, as redextape's `struct` writes them. The parser keeps a table from
+each field to its record type, so a literal names its type from its first field, with an empty type span at `{`;
+a field name belongs to one record type in a program. The checker uses the same rule where a receiver's type is
+still open, so `fun p -> p.x` needs no annotation. Desugar binds an update's base before the fields written in
+rxML, and after them in redextape, as each language promises.
+
+##### WHAT A PERSON SEES
+
+- `let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5` gives `{ x = 6; y = 2 }` on the
+  reference, λ and the TM, and a record holding a list prints it as ML does, `{ pair = (1, true); items = [2; 3] }`.
+- `p.x` binds tighter than application, to the left: `o.f o.inner.a` applies `o.f` to `(o.inner).a`.
+- `{ head [] with x = 1 / 0 }` faults with `head of empty list`, not `division by zero`.
+- Records compare with `=` and `<>`; a record holding a function is refused there as a constructor's payload is.
+- Refusals name the construct: `a record type needs at least one field`, `a record expression needs at least one
+  field`, ``the field `x` is declared twice``, ``the field `x` is already declared by type `point` ``,
+  `` `mutable` is not supported in rxML ``, `record patterns are not supported` and ``unbound record field `z` ``.
+  A record pattern gets its message at `{` wherever a pattern or a parameter is written: a `match` or `function`
+  arm, inside a tuple, a list or a constructor, a `fun`, `let`, `let rec` or `and` parameter, and a `let` binding.
+  A field read cannot name a record type declared after it: `let f p = p.x` above `type point` gets
+  ``unbound record field `x` ``, as a literal there does.
+  `1.5` gives ``unexpected `.`: floats are not supported; numbers are naturals``, `p.0` gives ``expected a field
+  name after `.`, found `0` `` and `xs.map` gives `` `nat list` has no field `map` ``.
+- Hover on `point` shows `type point` over `x : nat;` and `y : nat;`; on a field, wherever a label or a read names it,
+  `x : nat` and ``A field of `point`.``. A shorthand `{ x }` reads the variable `x`, so it hovers, resolves and counts
+  as that variable. The outline nests the fields under their type.
+- The rxML grammar reads record declarations, literals, updates and `p.x`; `{` and `}` are `@punctuation.bracket`,
+  and the capture table keeps its 17 rows.
+- The examples menu gains *move a rectangle*, `rect-move.rxml` and its twin `rect-move.rxt`, which give
+  `([2; 4], true)` and `([2, 4], true)` on every leg.
+
+##### WHAT IT MEASURED
+
+- `tests/ml_records.rs` holds 7 tests and `ML_RECORD_DEMOS` 10 programs, which agree on the reference, λ, rxm and
+  both TMs in both currying modes, and are swept as built and optimized in all three oracles. The rxML grammar is
+  443 lines, `tree-sitter test` runs 38 cases and `ml::CORPUS` 31 programs; `capture-golden.json` gains the record
+  fixture's 49 lines and no other line moves.
+- The clif corpus grows to 78 programs: `example-rect-move` runs at default caps and stops at the heap cap under
+  `TIGHT` in both listings, as `example-map-fold` does. Its `.clif` snapshot is 14,755 lines, the largest of the web
+  examples'.
+- In the app's worker, `rect-move.rxml` takes 902 λ steps, 343 rxm steps and 1,103,464 binary TM steps (3,684,503
+  unary); `rect-move.rxt` takes 928, 216 and 379,396. The one `List.map` costs the curried TM most of that: without
+  it the `.rxml` takes 65,853 binary TM steps, and mapping one record instead of two still takes 802,731. Before
+  this lane the most binary TM steps any example that ends took was `count-passing.rxml`'s 682,485.
+- `examples.test.ts` run alone in one tab under `CPUQuota=50%`: the `.rxml` took 33.8, 42.5 and 41.0 s unary
+  (`UNARY_RUN_MS` is 60 s) and 13.1, 15.0, 18.6, 13.8 and 13.7 s binary (`RUN_MS` is 20 s); the `.rxt` took 13.1 and
+  13.5 s unary and 7.4, 7.9 and 6.7 s binary. `run-lengths` took 18.5 s unary and 8.7 s binary in the same harness.
+  With `RUN_MS` at 40 s, the whole of `examples.test.ts` passed in one tab under `CPUQuota=50%`: 117 tests in
+  407 s.
+
+##### DECISIONS
+
+- **`.` after a number is a refused float, after a constructor a library module, anywhere else a field read.** The
+  lexer reports `1.5` itself so the parser never sees a field named `5`.
+- **A literal is a name followed by `=`, `;` or `}`**, so `{ x = 1 }` is never a comparison, and anything else before
+  `with` is the update's base.
+- **Values print as `{ x = 1; y = 2 }`, without the type's name**, through a third `RecordStyle`, `Brace`; the fields
+  keep ML's spelling.
+- **Shorthand `{ f }` hovers and navigates as the variable `f`**, as the shared binder already reads redextape's
+  shorthand. Davey confirmed this on Dec 18.
+- **The example avoids a curried partial application under `List.map`**, which keeps the curried fitted TMs inside
+  `TM_DEFAULT_CAPS`; `List.map (shift 2)` over two four-field records does not. Davey confirmed this on Dec 18.
+- **The outline lists `let … in` bindings inside `main`**, as it did before, and **a literal whose fields are all
+  unknown keeps an empty type name** in the navigation tree after its errors. Davey confirmed both on Dec 18.
+- **A field read on an open receiver takes only a record type declared before it**, as the parser names a
+  literal's type from the fields declared so far, and as OCaml reads it.
+- **`RUN_MS` in `examples.test.ts` goes from 20 s to 40 s, and the example stays as it is**, the controller ruled
+  at intake: the whole-branch review measured the cost as curried partial application, as in `map-fold.rxml`, so
+  the longer bound hides nothing records bring.
+- **`File::read_ml` still refuses every `.` in library code.** A library file holds only functions, so it declares
+  no record type, and a field read there could never check.
+
+##### THE SABOTAGES
+
+Seven, each a single edit, then restored from a saved copy and compared equal:
+
+| Broken | Failed |
+| --- | --- |
+| the lexer's guard on `.` after a number | the `1.5` row of `each_construct_outside_the_subset_is_refused_where_it_is_written`: "expected a field name after `.`, found `5`" |
+| record declarations read with `bare` set | `a_record_field_may_hold_a_tuple_type`: "expected `;` or `}`, found `*`" |
+| no rxML arm for an open receiver in `field_type` | `let unbox b = b.value`: "the type of this value must be known here to read field `value`" |
+| `Expr::RecordLit` back in the arity pass's no-op arm | `{ inner = { a = 4 }; f = add 3 }` all at once: "this function takes 2 argument(s) but 1 were supplied" |
+| a record's fields printed in redextape's spelling | `{ pair = (1, true); items = [2, 3] }` |
+| fields bound before the base in rxML | `{ head [] with x = 1 / 0 }` faults with `division by zero` |
+| no rxML arm for `Stmt::RecordType` in hover | hover on `point` gives `struct point` over `x: Nat` |
+
+Re-run at intake on this branch, the first failed as above, and the sixth failed
+`ml_record_demos_print_their_values_in_ml_spelling` with `division by zero` while the other three `ml_record` tests
+in `three_way_oracle.rs` passed: every leg runs the same Core, so the legs agree on the wrong order and the pinned
+message is what sees it.
+
+##### THE REVIEW
+
+The whole-branch review at intake found no wrong value. Two new lines had no test: moving `Expr::Field` back
+into the arity pass's no-op arm, and dropping `{` from the pattern starts, each passed every test, so
+`ML_RECORD_DEMOS` gained `({ f = add 1 }).f 2` and the refusals `Yes { x; y }`. A record pattern drew its own
+message only in a `match` arm, and a field read could name a record type declared below it; both are fixed
+above, each with refusal rows. Each of these five, broken alone and restored from a saved copy:
+
+- `Expr::Field` in the no-op arm: `({ f = add 1 }).f 2` all at once gives "this function takes 2 argument(s) but
+  1 were supplied".
+- No `{` among the pattern starts: `Yes { x; y }` gives "the constructor `Yes` takes 1 argument, but the pattern
+  gives 0".
+- No `{` arm in `param`: `fun { x; y } -> x` gives "a parameter is a name, `_` or a tuple of patterns".
+- No `{` check in `binding`: `let { x; y } = …` gives "expected a name, found `{`".
+- Every record type visible to an open receiver: `let f p = p.x` above `type point` compiles.
+
+A security check on the push found that a field chain cost the parser no depth: 20,000 reads of `.x` overflowed
+the stack of `redextape run --ml-currying all-at-once` in the arity pass. Each read now costs one level of
+`MAX_PARSE_DEPTH` on top of its receiver's height, the deepest level reached while the receiver was parsed, so
+chains under parentheses add up: a 149-level nest of 22,201 reads, each chain fitting alone, is refused with
+"field chain nested too deeply" at the read that crosses, where charging from the atom's own depth accepted it and
+overflowed. Disabling the check fails `a_long_field_chain_is_a_diagnostic_not_a_stack_overflow`, and charging from
+the atom's depth fails `chains_under_parentheses_count_their_receivers_height`. redextape's projections and field
+reads and rxC's member reads still charge from the atom's depth and share the parenthesized hole (`redextape fmt`
+overflows on such a nest); they get their own PR. Nested literals and `with` updates already cost a level each
+through `expr`.
+
+##### WHAT THIS DID NOT CLOSE
+
+- **No record patterns, `mutable` fields, a field name shared by two record types, or `M.x`.**

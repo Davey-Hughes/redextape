@@ -1358,7 +1358,8 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
+const ML_EXAMPLES: &[&str] =
+    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. Only the TM caps them, so both native backends
 /// take them with the rest.
@@ -1477,6 +1478,59 @@ fn cranelift_and_llvm_fault_on_the_ml_everyday_faults_in_both_modes() {
             let reference = run_with(Language::Ml, options, src);
             let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
             let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
+            for opt in OPT_LEVELS {
+                let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
+                assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
+                let llvm = run_native_with(&core, DEFAULT_CAPS, Codegen::Llvm { opt });
+                assert!(matches!(&llvm, NativeRun::Fault(m) if *m == fault.message), "llvm {opt:?} `{src}`: {llvm:?}");
+            }
+        }
+    }
+}
+
+/// Copies of `three_way_oracle.rs`'s `ML_RECORD_DEMOS` and `ML_RECORD_FAULT_DEMOS`, kept equal by that
+/// file's `ml_record_demos_stay_synced_with_every_copy`: rxML's records, reads and `with` updates.
+const ML_RECORD_DEMOS: &[&str] = &[
+    "type point = { x : nat; y : nat } let main = let p = { y = 2; x = 1 } in (p.x, p.y, p)",
+    "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
+    "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
+    "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
+    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+     let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
+    "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
+    "type node = { v : nat; next : link } and link = End | Next of node \
+     let rec sum = function End -> 0 | Next n -> n.v + sum n.next \
+     let main = sum (Next { v = 3; next = Next { v = 4; next = End } })",
+    "type point = { x : nat; y : nat } let p = { x = 1; y = 2 } \
+     let main = [p = { y = 2; x = 1 }; p <> { x = 1; y = 3 }; { p with y = 2 } = p]",
+    "type pair_box = { pair : nat * bool; items : nat list } let main = { pair = (1, true); items = [2; 3] }",
+    "type ops = { f : nat -> nat } let add x y = x + y let main = ({ f = add 1 }).f 2",
+];
+
+/// An update whose base faults on `head` before its written field divides by zero.
+const ML_RECORD_FAULT_DEMOS: &[&str] = &["type point = { x : nat; y : nat } let main = { head [] with x = 1 / 0 }"];
+
+#[test]
+fn reference_cranelift_llvm_agree_on_the_ml_record_demos_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_RECORD_DEMOS {
+            assert_cross_backend_agree_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// The update's base faults first: both codegens fault on `head` at every level, with the reference's
+/// words, in each mode.
+#[test]
+fn cranelift_and_llvm_fault_on_the_ml_record_faults_in_both_modes() {
+    for currying in Currying::ALL {
+        let options = Options { currying };
+        for src in ML_RECORD_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let Err(RunError::Runtime(fault)) = reference else { panic!("the reference must fault on `{src}`") };
+            assert!(fault.message.contains("head"), "reference fault for `{src}`: {}", fault.message);
             for opt in OPT_LEVELS {
                 let cl = run_native_with(&core, DEFAULT_CAPS, Codegen::Cranelift { opt });
                 assert!(matches!(&cl, NativeRun::Fault(m) if *m == fault.message), "cranelift {opt:?} `{src}`: {cl:?}");
@@ -1789,6 +1843,8 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_RECORD_DEMOS", ML_RECORD_DEMOS, Read::Ml),
+    ("ML_RECORD_FAULT_DEMOS", ML_RECORD_FAULT_DEMOS, Read::Ml),
     ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
     ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),

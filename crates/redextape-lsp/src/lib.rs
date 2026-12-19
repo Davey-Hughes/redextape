@@ -3443,4 +3443,127 @@ f(Point { x: 3, y: 4 }) + norm(Point { x: 0, y: 2 })
             assert_eq!(all.handle(request(2, method, &params)), want, "{method}");
         }
     }
+    const RECORDS_RXML: &str = "type point = { x : nat; y : nat }\ntype ops = { f : nat -> nat }\nlet f n = n + 1\nlet move p = { p with x = p.x + 1 }\nlet main = (move { x = 1; y = 2 }).x + ({ f }).f 2\n";
+
+    /// An rxML record type hovers as its head over a line per field, and a field, wherever a label or a
+    /// read names it, as its declaration writes it. A shorthand `{ f }` reads the variable `f`, so it
+    /// hovers, resolves and counts as that variable and never as the field. Every read and label of `x`
+    /// is among the field's references, and the outline nests each field under its type.
+    #[test]
+    fn ml_record_types_and_fields_navigate_and_hover() {
+        let uri = "file:///r.rxml";
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let out = did_open(&mut server, uri, "redextape_ml", RECORDS_RXML);
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        let hover = |server: &mut Server, line, character| {
+            ask_at(server, "textDocument/hover", uri, line, character)["contents"]["value"]
+                .as_str()
+                .map(str::to_owned)
+                .expect("a hover")
+        };
+        assert_eq!(hover(&mut server, 0, 6), "type point\nx : nat;\ny : nat;");
+        let x = "x : nat\nA field of `point`.";
+        for (line, character) in [(0, 15), (3, 22), (3, 28), (4, 19), (4, 35)] {
+            assert_eq!(hover(&mut server, line, character), x, "`x` at {line}:{character}");
+        }
+        assert_eq!(hover(&mut server, 4, 47), "f : nat -> nat\nA field of `ops`.", "the read `.f`");
+        assert_eq!(hover(&mut server, 4, 42), "let f\n1 parameter", "the shorthand reads the function `f`");
+
+        let def = |server: &mut Server, line, character| {
+            let range = &ask_at(server, "textDocument/definition", uri, line, character)["range"];
+            (
+                (
+                    range["start"]["line"].as_u64().expect("a line"),
+                    range["start"]["character"].as_u64().expect("a column"),
+                ),
+                (range["end"]["line"].as_u64().expect("a line"), range["end"]["character"].as_u64().expect("a column")),
+            )
+        };
+        for (line, character) in [(3, 22), (3, 28), (4, 19), (4, 35)] {
+            assert_eq!(def(&mut server, line, character), ((0, 15), (0, 16)), "`x` at {line}:{character}");
+        }
+        assert_eq!(def(&mut server, 4, 42), ((2, 4), (2, 5)), "the shorthand's definition is the variable");
+        assert_eq!(def(&mut server, 4, 47), ((1, 13), (1, 14)), "the read `.f` is the field");
+
+        let refs = |server: &mut Server, line: u64, character: u64| {
+            let out = server.handle(request(
+                5,
+                "textDocument/references",
+                &json!({
+                    "textDocument": {"uri": uri},
+                    "position": {"line": line, "character": character},
+                    "context": {"includeDeclaration": true}
+                }),
+            ));
+            line_ranges(&success_value(&out))
+        };
+        let x_refs =
+            [((0, 15), (0, 16)), ((3, 22), (3, 23)), ((3, 28), (3, 29)), ((4, 19), (4, 20)), ((4, 35), (4, 36))];
+        for (line, character) in [(0, 15), (3, 28), (4, 35)] {
+            assert_eq!(refs(&mut server, line, character), x_refs, "`x` from {line}:{character}");
+        }
+        assert_eq!(
+            refs(&mut server, 1, 13),
+            [((1, 13), (1, 14)), ((4, 47), (4, 48))],
+            "the field `f`, not the shorthand"
+        );
+        assert_eq!(
+            refs(&mut server, 2, 4),
+            [((2, 4), (2, 5)), ((4, 42), (4, 43))],
+            "the function `f` and the shorthand"
+        );
+
+        let out = server.handle(request(6, "textDocument/documentSymbol", &json!({"textDocument": {"uri": uri}})));
+        let value = success_value(&out);
+        let outline: Vec<_> = value
+            .as_array()
+            .expect("the hierarchical arm is an array")
+            .iter()
+            .map(|s| {
+                let children = s["children"].as_array().map_or_else(Vec::new, |c| {
+                    c.iter().map(|c| (c["name"].as_str().expect("a name").to_owned(), c["kind"].clone())).collect()
+                });
+                (s["name"].as_str().expect("a name").to_owned(), s["kind"].clone(), children)
+            })
+            .collect();
+        let (struct_, field, variable) = (json!(23), json!(8), json!(13));
+        assert_eq!(
+            outline,
+            [
+                (
+                    "point".to_owned(),
+                    struct_.clone(),
+                    vec![("x".to_owned(), field.clone()), ("y".to_owned(), field.clone())]
+                ),
+                ("ops".to_owned(), struct_, vec![("f".to_owned(), field)]),
+                ("f".to_owned(), variable.clone(), Vec::new()),
+                ("move".to_owned(), variable, Vec::new()),
+            ]
+        );
+    }
+
+    /// A record type's parameters are spelled as the source writes them, in its head and its fields.
+    #[test]
+    fn ml_record_hover_uses_the_source_spelling_of_its_parameters() {
+        let mut server = Server::new();
+        init_hierarchical(&mut server);
+        let uri = "file:///box.rxml";
+        let out = did_open(
+            &mut server,
+            uri,
+            "redextape_ml",
+            "type 'a box = { value : 'a }\nlet main = { value = 1 }.value\n",
+        );
+        assert_eq!(published(&out).diagnostics, Vec::new());
+        for (line, col, want) in [
+            (0, 9, "type 'a box\nvalue : 'a;"),
+            (0, 16, "value : 'a\nA field of `'a box`."),
+            (1, 13, "value : 'a\nA field of `'a box`."),
+            (1, 25, "value : 'a\nA field of `'a box`."),
+        ] {
+            let hover = ask_at(&mut server, "textDocument/hover", uri, line, col);
+            assert_eq!(hover["contents"]["value"], want, "{line}:{col}");
+        }
+    }
 }

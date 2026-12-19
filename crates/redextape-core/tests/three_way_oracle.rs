@@ -3995,7 +3995,8 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// The `.rxml` examples in `web/src/examples` that run to a value on every leg, by stem.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
+const ML_EXAMPLES: &[&str] =
+    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move"];
 
 /// The `.rxml` examples whose fitted TMs stop at `TM_DEFAULT_CAPS` while every other leg answers.
 const ML_TM_CAPPED: &[&str] = &["map-fold"];
@@ -4345,6 +4346,95 @@ fn ml_everyday_demos_stay_synced_with_every_copy() {
         ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS.len()),
         ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS.len()),
         ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS.len()),
+    ]);
+}
+
+/// rxML records: a literal written out of order and its reads, shorthand fields, a `with` update inside a
+/// function, a polymorphic record read without an annotation, a nested record holding a partial
+/// application (all-at-once arity), a field read inside `List.map`'s lambda, a record in a recursive
+/// `and` group, structural equality, a record whose fields hold a tuple and a list, and a field read from
+/// a literal holding a partial application.
+/// `redextape-native/tests/native_oracle.rs` and `llvm_oracle.rs` copy this list and the one below; see
+/// `ml_record_demos_stay_synced_with_every_copy`.
+const ML_RECORD_DEMOS: &[&str] = &[
+    "type point = { x : nat; y : nat } let main = let p = { y = 2; x = 1 } in (p.x, p.y, p)",
+    "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
+    "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
+    "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
+    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+     let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
+    "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
+    "type node = { v : nat; next : link } and link = End | Next of node \
+     let rec sum = function End -> 0 | Next n -> n.v + sum n.next \
+     let main = sum (Next { v = 3; next = Next { v = 4; next = End } })",
+    "type point = { x : nat; y : nat } let p = { x = 1; y = 2 } \
+     let main = [p = { y = 2; x = 1 }; p <> { x = 1; y = 3 }; { p with y = 2 } = p]",
+    "type pair_box = { pair : nat * bool; items : nat list } let main = { pair = (1, true); items = [2; 3] }",
+    "type ops = { f : nat -> nat } let add x y = x + y let main = ({ f = add 1 }).f 2",
+];
+
+/// An update whose base faults on `head` and whose written field divides by zero: rxML runs the base
+/// first, so the reference's fault is `head`'s. λ and both TM legs diverge, as `FAULT_DEMOS` do. Copied
+/// with `ML_RECORD_DEMOS`.
+const ML_RECORD_FAULT_DEMOS: &[&str] = &["type point = { x : nat; y : nat } let main = { head [] with x = 1 / 0 }"];
+
+#[test]
+fn ml_record_demos_agree_on_every_leg_in_both_modes() {
+    for src in ML_RECORD_DEMOS {
+        assert_both_modes_agree(src);
+    }
+}
+
+#[test]
+fn ml_record_faults_diverge_on_every_leg_in_both_modes() {
+    for src in ML_RECORD_FAULT_DEMOS {
+        for options in both_modes() {
+            assert_three_way_diverges_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// Each record demo's value and type as rxML spells them, in both modes, and the fault's message,
+/// which names `head` because the base runs before the written fields.
+#[test]
+fn ml_record_demos_print_their_values_in_ml_spelling() {
+    let want = [
+        ("(1, 2, { x = 1; y = 2 })", "nat * nat * point"),
+        ("{ x = 3; y = 4 }", "point"),
+        ("{ x = 6; y = 2 }", "point"),
+        ("(7, [1; 2])", "nat * nat list"),
+        ("7", "nat"),
+        ("[1; 3]", "nat list"),
+        ("7", "nat"),
+        ("[true; true; true]", "bool list"),
+        ("{ pair = (1, true); items = [2; 3] }", "pair_box"),
+        ("3", "nat"),
+    ];
+    assert_eq!(want.len(), ML_RECORD_DEMOS.len());
+    for (src, (value, ty)) in ML_RECORD_DEMOS.iter().zip(want) {
+        for options in both_modes() {
+            let got = reference_value(options, src);
+            let prog = parsed_with(Language::Ml, options, src, &run_with(Language::Ml, options, src));
+            let t = result_type(&prog).unwrap();
+            assert_eq!(Language::Ml.value_text(&got, &t, 100).as_deref(), Some(value), "{src} ({options:?})");
+            assert_eq!(Language::Ml.type_text(&t), ty, "{src} ({options:?})");
+        }
+    }
+    for src in ML_RECORD_FAULT_DEMOS {
+        for options in both_modes() {
+            let Err(RunError::Runtime(fault)) = run_with(Language::Ml, options, src) else { panic!("{src} ran") };
+            let text = format!("{fault:?}");
+            assert!(text.contains("head") && !text.contains("division"), "{src} ({options:?}): {fault:?}");
+        }
+    }
+}
+
+/// The native oracles copy both record lists.
+#[test]
+fn ml_record_demos_stay_synced_with_every_copy() {
+    assert_demos_stay_synced(&[
+        ("ML_RECORD_DEMOS", ML_RECORD_DEMOS.len()),
+        ("ML_RECORD_FAULT_DEMOS", ML_RECORD_FAULT_DEMOS.len()),
     ]);
 }
 
@@ -4814,6 +4904,8 @@ const SWEPT: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_RECORD_DEMOS", ML_RECORD_DEMOS, Read::Ml),
+    ("ML_RECORD_FAULT_DEMOS", ML_RECORD_FAULT_DEMOS, Read::Ml),
     ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
     ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),

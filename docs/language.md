@@ -452,8 +452,31 @@ let main =
 (* => ([3; 2], "hi!", ['a'; 'b'], 65) *)
 ```
 
-It has no `()`, records, `ref`, `as` patterns, type abbreviations, unary minus, `open` or
-user-defined modules.
+A record type names its fields, `type point = { x : nat; y : nat }`, and takes parameters as a
+variant type does, `type 'a box = { value : 'a }`. `{ x = 1; y = 2 }` builds one, its fields in any
+order, `{ x; y }` takes each field's value from the variable of the same name, and
+`{ p with x = 3 }` copies `p` with the fields written replaced, `p` first and then each field in the
+order written. `p.x` reads a field and binds tighter than application, so `f p.x` passes `p.x`. A
+field name belongs to one record type in a program, which is how `fun p -> p.x` knows the type of
+`p` without an annotation; that type is declared above any literal or read that names the field.
+Records compare with `=` and `<>` when their fields hold no functions, and
+print with their fields in the order the type declares them.
+
+```ocaml
+type point = { x : nat; y : nat }
+
+let move p dx = { p with x = p.x + dx }
+
+let main =
+  let y = 2 in
+  let p = move { x = 1; y } 5 in
+  let q = { y = 7; x = 0 } in
+  (p, p.x * p.y, List.map (fun r -> r.y) [p; q], q)
+(* => ({ x = 6; y = 2 }, 12, [2; 7], { x = 0; y = 7 }) *)
+```
+
+It has no `()`, `ref`, `mutable` fields, record patterns, `as` patterns, type abbreviations, unary
+minus, `open` or user-defined modules.
 
 ### The `List` module
 

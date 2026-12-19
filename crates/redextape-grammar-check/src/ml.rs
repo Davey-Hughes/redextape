@@ -15,7 +15,7 @@ unsafe extern "C" {
 /// The smallest program, then `three_way_oracle.rs`'s six `ML_DEMOS`, the golden fixture, cases for
 /// what those leave out (`;;`, comments, `_`, or-patterns, a leading `|`, every comparison), the six
 /// `ML_VARIANT_DEMOS` with their declarations, the eleven `ML_EVERYDAY_DEMOS`, all as written there,
-/// and a program naming the `List` module. Between them they fire every pattern in
+/// a program naming the `List` module and one with a record type. Between them they fire every pattern in
 /// `queries/highlights.scm`.
 pub const CORPUS: &[(&str, &str)] = &[
     ("the smallest program", "let main = 1"),
@@ -134,6 +134,12 @@ let g = List.rev
          let main = List.fold_left add 0 (List.map (add 1) [3; 1; 2]) + List.length (g [List . hd [4]])
 ",
     ),
+    (
+        "a record type, a literal, an update, shorthand and field reads",
+        "type point = { x : nat; y : nat }\n\
+         let move (p : point) dx = { p with x = p.x + dx; }\n\
+         let main = let y = 2 in (move { x = 1; y } 3).x + List.length (List.map (fun p -> p.y) [])\n",
+    ),
 ];
 
 /// rxML's highlight queries, compiled into the binary so the test needs no file I/O.
@@ -149,6 +155,7 @@ pub const TREE_SITTER_CORPUS: &[&str] = &[
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/items.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/variants.txt"),
     include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/everyday.txt"),
+    include_str!("../../../grammars/tree-sitter-redextape-ml/test/corpus/records.txt"),
 ];
 
 /// Where the two vocabularies meet, for this language. The same data as

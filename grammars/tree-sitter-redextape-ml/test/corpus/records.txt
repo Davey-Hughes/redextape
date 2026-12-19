@@ -1,0 +1,267 @@
+================================================================================
+records: declarations with tuple, list, function and parameter fields
+================================================================================
+
+type point = { x : nat; y : nat }
+type 'a box = { value : 'a; }
+type pair_box = { pair : nat * bool; items : nat list }
+type node = { v : nat; next : link } and link = End | Next of node
+type ops = { f : nat -> nat }
+let main = 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type))
+        (field_declaration
+          (identifier)
+          (primitive_type)))))
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (type_variable)))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (tuple_type
+            (primitive_type)
+            (primitive_type)))
+        (field_declaration
+          (identifier)
+          (list_type
+            (primitive_type))))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type))
+        (field_declaration
+          (identifier)
+          (type_identifier))))
+    (type_binding
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_identifier))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (function_type
+            (primitive_type)
+            (primitive_type))))))
+  (let_definition
+    (binding
+      (identifier)
+      (number))))
+
+================================================================================
+record expressions: literals in any order, shorthand fields and updates
+================================================================================
+
+type point = { x : nat; y : nat }
+let origin = { y = 0; x = 0 }
+let a = let x = 3 in { x; y = x; }
+let move p dx = { p with x = p.x + dx }
+let main = { (move origin 1) with y = 2; x }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type))
+        (field_declaration
+          (identifier)
+          (primitive_type)))))
+  (let_definition
+    (binding
+      (identifier)
+      (record_expression
+        (field_initializer
+          (identifier)
+          (number))
+        (field_initializer
+          (identifier)
+          (number)))))
+  (let_definition
+    (binding
+      (identifier)
+      (let_expression
+        (let_definition
+          (binding
+            (identifier)
+            (number)))
+        (record_expression
+          (field_initializer
+            (identifier))
+          (field_initializer
+            (identifier)
+            (identifier))))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier))
+        (parameter
+          (identifier)))
+      (record_expression
+        (identifier)
+        (field_initializer
+          (identifier)
+          (binary_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (identifier))))))
+  (let_definition
+    (binding
+      (identifier)
+      (record_expression
+        (parenthesized_expression
+          (application_expression
+            (identifier)
+            (identifier)
+            (number)))
+        (field_initializer
+          (identifier)
+          (number))
+        (field_initializer
+          (identifier))))))
+
+================================================================================
+field reads: tighter than application and constructors, to the left
+================================================================================
+
+type inner = { a : nat }
+type outer = { inner : inner; f : nat -> nat }
+type 'a opt = Nothing | Just of 'a
+let h o = o
+let g o = o.f o.inner.a + (h o).inner.a
+let main = (Just { inner = { a = 1 }; f = fun n -> n }.inner, List.map (fun o -> o.inner.a) [])
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (primitive_type)))))
+  (type_definition
+    (type_binding
+      (type_identifier)
+      (record_declaration
+        (field_declaration
+          (identifier)
+          (type_identifier))
+        (field_declaration
+          (identifier)
+          (function_type
+            (primitive_type)
+            (primitive_type))))))
+  (type_definition
+    (type_binding
+      (type_parameters
+        (type_variable))
+      (type_identifier)
+      (constructor_declaration
+        (constructor))
+      (constructor_declaration
+        (constructor)
+        (type_variable))))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (identifier)))
+  (let_definition
+    (binding
+      (identifier)
+      (parameters
+        (parameter
+          (identifier)))
+      (binary_expression
+        (application_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (field_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (identifier)))
+        (field_expression
+          (field_expression
+            (parenthesized_expression
+              (application_expression
+                (identifier)
+                (identifier)))
+            (identifier))
+          (identifier)))))
+  (let_definition
+    (binding
+      (identifier)
+      (tuple
+        (constructor_expression
+          (constructor)
+          (field_expression
+            (record_expression
+              (field_initializer
+                (identifier)
+                (record_expression
+                  (field_initializer
+                    (identifier)
+                    (number))))
+              (field_initializer
+                (identifier)
+                (fun_expression
+                  (parameters
+                    (parameter
+                      (identifier)))
+                  (identifier))))
+            (identifier)))
+        (application_expression
+          (library_name
+            (constructor)
+            (identifier))
+          (parenthesized_expression
+            (fun_expression
+              (parameters
+                (parameter
+                  (identifier)))
+              (field_expression
+                (field_expression
+                  (identifier)
+                  (identifier))
+                (identifier))))
+          (list))))))

@@ -64,6 +64,7 @@ use crate::ast::{
     self, Block, Expr, FieldInit, FieldPat, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, fn_run_at,
 };
 use crate::core::{BinOp, Core, NodeGen, NodeId};
+use crate::language::Language;
 use crate::library::{self, Library};
 use crate::pattern::Sums;
 use crate::span::Span;
@@ -2906,11 +2907,12 @@ fn field_read_at(g: &mut Lower<'_>, recv: &Expr, name: &str, at: Span, spans: &m
 }
 
 /// A record literal, `name { fields, ..base }`: written in declaration order with no base, each value is
-/// lowered into its cell; otherwise each written value is bound to `$field{n}` in written order, then the
-/// base to `$base{n}`, and the cells read those. A cell's `$cons` and call take the span of the field that
-/// gives its value, or the base's span for one the base gives, as do the base's reads; `$nil` takes the
-/// literal's. Only an ill-typed literal names no declared record or leaves a field out, and such a cell is
-/// `$error`.
+/// lowered into its cell; otherwise each written value is bound to `$field{n}` in written order, and the
+/// base to `$base{n}`, and the cells read those. redextape binds the base after the fields; rxML's
+/// `{ base with fields }` binds it before them, as it is written. A cell's `$cons` and call take the span
+/// of the field that gives its value, or the base's span for one the base gives, as do the base's reads;
+/// `$nil` takes the literal's. Only an ill-typed literal names no declared record or leaves a field out,
+/// and such a cell is `$error`.
 fn record_lit_at(
     g: &mut Lower<'_>,
     name: &str,
@@ -2925,7 +2927,14 @@ fn record_lit_at(
         let cells = fields.iter().map(|f| (lower_expr_at(g, &f.value, spans), field_span(f))).collect();
         return cells_at(g, cells, at, spans);
     }
+    let from_base: Vec<usize> =
+        (0..declared.len()).filter(|&k| !fields.iter().any(|f| f.name == declared[k])).collect();
     let mut lets = Vec::new();
+    let base_first = g.program.language == Language::Ml;
+    let mut reads = Vec::new();
+    if base_first && let Some(base) = base {
+        reads = base_reads_at(g, base, &from_base, &mut lets, spans);
+    }
     let mut written: Vec<(&str, String, Span)> = Vec::with_capacity(fields.len());
     for f in fields {
         let span = field_span(f);
@@ -2935,24 +2944,10 @@ fn record_lit_at(
         lets.push((id, bound.clone(), value));
         written.push((&f.name, bound, span));
     }
-    let from_base: Vec<usize> =
-        (0..declared.len()).filter(|&k| !written.iter().any(|(n, _, _)| *n == declared[k])).collect();
-    let mut reads = match base {
-        Some(base) => {
-            let span = base.span();
-            let id = mint(g, span, spans);
-            let bound = format!("$base{id}");
-            let value = lower_expr_at(g, base, spans);
-            lets.push((id, bound.clone(), value));
-            let src = var_at(g, &bound, span, spans);
-            field_reads_at(g, src, &from_base, span, &mut lets, spans)
-                .into_iter()
-                .zip(std::iter::repeat(span))
-                .collect()
-        }
-        None => Vec::new(),
+    if !base_first && let Some(base) = base {
+        reads = base_reads_at(g, base, &from_base, &mut lets, spans);
     }
-    .into_iter();
+    let mut reads = reads.into_iter();
     let mut cells = Vec::with_capacity(declared.len());
     for field in &declared {
         let cell = match written.iter().find(|(n, _, _)| *n == field.as_str()) {
@@ -2966,6 +2961,24 @@ fn record_lit_at(
     }
     let built = cells_at(g, cells, at, spans);
     wrap_lets(lets, built)
+}
+
+/// `base` bound to `$base{n}`, onto `lets`, and its reads of the fields at `from_base`, each with the base's
+/// span.
+fn base_reads_at(
+    g: &mut Lower<'_>,
+    base: &Expr,
+    from_base: &[usize],
+    lets: &mut Vec<(NodeId, String, Core)>,
+    spans: &mut Vec<(NodeId, Span)>,
+) -> Vec<(Core, Span)> {
+    let span = base.span();
+    let id = mint(g, span, spans);
+    let bound = format!("$base{id}");
+    let value = lower_expr_at(g, base, spans);
+    lets.push((id, bound.clone(), value));
+    let src = var_at(g, &bound, span, spans);
+    field_reads_at(g, src, from_base, span, lets, spans).into_iter().zip(std::iter::repeat(span)).collect()
 }
 
 /// `target.path = value`, or `op=`, onto `acc`: `let $rhs{n} = value; target = rebuilt`, where `rebuilt` is

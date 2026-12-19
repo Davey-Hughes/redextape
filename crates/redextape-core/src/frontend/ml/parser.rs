@@ -9,14 +9,19 @@
 //! A `type` item declares a sum type, `Stmt::SumType`, which the rest of the program sees from there on:
 //! the parser keeps the declared type names and a table from each constructor to its type and arity,
 //! and lowers a constructor to `Expr::Qualified` or `PatternKind::Variant` with all its fields at once.
+//!
+//! A `type` item may instead declare a record type, `Stmt::RecordType`. Each field name belongs to one
+//! record type in a program, so the parser names the type of a literal `{ x = 1; y = 2 }` or an update
+//! `{ p with x = 9 }` from its first field, and `p.x`, written after an atom, binds tighter than
+//! application.
 
 use std::collections::{HashMap, HashSet};
 
 use super::lexer::{Keyword, Token, TokenKind, lex};
 use super::lower::{Binding, Lowering, Written, builtin_type_name, cons_pattern, patterned, type_param_name};
 use crate::ast::{
-    BinOp, Block, Expr, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr, TypeExprKind,
-    TypeParam, Variant,
+    BinOp, Block, Expr, FieldInit, MatchArm, MatchForm, Param, Pattern, PatternKind, Program, Stmt, TypeExpr,
+    TypeExprKind, TypeParam, Variant,
 };
 use crate::diagnostic::Diagnostic;
 use crate::language::{Currying, Language, ParseFor};
@@ -58,12 +63,14 @@ fn parse_items(
         tokens,
         pos: 0,
         depth: 0,
+        height: 0,
         missing_in: None,
         src,
         diags: Vec::new(),
         lowering,
         types: HashSet::new(),
         ctors: HashMap::new(),
+        fields: HashMap::new(),
         decl: None,
         ctor_result_args_left: MAX_TOKENS,
         wildcard_fields_left: MAX_TOKENS,
@@ -91,6 +98,9 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     depth: u32,
+    /// The deepest `depth` reached since the innermost field chain began reading its receiver, which is
+    /// where that receiver's tree ends: see `atom`.
+    height: u32,
     missing_in: Option<usize>,
     src: &'a str,
     diags: Vec<Diagnostic>,
@@ -99,6 +109,9 @@ struct Parser<'a> {
     types: HashSet<String>,
     /// Each constructor declared so far: the type it builds and how many fields it takes.
     ctors: HashMap<String, Ctor>,
+    /// Each record field declared so far and the record type that declares it: a field name belongs to
+    /// one record type, so a literal's type is named by its fields.
+    fields: HashMap<String, String>,
     /// Inside a type declaration's fields: its parameters and the type names they use.
     decl: Option<DeclScope>,
     /// The type checker gives each constructor its own copy of the result type's arguments.
@@ -135,9 +148,15 @@ struct Decl {
     name: String,
     name_span: Span,
     params: Vec<TypeParam>,
-    variants: Vec<Variant>,
+    body: DeclBody,
     names: Vec<(String, Span)>,
     end: Span,
+}
+
+/// What a declaration declares: a sum type's constructors, or a record type's fields.
+enum DeclBody {
+    Sum(Vec<Variant>),
+    Record(Vec<Param>),
 }
 
 /// Where `main` stands among the top-level items.
@@ -202,6 +221,7 @@ impl Parser<'_> {
             return Err(Diagnostic::error(self.peek().span, format!("{what} nested too deeply")));
         }
         self.depth += 1;
+        self.height = self.height.max(self.depth);
         Ok(())
     }
 
@@ -282,8 +302,8 @@ impl Parser<'_> {
 
     fn in_group(&self, start: usize, at: usize) -> bool {
         self.tokens[start..at].iter().fold(0, |depth: usize, token| match token.kind {
-            TokenKind::LParen | TokenKind::LBracket => depth + 1,
-            TokenKind::RParen | TokenKind::RBracket => depth.saturating_sub(1),
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth + 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth.saturating_sub(1),
             _ => depth,
         }) != 0
     }
@@ -374,6 +394,9 @@ impl Parser<'_> {
 
     fn binding(&mut self, kw: Span, rec: bool, first: bool) -> PResult<Stmt> {
         let name_tok = self.peek();
+        if name_tok.kind == TokenKind::LBrace {
+            return Err(record_pattern(name_tok.span));
+        }
         if name_tok.kind != TokenKind::Ident {
             return Err(self.unexpected("a name"));
         }
@@ -487,6 +510,7 @@ impl Parser<'_> {
                 };
                 Ok((written, depth))
             }
+            TokenKind::LBrace => Err(record_pattern(t.span)),
             _ if self.starts_atom_pattern() => Err(not_a_parameter(t.span)),
             _ => Err(self.unexpected("a parameter")),
         }
@@ -681,16 +705,31 @@ impl Parser<'_> {
             }
         }
         let mut ctors: HashMap<String, Ctor> = HashMap::new();
+        let mut fields: HashMap<String, String> = HashMap::new();
         let mut result_args_left = self.ctor_result_args_left;
         for d in &decls {
-            for v in &d.variants {
+            let variants = match &d.body {
+                DeclBody::Sum(variants) => variants,
+                DeclBody::Record(declared) => {
+                    // As a constructor is: a field name belongs to one record type, which names a literal's.
+                    for f in declared {
+                        if let Some(owner) = self.fields.get(&f.name).or_else(|| fields.get(&f.name)) {
+                            let message = format!("the field `{}` is already declared by type `{owner}`", f.name);
+                            return Err(Diagnostic::error(f.span, message));
+                        }
+                        fields.insert(f.name.clone(), d.name.clone());
+                    }
+                    continue;
+                }
+            };
+            for v in variants {
                 if let Some(c) = self.ctors.get(&v.name).or_else(|| ctors.get(&v.name)) {
                     let message = format!("the constructor `{}` is already declared by type `{}`", v.name, c.owner);
                     return Err(Diagnostic::error(v.span, message));
                 }
                 ctors.insert(v.name.clone(), Ctor { owner: d.name.clone(), arity: v.fields.len() });
             }
-            let result_args = d.params.len().checked_mul(d.variants.len());
+            let result_args = d.params.len().checked_mul(variants.len());
             let Some(left) = result_args.and_then(|n| result_args_left.checked_sub(n)) else {
                 let message = format!("rxML program exceeds the constructor result argument limit of {MAX_TOKENS}");
                 return Err(Diagnostic::error(d.name_span, message));
@@ -699,20 +738,31 @@ impl Parser<'_> {
         }
         self.ctor_result_args_left = result_args_left;
         self.ctors.extend(ctors);
+        self.fields.extend(fields);
         self.types.extend(decls.iter().map(|d| d.name.clone()));
         Ok(decls
             .into_iter()
-            .map(|d| Stmt::SumType {
-                name: d.name,
-                name_span: d.name_span,
-                type_params: d.params,
-                variants: d.variants,
-                span: d.kw.merge(d.end),
+            .map(|d| match d.body {
+                DeclBody::Sum(variants) => Stmt::SumType {
+                    name: d.name,
+                    name_span: d.name_span,
+                    type_params: d.params,
+                    variants,
+                    span: d.kw.merge(d.end),
+                },
+                DeclBody::Record(fields) => Stmt::RecordType {
+                    name: d.name,
+                    name_span: d.name_span,
+                    type_params: d.params,
+                    fields,
+                    span: d.kw.merge(d.end),
+                },
             })
             .collect())
     }
 
-    /// `['a | ('a, …)] name = [|] C [of t * …] | …`, after its `type` or `and` at `kw`.
+    /// `['a | ('a, …)] name = [|] C [of t * …] | …` or `… name = { f : t; … }`, after its `type` or `and`
+    /// at `kw`.
     fn type_declaration(&mut self, kw: Span) -> PResult<Decl> {
         let mut written: Vec<String> = Vec::new();
         let mut params = Vec::new();
@@ -742,15 +792,51 @@ impl Parser<'_> {
             return Err(Diagnostic::error(name_tok.span, message));
         }
         self.expect(TokenKind::Eq, "`=`")?;
-        if self.is(TokenKind::Bar) {
+        let record = self.is(TokenKind::LBrace);
+        if !record && self.is(TokenKind::Bar) {
             self.bump();
         }
-        self.decl = Some(DeclScope { params: written, bare: true, names: Vec::new() });
-        let result = self.variants();
+        // A record field's type is a whole type, so a `*` in it builds a tuple: it is never bare.
+        self.decl = Some(DeclScope { params: written, bare: !record, names: Vec::new() });
+        let result = if record {
+            self.record_fields().map(|(fields, end)| (DeclBody::Record(fields), end))
+        } else {
+            self.variants().map(|(variants, end)| (DeclBody::Sum(variants), end))
+        };
         let scope = self.decl.take();
-        let (variants, end) = result?;
+        let (body, end) = result?;
         let names = scope.map_or_default(|s| s.names);
-        Ok(Decl { kw, name, name_span: name_tok.span, params, variants, names, end })
+        Ok(Decl { kw, name, name_span: name_tok.span, params, body, names, end })
+    }
+
+    /// `{ f : t; … [;] }`, a record type's fields, each named once, and the closing brace.
+    fn record_fields(&mut self) -> PResult<(Vec<Param>, Span)> {
+        let open = self.bump();
+        let mut fields: Vec<Param> = Vec::new();
+        while !self.is(TokenKind::RBrace) {
+            let name_tok = self.peek();
+            if name_tok.kind != TokenKind::Ident {
+                return Err(self.unexpected("a field name"));
+            }
+            self.bump();
+            let name = self.text(name_tok.span).to_string();
+            if fields.iter().any(|f| f.name == name) {
+                return Err(Diagnostic::error(name_tok.span, format!("the field `{name}` is declared twice")));
+            }
+            self.expect(TokenKind::Colon, "`:`")?;
+            let (ty, _) = self.ty()?;
+            fields.push(Param { name, span: name_tok.span, ty: Some(ty), pattern: None });
+            if self.is(TokenKind::Semi) {
+                self.bump();
+            } else if !self.is(TokenKind::RBrace) {
+                return Err(self.unexpected("`;` or `}`"));
+            }
+        }
+        let close = self.bump();
+        if fields.is_empty() {
+            return Err(Diagnostic::error(open.span.merge(close.span), "a record type needs at least one field"));
+        }
+        Ok((fields, close.span))
     }
 
     /// Records the parameter `t` names, `'a`, which must be new and must not spell a built-in type.
@@ -1127,11 +1213,51 @@ impl Parser<'_> {
                 | TokenKind::Ctor
                 | TokenKind::LParen
                 | TokenKind::LBracket
+                | TokenKind::LBrace
                 | TokenKind::Keyword(Keyword::True | Keyword::False)
         )
     }
 
+    /// A primary expression and the fields read from it, `p.x.y`: a field read binds tighter than
+    /// application and `not`, so `f p.x` is `f (p.x)`.
+    ///
+    /// **EACH FIELD READ COSTS ONE LEVEL OF `MAX_PARSE_DEPTH`, ON TOP OF ITS RECEIVER'S HEIGHT.** The arity
+    /// pass, typeck, desugar and hover recurse into a read's receiver, and every tree level they recurse
+    /// into costs a parse level while it is parsed, so `height` after the receiver is where its tree
+    /// ends. Charged from there, `((p.x…).x…).x…` cannot stack chains that each fit into a spine past
+    /// the limit; the levels are given back when the chain ends, and its height folds into the enclosing
+    /// one.
     fn atom(&mut self) -> PResult<Expr> {
+        let (depth, height) = (self.depth, self.height);
+        self.height = depth;
+        let result = self.atom_inner();
+        self.depth = depth;
+        self.height = height.max(self.height);
+        result
+    }
+
+    fn atom_inner(&mut self) -> PResult<Expr> {
+        let mut expr = self.primary()?;
+        self.depth = self.height;
+        while self.is(TokenKind::Dot) {
+            self.bump();
+            if !self.is(TokenKind::Ident) {
+                return Err(self.unexpected("a field name after `.`"));
+            }
+            let name_tok = self.bump();
+            self.depth += 1;
+            if self.depth > MAX_PARSE_DEPTH {
+                return Err(Diagnostic::error(name_tok.span, "field chain nested too deeply"));
+            }
+            self.height = self.depth;
+            let name = self.text(name_tok.span).to_string();
+            let span = expr.span().merge(name_tok.span);
+            expr = Expr::Field { recv: Box::new(expr), name, name_span: name_tok.span, span };
+        }
+        Ok(expr)
+    }
+
+    fn primary(&mut self) -> PResult<Expr> {
         let t = self.peek();
         match t.kind {
             TokenKind::Nat(value) => {
@@ -1195,8 +1321,73 @@ impl Parser<'_> {
                 let close = self.bump();
                 Ok(Expr::List { items, span: t.span.merge(close.span) })
             }
+            TokenKind::LBrace => self.record(),
             _ => Err(self.unexpected("an expression")),
         }
+    }
+
+    /// `{ f = e; g; … }` or `{ base with f = e; … }`, a trailing `;` allowed: a record of the type that
+    /// declares its first field. A field alone, `g`, reads the variable `g`. The base is read first and
+    /// the fields after it, in the order they are written.
+    fn record(&mut self) -> PResult<Expr> {
+        let open = self.bump();
+        if self.is(TokenKind::RBrace) {
+            let message = "a record expression needs at least one field";
+            return Err(Diagnostic::error(open.span.merge(self.peek().span), message));
+        }
+        let literal = self.is(TokenKind::Ident)
+            && matches!(self.peek_at(1).kind, TokenKind::Eq | TokenKind::Semi | TokenKind::RBrace);
+        let base = if literal {
+            None
+        } else {
+            let base = self.expr()?;
+            self.expect_kw(Keyword::With, "`with`")?;
+            if self.is(TokenKind::RBrace) {
+                return Err(self.unexpected("a field after `with`"));
+            }
+            Some(Box::new(base))
+        };
+        let mut fields = Vec::new();
+        while !self.is(TokenKind::RBrace) {
+            fields.push(self.field_init()?);
+            if self.is(TokenKind::Semi) {
+                self.bump();
+            } else if !self.is(TokenKind::RBrace) {
+                return Err(self.unexpected("`;` or `}`"));
+            }
+        }
+        let close = self.bump();
+        // Every field is checked so each unbound one is reported; the first known one names the type, so
+        // a navigation tree keeps the literal.
+        let mut owner = None;
+        for f in &fields {
+            if let Some(o) = self.fields.get(&f.name) {
+                owner.get_or_insert_with(|| o.clone());
+            } else {
+                let message = format!("unbound record field `{}`", f.name);
+                self.diags.push(Diagnostic::error(f.name_span, message));
+            }
+        }
+        let name = owner.unwrap_or_default();
+        let name_span = Span::new(open.span.start, open.span.start);
+        Ok(Expr::RecordLit { name, name_span, fields, base, span: open.span.merge(close.span) })
+    }
+
+    /// `f = e`, or `f` alone, which reads the variable `f`.
+    fn field_init(&mut self) -> PResult<FieldInit> {
+        let name_tok = self.peek();
+        if name_tok.kind != TokenKind::Ident {
+            return Err(self.unexpected("a field name"));
+        }
+        self.bump();
+        let name = self.text(name_tok.span).to_string();
+        if !self.is(TokenKind::Eq) {
+            let value = Expr::Var { name: name.clone(), span: name_tok.span };
+            return Ok(FieldInit { name, name_span: name_tok.span, value, shorthand: true });
+        }
+        self.bump();
+        let value = self.expr()?;
+        Ok(FieldInit { name, name_span: name_tok.span, value, shorthand: false })
     }
 
     /// `(e1, e2, …)` from its first part `first`, after the `(` at `open`, with the parser at the first
@@ -1332,6 +1523,7 @@ impl Parser<'_> {
                 | TokenKind::Str
                 | TokenKind::LParen
                 | TokenKind::LBracket
+                | TokenKind::LBrace
                 | TokenKind::Keyword(Keyword::True | Keyword::False)
         )
     }
@@ -1346,6 +1538,7 @@ impl Parser<'_> {
             TokenKind::Char(c) => PatternKind::Char(c),
             TokenKind::Str => PatternKind::Str(self.string_chars(t.span)),
             TokenKind::Keyword(kw @ (Keyword::True | Keyword::False)) => PatternKind::Bool(kw == Keyword::True),
+            TokenKind::LBrace => return Err(record_pattern(t.span)),
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.pattern()?;
@@ -1400,6 +1593,11 @@ impl Parser<'_> {
         let close = self.expect(TokenKind::RParen, "`,` or `)`")?;
         Ok(Pattern { kind: PatternKind::Tuple(parts), span: open.merge(close.span) })
     }
+}
+
+/// The refusal for a record pattern, `{ x; y }` at its `{`, wherever a pattern or a parameter may stand.
+fn record_pattern(span: Span) -> Diagnostic {
+    Diagnostic::error(span, "record patterns are not supported")
 }
 
 /// The refusal for a parameter written as a pattern no parameter takes, `0` or `(x :: r)`.

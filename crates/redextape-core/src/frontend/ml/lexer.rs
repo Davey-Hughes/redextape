@@ -27,6 +27,8 @@ pub enum TokenKind {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Semi,
     SemiSemi,
     Comma,
@@ -34,7 +36,8 @@ pub enum TokenKind {
     Colon,
     Arrow,
     Bar,
-    /// `.` after a constructor: `List.map`, a library module's function. Anywhere else it is refused.
+    /// `.` after a constructor, `List.map`, a library module's function; anywhere else a field read,
+    /// `p.x`. Only after a number is it refused, as a float would start there.
     Dot,
     Plus,
     Minus,
@@ -201,8 +204,13 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Span>, Vec<Diagnostic>) {
             i = end;
             continue;
         }
-        if c == b'.' && toks.last().is_some_and(|t: &Token| t.kind == TokenKind::Ctor) {
-            toks.push(Token { kind: TokenKind::Dot, span: Span::new(i, i + 1) });
+        if c == b'.' {
+            // After a number, `.` would start a float, which rxML refuses rather than reading as a field.
+            if toks.last().is_some_and(|t: &Token| matches!(t.kind, TokenKind::Nat(_))) {
+                diags.push(Diagnostic::error(Span::new(i, i + 1), unexpected('.')));
+            } else {
+                toks.push(Token { kind: TokenKind::Dot, span: Span::new(i, i + 1) });
+            }
             i += 1;
             continue;
         }
@@ -326,6 +334,8 @@ fn punctuation(c: u8, next: Option<u8>) -> Option<(TokenKind, usize)> {
         (b')', _) => (TokenKind::RParen, 1),
         (b'[', _) => (TokenKind::LBracket, 1),
         (b']', _) => (TokenKind::RBracket, 1),
+        (b'{', _) => (TokenKind::LBrace, 1),
+        (b'}', _) => (TokenKind::RBrace, 1),
         (b';', _) => (TokenKind::Semi, 1),
         (b',', _) => (TokenKind::Comma, 1),
         (b':', _) => (TokenKind::Colon, 1),
@@ -347,7 +357,7 @@ fn unexpected(ch: char) -> String {
     let what = match ch {
         '\'' => "a type variable is a quote and a lowercase name, `'a`, and a character is quoted, `'a'`",
         '%' => "write `mod` for the remainder",
-        '.' => "`.` only joins a library module and its function, as in `List.map`; there are no records or floats",
+        '.' => "floats are not supported; numbers are naturals",
         '$' => "`$` cannot appear in a name",
         _ => "this character is not part of rxML",
     };

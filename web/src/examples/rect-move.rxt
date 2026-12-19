@@ -1,0 +1,13 @@
+struct Rect {
+    x: Nat,
+    y: Nat,
+    w: Nat,
+    h: Nat,
+}
+
+fn move_right(r: Rect) -> Rect {
+    Rect { x: r.x + 2, ..r }
+}
+
+let a = move_right(Rect { x: 0, y: 0, w: 2, h: 3 });
+([a, move_right(a)].map(|r| r.x), a == Rect { w: 2, h: 3, x: 2, y: 0 })

@@ -108,6 +108,9 @@ struct Decls {
     /// against the program's declaration of the name, so a method whose type mentions it would build or
     /// read the program's values by the library's shape; a call of one is refused.
     mismatched: BTreeSet<String>,
+    /// Where each of the program's own record types is declared: an rxML field read on an open receiver
+    /// takes only a type declared before it, as the parser names a literal's type.
+    record_spans: HashMap<String, Span>,
 }
 
 /// One accepted declaration: its name, its definition and its constructors' schemes.
@@ -213,6 +216,9 @@ fn declare_stmts<'s>(
             diags.push(Diagnostic::error(tp.span, msg));
         }
         decls.defs.insert(name.clone(), TyDef { params, kind });
+        if own && matches!(stmt, Stmt::RecordType { .. }) {
+            decls.record_spans.insert(name.clone(), *span);
+        }
         accepted.push(stmt);
     }
     // Fields are read as annotations are, with a definition's parameters as positional variables. Those
@@ -1692,8 +1698,9 @@ impl<'a> Infer<'a> {
 
     /// The type of field `name` in a value of type `recv`, recorded at `site` as `TypedSite::Field` with the
     /// record's type. The receiver's type must be known by here: a field is found by its record's name, which
-    /// nothing later can supply, so an open receiver is refused rather than deferred as a tuple part is.
-    /// `None` once a problem is reported at `at`.
+    /// nothing later can supply, so an open receiver is refused rather than deferred as a tuple part is. In
+    /// rxML a field name belongs to one record type, which an open receiver takes. `None` once a problem is
+    /// reported at `at`.
     fn field_type(&mut self, recv: &Ty, name: &str, at: Span, site: Span) -> Option<Ty> {
         if !reserve_field_work(recv, TypeVars::Inferred(&self.subst), &mut self.field_type_work) {
             self.error(at, format!("type of field `{name}` exceeds the field type expansion limit"));
@@ -1701,6 +1708,9 @@ impl<'a> Infer<'a> {
         }
         let recv = self.resolve(recv);
         match &recv {
+            Ty::Var(v) if !self.is_rigid(*v) && self.language == Language::Ml => {
+                return self.field_owner_type(&recv, name, at, site);
+            }
             Ty::Var(v) if !self.is_rigid(*v) => {
                 let msg =
                     format!("the type of this value must be known here to read field `{name}`; add a type annotation");
@@ -1728,6 +1738,32 @@ impl<'a> Infer<'a> {
             }
         }
         None
+    }
+
+    /// The type of field `name` read from `recv`, an open receiver in rxML: the one record type declared
+    /// before `site` with that field, at fresh arguments, which `recv` is unified with and `site` records as
+    /// `field_type` does.
+    fn field_owner_type(&mut self, recv: &Ty, name: &str, at: Span, site: Span) -> Option<Ty> {
+        let declared_before = |owner: &str| self.decls.record_spans.get(owner).is_none_or(|d| d.end <= site.start);
+        let owner = self.decls.defs.iter().find_map(|(owner, def)| match &def.kind {
+            TyDefKind::Record(fields) if declared_before(owner) => {
+                fields.iter().find(|(f, _)| f == name).map(|(_, ty)| (owner.clone(), def.params.len(), ty.clone()))
+            }
+            TyDefKind::Record(_) | TyDefKind::Sum(_) => None,
+        });
+        let Some((owner, arity, field)) = owner else {
+            self.error(at, format!("unbound record field `{name}`"));
+            return None;
+        };
+        let args: Vec<Ty> = (0..arity).map(|_| self.fresh()).collect();
+        if !reserve_field_work(&field, TypeVars::Params(&args), &mut self.field_type_work) {
+            self.error(at, format!("type of field `{name}` exceeds the field type expansion limit"));
+            return None;
+        }
+        let record = Ty::Named(owner, args.clone());
+        self.unify(recv, &record, site);
+        self.node_types.insert((site, TypedSite::Field), record);
+        Some(subst_params(&field, &args))
     }
 
     /// `name { fields, ..base }`: each written value is checked in order, then the base, which must have the

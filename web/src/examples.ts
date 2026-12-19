@@ -17,6 +17,8 @@ import mapFoldMl from './examples/map-fold.rxml?raw'
 import mapFold from './examples/map-fold.rxt?raw'
 import parseDigitsC from './examples/parse-digits.rxc?raw'
 import parseDigits from './examples/parse-digits.rxt?raw'
+import rectMoveMl from './examples/rect-move.rxml?raw'
+import rectMove from './examples/rect-move.rxt?raw'
 import runLengthsMl from './examples/run-lengths.rxml?raw'
 import runLengths from './examples/run-lengths.rxt?raw'
 import shapesC from './examples/shapes.rxc?raw'
@@ -199,6 +201,15 @@ export const EXAMPLES: readonly Example[] = [
     value: 'true',
     outcomes: underEveryEncoding({ lambda: 'unfinished', rxm: 'ended', tm: 'ended', clif: 'ended', asm: 'ended' }),
   },
+  {
+    id: 'rect-move',
+    language: 'redextape',
+    title: 'move a rectangle',
+    description: 'a struct copied with one field changed, then read and compared; every leg ends at ([2, 4], true)',
+    text: rectMove,
+    value: '([2, 4], true)',
+    outcomes: underEveryEncoding(EVERY_LEG_ENDS),
+  },
   SUM_TO,
 ]
 
@@ -298,6 +309,13 @@ export const ML_EXAMPLES: readonly Example[] = [
     'List functions given a named function, keeping the scores of 5 or more; every leg ends at 2',
     countPassingMl,
     '2',
+  ),
+  ml(
+    'rect-move',
+    'move a rectangle',
+    'a record copied with one field changed, then read and compared; every leg ends at ([2; 4], true)',
+    rectMoveMl,
+    '([2; 4], true)',
   ),
   ml('sum-to', 'sum_to 0 5', 'recursion carrying the total along; every leg ends at 15', sumToMl, '15'),
 ]

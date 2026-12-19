@@ -1,0 +1,7 @@
+type rect = { x : nat; y : nat; w : nat; h : nat }
+
+let move_right r = { r with x = r.x + 2 }
+
+let main =
+  let a = move_right { x = 0; y = 0; w = 2; h = 3 } in
+  (List.map (fun r -> r.x) [a; move_right a], a = { w = 2; h = 3; x = 2; y = 0 })

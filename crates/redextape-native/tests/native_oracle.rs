@@ -1701,7 +1701,8 @@ const ML_DEMOS: &[&str] = &[
 ];
 
 /// A copy of `three_way_oracle.rs`'s `ML_EXAMPLES`: `.rxml` stems in `web/src/examples`.
-const ML_EXAMPLES: &[&str] = &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing"];
+const ML_EXAMPLES: &[&str] =
+    &["fact", "sum-to", "countdown", "is-even", "shapes", "run-lengths", "count-passing", "rect-move"];
 
 /// A copy of `three_way_oracle.rs`'s `ML_TM_CAPPED`. These stop at the TM's caps, which this file's
 /// four-way needs, so they take only the native-against-rxm check.
@@ -2288,6 +2289,63 @@ fn an_ml_everyday_fault_diverges_on_native_in_both_modes() {
     }
 }
 
+/// Copies of `three_way_oracle.rs`'s `ML_RECORD_DEMOS` and `ML_RECORD_FAULT_DEMOS`, kept equal by that
+/// file's `ml_record_demos_stay_synced_with_every_copy`: rxML's records, reads and `with` updates.
+const ML_RECORD_DEMOS: &[&str] = &[
+    "type point = { x : nat; y : nat } let main = let p = { y = 2; x = 1 } in (p.x, p.y, p)",
+    "type point = { x : nat; y : nat } let main = let x = 3 in let y = 4 in { x; y }",
+    "type point = { x : nat; y : nat } let move p dx = { p with x = p.x + dx } let main = move { x = 1; y = 2 } 5",
+    "type 'a box = { value : 'a } let unbox b = b.value let main = (unbox { value = 7 }, unbox { value = [1; 2] })",
+    "type inner = { a : nat } type outer = { inner : inner; f : nat -> nat } let rec add x y = x + y \
+     let main = let o = { inner = { a = 4 }; f = add 3 } in o.f o.inner.a",
+    "type point = { x : nat; y : nat } let main = List.map (fun p -> p.x) [{ x = 1; y = 2 }; { x = 3; y = 4 }]",
+    "type node = { v : nat; next : link } and link = End | Next of node \
+     let rec sum = function End -> 0 | Next n -> n.v + sum n.next \
+     let main = sum (Next { v = 3; next = Next { v = 4; next = End } })",
+    "type point = { x : nat; y : nat } let p = { x = 1; y = 2 } \
+     let main = [p = { y = 2; x = 1 }; p <> { x = 1; y = 3 }; { p with y = 2 } = p]",
+    "type pair_box = { pair : nat * bool; items : nat list } let main = { pair = (1, true); items = [2; 3] }",
+    "type ops = { f : nat -> nat } let add x y = x + y let main = ({ f = add 1 }).f 2",
+];
+
+/// An update whose base faults on `head` before its written field divides by zero.
+const ML_RECORD_FAULT_DEMOS: &[&str] = &["type point = { x : nat; y : nat } let main = { head [] with x = 1 / 0 }"];
+
+/// The record demos on all four legs, and each against the rxm interpreter, in each mode.
+#[test]
+fn four_way_oracle_on_the_ml_record_demos_in_both_modes() {
+    for options in both_modes() {
+        for (_, kind) in encodings() {
+            for src in ML_RECORD_DEMOS {
+                assert_four_way_with(Language::Ml, options, src, kind);
+            }
+        }
+        for src in ML_RECORD_DEMOS {
+            assert_native_matches_rxm_with(Language::Ml, options, src);
+        }
+    }
+}
+
+/// The update's base faults first, so native and the rxm interpreter end on `head`'s text, in each mode.
+#[test]
+fn an_ml_record_fault_diverges_on_native_in_both_modes() {
+    for options in both_modes() {
+        for src in ML_RECORD_FAULT_DEMOS {
+            let reference = run_with(Language::Ml, options, src);
+            let core = desugar(&parsed_with(Language::Ml, options, src, &reference));
+            let program = lower_program(&core).unwrap_or_else(|e| panic!("lowering failed for `{src}`: {e:?}"));
+            match (reference, run_rxm(&program, DEFAULT_CAPS), run_native(&core, DEFAULT_CAPS)) {
+                (Err(RunError::Runtime(e)), RxmRun::Fault(rxm), NativeRun::Fault(native)) => {
+                    assert!(e.message.contains("head"), "reference fault for {src}: {}", e.message);
+                    assert_eq!(rxm, e.message, "rxm fault for {src}");
+                    assert_eq!(native, e.message, "native fault for {src}");
+                }
+                (r, x, n) => panic!("expected faults for {src}:\n  reference={r:?}\n  rxm={x:?}\n  native={n:?}"),
+            }
+        }
+    }
+}
+
 /// Copies of `redextape-core`'s `three_way_oracle.rs` `STRING_OP_DEMOS`, `STRING_OP_STRICT_DEMOS`,
 /// `STRING_OP_LAMBDA_REFUSED_DEMOS`, `STRING_OP_FAULT_DEMOS` and `STRING_OP_WIDE_DEMOS`, kept equal to them
 /// by that file's `string_op_demos_stay_synced_with_every_copy`: `String` joins and orderings and the
@@ -2629,6 +2687,8 @@ const OPTIMIZED: &[(&str, &[&str], Read)] = &[
     ("ML_EVERYDAY_DEMOS", ML_EVERYDAY_DEMOS, Read::Ml),
     ("ML_EVERYDAY_UNARY_STOPS", ML_EVERYDAY_UNARY_STOPS, Read::Ml),
     ("ML_EVERYDAY_FAULT_DEMOS", ML_EVERYDAY_FAULT_DEMOS, Read::Ml),
+    ("ML_RECORD_DEMOS", ML_RECORD_DEMOS, Read::Ml),
+    ("ML_RECORD_FAULT_DEMOS", ML_RECORD_FAULT_DEMOS, Read::Ml),
     ("ML_LIBRARY_DEMOS", ML_LIBRARY_DEMOS, Read::Ml),
     ("ML_LIBRARY_UNARY_CAPPED_DEMOS", ML_LIBRARY_UNARY_CAPPED_DEMOS, Read::Ml),
     ("ML_LIBRARY_TM_CAPPED_DEMOS", ML_LIBRARY_TM_CAPPED_DEMOS, Read::Ml),

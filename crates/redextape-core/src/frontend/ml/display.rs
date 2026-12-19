@@ -4,16 +4,22 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{TypeExpr, TypeExprKind, TypeParam, Variant};
+use crate::ast::{Param, TypeExpr, TypeExprKind, TypeParam, Variant};
 use crate::escape::write_code_with;
 use crate::pattern::{Ctor, Pat};
 use crate::ty::Ty;
-use crate::value::Spelling;
+use crate::value::{RecordStyle, Spelling};
 
-/// Values as OCaml's toplevel prints them: `[1; 2]`, `Rect (2, 5)` and an opaque `<fun>`. NUL is
+/// Values as OCaml's toplevel prints them: `[1; 2]`, `Rect (2, 5)`, `{ x = 1; y = 2 }` and an opaque `<fun>`. NUL is
 /// `\u{0}`, as rxML has no `\0` escape.
-pub(crate) const VALUES: Spelling =
-    Spelling { list: ['[', ']'], list_separator: "; ", function: "<fun>", designated: false, applied: true, nul: NUL };
+pub(crate) const VALUES: Spelling = Spelling {
+    list: ['[', ']'],
+    list_separator: "; ",
+    function: "<fun>",
+    record: RecordStyle::Brace,
+    applied: true,
+    nul: NUL,
+};
 
 /// NUL in an rxML literal.
 const NUL: &str = "\\u{0}";
@@ -324,6 +330,15 @@ pub(crate) fn constructor_text(v: &Variant, params: &[TypeParam]) -> String {
         if arrow {
             out.push(')');
         }
+    }
+    out
+}
+
+/// A record field as its declaration writes it, `value : 'a`.
+pub(crate) fn field_text(field: &Param, params: &[TypeParam]) -> String {
+    let mut out = format!("{} : ", field.name);
+    if let Some(ty) = &field.ty {
+        write_type_expr(&mut out, ty, params, false);
     }
     out
 }

@@ -37,8 +37,12 @@ type Heard = {
   readonly result: Result
 }
 
-/** Bounded below vitest's 30 s hook timeout, so a run that never answers is named here rather than by vitest. */
-const RUN_MS = 20_000
+/**
+ * How long an example's run may take before it is named as never answering. Each run's `beforeAll` is given the bound
+ * and 10 s more, so the run is named here rather than by vitest's hook timeout. A curried rxML example's binary run
+ * needs this much on a slow runner.
+ */
+const RUN_MS = 40_000
 
 /**
  * The same bound for an example with a leg the manifest calls `capped`, whose hook is given longer too: the run records
@@ -47,8 +51,8 @@ const RUN_MS = 20_000
 const CAPPED_RUN_MS = 150_000
 
 /**
- * The bound for an example's run under unary, which takes far more TM steps than under binary: on a four-CPU runner
- * whose three tabs share its CPUs, the longest of them pass `RUN_MS`.
+ * The bound for an example's run under unary, which takes far more TM steps than under binary: on a slow runner the
+ * longest of them pass `RUN_MS`.
  */
 const UNARY_RUN_MS = 60_000
 
@@ -130,7 +134,7 @@ function compileAndRun(example: Example, encoding: ExampleEncoding, ms: number):
         end(() => resolve({ compiled: c, done, newest, result: last }))
       }
     })
-    // A WORKER THAT FAILS TO LOAD, OR THROWS, IS NAMED BY ITS OWN ERROR, rather than by the timeout above twenty seconds
+    // A WORKER THAT FAILS TO LOAD, OR THROWS, IS NAMED BY ITS OWN ERROR, rather than by the timeout above a bound's length
     // later. Cancelled, so the page does not report it a second time as an error nothing handled.
     worker.addEventListener('error', (e) => {
       e.preventDefault()

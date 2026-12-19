@@ -306,9 +306,8 @@ pub(crate) struct Spelling {
     pub list: [char; 2],
     pub list_separator: &'static str,
     pub function: &'static str,
-    /// A record of a type without parameters as C initializes one, `{.x = 3, .y = 8}`, its fields in
-    /// this spelling; otherwise `P { x: 3, y: 8 }`, its fields in redextape's.
-    pub designated: bool,
+    /// How a record prints.
+    pub record: RecordStyle,
     /// A variant's fields as ML applies a constructor, `Square 3` and `Rect (2, 5)`, in this spelling;
     /// otherwise `Square(3)`.
     pub applied: bool,
@@ -321,11 +320,23 @@ impl Spelling {
         list: ['[', ']'],
         list_separator: ", ",
         function: "<fn>",
-        designated: false,
+        record: RecordStyle::Named,
         applied: false,
         nul: "\\0",
     };
-    pub const C: Spelling = Spelling { list: ['{', '}'], designated: true, ..Self::REDEXTAPE };
+    pub const C: Spelling = Spelling { list: ['{', '}'], record: RecordStyle::Designated, ..Self::REDEXTAPE };
+}
+
+/// How a record prints, in a source language's spelling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordStyle {
+    /// `P { x: 3, y: 8 }`, its fields in redextape's spelling.
+    Named,
+    /// A record of a type without parameters as C initializes one, `{.x = 3, .y = 8}`, its fields in this
+    /// spelling; any other as `Named`.
+    Designated,
+    /// As OCaml writes one, `{ x = 3; y = 8 }`, with no type name and its fields in this spelling.
+    Brace,
 }
 
 /// `format_value_capped` with the source language's spelling.
@@ -460,11 +471,14 @@ fn fmt_named(
     }
     let skip = usize::from(record.is_none()); // a sum's tag cell, charged and not printed
     // C declares records without parameters; one with them came from another language and keeps its form.
-    let designated = spelling.designated && record.is_some() && matches!(ty, Ty::Named(_, args) if args.is_empty());
+    let designated = spelling.record == RecordStyle::Designated
+        && record.is_some()
+        && matches!(ty, Ty::Named(_, args) if args.is_empty());
+    let brace = spelling.record == RecordStyle::Brace && record.is_some();
     let applied = spelling.applied && record.is_none();
-    let fields_spelling = if designated || applied { spelling } else { &Spelling::REDEXTAPE };
+    let fields_spelling = if designated || brace || applied { spelling } else { &Spelling::REDEXTAPE };
     let single = applied && parts.len() == skip + 1;
-    if !designated {
+    if !designated && !brace {
         out.push_str(label);
     }
     let mut cur = v;
@@ -481,6 +495,8 @@ fn fmt_named(
             match (record, field) {
                 (Some(_), 0) if designated => out.push_str("{."),
                 (Some(_), _) if designated => out.push_str(", ."),
+                (Some(_), 0) if brace => out.push_str("{ "),
+                (Some(_), _) if brace => out.push_str("; "),
                 (Some(_), 0) => out.push_str(" { "),
                 (None, 0) if single => out.push(' '),
                 (None, 0) if applied => out.push_str(" ("),
@@ -489,7 +505,7 @@ fn fmt_named(
             }
             if let Some(names) = record {
                 out.push_str(&names[field].0);
-                out.push_str(if designated { " = " } else { ": " });
+                out.push_str(if designated || brace { " = " } else { ": " });
             }
             let start = out.len();
             if !fmt_into(h, parts.get(i), out, budget, unfold, depth + 1, fields_spelling) {
